@@ -30,6 +30,11 @@ pub(crate) struct CoverGalleryCommand<'a> {
     pub(crate) cols: Option<u32>,
 }
 
+pub(crate) struct CoverSafeZoneCommand<'a> {
+    pub(crate) article: &'a Path,
+    pub(crate) out: Option<&'a Path>,
+}
+
 /// 封面要用的三行文字：主标题、副标题、作者。
 ///
 /// `cover` 与 `cover-gallery` 必须从同一处取：两处各写一套解析，就会出现
@@ -220,6 +225,33 @@ pub(crate) fn run_cover_gallery_command(
         cover::gallery_json(&outcome, &display)
     } else {
         cover::gallery_text(&outcome, &display, total)
+    })
+}
+
+/// 检查现有封面在公众号三种裁切下内容是否越界，并写出带裁切框的预览图。
+/// 只读封面、不碰微信 API、不改文章——和 `preflight` 一样是发布前的本地体检。
+pub(crate) fn run_cover_safe_zone_command(
+    articles_dir: &Path,
+    _cfg: &Config,
+    command: CoverSafeZoneCommand<'_>,
+    json: bool,
+) -> Result<String, AppError> {
+    let article_path = resolve_article_path(articles_dir, command.article);
+    let cover_path = cover::cover_image_path(&article_path).ok_or_else(|| AppError::ImagePrep {
+        path: article_path.clone(),
+        reason: "文章还没有封面图".to_owned(),
+        hint: "先跑 `moonpub cover <article.md> --screenshot` 生成封面，再检查安全区",
+    })?;
+    let out_path = command
+        .out
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cover::preview_path(&article_path));
+    let report = cover::check_file(&cover_path, &out_path)?;
+    let display = crate::human_path::display_path(articles_dir, &report.preview);
+    Ok(if json {
+        cover::report_json(&report, &display)
+    } else {
+        cover::report_text(&report, &display)
     })
 }
 

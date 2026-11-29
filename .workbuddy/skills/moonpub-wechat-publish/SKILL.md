@@ -95,6 +95,14 @@ moonpub --articles . cover-gallery <slug>.md --out /tmp/gallery.png
 
 One contact sheet, 21 cells (every style except `ai-art`), each labelled `01 editorial` / `02 swiss` / … in reading order; the terminal prints the same legend. It writes only that PNG, so you can try it before committing any style. Then run the single-style `cover` above with the one you picked.
 
+Before pushing, check the crop safe zone (a cover that looks fine at 900×500 can lose its title when WeChat crops it to 900×383 or 500×500):
+
+```bash
+moonpub --articles . cover-safe-zone <slug>.md
+```
+
+It writes `<slug>.cover-safe-zone.png` with the crop boxes drawn on the cover and reports which view clips content. If any view is `WARN`, open the preview and decide whether to move the title into the central safe zone or pick another style. This is a pixel heuristic, not OCR — gradient covers may warn falsely, so trust your eyes on the preview. It never blocks publishing by itself.
+
 **CRITICAL:** the `cover` command does **not** write `cover:` back to frontmatter. After generating, ensure `cover: <slug>.cover.png` is in the frontmatter, or `push` fails with `40007 invalid media_id`.
 
 ### Step 6: Push

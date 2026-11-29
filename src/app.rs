@@ -2,8 +2,9 @@ use crate::ai_workflow::{
     draft_from_inbox, expand_article, polish_article, ship_ai_article, write_article,
 };
 use crate::app_article_commands::{
-    CoverCommand, CoverGalleryCommand, RenderCommand, run_cards_command, run_cover_command,
-    run_cover_gallery_command, run_humanize_command, run_preview_command, run_render_command,
+    CoverCommand, CoverGalleryCommand, CoverSafeZoneCommand, RenderCommand, run_cards_command,
+    run_cover_command, run_cover_gallery_command, run_cover_safe_zone_command,
+    run_humanize_command, run_preview_command, run_render_command,
 };
 use crate::app_draft_follow_up::{DraftFollowUp, DraftJsonKind, finalize_draft_follow_up};
 use crate::app_publish_commands::{
@@ -186,6 +187,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     out: out.as_deref(),
                     styles: styles.as_deref(),
                     cols: *cols,
+                },
+                options.json,
+            )
+        }
+        Command::CoverSafeZone { article, out } => {
+            let cfg = load_config(options)?;
+            run_cover_safe_zone_command(
+                &options.articles,
+                &cfg,
+                CoverSafeZoneCommand {
+                    article,
+                    out: out.as_deref(),
                 },
                 options.json,
             )

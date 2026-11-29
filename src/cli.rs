@@ -342,6 +342,10 @@ pub enum Command {
         styles: Option<String>,
         cols: Option<u32>,
     },
+    CoverSafeZone {
+        article: PathBuf,
+        out: Option<PathBuf>,
+    },
     Humanize {
         article: PathBuf,
     },
@@ -472,6 +476,7 @@ impl Command {
                 | Self::IntakePhotos { draft: true, .. }
                 | Self::Cards { .. }
                 | Self::CoverGallery { .. }
+                | Self::CoverSafeZone { .. }
         )
     }
 }
@@ -885,6 +890,20 @@ fn parse_command(
                 styles,
                 cols,
             }
+        }
+        "cover-safe-zone" => {
+            let (article, tokens) =
+                path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
+            let mut out = None;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--out" => out = Some(PathBuf::from(flag_value(&mut extra, "--out")?)),
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::CoverSafeZone { article, out }
         }
         "humanize" => {
             let article = path_arg(rest, 1, "humanize <article.md>")?;
@@ -2174,6 +2193,7 @@ mod tests {
             "cover-gallery",
             &["--out", "g.png", "--styles", "swiss,noir", "--cols", "3"],
         ),
+        ("cover-safe-zone", &["--out", "safe.png"]),
         (
             "publish",
             &[
@@ -2355,6 +2375,50 @@ mod tests {
     #[test]
     fn cover_gallery_rejects_a_second_positional_argument() {
         let err = Options::parse(argv("cover-gallery", &["a.md", "b.md"]))
+            .expect_err("only one article path is accepted");
+        assert!(
+            matches!(err, AppError::UnknownCommand(ref name) if name == "b.md"),
+            "expected UnknownCommand(b.md), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn cover_safe_zone_parses_its_out_flag_and_defaults_to_none()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse(argv("cover-safe-zone", &["a.md", "--out", "safe.png"]))?;
+        let Command::CoverSafeZone { article, out } = options.command else {
+            panic!("expected CoverSafeZone");
+        };
+        assert_eq!(article, PathBuf::from("a.md"));
+        assert_eq!(out, Some(PathBuf::from("safe.png")));
+
+        // flag 前置也要认；省略 --out 落默认路径。
+        let options = Options::parse(argv("cover-safe-zone", &["--out", "safe.png", "a.md"]))?;
+        assert_eq!(
+            options.command,
+            Command::CoverSafeZone {
+                article: PathBuf::from("a.md"),
+                out: Some(PathBuf::from("safe.png")),
+            }
+        );
+        let Command::CoverSafeZone { out, .. } =
+            Options::parse(argv("cover-safe-zone", &["a.md"]))?.command
+        else {
+            panic!("expected CoverSafeZone");
+        };
+        assert_eq!(out, None);
+        Ok(())
+    }
+
+    #[test]
+    fn cover_safe_zone_rejects_a_missing_out_value_and_extra_path() {
+        let err = Options::parse(argv("cover-safe-zone", &["a.md", "--out"]))
+            .expect_err("--out needs a value");
+        assert!(
+            matches!(err, AppError::MissingValue(flag) if flag == "--out"),
+            "expected MissingValue(--out), got {err:?}"
+        );
+        let err = Options::parse(argv("cover-safe-zone", &["a.md", "b.md"]))
             .expect_err("only one article path is accepted");
         assert!(
             matches!(err, AppError::UnknownCommand(ref name) if name == "b.md"),

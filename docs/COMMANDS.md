@@ -104,6 +104,8 @@ moonpub cover <article.md> [--style <name>] [--screenshot]
                                       Generate a cover from article frontmatter
 moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
+moonpub cover-safe-zone <article.md> [--out <png>]
+                                      Check if the cover survives WeChat's crops
 moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
 ```
 

@@ -113,6 +113,48 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
         },
     });
 
+    // 原图完整 ≠ 公众号裁切后可用。2026-07-15 真实事故：900×500 工作流封面
+    // 按 900×383 横版、500×500 方图裁切后，底部确认按钮和左侧素材卡被切掉。
+    // 这里复用 cover-safe-zone 的像素启发式，只读、不写预览图；warn 不硬拦。
+    checks.push(match &cover {
+        Some(path) => match image::open(path) {
+            Ok(decoded) => {
+                let (_, _, verdicts) = crate::cover::inspect_image(&decoded.to_rgba8());
+                let clipped: Vec<_> = verdicts
+                    .iter()
+                    .filter(|v| v.clipped)
+                    .map(|v| format!("{} {}%", v.kind.label(), v.clipped_percent))
+                    .collect();
+                if clipped.is_empty() {
+                    PreflightCheck {
+                        id: "cover_safe_zone",
+                        status: "pass",
+                        message: "cover content fits all three WeChat crop views".to_owned(),
+                    }
+                } else {
+                    PreflightCheck {
+                        id: "cover_safe_zone",
+                        status: "warn",
+                        message: format!(
+                            "cover content may be clipped ({}); run `moonpub cover-safe-zone <article>` to see the overlay preview",
+                            clipped.join(", ")
+                        ),
+                    }
+                }
+            }
+            Err(e) => PreflightCheck {
+                id: "cover_safe_zone",
+                status: "warn",
+                message: format!("cover image cannot be decoded: {e}; skip safe-zone check"),
+            },
+        },
+        None => PreflightCheck {
+            id: "cover_safe_zone",
+            status: "skip",
+            message: "no cover image to check".to_owned(),
+        },
+    });
+
     // WeChat hard limits (ported from wx-cli scripts/check-public-draft-style.mjs):
     // title must exist and fit 64 chars, digest (when set) must fit 120 chars,
     // and the body H1 should match the authored title. Limits are character-based
@@ -380,6 +422,9 @@ fn next_step_for_failure(id: &str) -> &'static str {
         "image_links" => "fix the broken image paths in the markdown, then re-run preflight",
         "cover_style" => {
             "fix cover_style in frontmatter (`moonpub layout-recipes` lists the valid names), then re-run preflight"
+        }
+        "cover_safe_zone" => {
+            "run `moonpub cover-safe-zone <article>` to see the crop overlay, then pick a safer cover style"
         }
         _ => "fix the failing checks above, then re-run preflight",
     }
@@ -827,6 +872,56 @@ mod tests {
                 .any(|c| c.id == "orphan_images" && c.status == "warn"),
             "slug-prefixed unreferenced image should warn"
         );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_checks_cover_safe_zone_when_a_cover_exists()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-safe-zone")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 标题\ndigest: 摘要\n---\n\n# 标题\n\n正文\n",
+        )?;
+        // 纯色封面：没有任何越界内容，检查项应为 pass（而不是 skip）。
+        let cover = image::RgbaImage::from_pixel(900, 500, image::Rgba([10, 10, 10, 255]));
+        image::save_buffer_with_format(
+            root.join("Articles/drafts/demo.cover.png"),
+            cover.as_raw(),
+            cover.width(),
+            cover.height(),
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+
+        let report = preflight_article(&root, &article)?;
+        let check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "cover_safe_zone")
+            .expect("cover_safe_zone check must exist");
+        assert_eq!(check.status, "pass", "{:?}", check);
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_skips_cover_safe_zone_without_a_cover() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-no-cover-safe-zone")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "---\ntitle: 标题\n---\n\n# 标题\n\n正文\n")?;
+
+        let report = preflight_article(&root, &article)?;
+        let check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "cover_safe_zone")
+            .expect("cover_safe_zone check must exist");
+        assert_eq!(check.status, "skip", "{:?}", check);
 
         std::fs::remove_dir_all(root)?;
         Ok(())

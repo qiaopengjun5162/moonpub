@@ -250,6 +250,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "cover-safe-zone",
+        group: Group::Render,
+        usage: "cover-safe-zone <article.md> [--out <png>]",
+        summary: "Check if the cover's content survives WeChat's crops",
+        notes: &[
+            "Reads the existing <slug>.cover.png (run `moonpub cover <article> --screenshot` first).",
+            "Checks three views: 900×383 landscape, 500×500 square, and the shrunk thumbnail.",
+            "Writes <slug>.cover-safe-zone.png with the crop boxes drawn on the cover for eyeballing.",
+            "Heuristic pixel analysis, not OCR: gradient-heavy covers may warn falsely — check the preview.",
+            "Warn only: never blocks publishing. --json gives a structured verdict for agents.",
+        ],
+    },
+    CommandSpec {
         name: "cards",
         group: Group::Render,
         usage: "cards <article.md>",

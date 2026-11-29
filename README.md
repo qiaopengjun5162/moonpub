@@ -403,6 +403,8 @@ Cover title fallback is shared by `cover` and `ship`: frontmatter `title` → fi
 
 Default style is **literary** — a dark, book-review aesthetic with gold accents. Use `geek-black` for terminal-like AI / Rust / Web3 covers, `blueprint` for architecture reviews, or `ai-lab` for experiment notes. Export to PNG with `--screenshot` (requires Chrome).
 Can't pick a style by name? `moonpub cover-gallery article.md` renders the article in **every** style, half-size, into one contact sheet (`*.cover-gallery.png`) with each cell labelled `01 editorial` / `02 swiss` / …; the terminal prints the same legend. `--styles swiss,noir` narrows it, `--cols 2` enlarges the cells. `ai-art` is excluded because it calls the image API. The sheet is the only file written — no `.cover.html` clutter while you compare.
+
+A 900×500 cover that looks fine on disk can lose its title after WeChat crops it to 900×383 (list view) or 500×500 (share view). `moonpub cover-safe-zone article.md` checks the existing cover, writes `*.cover-safe-zone.png` with the crop boxes drawn on it, and reports which view clips content. It's a pixel heuristic, not OCR — eyeball the preview for gradient covers. Warn only; it never blocks publishing. `--json` gives a structured verdict.
 Use `ai-art` for unique anime-futuristic covers generated per-article via OpenAI image API (dall-e-3). Requires `[ai] provider = "openai"` and `OPENAI_API_KEY`. The cover contains only the article title, rendered as a stylish text overlay over a custom illustration.
 
 ### 3. Config `thumb_media_id`
