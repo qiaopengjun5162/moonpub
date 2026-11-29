@@ -1,16 +1,21 @@
 name: mutants
 
-# 变异测试：每周挑一个核心模块，问一次「把这里改错了，测试会红吗」。
+# 变异测试：每周问一次「最近一周改的代码，改错了测试会红吗」。
 #
-# 为什么是「一个模块」而不是「每次 push」：
-#   一个变异体 = 一次重编译 + 一次全量测试，实测约 100 秒；一个模块通常几十个
-#   变异体，一小时上下。每次 push 都跑，最后一定被 continue-on-error 掉，
-#   那还不如不做。周更 + 单模块，量级才是可持续的。
+# 覆盖率只说明代码被执行过。断言写成 `is_some()`、只走 happy path、循环里
+# `assert!(true)`——这些都能把覆盖率刷绿，却抓不住任何真实错误。变异测试把实现
+# 改错（`==`→`!=`、`+`→`-`、返回值换成 `String::new()`）再看测试红不红，
+# 红叫「抓住」，绿叫「存活」，存活即「这段逻辑没有任何断言在管」。
 #
-# 为什么按周轮换：
-#   只测「本周改动」听着更贴题，但一周的改动可能是两三百个变异体（五个小时起），
-#   反而会把 job 撑爆。按周轮换模块，每周固定成本、范围确定，五个月滚一遍全部
-#   核心模块——这才是「持续巡检」能长期活下去的形态，而不是一次性的运动。
+# 为什么不是每次 push 都跑：一个变异体 = 一次重编译 + 一次全量测试，实测约
+# 100 秒；全项目约 4200 个 → 100 小时以上，而且加 -j 不会变快（并行把机器打满，
+# wall time 约等于串行）。每次 push 都跑，最后一定被 continue-on-error 掉。
+#
+# 为什么范围是「最近 7 天的改动」+ 分片：
+#   只测新改动，信号和当下的工作直接相关；再用 --max-mutants 给单片定上限
+#   （超过就按周号切一片），任务时长才可预测。代价是：一周改动超过 40 个时，
+#   这一周只覆盖其中一片，其余几片不会补跑——这是刻意的取舍，不是遗漏。
+#   想要全量覆盖：本地 `./scripts/mutants.sh --all`（天级投入）或按模块定向跑。
 #
 # 为什么让 job 红：存活变异体是「测试在假装覆盖」的硬证据，只写进 summary 没人看。
 # 等价变异（改法不改变行为）请在 .cargo/mutants.toml 的 exclude_re 里写理由，
@@ -22,8 +27,12 @@ on:
     - cron: "17 2 * * 1"
   workflow_dispatch:
     inputs:
+      base:
+        description: "比较基点（留空 = 7 天前的最后一个提交）"
+        required: false
+        default: ""
       module:
-        description: "只测这个模块（留空 = 按周轮换）"
+        description: "只测某个模块（留空 = 按改动行）"
         required: false
         default: ""
 
@@ -33,7 +42,7 @@ permissions:
 jobs:
   mutants:
     runs-on: ubuntu-latest
-    # 单模块 + --lib 实测一小时上下；给足余量，超时就是真出问题了。
+    # 单片上限 40 个 × 约 100 秒 ≈ 70 分钟；runner 比开发机慢，给到 150 分钟。
     timeout-minutes: 150
     # 与 build.yml 同理：`.cargo/config.toml` 钉了 target-cpu=native，
     # runner 的 CPU 代次不保证前后一致（2026-10-29 SIGILL 事故）。
@@ -41,6 +50,9 @@ jobs:
       RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 要算「7 天前的最后一个提交」就需要完整历史。
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -51,42 +63,42 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Pick module for this week
-        id: pick
+      - name: Resolve base ref
+        id: base
         env:
-          INPUT_MODULE: ${{ inputs.module }}
+          INPUT_BASE: ${{ inputs.base }}
         run: |
-          # 轮换池：核心逻辑模块。薄封装（app_*、main、cli）和纯数据表不在内
-          # —— 变异它们得到的是「文案改了没人管」这类噪音。
-          modules=(
-            theme markdown cover protocol preflight health status render
-            article image_prep push wechat publish_steps export bundle
-            human_path illustrate layout_audit intake cards
-          )
-          week="$(date +%V)"; week=$((10#$week))
-          if [ -n "$INPUT_MODULE" ]; then
-            module="$INPUT_MODULE"
-            reason="手工指定"
-          else
-            module="${modules[$((week % ${#modules[@]}))]}"
-            reason="第 $week 周轮换"
+          base="${INPUT_BASE}"
+          if [ -z "$base" ]; then
+            base="$(git rev-list -1 --before='7 days ago' HEAD || true)"
           fi
-          echo "module=$module" >> "$GITHUB_OUTPUT"
-          echo "本周模块：$module（$reason）"
+          if [ -z "$base" ]; then
+            # 仓库比 7 天短（或浅克隆）时退回固定跨度。
+            base="$(git rev-parse HEAD~20 2>/dev/null || true)"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "比较基点：${base:-（无）}"
 
       - name: Run mutation testing
         id: mutants
         env:
-          MODULE: ${{ steps.pick.outputs.module }}
+          BASE: ${{ steps.base.outputs.base }}
+          MODULE: ${{ inputs.module }}
         run: |
+          args=(--install --lib --max-mutants 40)
+          if [ -n "$MODULE" ]; then
+            args+=(--module "$MODULE")
+          elif [ -n "$BASE" ]; then
+            args+=(--base "$BASE")
+          fi
           set +e
-          ./scripts/mutants.sh --install --lib --module "$MODULE" 2>&1 | tee mutants.log
+          ./scripts/mutants.sh "${args[@]}" 2>&1 | tee mutants.log
           status=${PIPESTATUS[0]}
           set -e
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          # 4 = 这个范围里没有变异体。单模块几乎不会发生，发生了说明模块选择逻辑坏了。
+          # 4 = 这一周没有 src 改动，没有可测的东西，不算失败。
           if [ "$status" -eq 4 ]; then
-            echo "::warning::模块 $MODULE 没有任何变异体，检查轮换池是否写错。"
+            echo "::notice::最近 7 天没有 src 代码改动，跳过。"
             exit 0
           fi
           exit "$status"
@@ -95,7 +107,9 @@ jobs:
         if: always()
         run: |
           {
-            echo "## 变异测试 · 本周模块 \`${{ steps.pick.outputs.module }}\`"
+            echo "## 变异测试 · 最近 7 天的改动"
+            echo
+            echo "比较基点：\`${{ steps.base.outputs.base }}\`"
             echo
             echo "覆盖率只说明代码被执行过；变异测试说明**改错了有没有测试会红**。"
             echo
@@ -124,7 +138,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-report-${{ steps.pick.outputs.module }}
+          name: mutants-report
           path: |
             mutants.log
             mutants.out/missed.txt

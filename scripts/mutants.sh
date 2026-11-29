@@ -22,6 +22,8 @@
 #   ./scripts/mutants.sh --list --module theme   # 只列出变异体，不跑
 #   ./scripts/mutants.sh --all               # 全量（100 小时以上，别轻易按）
 #   ./scripts/mutants.sh --lib --module cover    # 快速档：只跑单元测试
+#   ./scripts/mutants.sh --shard 0/4         # 只跑第 0 片（编号从 0 开始！）
+#   ./scripts/mutants.sh --max-mutants 20    # 超过 20 个就按周号自动分片
 #   ./scripts/mutants.sh --install           # 版本不符时先装（CI 用）
 #
 # 退出码：0 全被抓住 / 1 有存活（要看） / 2 用法错 / 3 工具版本不符 /
@@ -38,6 +40,8 @@ MODULE=""
 INSTALL=0
 LIST_ONLY=0
 TEST_SCOPE="full"
+SHARD=""
+MAX_MUTANTS=0
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 TIMEOUT_MULTIPLIER=""
 
@@ -49,6 +53,8 @@ while [ $# -gt 0 ]; do
     --module) MODULE="${2:?--module 需要参数}"; MODULE="${MODULE#src/}"; MODULE="${MODULE%.rs}"; shift ;;
     --list) LIST_ONLY=1 ;;
     --lib) TEST_SCOPE="lib" ;;
+    --shard) SHARD="${2:?--shard 需要 K/N}"; shift ;;
+    --max-mutants) MAX_MUTANTS="${2:?--max-mutants 需要数字}"; shift ;;
     --jobs|-j) JOBS="${2:?--jobs 需要参数}"; shift ;;
     --timeout-multiplier) TIMEOUT_MULTIPLIER="${2:?需要参数}"; shift ;;
     --install) INSTALL=1 ;;
@@ -177,6 +183,21 @@ seconds_each=100
 if [ "$TEST_SCOPE" = "lib" ]; then
   seconds_each=80
 fi
+# 单片上限：超过就按周号切一片。这一步是为了让「每周定时跑」的成本可预测——
+# 一周的改动可能是 40 个变异体，也可能是 400 个，不设上限的定时任务迟早超时。
+if [ -z "$SHARD" ] && [ "$MAX_MUTANTS" -gt 0 ] && [ "$mutant_count" -gt "$MAX_MUTANTS" ]; then
+  shards=$(( (mutant_count + MAX_MUTANTS - 1) / MAX_MUTANTS ))
+  # 分片编号从 0 开始：`--shard N/N` 是空片，`1/4` 会漏掉第一片（实测过）。
+  shard=$(( $(date +%V | sed 's/^0//') % shards ))
+  SHARD="${shard}/${shards}"
+  echo "变异体 ${mutant_count} 个 > 单片上限 ${MAX_MUTANTS}，本次只跑分片 ${SHARD}（按周号轮换）"
+  # 预估要按「这一片实际要跑几个」算，不能拿总数算——否则会报出几倍于实际的时长。
+  mutant_count=$(( (mutant_count + shards - 1) / shards ))
+fi
+if [ -n "$SHARD" ]; then
+  args+=(--shard "$SHARD")
+fi
+
 per_minute=$(( (mutant_count * seconds_each + 59) / 60 ))
 echo "变异体 ${mutant_count} 个，预计 ${per_minute} 分钟左右（首次跑要额外几分钟构建依赖；要中途停：Ctrl-C）"
 
