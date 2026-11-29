@@ -17,7 +17,7 @@
 
 > 两列都是 `init.rs` 抽出 `WizardIo` 之后的实测值，行覆盖完全相同、未覆盖行差 2 行（`cfg(target_os)` 覆盖差异）。
 
-行覆盖低于平均线的仍集中在浏览器编排层：`publish.rs` 33.17%（未覆盖 405 行）、`cdp.rs` 25.11%、`push_browser.rs` 25.54%、`ship.rs` 57.09%。其中 `cdp.rs` / `push_browser.rs` 按 `docs/BROWSER_AUTOMATION.md` 的规则不追求单测覆盖（要真 Chrome）；`publish.rs` 剩下的缺口几乎全在 `step_test`（人工 E2E 诊断，逐步骤 `wait_enter` + 截图 + `ask_ok`，结构性不可单测）与 `login` / `health` / `test_*`（要真 Chrome）。"纯逻辑被 I/O 缝死"这个判断已经连着验证四次：`publish_steps.rs` 抽出 `StepIo` 后 **13.58% → 87.01%**；`ship.rs` 把凭据 / 封面 / 落盘剪出单函数后 **24.05% → 57.09%**；`publish.rs` 把步骤序列变成 `configure_plan` 数据后 **12.68% → 33.17%**；`init.rs` 把 stdin 抽成 `WizardIo` 后 **26.46% → 95.36%**（剩下 23 行是真 stdin、写盘失败映射和两处 `panic!`）。四次都是同一个动作：不是补测试，是先把缝剪开。
+行覆盖低于平均线的仍集中在浏览器编排层：`publish.rs` 33.17%（未覆盖 405 行）、`cdp.rs` 25.11%、`push_browser.rs` 25.54%、`ship.rs` 57.09%。其中 `cdp.rs` / `push_browser.rs` 按 `docs/BROWSER_AUTOMATION.md` 的规则不追求单测覆盖（要真 Chrome）；`publish.rs` 剩下的缺口几乎全在 `step_test`（人工 E2E 诊断，逐步骤 `wait_enter` + 截图 + `ask_ok`，结构性不可单测）与 `login` / `health` / `test_*`（要真 Chrome）。"纯逻辑被 I/O 缝死"这个判断已经连着验证四次：`publish_steps.rs` 抽出 `StepIo` 后 **13.58% → 87.18%**；`ship.rs` 把凭据 / 封面 / 落盘剪出单函数后 **24.05% → 57.09%**；`publish.rs` 把步骤序列变成 `configure_plan` 数据后 **12.68% → 33.17%**；`init.rs` 把 stdin 抽成 `WizardIo` 后 **26.46% → 95.36%**（剩下 23 行是真 stdin、写盘失败映射和两处 `panic!`）。四次都是同一个动作：不是补测试，是先把缝剪开。
 
 > 下面「一句话结论」与「修复前后对比」两节是 **2026-10-29 那一轮**的快照，保留作历史记录（它记录的是从 72.0% 修到 74.2% 那次改造），不要拿其中的数字当今天的实测值。
 
