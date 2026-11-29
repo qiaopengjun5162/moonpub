@@ -1,0 +1,27 @@
+# 变异测试配置。跑法见 scripts/mutants.sh，理由见 docs/TEST_COVERAGE_ZH.md。
+#
+# 这里刻意保持极简：每加一条 exclude 都是在放弃一块监督，必须写清理由，
+# 并且只在「这个变异体本来就不该被抓住」时才加——不能因为「补测试太麻烦」。
+#
+# 键按字母序排列（pre-commit 的 taplo 钩子带 reorder_keys=true）。
+
+# src/property_tests.rs 里放的是属性测试本身：变异它等于「改考卷再判分」，
+# 只会得到「属性被自己改坏了」这类噪音，不反映产品代码有没有被测住。
+exclude_globs = ["src/property_tests.rs"]
+
+# 等价变异（改法不改变行为）才写在这里，一条一行理由。
+exclude_re = []
+
+# 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
+# 2.0 只给 28 秒，而变异测试是 N 路并行，每个 job 都在重编译 + 跑全量测试，
+# 实测 `image_prep::tests::huge_photo_is_shrunk_under_the_limit` 在 8 路并行下
+# 就要 22 秒。第一版只写了 multiplier = 2.0，结果 7 个**已经被属性测试抓住**的
+# 变异体被 SIGTERM 打断，误记成 Timeout——把「测试抓住了」错报成「测试不行」。
+# 倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定太紧」。
+minimum_test_timeout = 120.0
+
+# 项目约定用 nextest，不是 cargo test。
+test_tool = "nextest"
+
+# 相对基线的放宽倍数，与上面的下限配合使用（见那条注释）。
+timeout_multiplier = 3.0

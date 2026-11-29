@@ -1,0 +1,134 @@
+name: mutants
+
+# 变异测试：每周挑一个核心模块，问一次「把这里改错了，测试会红吗」。
+#
+# 为什么是「一个模块」而不是「每次 push」：
+#   一个变异体 = 一次重编译 + 一次全量测试，实测约 100 秒；一个模块通常几十个
+#   变异体，一小时上下。每次 push 都跑，最后一定被 continue-on-error 掉，
+#   那还不如不做。周更 + 单模块，量级才是可持续的。
+#
+# 为什么按周轮换：
+#   只测「本周改动」听着更贴题，但一周的改动可能是两三百个变异体（五个小时起），
+#   反而会把 job 撑爆。按周轮换模块，每周固定成本、范围确定，五个月滚一遍全部
+#   核心模块——这才是「持续巡检」能长期活下去的形态，而不是一次性的运动。
+#
+# 为什么让 job 红：存活变异体是「测试在假装覆盖」的硬证据，只写进 summary 没人看。
+# 等价变异（改法不改变行为）请在 .cargo/mutants.toml 的 exclude_re 里写理由，
+# 不要用 continue-on-error 把整条门禁关掉。
+
+on:
+  schedule:
+    # 每周一 02:17 UTC（与 daily-health 的 01:23 错开，避免抢同一台机器）
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      module:
+        description: "只测这个模块（留空 = 按周轮换）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    # 单模块 + --lib 实测一小时上下；给足余量，超时就是真出问题了。
+    timeout-minutes: 150
+    # 与 build.yml 同理：`.cargo/config.toml` 钉了 target-cpu=native，
+    # runner 的 CPU 代次不保证前后一致（2026-10-29 SIGILL 事故）。
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Pick module for this week
+        id: pick
+        env:
+          INPUT_MODULE: ${{ inputs.module }}
+        run: |
+          # 轮换池：核心逻辑模块。薄封装（app_*、main、cli）和纯数据表不在内
+          # —— 变异它们得到的是「文案改了没人管」这类噪音。
+          modules=(
+            theme markdown cover protocol preflight health status render
+            article image_prep push wechat publish_steps export bundle
+            human_path illustrate layout_audit intake cards
+          )
+          week="$(date +%V)"; week=$((10#$week))
+          if [ -n "$INPUT_MODULE" ]; then
+            module="$INPUT_MODULE"
+            reason="手工指定"
+          else
+            module="${modules[$((week % ${#modules[@]}))]}"
+            reason="第 $week 周轮换"
+          fi
+          echo "module=$module" >> "$GITHUB_OUTPUT"
+          echo "本周模块：$module（$reason）"
+
+      - name: Run mutation testing
+        id: mutants
+        env:
+          MODULE: ${{ steps.pick.outputs.module }}
+        run: |
+          set +e
+          ./scripts/mutants.sh --install --lib --module "$MODULE" 2>&1 | tee mutants.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          # 4 = 这个范围里没有变异体。单模块几乎不会发生，发生了说明模块选择逻辑坏了。
+          if [ "$status" -eq 4 ]; then
+            echo "::warning::模块 $MODULE 没有任何变异体，检查轮换池是否写错。"
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## 变异测试 · 本周模块 \`${{ steps.pick.outputs.module }}\`"
+            echo
+            echo "覆盖率只说明代码被执行过；变异测试说明**改错了有没有测试会红**。"
+            echo
+            if [ -f mutants.out/outcomes.json ]; then
+              for kind in caught missed timeout unviable; do
+                n=0
+                [ -f "mutants.out/$kind.txt" ] && n="$(wc -l < "mutants.out/$kind.txt" | tr -d ' ')"
+                echo "- $kind: $n"
+              done
+              echo
+              if [ -s mutants.out/missed.txt ]; then
+                echo "### 存活的变异体（这些行的改动没有任何测试会红）"
+                echo '```'
+                cat mutants.out/missed.txt
+                echo '```'
+                echo
+                echo "处理方式：值得测的补测试（断言看具体值/边界，别只看 \`is_some()\`）；"
+                echo "等价变异写进 \`.cargo/mutants.toml\` 的 \`exclude_re\` 并注明理由。"
+              fi
+            else
+              echo "没有产出报告，见 job 日志。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-report-${{ steps.pick.outputs.module }}
+          path: |
+            mutants.log
+            mutants.out/missed.txt
+            mutants.out/caught.txt
+            mutants.out/timeout.txt
+          if-no-files-found: warn
+          retention-days: 30

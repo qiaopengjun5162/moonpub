@@ -9,10 +9,10 @@
 
 | 指标 | 本机 macOS | CI（Ubuntu） |
 | --- | --- | --- |
-| **行覆盖（Lines，门禁卡这列）** | **85.34%**（30377 行，未覆盖 4453） | 同左（CI 跑同一个 `coverage.sh`） |
-| 区域覆盖（Regions） | 83.12% | 同左 |
+| **行覆盖（Lines，门禁卡这列）** | **85.33%**（30377 行，未覆盖 4457） | 同左（CI 跑同一个 `coverage.sh`） |
+| 区域覆盖（Regions） | 83.10% | 同左 |
 | 函数覆盖（Functions） | 82.86% | 同左 |
-| 测试数 | **1188 passed** | 1188 passed |
+| 测试数 | **1194 passed** | 1194 passed |
 | 门禁下限 | 78%（`COVERAGE_FLOOR`，可用环境变量覆盖） | 同左 |
 
 > 两列都是 `init.rs` 抽出 `WizardIo` 之后的实测值，行覆盖完全相同、未覆盖行差 2 行（`cfg(target_os)` 覆盖差异）。
@@ -125,7 +125,7 @@ moonpub test-yulan --to <wxid>  # 预览发送
 
 ## 门槛策略
 
-`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.34%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
+`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.33%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
 
 - 只升不降：覆盖率涨了就抬高 `COVERAGE_FLOOR`。
 - 不许为了让红灯变绿而下调门槛；真要下调必须在 PR 里说明原因。
@@ -144,6 +144,58 @@ let request = &mock.wait_for(1)[0];          // 断言真实发出的请求
 assert_eq!(request.path(), "/cgi-bin/some/endpoint");
 assert!(request.body_text().contains("expected"));
 ```
+
+## 变异测试：覆盖率买不到的那部分
+
+覆盖率回答「这行执行过吗」，**变异测试**回答「这行改错了会有人发现吗」。两者差得远：
+
+```rust
+// 行覆盖率 100%，变异测试 0% —— 这段代码没有任何测试在管
+fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
+```
+
+`assert!(true)`、只测 happy path、断言写成 `is_some()` 而不看值——都会让覆盖率漂亮地绿着。变异测试把这类假覆盖暴露出来：它把 `==` 改 `!=`、`+` 改 `-`、返回值换成 `String::new()`，再跑一遍测试。红 = 抓住，绿 = 存活，存活即「这段逻辑没有任何断言在管」。
+
+### 怎么跑
+
+```bash
+./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（默认）
+./scripts/mutants.sh --module cover      # 只测一个模块
+./scripts/mutants.sh --lib --module cover    # 快速档：只跑单元测试（测试阶段快 7 倍）
+./scripts/mutants.sh --list --module theme   # 只列变异体，不跑
+./scripts/mutants.sh --all               # 全量（约 4200 个变异体，100 小时以上）
+```
+
+退出码：`0` 全被抓住 / `1` 有存活（要看） / `2` 用法错 / `3` 工具版本不符 / `4` 没有可测改动 / `5` 工具自身失败。
+
+### 为什么不做成全量门禁（实测成本）
+
+一个变异体 = 一次重编译 + 一次全量测试，本机实测**约 100 秒/个**（构建占大头：链接 8 个测试二进制，测试本身只占 30-60 秒）。于是：
+
+| 范围 | 变异体数 | 实测耗时 |
+|---|---|---|
+| 单模块（`--module human_path`） | 6 | 18 分钟 |
+| 单模块（`--module timefmt`） | 74 | 2 小时量级 |
+| 全项目（`--all`） | 约 4200 | **100 小时以上** |
+
+而且**加 `-j` 不会变快**：4-6 路并行会把这台机器打满，每个变异体的构建和测试都同比变慢，wall time 约等于串行。这决定了它只能是「定向抽查」的工具，不是每个提交都跑的覆盖率式门禁。
+
+- **日常**：`./scripts/mutants.sh`（改动行），改完核心逻辑跑一次；
+- **每周**：`.github/workflows/mutants.yml` 按周轮换一个核心模块（`--lib`），存活就红，五个月滚一遍全部核心模块；
+- **季度**：`--all` 做大盘点——那是天级投入，别随手按。
+
+### 存活了怎么办
+
+先判断这个变异体**值得不值得测**：
+
+- 值得 → 补测试，断言改成看具体值/边界，而不是看 `is_some()`；
+- 不值得（等价变异：改法不改变行为，比如日志文案）→ 在 `.cargo/mutants.toml` 的 `exclude_re` 里加正则 + 写理由。
+
+**不要**用 `continue-on-error` 或整体 exclude 换绿灯——那等于把这条门禁也变成「假装覆盖」。
+
+### 一个实测坑：并行度会把「抓住」误报成「超时」
+
+第一版配置 `timeout_multiplier = 2.0` + 8 路并行，结果 74 个变异体里 7 个记成 `Timeout`——实际是属性测试当场抓住了它们，但整套测试在跑完前被 SIGTERM 打断（`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 一条在 8 路并行下从 6 秒涨到 22 秒）。现在 `jobs ≤ 4`，且 `timeout_multiplier = 3.0` **配合** `minimum_test_timeout = 120`：倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定得太紧」。
 
 ## 复现命令
 

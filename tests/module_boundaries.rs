@@ -1,0 +1,409 @@
+//! 架构边界：谁能看见谁，写死在测试里，不靠记忆和自觉。
+//!
+//! Rust 只能拦住**循环**依赖，拦不住**方向**错误：`theme` 里 `use crate::ship`
+//! 完全编译得过，评审时也只是一行 import，看着人畜无害，实际把「一张色卡」
+//! 变成了「必须连着整个发布流程才能编译」。这类退化单次影响很小，攒三个月
+//! 就没人说得清分层在哪了。
+//!
+//! 这里在源码文本上做一次极轻量的扫描，把三条底线钉住：
+//!
+//! 1. 底座不许反向依赖上层（`theme` 零依赖、`error` 不认识网络栈、
+//!    `markdown` / `cover` 不认识推送与发布）；
+//! 2. 命令层（`app*`）只许被命令层依赖，任何其它模块都不许 import 它；
+//! 3. 规则本身不许烂掉——引用的模块必须真实存在，扫描器必须真的扫到东西。
+//!
+//! 第 3 条是这类「文本扫描测试」最容易出的假象：规则写错名字、目录改名、
+//! 扫描器切注释切过头，测试都会安静地绿着，什么都守不住。所以这里同时断言
+//! 扫描结果的**下界**和几条已知边的存在。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 一条边界规则：`module` 不许依赖 `forbidden` 里的任何一个顶层模块。
+struct Rule {
+    module: &'static str,
+    forbidden: &'static [&'static str],
+    why: &'static str,
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        module: "error",
+        forbidden: &[
+            "ai",
+            "app",
+            "cdp",
+            "cover",
+            "markdown",
+            "publish",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "wechat",
+        ],
+        why: "错误类型在依赖图最底层（三十多个模块用它），它一反向依赖就等于把网络栈拖进所有人",
+    },
+    Rule {
+        module: "markdown",
+        forbidden: &[
+            "app",
+            "cdp",
+            "cover",
+            "protocol",
+            "publish",
+            "push",
+            "push_browser",
+            "ship",
+            "status",
+            "wechat",
+        ],
+        why: "正文渲染只该认识排版与主题，不该知道封面、推送、发布长什么样",
+    },
+    Rule {
+        module: "cover",
+        forbidden: &[
+            "app",
+            "cdp",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "ship",
+            "status",
+            "wechat",
+        ],
+        why: "封面是一张图，不该知道发布流程；`ship` 反过来依赖 `cover`，方向一反就是环",
+    },
+    Rule {
+        module: "wechat",
+        forbidden: &[
+            "app",
+            "cdp",
+            "cover",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+        ],
+        why: "公众号 API 客户端在发布流程之下，上层编排不该被它反过来看见",
+    },
+    Rule {
+        module: "protocol",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "cli",
+        ],
+        why: "对外输出契约不许反向依赖命令层，否则 JSON 结构会跟着 CLI 解析器一起漂",
+    },
+    Rule {
+        module: "status",
+        forbidden: &["app", "publish", "publish_steps", "push", "ship"],
+        why: "状态台账是记账层，只记事实，不调流程",
+    },
+];
+
+/// 底座模块：它们是别人的地基，自己不许踩任何东西。
+///
+/// `theme` 是色卡、`html` 是标签片段、`json_util` 是字段读取——三者都是
+/// 「纯数据到纯数据」，一旦开始 import 业务模块，就说明抽象位置放错了。
+const LEAVES: &[&str] = &["theme", "html", "json_util"];
+
+/// 命令层：只许被同类依赖。
+const APP_LAYER: &[&str] = &[
+    "app",
+    "app_article_commands",
+    "app_draft_follow_up",
+    "app_publish_commands",
+    "app_support",
+];
+
+fn src_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// `src/cover/mod.rs` → `cover`，`src/app_support.rs` → `app_support`。
+fn top_level_module(path: &Path) -> String {
+    let rel = path.strip_prefix(src_root()).expect("file under src/");
+    let mut parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let last = parts.pop().expect("file name");
+    let stem = last.strip_suffix(".rs").expect("rs file");
+    if stem != "mod" {
+        parts.push(stem.to_string());
+    }
+    parts.remove(0)
+}
+
+/// 去掉测试模块、行注释与块注释后的源码。行号保持原样（用等长空格替换），
+/// 这样报错能指回真实位置。
+fn code_only(source: &str) -> String {
+    let source = match source.rfind("\n#[cfg(test)]") {
+        Some(idx) => &source[..idx],
+        None => source,
+    };
+
+    let bytes: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest: String = bytes[i..].iter().take(2).collect();
+        if rest == "//" {
+            while i < bytes.len() && bytes[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if rest == "/*" {
+            let mut depth = 1_usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                let pair: String = bytes[i..].iter().take(2).collect();
+                if pair == "*/" {
+                    depth -= 1;
+                    i += 2;
+                } else if pair == "/*" {
+                    depth += 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == '\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 这个文件依赖了哪些顶层模块（不含自身）。
+fn dependencies(path: &Path) -> BTreeSet<String> {
+    let source =
+        fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let code = code_only(&source);
+    let own = top_level_module(path);
+    let mut deps = BTreeSet::new();
+    for (idx, _) in code.match_indices("crate::") {
+        // 跳过 `crate::` 之后紧跟的非标识符（例如注释残留）。
+        let tail = &code[idx + "crate::".len()..];
+        let name: String = tail
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .collect();
+        if name.is_empty() || name == own {
+            continue;
+        }
+        deps.insert(name);
+    }
+    deps
+}
+
+fn line_of(code: &str, idx: usize) -> usize {
+    code[..idx].matches('\n').count() + 1
+}
+
+fn scan() -> Vec<(PathBuf, BTreeSet<String>)> {
+    let mut files = Vec::new();
+    rs_files(&src_root(), &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            let deps = dependencies(&p);
+            (p, deps)
+        })
+        .collect()
+}
+
+#[test]
+fn no_module_depends_on_a_layer_it_must_not_see() {
+    let mut violations = Vec::new();
+    for (path, deps) in scan() {
+        let own = top_level_module(&path);
+        for rule in RULES {
+            if rule.module != own {
+                continue;
+            }
+            for dep in &deps {
+                if rule.forbidden.contains(&dep.as_str()) {
+                    violations.push(format!(
+                        "{}: `{own}` 依赖了 `{dep}` —— {}",
+                        path.display(),
+                        rule.why
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "架构边界被打破（{} 处）：\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn base_modules_stay_leaf() {
+    let mut violations = Vec::new();
+    for (path, deps) in scan() {
+        let own = top_level_module(&path);
+        if !LEAVES.contains(&own.as_str()) {
+            continue;
+        }
+        if !deps.is_empty() {
+            violations.push(format!(
+                "{}: `{own}` 是纯数据层，不该依赖 {:?}",
+                path.display(),
+                deps
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "底座模块开始踩业务了：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn only_the_command_layer_depends_on_the_command_layer() {
+    let mut violations = Vec::new();
+    for (path, deps) in scan() {
+        let own = top_level_module(&path);
+        for dep in &deps {
+            if APP_LAYER.contains(&dep.as_str()) && !APP_LAYER.contains(&own.as_str()) {
+                violations.push(format!(
+                    "{}: `{own}` 依赖了命令层 `{dep}`（命令层只在 `app` 内部自相依赖）",
+                    path.display()
+                ));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// 规则自身不许烂掉：写的模块名必须真的存在，否则那条规则永远为真、守不住任何东西。
+#[test]
+fn every_rule_names_a_module_that_exists() {
+    let mut files = Vec::new();
+    rs_files(&src_root(), &mut files);
+    let existing: BTreeSet<String> = files.iter().map(|p| top_level_module(p)).collect();
+
+    let mut missing = Vec::new();
+    for rule in RULES {
+        if !existing.contains(rule.module) {
+            missing.push(format!("规则引用了不存在的模块 `{}`", rule.module));
+        }
+        for dep in rule.forbidden {
+            if !existing.contains(*dep) {
+                missing.push(format!(
+                    "规则 `{}` 的禁用项 `{dep}` 不存在（改名了？这条规则现在无效）",
+                    rule.module
+                ));
+            }
+        }
+    }
+    for leaf in LEAVES {
+        if !existing.contains(*leaf) {
+            missing.push(format!("底座清单里的 `{leaf}` 不存在"));
+        }
+    }
+    for app in APP_LAYER {
+        if !existing.contains(*app) {
+            missing.push(format!("命令层清单里的 `{app}` 不存在"));
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+/// 扫描器自检：它必须真的扫到东西。
+///
+/// 切注释切过头、目录结构变了、`crate::` 换成 `super::`——任何一种都会让上面
+/// 三条测试变成恒真。这里用「边的总数下界 + 几条已知边」把扫描器本身钉住，
+/// 免得一整组边界检查安静地失效。
+#[test]
+fn the_scanner_actually_sees_dependencies() {
+    let all = scan();
+    let mut edges = BTreeMap::new();
+    let mut total = 0_usize;
+    for (path, deps) in &all {
+        let own = top_level_module(path);
+        for dep in deps {
+            total += 1;
+            edges.insert(format!("{own}->{dep}"), path.clone());
+        }
+    }
+
+    assert!(
+        all.len() >= 70,
+        "只扫到 {} 个源文件，目录结构或扩展名判断出问题了",
+        all.len()
+    );
+    assert!(
+        total >= 120,
+        "只扫到 {total} 条依赖边，扫描器可能切掉了真实代码"
+    );
+    for known in [
+        "render->markdown",
+        "cover->theme",
+        "ship->push",
+        "app->status",
+        "protocol->theme",
+    ] {
+        assert!(
+            edges.contains_key(known),
+            "已知依赖边 `{known}` 没扫到，说明扫描器漏读了这个方向的依赖"
+        );
+    }
+}
+
+/// 报错信息里带行号，是给人看的：一眼能找到改哪一行。
+#[test]
+fn violations_point_at_a_real_line() {
+    let code = code_only("fn a() {}\n\nuse crate::ship;\n");
+    let idx = code.find("crate::ship").expect("依赖仍在代码里");
+    assert_eq!(line_of(&code, idx), 3);
+
+    let commented = code_only("// use crate::ship;\nfn b() {}\n");
+    assert!(
+        !commented.contains("crate::ship"),
+        "行注释里的 import 不算依赖"
+    );
+
+    let block = code_only("/* use crate::push;\n use crate::ship; */\nfn c() {}\n");
+    assert!(!block.contains("crate::"), "块注释里的 import 不算依赖");
+
+    let tests = code_only("fn d() {}\n#[cfg(test)]\nmod tests { use crate::cover; }\n");
+    assert!(
+        !tests.contains("crate::cover"),
+        "测试模块里的 import 不算架构依赖"
+    );
+}

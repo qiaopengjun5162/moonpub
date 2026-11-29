@@ -41,3 +41,6 @@ docs/*.html
 
 # Lean build artifacts (verification/lean/ is a decision record, not part of the build)
 /verification/lean/.lake/
+
+# Mutation-testing report (scripts/mutants.sh); rebuilt on demand, machine-specific
+/mutants.out/
