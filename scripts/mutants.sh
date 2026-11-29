@@ -141,7 +141,10 @@ case "$MODE" in
         echo "基点 \`$BASE\` 不存在；先 git fetch，或用 --base <ref> 指定。" >&2
         exit 2
       fi
-      diff_file="$(mktemp -t moonpub-mutants-diff)"
+      # 不用 `mktemp -t name`：GNU coreutils 的 -t 要求模板里至少有 3 个 X，
+      # 写成 `-t moonpub-mutants-diff` 在 ubuntu runner 上直接报
+      # 「too few X's in template」——macOS 的 BSD 版则照常工作，本地测不出来。
+      diff_file="$(mktemp "${TMPDIR:-/tmp}/moonpub-mutants-diff.XXXXXX")"
       trap 'rm -f "$diff_file"' EXIT
       git diff --no-color --unified=0 "$BASE" HEAD -- 'src/*.rs' 'src/**/*.rs' >"$diff_file"
       if [ ! -s "$diff_file" ]; then
