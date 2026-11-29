@@ -156,8 +156,12 @@ moonpub cards <article.md>            把文章拆成小红书式竖版卡片
 - `layout-recipes` 覆盖生活随笔、安静开场、口述随记、合集开篇、记忆手记、
   照片故事、日更贴图、读书笔记、技术长文、AI 工程笔记、系统设计评审、
   带来源索引的日报和透明信源简报；同时返回主题分组，方便做主题选择器。
+  推荐位**不含被禁用的黄色系主题**（判据在 `src/theme.rs`），封面风格清单后
+  会单列一行「⚠ 偏黄（不推荐）: editorial / warm / serif」。
 - `cover` 风格解析顺序：`--style` > frontmatter `cover_style` > `theme` >
-  `editorial`；`ship` 走同一条链，两处渲染结果一致。
+  `editorial`；`ship` 走同一条链，两处渲染结果一致。若风格是从 `theme` 推导
+  或落到默认 `editorial`、且结果属于偏黄色系，两条命令都会在 **stderr** 打一行
+  提示（stdout 契约不变）；显式写了 `--style` / `cover_style` 则不提示。
 - `preview` 是本地 HTML 预览，不是微信公众号后台预览发送。
 - `render` 与 `cover` 的 flag 写在 `<article.md>` 前后都行
   （`cover --style dark a.md` 等价于 `cover a.md --style dark`）；未知 flag、

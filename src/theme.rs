@@ -731,6 +731,35 @@ impl Theme {
     }
 }
 
+/// 用户 2026-11-22 明确否决的色系（暖橙 / 琥珀 / 米黄底，色相 30°–75°）。
+///
+/// 这份清单不只服务安装向导。它现在是「禁用黄色」这条红线的唯一来源：
+/// 向导菜单拿它标「偏黄」，`moonpub layout-recipes` 的推荐组合拿它做过滤，
+/// `cover` 拿它判断封面是否被静默换成了暖米褐。此前三处各写一份（菜单常量、
+/// `docs/LAYOUT_RECIPES_ZH.md` 的散文、发布 SKILL），改一处漏两处——
+/// 结果就是 CLI 一边说「禁用黄色」，一边把 `gallery` / `paper` 当首选推出去。
+///
+/// `zen` 是米白底 + 橄榄，属「慎用」，一并列进来（宁严不宽）。
+pub const YELLOWISH_THEMES: &[&str] = &[
+    "warm",
+    "paper",
+    "sunset",
+    "newsletter",
+    "editorial",
+    "letter",
+    "gallery",
+    "fieldnote",
+    "zen",
+];
+
+/// 主题名是否落在被否决的色系里。
+///
+/// 未知名字返回 `false`：这里只管配色判断，拼错的名字由
+/// [`Theme::is_known_name`] 负责拦——两件事混在一起会变成「打错字也算违规」。
+pub fn is_yellowish_theme(name: &str) -> bool {
+    YELLOWISH_THEMES.contains(&name)
+}
+
 /// 解析 `#rgb` / `#rrggbb` / `#rrggbbaa` 形式的颜色为 RGB 三元组。
 fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim().trim_start_matches('#');
@@ -976,5 +1005,61 @@ mod tests {
         assert_eq!(super::parse_hex_rgb("#fff"), Some((255, 255, 255)));
         assert_eq!(super::parse_hex_rgb("#0b1020"), Some((11, 16, 32)));
         assert_eq!(super::parse_hex_rgb("nope"), None);
+    }
+
+    /// 文档示例是用户直接抄的：抄到一个被禁主题，等于红线只写在散文里。
+    ///
+    /// 只看两处**可执行**的推荐位——`推荐主题：` 行里的反引号名字，以及
+    /// frontmatter 示例里的 `theme:` 值。正文叙述不看：红线说明段本身必须能
+    /// 写出这些名字，否则没法讲清禁了什么。
+    #[test]
+    fn layout_recipes_doc_never_suggests_a_disabled_theme() {
+        use super::{Theme, is_yellowish_theme};
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/LAYOUT_RECIPES_ZH.md");
+        let doc = std::fs::read_to_string(&path).expect("读取排版配方文档");
+
+        let mut offenders = Vec::new();
+        let mut seen = 0usize;
+        for (idx, line) in doc.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("推荐主题：") {
+                for name in backticked(rest) {
+                    seen += 1;
+                    if is_yellowish_theme(name) {
+                        offenders.push(format!("{line_no}: 推荐主题 {name}"));
+                    } else if !Theme::is_known_name(name) {
+                        offenders.push(format!("{line_no}: 推荐主题 {name} 不是已注册主题"));
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("theme:") {
+                let name = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                if name.is_empty() {
+                    continue;
+                }
+                seen += 1;
+                if is_yellowish_theme(name) {
+                    offenders.push(format!("{line_no}: theme 示例 {name}"));
+                }
+            }
+        }
+
+        assert!(seen >= 20, "只扫到 {seen} 处推荐位，解析规则可能失效");
+        assert!(
+            offenders.is_empty(),
+            "docs/LAYOUT_RECIPES_ZH.md 仍在推荐被禁（偏黄）主题：\n  {}",
+            offenders.join("\n  ")
+        );
+    }
+
+    /// 取出 `text` 里每一对反引号之间的内容。
+    fn backticked(text: &str) -> Vec<&str> {
+        text.split('`').skip(1).step_by(2).collect()
     }
 }

@@ -1115,7 +1115,7 @@ mod tests {
         assert!(output.contains(r#""theme_groups""#));
         assert!(output.contains(r#""theme_spotlights""#));
         assert!(output.contains(r#""id":"life-essay""#));
-        assert!(output.contains(r#""themes":["mist","letter","forest"]"#));
+        assert!(output.contains(r#""themes":["mist","porcelain","forest"]"#));
         assert!(output.contains(r#""cover_styles":["editorial","swiss","swiss-dark""#));
         assert!(!output.contains("{\"output\":"));
 

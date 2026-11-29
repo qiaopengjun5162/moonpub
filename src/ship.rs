@@ -85,6 +85,7 @@ pub fn ship_article(
             author: &author,
             style_name,
             parsed_style,
+            style_origin: cover::style_origin(style, &front),
         };
         if parsed_style == cover::CoverStyle::AiArt {
             ai_art_cover(&inputs, &mut cfg, &mut results)?;
@@ -154,6 +155,9 @@ struct CoverInputs<'a> {
     author: &'a str,
     style_name: &'a str,
     parsed_style: cover::CoverStyle,
+    /// 风格来自哪里（命令行 / cover_style / theme / 默认）。用来判断
+    /// 「封面配色变黄」该不该开口：只有用户没点名时才提示。
+    style_origin: cover::StyleOrigin,
 }
 
 /// AI 封面分支：直接产出 PNG，没有 HTML，因此 thumb 必须在这里传。
@@ -220,6 +224,11 @@ fn html_cover(
         style_fallback_warning(&cover.html_path, inputs.parsed_style, inputs.style_name)
     {
         eprintln!("{warning}");
+    }
+    if let Some(hint) =
+        cover::implicit_yellow_hint(inputs.style_origin, inputs.style_name, inputs.parsed_style)
+    {
+        eprintln!("{hint}");
     }
 
     let cover_png = cover::cover_png_path(inputs.art_path);

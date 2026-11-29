@@ -124,6 +124,19 @@ pub(crate) fn run_cover_command(
         return Err(cover::unknown_style_error(name));
     }
     let (_, style) = cover::resolve_style(command.style, &front);
+    // 没点名封面风格时，`theme` 会顺带决定封面；两套名字只是部分重合，
+    // 落在封面风格表之外就回落到 `editorial`（暖米褐）。这条提示只在
+    // 「用户没选、封面却变黄」时出现，显式 `--style warm` 不啰嗦。
+    if let Some(hint) = cover::implicit_yellow_hint(
+        cover::style_origin(command.style, &front),
+        command
+            .style
+            .or(front.theme.as_deref())
+            .unwrap_or("editorial"),
+        style,
+    ) {
+        eprintln!("{hint}");
+    }
 
     if style == cover::CoverStyle::AiArt {
         let provider = cfg

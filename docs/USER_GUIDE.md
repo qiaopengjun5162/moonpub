@@ -208,7 +208,7 @@ moonpub ship Articles/drafts/写一篇关于活着-的读书笔记.md
 
 飞书链路默认推荐保守模式：先到“可编辑草稿 + 本地预览”，也就是 `intake feishu ... --draft --preview`。只有你显式加 `--push` 时，才会继续执行等价于 `push --render` 的快速路径，把内容推进到微信草稿。
 
-飞书秒记生成草稿时，会优先按 `spoken-note` 口述随记配方组织内容：`theme: letter`，并尽量使用 `intro`、`letter-card`、`summary`、`closing-card`。这条路径更适合保留口语感和现场感，而不是把随口记录强行拔高成长篇观点文。
+飞书秒记生成草稿时，会优先按 `spoken-note` 口述随记配方组织内容：`theme: mist`，并尽量使用 `intro`、`letter-card`、`summary`、`closing-card`。这条路径更适合保留口语感和现场感，而不是把随口记录强行拔高成长篇观点文。
 
 2026-07-01 已做过一次真实链路验证，不只是单元测试：
 
@@ -401,14 +401,14 @@ tags: [标签1, 标签2]
 **正文主题**：在 `moonpub.toml` 的 `[wechat].theme` 或文章 frontmatter 里设置 `theme`：
 
 ```yaml
-theme: paper
+theme: classic
 ```
 
 当前可选：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
 
 其中 `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox` 是移植自经典代码编辑器的深色配色方案，适合技术随笔、极客表达和代码密集型文章；因为是深色底，长文请先在手机上预览确认阅读舒适度。
 
-生活合集、照片记录和私人随笔可以优先试 `moonlit` / `fieldnote` / `porcelain`：`moonlit` 更适合「闲月隐林」这类克制开篇，`fieldnote` 更适合照片和散步留档，`porcelain` 更适合清爽慢读。照片多的时候，可以用 `:::meta-strip` 先交代日期地点，再用 `:::photo-grid` 放两列照片组。
+生活合集、照片记录和私人随笔可以优先试 `moonlit` / `forest` / `porcelain`：`moonlit` 更适合「闲月隐林」这类克制开篇，`forest` 更适合照片和散步留档，`porcelain` 更适合清爽慢读。照片多的时候，可以用 `:::meta-strip` 先交代日期地点，再用 `:::photo-grid` 放两列照片组。
 
 技术文章默认用 `geek` 会更稳妥；如果想要“极客黑”的终端感，可以把正文设为 `theme: geek-black`，封面命令用 `--style geek-black`。系统设计或协议说明可以试 `blueprint`，AI 工程实验和 Agent 工作流可以试 `ai-lab`。
 

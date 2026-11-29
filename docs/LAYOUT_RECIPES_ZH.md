@@ -6,7 +6,13 @@
 
 如果你只是想快速决定“这篇文章看起来应该像什么”，先按下面选，不用先读完整配方：
 
-> ⚠️ **配色红线优先于下表**（用户 2026-11-22 明确要求）：`newsletter` / `paper` / `gallery` / `editorial` / `letter` / `fieldnote` / `warm` / `sunset` 是黄色 / 琥珀 / 米黄系，**禁用**。下表「推荐主题」列里出现它们的位置，改用 `mist` / `porcelain` / `notebook` / `academic` / `mono`。`blueprint` 也不再是技术文默认（用户两次表示不喜欢），技术教程固定 `mist` 正文 + `geek-black` 封面。
+> ⚠️ **配色红线（用户 2026-11-22 明确要求，至今有效）**：`warm` / `paper` / `sunset` / `newsletter` / `editorial` / `letter` / `gallery` / `fieldnote` / `zen` 是黄色 / 琥珀 / 米黄系，**禁用**。
+>
+> 下表与后面所有配方**已经按这条红线替换过**，可以直接抄，不需要你自己再做一次替换。清单常量只有一份，在 `src/theme.rs`（`YELLOWISH_THEMES`）：安装向导拿它标「偏黄」，`moonpub layout-recipes` 打印的是过滤后的数据，还有一条测试守着「推荐里不许出现它们」。
+>
+> 另需注意 `theme:`（正文主题）和 `cover_style:`（封面风格）是**两套名字**：`notebook` / `mist` 这类正文主题**没有**同名封面风格，只写 `theme:` 时封面会静默回落到 `editorial`（暖米褐——正是被禁的那一套）。`cover` / `ship` 现在遇到这种静默回退会当场提醒一句。
+>
+> `blueprint` 也不再是技术文默认（用户两次表示不喜欢），技术教程固定 `mist` 正文 + `geek-black` 封面。
 
 | 文章类型 | 推荐主题 | 封面 style | 适合场景 |
 |----------|----------|------------|----------|
@@ -14,12 +20,12 @@
 | 极客黑工程文章 | `geek-black` | `geek-black` | AI / Rust / Web3 / 终端感项目复盘 |
 | 系统设计 / 协议说明 | `blueprint` | `blueprint` | 架构边界、模块拆分、协议设计、方案评审 |
 | AI 工程实验 | `ai-lab` | `ai-lab` | Agent 工作流、模型评测、提示词系统、AI 产品工程 |
-| 生活随笔 / 慢读 | `mist` / `letter` / `porcelain` | `literary` | 日常记录、散步口述、私人表达 |
-| 照片留档 | `gallery` / `fieldnote` | `forest` | 多张照片、旅行碎片、相册记忆 |
-| 日更贴图 / 图文贴片 | `gallery` / `fieldnote` / `newsletter` | `forest` | 每天一组图、平台贴图流、轻量更新 |
-| 读书笔记 / 研究 | `paper` / `classic` / `academic` | `serif` | 书摘、结构化论证、长文阅读 |
-| 日报周报 / 信息流 | `newsletter` / `notebook` / `editorial` | `workflow` | AI/Web3 日报、资料索引、链接合集 |
-| 透明信源简报 | `newsletter` / `notebook` / `academic` | `workflow` | 官方 release 汇总、多源候选精编、每条消息保留来源 |
+| 生活随笔 / 慢读 | `mist` / `porcelain` / `moonlit` | `literary` | 日常记录、散步口述、私人表达 |
+| 照片留档 | `porcelain` / `forest` / `mist` | `forest` | 多张照片、旅行碎片、相册记忆 |
+| 日更贴图 / 图文贴片 | `porcelain` / `mono` / `notebook` | `forest` | 每天一组图、平台贴图流、轻量更新 |
+| 读书笔记 / 研究 | `classic` / `academic` / `magazine` | `literary` | 书摘、结构化论证、长文阅读 |
+| 日报周报 / 信息流 | `notebook` / `mono` / `academic` | `workflow` | AI/Web3 日报、资料索引、链接合集 |
+| 透明信源简报 | `notebook` / `academic` / `mono` | `workflow` | 官方 release 汇总、多源候选精编、每条消息保留来源 |
 
 命令行里也能看同一份选型数据：
 
@@ -32,7 +38,7 @@ moonpub --json layout-recipes
 
 适合「闲月隐林」这类日常、散步、跑步、心绪记录。
 
-推荐主题：`mist` / `letter` / `forest`
+推荐主题：`mist` / `porcelain` / `forest`
 
 推荐结构：
 
@@ -77,13 +83,13 @@ label: 慢慢来
 
 适合同一天多张照片、跑步风景、旅行碎片、生活留档。
 
-推荐主题：`gallery` / `mist` / `warm`
+推荐主题：`porcelain` / `mist` / `forest`
 
 推荐结构：
 
 ```markdown
 ---
-theme: gallery
+theme: porcelain
 ---
 
 :::intro
@@ -111,7 +117,7 @@ place: 河边小路
 
 适合「闲月隐林」这类合集第一篇，重点是交代名字、边界、心境和以后怎么写。它比 `collection-opener` 更克制，颜色也更低饱和。
 
-推荐主题：`moonlit` / `porcelain` / `letter`
+推荐主题：`moonlit` / `porcelain` / `mist`
 
 推荐结构：
 
@@ -151,13 +157,13 @@ label: 入林
 
 适合同一天的几张照片、散步或跑步后的生活片段。原则是实事求是，不替照片编故事，也不把日常过度拔高。
 
-推荐主题：`fieldnote` / `gallery` / `porcelain`
+推荐主题：`porcelain` / `forest` / `mist`
 
 推荐结构：
 
 ```markdown
 ---
-theme: fieldnote
+theme: porcelain
 ---
 
 :::meta-strip
@@ -193,13 +199,13 @@ label: 留档
 
 适合每天一组图文贴片、平台贴图流、轻量更新。原则是“先留住当天的图和一句话”，不要为了日更把照片硬拔成宏大文章。
 
-推荐主题：`gallery` / `fieldnote` / `newsletter`
+推荐主题：`porcelain` / `mono` / `notebook`
 
 推荐结构：
 
 ```markdown
 ---
-theme: gallery
+theme: porcelain
 ---
 
 :::meta-strip
@@ -228,13 +234,13 @@ mood: 先留一组
 
 适合飞书妙记、散步录音、跑步后随口复盘、碎片想法整理成一篇可读文章。
 
-推荐主题：`letter` / `mist` / `notebook`
+推荐主题：`mist` / `notebook` / `classic`
 
 推荐结构：
 
 ```markdown
 ---
-theme: letter
+theme: mist
 ---
 
 :::meta-strip
@@ -274,13 +280,13 @@ label: 先记到这里
 
 适合栏目第一篇、付费合集序章、个人小专栏开场，例如「闲月隐林」这种需要交代名字、边界、心境和以后怎么写的文章。
 
-推荐主题：`editorial` / `mist` / `letter`
+推荐主题：`mist` / `moonlit` / `porcelain`
 
 推荐结构：
 
 ```markdown
 ---
-theme: editorial
+theme: mist
 ---
 
 :::meta-strip
@@ -318,13 +324,13 @@ label: 欢迎进来
 
 适合书摘、微信读书导入、阅读后的结构化思考。
 
-推荐主题：`paper` / `classic` / `academic`
+推荐主题：`classic` / `academic` / `magazine`
 
 推荐结构：
 
 ```markdown
 ---
-theme: paper
+theme: classic
 ---
 
 :::book-info
@@ -489,7 +495,7 @@ number: 1
 
 适合 AI / Web3 日报、资料索引、可追溯信息流和群聊素材沉淀。
 
-推荐主题：`notebook` / `newsletter` / `editorial`
+推荐主题：`notebook` / `mono` / `academic`
 
 推荐结构：
 
@@ -529,13 +535,13 @@ label: 先读这条
 
 适合 AI 早报、官方 release 汇总、多源候选精编和需要“每条消息都能点回来源”的信息流。它的重点不是多塞信息，而是让读者看清每条消息来自哪里、可信度如何、为什么值得看。
 
-推荐主题：`newsletter` / `notebook` / `academic`
+推荐主题：`notebook` / `academic` / `mono`
 
 推荐结构：
 
 ```markdown
 ---
-theme: newsletter
+theme: notebook
 ---
 
 :::meta-strip
@@ -575,13 +581,13 @@ label: 今日必须看
 
 - 如果文章偏生活、安静、慢读，先试 `mist` 或 `porcelain`。
 - 如果文章是「闲月隐林」这类合集开篇，优先试 `moonlit`，它比绿色主题更克制。
-- 如果文章来自飞书妙记或散步口述，先试 `letter`，用 `letter-card` 保留原话感。
-- 如果文章是合集第一篇，先试 `editorial` 或 `mist`，用 `letter-card` 交代边界和写作约定。
-- 如果文章照片多，先试 `gallery`；如果是相册留档和散步记录，先试 `fieldnote`，再配 `photo-grid`。
-- 如果文章像写给读者的一封信，先试 `letter`。
-- 如果文章是读书笔记，优先 `paper`，不要一上来用太花的块。
+- 如果文章来自飞书妙记或散步口述，先试 `mist` 或 `classic`，用 `letter-card` 保留原话感。
+- 如果文章是合集第一篇，先试 `mist` 或 `moonlit`，用 `letter-card` 交代边界和写作约定。
+- 如果文章照片多，先试 `porcelain`；如果是相册留档和散步记录，先试 `forest`，再配 `photo-grid`。
+- 如果文章像写给读者的一封信，先试 `porcelain` 或 `classic`，配 `letter-card` 保留信纸感。
+- 如果文章是读书笔记，优先 `classic` 或 `academic`，不要一上来用太花的块。
 - 如果只是普通技术教程，优先 `geek` 或 `notebook`，少用装饰块；如果是 AI / Rust / Web3 工程复盘，想要终端感，可以试 `geek-black`。
 - 如果文章是在解释系统架构或协议边界，优先试 `blueprint`；如果是在记录 AI 工程实验，优先试 `ai-lab`。
-- 如果文章是普通日报/周报，优先 `notebook`，用 `compact-links` 把文末来源压成小字号索引；如果简报强调信源透明，优先 `newsletter`，每条信息都标清 `官方确认` / `多源印证` / `单源信号`。
+- 如果文章是普通日报/周报，优先 `notebook` 或 `mono`，用 `compact-links` 把文末来源压成小字号索引；如果简报强调信源透明，仍用 `notebook`，改用 `meta-strip` 写 `source_policy`，每条信息都标清 `官方确认` / `多源印证` / `单源信号`。
 - 如果文章偏技术、代码密集，或想要编辑器氛围，可以试 `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`；这几套是深色底，长文请先在手机上预览确认阅读舒适度。
 - Block 不要堆满整篇文章。通常一篇文章用 2-4 个视觉块就够了。

@@ -195,9 +195,14 @@ Behavior notes:
   openers, memory notes, photo stories, daily image cards, book notes, technical
   posts, AI engineering notes, system design reviews, daily reports with source
   indexes and transparent briefings. It also returns grouped theme suggestions so
-  a CLI, plugin, app or agent can present a compact theme picker.
+  a CLI, plugin, app or agent can present a compact theme picker. Recommended
+  slots never contain the disabled yellow themes (verdict in `src/theme.rs`), and
+  the cover style list is followed by one `⚠ 偏黄（不推荐）: …` line.
 - `cover` style order: `--style` > frontmatter `cover_style` > `theme` >
-  `editorial`. `ship` resolves the style through the same chain.
+  `editorial`. `ship` resolves the style through the same chain. When the style is
+  derived from `theme` or falls back to the default `editorial` and that result is
+  in the yellowish family, both commands print one hint to **stderr** (stdout
+  contract unchanged); an explicit `--style` / `cover_style` never triggers it.
 - `preview` is a local HTML preview, not the WeChat backend preview-send.
 - `render` and `cover` accept their flags before or after `<article.md>`
   (`cover --style dark a.md` == `cover a.md --style dark`); an unknown flag, a

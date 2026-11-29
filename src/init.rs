@@ -107,22 +107,6 @@ const THEME_MENU: [(&str, &str); 31] = [
 /// 空输入 / 越界 / 非数字都落到这个主题（也是菜单里标的「推荐」）。
 const DEFAULT_THEME: &str = "geek";
 
-/// 用户 2026-11-22 明确否决的色系（暖橙 / 琥珀 / 米黄底，色相 30°–75°）。
-///
-/// 向导不删这些主题——老用户记得住编号，删掉会让后面序号全部前移——但会把它们
-/// 标成「偏黄」，不再和别的选项看起来一样。`zen` 是米白底 + 橄榄，属「慎用」。
-const YELLOWISH_THEMES: &[&str] = &[
-    "warm",
-    "paper",
-    "sunset",
-    "newsletter",
-    "editorial",
-    "letter",
-    "gallery",
-    "fieldnote",
-    "zen",
-];
-
 /// 把用户敲的编号换成主题名：`"4"` → `"geek"`，`""` / `"32"` / `"x"` → `"geek"`。
 fn theme_from_choice(choice: &str) -> &'static str {
     choice
@@ -134,9 +118,12 @@ fn theme_from_choice(choice: &str) -> &'static str {
         .unwrap_or(DEFAULT_THEME)
 }
 
+/// 打印主题菜单。被否决的主题**不删**——老用户记得住编号，删掉会让后面序号
+/// 全部前移——只标「偏黄」。清单在 `theme::YELLOWISH_THEMES`，安装向导、
+/// `layout-recipes`、封面提示三处共用一份，否则一处标「禁用」、另一处当推荐。
 fn print_theme_menu() {
     for (index, (name, label)) in THEME_MENU.iter().enumerate() {
-        let hint = if YELLOWISH_THEMES.contains(name) {
+        let hint = if crate::theme::is_yellowish_theme(name) {
             "（偏黄，不推荐）"
         } else {
             ""
@@ -402,12 +389,13 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{
-        DEFAULT_THEME, THEME_MENU, WizardIo, YELLOWISH_THEMES, ask, init_config, init_config_with,
-        theme_from_choice, toml_prompt_value, upsert_wechat_env,
+        DEFAULT_THEME, THEME_MENU, WizardIo, ask, init_config, init_config_with, theme_from_choice,
+        toml_prompt_value, upsert_wechat_env,
     };
     use crate::error::AppError;
     use crate::test_helpers::{create_file, temp_root};
     use crate::theme::Theme;
+    use crate::theme::YELLOWISH_THEMES;
 
     /// 脚本化应答：按顺序吐出，用完即 EOF（触发「回落默认值」那条路）。
     struct ScriptedIo {

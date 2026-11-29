@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 一条「禁用」规则如果只有读者会执行，就等于没落地
+
+**现象：** 用户 2026-11-22 明确否决黄色系配色。此后 `docs/LAYOUT_RECIPES_ZH.md` 顶部写了一整段说明，发布 SKILL 里也抄了一份清单。但 `moonpub layout-recipes` 打印的十二个配方里，仍有八个用被禁主题（`paper` / `newsletter` / `gallery` / `fieldnote` / `editorial` / `warm` / `letter` / `zen`）；文档正文里每个配方示例直接给 `theme: gallery`、`theme: paper`，指望读者先读到顶部警告、再自己把下面十几处替换掉；`cover` 在只设 `theme:` 时静默回落到 `editorial`（暖米褐）。同一条规矩三个出口，没有一个被代码执行。
+
+**根因：** 规则被写成了「文档」——文档是给读者看的，不是给程序执行的。判据分散在四处（向导菜单常量、文档散文、SKILL 副本、`cover` 根本没有判据），每处都能单独漂移；更关键的是没有任何测试以「数据/文档里是否还留着被禁项」为失败条件，于是「守住这条线」的实际执行者是用户本人。这与 D19「封面静默 fallback」是同一种病：**约定没有被任何一次 `cargo test` 见过**。
+
+**修复：** 判据收拢成一份常量（正文 `theme::YELLOWISH_THEMES`，封面 `cover::YELLOWISH_STYLES`），三处消费者都从它取：向导菜单标「偏黄」、`layout-recipes` 的推荐位（并单列一行「⚠ 偏黄（不推荐）」）、`cover` / `ship` 的隐式回退提示。配方与分组数据整体换成非黄主题，聚光主题改指 `classic` / `notebook` / `forest`；文档同步替换，顶部说明从「下表出现它们的位置请自行替换」改成「已经替换好，可以直接抄」。提示只在用户没点名风格时出现——显式 `--style warm` 是他自己的选择，不再啰嗦。
+
+**防复发：** 三道闸门。`no_recipe_recommends_a_disabled_yellow_theme` 守推荐数据；`layout_recipes_doc_never_suggests_a_disabled_theme` 守文档里**可执行**的两处（`推荐主题：` 行的反引号名字、`theme:` 示例值）——只扫这两处、不扫正文叙述，否则红线说明段自己会命中；`yellow_hint_only_fires_when_the_user_did_not_pick_a_style` 守提示边界。文档测试做过受控变异：往文档追加一行 `theme: gallery` 立即变红，删掉即恢复。
+
+**证据：** `src/theme.rs`（`YELLOWISH_THEMES` / 文档契约测试）、`src/cover/mod.rs`（`YELLOWISH_STYLES` / `style_origin` / `implicit_yellow_hint`）、`src/protocol/layout.rs`（配方数据 + 标注行）、`src/app_article_commands.rs` 与 `src/ship.rs`（两个提示接线点）。真机 `moonpub layout-recipes` 推荐位零被禁主题；`cover` 三种边界（无 theme / theme 推导 / 显式 `--style`）实跑各验一次；1185 passed、行覆盖 85.33%。
+
 ### 配置文案也是用户文本：footer 里的一句 `<script>` 变成真标签
 
 **现象：** 一篇探测稿在 `[footer]` 配置段写 `description: 描述 <script>x</script>`、`follow_text: 关注 <img src=x onerror=alert(2)>`，在 frontmatter 写 `footer_qrcode_note: 扫码 <div>`、`footer_qrcode: https://x.example/" onerror="alert(1)`。成品 HTML 里这些全是**真标签、真事件**：`<script>` 会执行、`onerror` 被注入到二维码 `<img>` 上。本地预览是在浏览器打开的，这是可直接触发的脚本执行面。

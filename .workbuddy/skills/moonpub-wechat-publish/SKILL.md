@@ -60,7 +60,8 @@ cover: <slug>.cover.png
 
 **配色红线（用户 2026-11-22 明确要求，优先级高于任何美观偏好）：正文与封面都禁止出现黄色 / 琥珀色 / 奶油米黄底 / 橙色。** 用户原话：「以后排版的时候，千万不要用黄色，黄色太难看了」。这条来自 `newsletter` 主题（`heading_border`/`accent` = `#f59e0b`，`code_bg` = `#fef3c7`，`code_color` = `#78350f`）实测触雷。
 
-- **禁用主题**：`newsletter`、`paper`、`gallery`、`editorial`、`letter`、`fieldnote`、`warm`、`sunset`（暖橙 / 琥珀 / 米黄底）。
+- **禁用主题**：`newsletter`、`paper`、`gallery`、`editorial`、`letter`、`fieldnote`、`warm`、`sunset`、`zen`（暖橙 / 琥珀 / 米黄底）。**清单唯一来源是 `src/theme.rs::YELLOWISH_THEMES`**：安装向导拿它标「偏黄」，`moonpub layout-recipes` 打印的是过滤后的推荐，`docs/LAYOUT_RECIPES_ZH.md` 有测试守着不再推荐它们。本节只是提醒，别在外面另抄一份新清单。
+- **封面也跟着这条走**：`warm` / `serif` / `editorial` 三套封面是米黄/暖褐底；只写 `theme:` 不写 `cover_style:` 时封面会回落到 `editorial`，`cover` / `ship` 现在会当场在 stderr 提示一句。
 - **慎用**：`zen`（米白底 + 橄榄绿）、`gruvbox` / `monokai` / `one_dark`（代码高亮里带黄色 token）。
 - **推荐主题**（冷色 / 中性，已按色相筛过）：`mist`（灰绿低饱和，**教程正文默认**，纯白底）、`porcelain`（灰蓝）、`notebook` / `ocean` / `academic`（蓝系）、`classic`（暗红，最接近公众号传统观感）、`mono`（纯黑白极简）、`nord`、`geek-black`（深色，**封面默认**）。
 - **`blueprint` 已降级**：浅蓝工程图风，用户 2026-11-26 两次表示不喜欢（第 14 篇封面、第 10 篇正文）。只在用户明确要「系统设计图纸感」时用，**不再作为技术长文默认**。

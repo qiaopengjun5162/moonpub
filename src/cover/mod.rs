@@ -96,6 +96,89 @@ pub fn is_known_style(name: &str) -> bool {
     style_lookup(name).is_some()
 }
 
+/// 封面里被否决的配色（米黄底 / 暖褐底，与 `theme::YELLOWISH_THEMES` 同一条红线）。
+///
+/// 判据只看**底色**：`literary` 是近黑底 + 金色细线（金色是 1px 装饰，不是底色），
+/// 不在名单里；`warm` 是 `#fef9e7 → #fad7a1` 奶油底、`serif` 是 `#fdf6f0` 米白底、
+/// `editorial` 的底色由标题内容推导，其中一套正是暖米褐 `#1c1814 / #d6c3a3`。
+///
+/// `editorial` 之所以值得单独盯住：它是「没指定风格」时的默认值，所以它是唯一
+/// 会**静默**落到用户没选过的黄色配色的路径（第 8 篇封面事故就是这样发生的）。
+pub const YELLOWISH_STYLES: &[CoverStyle] =
+    &[CoverStyle::Warm, CoverStyle::Serif, CoverStyle::Editorial];
+
+/// 封面风格是怎么定下来的——决定「静默换配色」要不要开口提示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleOrigin {
+    /// 命令行 `--style`：用户当场点名。
+    Cli,
+    /// frontmatter `cover_style`：作者在文里点名。
+    Frontmatter,
+    /// frontmatter `theme`：那是**正文**主题，不是封面风格，两者同名纯属巧合。
+    Theme,
+    /// 什么都没设，落到默认值 `editorial`。
+    Default,
+}
+
+/// 解析封面风格**来自哪里**。与 [`resolve_style`] 用同一条优先级链，
+/// 否则「解析出的风格」和「以为的来源」会对不上（提示就会张冠李戴）。
+pub fn style_origin(cli_style: Option<&str>, front: &crate::article::Frontmatter) -> StyleOrigin {
+    if cli_style.is_some() {
+        StyleOrigin::Cli
+    } else if front.cover_style.is_some() {
+        StyleOrigin::Frontmatter
+    } else if front.theme.is_some() {
+        StyleOrigin::Theme
+    } else {
+        StyleOrigin::Default
+    }
+}
+
+/// 这个封面风格是否落在禁用色系里。
+pub fn style_is_yellowish(style: CoverStyle) -> bool {
+    YELLOWISH_STYLES.contains(&style)
+}
+
+/// 偏黄风格的正名（按 [`STYLE_NAMES`] 顺序），供 `layout-recipes` 标注。
+///
+/// 风格和正文主题是两套名字，`warm` / `serif` / `editorial` 在两边都存在，
+/// 但「哪些偏黄」必须由同一份判据回答，不能一边说禁一边当普通选项列出来。
+pub fn yellowish_style_names() -> Vec<&'static str> {
+    STYLE_NAMES
+        .iter()
+        .copied()
+        .filter(|name| style_is_yellowish(style_from_name(Some(name))))
+        .collect()
+}
+
+/// 用户没点名封面风格、封面却落到偏黄配色时的提示；显式点名则一律不吭声。
+///
+/// 三种来源里只有 `Theme` / `Default` 会触发——那是「我设了正文主题，封面跟着
+/// 变了，但没人告诉我变的是暖米褐」。用户自己写 `--style warm` 时提醒他「warm
+/// 偏黄」是多余的：他刚刚就是那么要的。
+pub fn implicit_yellow_hint(
+    origin: StyleOrigin,
+    requested_name: &str,
+    resolved: CoverStyle,
+) -> Option<String> {
+    if !matches!(origin, StyleOrigin::Theme | StyleOrigin::Default) {
+        return None;
+    }
+    if !style_is_yellowish(resolved) {
+        return None;
+    }
+    let cause = match origin {
+        StyleOrigin::Theme => {
+            format!("`theme: {requested_name}` 是正文主题、不是封面风格，封面回落到 `editorial`")
+        }
+        _ => "没有指定封面风格，用的是默认 `editorial`".to_owned(),
+    };
+    Some(format!(
+        "  ⚠ 封面配色偏黄：{cause}（暖米褐底，在禁用色系里）。\
+         \n     加 `--style geek-black`，或在 frontmatter 写 `cover_style: geek-black`。"
+    ))
+}
+
 /// 对外推荐的风格名（别名不在内），供 `layout-recipes` 与错误提示列出。
 ///
 /// 别名（`poster` / `grid` / `film` 等）仍然可用，但不对外宣传——一个风格一个名字，
@@ -681,6 +764,98 @@ mod tests {
             cover_style: cover_style.map(str::to_owned),
             ..Default::default()
         }
+    }
+
+    /// 「禁用黄色」在封面侧的三个判据：清单只含真实风格、来源链与
+    /// `resolve_style` 一致、提示只在用户没点名时出现。
+    #[test]
+    fn yellowish_style_list_only_names_published_styles() {
+        // 名字打错不会报错，只会让提示悄悄失效。
+        for style in YELLOWISH_STYLES {
+            let name = style_names()
+                .iter()
+                .find(|name| style_from_name(Some(name)) == *style)
+                .unwrap_or_else(|| panic!("{style:?} 不在对外风格表里"));
+            assert!(!name.is_empty());
+        }
+        // 默认风格必须被盯住：它是唯一「用户没选却变黄」的路径。
+        assert!(style_is_yellowish(style_from_name(None)));
+        assert!(!style_is_yellowish(CoverStyle::GeekBlack));
+        assert!(!style_is_yellowish(CoverStyle::Blueprint));
+        // `literary` 是近黑底 + 金色细线，不是米黄底，别顺手拉进来。
+        assert!(!style_is_yellowish(CoverStyle::Literary));
+    }
+
+    /// 给 CLI 的标注必须与判据同源，否则「列出的偏黄项」和「实际提示的」会各说一套。
+    #[test]
+    fn yellowish_style_names_follow_the_shared_verdict() {
+        let names = yellowish_style_names();
+        assert_eq!(names, vec!["editorial", "warm", "serif"]);
+        // 每个名字都能解析回被判定的那个风格（别因为是别名而漏判）。
+        for name in &names {
+            assert!(style_is_yellowish(style_from_name(Some(name))));
+        }
+        // 反过来：对外列出的风格里，被判黄的必须都在这个名单里。
+        for name in style_names() {
+            let flagged = style_is_yellowish(style_from_name(Some(name)));
+            assert_eq!(flagged, names.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn style_origin_matches_the_resolution_chain() {
+        let both = front_with(Some("notebook"), Some("swiss"));
+        assert_eq!(style_origin(Some("noir"), &both), StyleOrigin::Cli);
+        assert_eq!(style_origin(None, &both), StyleOrigin::Frontmatter);
+
+        let theme_only = front_with(Some("notebook"), None);
+        assert_eq!(style_origin(None, &theme_only), StyleOrigin::Theme);
+
+        let none_at_all = front_with(None, None);
+        assert_eq!(style_origin(None, &none_at_all), StyleOrigin::Default);
+    }
+
+    #[test]
+    fn yellow_hint_only_fires_when_the_user_did_not_pick_a_style() {
+        // ① 设了正文主题、主题不是封面风格 → 静默回落到 editorial，要提示。
+        let front = front_with(Some("notebook"), None);
+        let (name, style) = resolve_style(None, &front);
+        let hint = implicit_yellow_hint(style_origin(None, &front), name, style)
+            .expect("隐式回退到暖米褐必须提示");
+        assert!(hint.contains("偏黄"), "{hint}");
+        assert!(
+            hint.contains("notebook"),
+            "要点名是哪个 theme 造成的：{hint}"
+        );
+        assert!(
+            hint.contains("geek-black"),
+            "要给一条能直接抄的替代：{hint}"
+        );
+
+        // ② 什么都没设 → 默认 editorial，同样要提示（文案不同）。
+        let bare = front_with(None, None);
+        let (name, style) = resolve_style(None, &bare);
+        let hint = implicit_yellow_hint(style_origin(None, &bare), name, style)
+            .expect("默认 editorial 必须提示");
+        assert!(hint.contains("默认"), "{hint}");
+
+        // ③ 显式点名：`--style warm` 是他自己选的，不再啰嗦。
+        assert!(
+            implicit_yellow_hint(StyleOrigin::Cli, "warm", style_from_name(Some("warm"))).is_none()
+        );
+        // ④ 显式 `cover_style: serif` 同理。
+        assert!(
+            implicit_yellow_hint(
+                StyleOrigin::Frontmatter,
+                "serif",
+                style_from_name(Some("serif"))
+            )
+            .is_none()
+        );
+        // ⑤ 主题映射到非黄封面风格（geek-black 两边同名）时不该有提示。
+        let geek = front_with(Some("geek-black"), None);
+        let (name, style) = resolve_style(None, &geek);
+        assert!(implicit_yellow_hint(style_origin(None, &geek), name, style).is_none());
     }
 
     #[test]

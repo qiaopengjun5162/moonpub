@@ -40,32 +40,18 @@ pub(crate) const LAYOUT_THEME_GROUPS: &[LayoutThemeGroup] = &[
     LayoutThemeGroup {
         id: "life-essay",
         title: "生活 / 慢读 / 私人表达",
-        themes: &[
-            "mist",
-            "letter",
-            "moonlit",
-            "porcelain",
-            "forest",
-            "zen",
-            "warm",
-        ],
+        themes: &["mist", "moonlit", "porcelain", "forest", "ocean", "classic"],
     },
     LayoutThemeGroup {
         id: "photo-memory",
         title: "照片 / 记忆 / 现场",
-        themes: &["gallery", "fieldnote", "porcelain", "mist", "warm"],
+        themes: &["porcelain", "forest", "mist", "mono", "ocean"],
     },
     LayoutThemeGroup {
         id: "knowledge-note",
         title: "读书 / 研究 / 信息流",
         themes: &[
-            "paper",
-            "classic",
-            "academic",
-            "newsletter",
-            "editorial",
-            "notebook",
-            "mono",
+            "classic", "academic", "notebook", "mono", "magazine", "ocean",
         ],
     },
 ];
@@ -100,21 +86,21 @@ pub(crate) const LAYOUT_THEME_SPOTLIGHTS: &[LayoutThemeSpotlight] = &[
         recipe_ids: &["quiet-opening", "collection-opener"],
     },
     LayoutThemeSpotlight {
-        id: "fieldnote",
-        title: "田野手记",
+        id: "forest",
+        title: "山林手记",
         best_for: "照片留档、散步记录、事实型生活片段",
         cover_style: "forest",
         recipe_ids: &["memory-note", "photo-story", "daily-image-card"],
     },
     LayoutThemeSpotlight {
-        id: "paper",
-        title: "纸面读书",
+        id: "classic",
+        title: "经典书卷",
         best_for: "书摘、读书笔记、长文阅读",
-        cover_style: "serif",
+        cover_style: "literary",
         recipe_ids: &["book-note"],
     },
     LayoutThemeSpotlight {
-        id: "newsletter",
+        id: "notebook",
         title: "透明简报",
         best_for: "AI/Web3 日报、官方 release 汇总、带来源索引的可追溯信息流",
         cover_style: "workflow",
@@ -127,14 +113,14 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "life-essay",
         title: "生活随笔",
         best_for: "日常、散步、跑步、心绪记录",
-        themes: &["mist", "letter", "forest"],
+        themes: &["mist", "porcelain", "forest"],
         blocks: &["meta-strip", "intro", "scene-card", "closing-card"],
     },
     LayoutRecipe {
         id: "spoken-note",
         title: "口述随记",
         best_for: "飞书妙记、散步录音、随口想法整理成文",
-        themes: &["letter", "mist", "notebook"],
+        themes: &["mist", "notebook", "classic"],
         blocks: &[
             "meta-strip",
             "intro",
@@ -147,7 +133,7 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "collection-opener",
         title: "合集开篇",
         best_for: "栏目第一篇、付费合集序章、个人小专栏开场",
-        themes: &["editorial", "mist", "letter"],
+        themes: &["mist", "moonlit", "porcelain"],
         blocks: &[
             "meta-strip",
             "intro",
@@ -160,7 +146,7 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "quiet-opening",
         title: "静谧开篇",
         best_for: "闲月隐林、私人合集开场、需要克制边界感的第一篇",
-        themes: &["moonlit", "porcelain", "letter"],
+        themes: &["moonlit", "porcelain", "mist"],
         blocks: &[
             "meta-strip",
             "intro",
@@ -173,14 +159,14 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "photo-story",
         title: "照片记录",
         best_for: "同一天多张照片、跑步风景、旅行碎片、生活留档",
-        themes: &["gallery", "mist", "warm"],
+        themes: &["porcelain", "mist", "forest"],
         blocks: &["intro", "photo-grid", "scene-card"],
     },
     LayoutRecipe {
         id: "memory-note",
         title: "记忆留档",
         best_for: "同一天照片、散步跑步记录、手机相册里的真实生活片段",
-        themes: &["fieldnote", "gallery", "porcelain"],
+        themes: &["porcelain", "forest", "mist"],
         blocks: &[
             "meta-strip",
             "intro",
@@ -193,14 +179,14 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "daily-image-card",
         title: "日更贴图",
         best_for: "每天一组图文贴片、平台贴图流、用少量照片保持更新节奏",
-        themes: &["gallery", "fieldnote", "newsletter"],
+        themes: &["porcelain", "mono", "notebook"],
         blocks: &["meta-strip", "intro", "photo-grid", "compact-links"],
     },
     LayoutRecipe {
         id: "book-note",
         title: "读书笔记",
         best_for: "书摘、微信读书导入、阅读后的结构化思考",
-        themes: &["paper", "classic", "academic"],
+        themes: &["classic", "academic", "magazine"],
         blocks: &["book-info", "intro", "key-points", "pull-quote"],
     },
     LayoutRecipe {
@@ -235,14 +221,14 @@ pub(crate) const LAYOUT_RECIPES: &[LayoutRecipe] = &[
         id: "daily-report",
         title: "日报周报",
         best_for: "AI/Web3 日报、资料索引、可追溯信息流",
-        themes: &["notebook", "newsletter", "editorial"],
+        themes: &["notebook", "mono", "academic"],
         blocks: &["intro", "divider", "summary", "callout", "compact-links"],
     },
     LayoutRecipe {
         id: "transparent-briefing",
         title: "透明信源简报",
         best_for: "AI 早报、官方 release 汇总、多源候选精编、每条消息都要保留来源和可信度",
-        themes: &["newsletter", "notebook", "academic"],
+        themes: &["notebook", "academic", "mono"],
         blocks: &["meta-strip", "intro", "summary", "callout", "compact-links"],
     },
 ];
@@ -278,6 +264,10 @@ pub(crate) fn layout_recipes_text() -> String {
         output.push_str(&format!("    {}\n", chunk.join(" / ")));
     }
     // 列名字只解决「有哪些」，不解决「哪个好看」；后者要眼见为实。
+    output.push_str(&format!(
+        "    ⚠ 偏黄（不推荐）: {}\n",
+        crate::cover::yellowish_style_names().join(" / ")
+    ));
     output.push_str(
         "\n  tip: `moonpub cover-gallery <article.md>` 把这 22 个风格渲成一张样张总览图。\n",
     );
@@ -433,17 +423,17 @@ mod tests {
         );
         assert!(output.contains(r#""id":"quiet-opening""#), "{output}");
         assert!(
-            output.contains(r#""themes":["moonlit","porcelain","letter"]"#),
+            output.contains(r#""themes":["moonlit","porcelain","mist"]"#),
             "{output}"
         );
         assert!(output.contains(r#""id":"memory-note""#), "{output}");
         assert!(
-            output.contains(r#""themes":["fieldnote","gallery","porcelain"]"#),
+            output.contains(r#""themes":["porcelain","forest","mist"]"#),
             "{output}"
         );
         assert!(output.contains(r#""id":"daily-image-card""#), "{output}");
         assert!(
-            output.contains(r#""themes":["gallery","fieldnote","newsletter"]"#),
+            output.contains(r#""themes":["porcelain","mono","notebook"]"#),
             "{output}"
         );
         assert!(
@@ -483,7 +473,7 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains(r#""themes":["newsletter","notebook","academic"]"#),
+            output.contains(r#""themes":["notebook","academic","mono"]"#),
             "{output}"
         );
         assert!(
@@ -491,6 +481,99 @@ mod tests {
                 .contains(r#""blocks":["meta-strip","intro","summary","callout","compact-links"]"#),
             "{output}"
         );
+    }
+
+    /// 「禁用黄色」这条红线此前只写在文档散文里：`docs/LAYOUT_RECIPES_ZH.md`
+    /// 顶部一句「下表出现它们的位置请自行替换」，而 `moonpub layout-recipes`
+    /// 印的仍是原始表——CLI 一边说禁用，一边把 `paper` / `newsletter` 当首选。
+    /// 现在判据在 `theme::YELLOWISH_THEMES`，这里守数据不再违反它。
+    #[test]
+    fn no_recipe_recommends_a_disabled_yellow_theme() {
+        use crate::theme::is_yellowish_theme;
+
+        let mut offenders = Vec::new();
+        for recipe in super::LAYOUT_RECIPES {
+            for name in recipe.themes {
+                if is_yellowish_theme(name) {
+                    offenders.push(format!("recipe {} -> {name}", recipe.id));
+                }
+            }
+        }
+        for group in super::LAYOUT_THEME_GROUPS {
+            for name in group.themes {
+                if is_yellowish_theme(name) {
+                    offenders.push(format!("group {} -> {name}", group.id));
+                }
+            }
+        }
+        for spotlight in super::LAYOUT_THEME_SPOTLIGHTS {
+            if is_yellowish_theme(spotlight.id) {
+                offenders.push(format!("spotlight -> {}", spotlight.id));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "推荐清单里出现了被禁用（偏黄）的主题：\n  {}",
+            offenders.join("\n  ")
+        );
+    }
+
+    /// 推荐清单里打错一个字母不会报错，只会让用户敲进去以后拿到默认主题。
+    #[test]
+    fn every_recommended_name_is_a_registered_theme_or_style() {
+        for recipe in super::LAYOUT_RECIPES {
+            assert!(!recipe.themes.is_empty(), "配方 {} 没有推荐主题", recipe.id);
+            for name in recipe.themes {
+                assert!(
+                    crate::theme::Theme::is_known_name(name),
+                    "配方 {} 推荐了不存在的主题 {name}",
+                    recipe.id
+                );
+            }
+        }
+        for group in super::LAYOUT_THEME_GROUPS {
+            for name in group.themes {
+                assert!(
+                    crate::theme::Theme::is_known_name(name),
+                    "分组 {} 里有不存在的主题 {name}",
+                    group.id
+                );
+            }
+        }
+        for spotlight in super::LAYOUT_THEME_SPOTLIGHTS {
+            assert!(
+                crate::theme::Theme::is_known_name(spotlight.id),
+                "聚光主题 {} 不存在",
+                spotlight.id
+            );
+            assert!(
+                crate::cover::is_known_style(spotlight.cover_style),
+                "聚光主题 {} 的封面风格 {} 不存在",
+                spotlight.id,
+                spotlight.cover_style
+            );
+            for id in spotlight.recipe_ids {
+                assert!(
+                    super::LAYOUT_RECIPES.iter().any(|r| r.id == *id),
+                    "聚光主题 {} 指向不存在的配方 {id}",
+                    spotlight.id
+                );
+            }
+        }
+    }
+
+    /// 风格清单里必须标出偏黄的三项：只列名字等于把「禁用」这条规矩藏起来。
+    #[test]
+    fn text_output_marks_the_yellowish_cover_styles() {
+        let output = super::layout_recipes_text();
+        assert!(output.contains("偏黄（不推荐）"), "{output}");
+        for name in crate::cover::yellowish_style_names() {
+            let line = output
+                .lines()
+                .find(|line| line.contains("偏黄（不推荐）"))
+                .unwrap_or_default();
+            assert!(line.contains(name), "标注行缺 {name}：{line}");
+        }
     }
 
     #[test]
