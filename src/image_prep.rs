@@ -137,11 +137,29 @@ pub fn prepare_image(path: &Path) -> Result<Option<PreparedImage>, AppError> {
     Ok(Some(write_temp(&out, ext, path)?))
 }
 
+/// Does the SVG source contain a `<text>` element?
+///
+/// Without any font, resvg silently skips every `<text>`: the image still comes
+/// out, the words do not. Headless Linux (CI runners, Docker images, cloud
+/// hosts) ships zero fonts, which makes this a common deployment shape rather
+/// than an exotic edge case — so we say something instead of letting the author
+/// discover it after publishing. Matching raw bytes misses compressed `svgz`
+/// input; reporting nothing is better than reporting a false alarm.
+fn has_text_element(bytes: &[u8]) -> bool {
+    bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"<text"))
+}
+
 /// Rasterize SVG/SVGZ bytes to PNG using system fonts.
 ///
 /// `source` is only used for `resources_dir` (relative `<image href>`) and for
 /// error messages, so a broken diagram names the real file, not `<svg>`.
 fn rasterize_svg(bytes: &[u8], source: &Path) -> Result<Vec<u8>, AppError> {
+    if SVG_FONTS.is_empty() && has_text_element(bytes) {
+        eprintln!(
+            "⚠ {} 含 SVG 文字，但本机没有可用字体，渲染出的图里文字会缺失",
+            source.display()
+        );
+    }
     let opt = resvg::usvg::Options {
         resources_dir: source.parent().map(Path::to_path_buf),
         fontdb: Arc::clone(&SVG_FONTS),
@@ -286,13 +304,18 @@ mod tests {
     }
 
     #[test]
-    fn svg_text_is_drawn_with_system_fonts() {
+    fn svg_text_is_drawn_when_fonts_are_available() {
         // resvg 0.45 → 0.50 把字体栈整个换掉了（rustybuzz/ttf-parser →
         // harfrust/skrifa）。上面那条测试只画了一个矩形，字体后端挂了也全绿，
         // 故障只会在「push 之后发现正文图里的文字没了」时暴露。这里真的画字形。
         //
-        // 只断言拉丁字母：中文是否出字取决于系统装了哪些字体，CI runner 未必有，
-        // 拿它当断言会让测试在干净的 Linux 上假红。
+        // GitHub 的 ubuntu runner 默认一个字体都没装（`load_system_fonts()`
+        // 返回 0 个 face），所以「有字体才断言像素」不是给测试开后门，而是
+        // 承认两种真实环境：有字体时必须真的画出字，没字体时至少要产出一张
+        // 尺寸正确的合法 PNG（此时 `rasterize_svg` 已往 stderr 打过一条提示）。
+        //
+        // 断言只用拉丁字母：中文是否出字取决于系统装了哪些字体，拿它当断言会
+        // 在干净的 Linux 上假红。
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="4" y="28" font-size="24" fill="#000000">Aa</text></svg>"##;
         let dir = temp_dir();
         let path = dir.path().join("text.svg");
@@ -301,14 +324,30 @@ mod tests {
         let prepared = prepare_image(&path)
             .expect("svg with text should convert")
             .expect("needs conversion");
+        // 2x scale: 120x40 -> 240x80.
+        assert_eq!(image::image_dimensions(prepared.path()).unwrap(), (240, 80));
+
+        if SVG_FONTS.is_empty() {
+            return;
+        }
         let img = image::open(prepared.path())
             .expect("rasterized PNG should decode")
             .to_rgba8();
         let painted = img.pixels().filter(|p| p[3] > 0).count();
         assert!(
             painted > 0,
-            "SVG <text> produced no pixels: the font backend is not drawing glyphs"
+            "SVG <text> produced no pixels although {} system fonts are loaded",
+            SVG_FONTS.len()
         );
+    }
+
+    #[test]
+    fn text_element_detection_ignores_other_tags() {
+        assert!(has_text_element(b"<svg><text x='1'>hi</text></svg>"));
+        assert!(has_text_element(b"<textPath href='#p'/>"));
+        assert!(has_text_element(b"<SVG><TEXT>hi</TEXT></SVG>"));
+        assert!(!has_text_element(b"<svg><rect width='1'/><tspan/></svg>"));
+        assert!(!has_text_element(b"<svg></svg>"));
     }
 
     #[test]
