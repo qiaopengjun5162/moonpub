@@ -16,6 +16,22 @@
 
 ## 高优先级经验
 
+### 微信正文默认两端对齐，会把引用块里的短行拉散
+
+**现象：** 2026-11-30 第 18 篇线上首屏，开头信息块里的「仓库：」被拉成「仓&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;库&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;：」，`github.com/qiaopengjun5162/moonpub` 被折成 `…/moonpu` + `b` 两行。**本地 `preview` 完全正常**，一进公众号后台就变形；第 19 篇用的是同一个开头，推上去同样带着这个问题（草稿 `100019586` 因此作废重推成 `100019593`）。
+
+**根因：** 公众号正文容器默认 `text-align: justify`。渲染出来的引用块是 `<section style="padding/border/颜色…">`，没写 `text-align`，于是继承 justified 对齐。`**仓库**：<一长串 URL>` 这一行宽度超过容器，浏览器把它折成「仓库：」+ URL 两行，**短的那行不是末行**，justify 就把三个字撑满整行；URL 本身还会被 `word-break: break-word` 从中间劈开。
+
+**修复：** 两处显式覆盖——正文根 `section`（`src/theme.rs::section_style()`，一次覆盖所有继承 justify 的子元素）和引用块自己的 `section`（`src/markdown/plain.rs::render_blockquote()`，显式写死不依赖继承）。
+
+**防复发：** `src/markdown/plain.rs` 新增 `blockquote_forces_left_alignment_so_short_lines_are_not_justified`，断言引用块 HTML 里带 `text-align: left`。做过受控变异：删掉那条样式，测试当场红；恢复即绿。
+
+**验证：** 用 390px 视口重渲第 19 篇首屏，「仓库：」不再被拉散、URL 单独成行；`cargo nextest run --all-features` 全绿。
+
+**教训（比这次修复更重要）：** 本地 `preview` 用的是我们自己写的 HTML 外壳，**没有微信那层默认样式**，所以「只在公众号里裂开」的问题本地永远复现不出来。验收排版必须至少做一次**窄宽度截图**或**手机预览**，不能只看桌面浏览器。同理，`layout-audit` 查的是标签与兼容性风险，查不出「继承来的样式把短行撑开」这类视觉问题。
+
+**证据：** 线上第 18 篇 `mp.weixin.qq.com/s/VhZs0yLxSmmQmW62ASkPaw`（已发布，改不了，作为反面样本保留）；第 19 篇修复前后 390px 截图对照。
+
 ### 分层靠约定，退化时没有任何东西会响
 
 **现象：** Rust 只拦**循环**依赖，拦不住**方向**错误。`theme.rs` 里写一行 `use crate::ship;` 完全编译得过，评审时也只是一行 import，看着人畜无害——但它把「一张色卡」变成了「必须连着整个发布流程才能编译的模块」。这类退化单次影响极小，攒三个月就没人说得清分层在哪了。项目此前没有任何架构边界检查，全靠记忆和自觉。

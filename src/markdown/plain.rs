@@ -967,8 +967,11 @@ fn render_blockquote(text: &str, theme: &theme::Theme, refs: &LinkRefs) -> Strin
             .join("<br>")
     };
     // box-shadow 微信端不渲染，去掉；字距从 0.08em 收到 0.02em 跟正文一致。
+    // `text-align: left` 是必须的：公众号正文默认两端对齐（justify），而引用块里
+    // 「**仓库**：<一长串 URL>」这种行会被折成「仓库：」+ URL 两行，短的那行不是
+    // 末行，于是三个字被拉满整行——2026-11-30 在第 18 篇线上正文第一屏就是这么裂开的。
     format!(
-        "<section style=\"margin: 2em 0; padding: 18px 20px; background: {}; border: 1px solid {}; border-left: 4px solid {}; border-radius: 0 8px 8px 0; color: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.02em; overflow-wrap:break-word; word-break:break-word;\">{}</section>\n\n",
+        "<section style=\"margin: 2em 0; padding: 18px 20px; background: {}; border: 1px solid {}; border-left: 4px solid {}; border-radius: 0 8px 8px 0; color: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.02em; text-align: left; overflow-wrap:break-word; word-break:break-word;\">{}</section>\n\n",
         theme.block_bg, theme.border, theme.accent, theme.text_color, body
     )
 }
@@ -1638,5 +1641,20 @@ mod tests {
             "定义行被当成正文多渲染了一个段落：{out}"
         );
         assert!(!text.contains("]["), "引用标记漏进正文：{out}");
+    }
+
+    #[test]
+    fn blockquote_forces_left_alignment_so_short_lines_are_not_justified() {
+        // 公众号正文默认两端对齐（text-align: justify）。引用块里
+        // `**仓库**：github.com/…` 这种行会被折成「仓库：」+ 长 URL 两行，
+        // 短的那行不是末行，于是三个字被拉满整行 —— 2026-11-30 第 18 篇
+        // 线上正文第一屏就是这么裂开的（`仓        库        ：`）。
+        // section 必须显式写 text-align: left，覆盖从微信正文继承来的 justify。
+        let md = "> **项目**：MoonPub\n> **仓库**：github.com/qiaopengjun5162/moonpub";
+        let out = render_markdown_segment(md, &theme());
+        assert!(
+            out.contains("text-align: left"),
+            "引用块没有显式左对齐，微信两端对齐会把短行拉散：{out}"
+        );
     }
 }

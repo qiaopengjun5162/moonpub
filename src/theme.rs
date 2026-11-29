@@ -724,8 +724,11 @@ impl Theme {
     }
 
     pub fn section_style(&self) -> String {
+        // `text-align: left` 必须显式写：公众号正文容器默认两端对齐（justify），
+        // 而这个 section 是正文的根，不写就会让「**仓库**：<长 URL>」这类折行后的
+        // 短行被拉满整行（2026-11-30 第 18 篇线上第一屏 `仓  库  ：`）。
         format!(
-            "font-family: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.05em; color: {}; background: {}; padding: 0 4px; overflow-wrap:break-word;",
+            "font-family: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.05em; text-align: left; color: {}; background: {}; padding: 0 4px; overflow-wrap:break-word;",
             self.section_font, self.section_color, self.section_bg
         )
     }
