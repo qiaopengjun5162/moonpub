@@ -40,6 +40,9 @@ static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|
     Arc::new(db)
 });
 
+/// Resolved once for the same reason: scanning the database per image is waste.
+static SVG_DEFAULT_FAMILY: LazyLock<String> = LazyLock::new(|| default_font_family(&SVG_FONTS));
+
 /// A converted image, deleted from disk when dropped.
 #[derive(Debug)]
 pub struct PreparedImage {
@@ -137,6 +140,48 @@ pub fn prepare_image(path: &Path) -> Result<Option<PreparedImage>, AppError> {
     Ok(Some(write_temp(&out, ext, path)?))
 }
 
+/// Families we would rather use when the SVG does not name one.
+///
+/// Sans-serif, because this path exists for diagrams and charts — the same
+/// reason `SVG_SCALE` is 2x. CJK entries are included so a Chinese `<text>`
+/// without `font-family` still picks a face that has the glyphs.
+const PREFERRED_FAMILIES: &[&str] = &[
+    "Helvetica",
+    "Arial",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Noto Sans",
+    "PingFang SC",
+    "Microsoft YaHei",
+    "Noto Sans CJK SC",
+];
+
+/// Default family for `<text>` elements that do not set `font-family`.
+///
+/// usvg hardcodes `Options::font_family = "Times New Roman"`. macOS ships that
+/// font, so everything looked fine during development; a clean Ubuntu runner
+/// loads 53 faces and **none** of them is Times New Roman, so every `<text>`
+/// was silently skipped — the diagram came out with boxes and no labels. The
+/// rule here is simply "return a name that exists in the database we loaded",
+/// preferring the sans-serif stack that diagrams use anyway.
+fn default_font_family(db: &resvg::usvg::fontdb::Database) -> String {
+    for want in PREFERRED_FAMILIES {
+        let present = db.faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(want))
+        });
+        if present {
+            return (*want).to_owned();
+        }
+    }
+    db.faces()
+        .find_map(|face| face.families.first().map(|(name, _)| name.clone()))
+        // SVG/CSS accept a generic family, so this still renders when the
+        // database is empty or exposes only unusable names.
+        .unwrap_or_else(|| "sans-serif".to_owned())
+}
+
 /// Does the SVG source contain a `<text>` element?
 ///
 /// Without any font, resvg silently skips every `<text>`: the image still comes
@@ -163,6 +208,8 @@ fn rasterize_svg(bytes: &[u8], source: &Path) -> Result<Vec<u8>, AppError> {
     let opt = resvg::usvg::Options {
         resources_dir: source.parent().map(Path::to_path_buf),
         fontdb: Arc::clone(&SVG_FONTS),
+        // usvg 默认 "Times New Roman"，干净的 Linux 上没有这个族 → 整段文字丢失。
+        font_family: SVG_DEFAULT_FAMILY.clone(),
         ..Default::default()
     };
     let tree = resvg::usvg::Tree::from_data(bytes, &opt)
@@ -336,8 +383,35 @@ mod tests {
         let painted = img.pixels().filter(|p| p[3] > 0).count();
         assert!(
             painted > 0,
-            "SVG <text> produced no pixels although {} system fonts are loaded",
-            SVG_FONTS.len()
+            "SVG <text> produced no pixels: {} fonts loaded, default family {:?}",
+            SVG_FONTS.len(),
+            *SVG_DEFAULT_FAMILY
+        );
+    }
+
+    #[test]
+    fn default_family_is_one_the_database_actually_has() {
+        // 这条守的是 2026-11-29 那个只在 Linux 现形的 bug：usvg 默认
+        // "Times New Roman"，干净的 Linux 上没有 → 文字全丢。断言返回的
+        // 名字必须真的在库里，否则等于把 bug 换个写法留着。
+        let family = default_font_family(&SVG_FONTS);
+        assert!(!family.is_empty());
+        if SVG_FONTS.is_empty() {
+            assert_eq!(
+                family, "sans-serif",
+                "no fonts loaded should fall back to a generic family"
+            );
+            return;
+        }
+        if family == "sans-serif" {
+            // 库里只有不可用的名字时会走到这里，属于合法兜底。
+            return;
+        }
+        assert!(
+            SVG_FONTS
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == &family)),
+            "default_font_family returned {family}, which is not in the loaded database"
         );
     }
 

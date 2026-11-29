@@ -55,10 +55,14 @@ fi
 
 echo "cargo-deny ${current}"
 
-# 打印这次巡检实际用的 advisory 数据库版本，让「今天检的是哪天的公告」可追溯。
-# cargo-deny 每次 check 都会自己 git fetch，所以这里的库永远是当天的——这也是
-# CI 刻意不缓存数据库目录的原因（见 daily-health.yml）：每日巡检若复用几天前的
-# 公告库，新发布的 RUSTSEC 公告就永远不会被发现，而 job 依然显示 success。
+# 先把公告库拉到最新，再打印版本。
+# 顺序不能反：`advisory-dbs/` 是 check 时才创建的，全新机器上先打印只会什么都
+# 看不到——第一版脚本就是这么写的，CI 第一次跑出来那行是空的。
+cargo deny fetch db >/dev/null 2>&1 || true
+
+# 打印这次巡检实际用的公告库版本，让「今天检的是哪天的公告」可追溯。
+# 这也是 CI 刻意不缓存数据库目录的原因（见 daily-health.yml）：每日巡检若复用
+# 几天前的库，新发布的 RUSTSEC 公告就永远不会被发现，而 job 依然显示 success。
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 for db in "$cargo_home"/advisory-dbs/*/; do
   [ -d "$db/.git" ] || continue
