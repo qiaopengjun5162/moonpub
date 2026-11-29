@@ -36,7 +36,7 @@
 
 | 指标 | 真实值 | 怎么复算 |
 |---|---|---|
-| 自动化测试 | **1186 个全过** | `cargo nextest list --all-features \| wc -l` |
+| 自动化测试 | **1188 个全过** | `cargo nextest list --all-features \| wc -l` |
 | 行覆盖率（门禁卡这列） | **85.34%** | `./scripts/coverage.sh` |
 | 覆盖率门槛 | 78%，低于直接红 | 同一个脚本 |
 | 依赖漏洞 | 0 个新增，`cargo audit` 只有 2 个历史豁免 | `cargo audit` |
@@ -116,7 +116,7 @@
 
 | 结论 | 依据 |
 |---|---|
-| 版本 v0.4.32、1186 测试、85.34% | `Cargo.toml`、`cargo nextest list`、`./scripts/coverage.sh`、`docs/TEST_COVERAGE_ZH.md` |
+| 版本 v0.4.32、1188 测试、85.34% | `Cargo.toml`、`cargo nextest list`、`./scripts/coverage.sh`、`docs/TEST_COVERAGE_ZH.md` |
 | "不自动发表"是硬边界 | `ROADMAP.md:7-10`、`README.md:9-11`、`src/plugin.rs:88` |
 | PublishTarget 接口已预留但只接了两个 | `src/plugin.rs:47-104`、`src/app_publish_commands.rs:62-71` |
 | 多平台"只研究、暂缓" | `ROADMAP.md:111-127`、`docs/PLUGIN_ARCHITECTURE_ZH.md:150-163` |

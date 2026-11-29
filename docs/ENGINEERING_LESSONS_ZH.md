@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 「我这能跑」不等于「部署机能跑」：SVG 里的文字在 Linux 上是整段消失的
+
+**现象：** 2026-11-29 升级 resvg 时补了一条「真画字形」的测试。本地 macOS 绿，CI 的 ubuntu runner 红，失败信息是「53 个系统字体，`<text>` 画出 0 像素」。这不是测试环境瑕疵：在 Linux 上跑 `moonpub push`，正文图里**每一段 SVG 文字都会消失**——图还在，框和线都在，标签全没了。用户看到的是「我写了带文字的流程图，推上去剩一堆空框」。
+
+**根因：** usvg 的 `Options::font_family` 默认写死 `"Times New Roman"`，只在 SVG 自己没写 `font-family` 时才用到。macOS 系统自带这个字体，所以本机怎么测都正常；一个干净的 Ubuntu runner 加载了 53 个 face，里面没有 Times New Roman，于是 resvg 找不到字体就**静默跳过**整段文字——不报错、不警告、PNG 照常产出。这是**既有缺陷**：resvg 0.45 的默认值也是 Times，跟这次升级无关；只是过去唯一的 SVG 测试只画了一个 `<rect>`，永远碰不到字体路径，于是这个 bug 活了很久，从来没有任何一次 `cargo test` 见过它。
+
+**修复：** 新增 `default_font_family()`：按 sans-serif 优先级（Helvetica / Arial / DejaVu Sans / Liberation Sans / Noto Sans + 三个 CJK 族）挑一个**数据库里确实存在**的族，都没有就用第一个 face，最后兜底通用族 `sans-serif`。结果缓存在 `SVG_DEFAULT_FAMILY`，不会每张图扫一遍数据库。另外保留一条提示：字体库为空且 SVG 含 `<text>` 时往 stderr 说一句「本机没有可用字体，图里文字会缺失」，别让作者 push 完才发现。
+
+**防复发：** 两条测试分工明确。`default_family_is_one_the_database_actually_has` 守「返回的名字真的在库里」——否则等于把 bug 换个写法留着（把默认值从一个不存在的字体换成另一个不存在的字体，现象完全一样）。`svg_text_is_drawn_when_fonts_are_available` 在两种真实环境里说真话：有字体时必须真的画出像素（守 harfrust/skrifa 这条新字体栈），没字体时只断言仍产出尺寸正确的合法 PNG 并把已发过的提示当已知状态——**把「没字体」伪装成通过，比红着更有害**。
+
+抽象出来的一条：凡是依赖**系统资源**的代码路径（字体、locale、临时目录、shell、时区、`/proc`），都必须有一条能在干净 Linux 上跑的测试，并且要意识到「本机通过」这件事对这类路径的证明力接近于零。这次之所以能抓到，纯粹是因为升级依赖时顺手补了一条更真实的测试——而不是因为有人想到了「Linux 可能没字体」。
+
+**证据：** `src/image_prep.rs`（`default_font_family` / `SVG_DEFAULT_FAMILY` / `has_text_element` / `rasterize_svg` 的提示 + 3 条测试）。验证：修复前 CI（run 46268414788）红，报「53 fonts loaded」仍 0 像素；修复后 CI（run 46268843406）五个 job 全绿；本地 `cargo nextest run --all-features` 1188 passed、行覆盖 85.34%。
+
 ### 「检查通过」的价值，取决于「检查了哪些东西」是否也被固定下来
 
 **现象：** 2026-11-29 盘点时，本机 `cargo deny check advisories` 报了两条 `error[unmaintained]`（`rustybuzz` 0.20.1、`ttf-parser` 0.25.1），而当天上午 09:34 CI 的 `daily-health` 对**同一份 `Cargo.lock`** 报 `advisories ok`。两个结论互相矛盾，且恰好这两条是仓库里**唯一**的 unmaintained 问题——也就是说，只看 CI 的话，这条门禁对实际存在的风险一条都没抓到，而它每天还在打印「ok」。
@@ -26,11 +40,11 @@
 
 **修复：** 没有写 `ignore`，而是根治。resvg 0.45.1 → **0.50.0**：usvg 0.50 已经把 `rustybuzz` + `ttf-parser` 换成了 `harfrust` + `skrifa`，两个被公告的 crate 直接从依赖树消失（`cargo update` 输出里能直接看到 `Removing rustybuzz` / `Removing ttf-parser`）。调用面出乎意料地小：7 处 `resvg::` 全在 `rasterize_svg` 一个函数里，升级后 `cargo check` 零报错；MSRV 1.85 低于项目的 1.88，edition 2024 本来就一致；顺带消掉了一份重复的 `zune-jpeg`（0.4.21 / 0.5.15 → 只留 0.5.15）。配置侧在 `deny.toml` 显式写 `unmaintained = "all"`，并把「为什么不吃默认值」写进注释。工具侧新增 `scripts/supply-chain.sh`：版本钉死 0.22.2，本地版本不符时**报错退出（3）并给出安装命令**而不是静默降级跑；CI 用 `--install` 自动补齐。workflow 的缓存 key 从 `cargo-deny-Linux` 改成 `cargo-deny-0.22.2-Linux`（版本变则缓存自动失效），并删掉那行无效的 advisory-db 缓存。
 
-**防复发：** 补了一条 `svg_text_is_drawn_with_system_fonts`。原来唯一的 SVG 测试只画一个 `rect`，字体后端整个换掉也会全绿——真正的故障形态是「push 之后发现正文图里的文字没了」。新测试真画字形并断言像素非空，做过变异验证（删掉 `<text>` 立刻红）。断言只用拉丁字母：中文是否出字取决于系统字体，干净的 CI runner 未必有，拿它做断言会造成假红。
+**防复发：** 补了一条 `svg_text_is_drawn_when_fonts_are_available`。原来唯一的 SVG 测试只画一个 `rect`，字体后端整个换掉也会全绿——真正的故障形态是「push 之后发现正文图里的文字没了」。新测试真画字形并断言像素非空，做过变异验证（删掉 `<text>` 立刻红）。断言只用拉丁字母：中文是否出字取决于系统字体，干净的 CI runner 未必有，拿它做断言会造成假红。
 
 更一般的那条：**门禁类工具（cargo-deny、cargo-audit、clippy、coverage 脚本）都可能在升级时改变「默认检查范围」，而这类变更不会让任何测试变红——它只会让红灯变绿。** 遇到「同一个输入两个结论」时，先分清是配置问题还是版本问题：把两边版本都打出来，别猜。
 
-**证据：** `Cargo.toml`（`resvg = "0.50"`）、`Cargo.lock`（rustybuzz / ttf-parser 消失）、`deny.toml`（`unmaintained = "all"` + 注释）、`scripts/supply-chain.sh`（新文件）、`.github/workflows/daily-health.yml`（缓存 key 带版本、去掉 db 缓存）、`src/image_prep.rs`（新测试）。验证：`./scripts/supply-chain.sh` 退出 0 且输出 `advisories ok, bans ok, licenses ok, sources ok`（包含 `unmaintained = "all"` 的全图扫描）；`cargo-deny 0.19.0` 与 `0.22.2` 现在读同一份配置给出同一结论；`cargo nextest run --all-features` 1186 passed；`image_prep` 7 条全过。
+**证据：** `Cargo.toml`（`resvg = "0.50"`）、`Cargo.lock`（rustybuzz / ttf-parser 消失）、`deny.toml`（`unmaintained = "all"` + 注释）、`scripts/supply-chain.sh`（新文件）、`.github/workflows/daily-health.yml`（缓存 key 带版本、去掉 db 缓存）、`src/image_prep.rs`（新测试）。验证：`./scripts/supply-chain.sh` 退出 0 且输出 `advisories ok, bans ok, licenses ok, sources ok`（包含 `unmaintained = "all"` 的全图扫描）；`cargo-deny 0.19.0` 与 `0.22.2` 现在读同一份配置给出同一结论；`cargo nextest run --all-features` 1188 passed；`image_prep` 9 条全过。
 
 ### 一条「禁用」规则如果只有读者会执行，就等于没落地
 
