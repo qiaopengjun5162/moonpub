@@ -563,6 +563,7 @@ fn upload_local_images_cookie(
     let mut result = html.to_owned();
     let mut search = result.as_str();
     let mut replacements: Vec<(String, String)> = Vec::new();
+    let mut dedup = crate::image_dedup::UploadDedup::new();
 
     while let Some(pos) = search.find("src=\"") {
         let rest = &search[pos + 5..];
@@ -581,16 +582,18 @@ fn upload_local_images_cookie(
                 // Inline images must go through material upload + uploadimg2cdn
                 // conversion; raw material URLs are filtered by the draft
                 // sanitizer, so the img never renders without the conversion.
-                match upload_image_material_bytes(token, cookie, &filename, &data).and_then(
-                    |outcome| match outcome.url {
-                        Some(url) => editor_image_url(token, cookie, &url),
-                        None => Err(AppError::PushFailed {
-                            message: "material upload: 响应缺少 CDN URL".to_owned(),
-                            ip_hint: None,
-                        }),
-                    },
-                ) {
-                    Ok(url) => replacements.push((src.to_owned(), url)),
+                match dedup.upload_bytes(&data, || {
+                    upload_image_material_bytes(token, cookie, &filename, &data).and_then(
+                        |outcome| match outcome.url {
+                            Some(url) => editor_image_url(token, cookie, &url),
+                            None => Err(AppError::PushFailed {
+                                message: "material upload: 响应缺少 CDN URL".to_owned(),
+                                ip_hint: None,
+                            }),
+                        },
+                    )
+                }) {
+                    Ok((url, _)) => replacements.push((src.to_owned(), url)),
                     Err(e) => eprintln!("  ⚠ embedded image upload failed: {e}; keeping data URI"),
                 }
                 search = &search[pos + 5 + end..];
@@ -602,12 +605,18 @@ fn upload_local_images_cookie(
                 article_dir.join(src)
             };
             if path.exists() {
-                // WeChat's upload endpoint takes jpg/png <=1 MB only; rasterize
-                // SVG and shrink oversized photos before uploading.
-                let prepared = crate::image_prep::prepare_image(&path)?;
-                let upload_path = prepared.as_ref().map_or(path.as_path(), |p| p.path());
-                let url = upload_image_cookie(token, cookie, upload_path)?;
-                replacements.push((src.to_owned(), url));
+                // Hash original bytes so two paths with identical content share
+                // one upload; prepare_image's temp output differs per call.
+                match dedup.upload_file(&path, || {
+                    // WeChat's upload endpoint takes jpg/png <=1 MB only; rasterize
+                    // SVG and shrink oversized photos before uploading.
+                    let prepared = crate::image_prep::prepare_image(&path)?;
+                    let upload_path = prepared.as_ref().map_or(path.as_path(), |p| p.path());
+                    upload_image_cookie(token, cookie, upload_path)
+                }) {
+                    Ok((url, _)) => replacements.push((src.to_owned(), url)),
+                    Err(e) => return Err(e),
+                }
             }
         }
         search = &search[pos + 5 + end..];

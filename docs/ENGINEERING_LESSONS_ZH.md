@@ -1320,6 +1320,32 @@ TOTAL        30076    6077  79.79%     2598      508    80.45%   25666    4615  
 
 **文章角度：** 这个 bug 的教训不是「忘了支持 SVG」，而是**两套判据各自以为自己是对的**。preflight 检查「文件在不在」是诚实的设计，上传检查「格式对不对」也是诚实的设计，但没人负责回答「这两件事是不是同一件事」。写校验代码时最值得问的一句是：**我这个检查，和真正会失败的那一步，用的是同一个判据吗？** 如果不是，绿灯就只是「我查的那部分没问题」，不是「这件事能成」。
 
+## 2026-11-29 `fs2::FileExt::unlock` 被 std 的 `File::unlock` 抢走，MSRV 直接破 1.88
+
+**现象：** 给 `status.jsonl` 加文件锁后，`cargo build` 与全部测试都通过，但
+`cargo clippy --all-targets --all-features --tests --benches -- -D warnings`
+报 `incompatible_msrv`：`File::unlock` 从 1.89 才稳定，而项目 `rust-version = "1.88"`。
+同一轮还报 `suspicious_open_options`：锁文件 `create(true)` 却没声明 truncate 行为。
+
+**根因：** `use fs2::FileExt` 与 std 同名的 `File::unlock()` 在方法解析上撞车——
+Rust 优先用 inherent method，于是 `guard.unlock()` 调的是 std 1.89 的新 API，
+而不是我以为的 `fs2` trait 方法。`fs2` 的锁本来就在 `File` drop 时随 fd 关闭自动释放，
+显式 unlock 既多余又埋了 MSRV 雷。`create(true)` 不写 `truncate` 则是另一个真问题：
+锁文件必须常驻同一个 inode，语义上就是「不截断」。
+
+**修复：** 删掉显式 `unlock()`，把持锁逻辑收进内部作用域，靠 guard drop 自动释放；
+`.open()` 显式加 `.truncate(false)`，并把「锁文件常驻同一 inode」的原因写进注释。
+
+**防复发：** ① 引入新 trait 时，若它的方法名和 std 的 inherent method 重合，
+必须确认实际调用的是哪个——`cargo clippy -D warnings` 配 `clippy::incompatible_msrv`
+是抓这类问题的正确工具，别只跑 `cargo build`。② 带 `create(true)` 的
+`OpenOptions` 一律显式写 `truncate(true/false)` 或 `append(true)`，不靠默认。
+③ MSRV 声明为 1.88 时，任何「看起来能编译」的新 API 都要用 clippy + CI 的
+`cargo +1.88.0 check` 双重确认，本机工具链更新会掩盖问题。
+
+**证据：** `src/status.rs` 的 `add_status`（内部作用域 + `truncate(false)`），
+修复后 `cargo clippy ... -D warnings` 干净、1146 tests passed、行覆盖 85.17%。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

@@ -12,7 +12,9 @@ version = "0.4.32"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+blake3 = "1"
 chromiumoxide = "0.9.1"
+fs2 = "0.4"
 futures = "0.3.32"
 # Article-image preprocessing: WeChat only accepts jpg/png (<=1 MB), so SVG
 # diagrams (Mermaid, charts) must be rasterized and oversized photos re-encoded.

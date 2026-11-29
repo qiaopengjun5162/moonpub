@@ -396,6 +396,7 @@ fn upload_local_images(
     let mut result = html.to_owned();
     let mut search = result.as_str();
     let mut replacements: Vec<(String, String)> = Vec::new();
+    let mut dedup = crate::image_dedup::UploadDedup::new();
 
     while let Some(pos) = search.find("src=\"") {
         let rest = &search[pos + 5..];
@@ -410,8 +411,10 @@ fn upload_local_images(
             // Embedded data URIs (e.g. the footer QR code) are stripped by
             // the WeChat editor — upload them to the CDN as well.
             if let Some((filename, data)) = crate::wechat::decode_data_uri(src) {
-                match client.upload_image_url_bytes(token, &filename, &data) {
-                    Ok(url) => replacements.push((src.to_owned(), url)),
+                match dedup.upload_bytes(&data, || {
+                    client.upload_image_url_bytes(token, &filename, &data)
+                }) {
+                    Ok((url, _)) => replacements.push((src.to_owned(), url)),
                     Err(e) => eprintln!("  ⚠ embedded image upload failed: {e}"),
                 }
                 search = &search[pos + 5 + end..];
@@ -423,12 +426,19 @@ fn upload_local_images(
                 article_dir.join(src)
             };
             if path.exists() {
-                // WeChat rejects SVG and >1 MB images; convert to a temporary
-                // jpg/png first, then upload that copy.
-                let prepared = crate::image_prep::prepare_image(&path)?;
-                let upload_path = prepared.as_ref().map_or(path.as_path(), |p| p.path());
-                let url = client.upload_image_url(token, upload_path)?;
-                replacements.push((src.to_owned(), url));
+                // Dedup on the ORIGINAL bytes: two paths (or two filenames)
+                // pointing at identical content upload once. Hashing after
+                // prepare_image would split them again (temp files differ).
+                match dedup.upload_file(&path, || {
+                    // WeChat rejects SVG and >1 MB images; convert to a temporary
+                    // jpg/png first, then upload that copy.
+                    let prepared = crate::image_prep::prepare_image(&path)?;
+                    let upload_path = prepared.as_ref().map_or(path.as_path(), |p| p.path());
+                    client.upload_image_url(token, upload_path)
+                }) {
+                    Ok((url, _)) => replacements.push((src.to_owned(), url)),
+                    Err(e) => return Err(e),
+                }
             }
         }
         search = &search[pos + 5 + end..];

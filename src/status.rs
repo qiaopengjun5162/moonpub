@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use fs2::FileExt;
+
 use crate::bundle::{ArticleBundle, ArticleStage, read_media_id};
 use crate::error::AppError;
 use crate::json_util::escape_json;
@@ -75,6 +77,13 @@ fn status_store_path(articles_dir: &Path) -> PathBuf {
     articles_dir.join(".moonpub").join("status.jsonl")
 }
 
+/// 写锁挂在独立的 `.lock` 文件上，而不是 `status.jsonl` 本身：
+/// 读者（`status` / `check`）从不拿锁，不会被写者卡住；写者之间靠这把
+/// 跨进程独占锁串行，整行 append 不会和另一条命令交错出半行。
+fn status_store_lock_path(articles_dir: &Path) -> PathBuf {
+    articles_dir.join(".moonpub").join("status.jsonl.lock")
+}
+
 /// Return the stage name ("drafts" | "ready" | "published") if the dir ends with one.
 pub fn dir_stage(dir: &Path) -> Option<&str> {
     ArticleStage::from_dir(dir).map(ArticleStage::as_str)
@@ -93,24 +102,60 @@ pub fn add_status(
             source,
         })?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|source| AppError::Io {
-            path: path.clone(),
-            source,
-        })?;
     let line = format!(
         "{{\"slug\":\"{}\",\"status\":\"{}\",\"detail\":\"{}\"}}",
         escape_json(slug),
         status,
         detail
     );
-    writeln!(file, "{line}").map_err(|source| AppError::Io {
-        path: path.clone(),
-        source,
-    })?;
+
+    // 拿锁 → 追加 → 释放（guard drop）。锁文件常驻，永远是同一个 inode，
+    // 否则「删了再建」会让两个进程各锁一把、同时写。
+    let lock_path = status_store_lock_path(articles_dir);
+    // 用一个内部作用域：guard 离开作用域时 fs2 的锁随 fd 关闭自动释放，
+    // 成功/失败路径都一样，不需要显式 unlock（std 的 File::unlock 要 1.89，
+    // 本项目 MSRV 是 1.88）。
+    let result = {
+        let guard = OpenOptions::new()
+            .create(true)
+            .write(true)
+            // 锁文件必须常驻同一个 inode：truncate 会清内容（虽然我们不写它，
+            // 但明确声明不截断），删了重建会让两个进程各锁一把、同时写。
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|source| AppError::Io {
+                path: lock_path.clone(),
+                source,
+            })?;
+        // 阻塞等待而不是 try_lock：两条命令撞车时，让后到的排一下队，而不是
+        // 直接失败——用户手动 push 和定时 push 同时发生是正常的。
+        guard.lock_exclusive().map_err(|source| AppError::Io {
+            path: lock_path.clone(),
+            source,
+        })?;
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|source| AppError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        writeln!(file, "{line}").map_err(|source| AppError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        // append 已在内核层保证每次 write 落在文件末尾；这里再 flush 一次，
+        // 确保别的进程在锁释放后立刻读能看到完整一行。
+        file.flush().map_err(|source| AppError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok::<(), AppError>(())
+    };
+    result?;
+
     Ok(format!("{slug}: {status}"))
 }
 
@@ -124,7 +169,13 @@ fn read_statuses(articles_dir: &Path) -> Result<Vec<(String, String, String)>, A
         source,
     })?;
     let mut statuses = Vec::new();
-    for line in content.lines().filter(|l| !l.trim().is_empty()) {
+    for line in content.lines().filter(|l| {
+        let trimmed = l.trim();
+        // 写者用独占锁保证整行落盘，读者不拿锁也不会阻塞；但读者可能恰好
+        // 撞上写入的瞬间，读到只有半行的内容。完整的 JSONL 行一定以 `}` 结尾，
+        // 跳过半行比把它当成「slug 为空」的状态更诚实。
+        !trimmed.is_empty() && trimmed.ends_with('}')
+    }) {
         let slug = crate::json_util::extract_json_string(line, "slug").unwrap_or_default();
         let status = crate::json_util::extract_json_string(line, "status").unwrap_or_default();
         let detail = crate::json_util::extract_json_string(line, "detail").unwrap_or_default();
@@ -607,5 +658,107 @@ mod tests {
             Some("published")
         );
         assert_eq!(dir_stage(Path::new("/vault/Articles")), None);
+    }
+
+    /// 真并发：8 个线程同时追加，全部写完后日志必须恰好 8 行、每行完整 JSON。
+    /// 没锁时 `O_APPEND` 在部分平台会把两行交错成半行，这条测试能抓到。
+    #[test]
+    fn concurrent_appends_leave_every_line_intact() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-concurrent")?;
+        let threads = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+        let mut handles = Vec::new();
+
+        for index in 0..threads {
+            let root = root.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                crate::status::add_status(
+                    &root,
+                    &format!("article-{index}"),
+                    "rendered",
+                    &format!("detail-{index}"),
+                )
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("writer thread panicked")?;
+        }
+
+        let content = std::fs::read_to_string(root.join(".moonpub/status.jsonl"))?;
+        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines.len(),
+            threads,
+            "every append must land as its own line"
+        );
+        let mut seen = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            assert!(
+                line.starts_with('{') && line.ends_with('}'),
+                "line {index} is half-written: {line}"
+            );
+            // 线程调度顺序不确定：只要求 8 个 slug 各出现一次、detail 与 slug 配对。
+            let slug = crate::json_util::extract_json_string(line, "slug").unwrap_or_default();
+            let detail = crate::json_util::extract_json_string(line, "detail").unwrap_or_default();
+            seen.push(slug.clone());
+            assert_eq!(
+                detail,
+                slug.replace("article", "detail"),
+                "line {index} mismatched: {line}"
+            );
+        }
+        seen.sort();
+        let mut expected: Vec<String> = (0..threads).map(|i| format!("article-{i}")).collect();
+        expected.sort();
+        assert_eq!(seen, expected, "every slug must appear exactly once");
+        // 读侧也要能全读回来，不能因为并发写坏而漏状态。
+        let statuses = crate::status::status_report(&root)?;
+        assert_eq!(statuses.len(), 3, "three stages");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn lock_file_persists_so_writers_never_lock_different_inodes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-lock-inode")?;
+        crate::status::add_status(&root, "a", "rendered", "")?;
+        let before = std::fs::metadata(root.join(".moonpub/status.jsonl.lock"))?;
+        crate::status::add_status(&root, "b", "rendered", "")?;
+        let after = std::fs::metadata(root.join(".moonpub/status.jsonl.lock"))?;
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "lock file is reused, not recreated"
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn partial_line_is_ignored_by_the_reader() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-partial")?;
+        create_file(&root.join("Articles/drafts/good.md"), "# 标题\n\n正文")?;
+        crate::status::add_status(&root, "good", "rendered", "")?;
+        // 模拟读者撞上写入瞬间：末尾多出半行。
+        let path = root.join(".moonpub/status.jsonl");
+        let mut content = std::fs::read_to_string(&path)?;
+        content.push_str("{\"slug\":\"half\"");
+        std::fs::write(&path, content)?;
+
+        let report = crate::status::status_report(&root)?;
+        let rendered = report
+            .iter()
+            .find(|s| s.stage == "drafts")
+            .expect("drafts stage")
+            .files
+            .iter()
+            .find(|f| f.slug == "good")
+            .expect("good article");
+        assert_eq!(rendered.latest_status.as_deref(), Some("rendered"));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

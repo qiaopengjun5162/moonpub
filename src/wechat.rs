@@ -1,8 +1,100 @@
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::error::{AppError, extract_ip_from_message};
+
+/// 微信 API 临时性失败的重试策略。
+///
+/// 参考 tyrchen/wechat-pub-rs：微信接口会返回限流（45009/45011）、系统繁忙
+/// （-1）、token 失效（40001/42001）等**可恢复**错误；直接把失败抛给用户等于
+/// 让人手动重跑整条命令。这里在 HTTP 调用层统一做有界重试 + 指数退避，
+/// token 失效则重新取一次 token 再重放。
+///
+/// 默认值只对真正的临时错误生效：参数错误、IP 白名单、media_id 无效一律
+/// 立即失败——重试一百次也改不了配置。
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    /// 总尝试次数（含首次）。0 等价于 1，由构造器保证 ≥ 1。
+    pub max_attempts: u32,
+    pub base_delay_ms: u64,
+    /// 退避上限，防止 2^n 把测试或 CI 拖垮。
+    pub max_delay_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 3,
+            base_delay_ms: 300,
+            max_delay_ms: 3000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryDecision {
+    /// 配置 / 参数 / 数据错误，重试也不会变好。
+    Never,
+    /// 限流、系统繁忙、网络抖动：等一等，用同一个 token 重试。
+    Backoff,
+    /// access_token 失效：重新取 token 后重放（最多刷新一次）。
+    RefreshToken,
+}
+
+/// 指数退避，饱和到 `max_delay_ms`。第 n 次（0 起）为 base * 2^n。
+fn backoff_delay(policy: &RetryPolicy, attempt: u32) -> Duration {
+    let factor = 1u64.checked_shl(attempt.min(31)).unwrap_or(u64::MAX);
+    Duration::from_millis(
+        policy
+            .base_delay_ms
+            .saturating_mul(factor)
+            .min(policy.max_delay_ms),
+    )
+}
+
+/// 从 `PushFailed.message` 解析微信 errcode。
+///
+/// 格式由 [`check_errcode_value`] 固定为 `{op} errcode={code}: {errmsg}`；
+/// 这里只认 `errcode=` 后的整数，认不出来一律当不可重试（保守：宁可让用户
+/// 手动重跑，也不要对一个可能是配置错误的请求反复重试）。
+fn errcode_from_message(message: &str) -> Option<i64> {
+    let rest = message.split_once("errcode=")?.1;
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
+fn classify_failure(err: &AppError) -> RetryDecision {
+    let AppError::PushFailed { message, .. } = err else {
+        return RetryDecision::Never;
+    };
+    // 传输层失败由 network_err 打标；ureq 的错误串本身不稳定，靠前缀判定。
+    if message.starts_with("network error:") {
+        return RetryDecision::Backoff;
+    }
+    match errcode_from_message(message) {
+        // token 失效：重新取一次（与 tyrchen TokenProvider 的自动刷新一致）。
+        // 40001 在 token 接口是「AppSecret 错」——但 token 接口不走重试执行器，
+        // 所以这里只会在业务接口上遇到，语义就是「token 无效」。
+        Some(40001 | 40014 | 42001 | 42007) => RetryDecision::RefreshToken,
+        // 限流 / 系统繁忙 / 发布频率。
+        Some(-1 | 45007 | 45009 | 45011) => RetryDecision::Backoff,
+        // 40164 IP 白名单、40007 media_id 等：配置或数据问题，重试无意义。
+        _ => RetryDecision::Never,
+    }
+}
+
+/// 网络层失败打标，让 [`classify_failure`] 能把它和「missing xxx」区分开。
+fn network_err(op: &str, msg: &str) -> AppError {
+    AppError::PushFailed {
+        message: format!("network error: {op}: {msg}"),
+        ip_hint: None,
+    }
+}
 
 /// Production API origin. Every endpoint lives under this base, which is why
 /// the client keeps it as data instead of baking full URLs into each call.
@@ -27,6 +119,9 @@ pub struct WechatClient {
     appid: String,
     secret: String,
     base_url: String,
+    retry: RetryPolicy,
+    /// 测试注入：替代真实的 `std::thread::sleep`，让重试测试不用真的等。
+    sleep: fn(Duration),
 }
 
 impl WechatClient {
@@ -45,11 +140,61 @@ impl WechatClient {
             appid: appid.into(),
             secret: secret.into(),
             base_url: base_url.into(),
+            retry: RetryPolicy::default(),
+            sleep: std::thread::sleep,
         }
+    }
+
+    /// Override the retry policy. Tests use zero delay; staging can widen it.
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Replace the sleep function. Test-only seam: the mock server answers
+    /// immediately, so waiting milliseconds for real would just slow the suite.
+    pub fn with_sleep(mut self, sleep: fn(Duration)) -> Self {
+        self.sleep = sleep;
+        self
     }
 
     fn endpoint(&self, path: &str) -> String {
         format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+
+    /// Run a WeChat call with bounded retries.
+    ///
+    /// `op` labels the call in errors; `call` performs one full attempt and
+    /// returns the parsed JSON value (it must run `check_errcode_value` itself,
+    /// so a transient errcode surfaces here as a retryable PushFailed).
+    /// Token-expiry retries fetch a fresh token and replay exactly once.
+    fn call_with_retry(
+        &self,
+        initial_token: &str,
+        call: impl Fn(&str) -> Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        let mut token = initial_token.to_owned();
+        let mut refreshed = false;
+        let mut attempt = 0u32;
+        loop {
+            match call(&token) {
+                Ok(value) => return Ok(value),
+                Err(err) => match classify_failure(&err) {
+                    RetryDecision::Never => return Err(err),
+                    RetryDecision::Backoff if attempt + 1 < self.retry.max_attempts => {
+                        (self.sleep)(backoff_delay(&self.retry, attempt));
+                        attempt += 1;
+                    }
+                    RetryDecision::Backoff => return Err(err),
+                    RetryDecision::RefreshToken if !refreshed => {
+                        // 刷新失败直接返回，不递归（token 接口的可恢复错误极少）。
+                        token = self.access_token()?;
+                        refreshed = true;
+                    }
+                    RetryDecision::RefreshToken => return Err(err),
+                },
+            }
+        }
     }
 
     /// Fetch a fresh access_token.
@@ -83,11 +228,14 @@ impl WechatClient {
             path: draft_json_path.to_path_buf(),
             source,
         })?;
-        let url = format!("{}?access_token={token}", self.endpoint(DRAFT_ADD_PATH));
-        let resp = post_json(&url, &body)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("create_draft", &e.to_string(), None))?;
-        check_errcode_value(&v, "create_draft")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(DRAFT_ADD_PATH));
+            let resp = post_json(&url, &body)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("create_draft", &e.to_string(), None))?;
+            check_errcode_value(&v, "create_draft")?;
+            Ok(v)
+        })?;
         v["media_id"]
             .as_str()
             .map(String::from)
@@ -114,21 +262,28 @@ impl WechatClient {
             "articles": first,
         })
         .to_string();
-        let url = format!("{}?access_token={token}", self.endpoint(DRAFT_UPDATE_PATH));
-        let resp = post_json(&url, &body)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("update_draft", &e.to_string(), None))?;
-        check_errcode_value(&v, "update_draft")
+        self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(DRAFT_UPDATE_PATH));
+            let resp = post_json(&url, &body)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("update_draft", &e.to_string(), None))?;
+            check_errcode_value(&v, "update_draft")?;
+            Ok(v)
+        })
+        .map(|_| ())
     }
 
     /// Submit draft for publishing (verified/service accounts only).
     pub fn free_publish(&self, token: &str, media_id: &str) -> Result<String, AppError> {
         let body = serde_json::json!({"media_id": media_id}).to_string();
-        let url = format!("{}?access_token={token}", self.endpoint(FREE_PUBLISH_PATH));
-        let resp = post_json(&url, &body)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("free_publish", &e.to_string(), None))?;
-        check_errcode_value(&v, "free_publish")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(FREE_PUBLISH_PATH));
+            let resp = post_json(&url, &body)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("free_publish", &e.to_string(), None))?;
+            check_errcode_value(&v, "free_publish")?;
+            Ok(v)
+        })?;
         v["publish_id"]
             .as_str()
             .map(String::from)
@@ -148,14 +303,17 @@ impl WechatClient {
             "no_content": 1,
         })
         .to_string();
-        let url = format!(
-            "{}?access_token={token}",
-            self.endpoint(DRAFT_BATCHGET_PATH)
-        );
-        let resp = post_json(&url, &body)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("list_drafts", &e.to_string(), None))?;
-        check_errcode_value(&v, "list_drafts")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!(
+                "{}?access_token={token}",
+                self.endpoint(DRAFT_BATCHGET_PATH)
+            );
+            let resp = post_json(&url, &body)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("list_drafts", &e.to_string(), None))?;
+            check_errcode_value(&v, "list_drafts")?;
+            Ok(v)
+        })?;
         let total = v["total_count"].as_u64().unwrap_or(0);
         let items = v["item"]
             .as_array()
@@ -178,23 +336,30 @@ impl WechatClient {
     /// Delete a draft by media_id.
     pub fn delete_draft(&self, token: &str, media_id: &str) -> Result<(), AppError> {
         let body = serde_json::json!({"media_id": media_id}).to_string();
-        let url = format!("{}?access_token={token}", self.endpoint(DRAFT_DELETE_PATH));
-        let resp = post_json(&url, &body)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("delete_draft", &e.to_string(), None))?;
-        check_errcode_value(&v, "delete_draft")
+        self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(DRAFT_DELETE_PATH));
+            let resp = post_json(&url, &body)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("delete_draft", &e.to_string(), None))?;
+            check_errcode_value(&v, "delete_draft")?;
+            Ok(v)
+        })
+        .map(|_| ())
     }
 
     /// Upload image to permanent material library, returning media_id.
     pub fn upload_image(&self, token: &str, image_path: &Path) -> Result<String, AppError> {
-        let url = format!(
-            "{}?access_token={token}&type=image",
-            self.endpoint(MATERIAL_ADD_PATH)
-        );
-        let resp = upload_raw(&url, image_path)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("upload_image", &e.to_string(), None))?;
-        check_errcode_value(&v, "upload_image")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!(
+                "{}?access_token={token}&type=image",
+                self.endpoint(MATERIAL_ADD_PATH)
+            );
+            let resp = upload_raw(&url, image_path)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("upload_image", &e.to_string(), None))?;
+            check_errcode_value(&v, "upload_image")?;
+            Ok(v)
+        })?;
         v["media_id"]
             .as_str()
             .map(String::from)
@@ -224,11 +389,14 @@ impl WechatClient {
                 None,
             ));
         }
-        let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
-        let resp = upload_raw(&url, image_path)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
-        check_errcode_value(&v, "upload_image_url")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
+            let resp = upload_raw(&url, image_path)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
+            check_errcode_value(&v, "upload_image_url")?;
+            Ok(v)
+        })?;
         v["url"]
             .as_str()
             .map(String::from)
@@ -250,11 +418,14 @@ impl WechatClient {
                 None,
             ));
         }
-        let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
-        let resp = upload_raw_bytes(&url, filename, data)?;
-        let v: Value = serde_json::from_str(&resp)
-            .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
-        check_errcode_value(&v, "upload_image_url")?;
+        let v = self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
+            let resp = upload_raw_bytes(&url, filename, data)?;
+            let v: Value = serde_json::from_str(&resp)
+                .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
+            check_errcode_value(&v, "upload_image_url")?;
+            Ok(v)
+        })?;
         v["url"]
             .as_str()
             .map(String::from)
@@ -286,9 +457,9 @@ fn post_json(url: &str, body: &str) -> Result<String, AppError> {
         .post(url)
         .set("Content-Type", "application/json; charset=utf-8")
         .send_string(body)
-        .map_err(|e| api_err("http_post", &e.to_string(), None))?
+        .map_err(|e| network_err("http_post", &e.to_string()))?
         .into_string()
-        .map_err(|e| api_err("http_post", &e.to_string(), None))
+        .map_err(|e| network_err("http_post", &e.to_string()))
 }
 
 fn check_errcode_value(v: &Value, op: &str) -> Result<(), AppError> {
@@ -363,9 +534,9 @@ fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, Ap
             &format!("multipart/form-data; boundary={boundary}"),
         )
         .send_bytes(&form)
-        .map_err(|e| api_err("upload_image", &e.to_string(), None))?
+        .map_err(|e| network_err("upload_image", &e.to_string()))?
         .into_string()
-        .map_err(|e| api_err("upload_image", &e.to_string(), None))
+        .map_err(|e| network_err("upload_image", &e.to_string()))
 }
 
 fn agent_for_url(url: &str) -> Result<ureq::Agent, AppError> {
@@ -983,6 +1154,188 @@ mod tests {
                 .expect_err("no server response");
 
             assert!(matches!(err, AppError::PushFailed { .. }));
+        }
+
+        // ── retry：临时错误重试，永久错误立即失败 ─────────────────────────────
+
+        fn retry_client(mock: &MockWechat, attempts: u32) -> WechatClient {
+            WechatClient::with_base_url("wx_app", "wx_secret", mock.base_url())
+                .with_retry_policy(RetryPolicy {
+                    max_attempts: attempts,
+                    base_delay_ms: 0,
+                    max_delay_ms: 0,
+                })
+                .with_sleep(|_| {})
+        }
+
+        #[test]
+        fn rate_limit_then_success_retries_with_the_same_token() {
+            let root = temp_root("wechat-retry-ratelimit").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            let mock = MockWechat::start([
+                r#"{"errcode":45009,"errmsg":"api freq out of limit"}"#,
+                r#"{"errcode":45011,"errmsg":"api minutely freq limit"}"#,
+                r#"{"errcode":0,"errmsg":"ok","media_id":"MEDIA_RETRY"}"#,
+            ]);
+
+            let media_id = retry_client(&mock, 3)
+                .create_draft("TOK", &draft)
+                .expect("third attempt must succeed");
+
+            assert_eq!(media_id, "MEDIA_RETRY");
+            let requests = mock.wait_for(3);
+            assert_eq!(requests.len(), 3, "two retries then success");
+            // 重放用的是同一个 token；URL 不能被第二次调用覆盖成空值。
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.path() == "/cgi-bin/draft/add"
+                        && r.query().contains("access_token=TOK")),
+                "every replay must carry the original token"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn token_expired_refreshes_once_then_replays_with_new_token() {
+            let root = temp_root("wechat-retry-token").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            let mock = MockWechat::start([
+                r#"{"errcode":42001,"errmsg":"access_token expired"}"#,
+                // 刷新拿到的新 token。
+                r#"{"access_token":"TOK_FRESH","expires_in":7200}"#,
+                r#"{"errcode":0,"errmsg":"ok","media_id":"MEDIA_FRESH"}"#,
+            ]);
+
+            let media_id = retry_client(&mock, 3)
+                .create_draft("TOK_OLD", &draft)
+                .expect("replay with fresh token must succeed");
+
+            assert_eq!(media_id, "MEDIA_FRESH");
+            let requests = mock.wait_for(3);
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[0].path(), "/cgi-bin/draft/add");
+            assert!(requests[0].query().contains("access_token=TOK_OLD"));
+            assert_eq!(requests[1].path(), "/cgi-bin/token");
+            assert_eq!(requests[2].path(), "/cgi-bin/draft/add");
+            assert!(
+                requests[2].query().contains("access_token=TOK_FRESH"),
+                "replay must use the refreshed token"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn permanent_error_is_not_retried() {
+            let root = temp_root("wechat-retry-permanent").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            // 40164 = IP whitelist：重试一万次也改不了配置。
+            let mock = MockWechat::start([
+                r#"{"errcode":40164,"errmsg":"invalid ip 1.2.3.4, not in whitelist"}"#,
+                r#"{"errcode":0,"errmsg":"ok","media_id":"MUST_NOT_HAPPEN"}"#,
+            ]);
+
+            let err = retry_client(&mock, 5)
+                .create_draft("TOK", &draft)
+                .expect_err("whitelist error must fail immediately");
+
+            assert!(err.to_string().contains("40164"));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(mock.request_count(), 1, "permanent error must not retry");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn retry_budget_is_bounded_and_last_error_surfaces() {
+            let root = temp_root("wechat-retry-budget").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            let mock = MockWechat::start([
+                r#"{"errcode":45009,"errmsg":"limit"}"#,
+                r#"{"errcode":45009,"errmsg":"limit"}"#,
+                r#"{"errcode":45009,"errmsg":"limit"}"#,
+                r#"{"errcode":0,"errmsg":"ok","media_id":"SHOULD_NOT_BE_SENT"}"#,
+            ]);
+
+            let err = retry_client(&mock, 3)
+                .create_draft("TOK", &draft)
+                .expect_err("budget exhausted");
+
+            assert!(
+                err.to_string().contains("45009"),
+                "last errcode must surface"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(mock.request_count(), 3, "at most max_attempts requests");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn token_refresh_happens_at_most_once() {
+            let root = temp_root("wechat-retry-refresh-once").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            let mock = MockWechat::start([
+                r#"{"errcode":42001,"errmsg":"expired"}"#,
+                r#"{"access_token":"TOK_2","expires_in":7200}"#,
+                r#"{"errcode":42001,"errmsg":"still expired"}"#,
+                r#"{"access_token":"TOK_3","expires_in":7200}"#,
+            ]);
+
+            let err = retry_client(&mock, 5)
+                .create_draft("TOK_1", &draft)
+                .expect_err("a second expiry must fail, not loop");
+
+            assert!(err.to_string().contains("42001"));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(mock.request_count(), 3, "one refresh + two draft calls");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn classification_only_retries_recoverable_codes() {
+            let cases = [
+                (45009, RetryDecision::Backoff),
+                (45011, RetryDecision::Backoff),
+                (45007, RetryDecision::Backoff),
+                (-1, RetryDecision::Backoff),
+                (40001, RetryDecision::RefreshToken),
+                (40014, RetryDecision::RefreshToken),
+                (42001, RetryDecision::RefreshToken),
+                (42007, RetryDecision::RefreshToken),
+                (40164, RetryDecision::Never),
+                (40007, RetryDecision::Never),
+                (48001, RetryDecision::Never),
+            ];
+            for (code, expected) in cases {
+                let err = api_err("op", &format!("errcode={code}: msg"), None);
+                assert_eq!(classify_failure(&err), expected, "errcode {code}");
+            }
+            assert_eq!(
+                classify_failure(&network_err("http_post", "connection reset")),
+                RetryDecision::Backoff
+            );
+            assert_eq!(
+                classify_failure(&api_err("create_draft", "missing media_id", None)),
+                RetryDecision::Never
+            );
+        }
+
+        #[test]
+        fn backoff_grows_exponentially_and_saturates() {
+            let policy = RetryPolicy {
+                max_attempts: 10,
+                base_delay_ms: 300,
+                max_delay_ms: 1000,
+            };
+            assert_eq!(backoff_delay(&policy, 0).as_millis(), 300);
+            assert_eq!(backoff_delay(&policy, 1).as_millis(), 600);
+            assert_eq!(backoff_delay(&policy, 2).as_millis(), 1000);
+            // 大 attempt 不能把 u64 移位溢出。
+            assert_eq!(backoff_delay(&policy, 99).as_millis(), 1000);
         }
     }
 }
