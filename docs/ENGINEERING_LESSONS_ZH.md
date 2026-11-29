@@ -16,6 +16,22 @@
 
 ## 高优先级经验
 
+### 「检查通过」的价值，取决于「检查了哪些东西」是否也被固定下来
+
+**现象：** 2026-11-29 盘点时，本机 `cargo deny check advisories` 报了两条 `error[unmaintained]`（`rustybuzz` 0.20.1、`ttf-parser` 0.25.1），而当天上午 09:34 CI 的 `daily-health` 对**同一份 `Cargo.lock`** 报 `advisories ok`。两个结论互相矛盾，且恰好这两条是仓库里**唯一**的 unmaintained 问题——也就是说，只看 CI 的话，这条门禁对实际存在的风险一条都没抓到，而它每天还在打印「ok」。
+
+**根因：** 不是配置写错，是**工具自己改了默认值**。cargo-deny 0.22.0（2026-11-19）把 `advisories.unmaintained` 的默认 scope 从 `all`（整张依赖图）改成了 `workspace`（只查工作区直接依赖）。`rustybuzz` / `ttf-parser` 都是传递依赖（`resvg → usvg →` 字体栈），正好落在新默认的盲区里。而工具版本没有任何地方记录：CI 用 `cargo install cargo-deny --locked`（装最新）+ 固定缓存 key，恰好装到 0.22.x；本机是 0.19.0。于是「这条门禁到底查什么」实际上由「谁在什么时候装了什么版本」决定，谁都没写下来。
+
+顺带查出第二个问题：workflow 里缓存的 `~/.cargo/advisory-db`（**单数**）是 `cargo-audit` 的路径，cargo-deny 用的是 `~/.cargo/advisory-dbs`（**复数**，带 hash 后缀的子目录）——那一行缓存从来没生效过。这次算侥幸：如果它生效了，每日巡检会一直复用缓存里那一天的知识库，「RUSTSEC 数据库每天都在长」这个立论就被自己的缓存废掉了。
+
+**修复：** 没有写 `ignore`，而是根治。resvg 0.45.1 → **0.50.0**：usvg 0.50 已经把 `rustybuzz` + `ttf-parser` 换成了 `harfrust` + `skrifa`，两个被公告的 crate 直接从依赖树消失（`cargo update` 输出里能直接看到 `Removing rustybuzz` / `Removing ttf-parser`）。调用面出乎意料地小：7 处 `resvg::` 全在 `rasterize_svg` 一个函数里，升级后 `cargo check` 零报错；MSRV 1.85 低于项目的 1.88，edition 2024 本来就一致；顺带消掉了一份重复的 `zune-jpeg`（0.4.21 / 0.5.15 → 只留 0.5.15）。配置侧在 `deny.toml` 显式写 `unmaintained = "all"`，并把「为什么不吃默认值」写进注释。工具侧新增 `scripts/supply-chain.sh`：版本钉死 0.22.2，本地版本不符时**报错退出（3）并给出安装命令**而不是静默降级跑；CI 用 `--install` 自动补齐。workflow 的缓存 key 从 `cargo-deny-Linux` 改成 `cargo-deny-0.22.2-Linux`（版本变则缓存自动失效），并删掉那行无效的 advisory-db 缓存。
+
+**防复发：** 补了一条 `svg_text_is_drawn_with_system_fonts`。原来唯一的 SVG 测试只画一个 `rect`，字体后端整个换掉也会全绿——真正的故障形态是「push 之后发现正文图里的文字没了」。新测试真画字形并断言像素非空，做过变异验证（删掉 `<text>` 立刻红）。断言只用拉丁字母：中文是否出字取决于系统字体，干净的 CI runner 未必有，拿它做断言会造成假红。
+
+更一般的那条：**门禁类工具（cargo-deny、cargo-audit、clippy、coverage 脚本）都可能在升级时改变「默认检查范围」，而这类变更不会让任何测试变红——它只会让红灯变绿。** 遇到「同一个输入两个结论」时，先分清是配置问题还是版本问题：把两边版本都打出来，别猜。
+
+**证据：** `Cargo.toml`（`resvg = "0.50"`）、`Cargo.lock`（rustybuzz / ttf-parser 消失）、`deny.toml`（`unmaintained = "all"` + 注释）、`scripts/supply-chain.sh`（新文件）、`.github/workflows/daily-health.yml`（缓存 key 带版本、去掉 db 缓存）、`src/image_prep.rs`（新测试）。验证：`./scripts/supply-chain.sh` 退出 0 且输出 `advisories ok, bans ok, licenses ok, sources ok`（包含 `unmaintained = "all"` 的全图扫描）；`cargo-deny 0.19.0` 与 `0.22.2` 现在读同一份配置给出同一结论；`cargo nextest run --all-features` 1186 passed；`image_prep` 7 条全过。
+
 ### 一条「禁用」规则如果只有读者会执行，就等于没落地
 
 **现象：** 用户 2026-11-22 明确否决黄色系配色。此后 `docs/LAYOUT_RECIPES_ZH.md` 顶部写了一整段说明，发布 SKILL 里也抄了一份清单。但 `moonpub layout-recipes` 打印的十二个配方里，仍有八个用被禁主题（`paper` / `newsletter` / `gallery` / `fieldnote` / `editorial` / `warm` / `letter` / `zen`）；文档正文里每个配方示例直接给 `theme: gallery`、`theme: paper`，指望读者先读到顶部警告、再自己把下面十几处替换掉；`cover` 在只设 `theme:` 时静默回落到 `editorial`（暖米褐）。同一条规矩三个出口，没有一个被代码执行。

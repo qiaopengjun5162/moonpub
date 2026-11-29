@@ -286,6 +286,32 @@ mod tests {
     }
 
     #[test]
+    fn svg_text_is_drawn_with_system_fonts() {
+        // resvg 0.45 → 0.50 把字体栈整个换掉了（rustybuzz/ttf-parser →
+        // harfrust/skrifa）。上面那条测试只画了一个矩形，字体后端挂了也全绿，
+        // 故障只会在「push 之后发现正文图里的文字没了」时暴露。这里真的画字形。
+        //
+        // 只断言拉丁字母：中文是否出字取决于系统装了哪些字体，CI runner 未必有，
+        // 拿它当断言会让测试在干净的 Linux 上假红。
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="4" y="28" font-size="24" fill="#000000">Aa</text></svg>"##;
+        let dir = temp_dir();
+        let path = dir.path().join("text.svg");
+        std::fs::write(&path, svg).unwrap();
+
+        let prepared = prepare_image(&path)
+            .expect("svg with text should convert")
+            .expect("needs conversion");
+        let img = image::open(prepared.path())
+            .expect("rasterized PNG should decode")
+            .to_rgba8();
+        let painted = img.pixels().filter(|p| p[3] > 0).count();
+        assert!(
+            painted > 0,
+            "SVG <text> produced no pixels: the font backend is not drawing glyphs"
+        );
+    }
+
+    #[test]
     fn small_png_is_left_alone() {
         let dir = temp_dir();
         let path = dir.path().join("ok.png");

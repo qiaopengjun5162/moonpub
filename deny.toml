@@ -67,8 +67,26 @@ feature-depth = 1
 #db-path = "$CARGO_HOME/advisory-dbs"
 # The url(s) of the advisory databases to use
 #db-urls = ["https://github.com/rustsec/advisory-db"]
+
+# Scope of `unmaintained` advisories: "all" (whole graph) / "workspace"
+# (direct deps only) / "none".
+#
+# 显式写死，不吃默认值。cargo-deny 0.22.0（2026-11-19）把默认从 `all` 改成了
+# `workspace`，而 moonpub 的 unmaintained 风险**全部来自传递依赖**
+# （resvg → usvg → 字体栈）。改默认之后的直接后果是：CI 用新版对着一份有两条
+# 真实 advisory 的 Cargo.lock 报 `advisories ok`，本机旧版报 FAILED —— 同一条
+# 门禁两种结论，且通过的那种是错的。上游改默认值不需要通知我们，所以这里
+# 自己定：查全图，将来新增的传递依赖也照查。
+unmaintained = "all"
+
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
+#
+# 目前为空，且**故意**为空：2026-11-29 那两条（RUSTSEC-2026-0192 ttf-parser /
+# RUSTSEC-2026-0206 rustybuzz）是靠把 resvg 0.45 → 0.50 根治掉的 —— usvg 0.50
+# 已换成 harfrust + skrifa，两个 crate 直接从依赖树里消失。以后再遇到这类问题，
+# 先查上游有没有已经把依赖换掉的版本，别一上来就写 ignore；真需要 ignore 时
+# 请带上 `reason` 与 `expiry`（cargo-deny 0.21+ 支持，到期自动重新提醒）。
 ignore = [
   #"RUSTSEC-0000-0000",
   #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },

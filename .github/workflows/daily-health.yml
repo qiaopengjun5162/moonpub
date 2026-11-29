@@ -29,20 +29,25 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo bin
+      # 只缓存 cargo-deny 这个可执行文件，**不缓存 advisory 数据库**。
+      #
+      # 两条都是踩过的坑：
+      #   1. key 里带版本号 —— 曾经用固定 key `cargo-deny-Linux`，命中就跳过
+      #      安装，工具版本被永久钉在缓存创建那天。配合 cargo-deny 0.22.0 改掉
+      #      `unmaintained` 默认 scope 这件事，结果是门禁静默失效。
+      #   2. 之前列的 `~/.cargo/advisory-db`（单数）是 cargo-audit 的路径，
+      #      cargo-deny 用的是 `~/.cargo/advisory-dbs`（复数）——那一行从来没
+      #      生效过。既然每日巡检的意义就是「用今天的公告检查今天的代码」，
+      #      数据库就该每次现拉：一两秒，换来巡检真的在检今天。
+      - name: Cache cargo-deny binary
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/bin
-            ~/.cargo/advisory-db
-          key: cargo-deny-${{ runner.os }}
+          path: ~/.cargo/bin
+          key: cargo-deny-0.22.2-${{ runner.os }}
 
-      - name: cargo deny (advisories, licenses, bans, sources)
-        run: |
-          command -v cargo-deny >/dev/null 2>&1 || cargo install cargo-deny --locked
-          # deny.toml 的 allowlist 已收录 resvg 链上的 BSD-2-Clause / Zlib；
-          # 没有这一步，`cargo deny check licenses` 会永远失败，也就没人跑它。
-          cargo deny check
+      # 版本在 scripts/supply-chain.sh 里钉死，这里不重复写。
+      - name: Dependency audit (pinned cargo-deny)
+        run: ./scripts/supply-chain.sh --install
 
   articles:
     runs-on: ubuntu-latest

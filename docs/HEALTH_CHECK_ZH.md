@@ -36,13 +36,13 @@
 
 | 指标 | 真实值 | 怎么复算 |
 |---|---|---|
-| 自动化测试 | **1185 个全过** | `cargo nextest list --all-features \| wc -l` |
-| 行覆盖率（门禁卡这列） | **85.33%** | `./scripts/coverage.sh` |
+| 自动化测试 | **1186 个全过** | `cargo nextest list --all-features \| wc -l` |
+| 行覆盖率（门禁卡这列） | **85.34%** | `./scripts/coverage.sh` |
 | 覆盖率门槛 | 78%，低于直接红 | 同一个脚本 |
 | 依赖漏洞 | 0 个新增，`cargo audit` 只有 2 个历史豁免 | `cargo audit` |
 | 代码格式/静态检查 | `fmt`、`clippy -D warnings` 干净 | 见 AGENTS.md 常用验证 |
 
-**怎么看 85.33% 这个数？** 它不算低。剩下的没覆盖到的部分，几乎全集中在"要真的开一个 Chrome 浏览器才能测"的地方——比如登录、扫码、一步步等你在浏览器里点确认。这些按项目规矩就是不写假单测的（写单测假装测了浏览器，是自欺欺人）。核心的排版、解析、日期换算、图片处理这些纯逻辑，覆盖率远高于平均。
+**怎么看 85.34% 这个数？** 它不算低。剩下的没覆盖到的部分，几乎全集中在"要真的开一个 Chrome 浏览器才能测"的地方——比如登录、扫码、一步步等你在浏览器里点确认。这些按项目规矩就是不写假单测的（写单测假装测了浏览器，是自欺欺人）。核心的排版、解析、日期换算、图片处理这些纯逻辑，覆盖率远高于平均。
 
 另外有个好消息：摘要截断、日期换算、HTML 转义这三条最容易出错的不变量，专门有一组"属性测试"守着（随便生成一堆输入去验证规律），改这几个函数前跑 `property_tests` 就能兜住。
 
@@ -116,7 +116,7 @@
 
 | 结论 | 依据 |
 |---|---|
-| 版本 v0.4.32、1185 测试、85.33% | `Cargo.toml`、`cargo nextest list`、`./scripts/coverage.sh`、`docs/TEST_COVERAGE_ZH.md` |
+| 版本 v0.4.32、1186 测试、85.34% | `Cargo.toml`、`cargo nextest list`、`./scripts/coverage.sh`、`docs/TEST_COVERAGE_ZH.md` |
 | "不自动发表"是硬边界 | `ROADMAP.md:7-10`、`README.md:9-11`、`src/plugin.rs:88` |
 | PublishTarget 接口已预留但只接了两个 | `src/plugin.rs:47-104`、`src/app_publish_commands.rs:62-71` |
 | 多平台"只研究、暂缓" | `ROADMAP.md:111-127`、`docs/PLUGIN_ARCHITECTURE_ZH.md:150-163` |

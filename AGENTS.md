@@ -43,10 +43,12 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features --tests --benches -- -D warnings
 cargo nextest run --all-features
 ./scripts/coverage.sh
+./scripts/supply-chain.sh
 ```
 
 项目约定使用 `cargo nextest`，不是 `cargo test`。
-`./scripts/coverage.sh` 跑覆盖率并卡**行覆盖**下限（默认 78%，实测 macOS 85.33%，以脚本输出为准；脚本默认先清旧插桩产物），CI `coverage` job 跑同一个脚本。注意 `cargo llvm-cov report` 的 `Regions` / `Functions` / `Lines` 是三列不同百分比，门禁卡的是 `Lines`，引用数字时说明是哪一列。
+`./scripts/supply-chain.sh` 跑依赖巡检（`cargo deny check`），并把 cargo-deny 版本钉死在脚本里。**不要直接跑裸 `cargo deny check` 当结论**：2026-11-29 实测同一份 `Cargo.lock`，cargo-deny 0.22.2 报 `advisories ok`、0.19.0 报两条 unmaintained error —— 0.22.0 把 `advisories.unmaintained` 的默认 scope 从 `all` 改成了 `workspace`，只查直接依赖。`deny.toml` 现已显式写 `unmaintained = "all"`，脚本负责让工具版本也一致。同理 `~/.cargo/advisory-db`（单数，cargo-audit 用）与 `~/.cargo/advisory-dbs`（复数，cargo-deny 用）是两条路径，别混。
+`./scripts/coverage.sh` 跑覆盖率并卡**行覆盖**下限（默认 78%，实测 macOS 85.34%，以脚本输出为准；脚本默认先清旧插桩产物），CI `coverage` job 跑同一个脚本。注意 `cargo llvm-cov report` 的 `Regions` / `Functions` / `Lines` 是三列不同百分比，门禁卡的是 `Lines`，引用数字时说明是哪一列。
 覆盖率现状、可自动验证与必须人工验证的边界见 [docs/TEST_COVERAGE_ZH.md](docs/TEST_COVERAGE_ZH.md)：
 不变量（摘要截断上限、日期换算互逆、转义无裸元字符）由 `src/property_tests.rs` 的属性测试守住，改这几个函数先跑 `cargo nextest run --all-features property_tests`；形式化验证（Lean 4 / Kani）的取舍依据见 [docs/FORMAL_VERIFICATION_ZH.md](docs/FORMAL_VERIFICATION_ZH.md)，`verification/lean/` 只是决策记录、**不接 CI**，不得据此宣称「已形式化验证」。
 新增微信 API 端点必须同时加一条打 `MockWechat` 的测试，浏览器自动化那部分不要用单测假装覆盖。
