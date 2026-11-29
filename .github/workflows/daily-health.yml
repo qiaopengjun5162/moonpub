@@ -63,11 +63,14 @@ jobs:
       - name: Summarize
         if: always()
         run: |
+          [ -f health.json ] || exit 0
           {
             echo "## 文章巡检"
             echo
             echo '```'
-            cargo run --quiet -- health writing/articles || true
+            jq -r '"\(.scanned) 篇 · \(.clean) 干净 · \(.failed) 硬伤 · \(.warned) 警告 · \(.waiting | length) 待发"' health.json
+            jq -r '.issues[] | select(.severity == "fail") | "✗ \(.article)", (.details[] | "    " + .)' health.json
+            jq -r '.waiting[] | "待发 \(.slug)  media_id=\(.media_id)"' health.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
