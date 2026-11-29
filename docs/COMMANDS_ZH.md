@@ -85,6 +85,7 @@ moonpub render <article.md> [--author <name>] [--thumb <media_id>]
 moonpub check <article.md>            检查文章包 md / html / draft.json 三件套
 moonpub preflight <article.md> [--strict]
                                       发布前本地只读质量门：三件套 + 排版审计 + 下一步
+moonpub health [<目录>] [--strict]    一次巡检全部文章；列出「推过但没记发表」的草稿
 moonpub layout-audit <html>           检查微信 HTML 的编辑器兼容风险
 moonpub layout-recipes                列出排版配方和推荐主题
 moonpub preview <article.md> [--no-open]
@@ -359,6 +360,7 @@ moonpub release-check [--strict]      汇总 release gate 状态
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
+- `moonpub health [<目录>] --json` → `command`、`root`、`scanned`、`clean`、`failed`、`warned`、`issues[]`（`article`、`severity`、`details[]`）、`waiting[]`（`slug`、`media_id`）
 - `moonpub preview <article.md> --json` → `command`、`schema_version: "preview/v1"`、`article_path`、`html_path`、`opened_browser`、`next_command`
 - `moonpub push <article.md> --json` → `command`、`schema_version: "push/v1"`、`article_path`、`media_id`、`stage`、`next_step`
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`、`schema_version: "draft-from-inbox/v1"`、`input_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`

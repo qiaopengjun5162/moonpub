@@ -120,16 +120,32 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
         Some(path) => match image::open(path) {
             Ok(decoded) => {
                 let (_, _, verdicts) = crate::cover::inspect_image(&decoded.to_rgba8());
-                let clipped: Vec<_> = verdicts
+                // 方图裁切是横版封面的常态：500×500 会从 900 宽里切掉左右各 200px，
+                // 任何把标题放中间的模板都会「损失」三成以上像素。只要横版和缩略图
+                // 没切到内容，方图这点损失不该天天报警——否则 19 篇里 8 篇都 warn，
+                // 这个检查就变成了噪音，真问题反而被淹掉。
+                let severe: Vec<_> = verdicts
                     .iter()
-                    .filter(|v| v.clipped)
+                    .filter(|v| v.is_severe())
                     .map(|v| format!("{} {}%", v.kind.label(), v.clipped_percent))
                     .collect();
-                if clipped.is_empty() {
+                let square: Vec<_> = verdicts
+                    .iter()
+                    .filter(|v| v.is_square_only_clip())
+                    .map(|v| format!("{} {}%", v.kind.label(), v.clipped_percent))
+                    .collect();
+                if severe.is_empty() {
                     PreflightCheck {
                         id: "cover_safe_zone",
                         status: "pass",
-                        message: "cover content fits all three WeChat crop views".to_owned(),
+                        message: if square.is_empty() {
+                            "cover content fits all three WeChat crop views".to_owned()
+                        } else {
+                            format!(
+                                "landscape and thumbnail views are safe; the square share view trims the sides ({}), which is normal for a 900×500 cover",
+                                square.join(", ")
+                            )
+                        },
                     }
                 } else {
                     PreflightCheck {
@@ -137,7 +153,7 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
                         status: "warn",
                         message: format!(
                             "cover content may be clipped ({}); run `moonpub cover-safe-zone <article>` to see the overlay preview",
-                            clipped.join(", ")
+                            severe.join(", ")
                         ),
                     }
                 }

@@ -298,6 +298,7 @@ Closing thoughts.
 moonpub render article.md    # Generate HTML
 moonpub preview article.md   # Open in browser to check
 moonpub preflight article.md # Local read-only quality gate before WeChat
+moonpub health                # Sweep every article at once; list drafts waiting to publish
 ```
 
 ### 3. Configure WeChat Credentials
@@ -690,6 +691,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub render` | Generate HTML and draft.json from Markdown |
 | `moonpub check` | Check that an article bundle has md / html / draft.json |
 | `moonpub preflight` | Read-only publish gate; `--strict` makes a failed check exit non-zero |
+| `moonpub health` | Sweep every article through preflight and list drafts waiting to publish; `--strict` fails on a hard error |
 | `moonpub layout-audit` | Flag WeChat editor compatibility risks in rendered HTML |
 | `moonpub layout-recipes` | List layout recipes and recommended themes |
 | `moonpub preview` | Open the rendered HTML in your browser |

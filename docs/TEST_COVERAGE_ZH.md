@@ -9,10 +9,10 @@
 
 | 指标 | 本机 macOS | CI（Ubuntu） |
 | --- | --- | --- |
-| **行覆盖（Lines，门禁卡这列）** | **85.27%**（29616 行，未覆盖 4363） | 同左（CI 跑同一个 `coverage.sh`） |
+| **行覆盖（Lines，门禁卡这列）** | **85.31%**（30104 行，未覆盖 4422） | 同左（CI 跑同一个 `coverage.sh`） |
 | 区域覆盖（Regions） | 82.99% | 同左 |
 | 函数覆盖（Functions） | 82.72% | 同左 |
-| 测试数 | **1163 passed** | 1163 passed |
+| 测试数 | **1177 passed** | 1177 passed |
 | 门禁下限 | 78%（`COVERAGE_FLOOR`，可用环境变量覆盖） | 同左 |
 
 > 两列都是 `init.rs` 抽出 `WizardIo` 之后的实测值，行覆盖完全相同、未覆盖行差 2 行（`cfg(target_os)` 覆盖差异）。
@@ -125,7 +125,7 @@ moonpub test-yulan --to <wxid>  # 预览发送
 
 ## 门槛策略
 
-`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.27%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
+`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.31%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
 
 - 只升不降：覆盖率涨了就抬高 `COVERAGE_FLOOR`。
 - 不许为了让红灯变绿而下调门槛；真要下调必须在 PR 里说明原因。

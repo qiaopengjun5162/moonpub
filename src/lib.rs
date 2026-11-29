@@ -13,6 +13,7 @@ pub mod draft;
 pub mod error;
 pub mod evidence;
 pub mod export;
+pub mod health;
 pub mod help;
 mod image_dedup;
 pub mod init;

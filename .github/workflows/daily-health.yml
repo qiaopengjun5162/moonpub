@@ -1,0 +1,80 @@
+name: daily-health
+
+# 每天一次的全量巡检。
+#
+# 为什么 push 触发的 CI 不够：`build.yml` 只在有人提交时跑，锁文件和文章产物
+# 会在没人动仓库的日子里慢慢腐坏——依赖可能被新公告命中（RUSTSEC 数据库每天
+# 都在长），模板迭代之后旧文章 HTML 也悄悄变成「用旧二进制渲染的产物」。
+# 这两件事都不会因为「今天没人 push」就不发生。
+#
+# 两个 job 的判定口径故意不同：
+#   supply-chain 变红 —— 有新漏洞 / 许可证越界，必须处理。
+#   articles    不变红 —— 仓库里的文章多半已经发布，旧 HTML 的告警是历史状态，
+#                          不是代码退化。它写进 job summary 并上传 JSON，
+#                          供人决定要不要重渲；本地写作时直接跑 `moonpub health`。
+on:
+  schedule:
+    # 每天 01:23 UTC（09:23 北京时间）。错开整点，也错开 08:00 的公众号日报。
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo bin
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/advisory-db
+          key: cargo-deny-${{ runner.os }}
+
+      - name: cargo deny (advisories, licenses, bans, sources)
+        run: |
+          command -v cargo-deny >/dev/null 2>&1 || cargo install cargo-deny --locked
+          # deny.toml 的 allowlist 已收录 resvg 链上的 BSD-2-Clause / Zlib；
+          # 没有这一步，`cargo deny check licenses` 会永远失败，也就没人跑它。
+          cargo deny check
+
+  articles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: moonpub health
+        id: health
+        run: |
+          set -o pipefail
+          cargo run --quiet -- health writing/articles --json | tee health.json
+        continue-on-error: true
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "## 文章巡检"
+            echo
+            echo '```'
+            cargo run --quiet -- health writing/articles || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-report
+          path: health.json
+          if-no-files-found: ignore

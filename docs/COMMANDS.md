@@ -96,6 +96,8 @@ moonpub render <article.md> [--author <name>] [--thumb <media_id>]
 moonpub check <article.md>            Check that a bundle has md / html / draft.json
 moonpub preflight <article.md> [--strict]
                                       Read-only publish gate: bundle, layout audit, next action
+moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
+                                      that were pushed but never marked published
 moonpub layout-audit <html>           Flag WeChat editor compatibility risks in rendered HTML
 moonpub layout-recipes                List layout recipes and recommended themes
 moonpub preview <article.md> [--no-open]
@@ -426,6 +428,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
+- `moonpub health [<dir>] --json` → `command`, `root`, `scanned`, `clean`, `failed`, `warned`, `issues[]` (`article`, `severity`, `details[]`), `waiting[]` (`slug`, `media_id`)
 - `moonpub preview <article.md> --json` → `command`, `schema_version: "preview/v1"`, `article_path`, `html_path`, `opened_browser`, `next_command`
 - `moonpub push <article.md> --json` → `command`, `schema_version: "push/v1"`, `article_path`, `media_id`, `stage`, `next_step`
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`, `schema_version: "draft-from-inbox/v1"`, `input_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`

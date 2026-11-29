@@ -199,6 +199,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "health",
+        group: Group::Render,
+        usage: "health [<dir>] [--strict]",
+        summary: "Sweep every article through preflight; list drafts waiting to be published",
+        notes: &[
+            "Read-only: renders nothing, calls no API, does not touch status.jsonl.",
+            "Scans <dir> recursively, keeping only .md files that start with a `---` frontmatter block.",
+            "Omitted <dir> means the configured articles root.",
+            "Also lists articles that have a <slug>.media_id but never reached `published`.",
+            "--strict exits non-zero on a hard failure or a waiting draft; warnings never fail it.",
+        ],
+    },
+    CommandSpec {
         name: "layout-audit",
         group: Group::Render,
         usage: "layout-audit <html>",

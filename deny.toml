@@ -96,6 +96,12 @@ allow = [
   "CDLA-Permissive-2.0",
   "ISC",
   "Unicode-3.0",
+  # BSD-2-Clause: `arrayref`，经 resvg → tiny-skia 引入（SVG 光栅化）。
+  # Zlib: `adler2`，经 resvg → png → flate2 → miniz_oxide 引入。
+  # 两者都是与 MIT/Apache-2.0 同等宽松的许可，且只出现在这条渲染链上。
+  # 不加这两条，`cargo deny check licenses` 永远失败，这个检查也就没人跑。
+  "BSD-2-Clause",
+  "Zlib",
 ]
 # The confidence threshold for detecting a license from license text.
 # The higher the value, the more closely the license text must be to the

@@ -237,6 +237,22 @@ pub struct ViewVerdict {
     pub clipped: bool,
 }
 
+impl ViewVerdict {
+    /// 值得报警的裁切：横版或缩略图切到了内容。
+    ///
+    /// 方图（500×500）不在其中——它从 900 宽里切掉左右各 200px，任何把标题
+    /// 放中间的横版封面都会「损失」三成以上像素，这是设计预期不是缺陷。
+    /// 把方图也算进警告，19 篇文章里会有 8 篇天天响，真正的问题反而被淹没。
+    pub fn is_severe(&self) -> bool {
+        self.clipped && self.kind != ViewKind::Square
+    }
+
+    /// 方图切了，但按上面的理由不算问题。preflight 用它补一句说明。
+    pub fn is_square_only_clip(&self) -> bool {
+        self.clipped && self.kind == ViewKind::Square
+    }
+}
+
 /// 用「重叠面积 / 内容面积」算越界比例。比只看 bbox 四角更宽容：
 /// 内容只贴出去一点点不会报，真的切掉一大块才会。
 pub fn verdicts(content: &ContentBox, views: &[View]) -> Vec<ViewVerdict> {

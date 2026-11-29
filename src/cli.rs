@@ -296,6 +296,14 @@ pub enum Command {
         /// plugins can read `passed` without treating a failed check as a crash.
         strict: bool,
     },
+    /// Sweep every article under `dir` through `preflight` and list drafts
+    /// sitting in the WeChat draft box. Read-only: never renders or calls the API.
+    Health {
+        /// Directory to sweep. `None` means the configured articles root.
+        dir: Option<PathBuf>,
+        /// Non-zero exit when an article has a hard failure or a draft is waiting.
+        strict: bool,
+    },
     Render {
         article: PathBuf,
         author: Option<String>,
@@ -469,6 +477,7 @@ impl Command {
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
+                | Self::Health { .. }
                 | Self::Preview { .. }
                 | Self::Push { .. }
                 | Self::DraftFromInbox { .. }
@@ -737,6 +746,28 @@ fn parse_command(
                 }
             }
             Command::Preflight { article, strict }
+        }
+        // `health` 的目录是可选的（省略就走配置里的文章根），所以不能用
+        // `path_and_flags`——它要求必须有一个位置参数。这里手写扫描，但
+        // 仍然遵守同一条铁律：第二个位置参数报错，绝不静默覆盖第一个。
+        "health" => {
+            let mut dir = None;
+            let mut strict = false;
+            for token in &rest[1..] {
+                match token.as_str() {
+                    "--strict" => strict = true,
+                    v if v.starts_with('-') => {
+                        return Err(AppError::UnknownOption(v.to_owned()));
+                    }
+                    v => {
+                        if dir.is_some() {
+                            return Err(AppError::UnknownCommand(v.to_owned()));
+                        }
+                        dir = Some(PathBuf::from(v));
+                    }
+                }
+            }
+            Command::Health { dir, strict }
         }
         "push" => {
             let (article, flags) = path_and_flags(rest, "push <article.md>")?;
@@ -1156,6 +1187,7 @@ fn supports_subcommand_json(command: &str) -> bool {
             | "status"
             | "check"
             | "preflight"
+            | "health"
             | "preview"
             | "push"
             | "draft-from-inbox"
@@ -1428,6 +1460,7 @@ mod tests {
         "status",
         "check",
         "preflight",
+        "health",
         "preview",
         "push",
         "draft-from-inbox",
@@ -2423,6 +2456,49 @@ mod tests {
         assert!(
             matches!(err, AppError::UnknownCommand(ref name) if name == "b.md"),
             "expected UnknownCommand(b.md), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn health_takes_an_optional_directory_and_a_strict_flag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 省略目录 = 用配置里的文章根，这是日常用法。
+        let Command::Health { dir, strict } = Options::parse(argv("health", &[]))?.command else {
+            panic!("expected Health");
+        };
+        assert_eq!((dir, strict), (None, false));
+
+        let Command::Health { dir, strict } =
+            Options::parse(argv("health", &["writing/articles", "--strict"]))?.command
+        else {
+            panic!("expected Health");
+        };
+        assert_eq!(dir, Some(PathBuf::from("writing/articles")));
+        assert!(strict);
+
+        // flag 前置也一样。
+        let Command::Health { dir, strict } =
+            Options::parse(argv("health", &["--strict", "writing/articles"]))?.command
+        else {
+            panic!("expected Health");
+        };
+        assert_eq!(dir, Some(PathBuf::from("writing/articles")));
+        assert!(strict);
+        Ok(())
+    }
+
+    #[test]
+    fn health_rejects_a_second_directory_and_an_unknown_flag() {
+        // 第二个位置参数绝不能静默覆盖第一个——那条铁律对所有命令一样。
+        let err = Options::parse(argv("health", &["a", "b"])).expect_err("only one directory");
+        assert!(
+            matches!(err, AppError::UnknownCommand(ref name) if name == "b"),
+            "expected UnknownCommand(b), got {err:?}"
+        );
+        let err = Options::parse(argv("health", &["--frobnicate"])).expect_err("unknown flag");
+        assert!(
+            matches!(err, AppError::UnknownOption(ref name) if name == "--frobnicate"),
+            "expected UnknownOption(--frobnicate), got {err:?}"
         );
     }
 

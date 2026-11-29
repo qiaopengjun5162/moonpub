@@ -1348,6 +1348,18 @@ Rust 优先用 inherent method，于是 `guard.unlock()` 调的是 std 1.89 的�
 **证据：** `src/status.rs` 的 `add_status`（内部作用域 + `truncate(false)`），
 修复后 `cargo clippy ... -D warnings` 干净、1146 tests passed、行覆盖 85.17%。
 
+### 巡检工具的第一版判据把 12 篇已发表文章全报成「待发」
+
+**现象：** 新写的 `moonpub health` 首次在真实目录上跑，报告末尾列出「草稿箱待发 12 篇」——包括 `08`、`09`、`14`、`16`、`17` 这些早已在线上的文章。同时 19 篇文章无一 `clean`，`cover_safe_zone` 在 8 篇上报警。
+
+**根因：** 两个判据都写宽了。①「有 `<slug>.media_id` 且 `status.jsonl` 里没有 `published`」被当成了待发——但作者一直是在微信后台手点发表，本地根本不会产生 `published` 记录，于是每篇推过的稿子都符合条件；进一步看，那 12 个 slug 在 `status.jsonl` 里连一条记录都没有，判据实际上退化成了「有 media_id 就算待发」。②`cover_safe_zone` 把方图 500×500 的裁切也算成问题，而 500×500 从 900 宽里切掉左右各 200px 是横版封面的固有几何，任何居中标题都会「损失」三成像素——这是设计预期，不是缺陷。
+
+**修复：** ①待发判据收紧成「`status.jsonl` 里该 slug 的最新一条是 `ready`」，没有记录就不猜；报告的措辞也从「待发」改成「本地记录为『已推送、未发表』」，并提示「若其实已发表就跑 `mark-published` 补记」。②给 `ViewVerdict` 加 `is_severe()` / `is_square_only_clip()`，preflight 只在横版或缩略图切到内容时 warn，方图裁切降级为一句说明；19 篇里的 8 篇噪音降到 4 篇。
+
+**防复发：** 三条测试钉住口径——`a_media_id_alone_does_not_make_a_draft_waiting`（只有 media_id 不算待发）、`a_draft_recorded_as_ready_and_never_published_is_waiting`（有 `ready` 才算）、`earlier_ready_status_does_not_override_a_later_published_one`（追加日志取最后一条）。`AGENTS.md` 的 `src/health.rs` 条目把「不能退化成有 media_id 就算待发」写成约束。
+
+**证据：** `src/health.rs`（`run_health` 的待发分支、`report_text` 的问题分布行）、`src/cover/safe_zone.rs`（`ViewVerdict::is_severe`）、`src/preflight.rs`（`cover_safe_zone` 只收 severe）。修复前后同一个 `writing/articles` 目录：待发 12 篇 → 0 篇，`cover_safe_zone` 8 篇 → 4 篇。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

@@ -2,4 +2,8 @@
 extend-ignore-re = [
   # hex strings in tests
   "[0-9a-f]{6,}",
+  # Real crate names that the typo dictionary "corrects" into nonsense.
+  # `flate2` got rewritten to `flat2` in deny.toml/PROGRESS.md on 2026-11-29,
+  # which would have shipped a wrong dependency name into the docs.
+  "\\bflate2\\b",
 ]

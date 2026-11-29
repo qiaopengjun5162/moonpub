@@ -138,6 +138,26 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(preflight_text(&options.articles, &report))
             }
         }
+        Command::Health { dir, strict } => {
+            let root = dir.clone().unwrap_or_else(|| options.articles.clone());
+            let report = crate::health::run_health(&root, &options.articles)?;
+            // `--strict` 只为硬伤变红。草稿箱里有待发稿子是正常状态
+            // （作者可能故意攒一批再发），把它当失败会让定时任务天天误报。
+            if *strict {
+                let failed = report.failed_details();
+                if !failed.is_empty() {
+                    return Err(AppError::PreflightGateFailed {
+                        failed_checks: failed,
+                        next_command: "moonpub health --json".to_owned(),
+                    });
+                }
+            }
+            Ok(if options.json {
+                crate::health::report_json(&report)
+            } else {
+                crate::health::report_text(&report)
+            })
+        }
         Command::Render {
             article,
             author,

@@ -46,7 +46,7 @@ cargo nextest run --all-features
 ```
 
 项目约定使用 `cargo nextest`，不是 `cargo test`。
-`./scripts/coverage.sh` 跑覆盖率并卡**行覆盖**下限（默认 78%，实测 macOS 85.27%，以脚本输出为准；脚本默认先清旧插桩产物），CI `coverage` job 跑同一个脚本。注意 `cargo llvm-cov report` 的 `Regions` / `Functions` / `Lines` 是三列不同百分比，门禁卡的是 `Lines`，引用数字时说明是哪一列。
+`./scripts/coverage.sh` 跑覆盖率并卡**行覆盖**下限（默认 78%，实测 macOS 85.31%，以脚本输出为准；脚本默认先清旧插桩产物），CI `coverage` job 跑同一个脚本。注意 `cargo llvm-cov report` 的 `Regions` / `Functions` / `Lines` 是三列不同百分比，门禁卡的是 `Lines`，引用数字时说明是哪一列。
 覆盖率现状、可自动验证与必须人工验证的边界见 [docs/TEST_COVERAGE_ZH.md](docs/TEST_COVERAGE_ZH.md)：
 不变量（摘要截断上限、日期换算互逆、转义无裸元字符）由 `src/property_tests.rs` 的属性测试守住，改这几个函数先跑 `cargo nextest run --all-features property_tests`；形式化验证（Lean 4 / Kani）的取舍依据见 [docs/FORMAL_VERIFICATION_ZH.md](docs/FORMAL_VERIFICATION_ZH.md)，`verification/lean/` 只是决策记录、**不接 CI**，不得据此宣称「已形式化验证」。
 新增微信 API 端点必须同时加一条打 `MockWechat` 的测试，浏览器自动化那部分不要用单测假装覆盖。
@@ -73,6 +73,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - `src/app_draft_follow_up.rs` 负责 `draft-from-inbox` / `intake ... --draft` 的 preview / push / JSON / 文本收尾；不要再把这些 follow-up 分支塞回 `src/app.rs` 或 `src/app_support.rs`。
 - `src/app_publish_commands.rs` 负责微信发布类命令包装：`push` / `publish --target wechat-draft` / 浏览器自动化错误包装；不要把这些 JSON/文本包装和 target 分发细节塞回 `src/app.rs`。
 - `src/preflight.rs` 负责 `moonpub preflight <article.md>` 的本地发布前质量门：文章包三件套、HTML 排版审计聚合、`.media_id` 警告、微信标题/摘要硬约束校验（标题按 `wechat_title()` 取真实发送值、≤64 字符，摘要≤120 字符，正文 H1 与 frontmatter 标题一致性），以及本地图片引用完整性（`image_links`：正文本地图片引用必须能在磁盘解析，否则微信上传会丢图 → fail；`orphan_images`：同目录以本篇 slug 为前缀却未被正文/封面引用的图片 → warn，用 slug 前缀避免 `drafts`/`ready` 多文章目录误报）；不要在这里触发微信 API、打开 Chrome 或做后台自动化。
+- `src/health.rs` 负责 `moonpub health` 的全量巡检：递归收集带 frontmatter 的 `.md`、逐篇跑 `preflight_article`、按硬伤/警告分层汇总，并列出「本地记录了 `ready` 却从未 `published`」的稿子。三条边界别越过：①只读——不渲染、不联网、不写 `status.jsonl`；②待发判据必须是 `status.jsonl` 里该 slug 最新一条是 `ready`，不能退化成「有 `<slug>.media_id` 就算待发」（作者通常在微信后台手点发表，本地不会有 `published` 记录，宽松判据会把每篇历史文章都列成待发）；③`--strict` 只为硬伤变红，警告和待发不拦，否则定时任务天天误报。它不替代 `preflight`：单篇详情仍看 `moonpub preflight <article>`。
 - `src/app_support.rs` 负责 `app.rs` 的薄协调层：配置加载、飞书 source 分派，以及这类仍未形成更明确专项模块的少量 helper；不要把这些 helper 再塞回 `src/app.rs`，也不要把它扩成新的总控中心。
 - `src/app_support.rs` 现在不再承载 draft follow-up，也不再混合本地文章命令包装和微信发布命令包装；如果某段 `app_support` 逻辑已经明显形成稳定边界，优先继续下沉回对应模块，而不是无限把 `app_support.rs` 做大。
 - `src/ai_workflow.rs` 负责 `write` / `draft-from-inbox` / `polish` / `expand` / `ship --ai` 的文件读写与 AI 调用编排；不要把 API key、文章写回、frontmatter 重组逻辑放回 `src/app.rs`。

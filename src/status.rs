@@ -186,6 +186,21 @@ fn read_statuses(articles_dir: &Path) -> Result<Vec<(String, String, String)>, A
     Ok(statuses)
 }
 
+/// 每个 slug 的最后一条状态。
+///
+/// `status.jsonl` 是追加日志，同一篇会写多行（渲染一次、推送一次、发表一次）；
+/// 巡检只关心「现在停在哪一步」，所以后来的覆盖先前的。这里复用 `read_statuses`
+/// 而不是重新解析：半行跳过、字段提取这些坑只能有一份实现。
+pub fn last_status_by_slug(
+    articles_dir: &Path,
+) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    let mut map = std::collections::BTreeMap::new();
+    for (slug, status, _detail) in read_statuses(articles_dir)? {
+        map.insert(slug, status);
+    }
+    Ok(map)
+}
+
 fn list_markdown_files(
     dir: &Path,
     statuses: &[(String, String, String)],
