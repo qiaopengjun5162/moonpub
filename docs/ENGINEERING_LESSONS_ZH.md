@@ -65,6 +65,28 @@
 
 **证据：** `scripts/mutants.sh`、`.cargo/mutants.toml`、`.github/workflows/mutants.yml`、`docs/TEST_COVERAGE_ZH.md` 的「变异测试」一节。
 
+### 变异测试第一次真跑就红：真外部入口用「失败路径」测，不靠 exclude 换绿
+
+**现象：** 变异测试门禁建立后连红三天。11-29 两次是同一个脚本 bug：`mktemp -t moonpub-mutants-diff` 在 CI 的 GNU coreutils 上直接报 `too few X's in template`（macOS 的 BSD 版正常，本地测不出来），已用 `35c6992` 改成 `.XXXXXX` 模板。11-30 脚本第一次真正跑完，40 个变异体里 **16 个存活**，门禁红。
+
+**根因：** 存活的不是一类东西，硬凑成「补测试」或「exclude」都会做错。逐个看：
+
+1. `provenance.rs` 的 3 个是真缺口——`load` 的 `NotFound` guard 换成 `true` 会把任何 IO 错误伪装成「老产物没有记录」；`short_hash` 换成空串/`xyzzy` 让警告里的哈希缩写失真。
+2. `push.rs` / `push_browser.rs` 的 4 个是 `report.is_verified()` 的 match guard——收尾那行「✓ done」只在复核通过时打，但这段逻辑埋在要真浏览器的函数里，测试碰不到。两处还是**同逻辑的两份拷贝**。
+3. `push_browser.rs` 的 9 个是把 `push_article_cookie` / `push_wechat_draft_cookie` 整个函数换成 `Ok(常量)`——这两个是真 Chrome 入口，项目约定不追求单测，`--lib` 模式更抓不到。
+
+**修复：**
+
+- provenance 补三条针对性测试：非 `NotFound` 的读错误必须如实报、`short_hash` 留前 12 位且不同输入能区分、警告同时显示新旧两个缩写。后来暴露的 `Drift::is_clean` 恒真 / `&&`→`||` 存活又补了「三个字段逐个单独置脏」那条——只测「全干净→true」守不住这种变异。
+- 把收尾逻辑从两条推送路径抽成纯函数 `publish::configure_closing_line(Result<ConfigureReport, String>) -> String`，一处测试覆盖三条分支（复核通过 / 未通过 / 自动化出错），同时消除两份拷贝。`is_verified()` / `summary()` 原有的测试只测语义，测不到调用点的 match guard——抽出来才让调用点本身可测。
+- cookie 两个入口加一条**失败路径**测试：传非 `.md` 路径，函数在进浏览器之前必须返回 `Err(InvalidArticlePath)`。变异把整个函数换成 `Ok(常量)` 后这条必然红——不需要真 Chrome。
+
+**防复发：** 凡是「真外部依赖入口」（浏览器、网络、文件系统根路径）导致变异存活，先找它的**前置校验失败路径**：那条路径通常不需要外部依赖就能跑到，足以区分「真的做了工作」和「假装成功」。不要因为它叫「入口」就直接 `exclude_re`——那是把门禁变成假装覆盖。只有纯文案、无行为差异的等价变异才写 exclude 并注明理由。
+
+**验证：** 全量 `cargo nextest run --all-features` 1221 passed；`cargo fmt --check` / `cargo clippy -D warnings` 干净。受控变异：把 cookie 入口的 `.md` 校验 guard 改成恒假，失败路径测试当场红（报 `NoDraftJson` 而非 `InvalidArticlePath`），恢复即绿——证明测试不是恒真。
+
+**证据：** `src/provenance.rs`、`src/publish.rs`（`configure_closing_line`）、`src/push.rs`、`src/push_browser.rs`；CI mutants run 46411396423（16 存活的完整清单）。
+
 ### 「我这能跑」不等于「部署机能跑」：SVG 里的文字在 Linux 上是整段消失的
 
 **现象：** 2026-11-29 升级 resvg 时补了一条「真画字形」的测试。本地 macOS 绿，CI 的 ubuntu runner 红，失败信息是「53 个系统字体，`<text>` 画出 0 像素」。这不是测试环境瑕疵：在 Linux 上跑 `moonpub push`，正文图里**每一段 SVG 文字都会消失**——图还在，框和线都在，标签全没了。用户看到的是「我写了带文字的流程图，推上去剩一堆空框」。

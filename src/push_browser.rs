@@ -48,8 +48,9 @@ pub fn push_article_cookie(
         .map(|(result, media_id, title)| {
             // Mirror the appsecret push path: backend automation runs after the
             // draft exists, and failures stay soft so the push result stands.
+            // 收尾那行与 appsecret 路径共用纯函数，单测才能覆盖到这段语义。
             let collection = cfg.wechat_collection.as_deref().unwrap_or("书");
-            match crate::publish::auto_configure(
+            let configured = crate::publish::auto_configure(
                 &media_id,
                 collection,
                 &[],
@@ -58,13 +59,11 @@ pub fn push_article_cookie(
                 cfg.template_name.as_deref(),
                 None,
                 Some(&title),
-            ) {
-                // ✓ 只在复核通过时打。复核四项没读到的时候，`done` 前面那个
-                // 对勾会把上面刚打出来的四条 ⚠ 全部抵消掉。
-                Ok(report) if report.is_verified() => format!("{result}\n  ✓ done"),
-                Ok(report) => format!("{result}\n  ⚠ {}", report.summary()),
-                Err(e) => format!("{result}\n  ⚠ automation: {e}"),
-            }
+            );
+            format!(
+                "{result}{}",
+                crate::publish::configure_closing_line(configured)
+            )
         })
 }
 
@@ -885,10 +884,44 @@ pub fn delete_draft_cookie_session(media_id: &str) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
         build_create_draft_form, delete_draft_cookie_session, first_image_url, form_escape,
-        parse_material_response,
+        parse_material_response, push_article_cookie, push_wechat_draft_cookie,
     };
+
+    /// 两个 cookie 入口在**进浏览器之前**先校验文章路径。给一个非 `.md` 文件，
+    /// 它们必须报 InvalidArticlePath，而不是假装推送成功。变异测试曾把这两个
+    /// 函数的返回值整体换成 `Ok(常量)`，因为它们是真 Chrome 边界、没人测到——
+    /// 这条失败路径不需要浏览器，正好把这些「假装成功」的变异全部抓住。
+    #[test]
+    fn cookie_push_rejects_a_non_article_path_without_launching_a_browser() {
+        let dir = std::env::temp_dir();
+        let not_an_article = Path::new("definitely-not-an-article.txt");
+        let cfg = crate::config::Config::default();
+
+        let err = futures::executor::block_on(push_wechat_draft_cookie(
+            &dir,
+            not_an_article,
+            false,
+            false,
+            &cfg,
+        ))
+        .expect_err("非 .md 路径必须报错");
+        assert!(
+            matches!(err, crate::error::AppError::InvalidArticlePath(_)),
+            "got {err:?}"
+        );
+
+        // 外层 wrapper 也走同一道校验（它只是包了 Tokio runtime）。
+        let err = push_article_cookie(&dir, not_an_article, false, false, &cfg)
+            .expect_err("非 .md 路径必须报错");
+        assert!(
+            matches!(err, crate::error::AppError::InvalidArticlePath(_)),
+            "got {err:?}"
+        );
+    }
 
     /// 非数字 id 在**进浏览器之前**就该被拒绝：开一个 Chrome 去撞 API 只会
     /// 让用户多等十几秒，还拿到一句「接口报错」。

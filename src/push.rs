@@ -179,7 +179,9 @@ fn push_wechat_draft(
     // Browser automation (single call)
     let collection = cfg.wechat_collection.as_deref().unwrap_or("书");
     let mut result = drafted.result;
-    match crate::publish::auto_configure(
+    // 收尾那行的语义（✓ 只在复核真的通过时打）抽在 publish 里，与 cookie
+    // 路径共用同一份实现，也才能被单测锁住——详见 configure_closing_line。
+    let configured = crate::publish::auto_configure(
         &drafted.media_id,
         collection,
         &[],
@@ -188,13 +190,8 @@ fn push_wechat_draft(
         cfg.template_name.as_deref(),
         None,
         Some(&drafted.draft_title),
-    ) {
-        // ✓ 只在复核通过时打：复核四项全没读到的时候，一个对勾会把上面刚打
-        // 出来的四条 ⚠ 全部抵消掉，用户只会记住最后一个 ✅。
-        Ok(report) if report.is_verified() => result.push_str("\n  ✓ done"),
-        Ok(report) => result.push_str(&format!("\n  ⚠ {}", report.summary())),
-        Err(e) => result.push_str(&format!("\n  ⚠ automation: {e}")),
-    }
+    );
+    result.push_str(&crate::publish::configure_closing_line(configured));
 
     Ok(result)
 }

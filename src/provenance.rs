@@ -178,7 +178,7 @@ pub(crate) fn short_hash(hash: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{Drift, Mismatch, RECORD_EXTENSION, drift, load, record_path, write};
+    use super::{Drift, Mismatch, RECORD_EXTENSION, drift, load, record_path, short_hash, write};
 
     fn temp_root(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -324,6 +324,82 @@ mod tests {
 
         let err = drift(&md, &html, "0.4.34").expect_err("坏记录必须报错");
         assert!(err.to_string().contains("render.json"), "实际: {err}");
+    }
+
+    #[test]
+    fn a_non_notfound_read_error_is_not_disguised_as_a_missing_record() {
+        // `load` 只把 NotFound 当「老产物没有记录」。权限错、路径是目录这类
+        // 真实 IO 错误必须如实报出来——不然 `push` 会假装一切正常继续走。
+        let (md, _html) = setup("ioerr", "# 标题\n", "<section>正文</section>");
+        // 把记录路径占成一个目录：读它必定报 IsADirectory（非 NotFound）。
+        let record = record_path(&md);
+        std::fs::create_dir_all(&record).expect("create dir at record path");
+
+        let err = load(&md).expect_err("非 NotFound 的读错误必须报错，不能返回 Ok(None)");
+        assert!(
+            err.to_string().contains("render.json"),
+            "报错要指到记录文件: {err}"
+        );
+    }
+
+    #[test]
+    fn short_hash_keeps_the_first_twelve_chars() {
+        // 报错里的哈希缩写。写死长度与内容，防止被换成空串或占位串后
+        // 警告里全变成同一个值，读者再也分不清是哪两个产物对不上。
+        let full = "0123456789abcdef0123456789abcdef";
+        assert_eq!(short_hash(full), "0123456789ab");
+        assert_eq!(short_hash("short"), "short");
+        assert_ne!(
+            short_hash(&"a".repeat(64)),
+            short_hash(&"b".repeat(64)),
+            "不同哈希的缩写必须还能区分"
+        );
+    }
+
+    #[test]
+    fn artifact_warning_shows_both_short_hashes() {
+        // `Drift::warnings` 要同时给出记录值与当前值的缩写，读者才知道
+        // 是「从哪个哈希漂到了哪个哈希」，而不是只看到一句空泛的提示。
+        let drift = Drift {
+            source: None,
+            artifact: Some(Mismatch {
+                recorded: "a".repeat(64),
+                current: "b".repeat(64),
+            }),
+            renderer: None,
+        };
+        let warnings = drift.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("aaaaaaaaaaaa"), "{warnings:?}");
+        assert!(warnings[0].contains("bbbbbbbbbbbb"), "{warnings:?}");
+    }
+
+    #[test]
+    fn is_clean_is_false_when_any_single_field_drifts() {
+        // 三个字段逐个单独置脏。`is_clean` 写成恒真、或把任一个 `&&` 改成 `||`，
+        // 只要有一处漂移没被发现，`push` 就会把旧产物当成干净的继续推。
+        let mismatch = || Mismatch {
+            recorded: "a".repeat(64),
+            current: "b".repeat(64),
+        };
+        assert!(Drift::default().is_clean());
+
+        for dirty in [
+            Drift {
+                source: Some(mismatch()),
+                ..Drift::default()
+            },
+            Drift {
+                artifact: Some(mismatch()),
+                ..Drift::default()
+            },
+            Drift {
+                renderer: Some(mismatch()),
+                ..Drift::default()
+            },
+        ] {
+            assert!(!dirty.is_clean(), "任一字段漂移都不能算干净: {dirty:?}");
+        }
     }
 
     #[test]

@@ -296,6 +296,20 @@ impl ConfigureReport {
     }
 }
 
+/// `push` / `push_browser` 收尾那一行该追加什么。
+///
+/// 把这段从两条浏览器推送路径里抽出来，是因为它本身是纯逻辑（只吃
+/// `auto_configure` 的返回值），却一度只能靠真 Chrome 才测得到：变异测试
+/// 把 `report.is_verified()` 的 match guard 翻成 true/false，两条路径都没红。
+/// 抽出来后一处测试同时锁住两条路径的收尾语义——✓ 只在复核真的通过时打。
+pub fn configure_closing_line(result: Result<ConfigureReport, String>) -> String {
+    match result {
+        Ok(report) if report.is_verified() => "\n  ✓ done".to_owned(),
+        Ok(report) => format!("\n  ⚠ {}", report.summary()),
+        Err(e) => format!("\n  ⚠ automation: {e}"),
+    }
+}
+
 /// 按 `configure_plan()` 给出的顺序逐步操作编辑器。
 ///
 /// 步骤函数本身是软失败（返回 `StepOutcome`，不中断），这里只负责顺序与
@@ -693,8 +707,9 @@ mod tests {
     use crate::cdp::BrowserProfileMode;
 
     use super::{
-        ConfigureAction, ConfigureReport, browser_profile_mode, configure_plan,
-        is_valid_configure_step, log_url_preview, step_enabled, token_from_home_url, xpath_literal,
+        ConfigureAction, ConfigureReport, browser_profile_mode, configure_closing_line,
+        configure_plan, is_valid_configure_step, log_url_preview, step_enabled,
+        token_from_home_url, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -911,6 +926,35 @@ mod tests {
         assert!(preview.chars().count() <= 80);
         // Every returned slice is a valid &str, i.e. ends on a char boundary.
         assert!(preview.is_char_boundary(preview.len()));
+    }
+
+    #[test]
+    fn closing_line_only_checkmarks_when_the_review_passed() {
+        // push 与 push_browser 两条路径共用这一行。变异测试曾把
+        // `report.is_verified()` 的 match guard 翻成 true / false 都没红，
+        // 因为那段逻辑埋在要真 Chrome 的函数里。抽出来后这里一次锁住三条分支。
+        let verified = ConfigureReport {
+            fucha: Some(crate::publish_steps::StepOutcome::Applied("fucha-ok")),
+        };
+        assert_eq!(
+            configure_closing_line(Ok(verified)),
+            "\n  ✓ done",
+            "复核通过才打对勾"
+        );
+
+        let unverified = ConfigureReport {
+            fucha: Some(crate::publish_steps::StepOutcome::Unverified(
+                "fucha-some-missing",
+            )),
+        };
+        let line = configure_closing_line(Ok(unverified));
+        assert!(!line.contains("✓"), "复核没过绝不能打对勾: {line}");
+        assert!(line.contains("⚠"), "复核没过要说清: {line}");
+        assert!(line.contains("moonpub configure"), "{line}");
+
+        let failed = configure_closing_line(Err("chrome crashed".to_owned()));
+        assert!(failed.contains("⚠ automation: chrome crashed"), "{failed}");
+        assert!(!failed.contains("✓"), "{failed}");
     }
 
     #[test]
