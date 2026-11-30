@@ -185,6 +185,24 @@ function coverStyleForArticleTheme(theme: string): string {
   }
 }
 
+/**
+ * 封面风格的黄名单（与 `src/cover/mod.rs::YELLOWISH_STYLES` 对齐）。
+ * 用户已明确要求排版禁用黄色；这些封面是暖米褐/金线底，命令面板入口不能默认选它们。
+ * `literary` 是近黑底+金色细线，不算黄名单，"不算"这一条与 Rust 侧保持一致。
+ */
+export const YELLOWISH_COVER_STYLES: readonly string[] = ["warm", "serif", "editorial"];
+
+/**
+ * 命令面板「生成封面」用的 subcmd（不含文章路径，路径由 buildArgs 追加）。
+ *
+ * 这里写死 `--style geek-black` 而不是走 `coverStyleForArticleTheme`：那个映射面向
+ * 「复制命令给用户自己改」的场景，会把 warm/fieldnote 之类映到 warm/serif（黄名单）。
+ * 一键命令必须默认安全，否则不指定风格时 CLI 会回退到 editorial（也是黄名单）。
+ */
+export function coverCommandForActiveFile(): string {
+  return "cover --style geek-black --screenshot";
+}
+
 export function shellQuotePath(path: string): string {
   if (/^[A-Za-z0-9_./:=@+-]+$/.test(path)) return path;
   return `'${path.replace(/'/g, "'\\''")}'`;

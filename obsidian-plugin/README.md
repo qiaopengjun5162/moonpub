@@ -29,6 +29,7 @@
 - `视觉分析当前图片目录并生成照片草稿预览`
 - `发布到微信公众号`
 - `预览文章`
+- `为当前文章生成封面`
 - `AI 润色后发布到公众号`
 
 这些命令实际调用的是本地 `moonpub`：
@@ -41,6 +42,7 @@
 - `导入当前图片所在目录并生成照片草稿预览` -> `moonpub --articles <path> --json intake photos <当前图片所在目录> --draft --preview`
 - `视觉分析当前图片目录并生成照片草稿预览` -> `moonpub --articles <path> --json intake photos <当前图片所在目录> --analyze-images --draft --preview`
 - `预览文章` -> `moonpub preview <当前文件>`
+- `为当前文章生成封面` -> `moonpub cover --style geek-black --screenshot <当前文件>`（生成 `<文件名>.cover.html` 与 `.cover.png`；固定 geek-black 是为了避开会回退到 editorial 的黄名单）
 - `发布到微信公众号` -> `moonpub ship <当前文件>`（推草稿 + 自动配置后台 + 发送手机预览）
 - `AI 润色后发布到公众号` -> `moonpub ship --ai <当前文件>`
 

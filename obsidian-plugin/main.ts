@@ -6,6 +6,7 @@ import {
   articleThemeRecipeHint,
   articleThemeStatusLine,
   contextKindLabel,
+  coverCommandForActiveFile,
   findThemeSpotlight,
   firstRunSteps,
   layoutThemeCoverCommand,
@@ -1035,6 +1036,12 @@ export default class MoonPubPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "moonpub-cover",
+      name: "为当前文章生成封面",
+      callback: () => void this.runCover(),
+    });
+
+    this.addCommand({
       id: "moonpub-check",
       name: "检查当前文章状态",
       callback: () => void this.runCheck(),
@@ -1775,6 +1782,13 @@ export default class MoonPubPlugin extends Plugin {
 
   private async runPreview() {
     await this.runCmd("preview", "✅ 本地预览已完成");
+  }
+
+  private async runCover() {
+    await this.runCmd(
+      coverCommandForActiveFile(),
+      "✅ 封面已生成（.cover.html / .cover.png），去文章目录查看",
+    );
   }
 
   private async runCheck() {

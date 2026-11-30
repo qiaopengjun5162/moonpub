@@ -114,6 +114,25 @@ test("current article theme helpers derive snippets, covers, and recipe hints", 
   assert.match(ui.articleThemeRecipeHint(null), /没有命中重点主题配方/);
 });
 
+test("one-click cover command always pins a non-yellow style and asks for a PNG", () => {
+  const subcmd = ui.coverCommandForActiveFile();
+
+  // buildArgs 把 subcmd 拆词后把文章路径追加到末尾，所以顺序必须是 flag 在前。
+  assert.match(subcmd, /^cover /);
+  assert.match(subcmd, /--style geek-black\b/);
+  assert.match(subcmd, /--screenshot\b/);
+
+  // 黄名单不能悄悄混进默认命令：不指定 --style 时 CLI 会回退到 editorial。
+  for (const style of ui.YELLOWISH_COVER_STYLES) {
+    assert.ok(!subcmd.includes(`--style ${style}`), `默认封面命令踩了黄名单 ${style}`);
+  }
+  assert.ok(ui.YELLOWISH_COVER_STYLES.includes("editorial"));
+  assert.ok(ui.YELLOWISH_COVER_STYLES.includes("warm"));
+  assert.ok(ui.YELLOWISH_COVER_STYLES.includes("serif"));
+  // literary 是近黑底+金色细线，与 Rust 侧 YELLOWISH_STYLES 的判定保持一致。
+  assert.ok(!ui.YELLOWISH_COVER_STYLES.includes("literary"));
+});
+
 test("replacing the homepage closes the old modal before opening the new one", () => {
   const events = [];
   const oldModal = { close: () => events.push("old:close"), open: () => events.push("old:open") };
