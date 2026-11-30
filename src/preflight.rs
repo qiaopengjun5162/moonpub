@@ -591,7 +591,7 @@ mod tests {
         create_file(&article, "# demo")?;
         create_file(
             &root.join("Articles/drafts/demo.html"),
-            r#"<section style="margin:0;"><p style="color:#333;">正文</p></section>"#,
+            r#"<section style="margin:0;text-align:left;"><p style="color:#333;">正文</p></section>"#,
         )?;
         create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
 

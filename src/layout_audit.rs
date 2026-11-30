@@ -19,6 +19,17 @@ pub fn audit_html_file(path: &Path) -> Result<LayoutAuditReport, AppError> {
     Ok(audit_html(path, &html))
 }
 
+/// 根 `<section>` 本身或它之前的祖先元素有没有声明 `text-align`。
+///
+/// 返回 `None` 表示文档里没有 `<section>`（另有一条 warning 管这种情况）。
+/// 只看根 section 的开标签为止：更深层的 section 靠继承就够了，而它们中间
+/// 也常有正当的 `text-align: center`（图注、封面），不该被这条规则误伤。
+fn root_section_declares_text_align(html: &str) -> Option<bool> {
+    let start = html.find("<section")?;
+    let tag_end = start + html[start..].find('>')?;
+    Some(html[..tag_end].to_ascii_lowercase().contains("text-align"))
+}
+
 pub fn audit_html(path: &Path, html: &str) -> LayoutAuditReport {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -77,7 +88,50 @@ pub fn audit_html(path: &Path, html: &str) -> LayoutAuditReport {
         }
     }
 
-    if lower.contains("<html") || lower.contains("<body") || lower.contains("<!doctype") {
+    // 公众号正文容器默认 `text-align: justify`。渲染出的根 `<section>` 不写
+    // `text-align` 就继承 justify：`**仓库**：<长 URL>` 折行后，「仓库：」成为
+    // 非末行，被两端对齐撑满整行（2026-11-30 第 18 篇线上第一屏
+    // `仓        库        ：`）。本地 preview 有自己的外壳，看不出这个差异，
+    // 所以只能在这里拦。
+    //
+    // 祖先元素上声明也算数（`<main style="text-align:left">` 会被子元素继承），
+    // 所以只扫到根 section 的开标签为止。
+    //
+    // 整篇文档（带 `<html>` / `<body>` 外壳，也就是 `moonpub render` 的产物）里
+    // 根 section 缺这一条是硬失败；只有正文片段时降级为警告——片段里第一块内容
+    // 往往是 `:::` 内容块，它本来就不该负责整篇的对齐，真正贴进微信时是否被撑开
+    // 取决于外层容器，这里判不了。
+    let has_shell =
+        lower.contains("<html") || lower.contains("<body") || lower.contains("<!doctype");
+    if root_section_declares_text_align(html) == Some(false) {
+        if has_shell {
+            errors.push(
+                "root <section> does not declare `text-align`; the WeChat body defaults to \
+                 `justify` and stretches short lines (e.g. `仓库：` before a long URL) across \
+                 the full width — re-render with the current binary instead of reusing old \
+                 HTML"
+                    .to_owned(),
+            );
+        } else {
+            warnings.push(
+                "body fragment does not declare `text-align`; pasted into WeChat as-is it \
+                 inherits the justified default"
+                    .to_owned(),
+            );
+        }
+    }
+    for css in ["text-align:justify", "text-align: justify"] {
+        if lower.contains(css) {
+            errors.push(
+                "contains `text-align: justify`; short lines after a wrap get stretched across the \
+                 full width in WeChat"
+                    .to_owned(),
+            );
+            break;
+        }
+    }
+
+    if has_shell {
         warnings.push(
             "contains full HTML document shell; WeChat usually needs body fragment only".to_owned(),
         );
@@ -138,10 +192,10 @@ mod tests {
     fn layout_audit_passes_wechat_section_fragment() {
         let report = audit_html(
             Path::new("demo.html"),
-            r#"<section style="margin:0;"><p style="color:#333;">正文</p></section>"#,
+            r#"<section style="margin:0;text-align:left;"><p style="color:#333;">正文</p></section>"#,
         );
 
-        assert!(report.passed);
+        assert!(report.passed, "errors: {:?}", report.errors);
         assert!(report.errors.is_empty());
     }
 
@@ -175,7 +229,7 @@ mod tests {
         // 转义后仍含 `class=`，裸子串匹配会把示例代码判成真属性。
         let report = audit_html(
             Path::new("escaped.html"),
-            r#"<section style="margin:0;"><p>&lt;main class=&quot;cover&quot; data-cover-style=&quot;geek-black&quot;&gt;</p></section>"#,
+            r#"<section style="margin:0;text-align:left;"><p>&lt;main class=&quot;cover&quot; data-cover-style=&quot;geek-black&quot;&gt;</p></section>"#,
         );
 
         assert!(report.passed, "errors: {:?}", report.errors);
@@ -218,10 +272,92 @@ mod tests {
     fn layout_audit_allows_normal_and_nowrap_white_space() {
         let report = audit_html(
             Path::new("ok.html"),
-            r#"<section style="white-space:normal;"><p style="white-space:nowrap;">a b</p></section>"#,
+            r#"<section style="white-space:normal;text-align:left;"><p style="white-space:nowrap;">a b</p></section>"#,
         );
 
         assert!(report.passed, "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn layout_audit_rejects_root_section_without_text_align() {
+        // 2026-11-30 第 18 篇线上首屏：根 section 没写 text-align，公众号正文容器
+        // 默认 justify 把「仓库：」拉成「仓        库        ：」，URL 被劈成两行。
+        // 整篇文档（带外壳）缺这一条是硬失败，否则一份旧产物能照样推进后台。
+        let report = audit_html(
+            Path::new("eighteen.html"),
+            concat!(
+                r#"<html><body><section style="font-size: 15px; line-height: 1.9;">"#,
+                r#"<section style="border-left: 4px solid #ccc;">"#,
+                r#"<p><strong>仓库</strong>：github.com/qiaopengjun5162/moonpub</p>"#,
+                r#"</section></section></body></html>"#,
+            ),
+        );
+
+        assert!(!report.passed);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("text-align")),
+            "报错要说清是 text-align，errors: {:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn layout_audit_warns_when_body_fragment_lacks_text_align() {
+        // 正文片段（`:::` 内容块）的第一块不是文章根，归属判不了，只警告不拦。
+        let report = audit_html(
+            Path::new("fragment.html"),
+            r#"<section style="margin: 2em 0;"><p>正文</p></section>"#,
+        );
+
+        assert!(report.passed, "errors: {:?}", report.errors);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("text-align")),
+            "warnings: {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn layout_audit_accepts_text_align_inherited_from_ancestor() {
+        // `<body style="text-align:left">` 会被根 section 继承，不算漏写。
+        // 用整篇文档：片段会降级成警告，那样这条用例就分不清「算上了祖先」
+        // 和「压根没查」——受控变异里正是这样漏掉过一个变异体。
+        let report = audit_html(
+            Path::new("wrapped.html"),
+            concat!(
+                r#"<html><body style="text-align:left;"><section style="margin:0;">"#,
+                r#"正文</section></body></html>"#,
+            ),
+        );
+
+        assert!(report.passed, "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn layout_audit_rejects_text_align_justify() {
+        let report = audit_html(
+            Path::new("justify.html"),
+            concat!(
+                r#"<main style="text-align:left;"><section style="margin:0;">"#,
+                r#"<p style="text-align: justify;">仓库：x</p></section></main>"#,
+            ),
+        );
+
+        assert!(!report.passed);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("text-align: justify")),
+            "errors: {:?}",
+            report.errors
+        );
     }
 
     #[test]

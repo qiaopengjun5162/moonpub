@@ -22,13 +22,13 @@
 
 **根因：** 公众号正文容器默认 `text-align: justify`。渲染出来的引用块是 `<section style="padding/border/颜色…">`，没写 `text-align`，于是继承 justified 对齐。`**仓库**：<一长串 URL>` 这一行宽度超过容器，浏览器把它折成「仓库：」+ URL 两行，**短的那行不是末行**，justify 就把三个字撑满整行；URL 本身还会被 `word-break: break-word` 从中间劈开。
 
-**修复：** 两处显式覆盖——正文根 `section`（`src/theme.rs::section_style()`，一次覆盖所有继承 justify 的子元素）和引用块自己的 `section`（`src/markdown/plain.rs::render_blockquote()`，显式写死不依赖继承）。
+**修复：** 三处——正文根 `section`（`src/theme.rs::section_style()`，一次覆盖所有继承 justify 的子元素）、引用块自己的 `section`（`src/markdown/plain.rs::render_blockquote()`，显式写死不依赖继承），以及 `layout-audit` 新增的门禁（见下条）。
 
-**防复发：** `src/markdown/plain.rs` 新增 `blockquote_forces_left_alignment_so_short_lines_are_not_justified`，断言引用块 HTML 里带 `text-align: left`。做过受控变异：删掉那条样式，测试当场红；恢复即绿。
+**防复发：** `src/markdown/plain.rs` 新增 `blockquote_forces_left_alignment_so_short_lines_are_not_justified`，断言引用块 HTML 里带 `text-align: left`。做过受控变异：删掉那条样式，测试当场红；恢复即绿。另外把「只在公众号里出现」的部分提前到发布前：`src/layout_audit.rs` 现在检查**根 `<section>`（或其祖先元素）必须声明 `text-align`**，并直接拒绝任何 `text-align: justify`。这条不是靠人眼，也不靠本地 preview——旧产物（第 18 篇那份 HTML）跑 `moonpub layout-audit` 会当场 `failed`，新产物通过。两条测试分别钉住「漏写要报」「祖先声明算数」，各做过受控变异（helper 恒返回 true、只扫自身不算祖先），都能让对应的那条当场红。
 
 **验证：** 用 390px 视口重渲第 19 篇首屏，「仓库：」不再被拉散、URL 单独成行；`cargo nextest run --all-features` 全绿。
 
-**教训（比这次修复更重要）：** 本地 `preview` 用的是我们自己写的 HTML 外壳，**没有微信那层默认样式**，所以「只在公众号里裂开」的问题本地永远复现不出来。验收排版必须至少做一次**窄宽度截图**或**手机预览**，不能只看桌面浏览器。同理，`layout-audit` 查的是标签与兼容性风险，查不出「继承来的样式把短行撑开」这类视觉问题。
+**教训（比这次修复更重要）：** 本地 `preview` 用的是我们自己写的 HTML 外壳，**没有微信那层默认样式**，所以「只在公众号里裂开」的问题本地永远复现不出来。验收排版必须至少做一次**窄宽度截图**或**手机预览**，不能只看桌面浏览器。而一旦某类问题被确诊，就该把它从「靠截图发现」升级成「发布前必查」——这次 `layout-audit` 的 `text-align` 门禁就是这么补上的；否则同样的事故只会在下一篇再发生一次，只是这次没人截图。
 
 **证据：** 线上第 18 篇 `mp.weixin.qq.com/s/VhZs0yLxSmmQmW62ASkPaw`（已发布，改不了，作为反面样本保留）；第 19 篇修复前后 390px 截图对照。
 
