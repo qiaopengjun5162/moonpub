@@ -32,6 +32,10 @@ const SVG_SCALE: f32 = 2.0;
 const MAX_SVG_EDGE: f32 = 4096.0;
 /// Long-edge cap applied before re-encoding an oversized raster image.
 const MAX_RASTER_EDGE: u32 = 1920;
+/// Long-edge caps tried in order before re-encoding an oversized raster image.
+const COMPRESSION_EDGES: [u32; 5] = [MAX_RASTER_EDGE, 1600, 1280, 1024, 800];
+/// JPEG qualities tried at each edge, from best-looking to smallest.
+const JPEG_QUALITIES: [u8; 3] = [86, 78, 70];
 
 /// System fonts for SVG `<text>`; loading once keeps a 30-image push fast.
 static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
@@ -97,10 +101,13 @@ pub fn prepare_image(path: &Path) -> Result<Option<PreparedImage>, AppError> {
             png
         } else {
             // A 2x raster can exceed the cap; fall back to a white-backed JPEG.
+            // The fallback is JPEG but this branch used to name the temp file
+            // `.png`; upload picks Content-Type from the filename, so WeChat
+            // received JPEG bytes labelled image/png. Name it from the bytes.
             let img = decode(&png, path)?;
             compress_to_limit(img, path, true)?
         };
-        return Ok(Some(write_temp(&out, ".png", path)?));
+        return Ok(Some(write_temp(&out, path)?));
     }
 
     let format = image::guess_format(&bytes).ok();
@@ -132,12 +139,18 @@ pub fn prepare_image(path: &Path) -> Result<Option<PreparedImage>, AppError> {
     } else {
         compress_to_limit(img, path, false)?
     };
-    let ext = if out.starts_with(&[0x89, b'P', b'N', b'G']) {
+    Ok(Some(write_temp(&out, path)?))
+}
+
+/// Uploads pick `Content-Type` from the filename (see `wechat::mime_for`), so
+/// the temp file's extension has to follow the bytes actually produced — not
+/// the source extension and not the format we hoped to produce.
+fn extension_for_bytes(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         ".png"
     } else {
         ".jpg"
-    };
-    Ok(Some(write_temp(&out, ext, path)?))
+    }
 }
 
 /// Families we would rather use when the SVG does not name one.
@@ -253,6 +266,31 @@ fn flatten_alpha(img: DynamicImage) -> DynamicImage {
     DynamicImage::ImageRgba8(canvas)
 }
 
+/// Edges to try, in order; `None` means "keep the current size".
+///
+/// `resize` is a no-op when the image already fits an edge. The old loop still
+/// encoded at 1920/1600/1280 for a 1100 px image — three identical JPEG×3 +
+/// PNG rounds over the same pixels. Only the first no-op edge is worth trying;
+/// every later one would produce byte-identical candidates.
+fn compression_steps(width: u32, height: u32) -> Vec<Option<u32>> {
+    let mut steps = Vec::new();
+    let mut long = width.max(height);
+    let mut tried_current = false;
+    for edge in COMPRESSION_EDGES {
+        if long > edge {
+            steps.push(Some(edge));
+            // `resize(edge, edge)` keeps the aspect ratio, so the long edge
+            // lands exactly on `edge` (pinned by a test below).
+            long = edge;
+            tried_current = false;
+        } else if !tried_current {
+            steps.push(None);
+            tried_current = true;
+        }
+    }
+    steps
+}
+
 /// Downscale + re-encode until the bytes fit [`MAX_IMAGE_BYTES`].
 ///
 /// Steps down through a few (edge, quality) pairs instead of binary-searching:
@@ -263,13 +301,11 @@ fn compress_to_limit(
     force_jpeg: bool,
 ) -> Result<Vec<u8>, AppError> {
     let mut current = flatten_alpha(img);
-    let edges = [MAX_RASTER_EDGE, 1600, 1280, 1024, 800];
-    let qualities = [86u8, 78, 70];
-    for edge in edges {
-        if current.width() > edge || current.height() > edge {
+    for step in compression_steps(current.width(), current.height()) {
+        if let Some(edge) = step {
             current = current.resize(edge, edge, image::imageops::FilterType::Lanczos3);
         }
-        for quality in qualities {
+        for quality in JPEG_QUALITIES {
             let jpeg = encode_jpeg(&current, quality)
                 .map_err(|e| prep_err(path, format!("JPEG encode failed: {e}")))?;
             if jpeg.len() as u64 <= MAX_IMAGE_BYTES {
@@ -303,10 +339,15 @@ fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, image::ImageE
     Ok(buf)
 }
 
-fn write_temp(bytes: &[u8], extension: &str, source: &Path) -> Result<PreparedImage, AppError> {
+/// Write converted bytes to a temp file whose extension matches the bytes.
+///
+/// Both upload clients pick `Content-Type` from the filename, so this is the
+/// one choke point that guarantees the labels never disagree with the payload
+/// — including the SVG → JPEG fallback, which used to be named `.png`.
+fn write_temp(bytes: &[u8], source: &Path) -> Result<PreparedImage, AppError> {
     let mut file = tempfile::Builder::new()
         .prefix("moonpub-img-")
-        .suffix(extension)
+        .suffix(extension_for_bytes(bytes))
         .tempfile()
         .map_err(|source_err| AppError::Io {
             path: PathBuf::from("<temp>"),
@@ -332,6 +373,81 @@ mod tests {
 
     fn temp_dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    #[test]
+    fn compression_steps_do_not_reencode_the_same_pixels() {
+        // A 1100 px image fits the first three caps, so those rounds used to
+        // encode identical bytes three times over (Lanczos3 + JPEG×3 + PNG).
+        assert_eq!(
+            compression_steps(1100, 1100),
+            vec![None, Some(1024), Some(800)],
+            "only one no-op step and the two edges that really shrink"
+        );
+    }
+
+    #[test]
+    fn compression_steps_keep_every_edge_that_actually_shrinks() {
+        // Large photos must keep the original ladder: there is no duplicate
+        // work to remove here, and dropping an edge would change output.
+        assert_eq!(
+            compression_steps(4000, 3000),
+            vec![Some(1920), Some(1600), Some(1280), Some(1024), Some(800)]
+        );
+    }
+
+    #[test]
+    fn compression_steps_try_a_small_image_only_once() {
+        assert_eq!(compression_steps(800, 600), vec![None]);
+    }
+
+    #[test]
+    fn resize_long_edge_lands_exactly_on_the_requested_edge() {
+        // `compression_steps` advances its tracked long edge to `edge` after
+        // each resize; pin that assumption against the `image` crate's
+        // aspect-ratio rounding, or a future version could silently skip a
+        // shrinking step.
+        let square = DynamicImage::new_rgb8(300, 300).resize(
+            256,
+            256,
+            image::imageops::FilterType::Lanczos3,
+        );
+        assert_eq!((square.width(), square.height()), (256, 256));
+        let wide = DynamicImage::new_rgb8(400, 200).resize(
+            320,
+            320,
+            image::imageops::FilterType::Lanczos3,
+        );
+        assert_eq!((wide.width(), wide.height()), (320, 160));
+    }
+
+    #[test]
+    fn temp_extension_follows_the_bytes_not_the_source_name() {
+        let jpeg = encode_jpeg(&DynamicImage::new_rgb8(2, 2), 80).expect("jpeg bytes");
+        assert_eq!(image::guess_format(&jpeg).unwrap(), ImageFormat::Jpeg);
+        // "chart.svg" is the source name of the SVG → JPEG fallback: the
+        // bytes are JPEG, so the temp file must be .jpg or upload will label
+        // them image/png.
+        let prepared = write_temp(&jpeg, Path::new("chart.svg")).expect("temp jpeg");
+        assert_eq!(
+            prepared.path().extension().and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+        assert_eq!(std::fs::read(prepared.path()).unwrap(), jpeg);
+        drop(prepared);
+
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png, ImageFormat::Png)
+            .expect("png bytes");
+        let png = png.into_inner();
+        // The reverse mismatch is just as wrong: PNG bytes named .jpeg.
+        let prepared = write_temp(&png, Path::new("photo.jpeg")).expect("temp png");
+        assert_eq!(
+            prepared.path().extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
+        assert_eq!(std::fs::read(prepared.path()).unwrap(), png);
     }
 
     #[test]

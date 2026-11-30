@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### SVG 超容回退把 JPEG 字节命名成 .png，上传时自称 image/png
+
+**现象：** `prepare_image` 处理 SVG/SVGZ 时先 2x 光栅化成 PNG；一旦超过微信 1 MB 上限，会走 `compress_to_limit(..., force_jpeg=true)` 回退成 JPEG。但两条分支都把结果写进**调用方指定后缀**的临时文件，SVG 分支写死 `.png`——于是 JPEG 字节被命名为 `moonpub-img-xxx.png`。`wechat::mime_for` / `push_browser::mime_for` 都按**文件名后缀**选 `Content-Type`，上传 multipart 里就出现 `image/png` + JPEG 载荷。这类图正好是「复杂图表/大示意图」，平时小 SVG 测试走不到，失败只会在真实 push 时表现为微信侧的图片错误。
+
+**根因：** 「字节是什么格式」和「文件叫什么后缀」在两个地方分别决定，且 SVG 分支的决定写成了常量。同一份代码里非 SVG 分支其实已经在事后嗅探魔数（`out.starts_with(PNG_MAGIC)`），说明这个不变量早就存在，只是没有收敛到一个出口。
+
+**修复：** 把后缀选择收进 `src/image_prep.rs::write_temp`——它现在**只接收字节和源路径**，内部用 `extension_for_bytes()` 嗅探魔数决定 `.png` / `.jpg`，两个调用点都不再传后缀。这样「后缀跟着字节走」由构造保证，而不是靠每个分支记得写对。
+
+**防复发：** `temp_extension_follows_the_bytes_not_the_source_name` 直接调用 `write_temp`，用**故意写错的源名**做双向断言：JPEG 字节传 `chart.svg` 必须得到 `.jpg`，PNG 字节传 `photo.jpeg` 必须得到 `.png`，并逐字节比对文件内容未被改动。做过受控变异：把 `.suffix(extension_for_bytes(bytes))` 改回 `.suffix(".png")`，测试当场红（`Some("png")` vs `Some("jpg")`），恢复即绿。
+
+**顺带的优化：** `compress_to_limit` 的边长阶梯 `[1920,1600,1280,1024,800]` 对 1100 px 的图在前三档都不缩放，却对同一份像素各编码 3 次 JPEG + 1 次 PNG。新增纯函数 `compression_steps(width, height)`：原尺寸最多编码一次，之后只保留真正会缩小长边的档位；大图（4000×3000）的阶梯完全不变。三条测试钉住三种形状，另有 `resize_long_edge_lands_exactly_on_the_requested_edge` 钉住 `image` crate「缩放后长边正好落在目标值」这个假设。受控变异把 `else if !tried_current` 改回 `else`，两条阶梯测试当场红（得到 5 个重复的 `None`）。实测 `huge_photo_is_shrunk_under_the_limit` 单独耗时 **19.8s → 8.2s**。
+
+**证据：** `src/image_prep.rs` 的 `write_temp` / `extension_for_bytes` / `compression_steps` 及其测试；`cargo nextest run --all-features` 全绿、`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 干净。
+
 ### 微信正文默认两端对齐，会把引用块里的短行拉散
 
 **现象：** 2026-11-30 第 18 篇线上首屏，开头信息块里的「仓库：」被拉成「仓&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;库&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;：」，`github.com/qiaopengjun5162/moonpub` 被折成 `…/moonpu` + `b` 两行。**本地 `preview` 完全正常**，一进公众号后台就变形；第 19 篇用的是同一个开头，推上去同样带着这个问题（草稿 `100019586` 因此作废重推成 `100019593`）。
