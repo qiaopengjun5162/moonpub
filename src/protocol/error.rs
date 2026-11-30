@@ -443,6 +443,13 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::StaleRender,
             "moonpub render <article.md>".to_owned(),
         ),
+        // `.render.json` 坏了 = 产物状态不可验证，处理方式与 stale 完全一样：重渲。
+        // 不新增 `ErrorCode`：那是给调用方机器读的对外协议，为一个内部产物记录
+        // 加一个码会逼所有消费者跟着升级，收益只有「分得更细」。
+        AppError::ProvenanceRecord { .. } => (
+            ErrorCode::StaleRender,
+            "moonpub render <article.md>".to_owned(),
+        ),
         AppError::AutomationFailed { .. } => (
             ErrorCode::AutomationFailed,
             "moonpub wechat-health".to_owned(),

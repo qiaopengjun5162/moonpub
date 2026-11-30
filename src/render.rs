@@ -186,6 +186,10 @@ pub fn render_article(
         source,
     })?;
 
+    // 记下「这份 HTML 出自哪份 Markdown、哪个版本」。整套新鲜度判断从此有事实
+    // 可依，而不是靠 mtime 与某个旧 bug 的样式签名去推断。
+    crate::provenance::write(&article, &html_path, crate::provenance::RENDERER_VERSION)?;
+
     let _ = add_status(articles_dir, slug, "rendered", "");
 
     // 三个路径都印工作区相对形式：`next:` 那一行是要被原样粘回去执行的，
@@ -240,15 +244,23 @@ fn declares_pre_wrapping(html: &str) -> bool {
     false
 }
 
-/// `push` 会原样复用磁盘上的 `.html` / `.draft.json`，不会检查它是不是旧渲染器
-/// 的产物。2026-11-18 的线上事故正是这样复发的：渲染器已经修好，盘上还是旧
-/// HTML，`push` 一路推上去，读者看到的仍是竖排代码——而作者以为"已经修了"。
+/// `push` 会原样复用磁盘上的 `.html` / `.draft.json`，不会自动重渲。2026-11-18 的
+/// 线上事故正是这样复发的：渲染器已经修好，盘上还是旧 HTML，`push` 一路推上去，
+/// 读者看到的仍是竖排代码——而作者以为"已经修了"。
 ///
-/// 两个判据都指向「产物比源旧」，任一命中就要求显式重渲：
-/// 1. 产物在 `style` 里带 `white-space:pre*`——当前渲染器从不输出这个值
-///    （`#228` 起每行显式写 `normal`），出现即旧二进制的遗留；
-/// 2. Markdown 的 mtime 晚于 HTML——改了源没重渲。`git checkout` 或复制文件也会
-///    让 mtime 变新，误报的代价只是多跑一次 `--render`，比静默推旧内容安全。
+/// 判据分两层，先看事实再看推断：
+///
+/// 1. 有 `<slug>.render.json`（0.4.34 起 `render` 会写）就以记录为准。三个指纹
+///    互相独立，命中哪一条说哪一条（见 `provenance`）：
+///    - `source_blake3` 对不上 → **硬失败**：改了正文没重渲，推上去就是旧内容。
+///    - `artifact_blake3` / `renderer_version` 对不上 → 只提示，不拦。手改产物
+///      可能是有意的；换版本渲染也不代表这份 HTML 一定错（只是那次修复未必在里面）。
+/// 2. 没有记录（0.4.33 及更早的产物）才回落到两个旧推断：产物里的
+///    `white-space:pre*` 签名、以及 Markdown 的 mtime 晚于 HTML。
+///
+/// `white-space:pre*` 那条与记录无关，任何时候都查：当前渲染器从不输出这个值
+/// （`#228` 起每行显式写 `normal`），出现即旧二进制遗留——而旧二进制写出的记录
+/// 本身也可能是陈旧的。
 ///
 /// 没有 HTML 时返回 `Ok`：那是 `NoHtml` 该报的错，交给后续流程给出更准的提示。
 pub(crate) fn ensure_render_is_fresh(
@@ -268,6 +280,25 @@ pub(crate) fn ensure_render_is_fresh(
                      so code blocks will topple one token per line in the WeChat editor"
                     .to_owned(),
         });
+    }
+    if let Some(drift) =
+        crate::provenance::drift(article, &html_path, crate::provenance::RENDERER_VERSION)?
+    {
+        if let Some(mismatch) = &drift.source {
+            return Err(AppError::StaleRender {
+                html: html_path,
+                reason: format!(
+                    "the Markdown changed after this HTML was rendered (recorded {}, now {}), \
+                     so the draft would publish stale content",
+                    crate::provenance::short_hash(&mismatch.recorded),
+                    crate::provenance::short_hash(&mismatch.current)
+                ),
+            });
+        }
+        for warning in drift.warnings() {
+            eprintln!("⚠ {warning}");
+        }
+        return Ok(());
     }
     let modified = |p: &Path| fs::metadata(p).ok().and_then(|m| m.modified().ok());
     if let (Some(md_time), Some(html_time)) = (modified(article), modified(&html_path))
@@ -503,6 +534,51 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
 
         crate::render::ensure_render_is_fresh(&md, &root, "a")?;
+        Ok(())
+    }
+
+    /// 记录比 mtime 可靠的地方：`git checkout` / `cp` 会把 mtime 拨新，旧闸门于是
+    /// 放行；记录只看内容，改没改一目了然。这条用例刻意把 Markdown 的 mtime 拨到
+    /// 产物之前——旧判据会认为「产物更新，可以推」，记录必须把它拦住。
+    #[test]
+    fn the_render_record_catches_edits_that_mtime_misses() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("stale-render-record")?;
+        let md = root.join("a.md");
+        let html = root.join("a.html");
+        create_file(&md, "---\ntitle: T\n---\n\n旧正文。\n")?;
+        create_file(&html, r#"<section><p>旧正文</p></section>"#)?;
+        crate::provenance::write(&md, &html, crate::provenance::RENDERER_VERSION)?;
+
+        // 改正文，再把 mtime 拨回去：只看时间戳的话这里是「产物更新」。
+        create_file(&md, "---\ntitle: T\n---\n\n新正文。\n")?;
+        let file = fs::File::options().write(true).open(&md)?;
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))?;
+
+        let err = crate::render::ensure_render_is_fresh(&md, &root, "a")
+            .expect_err("改了 Markdown 就必须重渲，不能靠 mtime 蒙过去");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("changed after this HTML was rendered"),
+            "报错要说清是源变了，实际: {msg}"
+        );
+        assert!(msg.contains("--render"), "报错要给出重渲命令，实际: {msg}");
+        Ok(())
+    }
+
+    /// 换版本渲染只提示不拦：`--render` 一次就能刷新，但老产物未必是错的，
+    /// 天天硬拦会让闸门变成噪音。
+    #[test]
+    fn a_record_from_another_binary_does_not_block_the_push()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("stale-render-older-record")?;
+        let md = root.join("a.md");
+        let html = root.join("a.html");
+        create_file(&md, "---\ntitle: T\n---\n\n正文。\n")?;
+        create_file(&html, r#"<section><p>正文</p></section>"#)?;
+        crate::provenance::write(&md, &html, "0.3.1")?;
+
+        crate::render::ensure_render_is_fresh(&md, &root, "a").expect("换版本渲染只提示，不该拦");
         Ok(())
     }
 

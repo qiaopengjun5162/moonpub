@@ -228,7 +228,10 @@ pub fn move_article_bundle(
         source,
     })?;
 
-    for ext in ["md", "html", "draft.json", "media_id"] {
+    // `render.json` 必须跟着一起搬：它是产物的溯源记录，落在旧目录里等于
+    // 搬到新目录的那份 HTML「没有来历」——preflight 会从「指纹对得上」退化成
+    // 「看不出新旧」，正好把这道闸废掉。
+    for ext in ["md", "html", "draft.json", "media_id", "render.json"] {
         let src = current_dir.join(format!("{slug}.{ext}"));
         if src.exists() {
             let dst = target.join(format!("{slug}.{ext}"));
@@ -340,6 +343,7 @@ mod tests {
         create_file(&drafts.join("demo.html"), "<p>demo</p>")?;
         create_file(&drafts.join("demo.draft.json"), "{}")?;
         create_file(&drafts.join("demo.media_id"), "media_id")?;
+        create_file(&drafts.join("demo.render.json"), "{}")?;
 
         let target = move_article_bundle(&drafts, "demo", ArticleStage::Ready)?.expect("moved");
 
@@ -348,6 +352,10 @@ mod tests {
         assert!(root.join("Articles/ready/demo.html").exists());
         assert!(root.join("Articles/ready/demo.draft.json").exists());
         assert!(root.join("Articles/ready/demo.media_id").exists());
+        assert!(
+            root.join("Articles/ready/demo.render.json").exists(),
+            "溯源记录要跟着文章一起搬"
+        );
         assert!(!root.join("Articles/drafts/demo.md").exists());
 
         std::fs::remove_dir_all(root)?;

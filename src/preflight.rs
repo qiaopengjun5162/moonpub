@@ -53,6 +53,59 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
         format!("draft JSON missing: {}", bundle.draft_json_path().display()),
     );
 
+    // 盘上的 HTML 到底是不是「这份 Markdown + 这个二进制」渲染出来的。
+    //
+    // 以前只能靠 mtime 与旧 bug 的样式签名去猜（`ensure_render_is_fresh` 的第二层），
+    // 而 `git checkout` 能把 mtime 拨新、新 bug 也不长那个签名。现在 `render` 会写
+    // `<slug>.render.json`，这里直接对内容指纹：源变了就硬失败——那是唯一会
+    // 「推上去是旧内容」的情形；产物被手改 / 换了版本渲染只提示。
+    checks.push(if bundle.has_html() && bundle.has_markdown() {
+        match crate::provenance::drift(
+            bundle.markdown_path(),
+            bundle.html_path(),
+            crate::provenance::RENDERER_VERSION,
+        )? {
+            None => PreflightCheck {
+                id: "artifact_provenance",
+                status: "warn",
+                message: "no render record next to this HTML; preflight cannot tell whether it \
+                          still matches the Markdown — run `moonpub render <article.md>` to record it"
+                    .to_owned(),
+            },
+            Some(drift) => match &drift.source {
+                Some(mismatch) => PreflightCheck {
+                    id: "artifact_provenance",
+                    status: "fail",
+                    message: format!(
+                        "the Markdown changed after the HTML was rendered (recorded {}, now {}); \
+                         the draft would publish stale content — run `moonpub render <article.md>`",
+                        crate::provenance::short_hash(&mismatch.recorded),
+                        crate::provenance::short_hash(&mismatch.current)
+                    ),
+                },
+                None if drift.is_clean() => PreflightCheck {
+                    id: "artifact_provenance",
+                    status: "pass",
+                    message: format!(
+                        "render record matches this Markdown and moonpub {}",
+                        crate::provenance::RENDERER_VERSION
+                    ),
+                },
+                None => PreflightCheck {
+                    id: "artifact_provenance",
+                    status: "warn",
+                    message: drift.warnings().join("; "),
+                },
+            },
+        }
+    } else {
+        PreflightCheck {
+            id: "artifact_provenance",
+            status: "skip",
+            message: "markdown or HTML missing; nothing to compare".to_owned(),
+        }
+    });
+
     if bundle.has_html() {
         let audit = audit_html_file(bundle.html_path())?;
         if audit.passed {
@@ -607,6 +660,108 @@ mod tests {
         assert_eq!(
             report.next_command,
             format!("moonpub push {} --render", article.display())
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_fails_when_the_markdown_changed_after_rendering()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 唯一会「推上去是旧内容」的情形：改了正文没重渲。mtime 可能被 git 拨新，
+        // 内容指纹不会说谎。
+        let root = temp_root("preflight-provenance-stale")?;
+        let article = root.join("Articles/drafts/demo.md");
+        let html = root.join("Articles/drafts/demo.html");
+        create_file(&article, "# 旧标题\n\n旧正文。\n")?;
+        create_file(
+            &html,
+            r#"<section style="margin:0;text-align:left;"><p>旧正文。</p></section>"#,
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+        crate::provenance::write(&article, &html, crate::provenance::RENDERER_VERSION)?;
+
+        create_file(&article, "# 旧标题\n\n新正文。\n")?;
+
+        let report = preflight_article(&root, &article)?;
+
+        assert!(!report.passed, "源变了必须判失败");
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "artifact_provenance")
+            .expect("artifact_provenance check must exist");
+        assert_eq!(check.status, "fail");
+        assert!(
+            check
+                .message
+                .contains("changed after the HTML was rendered"),
+            "结论要说清是源变了，实际: {}",
+            check.message
+        );
+        assert!(
+            check.message.contains("moonpub render"),
+            "要给出重渲命令，实际: {}",
+            check.message
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_passes_when_the_render_record_matches() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-provenance-fresh")?;
+        let article = root.join("Articles/drafts/demo.md");
+        let html = root.join("Articles/drafts/demo.html");
+        create_file(&article, "# demo\n\n正文。\n")?;
+        create_file(
+            &html,
+            r#"<section style="margin:0;text-align:left;"><p>正文。</p></section>"#,
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+        crate::provenance::write(&article, &html, crate::provenance::RENDERER_VERSION)?;
+
+        let report = preflight_article(&root, &article)?;
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "artifact_provenance")
+            .expect("artifact_provenance check must exist");
+
+        assert_eq!(check.status, "pass", "实际: {}", check.message);
+        assert!(report.passed);
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 0.4.33 及更早的产物没有记录。这时不能假装「通过」——只能说「看不出来」，
+    /// 并把重渲作为下一步。假绿是这套记录要消灭的东西。
+    #[test]
+    fn preflight_warns_when_there_is_no_render_record() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-provenance-missing")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "# demo\n\n正文。\n")?;
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            r#"<section style="margin:0;text-align:left;"><p>正文。</p></section>"#,
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "artifact_provenance")
+            .expect("artifact_provenance check must exist");
+
+        assert_eq!(check.status, "warn", "实际: {}", check.message);
+        assert!(
+            check.message.contains("no render record"),
+            "实际: {}",
+            check.message
         );
 
         std::fs::remove_dir_all(root)?;

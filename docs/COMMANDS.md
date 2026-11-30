@@ -179,8 +179,13 @@ Behavior notes:
   `publishable: true` for an invalid theme.
 - `preflight` never calls the WeChat API and never opens Chrome. It checks the
   Markdown / HTML / `draft.json` bundle, runs `layout-audit` when HTML exists,
-  treats a missing `.media_id` as a warning (that only means "not pushed yet"),
-  and returns the next safe command.
+  compares the HTML against its `<slug>.render.json` record (written by `render`:
+  blake3 of the Markdown, blake3 of the HTML, and the moonpub version that wrote
+  it), treats a missing `.media_id` as a warning (that only means "not pushed
+  yet"), and returns the next safe command. The `artifact_provenance` check is
+  the only one that **fails**: it means the Markdown changed after the HTML was
+  rendered, so pushing would publish stale content. A missing record, a
+  hand-edited HTML or a record from another version only warn.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining

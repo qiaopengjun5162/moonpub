@@ -29,6 +29,24 @@ struct Rule {
 
 const RULES: &[Rule] = &[
     Rule {
+        module: "provenance",
+        forbidden: &[
+            "app",
+            "cdp",
+            "cover",
+            "markdown",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "wechat",
+        ],
+        why: "产物记录只算内容指纹、只读写自己的 .render.json；一旦它认识渲染器或推送，谁想校验产物就得把整条发布链编进来",
+    },
+    Rule {
         module: "error",
         forbidden: &[
             "ai",

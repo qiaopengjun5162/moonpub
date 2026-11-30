@@ -179,6 +179,8 @@
 
 **证据：** `src/push.rs` 与 `src/push_browser.rs` 在 `draft_json` 存在分支调用 `ensure_render_is_fresh`；`src/render.rs` 实现检查；`src/protocol/error.rs` 新增错误码。真实场景三连测：旧签名 → 拦、`touch` 源文件 → 拦、`touch` 产物 → 放行（随后才报缺 `WECHAT_APPID`，说明闸门确实在联网之前）。用户工作区 6 篇历史产物按 0.4.19 重渲后 `white-space:pre` 与 `</span>&nbsp;<span` **全部归零**。全量 967 → 974 passed。
 
+**2026-11-30 补：上面那两条判据是「推断」，不是「事实」。** `white-space:pre*` 只认**那一个**旧 bug 的签名，新 bug 不长这个样子就查不出来；mtime 更是随手就会说谎——`git checkout`、`cp`、解压都会让源文件比产物「新」或「旧」，跟内容毫无关系。这条防线真正的缺口是：**没有任何地方记录过「这份 HTML 是谁渲染的」**。现在 `render` 会写 `<slug>.render.json`（`src/provenance.rs`）：Markdown 的 blake3、HTML 的 blake3、渲染它的 moonpub 版本，三个指纹互相独立。`ensure_render_is_fresh` 先看记录——源指纹变了才硬拦（推上去必然是旧内容），产物被手改 / 换版本渲染只提示；没有记录才回落到上面两条旧推断，`preflight` 也会把「无记录」标成 warning 而不是假装通过。实测对照最能说明差别：同一份「改了正文但 mtime 被拨得更旧」的包，删掉记录时 `preview` 报 `ready`（照旧会推旧内容），带上记录立刻 `stale_render` 并印出前后两个哈希前缀。教训：**用副作用推断状态，永远只能覆盖你想到的那几种副作用；要判断「这个产物是谁写的」，就在写的时候记下来。**
+
 ### `&nbsp;` 不是免死金牌：判据是「节点里有没有可见字符」
 
 **现象：** 上一条按「每个空格都写成 `&nbsp;`」修完、发出去之后，线上代码块**仍然**粘成 `letSome` / `ifmeta`，只是形态从「整行粘住」退化成「只剩跨 token 的空格丢」。用户提供的判断成了决定性线索：后台删的不是"空格字符"，而是"只含空白的文本节点"。

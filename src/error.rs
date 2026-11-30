@@ -129,6 +129,18 @@ pub enum AppError {
     )]
     StaleRender { html: PathBuf, reason: String },
 
+    /// `<slug>.render.json` 读不出来 / 写不进去。
+    ///
+    /// 它是 `render` 自己写的产物记录（见 `provenance`），正常人手不会碰。
+    /// 损坏只有两种来源：手动改坏了，或者写到一半断电。两种情况都只需要重渲一次。
+    /// 这里必须报错而不是当成「没有记录」——把坏记录当成缺失会悄悄回落到 mtime
+    /// 推断，那正是这套记录要替掉的东西。
+    #[error(
+        "render record cannot be used: {}\n  {detail}\n  re-render to rewrite it: `moonpub render <article.md>`",
+        .path.display()
+    )]
+    ProvenanceRecord { path: PathBuf, detail: String },
+
     #[error("browser automation failed: {message}")]
     AutomationFailed { message: String },
 

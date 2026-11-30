@@ -144,8 +144,11 @@ moonpub cards <article.md>            把文章拆成小红书式竖版卡片
   `check --json` 上都会报 `invalid_theme_name`，**不会静默降级成 `default`**；
   `check --json` 也不会对无效主题谎报 `publishable: true`。
 - `preflight` 不触发微信 API、不打开 Chrome。它检查 Markdown / HTML /
-  `draft.json` 三件套，HTML 存在时跑排版审计，缺 `.media_id` 只算警告
-  （只代表还没推到微信草稿），并返回下一步安全命令。
+  `draft.json` 三件套，HTML 存在时跑排版审计，并拿 HTML 对照 `<slug>.render.json`
+  记录（`render` 写出：Markdown 的 blake3、HTML 的 blake3、以及写它的 moonpub
+  版本），缺 `.media_id` 只算警告（只代表还没推到微信草稿），最后返回下一步安全命令。
+  `artifact_provenance` 这一项是**唯一会 fail 的**：它说明 Markdown 在渲染之后
+  又改过，推上去就是旧内容。没有记录、HTML 被手改、记录来自别的版本，都只 warn。
 - `preflight` 默认**即使 `passed` 为 false 也返回退出码 0**：报告是「建议性」的，
   插件和 Agent 必须自己读 `passed`。加 `--strict` 才变成进程级门禁，供脚本 / CI
   串联（`moonpub preflight a.md --strict && moonpub push a.md`）：任一项 fail 就非零

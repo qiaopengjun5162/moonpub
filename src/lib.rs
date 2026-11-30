@@ -25,6 +25,7 @@ pub mod plugin;
 pub mod preflight;
 pub mod preview;
 pub mod protocol;
+pub mod provenance;
 pub mod push;
 mod push_browser;
 pub mod release_check;

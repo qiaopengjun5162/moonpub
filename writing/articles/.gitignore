@@ -3,6 +3,7 @@
 *.html
 *.draft.json
 *.media_id
+*.render.json
 *.cover.png
 *.cover.html
 
