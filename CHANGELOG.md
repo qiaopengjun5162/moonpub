@@ -2,6 +2,30 @@
 
 All notable changes to MoonPub.
 
+## [0.4.33](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.32...v0.4.33) (2026-11-30)
+
+
+### Features
+
+* **cover:** cover-gallery 把 22 个封面风格渲成一张样张总览图 ([64090c9](https://github.com/qiaopengjun5162/moonpub/commit/64090c9d4f56c9964bd1aef63c3e7e5fff62c1a4))
+* **cover:** cover-safe-zone 把公众号裁切安全区从文档约束变成可执行检查 ([4e750fd](https://github.com/qiaopengjun5162/moonpub/commit/4e750fd2fe50334d368e39e2d15e328e485765b6))
+* **health:** 一次巡检全部文章，并把「推了没记发」的稿子捞出来 ([35c58d6](https://github.com/qiaopengjun5162/moonpub/commit/35c58d699e2eab33cb0b4e4151cb07c4d5df3305))
+* **layout-audit:** 根 section 缺 text-align 直接判失败，把公众号两端对齐拦在发布前 ([4f986e4](https://github.com/qiaopengjun5162/moonpub/commit/4f986e41f424ebfdc067ade7f973923cf6e36965))
+* **push:** 自动把 SVG 光栅化、超限图压缩、摘要按 UTF-16 截断 ([27c8ace](https://github.com/qiaopengjun5162/moonpub/commit/27c8ace7cb89aa4bda1c7354ba08ba88ee239cfd))
+* **test:** 补上变异测试与架构边界检查，「测试很扎实」不再是推断 ([6f3dc09](https://github.com/qiaopengjun5162/moonpub/commit/6f3dc09dd08585ac15c926068df5d1369077abaf))
+* **theme:** 把「禁用黄色」做成三道闸门，不再只写在文档里 ([1bba296](https://github.com/qiaopengjun5162/moonpub/commit/1bba296be857d4c489f1aae1e53d4dcf90dd3cf9))
+* 参考 tyrchen 补上重试、文件锁、图片去重三条失败路径 ([a5d1f3e](https://github.com/qiaopengjun5162/moonpub/commit/a5d1f3e290442cebd4df6a83dc80d82f3cda870a))
+
+
+### Bug Fixes
+
+* **deps:** resvg 0.45 → 0.50，把未维护的字体栈换成 harfrust/skrifa ([e723c69](https://github.com/qiaopengjun5162/moonpub/commit/e723c6913ee1c5a0352a31bda3c223a9aa8f48fb))
+* **image_prep:** SVG 默认字体族改成数据库里真实存在的那个 ([70e5483](https://github.com/qiaopengjun5162/moonpub/commit/70e5483272b0d2f6f46447e97af095373e4eeb5d))
+* **image_prep:** 没有字体时 SVG 文字会静默消失，现在会提示 ([336fd8a](https://github.com/qiaopengjun5162/moonpub/commit/336fd8a0aaac0d2344c718d6c5020b1bda02cba1))
+* **mutants:** mktemp -t 在 GNU coreutils 上直接报错，改用带 X 的路径模板 ([35c6992](https://github.com/qiaopengjun5162/moonpub/commit/35c69927510d92c257ce03868e9609336fee7bdd))
+* **render:** 引用块与正文根 section 显式左对齐，微信两端对齐不再拉散短行 ([84d99f9](https://github.com/qiaopengjun5162/moonpub/commit/84d99f97f226a94be1461a1bc0fb46e4243d235d))
+* **test:** 每周变异测试改成「改动行 + 单片上限」，让时长可预测 ([3a6b3d8](https://github.com/qiaopengjun5162/moonpub/commit/3a6b3d83cc73d6063d3cae36db9ab7e2bb804dea))
+
 ## [0.4.32](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.31...v0.4.32) (2026-11-27)
 
 
