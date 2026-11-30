@@ -16,6 +16,38 @@
 
 ## 高优先级经验
 
+### `url.contains("x.com")` 把 netflix.com 当成 Twitter，判来源必须比 host
+
+**现象：** `moonpub fetch` 用 `url.contains("x.com") || url.contains("twitter.com")` 判是不是 X/Twitter，用 `url.contains("mp.weixin.qq.com")` 判是不是微信文章。前者会把 `netflix.com`、`dropbox.com`、`box.com` 一起说成 Twitter/X 并套上「需要浏览器执行 JavaScript」的错误文案；后者会把 `https://mp.weixin.qq.com.evil.com/s/x` 当微信文章交给 Chrome，然后由 `parse_wechat` 报一句说不清的「未找到文章正文」。
+
+**根因：** 又一次「同一不变量两处实现」，而且和上一轮 cookie 侧是**同一种错**：按子串判域。域名的正确判据是标签边界——等于它本身，或是以 `.它` 结尾；子串匹配天然会把 `netfl` + `ix.com` 粘成一次命中。
+
+**修复：** 新增底座模块 `src/url_util.rs`（纳入 `tests/module_boundaries.rs` 的 `LEAVES`，禁止反向依赖业务模块），只有两个函数：`host_of(url)` 用 `url` crate 取 host（吃掉 scheme / userinfo / 端口 / 大小写 / 末尾点），`domain_is_or_subdomain_of(host, domain)` 做标签边界比对。`wechat::is_wechat_domain` 改成委托后者，`fetch` 的判定改成「先取 host 再分类」，并把分类从抓取里拆出来：
+
+```rust
+fn classify_url(url: &str) -> SourceKind { WeChat | Twitter | Unsupported }
+```
+
+分类是纯逻辑、可测；`fetch_wechat` 要真 Chrome，测不了。混在一个函数里就只能靠「跑一次真命令」验证。
+
+**一个必须处理的输入形态：** 用户会敲不带 scheme 的 `mp.weixin.qq.com/s/x`，直接交给 `Url::parse` 会失败并回落成「unsupported URL」——那是把可用输入拒掉。但「缺 scheme 就补 `https://`」又会让 `mailto:a@b.com` 变成 `https://mailto:a@b.com`，`url` 把 `mailto:a` 当 userinfo、`b.com` 当 host，凭空造出一个域（测试第一次跑就抓到了）。判据：`:` 前是合法 scheme 形状、且 `:` 后不是端口数字，才算非分层 scheme。
+
+**防复发：** `classify_url_matches_hosts_not_substrings` 用 13 个输入钉住分类（含 `netflix.com`、`dropbox.com`、`mp.weixin.qq.com.evil.com`、`x.com.evil.com`、空串、`mailto:`）；`netflix_is_not_reported_as_twitter` 端到端断言错误文案不再串台；`host_of_strips_scheme_userinfo_port_and_case` 钉住 9 种噪音形态；`host_of_returns_none_without_a_host` 钉住 5 种无 host 输入；`domain_match_respects_label_boundaries` 钉住 `notweixin.qq.com` 与 `weixin.qq.com.cn` 不算匹配。两次受控变异：分类退回 `url.contains("x.com")` → 两条测试立刻红并打印出 Twitter 文案；`domain_is_or_subdomain_of` 改成 `host.contains(domain)` → `netflix.com` 被判成 `x.com` 的子域，测试红。
+
+**证据：** `src/url_util.rs`、`src/fetch.rs::classify_url`、`src/wechat.rs::is_wechat_domain`；`url_util.rs` 行覆盖 98.89%，全量 1235 → **1244 passed**，行覆盖 86.04%。
+
+### 封面扩展名清单曾有两份，改一份就会把过期封面推出去
+
+**现象：** `cover::cover_image_path()` 里内联 `["png","jpg","jpeg"]` 作为偏好顺序，`ship::write_cover_bytes` 另有同名常量 `COVER_EXTENSIONS` 用于写新封面前清理旧文件。`ship.rs` 的注释自己写着「不清旧的，`cover_image_path()` 就会按 png → jpg → jpeg 取到过期那张」——把跨模块依赖写进了注释，却没有机制保证两份清单同步。
+
+**根因：** 一个不变量（「这篇的封面只有这几种扩展名，按这个顺序挑」）被两个消费者各抄一份。新增一种格式时只改一处，就会留下双份文件：新封面写好了，`cover_image_path` 却按偏好顺序捡到旧的，日志里完全看不出异常。
+
+**修复：** `COVER_EXTENSIONS` 移到 `cover/mod.rs` 作为唯一真源（`pub(crate)`），`cover_image_path` 与 `ship::write_cover_bytes` 都引用它；`ship.rs` 删掉本地常量。顺带把 `gallery_png_path` 注释里硬编码的 `{png,jpg,jpeg}` 改成指向常量。
+
+**顺带补的测试缺口：** `cover_image_path` 被 `push_browser`（上传 thumbnail）、`preflight`（校验）、`app_article_commands`（检查）、`ship`（清理后落盘）四处消费，此前**零测试**。新增三条：偏好顺序（png 存在时优先于 jpg/jpeg，逐个加入文件验证）、作用域（别的文章的封面与 `.cover-gallery.png` 拼图不能被认成本文封面）、清单顺序钉住。
+
+**防复发：** 受控变异把清单顺序改成 `["jpg","png","jpeg"]`，偏好顺序测试与顺序钉住测试同时红。`cover/mod.rs` 行覆盖 **97.54%**。
+
 ### 登录态过期只在远端才被发现，本地仍拼出一个必然被拒的 Cookie 头
 
 **现象：** `push_browser` 的模块文档第一段就写着「re-run `moonpub login` when the cookies expire」，但 `build_cookie_header` 从不看 `session.json` 里的 `expires`。cookie 全过期后它照样拼出一个非空的 `Cookie:` 头，请求发到 `mp.weixin.qq.com` 得到一个裸 `ret` 码，用户看到的是微信的原始错误，不知道真正要做的是重新扫码。这条路径只在「隔了一段时间没推文章」时触发，日常连着推根本碰不到。

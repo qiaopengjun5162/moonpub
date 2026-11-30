@@ -552,11 +552,10 @@ pub(crate) fn is_uploadable_image_name(filename: &str) -> bool {
 ///
 /// 统一按「域名后缀」判断，不用 `contains`：`notweixin.qq.com` 或
 /// `weixin.qq.com.cn` 含同一段子串却不是微信的域，把它们的 cookie 拼进
-/// `Cookie:` 头会让整次请求被拒。登录态保存（`cdp::save_session`）与
-/// 推送前读 session（`push_browser`）此前各写一遍 `contains`，改成只此一处。
+/// `Cookie:` 头会让整次请求被拒。匹配实现只有一份，在
+/// [`crate::url_util::domain_is_or_subdomain_of`]。
 pub(crate) fn is_wechat_domain(domain: &str) -> bool {
-    let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
-    domain == "weixin.qq.com" || domain.ends_with(".weixin.qq.com")
+    crate::url_util::domain_is_or_subdomain_of(domain, "weixin.qq.com")
 }
 
 fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, AppError> {

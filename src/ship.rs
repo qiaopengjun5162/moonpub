@@ -14,15 +14,12 @@ use std::path::{Path, PathBuf};
 use crate::article::{Frontmatter, cover_title, parse_frontmatter};
 use crate::config::Config;
 use crate::cover;
+use crate::cover::COVER_EXTENSIONS;
 use crate::error::AppError;
 use crate::export::export_article;
 use crate::push::push_article;
 use crate::render::{render_article, resolve_cover_thumb};
 use crate::wechat::WechatClient;
-
-/// 封面可能留下的三种扩展名。`cover_image_path()` 按这个顺序取第一张存在的
-/// 文件，所以写新封面之前必须把旧的另外两种删掉。
-const COVER_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
 
 /// 解析 `WECHAT_APPID` / `WECHAT_SECRET`：环境变量优先，appid 可回落到
 /// `[wechat] appid`，secret 只认环境变量（不进配置文件）。

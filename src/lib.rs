@@ -49,6 +49,7 @@ mod publish_steps;
 mod radar;
 mod theme;
 mod timefmt;
+mod url_util;
 mod wechat;
 
 pub use wechat::WechatClient;

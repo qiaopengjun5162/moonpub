@@ -31,3 +31,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.52.3", features = ["full", "macros", "rt-multi-thread"] }
 ureq = { version = "2", features = ["json"] }
+# URL host 解析。此前 `fetch` 用 `url.contains("x.com")` 判来源，会把
+# `netflix.com` / `dropbox.com` 当成 Twitter/X；`url` 本来就在依赖树里
+# （`ureq` 间接引入），提为直接依赖不增加构建体积。
+url = "2.5"

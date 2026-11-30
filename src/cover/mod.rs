@@ -386,7 +386,7 @@ pub fn cover_png_path(article_path: &Path) -> PathBuf {
 /// 封面样张总览的输出路径。
 ///
 /// 文件名刻意用 `.cover-gallery.png` 而不是 `.cover.png`：`cover_image_path`
-/// 按 `<slug>.cover.{png,jpg,jpeg}` 找「这篇文章的封面图」并把它传成草稿
+/// 按 [`COVER_EXTENSIONS`] 的偏好顺序找「这篇文章的封面图」并把它传成草稿
 /// thumbnail，总览图要是叫 `.cover.png`，一张 1800×1500 的拼图就会被当成封面。
 pub fn gallery_png_path(article_path: &Path) -> PathBuf {
     let slug = article_path
@@ -397,6 +397,14 @@ pub fn gallery_png_path(article_path: &Path) -> PathBuf {
     dir.join(format!("{slug}.cover-gallery.png"))
 }
 
+/// 封面可能使用的扩展名，顺序即**偏好顺序**。
+///
+/// `cover_image_path` 按这个顺序取第一张存在的文件；`ship::write_cover_bytes`
+/// 写新封面前按同一份清单清理旧文件。两份清单分开写的话，新增一种格式时只改
+/// 一处就会留下双份文件，最终传出去的是过期那张，而日志里看不出异常——所以
+/// 清单只此一份，两个消费者都引用它。
+pub(crate) const COVER_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+
 /// Existing cover image for the article — generated PNG or a downloaded
 /// remote cover (JPG/PNG). Returns the first match in preference order.
 pub fn cover_image_path(article_path: &Path) -> Option<PathBuf> {
@@ -405,7 +413,7 @@ pub fn cover_image_path(article_path: &Path) -> Option<PathBuf> {
         .and_then(|s| s.to_str())
         .unwrap_or("cover");
     let dir = article_path.parent().unwrap_or(article_path);
-    ["png", "jpg", "jpeg"]
+    COVER_EXTENSIONS
         .iter()
         .map(|ext| dir.join(format!("{slug}.cover.{ext}")))
         .find(|p| p.exists())
@@ -1563,5 +1571,59 @@ mod tests {
             !html.contains("WEB3"),
             "should not contain old hardcoded WEB3 tag"
         );
+    }
+
+    // ── cover_image_path：草稿 thumbnail 推哪张，由这一条决定 ─────────────────
+
+    /// 偏好顺序 png → jpg → jpeg，同时存在时取第一个。这条顺序同时是
+    /// `ship::write_cover_bytes` 清理旧封面的依据——两份清单曾各写一遍，
+    /// 只改一处就会留下双份文件、把过期那张推出去。
+    #[test]
+    fn cover_image_path_prefers_png_then_jpg_then_jpeg() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_root("cover-pick")?;
+        let article = dir.join("demo.md");
+        std::fs::write(&article, "---\ntitle: x\n---\n")?;
+        assert!(
+            cover_image_path(&article).is_none(),
+            "一份封面都没有时必须返回 None"
+        );
+
+        let png = dir.join("demo.cover.png");
+        let jpg = dir.join("demo.cover.jpg");
+        let jpeg = dir.join("demo.cover.jpeg");
+
+        std::fs::write(&jpeg, b"jpeg")?;
+        assert_eq!(cover_image_path(&article).as_deref(), Some(jpeg.as_path()));
+
+        std::fs::write(&jpg, b"jpg")?;
+        assert_eq!(cover_image_path(&article).as_deref(), Some(jpg.as_path()));
+
+        std::fs::write(&png, b"png")?;
+        assert_eq!(cover_image_path(&article).as_deref(), Some(png.as_path()));
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// 别的文章的封面、以及 `.cover-gallery.png` 拼图都不能被认成这篇文章的封面。
+    #[test]
+    fn cover_image_path_ignores_other_articles_and_gallery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_root("cover-scope")?;
+        let article = dir.join("demo.md");
+        std::fs::write(&article, "---\ntitle: x\n---\n")?;
+        std::fs::write(dir.join("other.cover.png"), b"other")?;
+        std::fs::write(dir.join("demo.cover-gallery.png"), b"gallery")?;
+
+        assert!(cover_image_path(&article).is_none());
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// 清单本身就是契约：改顺序会改变「推哪张封面出去」，所以钉住。
+    #[test]
+    fn cover_extension_preference_order_is_pinned() {
+        assert_eq!(COVER_EXTENSIONS, ["png", "jpg", "jpeg"]);
     }
 }

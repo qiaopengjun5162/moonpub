@@ -1,6 +1,9 @@
 //! Fetch article content from WeChat and other platforms.
 //! Uses Chrome headless for WeChat (JS-rendered pages).
 
+use crate::system::find_chrome;
+use crate::url_util::{domain_is_or_subdomain_of, host_of};
+
 /// Result of fetching web content.
 #[derive(Debug)]
 pub struct ArticleContent {
@@ -9,26 +12,47 @@ pub struct ArticleContent {
     pub author: String,
 }
 
+/// 输入 URL 属于哪一类来源。
+#[derive(Debug, PartialEq, Eq)]
+enum SourceKind {
+    WeChat,
+    Twitter,
+    Unsupported,
+}
+
+/// 按 host 分类，不看整条 URL 的子串。
+///
+/// 分类与抓取分开：分类是纯逻辑，`fetch_wechat` 要真 Chrome 才跑得动，
+/// 混在一起就没法测「哪些链接会走哪条路」。此前的实现用
+/// `url.contains("x.com")`，把 `netflix.com`、`dropbox.com` 也说成 Twitter/X。
+fn classify_url(url: &str) -> SourceKind {
+    let Some(host) = host_of(url) else {
+        return SourceKind::Unsupported;
+    };
+    if crate::wechat::is_wechat_domain(&host) {
+        return SourceKind::WeChat;
+    }
+    if domain_is_or_subdomain_of(&host, "x.com") || domain_is_or_subdomain_of(&host, "twitter.com")
+    {
+        return SourceKind::Twitter;
+    }
+    SourceKind::Unsupported
+}
+
 /// Fetch content from a URL. Supports WeChat articles; Twitter/X is limited
 /// to meta-tag extraction (og:title/og:description) which is often truncated.
 pub fn fetch_article(url: &str) -> Result<ArticleContent, String> {
-    if url.contains("x.com") || url.contains("twitter.com") {
-        return Err("Twitter/X 需要浏览器执行 JavaScript 才能获取完整推文。\n\
+    match classify_url(url) {
+        SourceKind::Twitter => Err("Twitter/X 需要浏览器执行 JavaScript 才能获取完整推文。\n\
              请手动复制推文内容，或使用以下替代方案：\n\
              - 截图后用 OCR 提取\n\
              - 使用 Twitter API (付费)\n\
              - 用浏览器打开后复制"
-            .to_owned());
+            .to_owned()),
+        SourceKind::WeChat => fetch_wechat(url),
+        SourceKind::Unsupported => Err(format!("unsupported URL: {url}")),
     }
-
-    if url.contains("mp.weixin.qq.com") {
-        return fetch_wechat(url);
-    }
-
-    Err(format!("unsupported URL: {url}"))
 }
-
-use crate::system::find_chrome;
 
 /// Fetch WeChat article via Chrome headless.
 fn fetch_wechat(url: &str) -> Result<ArticleContent, String> {
@@ -163,6 +187,41 @@ mod tests {
         let result = fetch_article("https://x.com/user/status/123");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Twitter/X"));
+    }
+
+    /// 分类只看 host，不看子串。`netflix.com` / `dropbox.com` 含 `x.com`
+    /// 这段子串，但它们是普通网站——旧实现会把它们说成 Twitter/X。
+    #[test]
+    fn classify_url_matches_hosts_not_substrings() {
+        let cases = [
+            ("https://mp.weixin.qq.com/s/abc", SourceKind::WeChat),
+            ("mp.weixin.qq.com/s/abc", SourceKind::WeChat),
+            ("https://MP.WEIXIN.QQ.COM/s/abc", SourceKind::WeChat),
+            ("https://x.com/user/status/1", SourceKind::Twitter),
+            ("https://twitter.com/user/status/1", SourceKind::Twitter),
+            ("https://mobile.twitter.com/user", SourceKind::Twitter),
+            ("https://netflix.com/title/1", SourceKind::Unsupported),
+            ("https://dropbox.com/s/abc", SourceKind::Unsupported),
+            (
+                "https://mp.weixin.qq.com.evil.com/s/abc",
+                SourceKind::Unsupported,
+            ),
+            ("https://x.com.evil.com/status/1", SourceKind::Unsupported),
+            ("https://notweixin.qq.com/s/abc", SourceKind::Unsupported),
+            ("", SourceKind::Unsupported),
+            ("mailto:a@b.com", SourceKind::Unsupported),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(classify_url(url), expected, "URL: {url}");
+        }
+    }
+
+    /// 端到端钉住修好的那半：非 Twitter 的普通网址不能被套上 Twitter 的错误文案。
+    #[test]
+    fn netflix_is_not_reported_as_twitter() {
+        let err = fetch_article("https://netflix.com/title/1").unwrap_err();
+        assert!(!err.contains("Twitter/X"), "{err}");
+        assert!(err.contains("unsupported URL"), "{err}");
     }
 
     #[test]
