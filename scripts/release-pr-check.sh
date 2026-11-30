@@ -126,6 +126,15 @@ echo "  files: 只改版本元数据 ✓"
 # `--branch` would be wrong here: every release-please PR shares the same head
 # branch name (`release-please--branches--main--components--<pkg>`), so it also
 # returns the held runs of every earlier release.
+#
+# Nor can we filter server-side by head SHA: for `pull_request` runs the
+# `head_sha` parameter of `/actions/runs` (which `gh run list --commit` uses)
+# compares against the PR's merge-commit head, so it answers "0 runs" even when
+# the run's own `head_sha` equals the PR head. 2026-11-30 on #279: run
+# 46356770692 had `head_sha == 4aa3445` yet `?head_sha=4aa3445` reported
+# `total_count: 0`, and the gate told us "CI 从未跑过" while a held run was
+# right there. So pull the newest page and match the SHA ourselves.
+repo_slug="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 held_ids=""
 held_lines=""
 while IFS=$'\t' read -r run_id workflow status conclusion; do
@@ -135,9 +144,9 @@ while IFS=$'\t' read -r run_id workflow status conclusion; do
     held_lines="$held_lines
   - $workflow  (run $run_id)"
   fi
-done <<<"$(gh run list --commit "$head_sha" --limit 30 \
-  --json databaseId,workflowName,status,conclusion \
-  --jq '.[] | "\(.databaseId)\t\(.workflowName)\t\(.status)\t\(.conclusion)"' \
+done <<<"$(gh api "repos/$repo_slug/actions/runs?per_page=100" \
+  --jq ".workflow_runs[] | select(.head_sha == \"$head_sha\")
+        | \"\(.id)\t\(.name)\t\(.status)\t\(.conclusion)\"" \
   2>/dev/null || true)"
 
 if [ -n "$held_ids" ]; then
@@ -148,16 +157,15 @@ if [ -n "$held_ids" ]; then
     echo "需要人工批准（GitHub 对 bot 创建的 PR 默认要求批准）。任选其一：" >&2
     echo "  ./scripts/release-pr-check.sh --approve" >&2
     for id in $held_ids; do
-      echo "  gh api -X POST repos/\$(gh repo view --json nameWithOwner --jq .nameWithOwner)/actions/runs/$id/approve" >&2
+      echo "  gh api -X POST repos/$repo_slug/actions/runs/$id/approve" >&2
     done
     echo
     echo "注意：这些 run 不会出现在 \`gh pr checks\` 里，那里只给一行 no checks reported（退出码 1）。" >&2
     exit 3
   fi
-  repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
   for id in $held_ids; do
     echo "  approving run $id ..."
-    if ! gh api -X POST "repos/$repo/actions/runs/$id/approve" >/dev/null 2>&1; then
+    if ! gh api -X POST "repos/$repo_slug/actions/runs/$id/approve" >/dev/null 2>&1; then
       echo "  ✗ 批准 run $id 失败：token 需要仓库 write 权限（Actions: write）。" >&2
       exit 3
     fi
