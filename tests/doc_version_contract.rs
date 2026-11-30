@@ -133,6 +133,61 @@ fn progress_stub_does_not_restate_version_facts() {
 /// 写死版本号 / 测试数 / 覆盖率百分比会在下次发版或加测试后立刻过期（曾滞后 v0.4.12
 /// 与 625 tests）。这些实时事实统一由 Cargo.toml、`moonpub --version`、
 /// `cargo nextest` 和 `./scripts/coverage.sh` 提供；摘要只引用来源，不复述数值。
+/// 数一个 Rust 字符串数组字面量里的元素个数。
+/// `marker` 要精确选到「数组字面量之前」，且第一个 `&[` 必须是数组本身而不是类型标注：
+/// - `Theme::names()` 的返回类型写作 `&'static [&'static str]`（没有 `&[`），第一个 `&[` 就是数组；
+/// - `STYLE_NAMES` 的类型写作 `&[&str]`，所以 marker 要吃到 `= ` 之后。
+fn count_string_array_after(src: &str, marker: &str) -> usize {
+    let start = src
+        .find(marker)
+        .unwrap_or_else(|| panic!("marker `{marker}` not found in source"))
+        + marker.len();
+    let rest = &src[start..];
+    let open = rest
+        .find("&[")
+        .unwrap_or_else(|| panic!("`&[` not found after marker `{marker}`"))
+        + 2;
+    let close = rest[open..]
+        .find(']')
+        .unwrap_or_else(|| panic!("array not closed after marker `{marker}`"))
+        + open;
+    rest[open..close]
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with('"') && trimmed.ends_with(',')
+        })
+        .count()
+}
+
+/// 落地页是陌生用户判断「这产品到底是什么」的第一入口。写错的规模比不写更糟：
+/// 2026-11-30 实测页面写「26 套正文主题 / 14 套封面风格」，源码注册表实际是 31 / 22。
+/// 真值从源码数组数出来，不硬编码——加主题或封面时闸门自动跟着走。
+#[test]
+fn landing_page_catalog_numbers_match_source_registries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let theme_src = fs::read_to_string(root.join("src/theme.rs")).expect("src/theme.rs must exist");
+    let cover_src =
+        fs::read_to_string(root.join("src/cover/mod.rs")).expect("src/cover/mod.rs must exist");
+    let theme_count = count_string_array_after(&theme_src, "pub const fn names()");
+    let cover_count = count_string_array_after(&cover_src, "pub const STYLE_NAMES: &[&str] =");
+
+    // 自检：解析失败会返回 0，0 套主题/封面显然不对，别让它静默通过。
+    assert!(theme_count > 10, "主题数组解析异常，数出 {theme_count} 个");
+    assert!(cover_count > 10, "封面数组解析异常，数出 {cover_count} 个");
+
+    let html =
+        fs::read_to_string(root.join("docs/index.html")).expect("docs/index.html must exist");
+    assert!(
+        html.contains(&format!("{theme_count} 套正文主题")),
+        "落地页正文主题数与 Theme::names() 不一致（源码 {theme_count} 套）"
+    );
+    assert!(
+        html.contains(&format!("{cover_count} 套封面风格")),
+        "落地页封面风格数与 STYLE_NAMES 不一致（源码 {cover_count} 套）"
+    );
+}
+
 #[test]
 fn progress_summary_never_hardcodes_live_facts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

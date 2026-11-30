@@ -176,7 +176,7 @@ MoonPub 的最终目标：让作者从 Obsidian / Markdown 出发，用一个可
 ### 封面生成（Cover）
 
 - `moonpub cover [--style ...] [--screenshot]`
-- 14 套 HTML 模板：dark / geek-black / blueprint / ai-lab / clean / minimal / warm / serif / gradient / literary / ink / sunset / forest / workflow
+- 22 套 HTML 模板（以 `src/cover/mod.rs::STYLE_NAMES` 为准）：editorial / swiss / swiss-dark / aurora / riso / noir / bauhaus / ai-art / dark / geek-black / blueprint / ai-lab / clean / minimal / warm / serif / gradient / literary / ink / sunset / forest / workflow
 - 封面模板会转义 frontmatter 中的标题、副标题和作者文本，避免特殊字符破坏 HTML
 - `cover` / `ship` 共用封面标题回退：`title` → 正文 H1 → 第一行有效正文 → 文件名；标题为空时自动提摘要，避免出现 `无标题`
 
