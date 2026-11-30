@@ -373,8 +373,7 @@ impl WechatClient {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        let lower = filename.to_lowercase();
-        if !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") && !lower.ends_with(".png") {
+        if !is_uploadable_image_name(filename) {
             return Err(api_err(
                 "upload_image_url",
                 &format!("{filename}: /media/uploadimg only accepts jpg/png"),
@@ -382,7 +381,7 @@ impl WechatClient {
             ));
         }
         let size = fs::metadata(image_path).map(|m| m.len()).unwrap_or(0);
-        if size > 1024 * 1024 {
+        if size > crate::image_prep::MAX_IMAGE_BYTES {
             return Err(api_err(
                 "upload_image_url",
                 &format!("{filename}: {size} bytes exceeds 1 MB limit"),
@@ -411,7 +410,7 @@ impl WechatClient {
         filename: &str,
         data: &[u8],
     ) -> Result<String, AppError> {
-        if data.len() > 1024 * 1024 {
+        if data.len() as u64 > crate::image_prep::MAX_IMAGE_BYTES {
             return Err(api_err(
                 "upload_image_url",
                 &format!("{filename}: {} bytes exceeds 1 MB limit", data.len()),
@@ -514,19 +513,44 @@ pub(crate) fn escape_multipart_filename(input: &str) -> String {
     out
 }
 
-fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, AppError> {
+/// 单张图片的 multipart 请求体。
+///
+/// 官方 API 与网页控制台两处上传的差别只有表单字段名（`media` / `file`）和
+/// boundary；分帧、`Content-Type` 与文件名转义完全一样。放在这里是为了让
+/// 「后缀 → MIME」和「文件名转义」只有一个实现：上一版两份拷贝，改一处漏一处
+/// 时不会有人发现。
+pub(crate) fn multipart_image_body(
+    boundary: &str,
+    field: &str,
+    filename: &str,
+    data: &[u8],
+) -> Vec<u8> {
     let mime = mime_for(filename);
-    let boundary = "moonpub_boundary_12345";
     let mut form = Vec::new();
     form.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"media\"; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
             escape_multipart_filename(filename),
         )
         .as_bytes(),
     );
     form.extend_from_slice(data);
     form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    form
+}
+
+/// 微信正文图只收 jpg/png；后缀判断统一大小写不敏感。
+///
+/// 官方 API、网页控制台和封面物料的三个入口此前各写一遍同一串
+/// `ends_with`，新增一种格式时很容易只改到其中两处。
+pub(crate) fn is_uploadable_image_name(filename: &str) -> bool {
+    let lower = filename.to_lowercase();
+    lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png")
+}
+
+fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, AppError> {
+    let boundary = "moonpub_boundary_12345";
+    let form = multipart_image_body(boundary, "media", filename, data);
     agent_for_url(url)?
         .post(url)
         .set(
@@ -753,6 +777,39 @@ mod tests {
         assert_eq!(mime_for("img.JPG"), "image/jpeg");
         assert_eq!(mime_for("anim.GIF"), "image/gif");
         assert_eq!(mime_for("photo.webp"), "image/webp");
+    }
+
+    #[test]
+    fn uploadable_names_accept_jpeg_spellings_only() {
+        assert!(is_uploadable_image_name("a.png"));
+        assert!(is_uploadable_image_name("a.JPG"));
+        assert!(is_uploadable_image_name("a.JpEg"));
+        assert!(!is_uploadable_image_name("a.svg"));
+        assert!(!is_uploadable_image_name("a.gif"));
+        assert!(!is_uploadable_image_name("a.webp"));
+        assert!(!is_uploadable_image_name("png"));
+    }
+
+    #[test]
+    fn multipart_body_frames_field_mime_and_filename_escaping() {
+        // 两个字段名各断言一次：只测 `media` 的话，把 field 参数写死成
+        // `media` 仍然全绿，而网页控制台那条路径就会悄悄用错字段名。
+        for field in ["media", "file"] {
+            let body = multipart_image_body("BOUND", field, "cover\"x.png", b"RAW");
+            let text = String::from_utf8(body).expect("multipart body is utf-8 here");
+            assert_eq!(
+                text,
+                format!(
+                    "--BOUND\r\n\
+                     Content-Disposition: form-data; name=\"{field}\"; filename=\"cover\\\"x.png\"\r\n\
+                     Content-Type: image/png\r\n\
+                     \r\n\
+                     RAW\r\n\
+                     --BOUND--\r\n"
+                ),
+                "field name, escaped filename, MIME and framing all come from one place"
+            );
+        }
     }
 
     #[test]

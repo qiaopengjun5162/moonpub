@@ -356,36 +356,25 @@ fn post_form_with_cookies(
     })
 }
 
-fn mime_for(filename: &str) -> &'static str {
-    let lower = filename.to_lowercase();
-    if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else {
-        "image/jpeg"
-    }
-}
-
-/// Upload a local article image to the WeChat image library via the
-/// web-console `upload_material` endpoint (the `upload_mass_image` action
-/// returns ret=200002 here). Returns the CDN URL usable for inline images.
-fn upload_image_cookie(token: &str, cookie: &str, image_path: &Path) -> Result<String, AppError> {
+/// 读取一张待上传的本地图片，并挡掉微信不会收的东西。
+///
+/// 正文图和封面上传此前各写了一份「后缀白名单 + 1 MB 上限 + 读文件」，
+/// 两处改动容易只改到一处。后缀白名单和上限都来自同一处定义：
+/// [`crate::wechat::is_uploadable_image_name`] 与
+/// [`crate::image_prep::MAX_IMAGE_BYTES`]。
+fn read_image_for_upload(image_path: &Path) -> Result<(String, Vec<u8>), AppError> {
     let filename = image_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("");
-    let lower = filename.to_lowercase();
-    if !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") && !lower.ends_with(".png") {
+    if !crate::wechat::is_uploadable_image_name(filename) {
         return Err(AppError::PushFailed {
             message: format!("{filename}: 仅支持 jpg/png 图片"),
             ip_hint: None,
         });
     }
     let size = fs::metadata(image_path).map(|m| m.len()).unwrap_or(0);
-    if size > 1024 * 1024 {
+    if size > crate::image_prep::MAX_IMAGE_BYTES {
         return Err(AppError::PushFailed {
             message: format!("{filename}: {size} 字节超过 1MB 限制"),
             ip_hint: None,
@@ -395,7 +384,15 @@ fn upload_image_cookie(token: &str, cookie: &str, image_path: &Path) -> Result<S
         path: image_path.to_path_buf(),
         source,
     })?;
-    let outcome = upload_image_material_bytes(token, cookie, filename, &data)?;
+    Ok((filename.to_owned(), data))
+}
+
+/// Upload a local article image to the WeChat image library via the
+/// web-console `upload_material` endpoint (the `upload_mass_image` action
+/// returns ret=200002 here). Returns the CDN URL usable for inline images.
+fn upload_image_cookie(token: &str, cookie: &str, image_path: &Path) -> Result<String, AppError> {
+    let (filename, data) = read_image_for_upload(image_path)?;
+    let outcome = upload_image_material_bytes(token, cookie, &filename, &data)?;
     outcome.url.ok_or_else(|| AppError::PushFailed {
         message: format!("{filename}: upload_material 响应缺少 CDN URL"),
         ip_hint: None,
@@ -408,29 +405,8 @@ fn upload_image_material_cookie(
     cookie: &str,
     image_path: &Path,
 ) -> Result<UploadOutcome, AppError> {
-    let filename = image_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    let lower = filename.to_lowercase();
-    if !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") && !lower.ends_with(".png") {
-        return Err(AppError::PushFailed {
-            message: format!("{filename}: 仅支持 jpg/png 图片"),
-            ip_hint: None,
-        });
-    }
-    let size = fs::metadata(image_path).map(|m| m.len()).unwrap_or(0);
-    if size > 1024 * 1024 {
-        return Err(AppError::PushFailed {
-            message: format!("{filename}: {size} 字节超过 1MB 限制"),
-            ip_hint: None,
-        });
-    }
-    let data = fs::read(image_path).map_err(|source| AppError::Io {
-        path: image_path.to_path_buf(),
-        source,
-    })?;
-    upload_image_material_bytes(token, cookie, filename, &data)
+    let (filename, data) = read_image_for_upload(image_path)?;
+    upload_image_material_bytes(token, cookie, &filename, &data)
 }
 
 /// Upload raw image bytes as permanent material for use as the draft cover.
@@ -461,24 +437,14 @@ fn upload_image_to_endpoint(
     action: &str,
     query: &str,
 ) -> Result<String, AppError> {
-    if data.len() > 1024 * 1024 {
+    if data.len() as u64 > crate::image_prep::MAX_IMAGE_BYTES {
         return Err(AppError::PushFailed {
             message: format!("{filename}: {} 字节超过 1MB 限制", data.len()),
             ip_hint: None,
         });
     }
-    let mime = mime_for(filename);
     let boundary = "moonpub_cookie_boundary_7";
-    let mut form = Vec::new();
-    form.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
-            crate::wechat::escape_multipart_filename(filename),
-        )
-        .as_bytes(),
-    );
-    form.extend_from_slice(data);
-    form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let form = crate::wechat::multipart_image_body(boundary, "file", filename, data);
 
     let url = format!(
         "https://mp.weixin.qq.com/cgi-bin/filetransfer?token={token}&lang=zh_CN&f=json&ajax=1&action={action}&{query}"
@@ -889,7 +855,44 @@ mod tests {
     use super::{
         build_create_draft_form, delete_draft_cookie_session, first_image_url, form_escape,
         parse_material_response, push_article_cookie, push_wechat_draft_cookie,
+        read_image_for_upload,
     };
+
+    /// 正文图和封面上传共用同一道本地校验。这里钉住三条：非 jpg/png 拒绝、
+    /// 超过 1 MB 拒绝、合法文件原样返回文件名与字节。三条都是纯文件操作，
+    /// 不需要 Chrome。
+    #[test]
+    fn local_upload_gate_mirrors_the_wechat_limits() {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-upload-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let gif = dir.join("a.gif");
+        std::fs::write(&gif, b"GIF89a").expect("write gif");
+        let err = read_image_for_upload(&gif).unwrap_err().to_string();
+        assert!(err.contains("仅支持 jpg/png"), "{err}");
+
+        let big = dir.join("big.png");
+        std::fs::write(
+            &big,
+            vec![0u8; (crate::image_prep::MAX_IMAGE_BYTES + 1) as usize],
+        )
+        .expect("write oversized png");
+        let err = read_image_for_upload(&big).unwrap_err().to_string();
+        assert!(err.contains("超过 1MB"), "{err}");
+
+        let ok = dir.join("ok.PNG");
+        std::fs::write(&ok, b"PNGDATA").expect("write png");
+        let (name, data) = read_image_for_upload(&ok).expect("png under cap");
+        assert_eq!(name, "ok.PNG");
+        assert_eq!(data, b"PNGDATA");
+    }
 
     /// 两个 cookie 入口在**进浏览器之前**先校验文章路径。给一个非 `.md` 文件，
     /// 它们必须报 InvalidArticlePath，而不是假装推送成功。变异测试曾把这两个

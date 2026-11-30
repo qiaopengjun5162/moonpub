@@ -1491,6 +1491,22 @@ Rust 优先用 inherent method，于是 `guard.unlock()` 调的是 std 1.89 的�
 
 **证据：** `src/health.rs`（`run_health` 的待发分支、`report_text` 的问题分布行）、`src/cover/safe_zone.rs`（`ViewVerdict::is_severe`）、`src/preflight.rs`（`cover_safe_zone` 只收 severe）。修复前后同一个 `writing/articles` 目录：待发 12 篇 → 0 篇，`cover_safe_zone` 8 篇 → 4 篇。
 
+## 2026-11-30 同一条上传约束写了三遍，改一处漏两处只是时间问题
+
+**现象：** 修完「SVG 超容回退把 JPEG 字节命名成 `.png`」之后再读上传路径，发现同一组约束散在三处：
+① 后缀白名单（`wechat::upload_image_url`、`push_browser::upload_image_cookie`、`push_browser::upload_image_material_cookie` 各写一串 `ends_with`）；
+② `mime_for`（`wechat.rs` 与 `push_browser.rs` 逐字相同）；
+③ multipart 请求体拼装（官方 API 用 `media` 字段、网页控制台用 `file` 字段，除了字段名和 boundary，分帧与 `Content-Type` 完全一样）。
+1 MB 上限也在三处硬编码 `1024 * 1024`，而 `image_prep::MAX_IMAGE_BYTES` 早就定义了它。上一轮那个缺陷正是这类漂移的另一面：字节与后缀对不上时，只有一条路径会出错。
+
+**根因：** 两套上传通道（官方 API / 网页控制台）是先后加的，各自图省事复制了一份；复制本身不产生 bug，产生 bug 的是「之后只改了一边」。当时没有任何测试直接断言另一条通道的分帧或白名单，所以漂移不可见。
+
+**修复：** 把不变量收到唯一实现——`wechat::multipart_image_body(boundary, field, filename, data)` 负责 MIME、文件名转义与分帧；`wechat::is_uploadable_image_name` 负责大小写不敏感白名单；上限统一引用 `image_prep::MAX_IMAGE_BYTES`；`push_browser::read_image_for_upload` 供正文图与封面共用「白名单 + 上限 + 读文件」。删掉本地 `mime_for` 与两份校验拷贝（净 -63 行）。
+
+**防复发：** `multipart_body_frames_field_mime_and_filename_escaping` 对 `media` 和 `file` **两个**字段名各断言一次——只测一个的话，把 `field` 参数写死成 `media` 仍然全绿，网页控制台那条路径就会悄悄发错字段名。`uploadable_names_accept_jpeg_spellings_only` 与 `local_upload_gate_mirrors_the_wechat_limits`（非 jpg/png、超 1 MB、合法文件三条，纯文件操作不需要 Chrome）钉住另外两处。受控变异两次：白名单恒真、字段名写死 `media`，对应测试都当场红，恢复即绿。
+
+**证据：** `src/wechat.rs`（`multipart_image_body` / `is_uploadable_image_name` / 两条测试）、`src/push_browser.rs`（`read_image_for_upload` 及其测试）；1226 → 1229 passed，行覆盖 85.67% → 85.88%，fmt / 严格 Clippy 干净。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
