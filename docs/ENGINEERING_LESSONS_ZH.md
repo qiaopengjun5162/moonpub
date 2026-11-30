@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 登录态过期只在远端才被发现，本地仍拼出一个必然被拒的 Cookie 头
+
+**现象：** `push_browser` 的模块文档第一段就写着「re-run `moonpub login` when the cookies expire」，但 `build_cookie_header` 从不看 `session.json` 里的 `expires`。cookie 全过期后它照样拼出一个非空的 `Cookie:` 头，请求发到 `mp.weixin.qq.com` 得到一个裸 `ret` 码，用户看到的是微信的原始错误，不知道真正要做的是重新扫码。这条路径只在「隔了一段时间没推文章」时触发，日常连着推根本碰不到。
+
+**根因：** 「本地能判定的事」被留给了远端报错。`session.json` 由 `cdp::save_session` 从 CDP 的 `get_cookies()` dump，而那张表里本来就有 `expires`（`-1` 表示不设过期，`session` 表示会话 cookie），信息一直在手上，只是没人读。同一件事还有第二个版本：`cdp.rs` 的保存与 `push_browser.rs` 的读取各写了一遍 `domain.contains("weixin.qq.com")`，两处都可能只改到一处。
+
+**修复：** ①`wechat::is_wechat_domain` 按**域名后缀**判定并统一两处调用点——`contains` 会把 `notweixin.qq.com`、`weixin.qq.com.cn` 也算成微信域，把它们的 cookie 拼进头会让整次请求被拒；②把读 cookie 的逻辑抽成纯函数 `cookie_header_from_json(json, now_secs, retry)`：逐条剔除已过期项，全部过期时返回 `AppError::CookieSessionRequired` 且 message 明说「N 个 weixin.qq.com cookie 均已过期」，错误模板本来就会追加 `moonpub login` 的重试提示；③「一个微信 cookie 都没有」与「全部过期」分开报错——前者说明 session.json 内容不对，误报成过期会让人白扫一次码。
+
+**保守方向的选择：** 过期判定只认「明确给出且已经过去」的 `expires`。`-1`、缺失、`null`、非数字一律当不过期。误判成过期的代价是让人重新扫码，误判成有效的代价只是一个被微信忽略的多余 cookie——所以两个方向的错误代价不对称，方向必须选对。
+
+**防复发：** 六条测试分别钉住混合域筛选、全过期报错、缺失与过期的文案区分、畸形 JSON、过期判定的七个边界值（含「刚好到期」）、域名后缀匹配（含 `notweixin.qq.com` 与 `weixin.qq.com.cn`）。两次受控变异都被当场抓住：把 `cookie_is_expired` 改成恒 `false`，三条测试同时红；把 `is_wechat_domain` 改成恒 `true`，域名测试与筛选测试一起红。
+
+**证据：** `src/wechat.rs::is_wechat_domain`、`src/push_browser.rs::cookie_header_from_json` / `cookie_is_expired` 及其 6 条测试；`push_browser.rs` 行覆盖 **25.54% → 44.09%**，全量 1229 → **1235 passed**，行覆盖 85.96%。
+
 ### SVG 超容回退把 JPEG 字节命名成 .png，上传时自称 image/png
 
 **现象：** `prepare_image` 处理 SVG/SVGZ 时先 2x 光栅化成 PNG；一旦超过微信 1 MB 上限，会走 `compress_to_limit(..., force_jpeg=true)` 回退成 JPEG。但两条分支都把结果写进**调用方指定后缀**的临时文件，SVG 分支写死 `.png`——于是 JPEG 字节被命名为 `moonpub-img-xxx.png`。`wechat::mime_for` / `push_browser::mime_for` 都按**文件名后缀**选 `Content-Type`，上传 multipart 里就出现 `image/png` + JPEG 载荷。这类图正好是「复杂图表/大示意图」，平时小 SVG 测试走不到，失败只会在真实 push 时表现为微信侧的图片错误。

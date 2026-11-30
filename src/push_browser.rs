@@ -272,29 +272,64 @@ fn previous_media_id(media_id_path: &Path) -> Result<Option<String>, AppError> {
     }
 }
 
-/// Build a `Cookie:` header value from the saved `session.json`, keeping only
-/// `weixin.qq.com` cookies.
+/// 读 `session.json` 并拼出 `Cookie:` 头。
 fn build_cookie_header(session_path: &Path, retry: &str) -> Result<String, AppError> {
     let json = fs::read_to_string(session_path).map_err(|source| AppError::Io {
         path: session_path.to_path_buf(),
         source,
     })?;
-    let cookies: Vec<Value> = serde_json::from_str(&json).map_err(|e| AppError::PushFailed {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    cookie_header_from_json(&json, now, retry)
+}
+
+/// 单个 cookie 是否已在 `now_secs`（UNIX 秒）之前过期。
+///
+/// 只认「明确给出且已经过去」的 `expires`：`-1`（CDP 用它表示不设过期）、
+/// 缺失、`null`、非数字一律当不过期。保守方向的误判只是多带一个过期
+/// cookie（微信会忽略），反向误判会让人以为登录还有效，然后在远端撞上
+/// 一个说不清原因的 `ret`。
+fn cookie_is_expired(cookie: &Value, now_secs: f64) -> bool {
+    let Some(expires) = cookie["expires"].as_f64() else {
+        return false;
+    };
+    expires > 0.0 && expires <= now_secs
+}
+
+/// 从 `session.json` 文本拼出 `Cookie:` 头，只保留 weixin.qq.com 且未过期的项。
+///
+/// 「全部过期」与「一个 weixin cookie 都没有」分开报错：前者教人重新扫码，
+/// 后者说明这份 session.json 是坏的或被别的域覆盖了。抽成纯函数是为了
+/// 让过期判定能被测试钉住——这条路径本身要真浏览器 + 真登录态才能跑。
+fn cookie_header_from_json(json: &str, now_secs: f64, retry: &str) -> Result<String, AppError> {
+    let cookies: Vec<Value> = serde_json::from_str(json).map_err(|e| AppError::PushFailed {
         message: format!("session.json parse failed: {e}"),
         ip_hint: None,
     })?;
     let mut parts: Vec<String> = Vec::new();
-    for c in cookies {
-        let name = c["name"].as_str().unwrap_or("");
-        let value = c["value"].as_str().unwrap_or("");
-        let domain = c["domain"].as_str().unwrap_or("");
-        if domain.contains("weixin.qq.com") && !name.is_empty() {
-            parts.push(format!("{name}={value}"));
+    let mut expired = 0usize;
+    for cookie in &cookies {
+        let name = cookie["name"].as_str().unwrap_or("");
+        let domain = cookie["domain"].as_str().unwrap_or("");
+        if name.is_empty() || !crate::wechat::is_wechat_domain(domain) {
+            continue;
         }
+        if cookie_is_expired(cookie, now_secs) {
+            expired += 1;
+            continue;
+        }
+        parts.push(format!("{name}={}", cookie["value"].as_str().unwrap_or("")));
     }
     if parts.is_empty() {
+        let message = if expired > 0 {
+            format!("session.json 里的 {expired} 个 weixin.qq.com cookie 均已过期")
+        } else {
+            "session.json 中无 weixin.qq.com 的 cookie".to_owned()
+        };
         return Err(AppError::CookieSessionRequired {
-            message: "session.json 中无 weixin.qq.com 的 cookie".to_owned(),
+            message,
             retry: retry.to_owned(),
         });
     }
@@ -853,10 +888,105 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        build_create_draft_form, delete_draft_cookie_session, first_image_url, form_escape,
-        parse_material_response, push_article_cookie, push_wechat_draft_cookie,
-        read_image_for_upload,
+        build_create_draft_form, cookie_header_from_json, cookie_is_expired,
+        delete_draft_cookie_session, first_image_url, form_escape, parse_material_response,
+        push_article_cookie, push_wechat_draft_cookie, read_image_for_upload,
     };
+
+    /// session.json 里同时有微信域、别的域、空名和已过期项时，只有「微信域 +
+    /// 有名字 + 没过期」的会被拼进 Cookie 头。掺进别的域的 cookie 会让整次
+    /// 请求被拒，所以这是产品路径而不是洁癖。
+    #[test]
+    fn cookie_header_keeps_only_live_wechat_cookies() {
+        let json = r#"[
+            {"name":"bizuin","value":"1","domain":".weixin.qq.com","expires":-1},
+            {"name":"slave_sid","value":"2","domain":"mp.weixin.qq.com","expires":1900000000},
+            {"name":"stale","value":"3","domain":".weixin.qq.com","expires":1700000000},
+            {"name":"sid","value":"4","domain":".google.com","expires":-1},
+            {"name":"","value":"5","domain":".weixin.qq.com","expires":-1}
+        ]"#;
+        let header =
+            cookie_header_from_json(json, 1_800_000_000.0, "moonpub push a.md").expect("header");
+        assert_eq!(header, "bizuin=1; slave_sid=2", "{header}");
+    }
+
+    /// 全部过期时必须就地报 `CookieSessionRequired` 并说清「已过期」，而不是
+    /// 拼出一个必然被微信拒绝的头，让人对着远端 ret 码猜。
+    #[test]
+    fn cookie_header_reports_expiry_when_every_wechat_cookie_is_stale() {
+        let json = r#"[
+            {"name":"a","value":"1","domain":".weixin.qq.com","expires":1700000000},
+            {"name":"b","value":"2","domain":".weixin.qq.com","expires":1700000001}
+        ]"#;
+        let err = cookie_header_from_json(json, 1_800_000_000.0, "moonpub push a.md").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("2 个 weixin.qq.com cookie 均已过期"), "{msg}");
+        assert!(msg.contains("moonpub login"), "{msg}");
+    }
+
+    /// 一个微信 cookie 都没有时，文案要指向「session.json 内容不对」，不能
+    /// 误报成过期——否则会让人以为重新扫码一次就能好。
+    #[test]
+    fn cookie_header_distinguishes_missing_from_expired() {
+        let json = r#"[{"name":"sid","value":"4","domain":".google.com","expires":-1}]"#;
+        let err = cookie_header_from_json(json, 1_800_000_000.0, "moonpub push a.md").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("无 weixin.qq.com 的 cookie"), "{msg}");
+        assert!(!msg.contains("过期"), "{msg}");
+    }
+
+    /// 畸形 JSON 报 `PushFailed` 而不是 panic。
+    #[test]
+    fn cookie_header_rejects_malformed_session_json() {
+        let err =
+            cookie_header_from_json("not json", 1_800_000_000.0, "moonpub push a.md").unwrap_err();
+        assert!(err.to_string().contains("parse failed"), "{err}");
+    }
+
+    /// 过期判定只认「明确给出且已经过去」的 expires：`-1` / 缺失 / null /
+    /// 非数字一律当不过期。反向误判会让人以为登录失效并白扫一次码。
+    #[test]
+    fn cookie_expiry_only_trusts_an_explicit_past_timestamp() {
+        let now = 1_800_000_000.0;
+        let expired = |v: serde_json::Value| cookie_is_expired(&v, now);
+        assert!(
+            !expired(serde_json::json!({"expires": -1})),
+            "-1 表示不设过期"
+        );
+        assert!(!expired(serde_json::json!({})), "缺失当不过期");
+        assert!(
+            !expired(serde_json::json!({"expires": null})),
+            "null 当不过期"
+        );
+        assert!(
+            !expired(serde_json::json!({"expires": "soon"})),
+            "非数字当不过期"
+        );
+        assert!(
+            !expired(serde_json::json!({"expires": now + 1.0})),
+            "未来不算过期"
+        );
+        assert!(
+            expired(serde_json::json!({"expires": now})),
+            "刚好到期算过期"
+        );
+        assert!(
+            expired(serde_json::json!({"expires": now - 1.0})),
+            "过去算过期"
+        );
+    }
+
+    /// 域名判定按后缀，不做子串匹配。`notweixin.qq.com` 与
+    /// `weixin.qq.com.cn` 含同一段子串却不是微信的域。
+    #[test]
+    fn wechat_domain_matches_suffix_not_substring() {
+        assert!(crate::wechat::is_wechat_domain(".weixin.qq.com"));
+        assert!(crate::wechat::is_wechat_domain("mp.weixin.qq.com"));
+        assert!(crate::wechat::is_wechat_domain("weixin.qq.com"));
+        assert!(!crate::wechat::is_wechat_domain("notweixin.qq.com"));
+        assert!(!crate::wechat::is_wechat_domain("weixin.qq.com.cn"));
+        assert!(!crate::wechat::is_wechat_domain("evil.com"));
+    }
 
     /// 正文图和封面上传共用同一道本地校验。这里钉住三条：非 jpg/png 拒绝、
     /// 超过 1 MB 拒绝、合法文件原样返回文件名与字节。三条都是纯文件操作，

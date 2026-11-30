@@ -486,7 +486,7 @@ pub async fn save_session(browser: &Browser, mode: &BrowserProfileMode) {
     };
     let wx: Vec<&Cookie> = cookies
         .iter()
-        .filter(|c| c.domain.contains("weixin.qq.com"))
+        .filter(|c| crate::wechat::is_wechat_domain(&c.domain))
         .collect();
     if let Ok(json) = serde_json::to_string_pretty(&wx) {
         std::fs::write(path, &json).ok();
