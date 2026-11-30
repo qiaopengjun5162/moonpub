@@ -2,6 +2,20 @@
 
 All notable changes to MoonPub.
 
+## [0.4.34](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.33...v0.4.34) (2026-11-30)
+
+
+### Features
+
+* **plugin:** 命令面板新增「为当前文章生成封面」，一键出 PNG ([98e50a3](https://github.com/qiaopengjun5162/moonpub/commit/98e50a3ab488a6336dc4f58588627bf061fa1834))
+* **render:** 用 .render.json 记录产物溯源，新鲜度判断从「推断」改成「对账」 ([397ba31](https://github.com/qiaopengjun5162/moonpub/commit/397ba31765825c23016d3eb18555717071dddc33))
+
+
+### Bug Fixes
+
+* **docs:** 落地页能力数字对齐源码注册表，并加闸门防再次漂移 ([393ad31](https://github.com/qiaopengjun5162/moonpub/commit/393ad31d2c4642efb6afef9ff7b48a09bfa9c810))
+* **release:** 查被扣住的 run 改用客户端按 head_sha 过滤，服务端 head_sha 对 PR run 返回 0 ([a421199](https://github.com/qiaopengjun5162/moonpub/commit/a4211999fb15de87d133b92a654217086547f465))
+
 ## [0.4.33](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.32...v0.4.33) (2026-11-30)
 
 
