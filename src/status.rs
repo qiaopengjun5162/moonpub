@@ -159,6 +159,19 @@ pub fn add_status(
     Ok(format!("{slug}: {status}"))
 }
 
+/// 记一条状态，失败时返回一行可直接拼进结果的提示；成功返回空串。
+///
+/// 状态写失败不该让「已经推到草稿箱」的这轮运行失败——但也不该完全没声音。
+/// 四个调用点以前都是 `let _ = add_status(...)`，结果是 `moonpub status`
+/// 少一条、用户以为命令没执行到那一步。同一处收尾里的 `provenance::write`
+/// 失败是硬错误，状态却一声不吭，这个不对称本身就是信号。
+pub fn add_status_note(articles_dir: &Path, slug: &str, status: &str, detail: &str) -> String {
+    match add_status(articles_dir, slug, status, detail) {
+        Ok(_) => String::new(),
+        Err(e) => format!("\n  ⚠ 状态未记录（{e}）——`moonpub status` 不会显示 {slug} 的这一步"),
+    }
+}
+
 fn read_statuses(articles_dir: &Path) -> Result<Vec<(String, String, String)>, AppError> {
     let path = status_store_path(articles_dir);
     if !path.exists() {
@@ -410,6 +423,33 @@ mod tests {
 
     use crate::status::{check_article, dir_stage, status, status_report};
     use crate::test_helpers::{create_file, temp_root};
+
+    #[test]
+    fn status_note_is_silent_when_the_record_lands() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-note-ok")?;
+
+        let note = super::add_status_note(&root, "a", "rendered", "");
+
+        assert_eq!(note, "", "写成功时不能往正常输出里塞噪音");
+        Ok(())
+    }
+
+    #[test]
+    fn status_note_speaks_up_when_the_record_cannot_be_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-note-fail")?;
+        // `.moonpub` 要建在这上面：把一个普通文件当目录用，create_dir_all 必然失败。
+        let not_a_dir = root.join("blocker");
+        create_file(&not_a_dir, "x")?;
+
+        let note = super::add_status_note(&not_a_dir, "a", "rendered", "");
+
+        // 以前这里是 `let _ = add_status(...)`：状态没记下，输出里一个字都没有，
+        // 用户只会觉得 `moonpub status` 莫名其妙少了这一步。
+        assert!(note.contains("状态未记录"), "{note}");
+        assert!(note.contains('a'), "要说清是哪一篇: {note}");
+        Ok(())
+    }
 
     #[test]
     fn status_lists_markdown_files_by_stage() -> Result<(), Box<dyn std::error::Error>> {

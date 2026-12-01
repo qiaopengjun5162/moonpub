@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::error::AppError;
 use crate::plugin::{PublishContext, PublishOutcome, PublishTarget, run_publish_target};
 use crate::render::{build_draft_json, ensure_render_is_fresh, render_article};
-use crate::status::add_status;
+use crate::status::add_status_note;
 use crate::wechat::WechatClient;
 
 pub struct WechatDraftTarget;
@@ -304,14 +304,14 @@ fn push_wechat_draft_with_client(
         bundle_dir = target;
     }
 
-    let _ = add_status(articles_dir, &slug, "ready", &media_id);
+    let status_note = add_status_note(articles_dir, &slug, "ready", &media_id);
     let img_note = if uploaded_images > 0 {
         format!("\n  images: {uploaded_images} uploaded to WeChat CDN")
     } else {
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually"
+        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}"
     );
     if let Some(old_media_id) = old_media_id.filter(|old| old != &media_id) {
         match client.delete_draft(&token, &old_media_id) {
@@ -326,7 +326,12 @@ fn push_wechat_draft_with_client(
         if acct_type != "personal" {
             match client.free_publish(&token, &media_id) {
                 Ok(publish_id) => {
-                    let _ = add_status(articles_dir, &slug, "published", &publish_id);
+                    result.push_str(&add_status_note(
+                        articles_dir,
+                        &slug,
+                        "published",
+                        &publish_id,
+                    ));
                     if let Some(target) =
                         move_article_bundle(&bundle_dir, &slug, ArticleStage::Published)?
                     {

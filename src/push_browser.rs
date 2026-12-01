@@ -22,7 +22,7 @@ use crate::cdp::{BrowserProfileMode, open_browser, session_file_for, try_restore
 use crate::config::Config;
 use crate::error::AppError;
 use crate::render::{build_draft_json, ensure_render_is_fresh, render_article};
-use crate::status::add_status;
+use crate::status::add_status_note;
 
 /// Entry point used by `push.rs`. Spawns its own Tokio runtime so it stays
 /// synchronous and preserves the structured `AppError` (cookie-session failures
@@ -214,23 +214,25 @@ async fn push_wechat_draft_cookie(
     })?;
 
     let media_id = create_draft_cookie(&token, &cookie_header, &draft, &cover_url, &cover_fileid)?;
-    fs::write(&media_id_path, &media_id).map_err(|source| AppError::Io {
-        path: media_id_path.clone(),
-        source,
+    // 草稿此刻已经建在微信端了。本地记不下这个号，下次运行就看不到它：
+    // `previous_media_id` 读到的还是上一份（或读不到），于是再建一份新的、
+    // 而这一份永远没人删——后台就这么堆出重复草稿。宁可回滚这一份。
+    persist_media_id(&media_id_path, &slug, &media_id, |id| {
+        delete_draft_cookie(&token, &cookie_header, id).map_err(|e| e.to_string())
     })?;
 
     let mut moved = String::new();
     if let Some(target) = move_article_bundle(&dir, &slug, ArticleStage::Ready)? {
         moved = format!("\n  moved to {}", target.display());
     }
-    let _ = add_status(articles_dir, &slug, "ready", &media_id);
+    let status_note = add_status_note(articles_dir, &slug, "ready", &media_id);
     let img_note = if uploaded_images > 0 {
         format!("\n  images: {uploaded_images} uploaded to WeChat CDN (cookie mode)")
     } else {
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually"
+        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}"
     );
     if let Some(old) = old_media_id.filter(|o| o != &media_id) {
         match delete_draft_cookie(&token, &cookie_header, &old) {
@@ -255,6 +257,53 @@ async fn push_wechat_draft_cookie(
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+/// `create_draft` 成功、但本地记不下 media_id 时的报销文案。
+///
+/// 不变式：**消息里必须带 media_id**。这个号本地没留下来，用户唯一的补救
+/// 线索就是它——丢了它，后台那份草稿只能靠人眼翻列表去找。
+fn draft_orphan_message(
+    slug: &str,
+    media_id: &str,
+    write_error: &str,
+    rollback: Result<(), String>,
+) -> String {
+    match rollback {
+        Ok(()) => format!(
+            "{slug}: media_id 写入失败（{write_error}）；已在微信端回滚本次草稿 {media_id}，\
+             重跑不会留下重复草稿"
+        ),
+        Err(e) => format!(
+            "{slug}: media_id 写入失败（{write_error}）；微信端草稿 {media_id} 未能回滚（{e}）——\
+             请到公众号后台手动删除，否则后台会残留一份重复草稿"
+        ),
+    }
+}
+
+/// 把刚拿到的 media_id 记到盘上；写不进去就调 `rollback` 删掉微信端那份草稿。
+///
+/// 抽出来是为了让「回滚只在写失败时发生、而且拿到的是这次新建的 id」能被
+/// 测试钉住——它埋在一条要真浏览器的函数里时，只能靠肉眼 review。
+/// `rollback` 由调用点注入，因为它跨网络。
+fn persist_media_id(
+    path: &Path,
+    slug: &str,
+    media_id: &str,
+    rollback: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), AppError> {
+    match fs::write(path, media_id) {
+        Ok(()) => Ok(()),
+        Err(source) => Err(AppError::PushFailed {
+            message: draft_orphan_message(
+                slug,
+                media_id,
+                &format!("{}: {source}", path.display()),
+                rollback(media_id),
+            ),
+            ip_hint: None,
+        }),
+    }
+}
 
 fn previous_media_id(media_id_path: &Path) -> Result<Option<String>, AppError> {
     if !media_id_path.exists() {
@@ -885,8 +934,9 @@ mod tests {
 
     use super::{
         build_create_draft_form, cookie_header_from_json, cookie_is_expired,
-        delete_draft_cookie_session, first_image_url, form_escape, parse_material_response,
-        push_article_cookie, push_wechat_draft_cookie, read_image_for_upload,
+        delete_draft_cookie_session, draft_orphan_message, first_image_url, form_escape,
+        parse_material_response, persist_media_id, push_article_cookie, push_wechat_draft_cookie,
+        read_image_for_upload,
     };
 
     /// session.json 里同时有微信域、别的域、空名和已过期项时，只有「微信域 +
@@ -1176,6 +1226,75 @@ mod tests {
 
         assert_eq!(outcome.fileid.as_deref(), Some("98765"));
         assert_eq!(outcome.url, None);
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_draft_message_names_the_media_id_after_a_successful_rollback() {
+        let message =
+            draft_orphan_message("a", "1234567", "/art/a.media_id: Permission denied", Ok(()));
+
+        // 没记下 id 时，这个号是用户唯一的线索——回滚成功也得写出来，
+        // 否则日志里连「刚才建了哪一份」都查不到。
+        assert!(message.contains("1234567"), "{message}");
+        assert!(message.contains("回滚"), "{message}");
+        assert!(message.contains("Permission denied"), "{message}");
+    }
+
+    #[test]
+    fn orphan_draft_message_tells_the_user_what_to_do_when_rollback_fails() {
+        let message = draft_orphan_message(
+            "a",
+            "1234567",
+            "/art/a.media_id: No space left on device",
+            Err("ret=200002".to_owned()),
+        );
+
+        assert!(message.contains("1234567"), "{message}");
+        assert!(message.contains("手动删除"), "{message}");
+        assert!(message.contains("ret=200002"), "{message}");
+    }
+
+    #[test]
+    fn a_recorded_media_id_never_triggers_a_rollback() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.media_id");
+
+        let mut rolled_back = false;
+        persist_media_id(&path, "a", "1234567", |_| {
+            rolled_back = true;
+            Ok(())
+        })?;
+
+        assert!(!rolled_back, "记下来了就不该去动微信端的草稿");
+        assert_eq!(std::fs::read_to_string(&path)?, "1234567");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unwritable_media_id_rolls_back_the_draft_it_just_created()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        // 拿一个普通文件当目录用，`fs::write` 必然失败，不需要改权限位。
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "x")?;
+        let path = blocker.join("a.media_id");
+
+        let mut rolled_back: Option<String> = None;
+        let err = persist_media_id(&path, "a", "1234567", |id| {
+            rolled_back = Some(id.to_owned());
+            Ok(())
+        })
+        .expect_err("写不进去就该报错");
+
+        assert_eq!(
+            rolled_back.as_deref(),
+            Some("1234567"),
+            "回滚必须针对这次新建的那一份"
+        );
+        let message = err.to_string();
+        assert!(message.contains("1234567"), "{message}");
+        assert!(message.contains("回滚"), "{message}");
         Ok(())
     }
 }

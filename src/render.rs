@@ -14,7 +14,7 @@ use crate::error::AppError;
 use crate::footer;
 use crate::json_util::escape_json;
 use crate::markdown::md_to_wechat_html;
-use crate::status::add_status;
+use crate::status::add_status_note;
 use crate::theme;
 use crate::wechat::WechatClient;
 
@@ -190,7 +190,7 @@ pub fn render_article(
     // 可依，而不是靠 mtime 与某个旧 bug 的样式签名去推断。
     crate::provenance::write(&article, &html_path, crate::provenance::RENDERER_VERSION)?;
 
-    let _ = add_status(articles_dir, slug, "rendered", "");
+    let status_note = add_status_note(articles_dir, slug, "rendered", "");
 
     // 三个路径都印工作区相对形式：`next:` 那一行是要被原样粘回去执行的，
     // 绝对路径又长又带 `/private` 前缀，`html:` / `draft:` 则是用户要打开的文件。
@@ -199,7 +199,7 @@ pub fn render_article(
     let shown_md = crate::human_path::display_path(articles_dir, &article);
 
     Ok(format!(
-        "rendered\n  html:  {shown_html}\n  draft: {shown_json}\nnext: moonpub preview {shown_md}\nstep: open the rendered article in your browser"
+        "rendered\n  html:  {shown_html}\n  draft: {shown_json}\nnext: moonpub preview {shown_md}\nstep: open the rendered article in your browser{status_note}"
     ))
 }
 
