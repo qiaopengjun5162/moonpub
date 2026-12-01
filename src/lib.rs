@@ -15,6 +15,7 @@ pub mod evidence;
 pub mod export;
 pub mod health;
 pub mod help;
+mod http_client;
 mod image_dedup;
 pub mod init;
 pub mod intake;

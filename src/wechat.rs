@@ -205,7 +205,7 @@ impl WechatClient {
             self.appid,
             self.secret
         );
-        let body = agent_for_url(&url)?
+        let body = crate::http_client::agent_for(&url)?
             .get(&url)
             .call()
             .map_err(|e| api_err("get_access_token", &e.to_string(), None))?
@@ -452,7 +452,7 @@ pub(crate) fn decode_data_uri(src: &str) -> Option<(String, Vec<u8>)> {
 }
 
 fn post_json(url: &str, body: &str) -> Result<String, AppError> {
-    agent_for_url(url)?
+    crate::http_client::agent_for(url)?
         .post(url)
         .set("Content-Type", "application/json; charset=utf-8")
         .send_string(body)
@@ -561,7 +561,7 @@ pub(crate) fn is_wechat_domain(domain: &str) -> bool {
 fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, AppError> {
     let boundary = "moonpub_boundary_12345";
     let form = multipart_image_body(boundary, "media", filename, data);
-    agent_for_url(url)?
+    crate::http_client::agent_for(url)?
         .post(url)
         .set(
             "Content-Type",
@@ -573,36 +573,6 @@ fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, Ap
         .map_err(|e| network_err("upload_image", &e.to_string()))
 }
 
-fn agent_for_url(url: &str) -> Result<ureq::Agent, AppError> {
-    let mut builder = ureq::AgentBuilder::new();
-
-    if let Some(proxy_url) = proxy_url_for(url) {
-        debug_proxy(url, Some(&proxy_url));
-        let proxy = ureq::Proxy::new(&proxy_url)
-            .map_err(|e| api_err("configure_proxy", &e.to_string(), None))?;
-        builder = builder.proxy(proxy);
-    } else {
-        debug_proxy(url, None);
-    }
-
-    Ok(builder.build())
-}
-
-fn debug_proxy(url: &str, proxy_url: Option<&str>) {
-    if std::env::var("MOONPUB_DEBUG_PROXY").ok().as_deref() != Some("1") {
-        return;
-    }
-    let proxy = proxy_url.unwrap_or("<none>");
-    eprintln!(
-        "moonpub debug proxy: url={} proxy={proxy}",
-        redact_url_query(url)
-    );
-}
-
-fn redact_url_query(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url)
-}
-
 /// Resolve the API origin. `WECHAT_API_BASE` lets tests and staging point the
 /// client at a mock or replay server without editing production defaults.
 fn default_base_url() -> String {
@@ -611,42 +581,6 @@ fn default_base_url() -> String {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned())
-}
-
-/// True for `localhost`, `127.0.0.0/8` and `[::1]`.
-///
-/// Loopback traffic must never be sent through `HTTPS_PROXY`: developers (and
-/// CI) run with a proxy exported in the environment, and routing a local mock
-/// server through it turns a local request into a 502.
-fn is_loopback_url(url: &str) -> bool {
-    let Some((_scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let host = match host.strip_prefix('[') {
-        Some(inner) => inner.split(']').next().unwrap_or(inner),
-        None => host.split(':').next().unwrap_or(host),
-    };
-    host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
-}
-
-pub fn proxy_url_for(url: &str) -> Option<String> {
-    if is_loopback_url(url) {
-        return None;
-    }
-
-    let candidates = if url.starts_with("https://") {
-        ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-    } else {
-        ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
-    };
-
-    candidates
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .map(|value| value.trim().to_string())
-        .find(|value| !value.is_empty())
 }
 
 /// WeChat caps the article digest at 120 UTF-16 units (an emoji counts as 2).
@@ -851,48 +785,6 @@ mod tests {
     fn digest_units_counts_emoji_as_two() {
         assert_eq!(digest_units("中文"), 2);
         assert_eq!(digest_units("😀"), 2);
-    }
-
-    #[test]
-    fn proxy_url_prefers_https_proxy_for_https_requests() {
-        unsafe {
-            std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:7890");
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:8888");
-        }
-
-        let proxy = proxy_url_for("https://api.weixin.qq.com").unwrap();
-
-        assert_eq!(proxy, "http://127.0.0.1:7890");
-
-        unsafe {
-            std::env::remove_var("HTTPS_PROXY");
-            std::env::remove_var("HTTP_PROXY");
-        }
-    }
-
-    #[test]
-    fn proxy_url_falls_back_to_http_proxy_for_http_requests() {
-        unsafe {
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7897");
-        }
-
-        let proxy = proxy_url_for("http://example.com").unwrap();
-
-        assert_eq!(proxy, "http://127.0.0.1:7897");
-
-        unsafe {
-            std::env::remove_var("HTTP_PROXY");
-        }
-    }
-
-    #[test]
-    fn redact_url_query_removes_token_from_debug_url() {
-        let url = "https://api.weixin.qq.com/cgi-bin/draft/add?access_token=secret";
-
-        assert_eq!(
-            redact_url_query(url),
-            "https://api.weixin.qq.com/cgi-bin/draft/add"
-        );
     }
 
     #[test]

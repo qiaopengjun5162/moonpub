@@ -452,9 +452,11 @@ A parseable stdout object is not a success signal — always check the exit code
 
 ## Debugging
 
-- `MOONPUB_DEBUG_PROXY=1` prints which proxy MoonPub actually selected when the
-  WeChat API path is unreachable. The log only shows sanitized URLs and never
-  prints the `access_token` query.
+- `MOONPUB_DEBUG_PROXY=1` prints which proxy MoonPub selected for the WeChat API,
+  cover CDN and AI requests — all three share one policy (`src/http_client.rs`).
+  The console cookie path stays direct (`http_client::agent_direct`), so it prints
+  no proxy line. The log only shows sanitized URLs and never prints the
+  `access_token` query.
 - When `errcode=40164` shows a `current IP` that keeps changing, disable the
   rotating proxy or pin a stable public egress before updating the WeChat IP
   whitelist; do not whitelist a stream of historical IPs.

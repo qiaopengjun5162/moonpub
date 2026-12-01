@@ -1,9 +1,18 @@
 use crate::error::AppError;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 const DEEPSEEK_URL: &str = "https://api.deepseek.com/v1/chat/completions";
 const OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
 const OPENAI_IMAGE_URL: &str = "https://api.openai.com/v1/images/generations";
+
+/// AI 请求的超时：模型可能要憋一两分钟才吐第一个字节，所以读超时不能套
+/// 常规的 30 秒；写超时照常。整体上限仍在各调用点用 `.timeout()` 收紧。
+const AI_TIMEOUTS: crate::http_client::Timeouts = crate::http_client::Timeouts {
+    connect: crate::http_client::CONNECT_TIMEOUT,
+    read: Duration::from_secs(120),
+    write: Duration::from_secs(60),
+};
 
 pub const ARTICLE_SYSTEM_PROMPT: &str = r#"你是一位微信公众号作者。你的写作风格：简洁、真诚、不说教、不卖弄。
 读者是普通中国人，教育程度从初中到大学不等。用他们能理解的语言写作。
@@ -321,7 +330,8 @@ fn send_ai_request(
     body: serde_json::Value,
     api_key: &str,
 ) -> Result<String, AppError> {
-    let resp = ureq::post(provider.base_url())
+    let resp = crate::http_client::agent_for_with(provider.base_url(), AI_TIMEOUTS)?
+        .post(provider.base_url())
         .set("Content-Type", "application/json")
         .set("Authorization", &format!("Bearer {api_key}"))
         .send_json(body)
@@ -417,13 +427,9 @@ pub fn generate_image(
         "size": size,
         "quality": "hd",
     });
-    let mut agent_builder = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(120));
-    if let Some(proxy_url) = crate::wechat::proxy_url_for(&url)
-        && let Ok(proxy) = ureq::Proxy::new(&proxy_url)
-    {
-        agent_builder = agent_builder.proxy(proxy);
-    }
-    let agent = agent_builder.build();
+    let agent = crate::http_client::builder(&url, AI_TIMEOUTS)?
+        .timeout(Duration::from_secs(120))
+        .build();
     let response = agent
         .post(&url)
         .set("Authorization", &format!("Bearer {api_key}"))
@@ -448,14 +454,9 @@ pub fn generate_image(
             "AI image generation response missing url or b64_json: {json}"
         ))
     })?;
-    let mut download_builder =
-        ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60));
-    if let Some(proxy_url) = crate::wechat::proxy_url_for(img_url)
-        && let Ok(proxy) = ureq::Proxy::new(&proxy_url)
-    {
-        download_builder = download_builder.proxy(proxy);
-    }
-    let download_agent = download_builder.build();
+    let download_agent = crate::http_client::builder(img_url, AI_TIMEOUTS)?
+        .timeout(Duration::from_secs(60))
+        .build();
     let mut reader = download_agent
         .get(img_url)
         .call()

@@ -379,7 +379,9 @@ moonpub release-check [--strict]      汇总 release gate 状态
 
 ## 排障
 
-- 微信 API 网络不通、代理不确定时，临时加 `MOONPUB_DEBUG_PROXY=1` 查看实际选择的代理。
+- 出站请求网络不通、代理不确定时，临时加 `MOONPUB_DEBUG_PROXY=1` 查看实际选择的代理。
+  微信 API、封面 CDN、AI 三类共用 `src/http_client.rs` 的同一份代理策略；控制台 cookie
+  通道走 `http_client::agent_direct` 恒定直连，因此不会打出这行日志。
   调试日志只输出脱敏后的 URL，不打印 `access_token` query。
 - `errcode=40164` 里 `current IP` 反复变化时，先关闭旋转代理或固定稳定公网出口，
   再更新微信 IP 白名单；不要把不断变化的历史 IP 全部加进白名单。

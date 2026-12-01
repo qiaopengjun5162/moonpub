@@ -340,10 +340,13 @@ fn should_generate_cover(front: &crate::article::Frontmatter) -> bool {
 }
 
 fn download_cover(url: &str, art_path: &Path) -> Result<PathBuf, AppError> {
-    let resp = ureq::get(url).call().map_err(|e| AppError::PushFailed {
-        message: format!("下载封面失败: {e}"),
-        ip_hint: None,
-    })?;
+    let resp = crate::http_client::agent_for(url)?
+        .get(url)
+        .call()
+        .map_err(|e| AppError::PushFailed {
+            message: format!("下载封面失败: {e}"),
+            ip_hint: None,
+        })?;
     let content_type = resp.header("Content-Type").unwrap_or("").to_owned();
     let mut buf = Vec::new();
     resp.into_reader()

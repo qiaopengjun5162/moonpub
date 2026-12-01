@@ -350,10 +350,6 @@ fn form_escape(s: &str) -> String {
     out
 }
 
-fn cookie_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().build()
-}
-
 /// POST `application/x-www-form-urlencoded` to a `mp.weixin.qq.com` endpoint
 /// with the saved cookies. Returns the parsed JSON response.
 fn post_form_with_cookies(
@@ -366,7 +362,7 @@ fn post_form_with_cookies(
         .map(|(k, v)| format!("{}={}", form_escape(k), form_escape(v)))
         .collect::<Vec<_>>()
         .join("&");
-    let resp = cookie_agent()
+    let resp = crate::http_client::agent_direct(crate::http_client::DEFAULT_TIMEOUTS)
         .post(url)
         .set(
             "Content-Type",
@@ -484,7 +480,7 @@ fn upload_image_to_endpoint(
     let url = format!(
         "https://mp.weixin.qq.com/cgi-bin/filetransfer?token={token}&lang=zh_CN&f=json&ajax=1&action={action}&{query}"
     );
-    let resp = cookie_agent()
+    let resp = crate::http_client::agent_direct(crate::http_client::DEFAULT_TIMEOUTS)
         .post(&url)
         .set(
             "Content-Type",

@@ -346,10 +346,13 @@ pub fn resolve_cover_thumb(
         }
         Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
             // Download the cover image to a temp file
-            let resp = ureq::get(src).call().map_err(|e| AppError::PushFailed {
-                message: format!("failed to download cover image: {e}"),
-                ip_hint: None,
-            })?;
+            let resp = crate::http_client::agent_for(src)?
+                .get(src)
+                .call()
+                .map_err(|e| AppError::PushFailed {
+                    message: format!("failed to download cover image: {e}"),
+                    ip_hint: None,
+                })?;
             let mut buf = Vec::new();
             resp.into_reader()
                 .read_to_end(&mut buf)

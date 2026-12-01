@@ -16,6 +16,35 @@
 
 ## 高优先级经验
 
+### `ureq` 的读超时默认是 `None`，五处「顺手建个 agent」都是永久挂起的路
+
+**现象：** `moonpub push` 偶尔会停在一个没有任何进度、也没有任何报错的位置，用户只能 `Ctrl-C`，而中断后草稿停在半成品状态。本地跑、对 mock 跑、网络正常时都复现不了。
+
+**根因：** `ureq` 2.x 的 `AgentBuilder::new()` 只给 `timeout_connect` 一个 30 秒默认值，`timeout_read` / `timeout_write` 都是 `None`——文档原话是「requests may block forever on reads by default」。所以只要服务端「收下请求却不回包」（代理黑洞、CDN 挂住、对端半死），调用就无限等待。收口前仓里有五处各写各的 agent：微信 API 的 `agent_for_url`（有代理、无超时）、控制台 cookie 通道的 `AgentBuilder::new().build()`（既无代理也无超时）、`render.rs` / `ship.rs` 的封面下载与 `ai.rs` 的文本调用直接用全局 `ureq::get` / `ureq::post`（同样无读超时），`ai.rs` 还各抄了一遍「建 builder + 加 proxy」的六行。
+
+**为什么它藏得住：** 这类缺陷的触发条件不是「代码改错了」，而是「世界不配合」。单元测试、mock 服务器、本机网络全都正常返回，唯一会暴露它的是对端静默——而这恰好是最难复现的场景。同一类问题在上一轮也出现过（图片上传的后缀与字节不符），共同点是**约束写在五处、没有任何机制要求它们一致**。
+
+**修复：** 新建 `src/http_client.rs`，只放两件策略：
+
+```rust
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(30); // 单次 socket 读/写
+pub(crate) fn agent_for(url: &str) -> Result<ureq::Agent, AppError>
+pub(crate) fn agent_for_with(url: &str, timeouts: Timeouts) -> Result<ureq::Agent, AppError>
+```
+
+用「每次读写」而不是「整个请求」是刻意的：一张 1 MB 的图在慢速上行下总时长可以超过一分钟，套整体超时会误杀正常上传；而任何**一次**读都不该卡住 30 秒。`proxy_url_for`（含 `is_loopback_url` 与 `MOONPUB_DEBUG_PROXY` 脱敏日志）从 `wechat.rs` 迁入，代理串写错**硬失败**——静默退回直连会让配了 IP 白名单的账号悄悄换一个出口，表现成「刚登录过却鉴权失败」，比报错难查得多。AI 路径保留原有整体上限，只把读超时放宽到 120 秒（模型可能憋一两分钟才吐第一个字节）。
+
+**一处刻意的不一致：** 控制台 cookie 通道此前是纯直连，本轮**没有**把它接上代理策略，而是给了 `agent_direct(timeouts)`——签名里连 url 都没有，构造上就不可能查代理。理由是两个方向的代价不对称：「代理环境变量还在、代理进程已经退出」是很常见的状态，把一条正在工作的发布路径改走代理，会让它从可用变成连不上；而它需要的只是超时。要改出口得单独评估回退语义，不能夹在补超时的提交里顺手做。
+
+**防复发：** 光有实现不算收口，得有机制拦住下一处裸构造。
+
+- `tests/http_policy.rs` 扫源码：`src/` 里除 `http_client.rs` 外不许出现 `AgentBuilder::new(` / `ureq::get(` / `ureq::post(` / `ureq::agent(` / `ureq::Proxy::new(`。只扫**带括号的代码形状**，不扫裸的 `ureq` 三个字母——后者在注释与文档串里到处都是，扫它只会逼人写绕口令。
+- 同一文件里有扫描器自检：文件数下界、工厂里确实有构造调用、至少 4 个模块在用工厂、喂一条样本必须报出违规。少了这些，路径写错或工厂改名都会让规则恒绿。
+- `tests/module_boundaries.rs` 新增一条：`http_client` 不许反向依赖任何业务客户端——它现在被微信 API、控制台、封面下载、AI 四层依赖，一旦反向就是环。
+
+**证据：** `src/http_client.rs`；测试 7 条，关键是 `a_stalled_server_trips_the_read_timeout`——真的起一个「收下请求却不回包」的 TCP 服务端，断言读超时在 3 秒内触发（而不是断言常量）。三次受控变异全部当场红：读超时写死 30 秒（测试等到 30.1 s 才失败，正是原始缺陷的时长）、`IO_TIMEOUT` 放大到 600 秒、`ship.rs` 退回裸 `ureq::get`（闸门指名报出 `src/ship.rs:343`）。全量 1244 → **1249 passed**，行覆盖 86.04% → **86.09%**，`http_client.rs` 行覆盖 89.93%。
+
 ### `url.contains("x.com")` 把 netflix.com 当成 Twitter，判来源必须比 host
 
 **现象：** `moonpub fetch` 用 `url.contains("x.com") || url.contains("twitter.com")` 判是不是 X/Twitter，用 `url.contains("mp.weixin.qq.com")` 判是不是微信文章。前者会把 `netflix.com`、`dropbox.com`、`box.com` 一起说成 Twitter/X 并套上「需要浏览器执行 JavaScript」的错误文案；后者会把 `https://mp.weixin.qq.com.evil.com/s/x` 当微信文章交给 Chrome，然后由 `parse_wechat` 报一句说不清的「未找到文章正文」。
