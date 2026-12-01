@@ -16,6 +16,55 @@
 
 ## 高优先级经验
 
+### `save_session` 返回 `()`，于是「登录成功」可以是一句谎话
+
+**现象：** 用户按提示扫码、终端打印「✅ 登录成功」，下一次 `moonpub push` 却报「session.json 中无 weixin.qq.com 的 cookie」，只能再扫一次码——而再扫一次仍然「成功」，循环往复。另有一种更隐蔽的表现：本来能用的登录态，跑一次 `moonpub login` 之后就没了。
+
+**根因：** `cdp::save_session` 的签名是 `async fn save_session(...)`，返回 `()`。三条失败路径都被吃掉：
+
+```rust
+let Ok(cookies) = browser.get_cookies().await else {
+    return;                                    // 读 cookie 失败：静默，一个字都不打印
+};
+let wx: Vec<&Cookie> = /* 筛 weixin.qq.com */;
+if let Ok(json) = serde_json::to_string_pretty(&wx) {
+    std::fs::write(path, &json).ok();          // 写盘失败：.ok() 吞掉
+    println!("  [session: {} cookies saved]", wx.len());   // 无条件宣称成功
+}
+```
+
+- `get_cookies()` 失败 → 直接 `return`，调用方接着打印「✅ 登录成功」。
+- `~/.config/moonpub` 只读 / 磁盘满 → `fs::write` 的错误被 `.ok()` 吃掉，仍打印「N cookies saved」。
+- `wx` 为空（微信换了后台域名、cookie 还没 flush）→ 把 `[]` 写进 session.json，**覆盖掉上一次可用的登录态**。而终端上「登录成功」和「0 cookies saved」同时出现，没人会注意到矛盾。
+
+三者是同一个根因：**一个不可能失败、也无从汇报的函数，在替自己不能担保的事情宣称成功。** 上游两处调用（`setup_editor_for_draft` 与 `publish::login`）只能信任它，于是错误被推到下一个命令才以完全不相干的形式出现。
+
+**修复：** 返回值先改成枚举，让调用方**没法**无条件宣布成功：
+
+```rust
+pub(crate) enum SessionSave {
+    Saved(usize),
+    SkippedTemporaryProfile,
+    SkippedEmpty,        // 浏览器没给出任何微信 cookie：不覆盖已有文件
+    Failed(String),
+}
+
+impl SessionSave {
+    pub(crate) fn warning(&self) -> Option<String> { /* 存下了就 None */ }
+}
+```
+
+配套四点：
+
+1. 把「要不要写」从 IO 里剥出来，抽成 `persist_session(path, Option<SessionPayload>)`：`None` 时**一个字节都不动**。空列表因此构造上不可能覆盖可用文件。
+2. 序列化只认微信域（复用 `wechat::is_wechat_domain`），条数与内容一起放进 `SessionPayload`，避免「报 3 条、写 1 条」这类第二次漂移。
+3. 调用方按语境处理：`setup_editor_for_draft` 里登录本身已成功（页面已到 home），所以只打 `⚠` 说明「下次还得扫码」、不中止本次运行。
+4. `publish::login` 的唯一目的就是落盘，落盘失败直接 `Err`，退出非零——否则用户会拿着一个假的「已登录」去推送。
+
+**防复发约束：** `SessionSave::warning()` 返回 `None` 的语义被固定为「下次不用再扫码」。临时 profile 也属于这一类，所以它不该告警；`SkippedEmpty` / `Failed` 必须告警。任何新增的落盘结果都得落进这个二分。
+
+**证据：** 新增 5 条测试，其中 `persist_session_leaves_the_previous_file_untouched_when_there_is_nothing_to_save` 是真回归测试（先写 `PREVIOUS-GOOD-SESSION` 再喂空列表，断言文件原样）。三次受控变异全部当场变红：空列表照写 `[]`（`Saved(0)` vs `SkippedEmpty`）、域名过滤放开成 `|_| true`（3 条 cookie 全算登录态）、`warning()` 恒返回 `None`。
+
 ### `ureq` 的读超时默认是 `None`，五处「顺手建个 agent」都是永久挂起的路
 
 **现象：** `moonpub push` 偶尔会停在一个没有任何进度、也没有任何报错的位置，用户只能 `Ctrl-C`，而中断后草稿停在半成品状态。本地跑、对 mock 跑、网络正常时都复现不了。

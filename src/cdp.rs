@@ -4,7 +4,7 @@
 //! Keeping it separate from `publish.rs` makes the automation steps easier to
 //! read and test independently.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{future::Future, pin::Pin};
 
@@ -476,22 +476,113 @@ pub struct WechatHealthReport {
     pub next_step: &'static str,
 }
 
-pub async fn save_session(browser: &Browser, mode: &BrowserProfileMode) {
-    let Some(path) = session_file_for(mode) else {
-        println!("  [session: temporary profile, skip save]");
-        return;
-    };
-    let Ok(cookies) = browser.get_cookies().await else {
-        return;
-    };
+/// `moonpub login` 把登录态落盘的结局。
+///
+/// 单独一个枚举是为了让调用方**没法**无条件宣布成功：这个函数以前返回 `()`，
+/// 于是「读 cookie 失败」「写盘失败」都被 `.ok()` 吃掉，界面上照样打印
+/// 「✅ 登录成功」——用户以为存好了，下次推送才发现 session.json 是空的/旧的，
+/// 又回到扫码那一步，往复循环。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionSave {
+    /// 成功写入 N 条微信 cookie。
+    Saved(usize),
+    /// 临时 profile 不落盘，本来如此。
+    SkippedTemporaryProfile,
+    /// 浏览器没给出任何微信 cookie：**不覆盖**已有文件。
+    SkippedEmpty,
+    /// 有 cookie 但写不进去（只读目录、磁盘满等）。
+    Failed(String),
+}
+
+impl SessionSave {
+    /// 没存下时给用户的一句话（说明后果 + 下一步）；存下了返回 `None`。
+    ///
+    /// 「存下」包括临时 profile——那种模式本来就不该落盘。`None` 等价于
+    /// 「下次不用再扫码」，所以调用方只要转述这个结果就不会说假话。
+    pub(crate) fn warning(&self) -> Option<String> {
+        match self {
+            Self::Saved(_) | Self::SkippedTemporaryProfile => None,
+            Self::SkippedEmpty => Some(
+                "浏览器没有给出任何 weixin.qq.com cookie，已保留原有 session.json —— \
+                 下次推送前可能仍需要重新扫码"
+                    .to_owned(),
+            ),
+            Self::Failed(reason) => Some(format!(
+                "session.json 写入失败（{reason}）——下次推送前需要重新执行 `moonpub login`"
+            )),
+        }
+    }
+}
+
+/// `session.json` 的内容与其中 cookie 的条数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionPayload {
+    json: String,
+    count: usize,
+}
+
+/// 从浏览器 cookie 列表挑出微信域的，序列化成 `session.json` 的内容。
+///
+/// 返回 `None`（而不是 `"[]"`）是刻意的：写空数组会把上一次**可用**的
+/// session.json 直接抹掉。微信若换了后台域名，或 cookie 尚未 flush，一次
+/// 「看起来成功」的登录就能把好好的登录态清成空文件。
+fn session_payload(cookies: &[Cookie]) -> Option<SessionPayload> {
     let wx: Vec<&Cookie> = cookies
         .iter()
         .filter(|c| crate::wechat::is_wechat_domain(&c.domain))
         .collect();
-    if let Ok(json) = serde_json::to_string_pretty(&wx) {
-        std::fs::write(path, &json).ok();
-        println!("  [session: {} cookies saved]", wx.len());
+    if wx.is_empty() {
+        return None;
     }
+    let json = serde_json::to_string_pretty(&wx).ok()?;
+    Some(SessionPayload {
+        json,
+        count: wx.len(),
+    })
+}
+
+/// 把 payload 写进 `path`；`payload` 是 `None` 时**一个字节都不动**。
+///
+/// 单独抽出来是为了让「空列表不覆盖可用登录态」这条保证能被测试钉住——
+/// 它以前藏在 `.ok()` 后面，既没法测也没人看得见。
+fn persist_session(path: &Path, payload: Option<SessionPayload>) -> SessionSave {
+    let Some(payload) = payload else {
+        return SessionSave::SkippedEmpty;
+    };
+    match std::fs::write(path, &payload.json) {
+        Ok(()) => SessionSave::Saved(payload.count),
+        Err(e) => SessionSave::Failed(format!("{}: {e}", path.display())),
+    }
+}
+
+/// 把当前浏览器的微信 cookie 写进 `session.json`，返回真实结局。
+///
+/// 调用方必须转述 [`SessionSave`]：拿它当 `()` 用就是在撒谎。
+pub async fn save_session(browser: &Browser, mode: &BrowserProfileMode) -> SessionSave {
+    let Some(path) = session_file_for(mode) else {
+        return SessionSave::SkippedTemporaryProfile;
+    };
+    let cookies = match browser.get_cookies().await {
+        Ok(cookies) => cookies,
+        Err(e) => return SessionSave::Failed(format!("读取浏览器 cookie 失败: {e}")),
+    };
+    persist_session(&path, session_payload(&cookies))
+}
+
+/// 落盘并把这句实话打到终端（`[session: ...]`），返回结局供调用方决定是否报错。
+pub async fn save_session_and_report(browser: &Browser, mode: &BrowserProfileMode) -> SessionSave {
+    let outcome = save_session(browser, mode).await;
+    match &outcome {
+        SessionSave::Saved(count) => println!("  [session: {count} cookies saved]"),
+        SessionSave::SkippedTemporaryProfile => {
+            println!("  [session: temporary profile, skip save]")
+        }
+        SessionSave::SkippedEmpty => {
+            println!("  [session: 0 wechat cookies, kept the previous file]")
+        }
+        SessionSave::Failed(reason) => println!("  [session: write failed: {reason}]"),
+    }
+    outcome
 }
 
 /// Inject saved cookies, navigate to WeChat MP, return true if already logged in.
@@ -700,8 +791,13 @@ pub async fn setup_editor_for_draft(
         if login_url.is_empty() {
             return Err(login_timeout_message(login_wait_secs()));
         }
-        save_session(&browser, mode).await;
+        // 登录本身已经成功（页面已到 home），所以这里不因落盘失败而中止本次运行；
+        // 但必须说清「下次还得扫码」，否则用户会以为存好了。
+        let saved = save_session_and_report(&browser, mode).await;
         println!("  ✅ 登录成功");
+        if let Some(warning) = saved.warning() {
+            println!("  ⚠ {warning}");
+        }
     }
 
     let url = page.url().await.unwrap_or(None).unwrap_or_default();
@@ -860,10 +956,15 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
+    use chromiumoxide::cdp::browser_protocol::network::{
+        Cookie, CookiePriority, CookieSourceScheme,
+    };
+
     use super::{
-        BrowserProfileMode, browser_launch_error_message, editor_url, js_str,
-        login_timeout_message, login_wait_secs, login_wait_secs_from, profile_dir_for,
-        sanitize_wechat_url, session_file_for, with_retained_resource,
+        BrowserProfileMode, SessionSave, browser_launch_error_message, editor_url, js_str,
+        login_timeout_message, login_wait_secs, login_wait_secs_from, persist_session,
+        profile_dir_for, sanitize_wechat_url, session_file_for, session_payload,
+        with_retained_resource,
     };
 
     #[test]
@@ -1048,5 +1149,100 @@ mod tests {
         assert!(message.contains("temporary profile"));
         assert!(message.contains("--headed"));
         assert!(message.contains("remove --temporary-profile"));
+    }
+
+    // ── session.json 落盘 ────────────────────────────────────────────────────
+
+    fn cookie(domain: &str, name: &str) -> Cookie {
+        Cookie::builder()
+            .name(name)
+            .value("v")
+            .domain(domain)
+            .path("/")
+            .expires(-1f64)
+            .size(4i64)
+            .http_only(true)
+            .secure(true)
+            .session(false)
+            .priority(CookiePriority::Medium)
+            .source_scheme(CookieSourceScheme::Secure)
+            .source_port(-1i64)
+            .build()
+            .expect("cookie builds")
+    }
+
+    #[test]
+    fn session_payload_keeps_only_wechat_cookies() {
+        let cookies = vec![
+            cookie(".weixin.qq.com", "slave_sid"),
+            cookie("example.com", "tracker"),
+            cookie("notweixin.qq.com", "impostor"),
+        ];
+
+        let payload = session_payload(&cookies).expect("wechat cookie present");
+
+        assert_eq!(payload.count, 1, "只有 weixin.qq.com 那条算登录态");
+        assert!(payload.json.contains("slave_sid"), "{}", payload.json);
+        assert!(!payload.json.contains("tracker"), "{}", payload.json);
+        assert!(!payload.json.contains("impostor"), "{}", payload.json);
+    }
+
+    #[test]
+    fn session_payload_refuses_to_serialize_an_empty_wechat_list() {
+        // 返回 `None` 而不是 `"[]"`：空数组会抹掉上一次可用的登录态，
+        // 用户却在终端看到「登录成功」。
+        let only_others = vec![cookie("example.com", "tracker")];
+
+        assert_eq!(session_payload(&only_others), None);
+        assert_eq!(session_payload(&[]), None);
+    }
+
+    #[test]
+    fn persist_session_leaves_the_previous_file_untouched_when_there_is_nothing_to_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, "PREVIOUS-GOOD-SESSION").expect("seed");
+
+        let outcome = persist_session(&path, None);
+
+        assert_eq!(outcome, SessionSave::SkippedEmpty);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("still there"),
+            "PREVIOUS-GOOD-SESSION",
+            "没有微信 cookie 时不能动已有文件"
+        );
+    }
+
+    #[test]
+    fn persist_session_writes_exactly_what_it_reports() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.json");
+        let payload = session_payload(&[cookie(".weixin.qq.com", "slave_sid")]).expect("payload");
+
+        let outcome = persist_session(&path, Some(payload.clone()));
+
+        assert_eq!(outcome, SessionSave::Saved(1));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("written"),
+            payload.json
+        );
+    }
+
+    #[test]
+    fn session_save_only_warns_when_the_login_will_not_survive() {
+        // 存下来 / 临时 profile 都属于「下次不用扫码」，不该打扰用户。
+        for quiet in [SessionSave::Saved(5), SessionSave::SkippedTemporaryProfile] {
+            assert_eq!(quiet.warning(), None, "{quiet:?}");
+        }
+
+        let empty = SessionSave::SkippedEmpty.warning().expect("warns");
+        assert!(empty.contains("session.json"), "{empty}");
+
+        let failed = SessionSave::Failed("Read-only file system".to_owned())
+            .warning()
+            .expect("warns");
+        assert!(failed.contains("Read-only file system"), "{failed}");
+        // 失败文案必须给出下一步，否则用户只知道坏了、不知道怎么修。
+        assert!(failed.contains("moonpub login"), "{failed}");
     }
 }

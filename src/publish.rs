@@ -11,9 +11,10 @@ use std::path::Path;
 use chromiumoxide::Page;
 
 use crate::cdp::{
-    BrowserProfileMode, ask_ok, check_wechat_health, login_timeout_message, login_wait_secs,
-    open_browser, readline, retry_click, run, save_session, setup_editor, setup_editor_for_draft,
-    setup_editor_for_title, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
+    BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
+    login_wait_secs, open_browser, readline, retry_click, run, save_session_and_report,
+    setup_editor, setup_editor_for_draft, setup_editor_for_title, shot, sleep_ms, wait_enter,
+    wait_url, with_retained_resource,
 };
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
@@ -170,13 +171,23 @@ pub fn login(temporary_profile: bool) -> Result<String, String> {
                 if login_url.is_empty() {
                     return Err(login_timeout_message(login_wait_secs()));
                 }
-                save_session(&session.browser, &mode).await;
-                if temporary_profile {
-                    println!("Login complete. Temporary browser session will be discarded after this run.");
-                } else {
-                    println!("Login complete. Browser session saved for later CDP automation.");
+                let saved = save_session_and_report(&session.browser, &mode).await;
+                match saved {
+                    SessionSave::Saved(count) => Ok(format!(
+                        "Login complete. {count} cookies saved for later CDP automation."
+                    )),
+                    SessionSave::SkippedTemporaryProfile => {
+                        println!(
+                            "Login complete. Temporary browser session will be discarded after this run."
+                        );
+                        Ok("done".to_owned())
+                    }
+                    // `moonpub login` 存在的唯一目的就是把登录态存下来；
+                    // 没存成还退出 0，等于让用户拿着一个假的「已登录」去推送。
+                    other => Err(other
+                        .warning()
+                        .unwrap_or_else(|| "登录态保存失败：未知原因".to_owned())),
                 }
-                Ok("done".to_owned())
             })
         })
         .await
