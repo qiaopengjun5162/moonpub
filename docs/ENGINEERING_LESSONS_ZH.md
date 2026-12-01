@@ -1665,6 +1665,36 @@ Rust 优先用 inherent method，于是 `guard.unlock()` 调的是 std 1.89 的�
 
 **证据：** `src/wechat.rs`（`multipart_image_body` / `is_uploadable_image_name` / 两条测试）、`src/push_browser.rs`（`read_image_for_upload` 及其测试）；1226 → 1229 passed，行覆盖 85.67% → 85.88%，fmt / 严格 Clippy 干净。
 
+## 2026-12-01 开关形状判断写了四遍且口径不一，`mark-ready --bogus` 写出假 slug 还报成功
+
+**现象：** `moonpub mark-ready --bogus` 返回 0，往 `.moonpub/status.jsonl` 写入
+`{"slug":"--bogus","status":"ready"}`；`moonpub check --bogus a.md` 报
+`unknown command: a.md`，错误反而指向那篇无辜的文章；`moonpub fetch --json`
+返回 0 并打印 `unsupported URL: --json`，把参数错误伪装成正常的抓取失败；
+`moonpub --articles -h status` 吞掉 `-h`，打印状态而不是帮助。
+
+**根因：** 「token 以 `-` 开头就是开关，不能当路径或值」这条判断在 CLI 里写了四遍，
+口径还不一致：`flag_value` 与 `path_and_flags_with_values` 的带值 flag 只拒 `--`
+（放行 `-x`），`positional`/`path_arg` 完全不校验形状，`Options::parse` 的全局
+`--articles`/`--config` 直接 `args.next()` 连 `flag_value` 都不走；`delete-draft`
+和 `fetch` 又绕过 `positional` 自己 `rest.get(1)`。于是同一个 `-x` 在一条路径被拒、
+在另一条变成状态日志里的 slug。这类漂移单靠覆盖率看不出来——每条路径都有测试，
+但没有任何测试横跨它们比对口径。
+
+**修复：** 抽 `looks_like_switch(&str)` 作唯一判据；`flag_value` 泛型化到同时接受
+`&String` 与 `String` 迭代器，让全局扫描与子命令扫描共用同一个守卫；`positional`
+拒绝开关形状并报 `UnknownOption`；`--articles`/`--config`、`delete-draft`/`fetch`
+全部改走这两个助手。合法写法（`cmd <path> --json`、flag 前后置）保持不变。
+
+**防复发：** 四条测试分别钉住八个零 flag 命令的前置开关、`delete-draft`/`fetch`
+的前置 `--json`/`-x`、四个带值 flag 的单横线伪值、全局选项吞掉 `-h`/`--version`/
+`--json` 的情形；每条都断言具体的错误变体，而不是只断言「报错了」。真实二进制
+对 agent 报的八条命令逐条冒烟，确认 rc 与文案都改对、`status --json` 仍为 0。
+
+**证据：** `src/cli.rs`（`looks_like_switch` / `flag_value` / `positional`、
+全局变量扫描与 `delete-draft`/`fetch` 分支、4 条新测试）；1264 tests passed，
+行覆盖 86.17%，fmt / 严格 Clippy 干净。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

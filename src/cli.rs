@@ -6,31 +6,44 @@ use crate::radar::{RadarCommand, parse_radar_command};
 
 const DEFAULT_CONFIG: &str = "moonpub.toml";
 
+/// A token beginning with `-` is a switch, never a path or a flag value.
+///
+/// One shared shape check keeps positional parsing, flag-value consumption and
+/// the global option scanner from disagreeing on whether `-x` is a value.
+fn looks_like_switch(token: &str) -> bool {
+    token.starts_with('-')
+}
+
 /// Consume the next argument as a value for a named flag (e.g., "--style dark").
 ///
-/// Accepts any iterator over `&String`, so both the argument slice and the
-/// `Vec<&String>` returned by `path_and_flags_with_values` can drive it.
-/// A value that itself looks like a long flag means the caller forgot the
-/// value; reporting `MissingValue` beats silently swallowing the next switch.
-pub fn flag_value<'a, I>(extra: &mut I, name: &'static str) -> Result<String, AppError>
+/// Accepts both borrowed (`&String`) and owned (`String`) iterator items, so the
+/// global option scanner and the subcommand scanners share the same guard.
+/// A value that itself looks like a switch means the caller forgot the value;
+/// reporting `MissingValue` beats silently swallowing the next switch.
+pub fn flag_value<I, T>(extra: &mut I, name: &'static str) -> Result<String, AppError>
 where
-    I: Iterator<Item = &'a String>,
+    I: Iterator<Item = T>,
+    T: AsRef<str>,
 {
-    let v = extra.next().ok_or(AppError::MissingValue(name))?;
-    if v.starts_with("--") {
+    let value = extra.next().ok_or(AppError::MissingValue(name))?;
+    let text = value.as_ref();
+    if looks_like_switch(text) {
         return Err(AppError::MissingValue(name));
     }
-    Ok(v.clone())
+    Ok(text.to_owned())
 }
 
 /// Returns the positional argument at `index`, reporting `usage` when absent.
 ///
 /// Most subcommands take exactly one path argument; without this every arm
-/// repeated `rest.get(1).ok_or(...)` plus its own usage string.
+/// repeated `rest.get(1).ok_or(...)` plus its own usage string. A token shaped
+/// like a switch is rejected instead of being recorded as a path or a slug.
 fn positional(rest: &[String], index: usize, usage: &'static str) -> Result<String, AppError> {
-    rest.get(index)
-        .cloned()
-        .ok_or(AppError::MissingValue(usage))
+    let value = rest.get(index).ok_or(AppError::MissingValue(usage))?;
+    if looks_like_switch(value) {
+        return Err(AppError::UnknownOption(value.clone()));
+    }
+    Ok(value.clone())
 }
 
 /// Returns the path argument at `index`.
@@ -166,7 +179,7 @@ fn path_and_flags_with_values<'a>(
         {
             tokens.push(arg);
             let value = rest.get(index + 1).ok_or(AppError::MissingValue(name))?;
-            if value.starts_with("--") {
+            if looks_like_switch(value) {
                 return Err(AppError::MissingValue(name));
             }
             tokens.push(value);
@@ -517,14 +530,8 @@ impl Options {
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--articles" => {
-                    let value = args.next().ok_or(AppError::MissingValue("--articles"))?;
-                    articles_dir = PathBuf::from(value);
-                }
-                "--config" => {
-                    let value = args.next().ok_or(AppError::MissingValue("--config"))?;
-                    config = Some(PathBuf::from(value));
-                }
+                "--articles" => articles_dir = PathBuf::from(flag_value(&mut args, "--articles")?),
+                "--config" => config = Some(PathBuf::from(flag_value(&mut args, "--config")?)),
                 "--json" => json = true,
                 "-h" | "--help" => {
                     return Ok(Self {
@@ -1054,21 +1061,16 @@ fn parse_command(
             Command::ListDrafts
         }
         "delete-draft" => {
-            let media_id = rest
-                .get(1)
-                .ok_or(AppError::MissingValue("delete-draft <media_id>"))?
-                .clone();
+            let media_id = positional(rest, 1, "delete-draft <media_id>")?;
             // Destructive command with no dry-run mode: a stray `--dry-run`
             // must fail loudly instead of deleting the draft.
             reject_extra_args(rest, 2)?;
             Command::DeleteDraft { media_id }
         }
         "fetch" => {
-            let url = rest.get(1).ok_or(AppError::MissingValue("fetch <url>"))?;
+            let url = positional(rest, 1, "fetch <url>")?;
             reject_extra_args(rest, 2)?;
-            Command::Fetch {
-                url: url.to_owned(),
-            }
+            Command::Fetch { url }
         }
         "mark-published" => {
             let article = path_arg(rest, 1, "mark-published <article.md>")?;
@@ -1905,6 +1907,20 @@ mod tests {
     }
 
     #[test]
+    fn zero_flag_positional_commands_reject_a_leading_switch() {
+        // A leading switch used to become the path. `mark-ready --bogus`
+        // exited 0 and wrote {"slug":"--bogus",...} into status.jsonl.
+        for command in ZERO_FLAG_POSITIONAL_COMMANDS {
+            let err = Options::parse([(*command).to_owned(), "--bogus".to_owned()])
+                .expect_err("a leading switch must not become the path");
+            assert!(
+                matches!(err, AppError::UnknownOption(ref flag) if flag == "--bogus"),
+                "{command}: expected UnknownOption(--bogus), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn zero_flag_positional_commands_reject_extra_positional() {
         for command in ZERO_FLAG_POSITIONAL_COMMANDS {
             let err = Options::parse([
@@ -2004,6 +2020,22 @@ mod tests {
                 matches!(err, AppError::UnknownCommand(ref value) if value == "extra"),
                 "{command}: expected UnknownCommand(extra), got {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn fixed_arity_commands_reject_a_leading_switch() {
+        // `fetch --json` used to be reported as "unsupported URL: --json"
+        // with exit code 0; `delete-draft --json` pointed at the wrong id.
+        for command in ["delete-draft", "fetch"] {
+            for switch in ["--json", "-x"] {
+                let err = Options::parse(argv(command, &[switch]))
+                    .expect_err("a leading switch must not become the positional");
+                assert!(
+                    matches!(err, AppError::UnknownOption(ref flag) if flag == switch),
+                    "{command} {switch}: expected UnknownOption({switch}), got {err:?}"
+                );
+            }
         }
     }
 
@@ -2315,6 +2347,50 @@ mod tests {
             assert!(
                 matches!(err, AppError::MissingValue(name) if name == *flag),
                 "{command}: expected MissingValue({flag}), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn value_flag_commands_reject_a_short_switch_as_value() {
+        // `flag_value` used to reject only `--`, so `export a.md --target -x`
+        // parsed and pushed a bogus target into the application layer.
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("export", &["demo.md", "--target", "-x"], "--target"),
+            ("render", &["--author", "-x", "demo.md"], "--author"),
+            ("cover", &["--style", "-x", "demo.md"], "--style"),
+            (
+                "update-draft",
+                &["--media-id", "-x", "demo.md"],
+                "--media-id",
+            ),
+        ];
+        for (command, args, flag) in cases {
+            let err = Options::parse(argv(command, args))
+                .expect_err("a short switch must not be consumed as a value");
+            assert!(
+                matches!(err, AppError::MissingValue(name) if name == *flag),
+                "{command}: expected MissingValue({flag}), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_value_flags_do_not_swallow_the_next_switch() {
+        // `--articles -h status` used to print status instead of help, and
+        // `--config --json status` failed as a missing file rather than a
+        // missing value. Both are now guarded by the same `flag_value`.
+        for (flag, args) in [
+            ("--articles", &["--articles", "--json", "status"][..]),
+            ("--config", &["--config", "--json", "status"][..]),
+            ("--articles", &["--articles", "-h", "status"][..]),
+            ("--config", &["--config", "--version", "status"][..]),
+        ] {
+            let err = Options::parse(args.iter().map(|s| (*s).to_owned()))
+                .expect_err("a switch must not be consumed as a value");
+            assert!(
+                matches!(err, AppError::MissingValue(name) if name == flag),
+                "{args:?}: expected MissingValue({flag}), got {err:?}"
             );
         }
     }
