@@ -46,6 +46,15 @@ pub enum AppError {
     #[error("article path must point to a .md file: {}", .0.display())]
     InvalidArticlePath(PathBuf),
 
+    /// frontmatter 的 `date` 既是 Zola 的 TOML 值，又是导出文件名的一部分。
+    ///
+    /// 它曾原样插值：换行能闭合 TOML 字符串注入新字段，`..` / `/` 能把导出写到
+    /// 博客目录外。必须是严格的 `YYYY-MM-DD`，报错时带文件路径和原值方便定位。
+    #[error(
+        "invalid date in `{path}`: `{value}`\n  must be a real calendar date in YYYY-MM-DD form (e.g. 2026-01-01)\n  this value becomes both the Zola date field and the exported file name"
+    )]
+    InvalidDate { path: PathBuf, value: String },
+
     #[error("config already exists: {}", .0.display())]
     ConfigExists(PathBuf),
 

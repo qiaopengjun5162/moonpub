@@ -416,6 +416,9 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::UnknownCommand(_) => (ErrorCode::UnknownCommand, "moonpub help".to_owned()),
         AppError::Io { .. } => (ErrorCode::IoError, "moonpub doctor".to_owned()),
         AppError::InvalidArticlePath(_) => (ErrorCode::InvalidArticlePath, help_step()),
+        // frontmatter 的 date 写错也是「文章输入本身不合法」，沿用同一个对外码：
+        // 它是机器读取的协议，为一个内部字段再开一个码要逼所有消费者升级。
+        AppError::InvalidDate { .. } => (ErrorCode::InvalidArticlePath, help_step()),
         AppError::ConfigExists(_) => (ErrorCode::ConfigExists, "moonpub doctor".to_owned()),
         AppError::InvalidNumber { .. } => (ErrorCode::InvalidNumber, help_step()),
         AppError::InvalidThemeName(_) => (ErrorCode::InvalidThemeName, help_step()),

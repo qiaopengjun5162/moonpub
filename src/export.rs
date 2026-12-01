@@ -85,13 +85,24 @@ fn export_zola_article(
     // 日期：frontmatter 写了就用它；没写就取文件的最后修改时间。
     // 原来没写就回落 "1970-01-01"，文件名也跟着变成 `1970-01-01-xxx.md`；
     // Zola 按 date 排文章，整站会一起掉到 1970 年。
-    let date = front
+    // date 同时进 TOML 和文件名，必须是严格的 YYYY-MM-DD：否则 frontmatter 里
+    // 的换行能注入 TOML 字段，`..` / `/` 能写到博客目录外。兜底值由 date_utc
+    // 生成，天然合法，不必再校验。
+    let date = match front
         .date
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| article_date(&article));
+    {
+        Some(raw) if crate::timefmt::valid_date(raw) => raw.to_owned(),
+        Some(raw) => {
+            return Err(AppError::InvalidDate {
+                path: article.clone(),
+                value: raw.to_owned(),
+            });
+        }
+        None => article_date(&article),
+    };
     let tags = front.tags.clone();
 
     let slug = article
@@ -430,6 +441,7 @@ mod tests {
     use std::fs;
 
     use crate::article::parse_frontmatter;
+    use crate::error::AppError;
     use crate::export::{escape_toml_string, export_article};
     use crate::plugin::ExportTarget;
     use crate::test_helpers::{create_file, temp_root};
@@ -560,6 +572,75 @@ mod tests {
         assert!(
             frontmatter.contains(r"\n[extra]\ninjected = true"),
             "换行应以字面形式留在标题值里：\n{frontmatter}"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn export_rejects_date_path_traversal() -> Result<(), Box<dyn std::error::Error>> {
+        // date 直接拼进 `{date}-{slug}.md` 再 join：含 `..` 能写到博客目录外。
+        let root = temp_root("export-date-traversal")?;
+        let blog = root.join("blog");
+        let md_path = root.join("article.md");
+        create_file(
+            &md_path,
+            "---\ntitle: T\ndate: ../../../escaped\n---\n\n正文。\n",
+        )?;
+
+        let err =
+            export_article(&root, &md_path, &blog, None).expect_err("路径穿越的 date 必须硬失败");
+        assert!(
+            matches!(err, AppError::InvalidDate { ref value, .. } if value == "../../../escaped"),
+            "错误信息应带原值：{err:?}"
+        );
+        assert!(
+            !root.join("escaped-article.md").exists(),
+            "不能在博客目录外留下导出文件"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn export_rejects_date_toml_injection() -> Result<(), Box<dyn std::error::Error>> {
+        // frontmatter 里的 `\n` 会被解成真实换行；date 曾裸插值进 TOML，
+        // 于是能像 title 一样闭合字段、注入 `[extra]` 段。
+        let root = temp_root("export-date-inject")?;
+        let blog = root.join("blog");
+        let md_path = root.join("article.md");
+        create_file(
+            &md_path,
+            "---\ntitle: T\ndate: \"2026-01-01\\n[extra]\\ninjected = true\\n#\"\n---\n\n正文。\n",
+        )?;
+
+        let err = export_article(&root, &md_path, &blog, None)
+            .expect_err("能注入 TOML 的 date 必须硬失败");
+        assert!(
+            matches!(err, AppError::InvalidDate { .. }),
+            "应报 InvalidDate：{err:?}"
+        );
+        assert!(!blog.join("content").exists(), "失败时不应留下导出文件");
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn export_rejects_impossible_calendar_date() -> Result<(), Box<dyn std::error::Error>> {
+        // 形状对但日历不存在：Zola 会在建站时才炸，导出时就要拦住。
+        let root = temp_root("export-date-impossible")?;
+        let blog = root.join("blog");
+        let md_path = root.join("article.md");
+        create_file(&md_path, "---\ntitle: T\ndate: 2026-02-30\n---\n\n正文。\n")?;
+
+        let err =
+            export_article(&root, &md_path, &blog, None).expect_err("不存在的日历日期必须硬失败");
+        assert!(
+            matches!(err, AppError::InvalidDate { ref value, .. } if value == "2026-02-30"),
+            "错误信息应带原值：{err:?}"
         );
 
         fs::remove_dir_all(root)?;

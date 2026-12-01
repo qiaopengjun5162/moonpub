@@ -1722,6 +1722,34 @@ preflight 与 push 早已按微信的 UTF-16 单位计数（emoji 算 2）。100
 2 条旧测试改按 UTF-16 口径断言）；1264 → **1266 passed**，行覆盖 86.17% → **86.18%**，
 变异测试 7 个变异体全部抓住、0 存活。
 
+## 2026-12-01 一个 date 同时是 TOML 值和文件名，两条下游都没设防
+
+**现象：** frontmatter 写 `date: "2026-01-01\n[extra]\ninjected = true\n#"`，
+`parse_yaml_scalar` 会把 `\n` 解成真实换行，导出的 Zola frontmatter 里就多出
+`[extra]` 段和 `injected = true` 字段；写 `date: ../../../escaped` 则导出到
+`content/../../../escaped-article.md`——博客目录外面。两种写法导出都报成功。
+
+**根因：** `build_zola_frontmatter` 把 title / description / tags / category 都过了
+`escape_toml_string`，唯独 date 裸插值进 `date = {date}T00:00:00Z`；文件名又直接
+`format!("{date}-{slug}.md")` 再 `join`，而 `Path::join` 不会拦 `..`。date 是用户
+可控字段，两个下游都默认它已经安全，入口却没有任何校验。已有的
+`export_cannot_inject_toml_fields_via_title` 只守 title，反而造成「注入已修」的错觉。
+
+**修复：** 在 `timefmt.rs` 加 `valid_date`（形状 + 真实日历 + 闰年校验），与
+`date_utc` 同处一份日期真源；export 入口校验，非法直接报 `InvalidDate`（带文件
+路径和原值），兜底路径的 `article_date` 由 `date_utc` 生成、天然合法。协议层复用
+`ErrorCode::InvalidArticlePath`——对外错误码是给机器读的契约，不为内部字段新增。
+
+**防复发：** `valid_date` 的形状测试点名换行、引号、`..`、`/`、全角数字；日历测试
+点名 `2026-02-30`、`2023-02-29`、`1900-02-29`。端到端三条分别钉住路径穿越（断言
+博客目录外没有文件）、TOML 注入（断言 content 目录根本没建立）、非法日历日期。
+另有 `valid_date_agrees_with_its_own_formatter` 防「校验把自家兜底值判非法」——
+正向格式化和反向校验必须同一套口径。
+
+**证据：** `src/timefmt.rs`（`valid_date` 与 4 条测试）、`src/export.rs`（入口校验与
+3 条端到端测试）、`src/error.rs` / `src/protocol/error.rs`（错误变体与分类）；
+1266 → **1273 passed**，行覆盖 86.18% → **86.23%**，fmt / 严格 Clippy 干净。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
