@@ -1695,6 +1695,32 @@ Rust 优先用 inherent method，于是 `guard.unlock()` 调的是 std 1.89 的�
 全局变量扫描与 `delete-draft`/`fetch` 分支、4 条新测试）；1264 tests passed，
 行覆盖 86.17%，fmt / 严格 Clippy 干净。
 
+## 2026-12-01 摘要与封面各写了一套本地口径，磁盘产物和微信侧对不上
+
+**现象：** `render` 写 `draft.json` 时用 `char_indices().nth(120)` 截断摘要，而
+preflight 与 push 早已按微信的 UTF-16 单位计数（emoji 算 2）。100 个 emoji 是
+100 字符但 200 单位，`draft.json` 照写不误，push 又原样发出去——preflight 那句
+「push 会截到 120 并加省略号」是空头支票。同一轮的封面下载把扩展名从**整条 URL**
+的最后一个点取：`/a.png?v=1.2` 得到 `.2`，PNG 字节被按 `image/jpeg` 上传；
+`/cover?token=abc` 得到 `.com/cover`，临时路径的父亲不存在，写盘直接失败。
+
+**根因：** `wechat::bound_digest`（UTF-16 口径）和 `cover::COVER_EXTENSIONS`（合法后缀
+清单）都已是单一真源，但 render 里各抄了一份本地实现，`build_draft_json` 的注释甚至
+还写着「preflight 用 chars().count() 校验」——真源改过之后，抄写那份没人跟。
+这类漂移在中文摘要上完全隐身（1 字符 = 1 单位），只有 emoji 和带 query 的 URL 才暴露。
+
+**修复：** `build_draft_json` 直接调 `wechat::bound_digest(digest)`，磁盘产物和 push
+路径从此同一口径；新增 `cover_extension_from_url`，只看 path 部分的最后一段、按
+`COVER_EXTENSIONS` 白名单放行，其余一律回落 `jpg`，query 与 fragment 不再参与命名。
+
+**防复发：** 摘要测试断言的是 `digest_units(&got) <= 120` 且末尾有 `…`，不再断言
+「120 个字符」——口径写在断言里，改回 `chars()` 会当场红。URL 测试同时覆盖
+`?v=1.2`、`#fragment`、无扩展名和白名单外四种形态；只测「简单 URL」的话，
+把 `split(['?', '#'])` 改回 `rsplit('.')` 依然全绿。
+
+**证据：** `src/render.rs`（`bound_digest` 接入、`cover_extension_from_url`、2 条新测试、
+2 条旧测试改按 UTF-16 口径断言）；1264 → **1266 passed**，行覆盖 86.17% → **86.18%**。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

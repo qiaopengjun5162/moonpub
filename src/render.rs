@@ -360,13 +360,7 @@ pub fn resolve_cover_thumb(
                     message: format!("failed to read cover image: {e}"),
                     ip_hint: None,
                 })?;
-            let ext = src
-                .rsplit('.')
-                .next()
-                .unwrap_or("jpg")
-                .split('?')
-                .next()
-                .unwrap_or("jpg");
+            let ext = cover_extension_from_url(src);
             let tmp = dir.join(format!("_cover_download.{ext}"));
             std::fs::write(&tmp, &buf).map_err(|source| AppError::Io {
                 path: tmp.clone(),
@@ -397,6 +391,26 @@ pub fn resolve_cover_thumb(
     Ok(Some(media_id))
 }
 
+/// Extension of a remote cover URL, taken from its **path** only.
+///
+/// Taking the last dot of the whole URL made `?token=a.b` produce a filename
+/// like `_cover_download.com/cover` (parent directory missing → write fails)
+/// and `?v=1.2` label PNG bytes as `.2` (uploaded as `image/jpeg`). The allowed
+/// spellings come from the same `COVER_EXTENSIONS` constant the other cover
+/// paths use, so a new format cannot be accepted in one place only.
+fn cover_extension_from_url(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return "jpg";
+    };
+    if crate::cover::COVER_EXTENSIONS.contains(&ext) {
+        ext
+    } else {
+        "jpg"
+    }
+}
+
 /// Build the JSON payload expected by WeChat's draft/add API.
 pub fn build_draft_json(
     title: &str,
@@ -405,13 +419,12 @@ pub fn build_draft_json(
     content: &str,
     thumb_media_id: &str,
 ) -> String {
-    // WeChat digest limit is 120 characters (NOT UTF-8 bytes). preflight.rs
-    // validates with chars().count(); truncate the same way so a 100-char
-    // Chinese digest (300 bytes) is not cut down to 40 chars.
-    let digest = match digest.char_indices().nth(120) {
-        Some((byte_idx, _)) => &digest[..byte_idx],
-        None => digest,
-    };
+    // WeChat counts the digest in UTF-16 units (an emoji is 2). The push path
+    // already bounds it with `wechat::bound_digest`; do the same at the render
+    // boundary so the stored draft.json matches what preflight promises and
+    // what WeChat will actually accept. Counting `chars()` here used to write
+    // 100 emoji = 200 units into a field capped at 120.
+    let digest = crate::wechat::bound_digest(digest);
     // Hand-build JSON to keep zero deps.
     // WeChat draft/add API rejects empty thumb_media_id (error 40007).
     let thumb_field = if thumb_media_id.is_empty() {
@@ -426,7 +439,7 @@ pub fn build_draft_json(
         "{{\n  \"articles\": [\n    {{\n      \"title\": \"{}\",\n      \"author\": \"{}\",\n      \"digest\": \"{}\",\n      \"content\": \"{}\"{thumb_field}\n    }}\n  ]\n}}\n",
         escape_json(title),
         escape_json(author),
-        escape_json(digest),
+        escape_json(&digest),
         escape_json(content),
     )
 }
@@ -441,7 +454,9 @@ mod tests {
     use crate::config::Config;
     use crate::footer;
     use crate::mock_wechat::MockWechat;
-    use crate::render::{build_draft_json, render_article, resolve_cover_thumb};
+    use crate::render::{
+        build_draft_json, cover_extension_from_url, render_article, resolve_cover_thumb,
+    };
     use crate::test_helpers::{create_file, temp_root};
     use crate::wechat::WechatClient;
 
@@ -1100,12 +1115,16 @@ mod tests {
     }
 
     #[test]
-    fn build_draft_json_digest_121_chars_truncated_to_120() {
-        let digest = "中".repeat(121); // 121 chars, 363 bytes
+    fn build_draft_json_digest_121_chars_truncated_to_120_utf16_units() {
+        let digest = "中".repeat(121); // 121 UTF-16 units, 363 bytes
         let json = build_draft_json("标题", "作者", &digest, "<p>内容</p>", "");
         let got = draft_digest(&json);
-        assert_eq!(got.chars().count(), 120, "121 字符应截到 120 字符");
-        assert_eq!(got, "中".repeat(120));
+        assert_eq!(
+            crate::wechat::digest_units(&got),
+            crate::wechat::DIGEST_MAX_UNITS,
+            "应按微信的 UTF-16 单位口径截到上限"
+        );
+        assert_eq!(got, format!("{}…", "中".repeat(119)));
     }
 
     #[test]
@@ -1117,7 +1136,44 @@ mod tests {
     #[test]
     fn build_draft_json_digest_ascii_121_truncated_to_120() {
         let json = build_draft_json("标题", "作者", &"a".repeat(121), "<p>内容</p>", "");
-        assert_eq!(draft_digest(&json), "a".repeat(120));
+        assert_eq!(draft_digest(&json), format!("{}…", "a".repeat(119)));
+    }
+
+    #[test]
+    fn build_draft_json_bounds_emoji_digest_by_utf16_units() {
+        // 100 emoji = 100 chars but 200 UTF-16 units. The old chars().count()
+        // cut wrote a digest WeChat rejects, while preflight promised 120.
+        let json = build_draft_json("标题", "作者", &"😀".repeat(100), "<p>内容</p>", "");
+        let got = draft_digest(&json);
+        assert!(
+            crate::wechat::digest_units(&got) <= crate::wechat::DIGEST_MAX_UNITS,
+            "emoji digest must fit WeChat's UTF-16 limit"
+        );
+        assert!(got.ends_with('…'), "truncation must be visible");
+        assert!(got.chars().count() < 100, "emoji must count as 2 units");
+    }
+
+    #[test]
+    fn cover_extension_from_url_ignores_query_and_fragment() {
+        assert_eq!(cover_extension_from_url("https://example.com/a.png"), "png");
+        assert_eq!(
+            cover_extension_from_url("https://example.com/a.png?v=1.2"),
+            "png"
+        );
+        assert_eq!(
+            cover_extension_from_url("https://example.com/a.jpeg#section"),
+            "jpeg"
+        );
+        assert_eq!(
+            cover_extension_from_url("https://example.com/cover?token=abc"),
+            "jpg",
+            "a query must not become part of the temp filename"
+        );
+        assert_eq!(
+            cover_extension_from_url("https://example.com/a.webp?v=1"),
+            "jpg",
+            "spellings outside COVER_EXTENSIONS fall back to jpg"
+        );
     }
 
     #[test]
