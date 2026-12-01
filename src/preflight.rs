@@ -228,10 +228,27 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
     // title must exist and fit 64 chars, digest (when set) must fit 120 chars,
     // and the body H1 should match the authored title. Limits are character-based
     // (not UTF-8 bytes) so Chinese titles are not false-flagged.
-    let markdown = bundle
-        .has_markdown()
-        .then(|| std::fs::read_to_string(bundle.markdown_path()))
-        .and_then(Result::ok);
+    // 文件在却读不出来（非法 UTF-8 / 权限变化）不能当成「没有可检查的内容」：
+    // 那会让标题、摘要、图片链接整块检查消失，而 passed 只看有没有 fail，
+    // 于是门禁在最该拦的时候亮绿灯。这里必须留下一条显式 fail。
+    let markdown = if bundle.has_markdown() {
+        match std::fs::read_to_string(bundle.markdown_path()) {
+            Ok(md) => Some(md),
+            Err(source) => {
+                checks.push(PreflightCheck {
+                    id: "markdown_unreadable",
+                    status: "fail",
+                    message: format!(
+                        "cannot read {} as UTF-8: {source}; title/digest/image checks were skipped",
+                        bundle.markdown_path().display()
+                    ),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
     if let Some(md) = markdown {
         let front = parse_frontmatter(&md);
         let effective_title = wechat_title(&front, &md);
@@ -484,6 +501,9 @@ fn push_check(
 /// 「怎么修」，而不是「下一步做什么」（否则等于一边拦一边放行）。
 fn next_step_for_failure(id: &str) -> &'static str {
     match id {
+        "markdown_unreadable" => {
+            "fix the markdown file so it is valid UTF-8 and readable, then re-run preflight"
+        }
         "title_required" => "add a frontmatter title (WeChat requires one), then re-run preflight",
         "title_limit" => {
             "shorten the title to 64 chars (or set frontmatter `wechat_title`), then re-run preflight"
@@ -660,6 +680,50 @@ mod tests {
         assert_eq!(
             report.next_command,
             format!("moonpub push {} --render", article.display())
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_fails_when_markdown_is_not_valid_utf8() -> Result<(), Box<dyn std::error::Error>> {
+        // 文件在、渲染产物齐，但正文不是合法 UTF-8。read_to_string 的错误曾
+        // 被 `.and_then(Result::ok)` 抹成 None，标题/摘要/image_links 整块检查
+        // 随之消失，report 反而 passed=true——门禁在最该拦的时候睁一只眼。
+        let root = temp_root("preflight-bad-utf8")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "placeholder")?; // 先建父目录，再覆盖成非法 UTF-8
+        std::fs::write(&article, [0xff, 0xfe, b'#', b' ', b'd', b'e', b'm', b'o'])?;
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            r#"<section style="margin:0;text-align:left;"><p>正文</p></section>"#,
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+
+        assert!(
+            !report.passed,
+            "正文读不出来时不能放行：{:?}",
+            report
+                .checks
+                .iter()
+                .map(|c| (&c.id, c.status))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id == "markdown_unreadable" && c.status == "fail"),
+            "应明确指出 markdown 读不出来：{:?}",
+            report.checks
+        );
+        assert!(
+            report.next_step.contains("UTF-8"),
+            "补救动作要指向怎么修，而不是泛泛的提示：{}",
+            report.next_step
         );
 
         std::fs::remove_dir_all(root)?;

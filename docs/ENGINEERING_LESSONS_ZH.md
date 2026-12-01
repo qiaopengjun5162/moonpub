@@ -1750,6 +1750,30 @@ preflight 与 push 早已按微信的 UTF-16 单位计数（emoji 算 2）。100
 3 条端到端测试）、`src/error.rs` / `src/protocol/error.rs`（错误变体与分类）；
 1266 → **1273 passed**，行覆盖 86.18% → **86.23%**，fmt / 严格 Clippy 干净。受控变异两次全部当场红：入口校验恒真 → 三条端到端测试全失败，且失败信息里真出现了换行与 `[extra]` 字段；日历校验改成 `day <= 31` → `2026-02-30` 被接受。全量 mutants 因新增错误变体把分类链一并卷入（55 个变异体 / 约 74 分钟），改用受控变异定点验证。
 
+## 2026-12-01 读文件失败被当成「没内容可查」，preflight 在最该拦的时候亮绿灯
+
+**现象：** 把 markdown 换成非法 UTF-8 字节（html / draft.json 都保留），preflight 报告
+`markdown` / `html` / `draft_json` / `layout_audit` 全 pass，其余 warn / skip，
+`passed=true`，`next_command` 请用户去 push——而 `title_limit` / `digest_limit` /
+`image_links` 一项都没有。用户看到的是「markdown exists: yes」加上一张全绿的成绩单。
+
+**根因：** `read_to_string(...).and_then(Result::ok)` 把读失败抹成 `None`，
+`if let Some(md)` 那一整块检查随之跳过；而 `passed` 定义为「没有任何 fail」，
+被跳过的检查不计入——「读不出来」因此等价于「检查通过」。文件存在性在前面单独
+查过并通过，两种口径拼在一起才显得自相矛盾。
+
+**修复：** 读失败时显式 push 一条 `markdown_unreadable` 的 fail（带文件路径和 io
+错误），并在 `next_step_for_failure` 里给出「修成合法 UTF-8」的补救动作；
+文件本来不存在时仍走原来的 None 分支，语义不变。
+
+**防复发：** 测试用真实非法 UTF-8 字节构造正文，断言 `passed=false`、存在
+`markdown_unreadable` 的 fail、`next_step` 含 `UTF-8`。受控变异把这条 fail 降成
+warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: warn`，但 `passed`
+又变回 true，正是旧代码的行为。
+
+**证据：** `src/preflight.rs`（读失败显式 fail、补救动作分支、1 条端到端测试）；
+1273 → **1274 passed**，行覆盖 86.23% → **86.24%**，fmt / 严格 Clippy 干净。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
