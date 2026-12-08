@@ -180,6 +180,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             article,
             style,
             screenshot,
+            square,
         } => {
             let cfg = load_config(options)?;
             run_cover_command(
@@ -189,6 +190,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     article,
                     style: style.as_deref(),
                     screenshot: *screenshot,
+                    square: *square,
                 },
             )
         }

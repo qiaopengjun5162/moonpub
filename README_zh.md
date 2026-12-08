@@ -555,6 +555,7 @@ moonpub cover article.md --style noir         # 黑白电影：条纹光 + 胶�
 moonpub cover article.md --style bauhaus      # 包豪斯几何：原色圆 / 方 / 三角
 moonpub cover article.md --style dark         # 固定版式：深色风格
 moonpub cover article.md --screenshot         # 同时生成 PNG
+moonpub cover article.md --square --screenshot # 同时出 1080×1080 分享方卡（用 cover_title 短标题）
 moonpub cover-gallery article.md              # 22 个风格一次渲成一张样张总览图
 ```
 

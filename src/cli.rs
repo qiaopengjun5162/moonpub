@@ -356,6 +356,7 @@ pub enum Command {
         article: PathBuf,
         style: Option<String>,
         screenshot: bool,
+        square: bool,
     },
     CoverGallery {
         article: PathBuf,
@@ -882,6 +883,7 @@ fn parse_command(
                 path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
             let mut style = None;
             let mut screenshot = false;
+            let mut square = false;
             let mut extra = tokens.into_iter();
             while let Some(flag) = extra.next() {
                 match flag.as_str() {
@@ -889,6 +891,7 @@ fn parse_command(
                         style = Some(flag_value(&mut extra, "--style")?);
                     }
                     "--screenshot" => screenshot = true,
+                    "--square" => square = true,
                     v if v.starts_with('-') => {
                         return Err(AppError::UnknownOption(v.to_owned()));
                     }
@@ -899,6 +902,7 @@ fn parse_command(
                 article,
                 style,
                 screenshot,
+                square,
             }
         }
         "cover-gallery" => {

@@ -13,6 +13,7 @@ mod ai;
 mod capture;
 mod gallery;
 mod safe_zone;
+mod square;
 mod styles;
 
 // 外部只需要这几个：AI 封面落盘、截图、样张总览。其余（22 个模板、prompt 推导细节）
@@ -23,6 +24,9 @@ pub use gallery::{
     DEFAULT_COLS, GalleryRequest, build_gallery, gallery_json, gallery_text, resolve_gallery_styles,
 };
 pub use safe_zone::{check_file, inspect_image, preview_path, report_json, report_text};
+pub use square::{
+    capture_square_png, short_title_issues, square_html_path, square_png_path, write_square_html,
+};
 
 use styles::*; // 22 个 render_* 模板与 editorial 的配色表，只给本模块的 dispatcher 用
 

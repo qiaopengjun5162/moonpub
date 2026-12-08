@@ -342,6 +342,7 @@ Each step runs independently:
 
 ```bash
 moonpub cover article.md --style gradient --screenshot   # Just cover image
+moonpub cover article.md --square --screenshot           # Also emit a 1080x1080 share card from cover_title
 moonpub render article.md                                 # Just HTML render
 moonpub push article.md                                   # Upload draft, then move bundle to ready/
 moonpub preflight article.md                              # Local read-only quality gate

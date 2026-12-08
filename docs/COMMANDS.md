@@ -104,8 +104,9 @@ moonpub layout-audit <html>           Flag WeChat editor compatibility risks in 
 moonpub layout-recipes                List layout recipes and recommended themes
 moonpub preview <article.md> [--no-open]
                                       Open the rendered HTML in your browser
-moonpub cover <article.md> [--style <name>] [--screenshot]
-                                      Generate a cover from article frontmatter
+moonpub cover <article.md> [--style <name>] [--screenshot] [--square]
+                                      Generate a cover from article frontmatter;
+                                      --square adds a 1080x1080 share card from cover_title
 moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
 moonpub cover-safe-zone <article.md> [--out <png>]

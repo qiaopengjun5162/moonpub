@@ -250,13 +250,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cover",
         group: Group::Render,
-        usage: "cover <article.md> [--style <name>] [--screenshot]",
+        usage: "cover <article.md> [--style <name>] [--screenshot] [--square]",
         summary: "Generate a cover from article frontmatter",
         notes: &[
             "Style order: --style > frontmatter cover_style > theme > editorial.",
             "ship uses the same order, so both commands render one article identically.",
             "Run `moonpub layout-recipes` for the full list of style names.",
             "Title: cover_title > title > first # heading > file stem. Subtitle: cover_subtitle > digest.",
+            "--square writes a 1080x1080 share card using cover_title as the short title; it warns on long/question-form titles but never blocks the main cover.",
             "Flags may come before or after <article.md>; unknown flags and extra arguments are errors.",
         ],
     },

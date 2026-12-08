@@ -92,8 +92,9 @@ moonpub layout-audit <html>           检查微信 HTML 的编辑器兼容风险
 moonpub layout-recipes                列出排版配方和推荐主题
 moonpub preview <article.md> [--no-open]
                                       在浏览器打开本地 HTML 预览
-moonpub cover <article.md> [--style <name>] [--screenshot]
-                                      从文章 frontmatter 生成封面
+moonpub cover <article.md> [--style <name>] [--screenshot] [--square]
+                                      从文章 frontmatter 生成封面；
+                                      --square 用 cover_title 出 1080×1080 分享方卡
 moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       把所有封面风格渲成一张样张总览图
 moonpub cover-safe-zone <article.md> [--out <png>]

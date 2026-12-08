@@ -21,6 +21,7 @@ pub(crate) struct CoverCommand<'a> {
     pub(crate) article: &'a Path,
     pub(crate) style: Option<&'a str>,
     pub(crate) screenshot: bool,
+    pub(crate) square: bool,
 }
 
 pub(crate) struct CoverGalleryCommand<'a> {
@@ -105,6 +106,55 @@ pub(crate) fn run_render_command(
     )
 }
 
+/// `--square`：用 frontmatter `cover_title`（现成的短标题钩子）出 1080×1080 方卡。
+///
+/// 短标题问题只提示不拦：字数/标点是可机检的建议，作者可能有意用长一点的表达，
+/// 而且方卡生成本身无损——拦下来反而阻塞主封面流程。
+fn square_section(
+    articles_dir: &Path,
+    article_path: &Path,
+    front: &crate::article::Frontmatter,
+    texts: &CoverTexts,
+    screenshot: bool,
+) -> Result<String, AppError> {
+    let short_title = front
+        .cover_title
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| texts.title.clone());
+    let mut section = String::new();
+    for issue in cover::short_title_issues(&short_title) {
+        eprintln!("moonpub: square cover: {issue}");
+        section.push_str(&format!("\n  (square: {issue})"));
+    }
+
+    cover::write_square_html(
+        article_path,
+        &short_title,
+        &texts.author,
+        front.cover_tag.as_deref(),
+    )?;
+    section.push_str(&format!(
+        "\n  square html: {}",
+        crate::human_path::display_path(articles_dir, &cover::square_html_path(article_path))
+    ));
+
+    if screenshot {
+        let png = cover::square_png_path(article_path);
+        if let Some(message) =
+            cover::capture_square_png(&cover::square_html_path(article_path), &png)
+        {
+            section.push_str(&format!("\n  (square screenshot: {message})"));
+        } else {
+            section.push_str(&format!(
+                "\n  square png:  {}",
+                crate::human_path::display_path(articles_dir, &png)
+            ));
+        }
+    }
+    Ok(section)
+}
+
 pub(crate) fn run_cover_command(
     articles_dir: &Path,
     cfg: &Config,
@@ -166,10 +216,20 @@ pub(crate) fn run_cover_command(
             provider,
             &api_key,
         )?;
-        return Ok(format!(
+        let mut result = format!(
             "AI cover generated\n  png:   {}",
             crate::human_path::display_path(articles_dir, &png_path)
-        ));
+        );
+        if command.square {
+            result.push_str(&square_section(
+                articles_dir,
+                &article_path,
+                &front,
+                &texts,
+                command.screenshot,
+            )?);
+        }
+        return Ok(result);
     }
 
     let artifact = cover::write_cover_html(
@@ -195,6 +255,15 @@ pub(crate) fn run_cover_command(
                 crate::human_path::display_path(articles_dir, &png)
             ));
         }
+    }
+    if command.square {
+        result.push_str(&square_section(
+            articles_dir,
+            &article_path,
+            &front,
+            &texts,
+            command.screenshot,
+        )?);
     }
     Ok(result)
 }
