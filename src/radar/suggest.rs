@@ -15,8 +15,9 @@ use super::{TrendSample, load_all_samples, trend_store_path};
 /// 印进标题——那是编造，不是建议。现在四种钩子（数字 / 反差 / 场景 / 对象）
 /// 都从正文里抽，并逐条标出出处，方便人工核对。
 ///
-/// 注意：这里不做「信息型标题」。公众号/小红书要钩子，
-/// 但钩子必须由正文里的真东西撑着，不能是空壳句式。
+/// 标题的第一任务是一句话说清「什么项目出了什么事」，不是制造钩子。
+/// 所以先给成品标题候选（正文里现成的、说清了事的句子），再给钩子素材做补充。
+/// 一切候选都必须来自正文，不能拼装、不能编数字。
 pub fn suggest_titles(
     articles_dir: &Path,
     article: &Path,
@@ -59,41 +60,54 @@ pub fn suggest_titles(
     let scene_hook = grounded_hook("body-scene", extract_scene_line(body));
     let h2_hook = grounded_hook("body-h2", extract_h2_topic(body));
 
-    // ── 钩子 1：正文里真实出现的数字 ──
-    output.push_str("▎数字钩（只取正文里真实出现的数字）\n");
-    if let Some(c) = &number_hook {
-        output.push_str(&format!("  正文里信息量最大的数字：{}\n", c.hook));
-        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+    // ── 成品候选：一句话说清「什么项目出了什么事」──
+    output.push_str("▎一句话标题候选（正文现成的话，说清了什么项目出了什么事）\n");
+    let headlines = build_one_line_titles(body);
+    if headlines.is_empty() {
+        output.push_str("  （正文没有现成的一句话，看下面钩子自己写一句）\n\n");
     } else {
-        output.push_str("  （正文没有可引用的数字，跳过这一条）\n\n");
+        for (title, source) in &headlines {
+            output.push_str(&format!("  · {title}\n"));
+            output.push_str(&format!("    出处：{source}\n"));
+        }
+        output.push('\n');
     }
+
+    // ── 钩子 1：正文里真实出现的数字 ──
+    push_hook_block(
+        &mut output,
+        "▎数字钩（只取正文里真实出现的数字）",
+        "（正文没有可引用的数字，跳过这一条）",
+        &number_hook,
+        "正文里信息量最大的数字：",
+    );
 
     // ── 钩子 2：正文里的反差句 ──
-    output.push_str("▎反差钩（正文原句，不造「这不是 X 而是 Y」的壳）\n");
-    if let Some(c) = &contrast_hook {
-        output.push_str(&format!("  {}\n", c.hook));
-        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
-    } else {
-        output.push_str("  （正文没有反差句，跳过这一条）\n\n");
-    }
+    push_hook_block(
+        &mut output,
+        "▎反差钩（正文原句，不造「这不是 X 而是 Y」的壳）",
+        "（正文没有反差句，跳过这一条）",
+        &contrast_hook,
+        "",
+    );
 
     // ── 钩子 3：正文里的具体场景 ──
-    output.push_str("▎场景钩（正文里「我」真实做过的一件事）\n");
-    if let Some(c) = &scene_hook {
-        output.push_str(&format!("  {}\n", c.hook));
-        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
-    } else {
-        output.push_str("  （正文没有具体场景，跳过这一条）\n\n");
-    }
+    push_hook_block(
+        &mut output,
+        "▎场景钩（正文里「我」真实做过的一件事）",
+        "（正文没有具体场景，跳过这一条）",
+        &scene_hook,
+        "",
+    );
 
     // ── 钩子 4：小标题里的具体对象 ──
-    output.push_str("▎对象钩（来自小标题 + 它后面的第一句）\n");
-    if let Some(c) = &h2_hook {
-        output.push_str(&format!("  {}\n", c.hook));
-        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
-    } else {
-        output.push_str("  （正文没有小标题，跳过这一条）\n\n");
-    }
+    push_hook_block(
+        &mut output,
+        "▎对象钩（来自小标题 + 它后面的第一句）",
+        "（正文没有小标题，跳过这一条）",
+        &h2_hook,
+        "",
+    );
 
     // ── 当前标题体检：把「假」和「空」当场指出来 ──
     output.push_str("────────────────────────────────────────\n");
@@ -124,19 +138,42 @@ pub fn suggest_titles(
     output.push('\n');
 
     // ── trending references（只作参考，不参与拼标题）──
-    if !top_trends.is_empty() {
-        output.push_str("trending on this platform (for reference only):\n");
-        for (i, t) in top_trends.iter().take(top).enumerate() {
-            output.push_str(&format!(
-                "  {}. {} (score={})\n",
-                i + 1,
-                t.title,
-                t.engagement_score()
-            ));
-        }
-    }
+    push_trending(&mut output, &top_trends, top);
 
     Ok(output.trim_end().to_owned())
+}
+
+/// 写出一段钩子小节：有候选就印文案与出处，没有就印一句跳过原因。
+fn push_hook_block(
+    output: &mut String,
+    label: &str,
+    empty_note: &str,
+    candidate: &Option<TopicCandidate>,
+    lead: &str,
+) {
+    output.push_str(label);
+    if let Some(c) = candidate {
+        output.push_str(&format!("  {lead}{}\n", c.hook));
+        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+    } else {
+        output.push_str(&format!("  {empty_note}\n\n"));
+    }
+}
+
+/// 写出现平台热度参考列表（只作参考，不参与拼标题）。
+fn push_trending(output: &mut String, top_trends: &[&TrendSample], top: usize) {
+    if top_trends.is_empty() {
+        return;
+    }
+    output.push_str("trending on this platform (for reference only):\n");
+    for (i, t) in top_trends.iter().take(top).enumerate() {
+        output.push_str(&format!(
+            "  {}. {} (score={})\n",
+            i + 1,
+            t.title,
+            t.engagement_score()
+        ));
+    }
 }
 
 /// 把一处钩子（文案 + 出处）转成带证据的候选，经守卫后才允许进入输出。
@@ -155,6 +192,128 @@ fn grounded_hook(source: &'static str, raw: Option<(String, String)>) -> Option<
     );
     let receipt = TopicReceipt::from_candidates(vec![candidate], CostGuard::free());
     receipt.candidates.into_iter().next()
+}
+
+/// 从正文里挑「一句话就说清了什么项目出了什么事」的现成句子，当成品标题候选。
+///
+/// 判据：一句话里同时有【具体对象】（软件/按钮/磁盘…）和【发生了什么】
+/// （却/其实/成了/伪装成…引出的反差结果），并且本身是普通人能读的。
+/// 只做剥离章节号、markdown 记号，不改写、不拼装、不补数字——
+/// 每条都标出处，读者能回到正文逐字核对。
+fn build_one_line_titles(body: &str) -> Vec<(String, String)> {
+    // 引出了「出了什么事」的词：反差或结果
+    const TURN: [&str; 9] = [
+        "却",
+        "但",
+        "其实",
+        "成了",
+        "变成",
+        "伪装成",
+        "被当成",
+        "读出",
+        "漏",
+    ];
+    // 能想象出来的具体对象
+    const OBJECT: [&str; 16] = [
+        "按钮", "页面", "软件", "磁盘", "报告", "索引", "文件", "日志", "分数", "测试", "账单",
+        "简历", "体检", "用户", "代码", "数据",
+    ];
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, line) in body.lines().enumerate() {
+        let t = line.trim();
+        // 各级 markdown 标题（# / ## / ###）都剥掉记号，候选不能带 # 或「8.」
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        let is_heading = hashes > 0 && t.as_bytes().get(hashes) == Some(&b' ');
+        let text = if is_heading { t[hashes..].trim() } else { t };
+        if text.is_empty() || text.starts_with('>') || text.starts_with('-') {
+            continue;
+        }
+        let text = strip_section_no(text);
+        let len = text.chars().count();
+        if !(10..=38).contains(&len) {
+            continue;
+        }
+        if !TURN.iter().any(|w| text.contains(w)) || !OBJECT.iter().any(|w| text.contains(w)) {
+            continue;
+        }
+        // 这句本身要能当标题：有具体锚点、没有空壳和情绪词
+        if !title_has_concrete_anchor(text) {
+            continue;
+        }
+        let clean: String = text
+            .chars()
+            .filter(|c| *c != '*' && *c != '`' && *c != '：')
+            .collect();
+        if audit_shell_and_emotion(&clean) {
+            continue;
+        }
+        // 候选也要过「看得懂」这关：带圈内词又没配普通人场景的，不推荐给大众看
+        if title_is_jargony(&clean) {
+            continue;
+        }
+        if out.iter().any(|(title, _)| title == &clean) {
+            continue;
+        }
+        let source = if is_heading {
+            format!("小标题「{text}」")
+        } else {
+            format!("正文第 {} 行：{text}", i + 1)
+        };
+        out.push((clean, source));
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// 标题是否含空壳或情绪先行词（供生成与体检共用）。
+fn audit_shell_and_emotion(title: &str) -> bool {
+    const BAD: [&str; 12] = [
+        "总是",
+        "致所有",
+        "致每一个",
+        "的真相",
+        "这里有答案",
+        "你一定",
+        "骗你",
+        "惊呆",
+        "震惊",
+        "竟然",
+        "居然",
+        "吓一跳",
+    ];
+    BAD.iter().any(|w| title.contains(w))
+}
+
+/// 圈内词列表——生成候选和体检共用，避免两套标准打架。
+const JARGON: [&str; 19] = [
+    "CI",
+    "DSL",
+    "AST",
+    "IR",
+    "GC",
+    "API",
+    "SDK",
+    "PR",
+    "RPC",
+    "PID",
+    "绿勾",
+    "红勾",
+    "全绿",
+    "全红",
+    "灰度",
+    "埋点",
+    "占位符",
+    "镜像",
+    "闭包",
+];
+
+/// 标题是否"圈内词自己撑着"：有圈内词、又没配普通人能代入的场景。
+/// 配了场景（如「CI 全绿，按钮却按不动」）就不算——读者能想象出后果。
+fn title_is_jargony(title: &str) -> bool {
+    let hit = JARGON.iter().any(|w| title.contains(w));
+    hit && !title_has_plain_scene(title)
 }
 
 /// Pull out numbers that actually appear in the body, together with the unit
@@ -438,36 +597,29 @@ fn audit_current_title(title: &str, body: &str) -> Vec<String> {
             ));
         }
     }
+    // 一句话说清：问句式把问题抛给读者，没把「出了什么事」写出来。
+    // 「为什么 / 怎么 / 吗 / ？」都不算——读者要的是陈述，不是谜题。
+    let is_question = title.contains('？')
+        || title.contains('?')
+        || ["为什么", "怎么", "吗", "呢"]
+            .iter()
+            .any(|w| title.contains(w));
+    if is_question {
+        notes.push(
+            "问句式标题没把事说清：读者要点进去才知道答案；\
+             改成陈述句，直接写出「什么项目出了什么事」"
+                .to_owned(),
+        );
+    }
     // 看得懂：标题里的行话要在正文里能被还原成普通人认识的事。
     // 不一律禁止技术词——技术号的读者本来就懂；只报「正文也没给出可理解场景」的那些。
-    let jargon = [
-        "CI",
-        "DSL",
-        "AST",
-        "IR",
-        "GC",
-        "API",
-        "SDK",
-        "PR",
-        "RPC",
-        "PID",
-        "绿勾",
-        "红勾",
-        "全绿",
-        "全红",
-        "灰度",
-        "埋点",
-        "占位符",
-        "镜像",
-        "闭包",
-    ];
-    let hit: Vec<&str> = jargon
+    let hit: Vec<&str> = JARGON
         .iter()
         .copied()
         .filter(|w| title.contains(w))
         .collect();
     // 豁免只看标题本身：读者在信息流里只看到标题，不会点进正文再看解释。
-    if !hit.is_empty() && !title_has_plain_scene(title) {
+    if title_is_jargony(title) {
         notes.push(format!(
             "看不懂：「{}」是圈内说法，标题本身也没给出普通人能代入的场景；\
              换成它解决的那件事（例：「检查全过了，软件却是坏的」）",
@@ -794,6 +946,101 @@ mod tests {
             "我盯着那个 ok 看了几秒",
         );
         assert!(!real.iter().any(|n| n.contains("空壳句式")));
+    }
+
+    #[test]
+    fn build_one_line_titles_picks_sentences_with_object_and_outcome() {
+        let body = "## 三、一种「假红」：磁盘满，伪装成编译失败\n\
+                    ## 八、单测、CI、无障碍全绿，按钮却按不动\n\
+                    磁盘只剩 1.5G，编译器却报成代码写错了\n";
+        let titles = build_one_line_titles(body);
+        assert!(
+            titles
+                .iter()
+                .any(|(t, _)| t.contains("磁盘") && t.contains("伪装成")),
+            "小标题里「磁盘 + 伪装成编译失败」是一句话标题：什么出了什么事"
+        );
+        assert!(
+            titles
+                .iter()
+                .any(|(t, _)| t.contains("按钮") && t.contains("按不动")),
+            "「按钮 + 按不动」有具体对象和后果"
+        );
+        assert!(
+            titles
+                .iter()
+                .all(|(_, src)| src.contains("小标题") || src.contains("正文第")),
+            "每条候选都要能回到正文核对"
+        );
+    }
+
+    #[test]
+    fn build_one_line_titles_rejects_vague_and_emotional_lines() {
+        let body = "## 一、致每一个还在坚持的人\n\
+                    ## 二、你的门禁在骗你\n\
+                    检查全过了，问题却漏了\n";
+        let titles = build_one_line_titles(body);
+        assert!(
+            titles.is_empty(),
+            "空壳、情绪、没具体对象的句子不能当成品标题"
+        );
+    }
+
+    #[test]
+    fn build_one_line_titles_strips_marks_and_rejects_bare_jargon() {
+        let body = "### 8. 单测、CI、无障碍全绿，按钮却按不动\n\
+                    一种「假红」：磁盘满，伪装成编译失败\n";
+        let titles = build_one_line_titles(body);
+        assert!(
+            titles
+                .iter()
+                .all(|(t, _)| !t.contains('#') && !t.contains("8.") && !t.contains('：')),
+            "候选不能带 markdown 记号或章节号"
+        );
+        assert!(
+            titles
+                .iter()
+                .any(|(t, _)| t.contains("磁盘") && t.contains("编译失败")),
+            "「磁盘满伪装成编译失败」是看得懂的一句话说清"
+        );
+        // 配了普通人场景（按钮按不动）的，圈内词不误伤；
+        // 裸圈内词（只有 CI/全绿/一致）则不能当大众标题候选。
+        assert!(
+            title_is_jargony("CI 全绿，380/380 一致"),
+            "纯圈内词该被判为看不懂"
+        );
+        assert!(
+            !title_is_jargony("CI 全绿，按钮却按不动"),
+            "配了「按钮按不动」场景就不算看不懂"
+        );
+    }
+
+    #[test]
+    fn audit_flags_question_title_that_hides_the_outcome() {
+        let notes = audit_current_title(
+            "检查全过了，为什么问题还是漏了？",
+            "九次检查全说通过，软件其实全是坏的",
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("问句式")),
+            "问句把答案藏进正文，标题没说清出了什么事"
+        );
+    }
+
+    #[test]
+    fn audit_accepts_plain_statement_title() {
+        let notes = audit_current_title(
+            "九次检查全说通过，软件其实全是坏的",
+            "九次检查全说通过，软件其实全是坏的",
+        );
+        assert!(
+            !notes.iter().any(|n| n.contains("问句式")),
+            "陈述句把事说清了，不该被当成问句"
+        );
+        assert!(
+            !notes.iter().any(|n| n.contains("看不懂")),
+            "只用大白话，不该报看不懂"
+        );
     }
 
     #[test]
