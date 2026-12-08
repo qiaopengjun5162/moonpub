@@ -370,6 +370,48 @@ fn title_numbers(s: &str) -> Vec<String> {
 
 /// Flag empty cliches and numbers that cannot be found in the article.
 /// This is the part the old generator never did — it invented numbers freely.
+/// 标题里有没有普通人能代入的场景词。
+/// 只看标题——读者在信息流里不会点进正文再去理解标题。
+/// 有这些词就说明技术词配了具体场景（如「CI 全绿，用户却打不开页面」），不误伤。
+fn title_has_plain_scene(title: &str) -> bool {
+    const SCENE: [&str; 10] = [
+        "用户",
+        "页面",
+        "按钮",
+        "点击",
+        "软件",
+        "网页",
+        "打开",
+        "看到",
+        "打不开",
+        "按不动",
+    ];
+    SCENE.iter().any(|w| title.contains(w))
+}
+
+/// 标题是否把具体的人或具体动作摆进去了。
+/// 「为什么/怎么/吗/？」都不算——「检查都显示通过，为什么问题还是漏了？」是问句，
+/// 但没有具体对象，读者照样看不出讲什么。疑问句救不了一个泛标题。
+fn is_reader_facing(title: &str) -> bool {
+    const MARKERS: [&str; 6] = ["你", "我", "能不能", "该不该", "别再", "还在"];
+    MARKERS.iter().any(|m| title.contains(m))
+}
+
+/// 标题里有没有一个具体对象或具体数字（读者一眼能看出「讲的是哪件事」）。
+fn title_has_concrete_anchor(title: &str) -> bool {
+    if !title_numbers(title).is_empty() {
+        return true;
+    }
+    // 这些词本身指向一件可想象的事，而非抽象判断
+    // 注意：「检查」「问题」「结果」这类泛词不算锚点——
+    // 「检查都显示通过，为什么问题还是漏了？」正因为全是这种词才看不出讲什么。
+    const CONCRETE: [&str; 15] = [
+        "按钮", "页面", "报告", "软件", "测试", "磁盘", "日志", "分数", "论文", "仓库", "文件",
+        "命令", "简历", "体检", "账单",
+    ];
+    CONCRETE.iter().any(|w| title.contains(w))
+}
+
 fn audit_current_title(title: &str, body: &str) -> Vec<String> {
     let mut notes = Vec::new();
     if title.is_empty() {
@@ -395,6 +437,50 @@ fn audit_current_title(title: &str, body: &str) -> Vec<String> {
                 "情绪先行「{word}」：钩子靠情绪撑，不靠正文里的事；换成具体的场景或数字"
             ));
         }
+    }
+    // 看得懂：标题里的行话要在正文里能被还原成普通人认识的事。
+    // 不一律禁止技术词——技术号的读者本来就懂；只报「正文也没给出可理解场景」的那些。
+    let jargon = [
+        "CI",
+        "DSL",
+        "AST",
+        "IR",
+        "GC",
+        "API",
+        "SDK",
+        "PR",
+        "RPC",
+        "PID",
+        "绿勾",
+        "红勾",
+        "全绿",
+        "全红",
+        "灰度",
+        "埋点",
+        "占位符",
+        "镜像",
+        "闭包",
+    ];
+    let hit: Vec<&str> = jargon
+        .iter()
+        .copied()
+        .filter(|w| title.contains(w))
+        .collect();
+    // 豁免只看标题本身：读者在信息流里只看到标题，不会点进正文再看解释。
+    if !hit.is_empty() && !title_has_plain_scene(title) {
+        notes.push(format!(
+            "看不懂：「{}」是圈内说法，标题本身也没给出普通人能代入的场景；\
+             换成它解决的那件事（例：「检查全过了，软件却是坏的」）",
+            hit.join("、")
+        ));
+    }
+    // 读者视角：一眼看不出「讲的是什么事 / 跟我有什么关系」。
+    if !is_reader_facing(title) && !title_has_concrete_anchor(title) {
+        notes.push(
+            "看不出讲什么：标题没有具体对象，也没落到读者的处境；\
+             把正文里那件具体的事摆进标题（参见「场景钩」「对象钩」）"
+                .to_owned(),
+        );
     }
     for num in title_numbers(title) {
         if !body.contains(&num) {
@@ -708,6 +794,61 @@ mod tests {
             "我盯着那个 ok 看了几秒",
         );
         assert!(!real.iter().any(|n| n.contains("空壳句式")));
+    }
+
+    #[test]
+    fn audit_flags_jargon_when_body_gives_no_plain_scene() {
+        // 标题是行话，正文也全是行话 → 普通人看不懂
+        let notes = audit_current_title(
+            "满屏绿勾的 CI，为什么还有 120 行点不开",
+            "第一行 ok deny，第二行 380/380 一致，第三行 verdict() 返回 fail",
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("看不懂")),
+            "标题靠 CI/绿勾这些圈内词，正文没还原成日常场景"
+        );
+    }
+
+    #[test]
+    fn audit_does_not_flag_jargon_when_title_has_scene() {
+        // 技术号：标题本身就配了用户能懂的场景 → 不误伤
+        let notes = audit_current_title("CI 全绿，用户却打不开页面", "正文任意");
+        assert!(
+            !notes.iter().any(|n| n.contains("看不懂")),
+            "标题里有「用户/页面」场景，技术词不该被当成看不懂"
+        );
+        // 反过来：正文解释得再清楚，标题没场景也照样报
+        let body = "用户打开页面，点击按钮没反应，检查报告看到错误";
+        let notes = audit_current_title("满屏绿勾的 CI", body);
+        assert!(
+            notes.iter().any(|n| n.contains("看不懂")),
+            "读者只看标题，正文解释不能替标题免罚"
+        );
+    }
+
+    #[test]
+    fn audit_flags_vague_titles_without_concrete_anchor() {
+        // 上一版我给的标题：抽象到看不出讲哪件事
+        let notes = audit_current_title(
+            "检查都显示通过，为什么问题还是漏了？",
+            "第一行 ok deny，第二行 380/380 一致",
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("看不出讲什么")),
+            "「检查/问题/漏了」太泛，读者不知道具体是哪件事"
+        );
+    }
+
+    #[test]
+    fn audit_accepts_concrete_scene_title() {
+        let notes = audit_current_title(
+            "检查全过了，软件却是坏的：九个真实事故",
+            "一行日志写着 ok，其实它说的是没超时",
+        );
+        assert!(
+            !notes.iter().any(|n| n.contains("看不出讲什么")),
+            "有具体对象+具体数字，读者一眼知道讲什么"
+        );
     }
 
     #[test]
