@@ -115,6 +115,7 @@ fn square_section(
     article_path: &Path,
     front: &crate::article::Frontmatter,
     texts: &CoverTexts,
+    cfg: &Config,
     screenshot: bool,
 ) -> Result<String, AppError> {
     let short_title = front
@@ -132,7 +133,7 @@ fn square_section(
         article_path,
         &short_title,
         &texts.author,
-        front.cover_tag.as_deref(),
+        cover::resolve_cover_tag(front, cfg.brand.cover_tag.as_deref()),
     )?;
     section.push_str(&format!(
         "\n  square html: {}",
@@ -173,16 +174,15 @@ pub(crate) fn run_cover_command(
     if let Some(name) = cover::unknown_requested_style(command.style, &front) {
         return Err(cover::unknown_style_error(name));
     }
-    let (_, style) = cover::resolve_style(command.style, &front);
+    let brand_default = cfg.brand.cover_style.as_deref();
+    let (style_name, style) =
+        cover::resolve_style_with_default(command.style, &front, brand_default);
     // 没点名封面风格时，`theme` 会顺带决定封面；两套名字只是部分重合，
     // 落在封面风格表之外就回落到 `editorial`（暖米褐）。这条提示只在
     // 「用户没选、封面却变黄」时出现，显式 `--style warm` 不啰嗦。
     if let Some(hint) = cover::implicit_yellow_hint(
-        cover::style_origin(command.style, &front),
-        command
-            .style
-            .or(front.theme.as_deref())
-            .unwrap_or("editorial"),
+        cover::style_origin_with_default(command.style, &front, brand_default),
+        style_name,
         style,
     ) {
         eprintln!("{hint}");
@@ -226,6 +226,7 @@ pub(crate) fn run_cover_command(
                 &article_path,
                 &front,
                 &texts,
+                cfg,
                 command.screenshot,
             )?);
         }
@@ -238,7 +239,7 @@ pub(crate) fn run_cover_command(
         &texts.subtitle,
         &texts.author,
         style,
-        front.cover_tag.as_deref(),
+        cover::resolve_cover_tag(&front, cfg.brand.cover_tag.as_deref()),
     )?;
 
     let mut result = format!(
@@ -262,6 +263,7 @@ pub(crate) fn run_cover_command(
             &article_path,
             &front,
             &texts,
+            cfg,
             command.screenshot,
         )?);
     }
@@ -298,7 +300,7 @@ pub(crate) fn run_cover_gallery_command(
         title: &texts.title,
         subtitle: &texts.subtitle,
         author: &texts.author,
-        tag: front.cover_tag.as_deref(),
+        tag: cover::resolve_cover_tag(&front, cfg.brand.cover_tag.as_deref()),
         styles: &styles,
         cols,
     })?;

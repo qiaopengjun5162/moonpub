@@ -120,19 +120,26 @@ pub enum StyleOrigin {
     Frontmatter,
     /// frontmatter `theme`：那是**正文**主题，不是封面风格，两者同名纯属巧合。
     Theme,
+    /// 配置 `[brand].cover_style`：作者配过一次，文章里没重复写。
+    Brand,
     /// 什么都没设，落到默认值 `editorial`。
     Default,
 }
 
-/// 解析封面风格**来自哪里**。与 [`resolve_style`] 用同一条优先级链，
-/// 否则「解析出的风格」和「以为的来源」会对不上（提示就会张冠李戴）。
-pub fn style_origin(cli_style: Option<&str>, front: &crate::article::Frontmatter) -> StyleOrigin {
+/// 同 [`style_origin`]，但把 `[brand].cover_style` 也纳入优先级链。
+pub fn style_origin_with_default(
+    cli_style: Option<&str>,
+    front: &crate::article::Frontmatter,
+    brand_default: Option<&str>,
+) -> StyleOrigin {
     if cli_style.is_some() {
         StyleOrigin::Cli
     } else if front.cover_style.is_some() {
         StyleOrigin::Frontmatter
     } else if front.theme.is_some() {
         StyleOrigin::Theme
+    } else if brand_default.is_some() {
+        StyleOrigin::Brand
     } else {
         StyleOrigin::Default
     }
@@ -245,21 +252,42 @@ fn style_lookup(name: &str) -> Option<CoverStyle> {
     Some(style)
 }
 
-/// 命令行 `--style` > frontmatter `cover_style` > frontmatter `theme` > `editorial`。
+/// 命令行 `--style` > frontmatter `cover_style` > frontmatter `theme` >
+/// `[brand].cover_style` > `editorial`。
 ///
 /// `cover` 与 `ship` 必须共用这一条链：两条命令各写一套回退顺序时，同一篇文章
 /// 会被渲染成两种风格的封面，而用户看不出是哪条命令「赢」了。`theme` 留在链上
 /// 是历史行为（`theme: geek-black` 的文章本来就把正文主题当封面风格），
 /// `cover_style` 则是给「正文用 notebook、封面要 swiss」这类搭配留的独立旋钮。
-pub fn resolve_style<'a>(
+///
+/// `editorial` 在 `YELLOWISH_STYLES` 里（暖米褐底），所以「Brand 默认」的核心价值
+/// 是让作者配一次 `geek-black` 之后，忘记写 `cover_style` 的文章也不再静默变黄。
+/// 已有的 `theme` 优先级保持不变——历史文章靠它选封面，不能突然被 brand 覆盖。
+pub fn resolve_style_with_default<'a>(
     cli_style: Option<&'a str>,
     front: &'a crate::article::Frontmatter,
+    brand_default: Option<&'a str>,
 ) -> (&'a str, CoverStyle) {
     let name = cli_style
         .or(front.cover_style.as_deref())
         .or(front.theme.as_deref())
+        .or(brand_default)
         .unwrap_or("editorial");
     (name, style_from_name(Some(name)))
+}
+
+/// 封面分类小标：frontmatter `cover_tag` 优先，没写就用 `[brand].cover_tag`。
+/// 与 `cover_style` 同一套「配一次、全站生效」逻辑，避免每篇重复写。
+/// 只传值（`brand_tag`）而非 `Config`，让 cover 层不必反向依赖配置层。
+pub fn resolve_cover_tag<'a>(
+    front: &'a crate::article::Frontmatter,
+    brand_tag: Option<&'a str>,
+) -> Option<&'a str> {
+    front
+        .cover_tag
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(brand_tag)
 }
 
 /// 封面副标题。`cover_subtitle` 是逐篇覆盖，缺省回落到 `digest`——
@@ -588,6 +616,64 @@ mod tests {
     use crate::test_helpers::temp_root;
 
     #[test]
+    fn brand_default_is_used_only_after_article_level_sources() {
+        let front = crate::article::Frontmatter::default();
+        // 没有任何文章级来源时用 brand。
+        assert_eq!(
+            resolve_style_with_default(None, &front, Some("geek-black")).0,
+            "geek-black"
+        );
+        // theme 是历史来源，优先于 brand。
+        let front = crate::article::parse_frontmatter("---\ntheme: blueprint\n---\n");
+        assert_eq!(
+            resolve_style_with_default(None, &front, Some("geek-black")).0,
+            "blueprint"
+        );
+        // cover_style 比 theme 更专属。
+        let front =
+            crate::article::parse_frontmatter("---\ntheme: blueprint\ncover_style: swiss\n---\n");
+        assert_eq!(
+            resolve_style_with_default(None, &front, Some("geek-black")).0,
+            "swiss"
+        );
+        // 命令行最高。
+        assert_eq!(
+            resolve_style_with_default(Some("noir"), &front, Some("geek-black")).0,
+            "noir"
+        );
+    }
+
+    #[test]
+    fn brand_default_resolves_to_a_non_yellow_cover() {
+        let front = crate::article::Frontmatter::default();
+        let (_, style) = resolve_style_with_default(None, &front, Some("geek-black"));
+        assert!(!style_is_yellowish(style));
+        // 什么都没配仍是旧的 editorial 行为（有 yellow hint 提醒）。
+        let (name, style) = resolve_style_with_default(None, &front, None);
+        assert_eq!(name, "editorial");
+        assert!(style_is_yellowish(style));
+    }
+
+    #[test]
+    fn brand_origin_does_not_trigger_yellow_hint() {
+        let front = crate::article::Frontmatter::default();
+        let origin = style_origin_with_default(None, &front, Some("warm"));
+        assert_eq!(origin, StyleOrigin::Brand);
+        // 作者自己在 [brand] 里配了 warm，跟显式 --style warm 一样不啰嗦。
+        assert_eq!(implicit_yellow_hint(origin, "warm", CoverStyle::Warm), None);
+    }
+
+    #[test]
+    fn cover_tag_prefers_frontmatter_then_brand() {
+        let front = crate::article::Frontmatter::default();
+        assert_eq!(resolve_cover_tag(&front, Some("BRAND")), Some("BRAND"));
+        let front = crate::article::parse_frontmatter("---\ncover_tag: ARTICLE\n---\n");
+        assert_eq!(resolve_cover_tag(&front, Some("BRAND")), Some("ARTICLE"));
+        let front = crate::article::parse_frontmatter("---\ncover_tag: \"  \"\n---\n");
+        assert_eq!(resolve_cover_tag(&front, Some("BRAND")), Some("BRAND"));
+    }
+
+    #[test]
     fn css_url_string_escapes_quote_that_could_close_url() {
         // 单引号闭合 url('...') 后可注入任意 CSS；必须转成字面 \'。
         assert_eq!(escape_css_url_string("a'b"), r"a\'b");
@@ -817,22 +903,34 @@ mod tests {
     #[test]
     fn style_origin_matches_the_resolution_chain() {
         let both = front_with(Some("notebook"), Some("swiss"));
-        assert_eq!(style_origin(Some("noir"), &both), StyleOrigin::Cli);
-        assert_eq!(style_origin(None, &both), StyleOrigin::Frontmatter);
+        assert_eq!(
+            style_origin_with_default(Some("noir"), &both, None),
+            StyleOrigin::Cli
+        );
+        assert_eq!(
+            style_origin_with_default(None, &both, None),
+            StyleOrigin::Frontmatter
+        );
 
         let theme_only = front_with(Some("notebook"), None);
-        assert_eq!(style_origin(None, &theme_only), StyleOrigin::Theme);
+        assert_eq!(
+            style_origin_with_default(None, &theme_only, None),
+            StyleOrigin::Theme
+        );
 
         let none_at_all = front_with(None, None);
-        assert_eq!(style_origin(None, &none_at_all), StyleOrigin::Default);
+        assert_eq!(
+            style_origin_with_default(None, &none_at_all, None),
+            StyleOrigin::Default
+        );
     }
 
     #[test]
     fn yellow_hint_only_fires_when_the_user_did_not_pick_a_style() {
         // ① 设了正文主题、主题不是封面风格 → 静默回落到 editorial，要提示。
         let front = front_with(Some("notebook"), None);
-        let (name, style) = resolve_style(None, &front);
-        let hint = implicit_yellow_hint(style_origin(None, &front), name, style)
+        let (name, style) = resolve_style_with_default(None, &front, None);
+        let hint = implicit_yellow_hint(style_origin_with_default(None, &front, None), name, style)
             .expect("隐式回退到暖米褐必须提示");
         assert!(hint.contains("偏黄"), "{hint}");
         assert!(
@@ -846,8 +944,8 @@ mod tests {
 
         // ② 什么都没设 → 默认 editorial，同样要提示（文案不同）。
         let bare = front_with(None, None);
-        let (name, style) = resolve_style(None, &bare);
-        let hint = implicit_yellow_hint(style_origin(None, &bare), name, style)
+        let (name, style) = resolve_style_with_default(None, &bare, None);
+        let hint = implicit_yellow_hint(style_origin_with_default(None, &bare, None), name, style)
             .expect("默认 editorial 必须提示");
         assert!(hint.contains("默认"), "{hint}");
 
@@ -866,27 +964,36 @@ mod tests {
         );
         // ⑤ 主题映射到非黄封面风格（geek-black 两边同名）时不该有提示。
         let geek = front_with(Some("geek-black"), None);
-        let (name, style) = resolve_style(None, &geek);
-        assert!(implicit_yellow_hint(style_origin(None, &geek), name, style).is_none());
+        let (name, style) = resolve_style_with_default(None, &geek, None);
+        assert!(
+            implicit_yellow_hint(style_origin_with_default(None, &geek, None), name, style)
+                .is_none()
+        );
     }
 
     #[test]
     fn resolve_style_prefers_cli_then_cover_style_then_theme() {
         let front = front_with(Some("notebook"), Some("swiss"));
-        assert_eq!(resolve_style(Some("noir"), &front).0, "noir");
+        assert_eq!(
+            resolve_style_with_default(Some("noir"), &front, None).0,
+            "noir"
+        );
         // 正文用 notebook、封面用 swiss 是合法搭配：cover_style 要压过 theme。
-        assert_eq!(resolve_style(None, &front), ("swiss", CoverStyle::Swiss));
+        assert_eq!(
+            resolve_style_with_default(None, &front, None),
+            ("swiss", CoverStyle::Swiss)
+        );
 
         // 没有 cover_style 时沿用 theme（历史行为：theme: geek-black 也决定封面）。
         let theme_only = front_with(Some("geek-black"), None);
         assert_eq!(
-            resolve_style(None, &theme_only),
+            resolve_style_with_default(None, &theme_only, None),
             ("geek-black", CoverStyle::GeekBlack)
         );
 
         let none_at_all = front_with(None, None);
         assert_eq!(
-            resolve_style(None, &none_at_all),
+            resolve_style_with_default(None, &none_at_all, None),
             ("editorial", CoverStyle::Editorial)
         );
     }
@@ -982,7 +1089,7 @@ mod tests {
         let front = crate::article::parse_frontmatter(
             "---\ncover_style: swiss\ntheme: notebook\ndigest: 摘要\n---\n",
         );
-        let (name, style) = resolve_style(None, &front);
+        let (name, style) = resolve_style_with_default(None, &front, None);
 
         assert_eq!(name, "swiss");
         assert_eq!(style, CoverStyle::Swiss);

@@ -89,6 +89,12 @@ appid = "wx..."
 author = "你的公众号作者名"
 theme = "geek"        # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
 
+[brand]
+# 可选：全站默认封面风格。文章没写 cover_style / theme 时用，避免静默落到偏黄的 editorial
+cover_style = "geek-black"
+# 可选：封面分类小标，文章可用 frontmatter cover_tag 覆盖
+# cover_tag = ""
+
 [blog]
 # 如果没有博客，删掉这几行即可
 kind = "zola"
@@ -364,6 +370,15 @@ moonpub ship article.md --style gradient   # 紫粉渐变
 ```yaml
 cover: /path/to/your-image.png
 ```
+
+**不想每篇都写封面风格**：在 `moonpub.toml` 的 `[brand]` 里配一次 `cover_style`，
+之后所有没写 `cover_style` / `theme` 的文章都用它。优先级是
+`--style` > frontmatter `cover_style` > frontmatter `theme` > `[brand].cover_style` > `editorial`。
+建议配一个非黄风格（如 `geek-black`），否则最后的 `editorial` 是暖米褐底、在禁用色系里。
+`[brand].cover_tag` 同理是封面分类小标的全站默认值，frontmatter `cover_tag` 可覆盖。
+
+`moonpub cover article.md --square --screenshot` 会额外出一张 1080×1080 分享方卡，
+标题取 frontmatter `cover_title`；字数（4–10 字）、句读标点、疑问式开头会提示但不拦生成。
 
 ---
 

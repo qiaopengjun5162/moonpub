@@ -14,6 +14,20 @@ const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint 
 /// 写进这里就是承诺一条走不通的路。
 pub const COOKIE_AUTH_COMMANDS: &[&str] = &["push", "ship", "delete-draft"];
 
+/// `[brand]`：跨文章共享的封面偏好，避免每篇 frontmatter 重复交代。
+///
+/// 只放**当前没有别处归属**的偏好：`wechat.author` / `[wechat].theme` 已有自己的
+/// 语义，再在 brand 里放一份同名字段会造成两份真源漂移。`cover_style` 是真正的
+/// 缺口——没有它时每篇都得写，否则落到踩禁用黄名单的 `editorial`。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BrandConfig {
+    /// 默认封面风格名；`cover` / `ship` 在 `--style`、frontmatter `cover_style`、
+    /// frontmatter `theme` 都没给时用它，最后才回落 `editorial`。
+    pub cover_style: Option<String>,
+    /// 封面的分类小标（不写则不显示）。
+    pub cover_tag: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     pub articles_root: Option<PathBuf>,
@@ -36,6 +50,7 @@ pub struct Config {
     pub ai_provider: Option<String>,
     pub ai_model: Option<String>,
     pub ai_api_key: Option<String>,
+    pub brand: BrandConfig,
 }
 
 impl Config {
@@ -56,6 +71,11 @@ impl Config {
             if let Some((key, value)) = split_toml_pair(line) {
                 let value = unescape_toml_string(value);
                 match section {
+                    "brand" => match key {
+                        "cover_style" => cfg.brand.cover_style = Some(value),
+                        "cover_tag" => cfg.brand.cover_tag = Some(value),
+                        _ => {}
+                    },
                     "articles" if key == "root" => {
                         cfg.articles_root = Some(PathBuf::from(value));
                     }
@@ -246,6 +266,12 @@ root = "/path/to/blog"
 # 导出到 Zola 时写进 frontmatter 的分类；不填就不写分类（不会替你猜一个）
 # category = "随笔"
 
+[brand]
+# 默认封面风格：文章没写 cover_style / theme 时用，避免静默落到偏黄的 editorial
+# cover_style = "geek-black"
+# 封面分类小标（可选），文章可用 frontmatter cover_tag 覆盖
+# cover_tag = ""
+
 [template]
 name = ""
 
@@ -285,6 +311,12 @@ qrcode_note = "请先关注我的微信公众号，再长按下方二维码入�
 follow_image = ""
 follow_text = ""
 divider = "— · —"
+
+[brand]
+# 默认封面风格：文章没写 cover_style / theme 时用，避免静默落到偏黄的 editorial
+# cover_style = "geek-black"
+# 封面分类小标（可选），文章可用 frontmatter cover_tag 覆盖
+# cover_tag = ""
 
 [template]
 name = ""
@@ -377,6 +409,31 @@ appid = "wx123"
         let cfg = Config::from_toml(toml);
         assert_eq!(cfg.articles_root, Some(PathBuf::from("/my/vault")));
         assert_eq!(cfg.wechat_appid.as_deref(), Some("wx123"));
+    }
+
+    #[test]
+    fn config_parses_brand_cover_preferences() {
+        let toml = r#"
+[brand]
+cover_style = "geek-black"
+cover_tag = "SOLANA · WEB3"
+
+[wechat]
+theme = "mist"
+"#;
+        let cfg = Config::from_toml(toml);
+        assert_eq!(cfg.brand.cover_style.as_deref(), Some("geek-black"));
+        assert_eq!(cfg.brand.cover_tag.as_deref(), Some("SOLANA · WEB3"));
+        // 不能把 [wechat] 的 theme 当成 brand 封面风格。
+        assert_eq!(cfg.brand.cover_style.as_deref(), Some("geek-black"));
+    }
+
+    #[test]
+    fn sample_config_brand_keys_are_commented_out_and_read_back() {
+        // 自己写出的配置必须能回读；注释掉的示例不能被当成真值。
+        let cfg = Config::from_toml(sample_config());
+        assert_eq!(cfg.brand.cover_style, None);
+        assert_eq!(cfg.brand.cover_tag, None);
     }
 
     #[test]

@@ -74,7 +74,11 @@ pub fn ship_article(
         if let Some(unknown) = cover::unknown_requested_style(style, &front) {
             return Err(cover::unknown_style_error(unknown));
         }
-        let (style_name, parsed_style) = cover::resolve_style(style, &front);
+        // clone 出来：下面 ai_art_cover / html_cover 要可变借用 cfg，
+        // 而 brand_default 的引用会一直活到 style_name 用完之后。
+        let brand_default = cfg.brand.cover_style.clone();
+        let (style_name, parsed_style) =
+            cover::resolve_style_with_default(style, &front, brand_default.as_deref());
         let inputs = CoverInputs {
             art_path,
             md: &md,
@@ -82,7 +86,7 @@ pub fn ship_article(
             author: &author,
             style_name,
             parsed_style,
-            style_origin: cover::style_origin(style, &front),
+            style_origin: cover::style_origin_with_default(style, &front, brand_default.as_deref()),
         };
         if parsed_style == cover::CoverStyle::AiArt {
             ai_art_cover(&inputs, &mut cfg, &mut results)?;
@@ -210,7 +214,7 @@ fn html_cover(
         cover::resolve_subtitle(inputs.front),
         inputs.front.author.as_deref().unwrap_or(inputs.author),
         inputs.parsed_style,
-        inputs.front.cover_tag.as_deref(),
+        cover::resolve_cover_tag(inputs.front, cfg.brand.cover_tag.as_deref()),
     )?;
     results.push(format!(
         "cover:  {} (style={})",
