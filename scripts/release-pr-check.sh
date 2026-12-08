@@ -121,6 +121,16 @@ if [ -n "$extra" ]; then
 fi
 echo "  files: 只改版本元数据 ✓"
 
+# --- 1b. is the verification evidence fresh for the code being released? ---
+# 发版 PR 只改版本元数据，源码哈希不该变；若 evidence.json 与当前源码不匹配，
+# 说明有人改了源码却没重录证据，或证据文件本身被手改过。两种都不能发版。
+if [ -f "$ROOT/scripts/evidence.sh" ]; then
+  if ! "$ROOT/scripts/evidence.sh" check; then
+    echo "FAIL: 验证证据过期。先跑 ./scripts/evidence.sh record 重录，再发版。" >&2
+    exit 1
+  fi
+fi
+
 # --- 2. did CI actually run? ------------------------------------------------
 # Held runs live outside the check rollup, so look at the runs of *this commit*.
 # `--branch` would be wrong here: every release-please PR shares the same head
