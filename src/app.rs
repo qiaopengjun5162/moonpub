@@ -388,6 +388,27 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 )
             }
         }
+        Command::Memoir { dir, name, out } => {
+            let result = crate::memoir::generate_memoir(dir, &options.articles, name, out.clone())?;
+            let mut message = format!(
+                "回忆录「{}」已生成：{}\n  {} 张照片，按年月分组，只记录可确认的事实",
+                name,
+                result.path.display(),
+                result.photos
+            );
+            if !result.skipped.is_empty() {
+                message.push_str(&format!("\n  {} 张已跳过：", result.skipped.len()));
+                for item in &result.skipped {
+                    message.push_str(&format!(
+                        "\n    - {}（{}）",
+                        item.path.display(),
+                        item.reason
+                    ));
+                }
+            }
+            message.push_str("\n  下一步：moonpub preview 看排版，确认后再接草稿箱");
+            Ok(message)
+        }
         Command::Push {
             article,
             auto_render,

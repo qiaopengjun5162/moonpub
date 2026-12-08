@@ -69,6 +69,8 @@ article you pointed at explicitly) keeps its absolute form — truncating it int
 
 ```
 moonpub new <title>                   Scaffold an article with frontmatter and body template
+moonpub memoir <dir> --name <name> [--out <dir>]
+                                      Build a photo memoir article (EXIF time, facts-only captions)
 moonpub write <idea>                  Generate an article from an idea (AI)
 moonpub expand <article.md>           Expand reading notes into a full article (AI)
 moonpub polish <article.md>           AI polish and de-AI-ify an existing article

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     INBOX_STATUS, InboxMetadata, IntakeAction, IntakeOutput, find_existing_inbox_by_external_id,
-    slugify, today_utc,
+    slugify_shared, today_utc,
 };
 use crate::error::AppError;
 
@@ -86,7 +86,7 @@ impl PhotoBatch {
 
 fn write_photo_batch(articles_dir: &Path, batch: &PhotoBatch) -> Result<IntakeOutput, AppError> {
     let date = today_utc();
-    let slug = slugify(&batch.title);
+    let slug = slugify_shared(&batch.title);
     let inbox_dir = articles_dir.join("Inbox/Photos");
     fs::create_dir_all(&inbox_dir).map_err(|source| AppError::Io {
         path: inbox_dir.clone(),

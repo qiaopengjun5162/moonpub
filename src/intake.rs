@@ -167,7 +167,7 @@ fn write_feishu_minutes(
     minutes: &FeishuMinutes,
 ) -> Result<IntakeOutput, AppError> {
     let date = today_utc();
-    let slug = slugify(&minutes.title);
+    let slug = slugify_shared(&minutes.title);
     let inbox_dir = articles_dir.join("Inbox/Feishu");
     fs::create_dir_all(&inbox_dir).map_err(|source| AppError::Io {
         path: inbox_dir.clone(),
@@ -471,7 +471,9 @@ fn trim_heading_marker(line: &str) -> &str {
     line.trim_start_matches('#').trim()
 }
 
-fn slugify(title: &str) -> String {
+/// Shared slug normalisation for generated articles. Kept here as the single
+/// source so `intake` and `memoir` never drift into two spellings.
+pub(crate) fn slugify_shared(title: &str) -> String {
     let mut slug = String::new();
     for ch in title.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -515,7 +517,7 @@ mod tests {
     use crate::intake::{
         FeishuMinutes, InboxMetadata, IntakeAction, intake_feishu, intake_photos,
         lark_minutes_detail_args, lark_minutes_search_args, parse_feishu_minutes_detail,
-        parse_feishu_minutes_search, resolve_transcript_path, slugify, vision_photo_paths,
+        parse_feishu_minutes_search, resolve_transcript_path, slugify_shared, vision_photo_paths,
         write_feishu_minutes,
     };
     use crate::test_helpers::{create_file, temp_root};
@@ -552,8 +554,8 @@ mod tests {
 
     #[test]
     fn slugify_keeps_chinese_and_normalizes_ascii() {
-        assert_eq!(slugify("Run Notes 01"), "run-notes-01");
-        assert_eq!(slugify("早上散步 想法"), "早上散步-想法");
+        assert_eq!(slugify_shared("Run Notes 01"), "run-notes-01");
+        assert_eq!(slugify_shared("早上散步 想法"), "早上散步-想法");
     }
 
     #[test]

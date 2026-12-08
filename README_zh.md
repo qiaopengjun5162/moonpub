@@ -625,6 +625,7 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | 命令 | 作用 |
 | --- | --- |
 | `moonpub new` | 创建带 frontmatter 模板的新文章 |
+| `moonpub memoir` | 把一个文件夹的照片做成回忆录文章（读拍摄时间，只写可确认的事实） |
 | `moonpub write` | 从想法生成文章（AI） |
 | `moonpub expand` | 读书笔记展开成完整文章（AI） |
 | `moonpub polish` | AI 润色 + 去 AI 味 |

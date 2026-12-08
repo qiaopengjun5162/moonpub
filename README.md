@@ -678,6 +678,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | Command | What it does |
 | --- | --- |
 | `moonpub new` | Scaffold an article with frontmatter and body template |
+| `moonpub memoir` | Build a photo memoir article from a folder of images (EXIF time, facts-only captions) |
 | `moonpub write` | Generate an article from an idea |
 | `moonpub expand` | Expand reading notes into a full article |
 | `moonpub polish` | AI polish and de-AI-ify an existing article |

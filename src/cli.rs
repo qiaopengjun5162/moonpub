@@ -416,6 +416,13 @@ pub enum Command {
         article: PathBuf,
         style: Option<String>,
     },
+    /// Build a photo-centred Markdown memoir from one folder of images.
+    /// Local only: never touches WeChat (wire the draft step in separately).
+    Memoir {
+        dir: PathBuf,
+        name: String,
+        out: Option<PathBuf>,
+    },
     New {
         title: String,
     },
@@ -1137,6 +1144,26 @@ fn parse_command(
                 thumb_media_id,
                 humanize,
             }
+        }
+        "memoir" => {
+            let (dir, tokens) = path_and_flags_with_values(
+                rest,
+                "memoir <dir> --name <合集名> [--out <目录>]",
+                &["--name", "--out"],
+            )?;
+            let mut name = None;
+            let mut out = None;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--name" => name = Some(flag_value(&mut extra, "--name")?),
+                    "--out" => out = Some(PathBuf::from(flag_value(&mut extra, "--out")?)),
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
+            Command::Memoir { dir, name, out }
         }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "intake" => {
@@ -2271,12 +2298,56 @@ mod tests {
         ("ship", &["--style", "ai-lab", "--ai"]),
         ("update-draft", &["--media-id", "42"]),
         ("export", &["--target", "zola"]),
+        ("memoir", &["--name", "回忆录"]),
     ];
 
     fn argv(command: &str, args: &[&str]) -> Vec<String> {
         std::iter::once(command.to_owned())
             .chain(args.iter().map(|arg| (*arg).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn memoir_parses_dir_name_and_out_in_any_order() {
+        let parsed = Options::parse(argv(
+            "memoir",
+            &["--out", "out", "photos", "--name", "回忆录"],
+        ))
+        .expect("memoir must parse with flags before and after the path");
+        match parsed.command {
+            Command::Memoir { dir, name, out } => {
+                assert_eq!(dir, PathBuf::from("photos"));
+                assert_eq!(name, "回忆录");
+                assert_eq!(out, Some(PathBuf::from("out")));
+            }
+            other => panic!("expected Memoir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn memoir_requires_a_collection_name() {
+        let err = Options::parse(argv("memoir", &["photos"]))
+            .expect_err("memoir without --name must fail");
+        assert!(
+            matches!(err, AppError::MissingValue("memoir --name <合集名>")),
+            "expected missing --name, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn memoir_rejects_underspecified_flags_and_unknown_switches() {
+        for args in [
+            vec!["photos", "--name"],
+            vec!["photos", "--name", "--out", "x"],
+            vec!["photos", "--name", "回忆录", "--bogus"],
+            vec!["photos", "--name", "回忆录", "--out"],
+        ] {
+            let err = match Options::parse(argv("memoir", &args)) {
+                Ok(_) => panic!("memoir {args:?} must fail"),
+                Err(err) => err,
+            };
+            let _ = err;
+        }
     }
 
     #[test]

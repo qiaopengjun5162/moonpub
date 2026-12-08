@@ -22,6 +22,7 @@ pub mod intake;
 pub mod json_util;
 mod layout_audit;
 pub mod markdown;
+mod memoir;
 pub mod plugin;
 pub mod preflight;
 pub mod preview;
