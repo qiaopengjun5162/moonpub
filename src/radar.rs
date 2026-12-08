@@ -11,7 +11,6 @@ mod scrape;
 mod store;
 mod suggest;
 pub use analyze::analyze_article;
-pub(crate) use analyze::tokenize;
 pub(crate) use cli::parse_radar_command;
 pub use import::import_csv;
 #[cfg(test)]
@@ -416,8 +415,16 @@ digest: 这是一篇关于AI写作的摘要\n\
         let output = suggest_titles(&root, &article, "wechat", 1)?;
 
         assert!(output.contains("title suggestions for [wechat]"));
-        assert!(output.contains("▎痛点 + 解决方案"));
+        assert!(output.contains("▎数字钩（只取正文里真实出现的数字）"));
+        assert!(output.contains("▎反差钩"));
+        assert!(output.contains("▎场景钩"));
+        assert!(output.contains("▎对象钩"));
+        assert!(output.contains("当前标题体检"));
         assert!(output.contains("公众号爆款标题参考"));
+        // 旧版会把 h2 数量编成「读了 N 遍 / N 条真相」，这些句式必须消失
+        assert!(!output.contains("这本书我读了"));
+        assert!(!output.contains("致所有热爱"));
+        assert!(!output.contains("总是"));
 
         std::fs::remove_dir_all(root)?;
         Ok(())

@@ -6,10 +6,16 @@ use crate::{
     error::AppError,
 };
 
-use super::{TrendSample, load_all_samples, tokenize, trend_store_path};
+use super::{TrendSample, load_all_samples, trend_store_path};
 
-/// Apply 4 golden title formulas to suggest titles based on article content
-/// and trending data. Reference: "如何写出好标题" (green planet PPT).
+/// Suggest titles whose every hook comes from the article itself.
+///
+/// 旧版用四个固定句式拼标题，还把「## 小节的个数」当成「读了 N 遍 / N 条真相」
+/// 印进标题——那是编造，不是建议。现在四种钩子（数字 / 反差 / 场景 / 对象）
+/// 都从正文里抽，并逐条标出出处，方便人工核对。
+///
+/// 注意：这里不做「信息型标题」。公众号/小红书要钩子，
+/// 但钩子必须由正文里的真东西撑着，不能是空壳句式。
 pub fn suggest_titles(
     articles_dir: &Path,
     article: &Path,
@@ -25,25 +31,16 @@ pub fn suggest_titles(
     let front = parse_frontmatter(&content);
     let body = strip_frontmatter(&content);
     let orig_title = front.title.as_deref().unwrap_or("");
-    let digest = front.digest.as_deref().unwrap_or("");
 
     let store_path = trend_store_path(articles_dir);
     let samples = load_all_samples(&store_path).unwrap_or_default();
-    let platform_samples: Vec<&TrendSample> =
-        samples.iter().filter(|s| s.platform == platform).collect();
-
-    let article_tokens = tokenize(body);
-
-    let mut scored: Vec<(u64, &TrendSample)> = platform_samples
+    let mut scored: Vec<(u64, &TrendSample)> = samples
         .iter()
-        .map(|s| (s.engagement_score(), *s))
+        .filter(|s| s.platform == platform)
+        .map(|s| (s.engagement_score(), s))
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let top_trends: Vec<&TrendSample> = scored.iter().take(top.min(10)).map(|(_, s)| *s).collect();
-
-    let mut phrases: Vec<&str> = article_tokens.iter().map(|s| s.as_str()).collect();
-    phrases.sort_by_key(|p| std::cmp::Reverse(p.chars().count()));
-    let key_phrase = phrases.first().copied().unwrap_or("");
 
     let mut output = format!("title suggestions for [{platform}]");
     if !orig_title.is_empty() {
@@ -52,65 +49,62 @@ pub fn suggest_titles(
     output.push('\n');
     output.push_str("────────────────────────────────────────\n\n");
 
-    // ── Formula 1: 痛点 + 解决方案 ──
-    output.push_str("▎痛点 + 解决方案\n");
-    let pain_raw = extract_pain_point(body).unwrap_or("努力却没有成果");
-    let pain_short = short_phrase(pain_raw, PAIN_LEN);
-    let solution = first_paragraph_hook(body).unwrap_or("这里有答案");
-    let solution_short = short_phrase(solution, SOLUTION_LEN);
-    output.push_str(&format!("  总是{}？{}\n", pain_short, solution_short));
-    push_trend_ref(&mut output, top_trends.first().copied());
-
-    // ── Formula 2: 数字 + 利益结果 ──
-    output.push_str("▎数字 + 利益结果\n");
-    let real_sections: Vec<&str> = body
-        .lines()
-        .filter(|l| l.trim().starts_with("## "))
-        .collect();
-    let h2_count = real_sections.len().clamp(2, 8);
-    let theme = real_sections
-        .first()
-        .map(|l| l.trim().trim_start_matches("## ").trim())
-        .unwrap_or("改变认知");
-    output.push_str(&format!(
-        "  这本书我读了{}遍，总结出{}条关于{}的真相\n",
-        h2_count,
-        h2_count,
-        short_phrase(theme, THEME_LEN),
-    ));
-    push_trend_ref(&mut output, top_trends.get(1).copied());
-
-    // ── Formula 3: 故事悬念/冲突 ──
-    output.push_str("▎故事悬念 / 冲突\n");
-    let hook = first_paragraph_hook(body).unwrap_or(digest);
-    let hook_short = short_phrase(hook, HOOK_LEN);
-    let contrast = extract_contrast(body).unwrap_or("完全不同的答案");
-    let contrast_short = short_phrase(contrast, CONTRAST_LEN);
-    let f3 = if !hook.is_empty() {
-        format!(
-            "{}……这不是{}，而是{}",
-            hook_short, key_phrase, contrast_short
-        )
+    // ── 钩子 1：正文里真实出现的数字 ──
+    output.push_str("▎数字钩（只取正文里真实出现的数字）\n");
+    let numbers = extract_real_numbers(body);
+    if let Some((num, source)) = numbers.first() {
+        output.push_str(&format!("  正文里信息量最大的数字：{num}\n"));
+        output.push_str(&format!("  ↳ 出处：{source}\n\n"));
     } else {
-        format!("我原本以为{}，没想到却是{}", key_phrase, contrast_short)
-    };
-    output.push_str(&format!("  {f3}\n"));
-    push_trend_ref(&mut output, top_trends.get(2).copied());
+        output.push_str("  （正文没有可引用的数字，跳过这一条）\n\n");
+    }
 
-    // ── Formula 4: 用户标签 + 情感共鸣 ──
-    output.push_str("▎用户标签 + 情感共鸣\n");
-    let label_raw = extract_reader_label(body).unwrap_or("每一个还在坚持的人");
-    output.push_str(&format!(
-        "  致所有热爱{}的人：{}\n",
-        short_phrase(label_raw, LABEL_LEN),
-        orig_title,
-    ));
-    push_trend_ref(&mut output, top_trends.get(3).copied());
+    // ── 钩子 2：正文里的反差句 ──
+    output.push_str("▎反差钩（正文原句，不造「这不是 X 而是 Y」的壳）\n");
+    match extract_contrast_claim(body) {
+        Some((claim, source)) => {
+            output.push_str(&format!("  {claim}\n"));
+            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
+        }
+        None => output.push_str("  （正文没有反差句，跳过这一条）\n\n"),
+    }
 
-    // ── trending references ──
+    // ── 钩子 3：正文里的具体场景 ──
+    output.push_str("▎场景钩（正文里「我」真实做过的一件事）\n");
+    match extract_scene_line(body) {
+        Some((scene, source)) => {
+            output.push_str(&format!("  {scene}\n"));
+            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
+        }
+        None => output.push_str("  （正文没有具体场景，跳过这一条）\n\n"),
+    }
+
+    // ── 钩子 4：小标题里的具体对象 ──
+    output.push_str("▎对象钩（来自小标题 + 它后面的第一句）\n");
+    match extract_h2_topic(body) {
+        Some((topic, source)) => {
+            output.push_str(&format!("  {topic}\n"));
+            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
+        }
+        None => output.push_str("  （正文没有小标题，跳过这一条）\n\n"),
+    }
+
+    // ── 当前标题体检：把「假」和「空」当场指出来 ──
+    output.push_str("────────────────────────────────────────\n");
+    output.push_str("当前标题体检\n");
+    let notes = audit_current_title(orig_title, body);
+    if notes.is_empty() {
+        output.push_str("  ✓ 没发现空壳句式或编造数字\n");
+    } else {
+        for note in &notes {
+            output.push_str(&format!("  ! {note}\n"));
+        }
+    }
+    output.push('\n');
+
+    // ── trending references（只作参考，不参与拼标题）──
     if !top_trends.is_empty() {
-        output.push_str("────────────────────────────────────────\n");
-        output.push_str("trending on this platform (for reference):\n");
+        output.push_str("trending on this platform (for reference only):\n");
         for (i, t) in top_trends.iter().take(top).enumerate() {
             output.push_str(&format!(
                 "  {}. {} (score={})\n",
@@ -124,24 +118,222 @@ pub fn suggest_titles(
     Ok(output.trim_end().to_owned())
 }
 
-/// Truncation lengths for title formula short phrases.
-const PAIN_LEN: usize = 10;
-const SOLUTION_LEN: usize = 12;
-const THEME_LEN: usize = 6;
-const HOOK_LEN: usize = 15;
-const CONTRAST_LEN: usize = 15;
-const LABEL_LEN: usize = 6;
-
-fn push_trend_ref(output: &mut String, trend: Option<&TrendSample>) {
-    if let Some(t) = trend {
-        output.push_str(&format!(
-            "  ↳ 参考: {} (likes={})\n\n",
-            t.title,
-            t.likes.unwrap_or(0)
-        ));
-    } else {
-        output.push('\n');
+/// Pull out numbers that actually appear in the body, together with the unit
+/// right after them and a short context. A unit is required: bare years in a
+/// date line or numbers in a code fence are not title material.
+fn extract_real_numbers(body: &str) -> Vec<(String, String)> {
+    const UNITS: &[char] = &[
+        '行', '条', '次', '个', '份', '天', '秒', '关', '遍', '页', '%',
+    ];
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for (i, line) in body.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence
+            || t.is_empty()
+            || t.starts_with('#')
+            || t.starts_with(':')
+            || t.starts_with("---")
+        {
+            continue;
+        }
+        let chars: Vec<char> = t.chars().collect();
+        let mut j = 0;
+        while j < chars.len() {
+            if chars[j].is_ascii_digit() {
+                let start = j;
+                while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                    j += 1;
+                }
+                // 中文正文里「120 行」「45 条」常带一个空格，量词要隔空格找。
+                let unit_idx = if j < chars.len() && chars[j] == ' ' {
+                    j + 1
+                } else {
+                    j
+                };
+                if unit_idx < chars.len() && UNITS.contains(&chars[unit_idx]) {
+                    // 「第 1 个问题」里的 1 是序数，不是钩子，跳过。
+                    let prev = if start > 1 && chars[start - 1] == ' ' {
+                        chars[start - 2]
+                    } else if start > 0 {
+                        chars[start - 1]
+                    } else {
+                        ' '
+                    };
+                    if prev != '第' {
+                        let num: String = chars[start..j].iter().collect();
+                        let with_unit = format!("{}{}", num, chars[unit_idx]);
+                        let ctx_start = start.saturating_sub(10);
+                        let ctx_end = (unit_idx + 8).min(chars.len());
+                        let ctx: String = chars[ctx_start..ctx_end].iter().collect();
+                        out.push((with_unit, format!("正文第 {} 行：…{}…", i + 1, ctx.trim())));
+                    }
+                    j = unit_idx + 1;
+                }
+            } else {
+                j += 1;
+            }
+        }
     }
+    // 大数比小数更像钩子：120 行 > 第 1 个，77.99% > 3 遍。
+    out.sort_by(|a, b| {
+        let val = |s: &str| -> f64 {
+            s.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                .parse()
+                .unwrap_or(0.0)
+        };
+        val(&b.0)
+            .partial_cmp(&val(&a.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+/// Find a sentence that already contains a contrast in the author's own words.
+fn extract_contrast_claim(body: &str) -> Option<(String, String)> {
+    for line in body_text_only(body) {
+        let t = line.trim();
+        let has_contrast = (t.contains("不是") && t.contains("而是"))
+            || (t.contains("不是") && t.contains("，是"));
+        if !has_contrast {
+            continue;
+        }
+        // 从「不是」开始截，否则 30 字里全是铺垫，真正的反差被截掉
+        let start = t.find("不是").unwrap_or(0);
+        let claim = short_phrase(&t[start..], 30);
+        if claim.chars().count() >= 8 {
+            let source = format!("正文原句：{claim}");
+            return Some((claim, source));
+        }
+    }
+    None
+}
+
+/// A concrete thing the author says they did — better than a fabricated
+/// "总是……？" hook because it actually happened in the article.
+fn extract_scene_line(body: &str) -> Option<(String, String)> {
+    for line in body_text_only(body) {
+        let t = line.trim();
+        let len = t.chars().count();
+        if (t.starts_with("我") || t.contains("我")) && (10..=45).contains(&len) {
+            let scene = short_phrase(t, 34);
+            return Some((scene.clone(), format!("正文首段：{scene}")));
+        }
+    }
+    None
+}
+
+/// Strip a leading section number: 「一、」「2.」「10、」.
+/// Chinese numerals count too — ASCII-only trimming misses most Chinese articles.
+fn strip_section_no(raw: &str) -> &str {
+    for (i, c) in raw.char_indices() {
+        if c == '、' || c == '.' {
+            let head = &raw[..i];
+            let is_number = !head.is_empty()
+                && head
+                    .chars()
+                    .all(|x| x.is_ascii_digit() || "一二三四五六七八九十百".contains(x));
+            if is_number {
+                return raw[i + c.len_utf8()..].trim_start();
+            }
+            break;
+        }
+    }
+    raw
+}
+
+/// Take the first `##` heading plus the first real sentence under it.
+fn extract_h2_topic(body: &str) -> Option<(String, String)> {
+    let mut lines = body.lines();
+    while let Some(line) = lines.by_ref().find(|l| l.trim().starts_with("## ")) {
+        let raw = line.trim().trim_start_matches("## ").trim();
+        let topic = strip_section_no(raw);
+        if topic.is_empty() {
+            continue;
+        }
+        let is_body = |l: &&str| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#') && !t.starts_with(':')
+        };
+        if let Some(next) = lines.find(is_body) {
+            let mut claim = short_phrase(next.trim(), 24);
+            // 第一句如果只是复述小标题，往后找一句不一样的
+            if claim.contains(topic)
+                && let Some(next2) = lines.find(is_body)
+            {
+                claim = short_phrase(next2.trim(), 24);
+            }
+            if !claim.is_empty() {
+                return Some((
+                    format!("{topic}：{claim}"),
+                    format!("## {topic} + 它后面的句子"),
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Pull ASCII digit runs out of a title so we can verify them against the body.
+fn title_numbers(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Flag empty cliches and numbers that cannot be found in the article.
+/// This is the part the old generator never did — it invented numbers freely.
+fn audit_current_title(title: &str, body: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    if title.is_empty() {
+        return vec!["标题为空".to_owned()];
+    }
+    for shell in [
+        "总是",
+        "致所有",
+        "致每一个",
+        "的真相",
+        "这里有答案",
+        "你一定",
+    ] {
+        if title.contains(shell) {
+            notes.push(format!(
+                "空壳句式「{shell}」：读者看不出文章讲什么，换成正文里具体的事"
+            ));
+        }
+    }
+    for word in ["骗你", "惊呆", "震惊", "竟然", "居然", "吓一跳"] {
+        if title.contains(word) {
+            notes.push(format!(
+                "情绪先行「{word}」：钩子靠情绪撑，不靠正文里的事；换成具体的场景或数字"
+            ));
+        }
+    }
+    for num in title_numbers(title) {
+        if !body.contains(&num) {
+            notes.push(format!("标题里的「{num}」在正文里找不到：疑似编造"));
+        }
+    }
+    if title.chars().count() < 8 {
+        notes.push("标题太短（不足 8 字）：公众号信息流里容易被划走".to_owned());
+    }
+    notes
 }
 
 /// Truncate a string at the nearest Chinese char boundary, adding "…" if cut.
@@ -189,6 +381,7 @@ fn body_text_only(body: &str) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(test)]
 fn extract_pain_point(body: &str) -> Option<&str> {
     let keywords = [
         "很难",
@@ -223,6 +416,7 @@ fn extract_pain_point(body: &str) -> Option<&str> {
         .map(|l| l.trim())
 }
 
+#[cfg(test)]
 fn extract_contrast(body: &str) -> Option<&str> {
     let paragraphs = body_text_only(body);
     for line in &paragraphs {
@@ -237,6 +431,7 @@ fn extract_contrast(body: &str) -> Option<&str> {
         .copied()
 }
 
+#[cfg(test)]
 fn extract_reader_label(body: &str) -> Option<&str> {
     let labels = [
         "读书", "写作", "坚持", "努力", "成长", "挣扎", "孤独", "选择", "热爱", "艺术",
@@ -250,6 +445,7 @@ fn extract_reader_label(body: &str) -> Option<&str> {
     paragraphs.first().copied()
 }
 
+#[cfg(test)]
 fn first_paragraph_hook(body: &str) -> Option<&str> {
     let paragraphs = body_text_only(body);
     paragraphs.first().copied()
@@ -259,6 +455,96 @@ fn first_paragraph_hook(body: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── 新标题规则：钩子必须来自正文，不许编数字、不许套空壳 ──
+
+    #[test]
+    fn real_numbers_require_a_unit_and_skip_bare_years() {
+        let nums = extract_real_numbers("2026 年写了 45 条笔记，其中 120 行是代码，占 77.99%");
+        assert!(nums.iter().any(|(n, _)| n == "45条"));
+        assert!(nums.iter().any(|(n, _)| n == "120行"));
+        assert!(nums.iter().any(|(n, _)| n == "77.99%"));
+        assert!(
+            !nums.iter().any(|(n, _)| n.contains("2026")),
+            "裸年份不是标题钩子"
+        );
+        assert!(nums.iter().all(|(_, src)| src.contains("正文第")));
+    }
+
+    #[test]
+    fn real_numbers_skip_code_fences_and_headings() {
+        let nums = extract_real_numbers("## 第 9 章\n```\nlet x = 42 行;\n```\n正文有 5 条结论");
+        assert!(nums.iter().all(|(n, _)| *n == "5条"));
+    }
+
+    #[test]
+    fn section_numbers_in_chinese_are_stripped() {
+        assert_eq!(
+            strip_section_no("一、先把「绿」拆成三个问题"),
+            "先把「绿」拆成三个问题"
+        );
+        assert_eq!(strip_section_no("2. 数字钩"), "数字钩");
+        assert_eq!(
+            strip_section_no("一个对象钩"),
+            "一个对象钩",
+            "没有分隔符时不能误删"
+        );
+    }
+
+    #[test]
+    fn ordinals_are_not_hooks_and_big_numbers_win() {
+        let nums = extract_real_numbers(
+            "多数假绿不是栽在第 1 个问题上。\n其中 120 行点进去缺段，77.99% 覆盖率全绿。",
+        );
+        assert!(
+            !nums
+                .iter()
+                .any(|(n, _)| n.starts_with('1') && !n.starts_with("120"))
+        );
+        assert_eq!(nums.first().map(|(n, _)| n.as_str()), Some("120行"));
+    }
+
+    #[test]
+    fn audit_flags_invented_numbers() {
+        let notes = audit_current_title("我读了3遍才懂的5个真相", "正文里只有一个数字：12 行代码");
+        assert!(
+            notes.iter().any(|n| n.contains("疑似编造")),
+            "标题里的 3 和 5 都不在正文"
+        );
+    }
+
+    #[test]
+    fn audit_accepts_numbers_found_in_body() {
+        let notes = audit_current_title(
+            "满屏绿勾的 CI，为什么还有 120 行点不开",
+            "其中有 120 行点进去缺段",
+        );
+        assert!(!notes.iter().any(|n| n.contains("疑似编造")));
+    }
+
+    #[test]
+    fn audit_flags_empty_cliches_but_not_real_hooks() {
+        let empty = audit_current_title("总是写不好？这里有答案", "一段足够长的正文文字");
+        assert!(empty.iter().any(|n| n.contains("空壳句式")));
+        let emotional = audit_current_title("你的门禁在骗你：八种全绿", "一段足够长的正文文字");
+        assert!(
+            emotional.iter().any(|n| n.contains("情绪先行")),
+            "骗你是靠情绪撑的钩子"
+        );
+        let real = audit_current_title(
+            "我盯了那个 ok 几秒，差点放过一道门禁",
+            "我盯着那个 ok 看了几秒",
+        );
+        assert!(!real.iter().any(|n| n.contains("空壳句式")));
+    }
+
+    #[test]
+    fn contrast_claim_uses_the_authors_own_sentence() {
+        let body = "前面一段文字。\n逃掉的缺陷不是「测试没抓住」，是没人再问。\n后面一段文字。";
+        let (claim, src) = extract_contrast_claim(body).unwrap();
+        assert!(claim.contains("不是"));
+        assert!(src.starts_with("正文原句"));
+    }
 
     // truncate_cn ── 中文边界截断 + 省略号
     #[test]
