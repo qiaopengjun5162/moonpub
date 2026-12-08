@@ -369,7 +369,7 @@ pub(crate) fn layout_audit_json(report: &LayoutAuditReport) -> String {
         escape_json(if report.passed {
             "local preview or WeChat draft push"
         } else {
-            "remove forbidden tags / attributes before publishing"
+            crate::layout_audit::NEXT_STEP_ON_FAILURE
         })
     )
 }
@@ -606,8 +606,10 @@ mod tests {
             "{output}"
         );
         assert!(
-            output
-                .contains(r#""next_step":"remove forbidden tags / attributes before publishing""#),
+            output.contains(&format!(
+                r#""next_step":"{}""#,
+                crate::layout_audit::NEXT_STEP_ON_FAILURE
+            )),
             "{output}"
         );
     }

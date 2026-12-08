@@ -11,6 +11,10 @@ pub struct LayoutAuditReport {
     pub errors: Vec<String>,
 }
 
+/// 失败时的下一步文案，文本输出与 JSON builder 共用，避免两份漂移。
+pub const NEXT_STEP_ON_FAILURE: &str =
+    "remove forbidden tags / attributes / blank inline text nodes before publishing";
+
 pub fn audit_html_file(path: &Path) -> Result<LayoutAuditReport, AppError> {
     let html = fs::read_to_string(path).map_err(|source| AppError::Io {
         path: path.to_path_buf(),
@@ -28,6 +32,47 @@ fn root_section_declares_text_align(html: &str) -> Option<bool> {
     let start = html.find("<section")?;
     let tag_end = start + html[start..].find('>')?;
     Some(html[..tag_end].to_ascii_lowercase().contains("text-align"))
+}
+
+/// 行内元素之间夹了「只含空白的文本节点」。
+///
+/// 2026-11-18 线上事故：微信后台会把这种节点整段删掉，于是 `**a** `code``
+/// 成品里的 `</strong> <code>` 变成 `acode` 粘成一个词。源码侧由
+/// `tests/escape_contract.rs` 守模板，这里守**最终产物**——两份互补：
+/// 旧二进制渲染出的 HTML 即使模板后来修好，也会被这道门拦下来。
+fn blank_between_inline_tags(html: &str) -> Vec<String> {
+    const INLINE: [&str; 7] = ["span", "strong", "em", "code", "del", "a", "img"];
+    let mut hits = Vec::new();
+    for close in ["</span>", "</strong>", "</em>", "</code>", "</del>", "</a>"] {
+        let mut from = 0;
+        while let Some(rel) = html[from..].find(close) {
+            let idx = from + rel + close.len();
+            from = idx;
+            let rest = &html[idx..];
+            let skipped = rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len();
+            if skipped == 0 {
+                continue;
+            }
+            let after = &rest[skipped..];
+            if !after.starts_with('<') {
+                continue;
+            }
+            let tail = &after[1..];
+            let opens_inline = INLINE.iter().any(|tag| {
+                tail.starts_with(tag)
+                    && matches!(
+                        tail.as_bytes().get(tag.len()),
+                        Some(b'>') | Some(b' ') | Some(b'/')
+                    )
+            });
+            if opens_inline {
+                let start = idx.saturating_sub(24);
+                let snippet: String = html[start..].chars().take(80).collect();
+                hits.push(format!("`{snippet}`"));
+            }
+        }
+    }
+    hits
 }
 
 pub fn audit_html(path: &Path, html: &str) -> LayoutAuditReport {
@@ -147,6 +192,24 @@ pub fn audit_html(path: &Path, html: &str) -> LayoutAuditReport {
             .push("contains <pre>; verify code blocks paste correctly in WeChat editor".to_owned());
     }
 
+    // 空白文本节点：微信后台会删掉「整个节点只有空白」的文本，把相邻行内元素
+    // 粘成一个词（2026-11-18 线上：`npx tsx` → `npxtsx`）。`&nbsp;` 是字符引用、
+    // 不是空白字符，不会命中，这正是我们期望的写法。
+    let blank_nodes = blank_between_inline_tags(html);
+    if !blank_nodes.is_empty() {
+        errors.push(format!(
+            "contains {} whitespace-only text node(s) between inline tags; the WeChat editor \
+             deletes them and glues adjacent words together (e.g. `npx tsx` -> `npxtsx`): {}",
+            blank_nodes.len(),
+            blank_nodes
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ));
+    }
+
     LayoutAuditReport {
         html_path: path.to_path_buf(),
         passed: errors.is_empty(),
@@ -177,7 +240,7 @@ pub fn layout_audit_text(report: &LayoutAuditReport) -> String {
     if report.passed {
         output.push_str("\n  next: local preview or WeChat draft push");
     } else {
-        output.push_str("\n  next: remove forbidden tags / attributes before publishing");
+        output.push_str(&format!("\n  next: {NEXT_STEP_ON_FAILURE}"));
     }
     output
 }
@@ -358,6 +421,48 @@ mod tests {
             "errors: {:?}",
             report.errors
         );
+    }
+
+    #[test]
+    fn layout_audit_catches_blank_text_node_between_inline_tags() {
+        // 2026-11-18 线上吞字事故的产物签名：后台删掉 `</strong> <code>` 之间的
+        // 空白节点，读者看到两个词粘在一起。产物级审计必须能抓住旧二进制的 HTML。
+        let report = audit_html(
+            Path::new("glued.html"),
+            r#"<section style="text-align:left;"><p><strong>npx</strong> <code>tsx</code></p></section>"#,
+        );
+
+        assert!(!report.passed);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("whitespace-only text node")),
+            "errors: {:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn layout_audit_allows_nbsp_between_inline_tags() {
+        // `&nbsp;` 是字符引用、不是空白字符节点，后台会保留——这是正确写法。
+        let report = audit_html(
+            Path::new("nbsp.html"),
+            r#"<section style="text-align:left;"><p><strong>npx</strong>&nbsp;<code>tsx</code></p></section>"#,
+        );
+
+        assert!(report.passed, "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn layout_audit_ignores_blank_node_before_block_tag() {
+        // 空白后跟块级标签（p），后台删掉也不粘词——不该误报。
+        let report = audit_html(
+            Path::new("block.html"),
+            r#"<section style="text-align:left;"><p>a</p> <p>b</p></section>"#,
+        );
+
+        assert!(report.passed, "errors: {:?}", report.errors);
     }
 
     #[test]

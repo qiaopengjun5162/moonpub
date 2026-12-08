@@ -202,7 +202,10 @@ Behavior notes:
   fails when the root `<section>` (or any ancestor of it) does not declare
   `text-align`: the WeChat body defaults to `justify`, so a fragment that omits it
   gets short lines stretched across the full width once it is pasted into the
-  editor — something the local preview cannot show.
+  editor — something the local preview cannot show. It also fails on whitespace-only
+  text nodes between inline tags (e.g. `</strong> <code>`): the WeChat editor deletes
+  those nodes and glues the adjacent words together. `&nbsp;` is a character reference,
+  not a blank node, so it passes.
 - `layout-recipes` covers life essays, quiet openings, spoken notes, collection
   openers, memory notes, photo stories, daily image cards, book notes, technical
   posts, AI engineering notes, system design reviews, daily reports with source
