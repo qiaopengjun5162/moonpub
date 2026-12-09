@@ -43,7 +43,7 @@ moonpub configure [--headed]
 - `src/push.rs` — WeChat draft push/update/list/delete operations
 - `src/article.rs` — frontmatter parsing and article path helpers
 - `src/render.rs` — Markdown → WeChat HTML, draft JSON builder
-- `src/export.rs` — Zola blog export
+- `src/export/mod.rs` + `src/export/zola.rs` — Zola blog export
 - `src/intake.rs` — upstream source material intake into Obsidian Inbox
 - `src/status.rs` — article stage/status tracking
 - `src/preview.rs` — open rendered HTML in system browser

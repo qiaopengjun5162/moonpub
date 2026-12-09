@@ -165,7 +165,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - 对 `draft-from-inbox` / `intake ... --draft` 来说，只要 JSON 里返回了 `html_path`，就必须先真实生成 HTML 预览产物，不能只凭路径推导结果对象。
 - 如果要给 `draft-from-inbox` / `intake ... --draft` 补 app 级行为测试，优先走 test-only AI 响应替换点，验证真实 Inbox/draft/html/draft.json 产物，而不是只测 JSON builder。
 - 飞书和照片既然都已经是正式输入工作流，后续新增行为测试时要尽量保持两条链路同等级，不要让一条只有 builder/unit 测试，另一条已经有 app 级回归。
-- `src/export.rs` 负责 Zola 导出；`export_article` 保持兼容 wrapper，底层走 `ZolaExportTarget`。
+- `src/export/mod.rs` 负责 Zola 导出的模块入口（`export_article` 兼容 wrapper 在此重导出），具体实现在 `src/export/zola.rs`，底层走 `ZolaExportTarget`；模块拆成目录是为了给后续 export target 留位置，不改公共 API 路径。
 - `src/ship.rs` 负责一键发布编排：cover → thumb upload → render → push → optional export；`src/app.rs` 只传入解析后的命令参数。后台配置与预览发送由 push 步骤统一负责：appsecret 路径（`src/push.rs`）和 cookie 路径（`src/push_browser.rs`）都会在草稿创建成功后调用 `auto_configure` 并软失败收尾，ship 不要再自己调用 configure，否则 appsecret 模式会重复配置并重复发送手机预览。cookie 模式下封面/正文图片上传和草稿推送都走 cookie 认证后台接口，不依赖 `WECHAT_APPID` / `WECHAT_SECRET` 和 IP 白名单。`ship` 判断认证方式时必须遵守配置优先级：非空 `WECHAT_AUTH_METHOD` 覆盖 `[wechat].auth_method`，空环境变量才回落到配置文件。
 - `src/publish.rs` / `src/cdp.rs` / `src/publish_steps.rs` 负责浏览器自动化。
 - `moonpub login` 和任何扫码恢复路径在等待登录完成、保存 cookie / session 之前都必须持有活跃的 `Browser` 句柄；不要只保留 `Page` 然后提前丢掉 `Browser`，否则 CDP 会话会被提前取消并报 `oneshot canceled`。

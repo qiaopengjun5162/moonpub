@@ -442,7 +442,9 @@ mod tests {
 
     use crate::article::parse_frontmatter;
     use crate::error::AppError;
-    use crate::export::{escape_toml_string, export_article};
+    use crate::export::zola::{
+        ZolaExportTarget, escape_toml_string, export_article, rewrite_image_links,
+    };
     use crate::plugin::ExportTarget;
     use crate::test_helpers::{create_file, temp_root};
 
@@ -954,15 +956,12 @@ mod tests {
     fn rewrite_image_links_keeps_plain_brackets_and_unclosed_syntax() {
         // 正文里的方括号不是图片语法，必须原样留下；没闭合的 `![` 也不能吃掉后文。
         assert_eq!(
-            super::rewrite_image_links("普通 [链接](x)", |_| None),
+            rewrite_image_links("普通 [链接](x)", |_| None),
             "普通 [链接](x)"
         );
+        assert_eq!(rewrite_image_links("半截 ![图", |_| None), "半截 ![图");
         assert_eq!(
-            super::rewrite_image_links("半截 ![图", |_| None),
-            "半截 ![图"
-        );
-        assert_eq!(
-            super::rewrite_image_links("![a](b.png) 与 ![c](d.png)", |src| Some(format!(
+            rewrite_image_links("![a](b.png) 与 ![c](d.png)", |src| Some(format!(
                 "/images/{src}"
             ))),
             "![a](/images/b.png) 与 ![c](/images/d.png)"
@@ -971,7 +970,7 @@ mod tests {
 
     #[test]
     fn zola_export_target_reports_capabilities() {
-        let target = super::ZolaExportTarget;
+        let target = ZolaExportTarget;
 
         assert_eq!(target.id(), "zola");
         assert_eq!(target.display_name(), "Zola");

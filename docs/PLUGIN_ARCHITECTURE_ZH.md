@@ -21,7 +21,7 @@
 现在的 `ship` 路径把封面、渲染、微信推送、浏览器辅助配置、博客导出串在一起。这个路径已经能用，但继续扩展 WordPress / Ghost / Obsidian / App 时会遇到几个问题：
 
 - `src/ship.rs` 需要知道太多平台细节。
-- `src/export.rs` 当前默认面向 Zola，未来接 Hugo / WordPress / Ghost 时边界不够清楚。
+- `src/export/`（`mod.rs` + `zola.rs`）当前默认面向 Zola，已拆成目录为未来接 Hugo / WordPress / Ghost 留位置。
 - Obsidian 插件只能 shell 调用 CLI，缺少稳定的状态和能力描述。
 - 未来本地 App 如果直接复制 CLI 逻辑，会出现两套发布流程。
 
@@ -74,7 +74,8 @@ src/platform/
   ghost.rs       # 先定义接口边界，暂不实现网络调用
 
 src/export/
-  zola.rs        # 从现有 export.rs 逐步拆出
+  mod.rs         # 模块入口与 export_article 兼容 wrapper（已完成）
+  zola.rs        # 从原 export.rs 拆出（已完成）
   hugo.rs        # 后续添加
 
 src/bundle.rs
