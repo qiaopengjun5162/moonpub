@@ -2,6 +2,38 @@
 
 All notable changes to MoonPub.
 
+## [0.4.35](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.34...v0.4.35) (2026-12-09)
+
+
+### Features
+
+* **audit:** flag blank text nodes between inline tags in layout-audit ([2ac7c16](https://github.com/qiaopengjun5162/moonpub/commit/2ac7c16bf4e848b028255f8de922d2a759989283))
+* **config:** add [brand] defaults for cover style and tag ([18f604d](https://github.com/qiaopengjun5162/moonpub/commit/18f604de051a962f04f61fed63d89effc12d9e44))
+* **cover:** add 1:1 share card via --square with short-title rules ([3db930d](https://github.com/qiaopengjun5162/moonpub/commit/3db930d4aa6dcd6fa180a28ffa6eb8daa608fa94))
+* **evidence:** 验证证据绑定源码哈希，代码一改自动过期 ([79b49f7](https://github.com/qiaopengjun5162/moonpub/commit/79b49f7fe6ee858c7dd4adc55837b8b4dc207f61))
+* **memoir:** 照片合集生成回忆录文章，配文只写可确认事实 ([feca9a4](https://github.com/qiaopengjun5162/moonpub/commit/feca9a4af99fea601b35365360933899a0a05407))
+* **radar:** 标题建议的钩子改为从正文抽取，不再编造数字 ([d1018d7](https://github.com/qiaopengjun5162/moonpub/commit/d1018d7a2041df43eac43ff8626227ee79de5a7f))
+
+
+### Bug Fixes
+
+* **cdp:** 登录态落盘如实汇报，空 cookie 不再覆盖可用 session.json ([0e31d40](https://github.com/qiaopengjun5162/moonpub/commit/0e31d4025eb42fdd11f4a080df3a7a6ad6714166))
+* **cli:** 前置开关不再被当成路径或 flag 值 ([16dfd5d](https://github.com/qiaopengjun5162/moonpub/commit/16dfd5d774904c6e8863d8cab111c98edf56d7dd))
+* **deps:** 升级 serde_json 到 1.0.157，修复三个安全公告 ([0a5ca38](https://github.com/qiaopengjun5162/moonpub/commit/0a5ca3803ae7ed4f4873f2c12785dfef8e5f9cbc))
+* **export:** date 严格校验，堵住 TOML 注入与路径穿越 ([0130c1a](https://github.com/qiaopengjun5162/moonpub/commit/0130c1a03a2587e56c01b70848c41fd56c503d9d))
+* **fetch:** 按 host 判来源，封面扩展名清单收口为单一常量 ([760a3f6](https://github.com/qiaopengjun5162/moonpub/commit/760a3f6b109d54cc29c591eef43587c0719ca7aa))
+* **http:** 出站请求统一到 http_client，补上缺失的读超时 ([1157b4d](https://github.com/qiaopengjun5162/moonpub/commit/1157b4d2a27195dcdcf7435e55a1d3a048b36c2d))
+* **image_prep:** SVG 超容回退按字节命名后缀，压缩阶梯跳过重复编码 ([25222b5](https://github.com/qiaopengjun5162/moonpub/commit/25222b51809ce619ba89c338ddeb8dcaa6c45df7))
+* **preflight:** 正文读不出来时不再谎报通过 ([cea7cad](https://github.com/qiaopengjun5162/moonpub/commit/cea7cad89a3c1aab8c5a4a46420b869f0455fb85))
+* **push:** 状态记录失败不再静默，记不下 media_id 时回滚刚建的草稿 ([5868e97](https://github.com/qiaopengjun5162/moonpub/commit/5868e97d8a118a8d3e9d2b2b439366beeb35e3c1))
+* **push:** 登录态过期在本地报错，微信域判定收口为后缀匹配 ([37cf86a](https://github.com/qiaopengjun5162/moonpub/commit/37cf86a3902d20bcec28cc7090652694b6521707))
+* **render:** 摘要按 UTF-16 单位截断，封面扩展名只从 URL path 取 ([76cba14](https://github.com/qiaopengjun5162/moonpub/commit/76cba14661b207b70a31340c8ad9d30523fed8fe))
+
+
+### Refactoring
+
+* **upload:** 图片上传的 MIME、multipart 与校验收口成单一实现 ([4661b6a](https://github.com/qiaopengjun5162/moonpub/commit/4661b6a0f70554f65276579ed07c594942d9fc1b))
+
 ## [0.4.34](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.33...v0.4.34) (2026-11-30)
 
 
