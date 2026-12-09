@@ -106,16 +106,13 @@ fn reuse_entry(articles_dir: &Path, url: &str, run: &VkhRun) -> Result<IntakeOut
 
     let transcript = pick_files(entry, &["transcript", "av_transcript"]);
     let notes = pick_files(entry, &["structured_notes"]);
-    let transcript = transcript
-        .first()
-        .ok_or_else(|| blocked_by_missing(entry, "逐字稿"))?;
-
-    if transcript.dataless || !transcript.exists {
-        return Err(AppError::VideoSource {
-            message: format!("逐字稿在 vault 里但本机还没落地: {}", transcript.rel),
-            hint: "在本机打开 Obsidian 等它下载完，再重跑这条命令；不要重新转写".to_owned(),
-        });
+    if transcript.is_empty() {
+        return Err(blocked_by_missing(entry, "逐字稿"));
     }
+    let transcript = first_ready(&transcript).ok_or_else(|| AppError::VideoSource {
+        message: format!("逐字稿在 vault 里但本机还没落地: {}", transcript[0].rel),
+        hint: "在本机打开 Obsidian 等它下载完，再重跑这条命令；不要重新转写".to_owned(),
+    })?;
 
     let raw = fs::read_to_string(&transcript.abs).map_err(|source| AppError::Io {
         path: PathBuf::from(&transcript.abs),
@@ -203,12 +200,27 @@ fn parse_entries(stdout: &str) -> Result<Vec<VkhEntry>, AppError> {
         .collect()
 }
 
-/// 按 `kinds` 的先后取文件；只保留磁盘上确实存在的那几个。
+/// 按 `kinds` 的先后取文件，**不过滤落地状态**。
+///
+/// iCloud 占位（`dataless`）也要留着：调用方靠它说清「vault 里有、只是没下载完」，
+/// 过滤掉就变成了「查无素材」，那是两件完全不同的事。
 fn pick_files<'a>(entry: &'a VkhEntry, kinds: &[&str]) -> Vec<&'a VkhFile> {
     kinds
         .iter()
         .flat_map(|want| entry.files.iter().filter(move |f| f.kind == *want))
         .collect()
+}
+
+/// 从候选里挑第一个**本机已落地**的文件。
+///
+/// `vkh` 可能同时给出 `transcript` 与 `av_transcript`：前者是 iCloud 占位时读不到内容，
+/// 而后者已经落地。只认「第一个候选」会白白拒绝一份可用的逐字稿，所以按 `kinds`
+/// 的顺序找第一个真能读的。
+fn first_ready<'a>(candidates: &[&'a VkhFile]) -> Option<&'a VkhFile> {
+    candidates
+        .iter()
+        .copied()
+        .find(|file| file.exists && !file.dataless)
 }
 
 fn blocked_by_missing(entry: &VkhEntry, what: &str) -> AppError {
@@ -387,6 +399,25 @@ mod tests {
         }
     }
 
+    /// 给「第一个候选没落地、第二个已落地」这类场景用：`(kind, rel, exists, dataless)`。
+    fn entry_states(files: &[(&str, &str, bool, bool)]) -> VkhEntry {
+        VkhEntry {
+            id: "BV1mNkBzrEKM".to_owned(),
+            title: None,
+            url: None,
+            files: files
+                .iter()
+                .map(|(kind, rel, exists, dataless)| VkhFile {
+                    kind: (*kind).to_owned(),
+                    rel: (*rel).to_owned(),
+                    abs: format!("/vault/{rel}"),
+                    exists: *exists,
+                    dataless: *dataless,
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn parses_single_object_and_array() {
         let one = parse_entries(r#"{"id":"BV1mNkBzrEKM","files":[]}"#).expect("single object");
@@ -429,6 +460,32 @@ mod tests {
             vec!["structured_notes"]
         );
         assert_eq!(pick_files(&e, &["transcript"]).len(), 1);
+    }
+
+    #[test]
+    fn falls_back_to_a_materialized_candidate() {
+        let e = entry_states(&[
+            ("transcript", "10-RAW/视频逐字稿/x.md", true, true),
+            ("av_transcript", "10-RAW/音视频转写/x.txt", true, false),
+        ]);
+        let candidates = pick_files(&e, &["transcript", "av_transcript"]);
+        let picked = first_ready(&candidates).expect("第二候选已落地，就不能说没有逐字稿");
+        assert_eq!(picked.rel, "10-RAW/音视频转写/x.txt");
+    }
+
+    #[test]
+    fn no_ready_candidate_means_dataless_not_absent() {
+        let e = entry_states(&[
+            ("transcript", "10-RAW/视频逐字稿/x.md", true, true),
+            ("av_transcript", "10-RAW/音视频转写/x.txt", false, false),
+        ]);
+        let candidates = pick_files(&e, &["transcript", "av_transcript"]);
+        assert!(first_ready(&candidates).is_none());
+        assert_eq!(
+            candidates.len(),
+            2,
+            "候选都要留着，才能说清是「没落地」而不是「没有」"
+        );
     }
 
     #[test]
