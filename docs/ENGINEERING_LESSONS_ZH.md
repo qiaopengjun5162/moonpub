@@ -1799,6 +1799,37 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 1273 → **1274 passed**，行覆盖 86.23% → **86.24%**，fmt / 严格 Clippy 干净；
 变异测试 4 个变异体 3 抓住 / 1 无法变异 / 0 存活。
 
+## 2026-12-09 `intake video` 写 Inbox 用裸 YAML 标量，标题带冒号就让 Obsidian 丢掉整段属性
+
+**现象：** `moonpub intake video <url>` 把复用来的逐字稿写进 `Inbox/Video/*.md`，frontmatter
+里 `source_title: <标题>` 是裸值。视频标题出现半角冒号时（`Rust: 所有权详解`、`AI: 从 0 到 1`
+这类在中文技术视频里极常见），整份文档就不再是合法 YAML——用标准解析器读会直接报
+`mapping values are not allowed in this context`，Obsidian 打开这篇笔记时属性区整块失效。
+`source_url` 与 `original_file` 同理（vault 里的路径也可能带冒号）。
+
+**根因：** `build_inbox` 用 `format!("{key}: {value}")` 手拼 frontmatter，而值来自
+`vkh` 的 JSON（体量、内容都不受 moonpub 控制）。项目早有三份 `yaml_escape`
+（`quote.rs` / `intake.rs` / `memoir.rs`），新模块没有复用，等于把已经踩过的坑重开一次。
+更隐蔽的是 **moonpub 自己的读取器能忍**：`frontmatter_value` 用 `split_once(':')` 再
+`trim_matches('"')`，所以 `check` / `--draft` / `find_existing_inbox_by_external_id` 全都
+正常，只有真在 Obsidian 里打开才看得见——自测越顺，越容易漏。
+
+**修复：** `intake::yaml_escape` 提升为 `pub(crate)` 并补上 `\r` / `\n` → 空格（值里带换行
+等于在 frontmatter 里多写一行，标题 `a\nstatus: published` 会凭空注入第二个键）；
+`build_inbox` 的所有字符串标量统一写成 `key: "<转义后的值>"`。标题在入口先折掉换行，
+再做一次转义——它同时进 frontmatter 和正文一级标题，换行会把两边一起劈开。
+引号不影响幂等匹配：`find_existing_inbox_by_external_id` 走 `frontmatter_value`，本来就会剥引号。
+
+**防复发：** 两条测试钉住边界——`a_title_with_a_colon_stays_a_single_yaml_scalar` 断言该行
+必须带引号；`a_newline_in_the_title_cannot_inject_a_key` 断言 frontmatter 里 `status:` 只出现
+一次且换行折进同一个标量。另用独立解析器复核过（Ruby `psych`）：旧写法报
+`Psych::SyntaxError ... line 3 column 19`，新写法解析出 `source_title => "Rust: 所有权详解"`。
+
+**证据：** `src/intake_video.rs`（`build_inbox` 全部标量转义）+ `src/intake.rs`
+（`yaml_escape` 提升可见性、补换行清洗）；1359 → **1361 passed**，行覆盖 86.00% → **86.03%**，
+fmt / 严格 Clippy 干净。回归面确认：`intake feishu` / `intake photos` 早已用同一 helper 的引号写法，
+行为不变。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

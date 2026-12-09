@@ -494,8 +494,15 @@ pub(crate) fn slugify_shared(title: &str) -> String {
     }
 }
 
-fn yaml_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+/// 转义写进 frontmatter 的值，供 `key: "<value>"` 形式使用。
+///
+/// 反斜杠与双引号按双引号标量转义；`\r` / `\n` 折成空格。后者不是美化：值里带换行
+/// 就等于在 frontmatter 里多写一行，标题 `a\nstatus: published` 会凭空注入第二个键。
+pub(crate) fn yaml_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
 }
 
 fn push_optional_frontmatter(lines: &mut Vec<String>, key: &str, value: Option<&str>) {

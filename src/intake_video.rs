@@ -19,7 +19,7 @@ use std::process::Command;
 
 use crate::error::AppError;
 use crate::intake::{
-    IntakeAction, IntakeOutput, find_existing_inbox_by_external_id, slugify_shared,
+    IntakeAction, IntakeOutput, find_existing_inbox_by_external_id, slugify_shared, yaml_escape,
 };
 use crate::timefmt::today_utc;
 
@@ -300,19 +300,29 @@ fn build_inbox(
     notes_rel: Option<&str>,
     raw: &str,
 ) -> String {
+    // 标题同时进 frontmatter 和正文一级标题，换行会把两边都劈开（正文里还能伪造出一个
+    // 新键），所以先折成空格，再各自转义。
+    let title = title.replace(['\r', '\n'], " ");
+    // 每个值都加引号并转义。这个文件是给 Obsidian 读的：标题里的半角冒号
+    // （`Rust: 所有权详解`）写成裸标量会让整段 frontmatter 变成非法 YAML，
+    // Obsidian 会把这篇笔记的属性整块丢掉。moonpub 自己的读取器能忍，
+    // 所以只有真在 Obsidian 里打开才看得见。
     let mut front = vec![
         "---".to_owned(),
         format!("source: {SOURCE}"),
         "status: inbox".to_owned(),
         format!("created: {date}"),
         format!("type: {CONTENT_TYPE}"),
-        format!("external_id: {}", entry.id),
-        format!("source_url: {}", entry.url.as_deref().unwrap_or(url)),
-        format!("original_file: {transcript_rel}"),
-        format!("source_title: {title}"),
+        format!("external_id: \"{}\"", yaml_escape(&entry.id)),
+        format!(
+            "source_url: \"{}\"",
+            yaml_escape(entry.url.as_deref().unwrap_or(url))
+        ),
+        format!("original_file: \"{}\"", yaml_escape(transcript_rel)),
+        format!("source_title: \"{}\"", yaml_escape(&title)),
     ];
     if let Some(rel) = notes_rel {
-        front.push(format!("vault_notes: {rel}"));
+        front.push(format!("vault_notes: \"{}\"", yaml_escape(rel)));
     }
     front.push("---".to_owned());
 
@@ -504,10 +514,61 @@ mod tests {
             "正文内容",
         );
         assert!(text.contains("source: video-knowledge-hub"));
-        assert!(text.contains("external_id: BV1mNkBzrEKM"));
-        assert!(text.contains("vault_notes: 20-WIKI/视频笔记/x.md"));
+        assert!(text.contains("external_id: \"BV1mNkBzrEKM\""));
+        assert!(text.contains("vault_notes: \"20-WIKI/视频笔记/x.md\""));
         assert!(text.contains("不要重新下载视频或重新转写"));
         assert!(text.contains("正文内容"));
+    }
+
+    /// 取 frontmatter 里的行（不含两条 `---`）。
+    fn frontmatter_lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .skip(1)
+            .take_while(|line| line.trim() != "---")
+            .collect()
+    }
+
+    #[test]
+    fn a_title_with_a_colon_stays_a_single_yaml_scalar() {
+        // `Rust: 所有权详解` 这类标题在中文技术视频里很常见。裸标量写下去
+        // 就是非法 YAML，Obsidian 会把整段属性丢掉。
+        let e = entry(&[("transcript", "10-RAW/视频逐字稿/x.md")]);
+        let text = build_inbox(
+            "Rust: 所有权详解",
+            &e,
+            "https://www.bilibili.com/video/BV1mNkBzrEKM",
+            "2026-12-09",
+            "10-RAW/视频逐字稿/x.md",
+            None,
+            "正文内容",
+        );
+        assert!(
+            frontmatter_lines(&text).contains(&"source_title: \"Rust: 所有权详解\""),
+            "标题必须被引号包住，否则 Obsidian 读不了: {text}"
+        );
+    }
+
+    #[test]
+    fn a_newline_in_the_title_cannot_inject_a_key() {
+        let e = entry(&[("transcript", "10-RAW/视频逐字稿/x.md")]);
+        let text = build_inbox(
+            "坏标题\nstatus: published",
+            &e,
+            "https://www.bilibili.com/video/BV1mNkBzrEKM",
+            "2026-12-09",
+            "10-RAW/视频逐字稿/x.md",
+            None,
+            "正文内容",
+        );
+        let statuses = frontmatter_lines(&text)
+            .iter()
+            .filter(|line| line.starts_with("status:"))
+            .count();
+        assert_eq!(statuses, 1, "标题里的换行不能凭空多出一个 status 键");
+        assert!(
+            frontmatter_lines(&text).contains(&"source_title: \"坏标题 status: published\""),
+            "换行必须折成空格并留在同一个标量里: {text}"
+        );
     }
 
     #[test]
