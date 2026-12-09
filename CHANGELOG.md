@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.39](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.38...v0.4.39) (2026-12-09)
+
+
+### Features
+
+* **intake:** 接 vkh，已归档的视频逐字稿不再转写第二遍 ([#289](https://github.com/qiaopengjun5162/moonpub/issues/289)) ([c63f562](https://github.com/qiaopengjun5162/moonpub/commit/c63f5621ac80805c580c12cef8a0da3894a62b9a))
+
+
+### Bug Fixes
+
+* **intake:** use the first materialized transcript candidate ([#291](https://github.com/qiaopengjun5162/moonpub/issues/291)) ([6df1d96](https://github.com/qiaopengjun5162/moonpub/commit/6df1d961b9932830ed4df2a071a4fa545b5b1fce))
+
 ## [0.4.38](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.37...v0.4.38) (2026-12-09)
 
 
