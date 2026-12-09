@@ -291,6 +291,44 @@ pub(crate) struct MemoirOutput {
     pub skipped: Vec<SkippedPhoto>,
 }
 
+/// Copy photos into `<article_dir>/assets/NNNN.ext` and return the pairs the
+/// body renderer consumes: `(metadata, relative Markdown path)`.
+///
+/// Both `memoir` and `quote --photos` call this so the two modes share one
+/// self-contained layout — a second copy of this loop would drift (naming,
+/// overwrite checks) and produce subtly different articles. Filenames are
+/// zero-padded by sorted order, which keeps grouping reproducible.
+pub(crate) fn copy_photos_to_assets(
+    photos: &[PhotoMeta],
+    article_dir: &Path,
+) -> Result<Vec<(PhotoMeta, String)>, AppError> {
+    let assets_dir = article_dir.join("assets");
+    fs::create_dir_all(&assets_dir).map_err(|source| AppError::Io {
+        path: assets_dir.clone(),
+        source,
+    })?;
+
+    let mut pairs = Vec::new();
+    for (index, meta) in photos.iter().enumerate() {
+        let ext = meta
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_else(|| "jpg".to_owned());
+        let name = format!("{:04}.{}", index + 1, ext);
+        let dest = assets_dir.join(&name);
+        if meta.path != dest {
+            fs::copy(&meta.path, &dest).map_err(|source| AppError::Io {
+                path: dest.clone(),
+                source,
+            })?;
+        }
+        pairs.push((meta.clone(), format!("assets/{name}")));
+    }
+    Ok(pairs)
+}
+
 /// Generate a memoir article from a folder of photos into `articles_root`.
 ///
 /// Photos are copied into `<articles_root>/<slug>/assets/` so the article is
@@ -311,30 +349,7 @@ pub(crate) fn generate_memoir(
 
     let slug = crate::intake::slugify_shared(collection_name);
     let article_dir = out.unwrap_or_else(|| articles_root.join(&slug));
-    let assets_dir = article_dir.join("assets");
-    fs::create_dir_all(&assets_dir).map_err(|source| AppError::Io {
-        path: assets_dir.clone(),
-        source,
-    })?;
-
-    let mut pairs = Vec::new();
-    for (index, meta) in scan.photos.iter().enumerate() {
-        let ext = meta
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_else(|| "jpg".to_owned());
-        let name = format!("{:04}.{}", index + 1, ext);
-        let dest = assets_dir.join(&name);
-        if meta.path != dest {
-            fs::copy(&meta.path, &dest).map_err(|source| AppError::Io {
-                path: dest.clone(),
-                source,
-            })?;
-        }
-        pairs.push((meta.clone(), format!("assets/{name}")));
-    }
+    let pairs = copy_photos_to_assets(&scan.photos, &article_dir)?;
 
     let document = render_memoir(collection_name, &pairs);
     let article_path = article_dir.join("index.md");

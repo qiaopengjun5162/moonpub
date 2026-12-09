@@ -129,12 +129,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "quote",
         group: Group::Write,
-        usage: "quote <一句话> [--source <出处>]",
+        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>]",
         summary: "Turn one quote or thought into a short article",
         notes: &[
             "The quote is reproduced verbatim; nothing is expanded or polished.",
             "Title comes from the quote itself. --source is written only when you supply it.",
             "Without --source no book or author is invented. Local only; publish is manual.",
+            "--photos adds a facts-only photo collection (EXIF time, file time labelled)",
+            "after the quote and writes a self-contained article directory.",
         ],
     },
     CommandSpec {

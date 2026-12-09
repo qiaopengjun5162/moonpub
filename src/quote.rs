@@ -105,11 +105,52 @@ pub(crate) fn render_quote(quote: &str, source: Option<&str>) -> String {
     )
 }
 
+/// Body for the combined mode: the quote first (verbatim blockquote + the
+/// caller-supplied source only), then the fact-only photo sections.
+///
+/// The photo half is deliberately the memoir renderer unchanged — captions
+/// keep their EXIF / file-mtime / unknown labels. Reusing it here is what
+/// keeps "文件时间（非拍摄时间）" from silently becoming a capture claim when
+/// a quote is wrapped around the same photos.
+pub(crate) fn render_quote_with_photos_body(
+    quote: &str,
+    source: Option<&str>,
+    photos: &[(crate::memoir::PhotoMeta, String)],
+) -> String {
+    let mut out = render_quote_body(quote, source);
+    out.push('\n');
+    out.push_str(&crate::memoir::render_memoir_body(photos));
+    out
+}
+
+/// Full document for quote + photos. Title and digest come from the quote
+/// alone: the photos are illustration, not something to invent a theme for.
+pub(crate) fn render_quote_with_photos(
+    quote: &str,
+    source: Option<&str>,
+    photos: &[(crate::memoir::PhotoMeta, String)],
+) -> String {
+    let title = title_from_quote(quote);
+    let digest = truncate_chars(quote.trim(), 60);
+    let body = render_quote_with_photos_body(quote, source, photos);
+    format!(
+        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\n---\n\n{}",
+        yaml_escape(&title),
+        yaml_escape(&digest),
+        date_utc(std::time::SystemTime::now()),
+        body
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuoteOutput {
     pub path: PathBuf,
     pub title: String,
     pub has_source: bool,
+    /// Number of photos included in combined mode; zero for quote-only.
+    pub photos: usize,
+    /// Files skipped by the memoir scanner (e.g. HEIC), surfaced to the user.
+    pub skipped: Vec<crate::memoir::SkippedPhoto>,
 }
 
 /// Generate a quote article into `<articles_root>/Articles/drafts/`.
@@ -156,6 +197,63 @@ pub(crate) fn generate_quote(
         path,
         title,
         has_source: source.map(str::trim).is_some_and(|s| !s.is_empty()),
+        photos: 0,
+        skipped: Vec::new(),
+    })
+}
+
+/// Generate a combined article: the quote at the top, then a photo collection
+/// from `photos_dir` grouped by year-month with facts-only captions.
+///
+/// Unlike quote-only (a single file under `Articles/drafts/`), combined mode
+/// writes a self-contained directory `<articles_root>/<slug>/{index.md,assets/}`
+/// — the same layout `memoir` uses — because the images must travel with the
+/// article. An existing `index.md` is refused rather than overwritten.
+pub(crate) fn generate_quote_with_photos(
+    articles_root: &Path,
+    quote: &str,
+    source: Option<&str>,
+    photos_dir: &Path,
+) -> Result<QuoteOutput, AppError> {
+    let quote = quote.trim();
+    if quote.is_empty() {
+        return Err(AppError::MissingValue("quote <一句话>"));
+    }
+
+    let scan = crate::memoir::scan_photos(photos_dir)?;
+    if scan.photos.is_empty() {
+        return Err(AppError::MissingValue(
+            "quote --photos <dir> 里没有可处理的 jpg/jpeg/png/webp 照片",
+        ));
+    }
+
+    let title = title_from_quote(quote);
+    let slug = crate::intake::slugify_shared(&title);
+    let article_dir = articles_root.join(&slug);
+    let article_path = article_dir.join("index.md");
+    if article_path.exists() {
+        return Err(AppError::Io {
+            path: article_path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "quote article already exists",
+            ),
+        });
+    }
+
+    let pairs = crate::memoir::copy_photos_to_assets(&scan.photos, &article_dir)?;
+    let document = render_quote_with_photos(quote, source, &pairs);
+    fs::write(&article_path, document).map_err(|error| AppError::Io {
+        path: article_path.clone(),
+        source: error,
+    })?;
+
+    Ok(QuoteOutput {
+        path: article_path,
+        title,
+        has_source: source.map(str::trim).is_some_and(|s| !s.is_empty()),
+        photos: scan.photos.len(),
+        skipped: scan.skipped,
     })
 }
 
@@ -272,6 +370,110 @@ mod tests {
         let quote = "同一句话";
         generate_quote(&root, quote, None)?;
         assert!(generate_quote(&root, quote, None).is_err());
+        Ok(())
+    }
+
+    fn photo(year: i32, month: u32) -> (crate::memoir::PhotoMeta, String) {
+        (
+            crate::memoir::PhotoMeta {
+                path: PathBuf::from(format!("/tmp/{year}-{month}.jpg")),
+                size: Some((100, 200)),
+                year_month: Some((year, month)),
+                source: crate::memoir::TimeSource::Exif,
+            },
+            format!("assets/{year}-{month}.jpg"),
+        )
+    }
+
+    #[test]
+    fn combined_body_keeps_quote_first_then_fact_only_photos() {
+        let pairs = vec![photo(2019, 5), photo(2024, 3)];
+        let body = render_quote_with_photos_body("知之为知之，不知为不知。", None, &pairs);
+        let quote_at = body.find("知之为知之").expect("quote present");
+        let first_photo_at = body.find("2019 年 5 月").expect("first group present");
+        let last_photo_at = body.find("2024 年 3 月").expect("second group present");
+        assert!(quote_at < first_photo_at && first_photo_at < last_photo_at);
+        // Photo captions keep the memoir facts-only labels, not invented prose.
+        assert!(body.contains("拍摄时间 2019 年 5 月 · 100×200"));
+        assert!(!body.contains("选自") && !body.contains("——"));
+    }
+
+    #[test]
+    fn combined_body_still_honours_source_and_no_source_rules() {
+        let pairs = vec![photo(2020, 1)];
+        let with = render_quote_with_photos("一句话。", Some("《论语》"), &pairs);
+        assert!(with.contains("—— 《论语》"));
+
+        let without = render_quote_with_photos("一句话。", None, &pairs);
+        for marker in ["选自", "出自", "《", "》", "——"] {
+            assert!(
+                !without.contains(marker),
+                "combined mode without --source must not contain {marker:?}: {without}"
+            );
+        }
+    }
+
+    #[test]
+    fn combined_body_file_time_photo_is_labelled_not_a_capture_claim() {
+        let mut meta = photo(2022, 7).0;
+        meta.source = crate::memoir::TimeSource::FileMtime;
+        let body =
+            render_quote_with_photos_body("一句话。", None, &[(meta, "assets/a.jpg".into())]);
+        assert!(
+            body.contains("文件时间 2022 年 7 月（非拍摄时间）"),
+            "{body}"
+        );
+        assert!(!body.contains("拍摄时间 2022"), "{body}");
+    }
+
+    #[test]
+    fn generate_quote_with_photos_writes_self_contained_article()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-photos")?;
+        let photos = root.join("photos");
+        fs::create_dir_all(&photos)?;
+        let image = photos.join("a.jpg");
+        // The scanner only needs the extension and readable bytes; the
+        // existing EXIF fixture tests cover time extraction separately.
+        fs::write(&image, b"not-a-real-jpeg")?;
+
+        let output =
+            generate_quote_with_photos(&root, "心能静止下来吗？", Some("《智慧的觉醒》"), &photos)?;
+        assert_eq!(output.photos, 1);
+        assert!(output.has_source);
+        assert!(output.path.exists());
+        let article = fs::read_to_string(&output.path)?;
+        assert!(article.contains("> 心能静止下来吗？"));
+        assert!(article.contains("—— 《智慧的觉醒》"));
+        assert!(article.contains("![文件时间"));
+        // The asset was copied next to index.md, so the article is portable.
+        assert!(
+            output
+                .path
+                .parent()
+                .unwrap()
+                .join("assets")
+                .join("0001.jpg")
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn generate_quote_with_photos_refuses_empty_folder_and_overwrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-photos-empty")?;
+        let photos = root.join("photos");
+        fs::create_dir_all(&photos)?;
+        assert!(matches!(
+            generate_quote_with_photos(&root, "一句话", None, &photos),
+            Err(AppError::MissingValue(_))
+        ));
+
+        let image = photos.join("a.png");
+        fs::write(&image, b"bytes")?;
+        generate_quote_with_photos(&root, "同一句话", None, &photos)?;
+        assert!(generate_quote_with_photos(&root, "同一句话", None, &photos).is_err());
         Ok(())
     }
 }

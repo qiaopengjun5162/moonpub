@@ -97,27 +97,43 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
 /// Split free-form text (the quote) from the optional `--source <出处>` flag
 /// for `quote <一句话> [--source <出处>]`.
 ///
-/// The flag may appear before or after the prose. Every token is accounted
+/// The flags may appear before or after the prose. Every token is accounted
 /// for: a value that looks like a switch is a `MissingValue`, an unknown flag
-/// is an `UnknownOption`, a repeated `--source` is an error, and a non-flag
-/// token joins the quote verbatim. This mirrors `path_and_flags_with_values`
-/// so the single-free-text-plus-flag shape cannot silently swallow arguments
-/// the way the old scanners did.
-fn quote_text_and_source(
+/// is an `UnknownOption`, a repeated flag is an error, and a non-flag token
+/// joins the quote verbatim. This mirrors `path_and_flags_with_values` so the
+/// free-text-plus-flags shape cannot silently swallow arguments the way the
+/// old scanners did.
+fn quote_text_flags(
     rest: &[String],
     usage: &'static str,
-) -> Result<(String, Option<String>), AppError> {
+) -> Result<(String, Option<String>, Option<PathBuf>), AppError> {
     let mut words: Vec<&str> = Vec::new();
     let mut source: Option<String> = None;
+    let mut photos: Option<PathBuf> = None;
     let mut index = 1;
     while index < rest.len() {
         let arg = &rest[index];
-        if arg == "--source" {
-            if source.is_some() {
+        let flag = match arg.as_str() {
+            "--source" => Some("--source"),
+            "--photos" => Some("--photos"),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            let already_taken = if flag == "--source" {
+                source.is_some()
+            } else {
+                photos.is_some()
+            };
+            if already_taken {
                 return Err(AppError::UnknownOption(arg.clone()));
             }
             index += 1;
-            source = Some(flag_value(&mut rest[index..].iter(), "--source")?);
+            let value = flag_value(&mut rest[index..].iter(), flag)?;
+            if flag == "--source" {
+                source = Some(value);
+            } else {
+                photos = Some(PathBuf::from(value));
+            }
             index += 1;
             continue;
         }
@@ -131,7 +147,7 @@ fn quote_text_and_source(
     if text.trim().is_empty() {
         return Err(AppError::MissingValue(usage));
     }
-    Ok((text, source))
+    Ok((text, source, photos))
 }
 
 /// Rejects any argument outside `allowed`.
@@ -473,6 +489,7 @@ pub enum Command {
     Quote {
         text: String,
         source: Option<String>,
+        photos: Option<PathBuf>,
     },
     DraftFromInbox {
         input: PathBuf,
@@ -701,8 +718,13 @@ fn parse_command(
             idea: join_free_text(rest, "write <idea>")?,
         },
         "quote" => {
-            let (text, source) = quote_text_and_source(rest, "quote <一句话> [--source <出处>]")?;
-            Command::Quote { text, source }
+            let (text, source, photos) =
+                quote_text_flags(rest, "quote <一句话> [--source <出处>] [--photos <文件夹>]")?;
+            Command::Quote {
+                text,
+                source,
+                photos,
+            }
         }
         "draft-from-inbox" => {
             let (article, flags) = path_and_flags(rest, "draft-from-inbox <inbox.md>")?;
@@ -2202,9 +2224,14 @@ mod tests {
         let parsed = Options::parse(argv("quote", &["心能", "静止", "不动", "吗？"]))
             .expect("bare quote must parse");
         match parsed.command {
-            Command::Quote { text, source } => {
+            Command::Quote {
+                text,
+                source,
+                photos,
+            } => {
                 assert_eq!(text, "心能 静止 不动 吗？");
                 assert!(source.is_none());
+                assert!(photos.is_none());
             }
             other => panic!("expected Quote, got {other:?}"),
         }
@@ -2215,9 +2242,14 @@ mod tests {
         ))
         .expect("leading --source must parse");
         match parsed.command {
-            Command::Quote { text, source } => {
+            Command::Quote {
+                text,
+                source,
+                photos,
+            } => {
                 assert_eq!(text, "心能 静止不动吗？");
                 assert_eq!(source.as_deref(), Some("《智慧的觉醒》"));
+                assert!(photos.is_none());
             }
             other => panic!("expected Quote, got {other:?}"),
         }
@@ -2225,12 +2257,66 @@ mod tests {
         let parsed = Options::parse(argv("quote", &["心能静止吗？", "--source", "克里希那穆提"]))
             .expect("trailing --source must parse");
         match parsed.command {
-            Command::Quote { text, source } => {
+            Command::Quote {
+                text,
+                source,
+                photos,
+            } => {
                 assert_eq!(text, "心能静止吗？");
                 assert_eq!(source.as_deref(), Some("克里希那穆提"));
+                assert!(photos.is_none());
             }
             other => panic!("expected Quote, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn quote_accepts_photos_flag_on_either_side_of_prose() {
+        let parsed = Options::parse(argv(
+            "quote",
+            &["--photos", "/pics", "一句话", "--source", "《书》"],
+        ))
+        .expect("leading --photos must parse");
+        match parsed.command {
+            Command::Quote {
+                text,
+                source,
+                photos,
+            } => {
+                assert_eq!(text, "一句话");
+                assert_eq!(source.as_deref(), Some("《书》"));
+                assert_eq!(photos.as_deref(), Some(PathBuf::from("/pics").as_path()));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+
+        let parsed = Options::parse(argv("quote", &["一句话", "--photos", "/second"]))
+            .expect("trailing --photos must parse");
+        match parsed.command {
+            Command::Quote { photos, .. } => {
+                assert_eq!(photos.as_deref(), Some(PathBuf::from("/second").as_path()));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quote_rejects_missing_or_duplicate_photos_value() {
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--photos"])),
+            Err(AppError::MissingValue("--photos"))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--photos", "--source"])),
+            Err(AppError::MissingValue("--photos"))
+        ));
+        assert!(matches!(
+            Options::parse(argv(
+                "quote",
+                &["一句话", "--photos", "/a", "--photos", "/b"]
+            )),
+            Err(AppError::UnknownOption(_))
+        ));
     }
 
     #[test]

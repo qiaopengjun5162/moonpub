@@ -494,11 +494,23 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             run_preview_command(&options.articles, article, *open, options.json)
         }
         Command::New { title } => new_article(&options.articles, title),
-        Command::Quote { text, source } => {
-            let output = crate::quote::generate_quote(&options.articles, text, source.as_deref())?;
+        Command::Quote {
+            text,
+            source,
+            photos,
+        } => {
+            let output = match photos {
+                Some(dir) => crate::quote::generate_quote_with_photos(
+                    &options.articles,
+                    text,
+                    source.as_deref(),
+                    dir,
+                )?,
+                None => crate::quote::generate_quote(&options.articles, text, source.as_deref())?,
+            };
             let shown = crate::human_path::display_path(&options.articles, &output.path);
-            Ok(format!(
-                "一句话文章已生成：{}\n  标题：{}\n  出处：{}\nnext: moonpub render {shown}\nnote: 引文逐字保留，发表仍需你手动确认",
+            let mut message = format!(
+                "一句话文章已生成：{}\n  标题：{}\n  出处：{}",
                 shown,
                 output.title,
                 if output.has_source {
@@ -506,7 +518,27 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 } else {
                     "未提供（不编造）"
                 }
-            ))
+            );
+            if output.photos > 0 {
+                message.push_str(&format!(
+                    "\n  {} 张照片，按年月分组，只记录可确认的事实",
+                    output.photos
+                ));
+            }
+            if !output.skipped.is_empty() {
+                message.push_str(&format!("\n  {} 张已跳过：", output.skipped.len()));
+                for item in &output.skipped {
+                    message.push_str(&format!(
+                        "\n    - {}（{}）",
+                        item.path.display(),
+                        item.reason
+                    ));
+                }
+            }
+            message.push_str(&format!(
+                "\nnext: moonpub render {shown}\nnote: 引文逐字保留，发表仍需你手动确认"
+            ));
+            Ok(message)
         }
         Command::Write { idea } => {
             let cfg = load_config(options)?;

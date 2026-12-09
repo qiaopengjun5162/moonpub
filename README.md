@@ -679,7 +679,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | Command | What it does |
 | --- | --- |
 | `moonpub new` | Scaffold an article with frontmatter and body template |
-| `moonpub quote` | Turn one quote or thought into a short article (verbatim, no invented source) |
+| `moonpub quote` | Turn one quote into a short article; add `--photos <dir>` for a facts-only photo collection (verbatim, no invented source) |
 | `moonpub memoir` | Build a photo memoir article from a folder of images (EXIF time, facts-only captions) |
 | `moonpub write` | Generate an article from an idea |
 | `moonpub expand` | Expand reading notes into a full article |
