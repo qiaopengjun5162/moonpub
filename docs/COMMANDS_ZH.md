@@ -286,6 +286,8 @@ moonpub intake feishu <file> | --latest | --query <kw> | --minute-token <t>
                                       导入飞书秒记 / 妙记到 Obsidian Inbox
 moonpub intake photos <文件或目录>... [--analyze-images] [--draft] [--preview] [--no-open] [--push]
                                       导入一组真实照片到 Inbox/Photos
+moonpub intake video <url> [--vault <目录>] [--draft]
+                                      复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       存储并分析平台热点样本
 ```
@@ -308,6 +310,14 @@ intake 行为说明：
   文件路径 / 大小 / 时间生成事实型素材稿。`--analyze-images` 是显式 OpenAI 专属
   选项：最多 5 张 jpg/jpeg/png/webp（单张 8 MiB、合计 20 MiB）做谨慎的可见信息
   描述，结果写回 Inbox 并标为「需人工核对」，绝不自动推送微信草稿。
+- `intake video` 自己**不解析 vault**：它调用 `vkh check <url> --json`（可用
+  `VKH_BIN` 换二进制、`--vault` 指定 vault），把 vkh 的退出码当契约 —— `0` 命中、
+  `1` 新来源、`2` 参数错、`3` 命中但缺文件。命中时把已归档逐字稿复制进
+  `Inbox/Video/`，写明 `source: video-knowledge-hub`、`type: video-notes`、
+  `external_id`、`original_file`，有开发笔记时另记 `vault_notes`；逐字稿自带的
+  frontmatter 会被剥掉，Inbox 只保留一份元数据。重复执行按 `external_id` 原地更新。
+  新来源**返回非零退出**：此时没有任何素材可交下游，报成功会让下一步拿着空文件继续跑。
+  逐字稿超过 6 万字会截断，并在正文里写明截断位置，不静默少内容。
 
 radar 子命令签名：
 

@@ -42,7 +42,7 @@ Every command's structured JSON output carries a top-level `schema_version`
 string, so a caller can branch before reading the rest of the fields:
 
 - `check/v1`, `preflight/v1`, `preview/v1`, `push/v1`, `draft-from-inbox/v1`
-- `intake-feishu/v1`, `intake-photos/v1`
+- `intake-feishu/v1`, `intake-photos/v1`, `intake-video/v1`
 - `evidence-status/v1`, `release-check/v1`, `workflow-registry/v1`
 - `wechat-checklist/v1`, `layout-recipes/v1`, `layout-audit/v1`
 - `doctor/v1`, `wechat-health/v1`, `workspace/v1`, `status/v1`

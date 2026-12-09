@@ -120,6 +120,14 @@ pub enum AppError {
     #[error("photo vision input invalid: {0}")]
     PhotoVisionInput(String),
 
+    /// 视频来源查重依赖外部 `vkh`（视频知识库 CLI）。
+    ///
+    /// 「新来源」也算这条错误：它不是故障，但没有素材可用，调用方必须知道
+    /// **这一次没有产出**，不能拿到退出码 0 就以为素材已经落盘。消息由调用处
+    /// 拼好，这里只负责非零退出与统一的抬头。
+    #[error("video source: {message}\n  {hint}")]
+    VideoSource { message: String, hint: String },
+
     #[error("push failed: {message}{hint}", hint = ip_hint.as_ref().map(|ip| format!("\n  current IP: {ip} — add it to WeChat IP allowlist\n  if this IP keeps changing, disable rotating proxies or use a stable egress IP before allowlisting")).unwrap_or_default())]
     PushFailed {
         message: String,

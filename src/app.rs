@@ -13,7 +13,7 @@ use crate::app_publish_commands::{
 use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::article::{article_slug, resolve_article_path};
 use crate::bundle::{ArticleStage, move_article_bundle};
-use crate::cli::{Command, Options};
+use crate::cli::{Command, Options, PreviewOptions};
 use crate::config::Config;
 use crate::draft::new_article;
 use crate::error::AppError;
@@ -21,6 +21,7 @@ use crate::evidence::{EvidenceReport, evidence_status};
 use crate::export::export_article;
 use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
+use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
 use crate::preflight::{PreflightReport, preflight_article};
 use crate::protocol::{
@@ -383,6 +384,30 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                         leading_message: Some(output.message.as_str()),
                         json_kind: DraftJsonKind::Intake {
                             command_name: "intake-photos",
+                            inbox_path: &output.path,
+                        },
+                        draft_output: &draft_output,
+                    },
+                )
+            }
+        }
+        Command::IntakeVideo { url, vault, draft } => {
+            let output = intake_video(&options.articles, url, vault.as_deref())?;
+            if !*draft {
+                Ok(output.message)
+            } else {
+                let cfg = load_config(options)?;
+                let draft_output = draft_from_inbox(&options.articles, &cfg, &output.path)?;
+                finalize_draft_follow_up(
+                    &options.articles,
+                    &cfg,
+                    DraftFollowUp {
+                        preview: PreviewOptions::default(),
+                        auto_push: false,
+                        json: options.json,
+                        leading_message: Some(output.message.as_str()),
+                        json_kind: DraftJsonKind::Intake {
+                            command_name: "intake-video",
                             inbox_path: &output.path,
                         },
                         draft_output: &draft_output,

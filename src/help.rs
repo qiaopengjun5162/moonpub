@@ -459,11 +459,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "intake",
         group: Group::Import,
-        usage: "intake feishu <file> | --latest | --query <kw> | --minute-token <t>",
-        summary: "Import Feishu minutes or photos into the Obsidian Inbox",
+        usage: "intake feishu <file> | photos <file-or-dir> | video <url>",
+        summary: "Import Feishu minutes, photos or an archived video transcript into Inbox",
         notes: &[
+            "intake feishu --latest | --query <kw> | --minute-token <t>",
             "intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] [--push]",
-            "The conservative default for both sources is --draft --preview.",
+            "intake video <url> [--vault <dir>] [--draft] — 先问 vkh 这条来源处理过没有；处理过就复用逐字稿，不再转写",
+            "The conservative default for feishu and photos is --draft --preview.",
             "Flags may appear before, between or after paths; --query / --minute-token take a value and reject a following flag.",
         ],
     },

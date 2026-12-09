@@ -419,6 +419,34 @@ mod tests {
         );
     }
 
+    /// 视频来源的 JSON 契约。`schema_version` 由 `command_name` 拼出，拼错一个
+    /// 字符调用方的分支就永远命中不到——这条测试钉住拼写本身。
+    #[test]
+    fn intake_draft_preview_json_builder_supports_video_command_name() {
+        let inbox = std::path::Path::new("Inbox/Video/BV1mNkBzrEKM.md");
+        let draft = std::path::Path::new("Articles/drafts/BV1mNkBzrEKM.md");
+
+        let output = super::intake_draft_preview_json(
+            "intake-video",
+            inbox,
+            draft,
+            None,
+            "created",
+            "moonpub push Articles/drafts/BV1mNkBzrEKM.md --render",
+            None,
+        );
+
+        assert!(output.contains(r#""command":"intake-video""#), "{output}");
+        assert!(
+            output.contains(r#""schema_version":"intake-video/v1""#),
+            "{output}"
+        );
+        assert!(
+            output.contains(r#""inbox_path":"Inbox/Video/BV1mNkBzrEKM.md""#),
+            "{output}"
+        );
+    }
+
     #[test]
     fn draft_from_inbox_json_builder_includes_push_metadata_when_present() {
         let input = std::path::Path::new("Inbox/Feishu/demo.md");

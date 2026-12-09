@@ -203,7 +203,7 @@ fn write_feishu_minutes(
     })
 }
 
-fn find_existing_inbox_by_external_id(
+pub(crate) fn find_existing_inbox_by_external_id(
     inbox_dir: &Path,
     external_id: &str,
 ) -> Result<Option<PathBuf>, AppError> {
