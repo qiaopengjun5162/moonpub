@@ -1826,9 +1826,10 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 `Psych::SyntaxError ... line 3 column 19`，新写法解析出 `source_title => "Rust: 所有权详解"`。
 
 **证据：** `src/intake_video.rs`（`build_inbox` 全部标量转义）+ `src/intake.rs`
-（`yaml_escape` 提升可见性、补换行清洗）；1359 → **1361 passed**，行覆盖 86.00% → **86.03%**，
-fmt / 严格 Clippy 干净。回归面确认：`intake feishu` / `intake photos` 早已用同一 helper 的引号写法，
-行为不变。
+（`yaml_escape` 提升可见性、补换行清洗）；1359 → **1361 passed**，行覆盖 86.00% →
+**86.03%**（`coverage.sh` 口径：33834 行 / miss 4728；同次 `evidence.sh record` 记为 86.04%，
+两次采样四舍五入差 0.01，未混用列），fmt / 严格 Clippy 干净。回归面确认：
+`intake feishu` / `intake photos` 早已用同一 helper 的引号写法，行为不变。
 
 ## 相关记录
 
