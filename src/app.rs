@@ -494,6 +494,20 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             run_preview_command(&options.articles, article, *open, options.json)
         }
         Command::New { title } => new_article(&options.articles, title),
+        Command::Quote { text, source } => {
+            let output = crate::quote::generate_quote(&options.articles, text, source.as_deref())?;
+            let shown = crate::human_path::display_path(&options.articles, &output.path);
+            Ok(format!(
+                "一句话文章已生成：{}\n  标题：{}\n  出处：{}\nnext: moonpub render {shown}\nnote: 引文逐字保留，发表仍需你手动确认",
+                shown,
+                output.title,
+                if output.has_source {
+                    "已标注"
+                } else {
+                    "未提供（不编造）"
+                }
+            ))
+        }
         Command::Write { idea } => {
             let cfg = load_config(options)?;
             write_article(&options.articles, &cfg, idea)

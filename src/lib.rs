@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod provenance;
 pub mod push;
 mod push_browser;
+mod quote;
 pub mod release_check;
 pub mod render;
 pub mod ship;

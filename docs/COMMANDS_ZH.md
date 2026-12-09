@@ -60,6 +60,8 @@ moonpub version                       显示版本号
 
 ```
 moonpub new <title>                   创建带 frontmatter 模板的新文章
+moonpub quote <一句话> [--source <出处>]
+                                      把一句话做成短文（逐字保留，不编造出处）
 moonpub memoir <dir> --name <合集名> [--out <目录>]
                                       把文件夹里的照片做成回忆录文章（读拍摄时间，只写事实）
 moonpub write <idea>                  从想法生成文章（AI）

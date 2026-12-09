@@ -94,6 +94,46 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
     Ok(text)
 }
 
+/// Split free-form text (the quote) from the optional `--source <出处>` flag
+/// for `quote <一句话> [--source <出处>]`.
+///
+/// The flag may appear before or after the prose. Every token is accounted
+/// for: a value that looks like a switch is a `MissingValue`, an unknown flag
+/// is an `UnknownOption`, a repeated `--source` is an error, and a non-flag
+/// token joins the quote verbatim. This mirrors `path_and_flags_with_values`
+/// so the single-free-text-plus-flag shape cannot silently swallow arguments
+/// the way the old scanners did.
+fn quote_text_and_source(
+    rest: &[String],
+    usage: &'static str,
+) -> Result<(String, Option<String>), AppError> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut source: Option<String> = None;
+    let mut index = 1;
+    while index < rest.len() {
+        let arg = &rest[index];
+        if arg == "--source" {
+            if source.is_some() {
+                return Err(AppError::UnknownOption(arg.clone()));
+            }
+            index += 1;
+            source = Some(flag_value(&mut rest[index..].iter(), "--source")?);
+            index += 1;
+            continue;
+        }
+        if looks_like_switch(arg) {
+            return Err(AppError::UnknownOption(arg.clone()));
+        }
+        words.push(arg.as_str());
+        index += 1;
+    }
+    let text = words.join(" ");
+    if text.trim().is_empty() {
+        return Err(AppError::MissingValue(usage));
+    }
+    Ok((text, source))
+}
+
 /// Rejects any argument outside `allowed`.
 ///
 /// Keeps the CLI's two error shapes: a leading dash is an unknown option,
@@ -430,6 +470,10 @@ pub enum Command {
     Write {
         idea: String,
     },
+    Quote {
+        text: String,
+        source: Option<String>,
+    },
     DraftFromInbox {
         input: PathBuf,
         preview: PreviewOptions,
@@ -656,6 +700,10 @@ fn parse_command(
         "write" => Command::Write {
             idea: join_free_text(rest, "write <idea>")?,
         },
+        "quote" => {
+            let (text, source) = quote_text_and_source(rest, "quote <一句话> [--source <出处>]")?;
+            Command::Quote { text, source }
+        }
         "draft-from-inbox" => {
             let (article, flags) = path_and_flags(rest, "draft-from-inbox <inbox.md>")?;
             let mut enabled = false;
@@ -2144,6 +2192,65 @@ mod tests {
                 "写一篇关于读书的文章"
             );
         }
+    }
+
+    /// `quote <一句话> [--source <出处>]` is a free-text command with one
+    /// value flag. The flag may come before or after the prose, and no token
+    /// may be silently swallowed — the same contract as the path commands.
+    #[test]
+    fn quote_keeps_every_word_and_accepts_source_on_either_side() {
+        let parsed = Options::parse(argv("quote", &["心能", "静止", "不动", "吗？"]))
+            .expect("bare quote must parse");
+        match parsed.command {
+            Command::Quote { text, source } => {
+                assert_eq!(text, "心能 静止 不动 吗？");
+                assert!(source.is_none());
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+
+        let parsed = Options::parse(argv(
+            "quote",
+            &["--source", "《智慧的觉醒》", "心能", "静止不动吗？"],
+        ))
+        .expect("leading --source must parse");
+        match parsed.command {
+            Command::Quote { text, source } => {
+                assert_eq!(text, "心能 静止不动吗？");
+                assert_eq!(source.as_deref(), Some("《智慧的觉醒》"));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+
+        let parsed = Options::parse(argv("quote", &["心能静止吗？", "--source", "克里希那穆提"]))
+            .expect("trailing --source must parse");
+        match parsed.command {
+            Command::Quote { text, source } => {
+                assert_eq!(text, "心能静止吗？");
+                assert_eq!(source.as_deref(), Some("克里希那穆提"));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quote_reports_missing_and_unknown_options_instead_of_swallowing_them() {
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--source"])),
+            Err(AppError::MissingValue("--source"))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--source", "--bogus"])),
+            Err(AppError::MissingValue("--source"))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--bogus"])),
+            Err(AppError::UnknownOption(_))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &[])),
+            Err(AppError::MissingValue(_))
+        ));
     }
 
     #[test]
