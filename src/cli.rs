@@ -519,6 +519,11 @@ pub enum Command {
         preview: PreviewOptions,
         auto_push: bool,
     },
+    IntakeVideo {
+        url: String,
+        vault: Option<PathBuf>,
+        draft: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -565,6 +570,7 @@ impl Command {
                 | Self::DraftFromInbox { .. }
                 | Self::IntakeFeishu { draft: true, .. }
                 | Self::IntakePhotos { draft: true, .. }
+                | Self::IntakeVideo { draft: true, .. }
                 | Self::Cards { .. }
                 | Self::CoverGallery { .. }
                 | Self::CoverSafeZone { .. }
@@ -1247,6 +1253,7 @@ fn parse_command(
             match source.as_str() {
                 "feishu" => parse_intake_feishu(&rest[2..])?,
                 "photos" => parse_intake_photos(&rest[2..])?,
+                "video" => parse_intake_video(&rest[2..])?,
                 other => return Err(AppError::UnknownCommand(format!("intake {other}"))),
             }
         }
@@ -1353,6 +1360,32 @@ fn split_intake_tokens(
 const INTAKE_FEISHU_USAGE: &str =
     "intake feishu <file> | --latest | --query <kw> | --minute-token <t>";
 const INTAKE_PHOTOS_USAGE: &str = "intake photos <file-or-dir> [more files or dirs]";
+const INTAKE_VIDEO_USAGE: &str = "intake video <url> [--vault <dir>] [--draft]";
+
+/// `intake video` 只做一件事：问 `vkh` 这条来源处理过没有，处理过就把逐字稿
+/// 变成 Inbox 素材。查重依赖外部的 `vkh`，所以这里只解析「一个 URL、可选 vault、
+/// 可选 draft」；多给的 URL 或重复的 `--vault` 必须报错，静默取第一个会让调用方
+/// 以为两条都登记了。
+fn parse_intake_video(tokens: &[String]) -> Result<Command, AppError> {
+    let parsed = split_intake_tokens(tokens, &[("--vault", INTAKE_VIDEO_USAGE)])?;
+    let mut draft = false;
+    for flag in &parsed.flags {
+        match flag.as_str() {
+            "--draft" => draft = true,
+            other => return Err(AppError::UnknownOption(other.to_string())),
+        }
+    }
+    if parsed.positionals.len() > 1 || parsed.values.len() > 1 {
+        return Err(AppError::MissingValue(INTAKE_VIDEO_USAGE));
+    }
+    let url = parsed
+        .positionals
+        .first()
+        .cloned()
+        .ok_or(AppError::MissingValue(INTAKE_VIDEO_USAGE))?;
+    let vault = parsed.values.first().map(|(_, value)| PathBuf::from(value));
+    Ok(Command::IntakeVideo { url, vault, draft })
+}
 
 fn parse_intake_feishu(tokens: &[String]) -> Result<Command, AppError> {
     let parsed = split_intake_tokens(
@@ -3238,6 +3271,66 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    /// `intake video` 只接受一个 URL。给出两个却只取第一个，会让调用方以为两条
+    /// 来源都登记了——查重工具最不该有的就是这种静默丢参数。
+    #[test]
+    fn intake_video_takes_one_url_with_optional_vault_and_draft()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let url = "https://www.bilibili.com/video/BV1mNkBzrEKM";
+        for args in [
+            vec!["video", url],
+            vec!["video", "--draft", url],
+            vec!["video", url, "--draft", "--vault", "/tmp/vault"],
+            vec!["video", "--vault", "/tmp/vault", url],
+        ] {
+            let expect_vault = args.contains(&"--vault");
+            let expect_draft = args.contains(&"--draft");
+            let mut argv = vec!["intake".to_owned()];
+            argv.extend(args.into_iter().map(str::to_owned));
+            let options = Options::parse(argv)?;
+            let Command::IntakeVideo {
+                url: got,
+                vault,
+                draft,
+            } = options.command
+            else {
+                panic!("expected IntakeVideo");
+            };
+            assert_eq!(got, url);
+            assert_eq!(vault, expect_vault.then(|| PathBuf::from("/tmp/vault")));
+            assert_eq!(draft, expect_draft);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn intake_video_rejects_a_second_url() {
+        let argv = ["intake", "video", "BV1mNkBzrEKM", "BV12NkBzrEmo"]
+            .map(str::to_owned)
+            .to_vec();
+        let err = Options::parse(argv).expect_err("two urls must not silently pick one");
+        assert!(
+            err.to_string().contains("intake video <url>"),
+            "报错要给出正确用法: {err}"
+        );
+    }
+
+    #[test]
+    fn intake_video_requires_a_url() {
+        let argv = ["intake", "video", "--draft"].map(str::to_owned).to_vec();
+        let err = Options::parse(argv).expect_err("no url must fail");
+        assert!(err.to_string().contains("intake video <url>"), "{err}");
+    }
+
+    #[test]
+    fn intake_video_rejects_unknown_flag() {
+        let argv = ["intake", "video", "BV1mNkBzrEKM", "--preview"]
+            .map(str::to_owned)
+            .to_vec();
+        let err = Options::parse(argv).expect_err("--preview is not part of video intake");
+        assert!(err.to_string().contains("unknown option"), "{err}");
     }
 
     /// Both intake sources used to assume the positional came first. A flag in

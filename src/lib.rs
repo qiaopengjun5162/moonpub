@@ -19,6 +19,7 @@ mod http_client;
 mod image_dedup;
 pub mod init;
 pub mod intake;
+pub mod intake_video;
 pub mod json_util;
 mod layout_audit;
 pub mod markdown;

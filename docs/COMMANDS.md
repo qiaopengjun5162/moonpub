@@ -345,6 +345,8 @@ moonpub intake feishu <file> | --latest | --query <kw> | --minute-token <t>
                                       Import Feishu minutes into the Obsidian Inbox
 moonpub intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] [--no-open] [--push]
                                       Import a batch of real photo files into Inbox/Photos
+moonpub intake video <url> [--vault <dir>] [--draft]
+                                      Reuse an already-archived video transcript from the vault
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       Store and analyze platform trend samples
 ```
@@ -373,6 +375,18 @@ Intake behavior notes:
   to 5 jpg/jpeg/png/webp images (8 MiB each, 20 MiB total) for a cautious visual
   description, writes the result back to Inbox as requiring human review, and
   never pushes a WeChat draft by itself.
+- `intake video` never parses the vault itself: it shells out to `vkh check <url>
+  --json` (override with `VKH_BIN`, point at a specific vault with `--vault`) and
+  treats vkh's exit codes as the contract — `0` hit, `1` new source, `2` bad
+  query, `3` hit with missing files. A hit copies the archived transcript into
+  `Inbox/Video/`, records `source: video-knowledge-hub`, `type: video-notes`,
+  `external_id`, `original_file` and (when present) `vault_notes`, and strips the
+  transcript's own frontmatter so the Inbox keeps exactly one metadata block.
+  Reruns update the same Inbox file by `external_id`. A new source exits
+  non-zero: there is no material to hand downstream, and returning success would
+  let the next step continue against an empty file. Transcripts longer than
+  60,000 characters are truncated with a visible note in the body, never
+  silently.
 
 Radar subcommand signatures:
 

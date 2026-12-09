@@ -727,7 +727,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | Command | What it does |
 | --- | --- |
 | `moonpub fetch` | Fetch a WeChat article and extract title + body |
-| `moonpub intake` | Import Feishu minutes or photos into the Obsidian Inbox |
+| `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
 
 ### Integration & release

@@ -436,6 +436,11 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             "moonpub doctor".to_owned(),
         ),
         AppError::PhotoVisionInput(_) => (ErrorCode::PhotoVisionInputInvalid, help_step()),
+        // `vkh` 的失败面（没装 / 参数错 / 自己崩）靠人读 message 才能分辨，
+        // 塞不进稳定的 error/v1 码表。新增一个码要改 ALL 与文档契约，收益不值：
+        // 调用方拿到 internal_error 就知道「不是 moonpub 的用法问题」，
+        // 具体下一步在 message 里。
+        AppError::VideoSource { .. } => (ErrorCode::InternalError, help_step()),
         AppError::PushFailed { .. } => (ErrorCode::PushFailed, "moonpub wechat-health".to_owned()),
         AppError::NoDraftJson(_) => (
             ErrorCode::NoDraftJson,
