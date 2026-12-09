@@ -2,6 +2,14 @@
 
 All notable changes to MoonPub.
 
+## [0.4.36](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.35...v0.4.36) (2026-12-09)
+
+
+### Features
+
+* **quote:** add --photos for a facts-only quote + photo collection ([533e83d](https://github.com/qiaopengjun5162/moonpub/commit/533e83d4009e7e84a70171d9c5138b774814f712))
+* **quote:** turn one sentence into a short article with facts-only rules ([476465b](https://github.com/qiaopengjun5162/moonpub/commit/476465b87f2b9a04a54b61007bbf443f8502acf3))
+
 ## [0.4.35](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.34...v0.4.35) (2026-12-09)
 
 
