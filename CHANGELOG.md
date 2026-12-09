@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.37](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.36...v0.4.37) (2026-12-09)
+
+
+### Bug Fixes
+
+* **quote:** write explicit non-yellow cover_style so quote articles ship clean ([4eba290](https://github.com/qiaopengjun5162/moonpub/commit/4eba29046d19383651be82a6b2e2a7d1c44d92d5))
+
 ## [0.4.36](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.35...v0.4.36) (2026-12-09)
 
 
