@@ -90,19 +90,33 @@ pub(crate) fn render_quote_body(quote: &str, source: Option<&str>) -> String {
     out
 }
 
+/// The cover style written into every quote article. `theme: mist` is a body
+/// theme with no same-named cover style, so leaving `cover_style` out makes
+/// `cover`/`ship` silently fall back to `editorial` (warm beige — on the
+/// forbidden-yellow list). Writing an explicit, known, non-yellow style here
+/// means a quote article is a finished artifact: no manual cover fix needed.
+/// `geek-black` is the project's long-standing non-yellow cover default.
+const QUOTE_COVER_STYLE: &str = "geek-black";
+
+/// Shared frontmatter for both quote modes. One template so a field added
+/// later cannot drift between the quote-only and quote+photos articles.
+fn quote_frontmatter(title: &str, digest: &str) -> String {
+    format!(
+        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\ncover_style: {}\n---\n",
+        yaml_escape(title),
+        yaml_escape(digest),
+        date_utc(std::time::SystemTime::now()),
+        QUOTE_COVER_STYLE
+    )
+}
+
 /// Build the full Markdown document (frontmatter + body). `digest` is a
 /// shortened copy of the quote rather than invented marketing copy.
 pub(crate) fn render_quote(quote: &str, source: Option<&str>) -> String {
     let title = title_from_quote(quote);
     let digest = truncate_chars(quote.trim(), 60);
     let body = render_quote_body(quote, source);
-    format!(
-        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\n---\n\n{}",
-        yaml_escape(&title),
-        yaml_escape(&digest),
-        date_utc(std::time::SystemTime::now()),
-        body
-    )
+    format!("{}\n{}", quote_frontmatter(&title, &digest), body)
 }
 
 /// Body for the combined mode: the quote first (verbatim blockquote + the
@@ -133,13 +147,7 @@ pub(crate) fn render_quote_with_photos(
     let title = title_from_quote(quote);
     let digest = truncate_chars(quote.trim(), 60);
     let body = render_quote_with_photos_body(quote, source, photos);
-    format!(
-        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\n---\n\n{}",
-        yaml_escape(&title),
-        yaml_escape(&digest),
-        date_utc(std::time::SystemTime::now()),
-        body
-    )
+    format!("{}\n{}", quote_frontmatter(&title, &digest), body)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +312,31 @@ mod tests {
                 "without --source the output must not contain {marker:?}: {document}"
             );
         }
+    }
+
+    #[test]
+    fn quote_articles_ship_with_a_known_non_yellow_cover_style() {
+        // A quote article must be a finished artifact: `theme: mist` has no
+        // same-named cover style, so without an explicit cover_style the
+        // cover/ship chain silently falls back to `editorial` (warm beige).
+        for document in [
+            render_quote("一句话。", None),
+            render_quote_with_photos("一句话。", None, &[]),
+        ] {
+            assert!(
+                document.contains("cover_style: geek-black"),
+                "both quote modes must carry an explicit cover style: {document}"
+            );
+        }
+        // The written name must be a real cover style and not on the
+        // forbidden-yellow list — otherwise we'd swap one broken default for
+        // another. cover's own tests guard the resolution chain from here.
+        let style = crate::cover::style_from_name(Some(QUOTE_COVER_STYLE));
+        assert!(
+            !crate::cover::style_is_yellowish(style),
+            "quote cover must not resolve to a forbidden-yellow style"
+        );
+        assert_ne!(style, crate::cover::CoverStyle::Editorial);
     }
 
     #[test]
