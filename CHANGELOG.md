@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.41](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.40...v0.4.41) (2026-12-10)
+
+
+### Bug Fixes
+
+* **help:** keep the English help registry free of Chinese notes ([c2d3c89](https://github.com/qiaopengjun5162/moonpub/commit/c2d3c89f0e65976c089f98e7e44242aefb2447df))
+
 ## [0.4.40](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.39...v0.4.40) (2026-12-09)
 
 
