@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.40](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.39...v0.4.40) (2026-12-09)
+
+
+### Bug Fixes
+
+* **intake:** quote every Inbox frontmatter value written by intake video ([27e4086](https://github.com/qiaopengjun5162/moonpub/commit/27e4086ad6124f90c8a4f7c28ea726e2efef6db8))
+
 ## [0.4.39](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.38...v0.4.39) (2026-12-09)
 
 
