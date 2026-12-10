@@ -1881,6 +1881,18 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **证据：** 1362 → **1363 passed**（新增 1 测试），行覆盖 86.03%（持平）、门槛 78% 通过，fmt / 严格 Clippy 干净；evidence 重录 FRESH（source_hash `131b3c07…`）。零生产逻辑改动，只加测试 + 文档。
 
+## 红线写在文档里，不等于守卫还在：从 assay 吸收不变量登记表
+
+**现象：** 读 assay 的工程经验时看到一条真实失真——`AGENTS.md` 的不变量写着「证明 ⊆ 证据有门禁复核」，审计文档也照抄了这句，但实际没有任何断言在守它，靠的是「证明只在有 preview.json 时才填」这个生成顺序注释。对照 moonpub：`AGENTS.md` 里也有同类句式（`tests/module_boundaries.rs` 的「别把那条自检删掉——删了整组规则会变成恒真」），守卫目前齐全，但**靠人记哪条有守卫、哪条只是口号**，没有任何机器逐条对齐过。守卫被删、被改名、或从 check 链摘出去，code review 之外无人发现。
+
+**根因：** 「写在 AGENTS.md 里」被当成了「有约束」。声明和约束之间的缝，只有被机器对齐才补得上；而「文档说有门禁」本身还会被当成证据抄进别的文档，失真被逐层放大。
+
+**修复：** 新增 `invariants.toml` + `scripts/check-invariants.sh`（进 Justfile 的 `check` 依赖、CI `build.yml` 的 test job）。8 条红线逐条登记 `auto` 守卫（`文件::符号`）与 gate，机器核对三件事：守卫文件存在、符号整词匹配在文件里、gate 挂在 `just check` 依赖链（递归展开 Justfile recipe）。`manual` 条目必须写 `why`/`review` 且受 `max_manual` 上限——没有门禁可以是事实，但不能是默认。`--selftest` 用合成仓库跑 9 个破坏场景（守卫删除/改名/gate 摘链/id 断裂/title 空/未知字段/manual 超限/check 链空），全部按预期拒绝。
+
+**防复发：** 三条边界务必守住。①**登记表只证明凭据存在，不证明凭据充分**——守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测（如 `http_policy::the_scanner_actually_reads_the_tree`）和变异测试；绝不能把「登记表通过」写进文档当「红线已证明」。②登记时**先核实符号真的存在**——本次写表时我凭印象编了 `truncation_never_splits_a_utf8_codepoint`，真实符号是 `digest_truncation_only_cuts_the_tail`，是检查脚本当场抓出来的；这正是 assay 说的「文档自述当证据」的翻版。③`unique` 类断言只在源码里判（`scripts/` 与文档不参与），否则改一句话就误报，误报会训练人忽略门禁。
+
+**证据：** `./scripts/check-invariants.sh` 实仓 8 条全对齐（auto 7 / manual 1，上限 2）；`--selftest` 9 场景 9/9 按预期；真实受控变异（把 `http_policy` 守卫名改成 `renamed_away`）当场红并精确报出 `#1 守卫符号不在 tests/http_policy.rs 里`，还原后绿。零生产源码改动（只加脚本/登记表 + 接 Justfile 与 CI）。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

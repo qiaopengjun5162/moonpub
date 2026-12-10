@@ -25,12 +25,17 @@ deny:
 typos:
     typos
 
+# 不变量守卫对齐检查（红线→守卫文件/符号→just check 依赖链）
+# 改 AGENTS.md 红线、守卫测试名、或 check 依赖链后必跑；--selftest 验证门禁本身会红
+invariants:
+    ./scripts/check-invariants.sh
+
 # 安装到本地
 install:
     cargo install --path . --quiet
 
 # CI 完整检查
-check: fmt taplo-fmt clippy test deny typos
+check: fmt taplo-fmt clippy test deny typos invariants
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:

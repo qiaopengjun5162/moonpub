@@ -1,0 +1,86 @@
+# 不变量登记表：`AGENTS.md` 里每条机器可守的红线，都必须在这里挂上凭据。
+#
+# 为什么需要这张表：红线写在 AGENTS.md 里只是**声明**，不是**约束**。
+# assay 踩过一次真实失真——文档写着「证明 ⊆ 证据有门禁复核」，实际没有任何
+# 检查在守它，靠的是生成顺序这个注释。声明与约束之间的缝，只有被机器逐条
+# 对齐过才补得上。moonpub 的 AGENTS.md 也有同类句式（「别把那条自检删掉」），
+# 靠人记哪条有守卫、哪条只是口号，过两个月就说不清。
+#
+# 三类检查（全部由 `scripts/check-invariants.sh` 执行，进 `just check` 与 CI）：
+#   1. `id` 连续、`title` 非空：登记表的结构完整性。
+#   2. `auto` 每条：guard 文件必须存在、`symbol` 必须真的在文件里（整词匹配），
+#      且 `gate` 必须挂在 `just check` 的依赖链里（摘出 check 会红）。
+#   3. `manual` 每条必须写 `why` / `review`，且数量不得超过 `max_manual`。
+#      —— 没有门禁可以是事实，但不能是默认；新增一条要在 diff 里调大上限。
+#
+# 边界（务必先读）：本表只证明「凭据存在、符号在、门禁挂在 check 上」，
+# **证明不了凭据充分**。删掉守卫、改名、摘出 check 会被抓住；把守卫改成恒真的
+# 空壳，本表抓不到——那要靠守卫自带的可视自测（如 http_policy 的
+# `the_scanner_actually_reads_the_tree`）和变异测试。
+#
+# 未自动覆盖的上限：只能降，不能随手升。
+max_manual = 2
+
+[[invariant]]
+gate = "test"
+guard = "tests/http_policy.rs::outbound_http_only_goes_through_the_shared_factory"
+id = 1
+kind = "auto"
+title = "出站 HTTP 只能走共享工厂，不许裸构造 ureq agent"
+why = "裸 ureq agent 的 timeout_read 默认 None，会在服务端收请求不回包时永久挂起；本地与 mock 全绿，只有真超时才暴露。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/module_boundaries.rs::no_module_depends_on_a_layer_it_must_not_see"
+id = 2
+kind = "auto"
+title = "模块依赖不得越过分层边界"
+why = "谁能看见谁是架构边界；越界依赖一旦引入，改动会沿不该通的路径扩散。守卫自带扫描器自检，删掉自检会让整组规则恒真。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/doc_version_contract.rs::live_docs_never_hardcode_a_release_version_in_install_links"
+id = 3
+kind = "auto"
+title = "文档安装链接只用 releases/latest，活文档不写死版本号"
+why = "写死版本号每次发版都过期，新人照装拿到旧二进制；同一类失真修过仍复发三次。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/escape_contract.rs::dangerous_url_schemes_never_reach_an_attribute"
+id = 4
+kind = "auto"
+title = "用户文本进 HTML 前必须转义，危险协议不得进属性"
+why = "正文和卡片属性都可能是用户文本；javascript: 进了 href/src，本地 preview 里点一下就能执行。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/render_syntax_contract.rs::no_blank_text_node_between_inline_elements"
+id = 5
+kind = "auto"
+title = "行内元素之间不许留只含空白的文本节点"
+why = "公众号后台会删掉纯空白文本节点，词间空格消失会让 npx tsx 变成 npxtsx；这是线上实测事故。"
+
+[[invariant]]
+also = ["src/cli.rs::every_registered_command_is_recognized_by_parser"]
+gate = "test"
+guard = "src/help.rs::human_facing_command_lists_cover_every_command"
+id = 6
+kind = "auto"
+title = "帮助/命令清单覆盖每个命令，注册表与解析器双向一致"
+why = "新增命令漏进帮助清单，命令能跑但 help 查不到；历史修过 4 次 drift。"
+
+[[invariant]]
+gate = "test"
+guard = "src/property_tests.rs::digest_truncation_only_cuts_the_tail"
+id = 7
+kind = "auto"
+title = "字节截断必须对齐字符边界"
+why = "中文 3 字节、emoji 4 字节，按字节切片会切坏 HTML 实体或直接 panic。"
+
+[[invariant]]
+id = 8
+kind = "manual"
+review = "发版前 checklist / 改 push.rs 或 config.rs 时人工核对"
+title = "绝不自动发表：push 只到草稿，发表由人在微信后台手点"
+why = "默认配置 auto_publish=false，但存在显式 opt-in 的认证账号路径（wechat_auto_publish + 非 personal）。这不是「机器可守的绝对不变量」，而是产品边界：需要人确认配置与账号类型，机器无法判定用户是否真的授权了这一次发表。检查者：发版前人工核对 config.rs 默认仍为 false、AGENTS.md 的微信发布约束段未被改写。"

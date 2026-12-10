@@ -56,6 +56,9 @@ jobs:
       - name: Test
         run: cargo nextest run --all-features
 
+      - name: Invariant guards aligned
+        run: ./scripts/check-invariants.sh
+
       - name: Lint commit messages
         run: ./scripts/check-commits.sh
 

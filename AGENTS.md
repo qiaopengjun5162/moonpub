@@ -45,6 +45,7 @@ cargo nextest run --all-features
 ./scripts/coverage.sh
 ./scripts/supply-chain.sh
 ./scripts/mutants.sh          # 改了核心逻辑后跑一次；只测相对 origin/main 的改动行
+./scripts/check-invariants.sh # 红线→守卫对齐；改 AGENTS.md 红线/守卫测试名/check 依赖链后必跑
 ```
 
 项目约定使用 `cargo nextest`，不是 `cargo test`。
@@ -54,6 +55,8 @@ cargo nextest run --all-features
 不变量（摘要截断上限、日期换算互逆、转义无裸元字符）由 `src/property_tests.rs` 的属性测试守住，改这几个函数先跑 `cargo nextest run --all-features property_tests`；形式化验证（Lean 4 / Kani）的取舍依据见 [docs/FORMAL_VERIFICATION_ZH.md](docs/FORMAL_VERIFICATION_ZH.md)，`verification/lean/` 只是决策记录、**不接 CI**，不得据此宣称「已形式化验证」。
 新增微信 API 端点必须同时加一条打 `MockWechat` 的测试，浏览器自动化那部分不要用单测假装覆盖。
 `./scripts/mutants.sh` 跑**变异测试**：覆盖率只说明「这行执行过」，变异测试才说明「这行改错了有人发现」。默认只测相对 `origin/main` 改动的行（实测约 100 秒/个：全量 4200 个变异体 = 100 小时以上，单模块几十个 = 一两小时，`--lib` 可把测试阶段从 30-60 秒降到 4 秒）；退出码 1 = 有存活变异体，必须补测试或把等价变异写进 `.cargo/mutants.toml` 的 `exclude_re` 并写明理由，**不要用 `continue-on-error` 换绿灯**。并行度别超过 4：8 路并行会把慢测试从 6 秒拖到 22 秒，让「已经抓住的变异体」被 SIGTERM 误判成超时。`tests/module_boundaries.rs` 是架构依赖边界检查（谁能看见谁），它自带走扫描器自检，别把那条自检删掉——删了整组规则会变成恒真。
+`invariants.toml` + `./scripts/check-invariants.sh` 把可机器守的红线逐条对齐到「守卫文件::符号 → `just check` 依赖链」：删守卫、改守卫函数名、或把门禁从 check 摘出去都会红，`--selftest` 用合成仓库证明检查器本身会红（9 个破坏场景）。新增一条机器可守的红线时同步登记，`kind=manual` 的条目必须写 `why`/`review` 且受 `max_manual` 上限约束——没有门禁可以是事实，但不能是默认。**边界**：它只证明凭据存在、符号在、门禁挂在 check 上，证明不了守卫充分（守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测和变异测试）；不要把「登记表通过」当成「红线已被证明」。
+
 `./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动，并包含当前未提交工作区中的 Markdown 改动；本地改完文档后可以直接用它复查。
 
 修改 `obsidian-plugin/` 或 CI 工作流时，额外运行：
