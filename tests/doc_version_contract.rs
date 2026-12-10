@@ -188,6 +188,51 @@ fn landing_page_catalog_numbers_match_source_registries() {
     );
 }
 
+/// Two docs describe the `errors` help topic as "not repeating all 40+ commands".
+/// "40+" is a claim about the registry's size: it means 40-49, not any number.
+/// If the registry shrinks below 40 the claim overstates; if it grows to 50 the
+/// claim understates. Both are stale docs an agent would quote to callers.
+/// The bound is parsed from each doc and checked against `help::COMMANDS`, so
+/// neither the number nor the count is hardcoded here.
+#[test]
+fn documented_command_count_lower_bound_matches_registry() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let actual = moonpub::help::COMMANDS.len();
+
+    for rel in ["docs/AGENT_PROTOCOL.md", "src/help.rs"] {
+        let text = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|_| panic!("{rel} must exist to guard its command-count claim"));
+        let lower = text
+            .lines()
+            .find_map(|line| {
+                let at = line.find("+ commands")?;
+                // Read the number immediately before `+ commands` on that line.
+                let before = &line[..at];
+                let digits: String = before
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if digits.is_empty() {
+                    return None;
+                }
+                digits
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+                    .parse::<usize>()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("{rel} lost its `N+ commands` claim — update the guard"));
+
+        assert!(
+            lower <= actual && actual < lower + 10,
+            "{rel} claims `{lower}+ commands` (meaning {lower}-{}), but help::COMMANDS has {actual}",
+            lower + 9
+        );
+    }
+}
+
 #[test]
 fn progress_summary_never_hardcodes_live_facts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
