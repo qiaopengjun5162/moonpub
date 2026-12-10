@@ -370,4 +370,66 @@ mod tests {
         assert!(text.contains("browser: yes"));
         assert!(text.contains("manual final confirmation"));
     }
+
+    /// An agent reads `capabilities --json` and copies the `command` template
+    /// verbatim. Existing tests only assert the template's literal strings —
+    /// they never feed it back to the parser. If a CLI rename or a flag change
+    /// drifts the two apart, those tests stay green while every agent call
+    /// built from the advertised template fails. Derived from the real
+    /// `builtin_capabilities()`, so adding a target automatically joins the
+    /// guard (mirrors the help↔parser bridge in cli.rs).
+    #[test]
+    fn advertised_capability_commands_are_parseable_and_match_their_kind() {
+        use crate::cli::{Command, Options};
+
+        for capability in crate::plugin::builtin_capabilities() {
+            let argv = capability
+                .command
+                .iter()
+                .map(|part| {
+                    if *part == capability.article_arg {
+                        "demo.md".to_owned()
+                    } else {
+                        (*part).to_owned()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let options = Options::parse(argv.clone()).unwrap_or_else(|err| {
+                panic!(
+                    "capability `{}` advertises command {:?} but the parser rejects it: {err}",
+                    capability.id, argv
+                )
+            });
+
+            match capability.kind {
+                "publish" => match &options.command {
+                    Command::Publish { target, .. } => assert_eq!(
+                        target, "wechat-draft",
+                        "capability `{}` kind=publish must target wechat-draft",
+                        capability.id
+                    ),
+                    other => panic!(
+                        "capability `{}` advertises kind=publish but parsed as {other:?}",
+                        capability.id
+                    ),
+                },
+                "export" => match &options.command {
+                    Command::Export { target, .. } => assert_eq!(
+                        target.as_deref(),
+                        Some("zola"),
+                        "capability `{}` kind=export must target zola",
+                        capability.id
+                    ),
+                    other => panic!(
+                        "capability `{}` advertises kind=export but parsed as {other:?}",
+                        capability.id
+                    ),
+                },
+                other => panic!(
+                    "capability `{}` has unguarded kind `{other}` — add a match arm",
+                    capability.id
+                ),
+            }
+        }
+    }
 }

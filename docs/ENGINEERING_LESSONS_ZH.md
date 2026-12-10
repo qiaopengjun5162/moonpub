@@ -1869,6 +1869,18 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **证据：** 文章 `https://mp.weixin.qq.com/s/8OzIAR32pEDG7omQWAjtrA`；对照后 `git status` 空、`HEAD=fff7a1e`（v0.4.41）——本轮零源码改动，发版状态与证据哈希不受影响。**可选文章角度：** "一个写作工具为什么故意不做自动发表"，可用半人马模式 + 参差前沿作理论支撑，但这是写作线选题，需用户定角度后才动笔。
 
+## 2026-12-10 agent 能读到的命令模板，必须喂回解析器验证（不是只测字符串长相）
+
+**现象：** `moonpub capabilities --json` 把 `command`（如 `["publish","{article}","--target","wechat-draft"]`）暴露给 agent，agent 照抄去调用。原有测试 `*_command_template` 只断言 JSON 里含这些字面量——字符串对，不代表命令还能解析。若某天 CLI 改名或 flag 规则变动，模板与解析器漂移，所有测试仍绿，但 agent 照模板发出的每条命令都失败。这次由 cuda-oxide 案例的「agent-friendly 组件暴露」观察项落地触发（视频里讲「每个暴露给 agent 的组件都要可验证」）。
+
+**根因：** 机器可读契约的命令模板是「数据」，却只被当成「字符串」断言，没有做闭环——没把模板当作真实 argv 喂回入口验证。
+
+**修复：** `src/plugin.rs` 新增 `advertised_capability_commands_are_parseable_and_match_their_kind`：遍历 `builtin_capabilities()`，把 `article_arg` 占位符换成 `demo.md`，整条喂给公开的 `Options::parse`，断言不报错、且解析出的 `Command::Publish`/`Command::Export` 的 target 与 capability 的 kind 一致。从真实数据源派生（不是手写清单），新增 target 自动纳入守卫；kind 用 match 全覆盖，新增未守卫的 kind 会编译期 panic 提示补 arm。注意 `parse_command` 是私有函数，跨模块只能用 `Options::parse`（`Command`、`Options.command` 都是 pub）。
+
+**防复发：** 做了一次受控变异——把 zola 的模板命令改成 `export_broken`，守卫立刻红并报出具体 capability 与命令，证明不是恒真测试。**环境坑：** 变异后 `cp` 备份还原时 mtime 没更新，cargo 复用了变异版编译产物，导致「源码明明是对的、测试却报旧值」——`touch src/plugin.rs` 触发重编译后才恢复。以后做变异还原要么 `touch`，要么核对编译输出时间。
+
+**证据：** 1362 → **1363 passed**（新增 1 测试），行覆盖 86.03%（持平）、门槛 78% 通过，fmt / 严格 Clippy 干净；evidence 重录 FRESH（source_hash `131b3c07…`）。零生产逻辑改动，只加测试 + 文档。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
