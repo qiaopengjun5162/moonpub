@@ -1,0 +1,54 @@
+# 门禁负向覆盖登记表
+#
+# 为什么需要它：`just check` 里每挂一道门禁，都必须能回答「怎么证明它会红」。
+# 常规测试证明「正常产物能通过」；这张表 + check-gates.sh 证明「每道门禁都有负向覆盖方式」，
+# 且表与 Justfile 的 check 依赖双向一一对应。借鉴 assay 的 gate-negative.sh 覆盖对账。
+#
+# 边界：本表只登记「负向覆盖方式已声明」，不证明该覆盖充分（就像 invariants.toml
+# 只证明凭据存在、不证明守卫充分）。真正的负向有效性由各门禁的 --selftest / 工具性质保证。
+#
+# check-gates.sh 自身不在 check 链里：它是 check 的审计者，若挂进去就得给自己登记
+# 「怎么证明会红」，陷入无限递归。它单独跑并进 CI（见 .github/workflows/build.yml）。
+# 这样「谁来对账审计者」由它的 --selftest 回答，不进这张表。
+#
+# coverage 取值：
+#   selftest  脚本自带 --selftest，可当场合成坏样本证明会红（需 script 字段指向该脚本）
+#   tool      编译器/格式化/依赖审计工具本身：-D warnings / --check / deny 天然对坏输入红
+#   runner    测试运行器（nextest）：测试失败即非零退出，负向由断言本身保证
+#   manual    无法机器判定，写明理由；manual 数量有上限，防止整张表退化成借口
+
+[[gate]]
+coverage = "tool"
+name = "fmt"
+why = "cargo fmt --all -- --check：缩进/换行不符即非零退出，无需造样本"
+
+[[gate]]
+coverage = "tool"
+name = "taplo-fmt"
+why = "taplo fmt --check：TOML 格式不符即非零退出"
+
+[[gate]]
+coverage = "tool"
+name = "clippy"
+why = "-D warnings：任意一条 lint 警告即失败"
+
+[[gate]]
+coverage = "runner"
+name = "test"
+why = "cargo nextest run：任一测试断言失败即非零退出；负向由各测试自身的变异/自测保证"
+
+[[gate]]
+coverage = "tool"
+name = "deny"
+why = "cargo deny check：依赖策略违规即失败"
+
+[[gate]]
+coverage = "tool"
+name = "typos"
+why = "typos 扫描到拼写错误即失败"
+
+[[gate]]
+coverage = "selftest"
+name = "invariants"
+script = "scripts/check-invariants.sh"
+why = "check-invariants.sh --selftest 用合成仓库证明 9 种破坏全被拒；另有真实受控变异验证"

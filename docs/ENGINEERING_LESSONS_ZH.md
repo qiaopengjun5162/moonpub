@@ -1893,6 +1893,23 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **证据：** `./scripts/check-invariants.sh` 实仓 8 条全对齐（auto 7 / manual 1，上限 2）；`--selftest` 9 场景 9/9 按预期；真实受控变异（把 `http_policy` 守卫名改成 `renamed_away`）当场红并精确报出 `#1 守卫符号不在 tests/http_policy.rs 里`，还原后绿。零生产源码改动（只加脚本/登记表 + 接 Justfile 与 CI）。
 
+## 从 assay 吸收门禁负向对账 + README 命令守卫（2026-12-10）
+
+**现象：** 再读 assay（`refactor/raw-table` / `0fc6290`），除上一轮已吸收的证据门禁、不变量登记表外，还有两个机制 moonpub 没有：`gate-negative.sh`（`just check` 每道门禁必须登记「怎么证明它会红」，否则对账红）和 `check-readme-commands.sh`（README 里的命令真能跑）。判断该不该吸收时先做只读探针：把 README 40 条 `moonpub ...` 命令喂给 `Options::parse`，**全部可解析、失败 0 条**——所以这不是修真实 bug，两条都是预防性机制。
+
+**根因：** 常规测试证明「正常产物能通过」，但没人故意弄坏门禁时，谁也不知道它拦不拦得住；同理，现有 `human_facing_command_lists_cover_every_command` 只保证「注册命令名出现在 README」，不保证「README 里带那些 flag 的命令真能解析」——加 flag、改参数规则、删选项后名字还在、测试全绿，用户照抄却失败。 assay 把这两条缝写成机器门禁，moonpub 的缝是真实的（当前没坏不等于不会坏）。
+
+**修复：** ①`gates.toml` + `scripts/check-gates.sh`：7 道 `just check` 依赖逐条登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向对账，声明 selftest 必须有 `--selftest` 标志，进 CI test job。②`tests/readme_commands.rs`：从真实 README（`include_str!`）抽命令、确定性替换占位符、喂给 `Options::parse`，断言全可解析；`checked >= 20` 防止抽取逻辑坏了导致恒真。零生产源码改动。
+
+**防复发（可迁移判断）：**
+
+1. **先探针再落地**：吸收外部项目的机制前，先用只读脚本量一下缺口是「真实 bug」还是「纯预防」。本轮 README 40 条全过 → 定性为预防，就如实说，不包装成「修 bug」；用户据此决定是否值得加机制。
+2. **审计者不自指**：`check-gates.sh` 是 check 链的审计者，**不挂进 check 本身**——否则它得给自己登记「怎么证明会红」，无限递归。它单独跑 + 进 CI，「谁审计审计者」由它自己的 `--selftest` 回答。这是借鉴 gate-negative 时针对 moonpub 单包规模做的取舍（assay 的 gate-negative 也不在 check 链里）。
+3. **变异验证是守卫的身份证**：两个机制都做了真实受控变异——改坏 `gates.toml` 的门禁名、把 README 的 `health` 改成 `healthh`，各自当场红并精确报出位置；没这一步，守卫可能只是恒真摆设。
+4. **探针的失败先怀疑探针**：第一次探针报 2 条 README 命令失败，是剥离行尾注释只认「两个空格加井号」、漏了单空格；改成「任意空白加井号」即全过。别拿探针的误报当真实缺陷去改文档。
+
+**证据：** `check-gates.sh --selftest` 8 场景（基线绿 + 7 破坏红）全通过；真实变异 `typos→typos_gone` 双向报出、还原后绿。`readme_commands` 变异 `health→healthh` 红并报 `README L301`、还原后绿。全量 1363→**1364 测试**全过、clippy/fmt 全绿、覆盖率 Lines 86.03%；evidence 重录 FRESH（新增的是 `tests/*.rs`，source_hash 只算 src 故未变，测试数已更新）。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

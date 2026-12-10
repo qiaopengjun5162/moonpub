@@ -59,6 +59,9 @@ jobs:
       - name: Invariant guards aligned
         run: ./scripts/check-invariants.sh
 
+      - name: Gate negative coverage aligned
+        run: ./scripts/check-gates.sh
+
       - name: Lint commit messages
         run: ./scripts/check-commits.sh
 
