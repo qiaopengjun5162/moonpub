@@ -1831,6 +1831,24 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 两次采样四舍五入差 0.01，未混用列），fmt / 严格 Clippy 干净。回归面确认：
 `intake feishu` / `intake photos` 早已用同一 helper 的引号写法，行为不变。
 
+## 2026-12-10 英文 help 注册表混进一整句中文，agent 读 `--json help` 会读半中半英
+
+`src/help.rs` 是 CLI 帮助的唯一事实源，人看的页面和 `--json help`（`help/v1`，agent/Hermes 消费）都从它派生，约定全英文。并行会话加 `intake video` 时，`intake` 的一条 note 写成了整句中文：
+
+```
+"intake video <url> [--vault <dir>] [--draft] — 先问 vkh 这条来源处理过没有；处理过就复用逐字稿，不再转写"
+```
+
+其余 note 全是英文句子，唯独这条不是。moonpub 自己的测试不会发现——没有任何断言检查 notes 的语言，中英混排也能通过全部检查。只有逐行审帮助表才看得到。这类污染的直接受害者是机器消费者：`help/v1` 的 `commands[].notes[]` 会一半英文一半中文。
+
+**根因**：唯一事实源缺少"语言一致性"这一不变量，靠人肉 review 兜底，而 review 又只盯代码逻辑、不盯文案语言。
+
+**修法**：note 改为英文句子；顺手把同段 summary 的 `into Inbox` 补成 `into the Inbox`。加测试 `help_notes_are_english_sentences` 锁住 notes 不含汉字（CJK 统一表意文字区 `\u{4e00}..=\u{9fff}`）。
+
+**关键：防回归测试一开始别把边界定太宽。** 第一版写成"整张注册表 `.is_ascii()`"，立刻被合法内容打脸——`quote`/`memoir` 的 usage 占位符 `<一句话> <出处> <文件夹>`、`configure` 的 summary 里 `原创 / 赞赏 / 留言 / 创作来源`（微信后台固定中文术语），这些都与 `docs/COMMANDS.md` 一致、是刻意设计。判据必须落到"整句说明性文字"这一层：只查 `notes[]`（英文句子数组）里的汉字，usage 占位符和专有名词放行。测试注释里写清为什么只查 notes，免得后人"順手"又扩回去。
+
+**证据：** `src/help.rs` 两处文案 + 1 条测试；1361 → **1362 passed**，行覆盖 86.04% → **86.03%**（新增测试行摊薄，仍远高于 78% 下限），fmt / 严格 Clippy 干净，架构边界测试通过。改动纯文案 + 测试，不影响任何运行时行为。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

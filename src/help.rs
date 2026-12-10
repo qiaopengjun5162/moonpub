@@ -460,11 +460,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "intake",
         group: Group::Import,
         usage: "intake feishu <file> | photos <file-or-dir> | video <url>",
-        summary: "Import Feishu minutes, photos or an archived video transcript into Inbox",
+        summary: "Import Feishu minutes, photos or an archived video transcript into the Inbox",
         notes: &[
             "intake feishu --latest | --query <kw> | --minute-token <t>",
             "intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] [--push]",
-            "intake video <url> [--vault <dir>] [--draft] — 先问 vkh 这条来源处理过没有；处理过就复用逐字稿，不再转写",
+            "intake video <url> [--vault <dir>] [--draft] — ask vkh whether the source was processed; if so reuse its transcript instead of transcribing again",
             "The conservative default for feishu and photos is --draft --preview.",
             "Flags may appear before, between or after paths; --query / --minute-token take a value and reject a following flag.",
         ],
@@ -899,6 +899,30 @@ mod tests {
         let mut seen = HashSet::new();
         for spec in COMMANDS {
             assert!(seen.insert(spec.name), "duplicate command: {}", spec.name);
+        }
+    }
+
+    /// Notes are full English sentences shared by the human page and `--json
+    /// help` (help/v1), which agents consume. A whole Chinese sentence slipped
+    /// into the intake-video note and only surfaced in review; keep notes free
+    /// of Han characters so it cannot drift again.
+    ///
+    /// Deliberately checks *notes only*: usage placeholders like `<一句话>`
+    /// and WeChat backend terms like `原创 / 赞赏` are intentional and match
+    /// docs/COMMANDS.md. Localized prose lives in COMMANDS_ZH.md.
+    #[test]
+    fn help_notes_are_english_sentences() {
+        fn has_han(s: &str) -> bool {
+            s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        }
+        for spec in COMMANDS {
+            for note in spec.notes {
+                assert!(
+                    !has_han(note),
+                    "{} note mixes a Chinese sentence into the English help registry: {note}",
+                    spec.name
+                );
+            }
         }
     }
 
