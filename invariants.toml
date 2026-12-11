@@ -84,3 +84,11 @@ kind = "manual"
 review = "发版前 checklist / 改 push.rs 或 config.rs 时人工核对"
 title = "绝不自动发表：push 只到草稿，发表由人在微信后台手点"
 why = "默认配置 auto_publish=false，但存在显式 opt-in 的认证账号路径（wechat_auto_publish + 非 personal）。这不是「机器可守的绝对不变量」，而是产品边界：需要人确认配置与账号类型，机器无法判定用户是否真的授权了这一次发表。检查者：发版前人工核对 config.rs 默认仍为 false、AGENTS.md 的微信发布约束段未被改写。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::login_page_url_is_never_treated_as_logged_in"
+id = 9
+kind = "auto"
+title = "小红书登录页 URL 不得被判为已登录（登录判据必须排除 /login）"
+why = "真机 probe 首跑踩过：ensure_login 用「URL 含 creator.xiaohongshu.com」判成功，而登录页 .../login?... 也含该串，脚本没等扫码就误判登录完成、把游客 cookie 当登录态发出去。守卫与 probe 的 `!/login/i.test(href)` 同语义：登录页不算登录。"

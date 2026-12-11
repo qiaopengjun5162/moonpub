@@ -443,6 +443,31 @@ async fn install_stealth(page: &Page) {
     let _ = page.evaluate_on_new_document(script).await;
 }
 
+/// 登录成功的判据：URL 属于创作者域名、且不在登录页。
+/// 与 probe_script 的 `!/login/i.test(location.href)` 保持同一语义——
+/// 不能用「URL 含 creator.xiaohongshu.com」判成功，因为 `.../login?...` 也含该串，
+/// 页面刚跳到登录页就会误判已登录（真机诊断实测踩中，probe 却报未登录）。
+fn xhs_logged_in(url: &str) -> bool {
+    url.contains("creator.xiaohongshu.com") && !url.to_ascii_lowercase().contains("/login")
+}
+
+/// 等到真正登录（URL 从 login 跳到创作者非登录页），返回该 URL；超时返回空串。
+/// 与 cdp::wait_url（等 URL「含」某串）相反，这里等的是「不含 /login」。
+async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        if let Some(u) = page.url().await.unwrap_or(None)
+            && xhs_logged_in(&u)
+        {
+            return u;
+        }
+        if std::time::Instant::now() >= deadline {
+            return String::new();
+        }
+        cdp::sleep_ms(500).await;
+    }
+}
+
 async fn restore_session(browser: &Browser, page: &Page) -> bool {
     let path = xhs_session_file();
     let Ok(json) = std::fs::read_to_string(&path) else {
@@ -466,7 +491,7 @@ async fn restore_session(browser: &Browser, page: &Page) -> bool {
         return false;
     }
     let url = cdp::wait_url_with(page, "creator.xiaohongshu.com", 8).await;
-    !url.is_empty() && !url.contains("login")
+    xhs_logged_in(&url)
 }
 
 async fn save_session(browser: &Browser, temporary: bool) -> usize {
@@ -507,12 +532,12 @@ async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), Stri
         .goto(XHS_CREATOR)
         .await
         .map_err(|e| format!("nav: {e}"))?;
-    let url = cdp::wait_url(&guard.page, "creator.xiaohongshu.com").await;
+    let url = wait_logged_in(&guard.page, cdp::login_wait_secs()).await;
     if url.is_empty() {
         return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
     }
     let saved = save_session(&guard.browser, guard.temporary).await;
-    println!("  ✅ 登录完成，保存了 {saved} 条小红书 cookie");
+    println!("  ✅ 登录完成，保存了 {saved} 条小红书 cookie（{url}）");
     Ok(())
 }
 
@@ -902,8 +927,34 @@ mod tests {
         PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, TITLE_SELECTORS, UPLOAD_SELECTORS,
         XhsProbeReport, fill_field, find_and_human_click, is_pause_punct, open_browser,
         parse_note_md, probe_script, probe_verdict, publish_interval_secs, upload_images,
+        xhs_logged_in,
     };
     use crate::cdp;
+
+    #[test]
+    fn login_page_url_is_never_treated_as_logged_in() {
+        // 真机诊断踩过的坑：登录页 URL 也含 creator.xiaohongshu.com，
+        // 用「含域名」判成功会在没扫码时就误判登录完成。
+        let login_urls = [
+            "https://creator.xiaohongshu.com/login?source=&redirectReason=401",
+            "https://creator.xiaohongshu.com/LOGIN?x=1",
+            "https://creator.xiaohongshu.com/login",
+        ];
+        for u in login_urls {
+            assert!(!xhs_logged_in(u), "{u} 是登录页，不能判已登录");
+        }
+        let logged_in_urls = [
+            "https://creator.xiaohongshu.com/",
+            "https://creator.xiaohongshu.com/publish/publish",
+            "https://creator.xiaohongshu.com/home",
+        ];
+        for u in logged_in_urls {
+            assert!(xhs_logged_in(u), "{u} 是登录后页面，应判已登录");
+        }
+        // 非创作者域名一律不算登录，避免别的站 URL 误命中。
+        assert!(!xhs_logged_in("https://www.xiaohongshu.com/explore"));
+        assert!(!xhs_logged_in("about:blank"));
+    }
 
     #[test]
     fn parse_note_extracts_title_and_drops_images_and_tags() {

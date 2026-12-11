@@ -1910,6 +1910,23 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **证据：** `check-gates.sh --selftest` 8 场景（基线绿 + 7 破坏红）全通过；真实变异 `typos→typos_gone` 双向报出、还原后绿。`readme_commands` 变异 `health→healthh` 红并报 `README L301`、还原后绿。全量 1363→**1364 测试**全过、clippy/fmt 全绿、覆盖率 Lines 86.03%；evidence 重录 FRESH（新增的是 `tests/*.rs`，source_hash 只算 src 故未变，测试数已更新）。
 
+## 再读 assay：不再搬机制，把当天真题的失真钉成守卫（2026-12-11）
+
+**现象：** 用户要「吸收优化完善本项目 assay」。重读 `OmShiv/assay-research`（实为 `OmShiv/assay-research`，README/Makefile/gate.py/obligation.py/brief.py/hooks.py 全读）后发现，assay 的八项门检查里，moonpub 已经吸收了四项对单包 CLI 有价值的：证据绑定源码哈希 + 单调性（`evidence.sh`）、不变量登记表（`invariants.toml`）、门禁负向对账（`gates.toml`）、README 命令守卫（`readme_commands.rs`）。剩下的——HMAC 签名 append-only 账本、双人独立审查、blast-radius 风险分级义务、token 预算 brief——全是给「互不信任的多 agent 协作」设计的；assay 自己在 Threat model 里写「a floor, not a proof」，单人 CLI 搬进来只增维护面。所以这轮不是缺机制，而是当天真题暴露了一个已经吸收的教训没被钉死。
+
+**根因：** 真机跑 `xhs-publish --probe` 时，`ensure_login` 用 `wait_url(page, "creator.xiaohongshu.com")` 判扫码成功——但登录页 URL `creator.xiaohongshu.com/login?...` 也含该域名串，脚本在登录页就误报「登录完成」、存了 7 条游客 cookie，随后发布页被 401 打回；probe 自己用正确判据 `!/login/i.test(href)` 才报未登录，两边打架。这正是 assay 反复警告的失真模式：**把「看起来像」当证据**（声明/直觉代替约束）。moonpub 缺的不是新门禁，而是这条当天新写的红线只有一句注释、没有守卫、没有登记。
+
+**修复：** ①`src/xhs.rs` 抽纯函数 `xhs_logged_in(url)`（域名匹配 **且** 路径不含 `/login`，大小写不敏感，与 probe 的 JS 同源）+ `wait_logged_in()`（等 URL 脱离 login，与 `cdp::wait_url`「等含某串」相反）；`ensure_login` / `restore_session` 都走它，登录完成日志打印最终 URL 便于核对。②单测 `login_page_url_is_never_treated_as_logged_in` 锁死判据（三种登录页判否、三种登录后判是、外站/about:blank 判否）。③按 assay 的「红线必须绑定守卫 + 声明」模式，把守卫登记进 `invariants.toml`（id 9），并在 `AGENTS.md` 写明判据与禁用「含域名即登录」；这样守卫被删/改名/摘出 check 链会被 `check-invariants.sh` 当场抓住。
+
+**防复发（可迁移判断）：**
+
+1. **吸收外部机制前先做差集，不做全集**：把对方机制逐项对照"已有 / 真缺 / 不适用"，只对"真缺且适配本项目规模"的下手。assay 的多 agent 协议项对单人 CLI 是不适用，不是待办。
+2. **「判状态」先看反例 URL**：任何 `url.contains(x)` 式的登录/完成判据，都要先问「失败态 URL 是否也含 x」。含站点域名、含 `creator`、含 `home` 都可能误判；正确判据是「正向标识 且 无失败标识」，并与诊断脚本用同一函数。
+3. **守卫的身份证仍是受控变异**：把 `xhs_logged_in` 改回「含域名即登录」→ 单测当场红并精确报出登录页 URL，还原后绿。没有这一步，守卫可能只是恒真摆设（与上一轮 assay 吸收的判断一脉相承）。
+4. **`cp` 还原源码要 `touch`**：受控变异用 `cp` 还原会保留旧 mtime，cargo 认为没变、吃变异版编译缓存，出现「源码已还原、测试还红」的假象。`touch <file>` 强制刷新 mtime 再跑。
+
+**证据：** fmt/clippy `-D warnings` 干净、`cargo test --lib` **1319 passed / 0 failed / 1 ignored**；`check-invariants.sh` 9 条对齐、`--selftest` 9 场景全过；`check-gates.sh` 7 道一致；守卫受控变异双向验证。这次同时修好的 `xhs-publish --probe` 真机复跑：15 条 cookie、落到 `/publish/publish`、登录态已确认，上传/发布按钮命中，标题与正文选择器未命中（真机 DOM 缺口，另记）。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
