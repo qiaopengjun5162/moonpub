@@ -1,0 +1,34 @@
+# gitleaks 配置：在默认规则之上补一条「无状态 GitHub App 安装令牌」规则。
+#
+# 背景：2026 年起 GitHub 把安装令牌（含 Actions 的 GITHUB_TOKEN）从 `ghs_` + 36 字符
+# 的短串改成 `ghs_APPID_JWT`，约 520 字符、含 `.` 与 `-`。官方给的建议正则就是
+# `ghs_[A-Za-z0-9\.\-_]{36,}`。
+#
+# 实测结论（2026-12-12，gitleaks 官方镜像 ghcr.io/gitleaks/gitleaks:latest）：
+#
+#   默认规则并不「完全瞎」——它会命中新格式，但报的是 `jwt`，且只覆盖 JWT 那一段
+#   （构造样本 651 字符，`jwt` 只匹配到 639，前缀 `ghs_APPID.` 落在 match 之外）。
+#   也就是说：能拦住，但拦住之后告诉你的信息是错的——「有个 JWT 泄漏了」会把处置
+#   引向 session/cookie 这类东西，而不是「去吊销一个 GitHub App 安装令牌」。
+#
+# 本规则的作用是补上语义与完整性：完整匹配整串（651/651），rule id 直接点明是
+# GitHub App 安装令牌。不是为了「从零开始发现」——那部分默认规则已经做了。
+#
+# 复现（不需要装 gitleaks）：
+#   见 docs/ENGINEERING_LESSONS_ZH.md 的「2026-12-12 gitleaks 对新格式 GitHub
+#   令牌『能拦住，但认错了东西』」一节。
+#
+# 判据：
+#   - 旧格式（ghs_ + 36）与新格式（ghs_ + JWT，约 520）都必须命中本规则
+#   - 短串（ghs_short）、本文件里的规则字面量都不许命中
+# 上述判据已用正/负样本实测通过。
+[extend]
+useDefault = true
+
+[[rules]]
+description = "GitHub App installation token (stateless ghs_ JWT format, ~520 chars)"
+id = "github-app-token-stateless"
+keywords = ["ghs_"]
+# 官方建议的形状：前缀后允许 `.`、`-`、`_`，长度不设上限（只要求 >= 36）。
+# 不写成 `{36}`（漏新格式）或 `{36,520}`（给未来留一个会过期的天花板）。
+regex = '''ghs_[A-Za-z0-9._-]{36,}'''

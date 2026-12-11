@@ -1990,6 +1990,35 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **同时确认的边界**：演讲里「禁掉 99% 的注释」「禁 useEffect 这类需要 nuance 的 API」在我们这儿**不适用**——我们的注释是记录真机事实（为什么必须这么点），删了就丢掉唯一证据；Rust 也没有 useEffect 那种陷阱 API。**只借「把纠正变成检查」这一条**，不借它的具体禁令。
 
+## 2026-12-12 gitleaks 对新格式 GitHub 令牌「能拦住，但认错了东西」
+
+**背景**：GitHub 在 2026 年把 App 安装令牌（含 Actions 的 `GITHUB_TOKEN`）从 `ghs_` + 36 字符的短串改成 `ghs_APPID_JWT`，长度约 520 字符、含 `.` 与 `-`。官方 changelog 时间线：4-27 起分批推进，**10-02 全量完成**，为验证而提供的 `X-GitHub-Stateless-S2S-Token` 覆盖头 **11-30 起不再被尊重**。仓库收到的那条通知仍是「即将改用新格式，请用 override header 验证」——**照它做只会静默无效**，因为 header 已经过期。这类通知要先对官方 changelog 核时间线，再决定要不要动手。
+
+**先排查本项目会不会坏**：查了三类会踩的形态——`len(token) == 40` / `${#TOKEN}` / `cut -c` / `token[:40]`：零处；正则 `ghs_[A-Za-z0-9]{36}`：零处；把 token 存进定长字段或按旧形状做日志脱敏：零处。token 只有两处用法，都是整体透传（`release-please.yml:27`、`build.yml:132`）。活证据：12-12 当天 `secret-scan` 8 秒通过、release-please run 成功，两次都发生在 token 已是 520 字符格式之后。**结论：不坏，而且已经在新格式下正常跑了两个多月。**
+
+**但扫描侧确有一个真问题，只是和我最初的说法不一样。** 起初我引用第三方工具（`ghs-audit`）的复核结论，说「gitleaks 默认规则对新格式一个都没抓到」。用官方镜像实测后**推翻了这个说法**：
+
+| 样本 | 默认规则 | 加上本仓库规则后 |
+| --- | --- | --- |
+| 旧格式 `ghs_` + 36 | `github-app-token`，匹配 40 字符 | 同上，另加 `github-app-token-stateless` 40 |
+| 新格式（构造样本 651 字符） | **`jwt`，只匹配 639 字符**（前缀 `ghs_APPID.` 落在 match 之外） | `github-app-token-stateless`，**完整 651 字符**，另加 `jwt` 639 |
+| 负样本（`ghs_short`、规则字面量） | 不命中 | 不命中 |
+
+所以准确的说法是：**默认规则能拦住，但把它认成了「一个 JWT」**。告警里写「检测到 jwt 泄漏」，人第一反应是 session/cookie 那类东西，处置方向完全不对；正确动作是去吊销一个 GitHub App 安装令牌。这正是「被拦住」与「被正确识别」的区别——安全告警的可操作性取决于后者。
+
+**做法**：仓库根加 `.gitleaks.toml`，`[extend] useDefault = true` 保留默认规则，再补一条 `github-app-token-stateless`（`ghs_[A-Za-z0-9._-]{36,}`，官方建议形状）。**不需要改 workflow**——读过 action 源码：它调 `gitleaks detect` 时不传 `--config`，而 gitleaks 会自己加载 source 根目录的 `.gitleaks.toml`（实测：把配置放进 source 根、不加 `--config`，新规则即生效）。
+
+**复现（不装 gitleaks，用官方镜像）**：
+
+```bash
+docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
+  detect --source /src --no-git --report-format json --report-path /dev/stdout
+```
+
+先在只有样本、没有配置的目录跑一次（看到 `jwt` 639），再在放了 `.gitleaks.toml` 的目录跑一次（看到 `github-app-token-stateless` 651），两次对比就是证据。
+
+**可迁移的部分**：第三方的「实测」不能直接当事实引用——它的版本、规则集、样本都和你的不同，我这台机器上的结论就和它相反。以及：一条安全规则的价值不只在「能不能发现」，还在「发现后告诉你的东西对不对」。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
