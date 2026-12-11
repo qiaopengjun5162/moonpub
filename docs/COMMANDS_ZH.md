@@ -110,6 +110,7 @@ moonpub cards <article.md>            把文章拆成小红书式竖版卡片
 ```
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
+                                      同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
 ```
 
 行为说明：

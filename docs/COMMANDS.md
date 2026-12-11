@@ -122,6 +122,7 @@ moonpub cards <article.md>            Split an article into Xiaohongshu-style ve
 ```
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
+                                      Re-published content or >2 notes/24h is refused by the local ledger
 ```
 
 Behavior notes:

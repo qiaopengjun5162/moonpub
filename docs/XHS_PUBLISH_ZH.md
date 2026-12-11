@@ -36,6 +36,7 @@
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
 | 点选改为命中检测 | 代码已改成「先 `elementFromPoint` 看落点、再决定点哪」，「发布/暂存离开」按文案区分，被遮挡时**拒点并报遮挡者**，**未真机复验** | 上一次真机跑的还是旧的比例盲点版本。新增 4 个纯函数单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次）；真机待验 |
 | 发布判据收紧 | 代码已从「离开发布页即成功」收紧为「必须有成功文案或落在 `/success`」，**未真机复验** | 正例（`/publish/success`）来自真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
+| 发布台账（去重 + 24 小时配额） | 代码已实现，13 个单测 + 1 个性质测试通过，**未真机复验「第二次执行被拒」** | 台账文件 `~/.config/moonpub/xhs-publish-ledger.json`；指纹 = blake3(标题, 正文, 每张图名+字节数)；配额默认 2 篇/滚动 24 小时 |
 
 ## 3. 命令速查
 
@@ -55,6 +56,16 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 
 `--probe` 与 `--execute` / `--note` / `--all` **互斥**，走独立入口 `run_xhs_probe()`。
 
+台账（防「跑两遍重复发」）在 `--execute` 前生效，环境变量可调：
+
+```bash
+MOONPUB_XHS_DAILY_CAP=3        # 滚动 24 小时上限，默认 2，下限硬卡 1
+MOONPUB_XHS_IGNORE_LEDGER=1    # 绕过台账（明确要重发同一条时才用，会打印警告）
+MOONPUB_XHS_LEDGER=/path.json  # 台账位置（多账号分台账时用）
+```
+
+被台账拦下时命令**返回非零错误**并逐条列出原因，一篇都不会发；这不是失败，是保护。
+
 ## 4. 失败模式 → 判据 → 动作
 
 | 现象 | 真实原因 | 动作 |
@@ -65,8 +76,8 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 | 点了发布但页面没跳走 | ①引导弹窗遮挡 ②点到左上角「发布笔记」入口 ③点中宿主中心 50% 空隙 | 现在这三条都会在**点击前**被命中检测判出：被遮挡 → 打印「被「我知道了」遮挡，未点击」；空隙 → 不在候选计划里。仍没跳走时 `classify_publish()` 判 `Unconfirmed`，如实报未发布，不要重试刷屏 |
 | 点了发布、跳走了，但小红书里是草稿 | 点中同一宿主里的「暂存离开」按钮 | 判据要求正向证据（成功文案或 `/success`），跳到 draft / note-manage 一律 `Unconfirmed`；选点阶段已按文案排除「暂存/草稿/保存」 |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
+| 命令跑了两遍，同一篇在账号里出现两次 | 发布是不可幂等的外部副作用，而「发过没有」只存在于账号侧，代码里没有任何地方记得 | 台账 `~/.config/moonpub/xhs-publish-ledger.json`：同一指纹（标题+正文+每张图名与字节数）拒绝重发，滚动 24 小时配额默认 2 篇；真要重发设 `MOONPUB_XHS_IGNORE_LEDGER=1`（见 `invariants.toml` id=15） |
 | 编辑器弹「不支持连续空行输入」 | ①把 `\n` 当文本塞进 `insertText` ②正文里本来就有空行（含只由 `*` 组成的行 trim 后变空） | 输入用真回车；**解析侧**必须断掉空行：`parse_note_md` 丢空行/纯 `*` 行，性质测试 `xhs_body_never_has_consecutive_blank_lines` 锁死（`invariants.toml` id=13） |
-| 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 |
 
 ## 5. 发布前检查清单
 
