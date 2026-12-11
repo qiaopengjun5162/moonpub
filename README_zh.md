@@ -647,7 +647,7 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | `moonpub preview` | 浏览器打开本地 HTML 预览 |
 | `moonpub cover` | 从 frontmatter 生成封面 |
 | `moonpub cards` | 拆成小红书式竖版卡片 |
-| `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`） |
+| `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
 
 ### 发布与微信后台
 

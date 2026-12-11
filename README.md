@@ -702,7 +702,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub preview` | Open the rendered HTML in your browser |
 | `moonpub cover` | Generate a cover from article frontmatter |
 | `moonpub cards` | Split an article into Xiaohongshu-style vertical cards |
-| `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`) |
+| `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 
 ### Publish & WeChat backend
 
