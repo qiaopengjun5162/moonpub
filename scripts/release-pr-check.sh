@@ -4,16 +4,21 @@
 # Why this exists: release-please opens its PR with `GITHUB_TOKEN`, and GitHub
 # does not start the workflow runs for it until a human approves them - the run
 # exists but has **zero jobs**. `gh pr checks` sees nothing to report, prints
-# "no checks reported" and exits 1, and nothing else stops the merge: the green
-# Merge button does not look at CI (this repo has no required checks), and
-# `gh pr merge` does not either. Nine releases (v0.4.15 through v0.4.23) were
-# merged with zero CI jobs executed; v0.4.24 was the first that ran its gate
-# (5 jobs, after approving run 45099669061).
+# "no checks reported" and exits 1, and nothing else stopped the merge back
+# then: `main` had no required checks, so the green Merge button did not look
+# at CI either, and neither did `gh pr merge`. Nine releases (v0.4.15 through
+# v0.4.23) were merged with zero CI jobs executed; v0.4.24 was the first that
+# ran its gate (5 jobs, after approving run 45099669061).
 #
-# So this script answers three questions that a merge button cannot:
+# As of 2026-12-12 `main` *does* require those 5 checks, so the merge button
+# is no longer a way through. This script is still required, for reasons a
+# branch protection rule cannot cover:
 #   1. is this really a release PR (only version metadata touched)?
 #   2. did CI actually run - and if it is still held, what is the command?
 #   3. is every check green? An empty list is NOT a pass: exit 3.
+#   4. are all required contexts present? A missing one blocks the merge with
+#      an opaque "base branch policy" error, which tempts people into editing
+#      the protection settings instead of making CI run.
 #
 # Usage:
 #   ./scripts/release-pr-check.sh            # inspect only, never approves
@@ -242,4 +247,36 @@ if [ "$passed" -eq 0 ]; then
 fi
 
 echo "  checks: $passed 个全部通过 ✓"
+
+# --- 4. are the branch-protection required contexts all present? ------------
+# `main` requires 5 named contexts. If one of them never ran, every check that
+# *did* run can be green while GitHub still refuses the merge with a "base
+# branch policy" error - and the tempting fix for that error is to weaken the
+# protection settings, which is exactly the failure mode the protection was
+# added to stop. So fail here, loudly, with the missing names.
+#
+# The list is read from GitHub rather than hardcoded in this file: a hardcoded
+# copy would drift the moment someone changes the settings, and this script
+# would then either approve a PR GitHub rejects or demand a check nobody wants.
+# No protection configured (HTTP 404) yields an empty string and skips the check.
+required_contexts="$(gh api "repos/$repo_slug/branches/main/protection" \
+  --jq '.required_status_checks.contexts[]?' 2>/dev/null || true)"
+if [ -n "$required_contexts" ]; then
+  present_names="$(gh pr checks "$PR" --json name --jq '.[].name' 2>/dev/null || true)"
+  missing=""
+  while IFS= read -r need; do
+    [ -z "$need" ] && continue
+    if ! printf '%s\n' "$present_names" | grep -Fxq "$need"; then
+      missing="$missing $need"
+    fi
+  done <<<"$required_contexts"
+  if [ -n "$missing" ]; then
+    echo "FAIL: main 的必绿检查没齐，缺:$missing" >&2
+    echo "      保护已开启，缺任一项 GitHub 都会拒绝合并，报 base branch policy。" >&2
+    echo "      先让 build.yml 在这条 PR 上跑完；不要为了合进去去改分支保护设置。" >&2
+    exit 3
+  fi
+  echo "  required: $(printf '%s\n' "$required_contexts" | wc -l | tr -d ' ') 个必绿检查都在 ✓"
+fi
+
 echo "OK: 可以合并（gh pr merge $PR --squash）。"

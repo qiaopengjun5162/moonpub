@@ -1567,7 +1567,9 @@ TOTAL        30076    6077  79.79%     2598      508    80.45%   25666    4615  
 
 **现象：** 回查十个已合并的发版 PR（v0.4.15–v0.4.24），前九个的 `build` run 全是 **`jobs=0`**、`conclusion=failure`，`gh pr checks <num>` 只输出一行 `no checks reported on the '...' branch`，全部被 `gh pr merge --squash` 直接合掉。第十个（v0.4.24）批准后 5 个 job 全绿，是唯一真正跑过 CI 的发版——`doc_version_contract`（校验 `ROADMAP.md` 版本等于 `Cargo.toml`）第一次被执行。它一直是绿的：不是当时没问题，是从来没人跑过。
 
-**根因：** release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准前**不启动** run——run 记录存在，`jobs` 是空数组（有的记 `action_required`，PR 被合后记 `failure`）。而 `gh pr checks` 对空列表只给一行文本、退出码 **1**，没人去读那个 1。更关键的是**合并这条路不看 CI**：仓库没设 required checks，GitHub 的绿「Merge」按钮不校验，`gh pr merge` 也不校验。三道都空着，「一个 job 都没跑」和「全部通过」在操作上没有任何区别。
+**根因：** release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准前**不启动** run——run 记录存在，`jobs` 是空数组（有的记 `action_required`，PR 被合后记 `failure`）。而 `gh pr checks` 对空列表只给一行文本、退出码 **1**，没人去读那个 1。更关键的是**合并这条路不看 CI**：当时仓库没设 required checks，GitHub 的绿「Merge」按钮不校验，`gh pr merge` 也不校验。三道都空着，「一个 job 都没跑」和「全部通过」在操作上没有任何区别。
+
+**后记（2026-12-12）：** 第三道闸补上了。`main` 现在要求 `test` / `coverage` / `msrv` / `secret-scan` / `windows-smoke` 五个 context 全绿，`enforce_admins=true`，禁强推、禁删除（配置与理由见 `docs/RELEASE_CHECKLIST.md` 的「分支保护」一节）。「绿按钮不代表 CI 通过」这个坑从机制上关掉了。但这个教训没有失效，反而多了一层：保护只认 **context 名**，不认「该不该跑」。某个必绿 job 因为改名、被 `if:` 跳过、或 workflow 被扣住而没上报时，PR 会卡在 blocked，而 blocked 的现象（按钮灰、`gh pr merge` 报 base branch policy）长得像「有冲突」，最容易引出的错误动作就是去松保护设置。所以 `scripts/release-pr-check.sh` 加了第 4 步：从 GitHub 读必绿清单（不硬编码），逐个核对是否真的上报过，缺了直接 exit 3 并点名——把「改设置」这条歪路在脚本里堵掉。
 
 **我自己读错的两处（这才是可复用的部分）：**
 

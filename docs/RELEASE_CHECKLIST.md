@@ -80,6 +80,24 @@ moonpub configure --headed
 - [ ] 最终发表动作默认不由 MoonPub 自动点击。
 - [ ] 合集、封面图后台设置、发表按钮仍列为未完成或需人工确认。
 
+## 分支保护（main）
+
+`main` 自 2026-12-12 起受保护。配置不是 GitHub 的默认推荐值，是照这个仓库实际踩过的坑定的：
+
+| 项 | 值 | 为什么这么定 |
+|---|---|---|
+| 必绿检查 | `test` `coverage` `msrv` `secret-scan` `windows-smoke` | 这 5 个是 `build.yml` 在 `pull_request` 上真正跑的 job 名（取自 main 提交的 check-runs，不是手写的） |
+| strict（合并前要求分支跟上 main） | false | squash 流程下开它等于每次合并前强制 rebase，对单人仓库只是噪音 |
+| admin 是否受限 | **true** | 不开的话仓库 owner 的 token 就能绕过，保护形同虚设 |
+| 允许强推 / 允许删除 main | false / false | 回溯空 PR 那一轮差点用 `push --force` 收场 |
+| 强制人工审批 | 无 | 单人仓库不能自审自批，开了会把自己永久卡死 |
+
+由此带来三个操作变化：
+
+1. **「没红」与「没跑」不再是一件事。** 以前 `gh pr checks` 报 `no checks reported` 也能直接合并（v0.4.15–v0.4.23 九个发版 PR 全是这么合掉的）；现在缺任一必绿检查，Merge 按钮不可用，`gh pr merge` 直接报 base branch policy 失败。
+2. **合 release PR 的顺序固定了**：`./scripts/release-pr-check.sh --approve` → 等 5 个 job 全绿 → `gh pr merge <num> --squash`。原因见下一节第 3 步的「CI 真的跑过」。
+3. **自己被卡住时不要找后门。** `enforce_admins=true` 意味着 CI 因基础设施故障（runner 排队、上游 429）挂住时，任何 token 都合不进去。唯一合规出路是临时改保护设置——去掉 `enforce_admins` 或那一项必绿检查，合完立刻改回来，并在 PR 描述里写清原因和恢复时间。**不要**换 PAT、不要把自己加进 bypass 列表：那和当初「合并不看 CI」是同一种病，只是换了个入口。
+
 ## 质量门禁
 
 每次发版前至少跑：
@@ -114,7 +132,9 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
    ```
 
    - **只改版本元数据**：允许清单内置在脚本的 `ALLOWED_FILES` 里（`.release-please-manifest.json` / `CHANGELOG.md` / `Cargo.toml` / `Cargo.lock` / `ROADMAP.md`），本文不再抄第二份，免得两处漂移。出现 `src/` 说明它不是纯 release PR，脚本 exit 2，停下。
-   - **CI 真的跑过**：这是最容易漏的一条。release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准之前**根本不启动**它的 workflow run——run 记录存在，但 **job 数是 0**。v0.4.15 到 v0.4.23 九个发版 PR 全是这样合掉的：`gh pr checks` 只给一行 `no checks reported`（退出码 1），而合并这条路根本不看 CI，绿「Merge」按钮不校验（仓库没设 required checks）、`gh pr merge` 也不校验。所以「没红」和「没跑」在操作上没有区别，得靠脚本区分。被扣住时先 `--approve`。
+   - **CI 真的跑过**：这是最容易漏的一条。release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准之前**根本不启动**它的 workflow run——run 记录存在，但 **job 数是 0**。v0.4.15 到 v0.4.23 九个发版 PR 全是这样合掉的：`gh pr checks` 只给一行 `no checks reported`（退出码 1），而当时合并这条路根本不看 CI，绿「Merge」按钮不校验（当时仓库没设 required checks）、`gh pr merge` 也不校验。所以那时「没红」和「没跑」在操作上没有区别。被扣住时先 `--approve`。
+
+   2026-12-12 起 `main` 已设必绿检查（见上节「分支保护」），「job 数 0 也能合」这条路已经堵死。但脚本仍不可省：它额外负责识别「run 被扣住」和「这不是纯版本 PR」两件事，前者会让 PR 永远 blocked，后者合进去就是事故。
 
    退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、或一个检查都没有）。
 
