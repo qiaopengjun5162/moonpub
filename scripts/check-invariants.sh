@@ -8,6 +8,8 @@
 #
 # 边界：只证明「凭据存在、符号在、门禁挂在 check 上」，证明不了凭据充分。
 # 守卫被改成恒真空壳，本脚本抓不到——靠守卫自带的可视自测和变异测试。
+# 但「符号在、测试永远不跑」这一档是能机械抓的：守卫函数上的 `#[ignore]`、
+# 条件 `#[cfg(...)]` 都会让符号继续存在而断言一次都不执行，见 guarded_attrs。
 #
 # 用法：
 #   ./scripts/check-invariants.sh              # 检查本仓库
@@ -54,6 +56,37 @@ def has_symbol(path: Path, sym: str) -> bool:
     text = path.read_text(encoding="utf-8", errors="replace")
     # 整词匹配，避免 `truncation` 命中 `truncations`。
     return re.search(rf"(?<![A-Za-z0-9_]){re.escape(sym)}(?![A-Za-z0-9_])", text) is not None
+
+
+def guarded_attrs(path: Path, sym: str) -> list[str]:
+    """找出 `<sym>` 函数定义紧邻属性里的「永不运行」注解。
+
+    `has_symbol` 只认字面：一个 `#[ignore]` 或条件 `#[cfg(...)]` 的守卫，符号照旧
+    在文件里，但断言一次都不执行——凭据行会一直是绿的，红线却已经没人守。这是
+    「把守卫改成恒真空壳」里唯一能纯文本判定的那一档。
+
+    只看紧贴在 `fn <sym>(` 上方、连续且不含空行的属性行。注释/空行夹在中间就
+    放弃判定：宁可漏报，也不要把「依赖某个 cfg 支持矩阵」的正当写法误判成缺陷。
+    误判的代价比漏报高——它会逼人删掉合法的属性去哄脚本。
+    """
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    pattern = re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{re.escape(sym)}\b")
+    for i, line in enumerate(lines):
+        if not pattern.search(line):
+            continue
+        attrs: list[str] = []
+        j = i - 1
+        while j >= 0 and lines[j].strip().startswith("#["):
+            attrs.append(lines[j].strip())
+            j -= 1
+        return [
+            a
+            for a in attrs
+            if "ignore" in a or a.startswith("#[cfg(") or a.startswith("#[cfg_attr(")
+        ]
+    return []
 
 
 def parse_check_deps(root: Path) -> list[str]:
@@ -133,6 +166,13 @@ def check(root: Path) -> list[str]:
                 problems.append(f"#{ident} 守卫文件不存在: {rel}")
             elif not has_symbol(guard_path, sym):
                 problems.append(f"#{ident} 守卫符号不在 {rel} 里: {sym}")
+            else:
+                attrs = guarded_attrs(guard_path, sym)
+                if attrs:
+                    problems.append(
+                        f"#{ident} 守卫 {rel}::{sym} 被注解成永不运行: {' '.join(attrs)}"
+                        "（符号还在，断言一次都不跑）"
+                    )
 
     if manual > max_manual:
         problems.append(f"manual 条目 {manual} 条，超过上限 {max_manual}；不能随手升上限")
@@ -140,7 +180,7 @@ def check(root: Path) -> list[str]:
 
 
 def selftest() -> int:
-    """用合成仓库验证：8 种破坏都必须被拒绝，健康仓库必须通过。"""
+    """用合成仓库验证：10 种破坏都必须被拒绝，健康仓库必须通过。"""
     base = tomllib.loads((
         'max_manual = 2\n'
         '\n[[invariant]]\n'
@@ -176,6 +216,8 @@ def selftest() -> int:
         ("unknown 字段", lambda data, d: data["invariant"][0].__setitem__("typo", 1), True),
         ("manual 超上限", lambda data, d: data.__setitem__("max_manual", 0), True),
         ("check 依赖为空", lambda data, d: (d / "Justfile").write_text("check:\n", encoding="utf-8"), True),
+        ("守卫被 #[ignore]", lambda data, d: (d / "tests" / "g.rs").write_text("#[test]\n#[ignore]\nfn guards_it() {}\n", encoding="utf-8"), True),
+        ("守卫被条件 #[cfg]", lambda data, d: (d / "tests" / "g.rs").write_text("#[test]\n#[cfg(feature = \"slow\")]\nfn guards_it() {}\n", encoding="utf-8"), True),
     ]
 
     failed = 0
