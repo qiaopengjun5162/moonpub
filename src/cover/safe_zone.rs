@@ -6,12 +6,18 @@
 //!
 //! 这里做两件事，都不联网、不 OCR、不依赖 Chrome：
 //! 1. `views_for` 算出三种微信裁切视图的居中裁切框与它们的交集（安全区）——纯几何。
-//! 2. `analyze` 用「四角背景色 + 与背景差异」估出内容包围盒，再看它有多少落在
+//! 2. `analyze` 用「背景众数色 + 与背景差异」估出内容包围盒，再看它有多少落在
 //!    每个裁切框外——这是**像素启发式**，不是文字识别。渐变背景或整幅铺图的封面
 //!    会误判，所以只在 preflight 报 warn，不硬拦发布。
 //!
 //! 图片解码、截图、写盘都在调用方；本模块只收 `RgbaImage`，测试用合成图即可，
-//! 本机没装 Chrome 也能跑。
+//! 本机没装 Chrome 也能跑。唯一的例外是 `decode_cover`：它把「按内容而不是按
+//! 扩展名解码」收在一处，见该函数的注释。
+//!
+//! 2026-12-12 用 31 张真实封面量过之后，**故意不做**「上下空白带超阈值就 warn」：
+//! 默认模板的标题块本来就居中，swiss-emotion 是 top 19% / bottom 21%，
+//! noir-think 是 top 45% / bottom 0%。把「空白多」当缺陷会点到绝大多数文章，
+//! 真问题被淹——和方图裁切那条过度报警（preflight 里已容忍）同源。
 
 use crate::error::AppError;
 use image::RgbaImage;
@@ -384,17 +390,33 @@ pub fn inspect_image(image: &RgbaImage) -> (Rect, Option<ContentBox>, Vec<ViewVe
     (safe, content, verdicts)
 }
 
+/// 按**内容**猜格式解码，而不是按扩展名。
+///
+/// 真实事故（2026-12-11）：照片文章把 iPhone 拍的 JPEG 存成了 `index.cover.png`。
+/// `image::open` 按扩展名选 PNG 解码器，直接报 `InvalidSignature`，再被包装成
+/// 「封面无法解码」——文件本身完全正常，看提示的人会去怀疑封面生成流程，而真正
+/// 要改的是那个写错扩展名的环节。项目里另外五个模块都用 `image::open`，这里单独
+/// 收一处 sniffing，是因为封面路径上文件名是人手给的、最容易不配套。
+pub fn decode_cover(path: &std::path::Path) -> Result<RgbaImage, AppError> {
+    let fail = |reason: String| AppError::ImagePrep {
+        path: path.to_path_buf(),
+        reason,
+        hint: "封面需是能解码的 jpg/png/webp；先跑 moonpub cover <article> --screenshot 生成 900×500 封面",
+    };
+    image::ImageReader::open(path)
+        .map_err(|source| fail(format!("封面无法读取：{source}")))?
+        .with_guessed_format()
+        .map_err(|source| fail(format!("封面格式无法识别：{source}")))?
+        .decode()
+        .map_err(|source| fail(format!("封面无法解码：{source}")))
+        .map(|image| image.to_rgba8())
+}
+
 pub fn check_file(
     cover_path: &std::path::Path,
     preview_path: &std::path::Path,
 ) -> Result<SafeZoneReport, AppError> {
-    let image = image::open(cover_path)
-        .map_err(|source| AppError::ImagePrep {
-            path: cover_path.to_path_buf(),
-            reason: format!("封面无法解码：{source}"),
-            hint: "cover-safe-zone 需要 jpg/png 封面；先跑 moonpub cover <article> --screenshot",
-        })?
-        .to_rgba8();
+    let image = decode_cover(cover_path)?;
     let (width, height) = image.dimensions();
     let views = views_for(width, height);
     let (safe, content, verdicts) = inspect_image(&image);
@@ -740,6 +762,39 @@ mod tests {
         let err = check_file(&bad, &dir.path().join("preview.png"))
             .expect_err("a broken PNG must be reported, not panicked on");
         assert!(matches!(err, AppError::ImagePrep { .. }), "got {err:?}");
+        Ok(())
+    }
+
+    /// 扩展名说谎时按内容解码。
+    ///
+    /// 真实事故（2026-12-11）：照片文章把 iPhone 拍的 JPEG 存成 `index.cover.png`，
+    /// `image::open` 按扩展名挑 PNG 解码器，报 `InvalidSignature`，被包装成
+    /// 「封面无法解码」。文件本身好好的，错的是名字。
+    #[test]
+    fn check_file_decodes_a_cover_whose_extension_lies() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let cover = dir.path().join("index.cover.png");
+        let preview = dir.path().join("index.cover-safe-zone.png");
+        let img = solid(CANVAS_W, CANVAS_H, [240, 240, 240]);
+        // JPEG 没有 alpha 通道，按 Rgb8 写。
+        let rgb: Vec<u8> = img.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        image::save_buffer_with_format(
+            &cover,
+            &rgb,
+            CANVAS_W,
+            CANVAS_H,
+            image::ExtendedColorType::Rgb8,
+            image::ImageFormat::Jpeg,
+        )?;
+        assert_eq!(
+            image::ImageFormat::from_path(&cover).ok(),
+            Some(image::ImageFormat::Png),
+            "文件必须仍按名字声称是 PNG，否则这个测试证明不了什么"
+        );
+
+        let report = check_file(&cover, &preview)?;
+        assert_eq!((report.width, report.height), (CANVAS_W, CANVAS_H));
+        assert!(preview.exists(), "预览图仍然要能写出来");
         Ok(())
     }
 

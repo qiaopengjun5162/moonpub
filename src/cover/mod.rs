@@ -23,7 +23,9 @@ pub use capture::capture_cover_png;
 pub use gallery::{
     DEFAULT_COLS, GalleryRequest, build_gallery, gallery_json, gallery_text, resolve_gallery_styles,
 };
-pub use safe_zone::{check_file, inspect_image, preview_path, report_json, report_text};
+pub use safe_zone::{
+    check_file, decode_cover, inspect_image, preview_path, report_json, report_text,
+};
 pub use square::{
     capture_square_png, short_title_issues, square_html_path, square_png_path, write_square_html,
 };
