@@ -14,6 +14,7 @@
 use crate::html::escape;
 use crate::timefmt::{civil_from_days, civil_from_secs};
 use crate::wechat::{DIGEST_MAX_UNITS, bound_digest, digest_units};
+use crate::xhs::{MAX_IMAGES, note_plan_passes, parse_note_md, xhs_logged_in};
 
 /// 确定性 xorshift64：同样的种子跑出同样的用例，失败可原样复现。
 struct Rng(u64);
@@ -303,4 +304,147 @@ fn escape_round_trips_through_unescape() {
         let text = random_text(&mut rng, 80);
         assert_eq!(unescape(&escape(&text)), text, "还原失败: input={text:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// 不变量 4：小红书自动化纯逻辑（登录判据 / note 解析 / 合规门禁）
+// ---------------------------------------------------------------------------
+//
+// 这个模块的失败模式是「外部契约会变」（页面改版、登录态失效），不是
+// 「内部算错」，所以不值得上形式化验证（见 docs/FORMAL_VERIFICATION_ZH.md）。
+// 但其中有几个纯函数有清晰的、可枚举的契约，用属性测试钉在真实代码上
+// 是秒级回报：它们被误改时单测的固定样例可能碰巧覆盖不到，随机输入能。
+
+/// 任意大小写的 login 路径片段都不能判为已登录。
+///
+/// 真机 probe 首跑踩过：登录页 URL 也含 creator.xiaohongshu.com，用「含域名」
+/// 判成功会在没扫码时就误判登录完成、把游客 cookie 发出去被 401 打回。
+/// 这里枚举 login 的大小写变体，把「域名 && 非 login」这半条判据钉死。
+#[test]
+fn xhs_login_path_variants_are_never_logged_in() {
+    let variants = [
+        "login",
+        "Login",
+        "LOGIN",
+        "loGIn",
+        "/login",
+        "/LOGIN",
+        "/login?x=1",
+    ];
+    for v in variants {
+        let url = format!("https://creator.xiaohongshu.com/{v}");
+        assert!(!xhs_logged_in(&url), "含 login 的路径不能判已登录: {url}");
+    }
+    // 同一前缀的正常页必须判已登录，保证判据没有过严到「全 false 蒙混过关」。
+    for path in ["", "/", "publish/publish", "new/home", "publish/success"] {
+        let url = format!("https://creator.xiaohongshu.com/{path}");
+        assert!(xhs_logged_in(&url), "正常创作页应判已登录: {url}");
+    }
+    // 非创作者域名一律不算登录。
+    for url in [
+        "https://www.xiaohongshu.com/explore",
+        "https://creator.xiaohongshu.evil.example/home",
+        "about:blank",
+    ] {
+        assert!(
+            !xhs_logged_in(url),
+            "非创作者域名/伪装域名不能判已登录: {url}"
+        );
+    }
+}
+
+/// note.md 的图片行与话题标签行绝不漏进正文。
+///
+/// 图片走 CDP 单独上传、话题标签不上正文——一旦这两类行漏进正文，
+/// 发出去就是一串 `![](...)` 和 `#tag` 原文。用随机组合的行序列钉死。
+#[test]
+fn xhs_note_body_never_contains_images_or_topic_tags() {
+    let mut rng = Rng::new(0xA551_0001);
+    for _ in 0..10_000 {
+        let mut lines: Vec<String> = Vec::new();
+        for _ in 0..(rng.below(8) + 1) {
+            match rng.below(4) {
+                0 => lines.push(format!(
+                    "![{}](images/{:02}.jpg)",
+                    random_text(&mut rng, 6),
+                    rng.below(19)
+                )),
+                1 => lines.push(format!(
+                    "#{}{}",
+                    random_text(&mut rng, 3),
+                    random_text(&mut rng, 3)
+                )),
+                _ => lines.push(random_text(&mut rng, 20)),
+            }
+        }
+        let md = lines.join("\n");
+        let (_, body) = parse_note_md(&md);
+        for line in body.lines() {
+            assert!(!line.starts_with("!["), "图片行漏进正文: {body:?}");
+            assert!(!line.starts_with('#'), "话题标签行漏进正文: {body:?}");
+        }
+    }
+}
+
+/// 标题永远是第一个 `# ` 开头行，且不含 markdown 标记残留。
+#[test]
+fn xhs_note_title_is_first_heading_and_clean() {
+    let mut rng = Rng::new(0xA551_0002);
+    for _ in 0..10_000 {
+        // 第一行用不含换行的可见字符，保证「第一个 # 行」的界面明确。
+        let first = format!("标题{}", rng.below(1000));
+        let rest: Vec<String> = (0..(rng.below(5) + 1))
+            .map(|_| format!("# {}", random_text(&mut rng, 8).replace(['\n', '\r'], "")))
+            .collect();
+        let md = format!("# {first}\n{}", rest.join("\n"));
+        let (title, _) = parse_note_md(&md);
+        assert_eq!(title, first, "标题必须是第一个 # 行, md={md:?}");
+        assert!(!title.starts_with("!["), "标题残留图片标记: {title:?}");
+        assert!(!title.contains('*'), "标题残留加粗标记: {title:?}");
+    }
+}
+
+/// 合规门禁的 soundness：判通过 ⇒ 逐篇校验、图片数、标题、正文长度全在限额内。
+///
+/// 反向（全在限额内 ⇒ 判通过）不成立也无需成立——files_ok 等文件系统判定
+/// 在纯函数之外。这里只钉「不会放水」这一方向，正是 assay 所说的 floor。
+#[test]
+fn xhs_gate_pass_implies_all_limits_hold() {
+    let mut rng = Rng::new(0xA551_0003);
+    for _ in 0..20_000 {
+        let check = rng.below(2) == 0;
+        let images = rng.below(22); // 0..21，覆盖 18 上限两侧
+        let title = random_text(&mut rng, 26); // 可能超过 20 字符
+        let body = random_text(&mut rng, 1_020); // 可能超过 1000 字符
+        if note_plan_passes(check, images, &title, &body) {
+            assert!(check, "check 未通过却被判通过");
+            assert!((1..=MAX_IMAGES).contains(&images), "图片数越界: {images}");
+            let tl = title.chars().count();
+            assert!((1..=20).contains(&tl), "标题长度越界: {tl}");
+            let bl = body.chars().count();
+            assert!((1..=1000).contains(&bl), "正文长度越界: {bl}");
+        }
+    }
+}
+
+/// 门禁边界精确：刚好在限额上判通过，任一维越界一档就判不通过。
+/// 单靠 soundness 抓不到「阈值被放宽到 19 图 / 21 字」这种改法。
+#[test]
+fn xhs_gate_boundaries_are_exact() {
+    let good_title = "a".repeat(20);
+    let good_body = "文".repeat(1000);
+    assert!(note_plan_passes(true, 1, &good_title, &good_body));
+    assert!(note_plan_passes(true, MAX_IMAGES, &good_title, &good_body));
+    assert!(!note_plan_passes(false, 1, &good_title, &good_body));
+    assert!(!note_plan_passes(true, 0, &good_title, &good_body));
+    assert!(!note_plan_passes(
+        true,
+        MAX_IMAGES + 1,
+        &good_title,
+        &good_body
+    ));
+    assert!(!note_plan_passes(true, 1, &"a".repeat(21), &good_body));
+    assert!(!note_plan_passes(true, 1, "", &good_body));
+    assert!(!note_plan_passes(true, 1, &good_title, &"文".repeat(1001)));
+    assert!(!note_plan_passes(true, 1, &good_title, ""));
 }

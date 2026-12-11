@@ -39,7 +39,7 @@ use crate::cdp;
 
 const XHS_CREATOR: &str = "https://creator.xiaohongshu.com/";
 const XHS_PUBLISH: &str = "https://creator.xiaohongshu.com/publish/publish";
-const MAX_IMAGES: usize = 18;
+pub(crate) const MAX_IMAGES: usize = 18;
 
 // 发布页选择器：对齐 xpzouying/xiaohongshu-mcp 真机探测结果（2026-11），
 // 按优先级排列；前端改版时只需改这里。AI 初筛 + 社区真机验证，非本仓库实测。
@@ -245,7 +245,9 @@ fn publish_interval_secs() -> u64 {
     raw.max(MIN_INTERVAL_SECS)
 }
 
-fn parse_note_md(text: &str) -> (String, String) {
+/// 把 note.md 拆成（标题，正文）。图片行、话题标签行不进正文。
+/// 纯字符串变换，属性测试直接钉它的输出契约。
+pub(crate) fn parse_note_md(text: &str) -> (String, String) {
     let mut title = String::new();
     let mut body: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -338,12 +340,10 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
             .collect();
         images.sort();
 
-        // 硬门禁：篇数、逐篇校验、标题长度、正文长度、图片存在。
-        let count_ok = !images.is_empty() && images.len() <= MAX_IMAGES;
-        let title_ok = !title.is_empty() && title.chars().count() <= 20;
-        let body_ok = !body.is_empty() && body.chars().count() <= 1000;
+        // 硬门禁：篇数、逐篇校验、标题长度、正文长度（纯判定）+ 图片存在（需查文件系统）。
+        // 纯判定抽到 note_plan_passes，属性测试直接钉它的输出契约。
         let files_ok = images.iter().all(|p| p.exists());
-        let passed = check_passed && count_ok && title_ok && body_ok && files_ok;
+        let passed = note_plan_passes(check_passed, images.len(), &title, &body) && files_ok;
 
         plans.push(NotePlan {
             name,
@@ -447,8 +447,25 @@ async fn install_stealth(page: &Page) {
 /// 与 probe_script 的 `!/login/i.test(location.href)` 保持同一语义——
 /// 不能用「URL 含 creator.xiaohongshu.com」判成功，因为 `.../login?...` 也含该串，
 /// 页面刚跳到登录页就会误判已登录（真机诊断实测踩中，probe 却报未登录）。
-fn xhs_logged_in(url: &str) -> bool {
+pub(crate) fn xhs_logged_in(url: &str) -> bool {
     url.contains("creator.xiaohongshu.com") && !url.to_ascii_lowercase().contains("/login")
+}
+
+/// 合规包门禁的纯判定：与文件系统、网络、浏览器完全无关。
+///
+/// `plan_package` 把「读目录 → 数图片 → 解析 note」的结果喂进来，属性测试则
+/// 可以喂任意构造的输入，钉死「判通过 ⇒ 各字段必在限额内」这条性质。
+/// 单独抽出来是为了让不变量跑在真实代码上，而不是测试里另抄一份阈值。
+pub(crate) fn note_plan_passes(
+    check_passed: bool,
+    image_count: usize,
+    title: &str,
+    body: &str,
+) -> bool {
+    let count_ok = image_count > 0 && image_count <= MAX_IMAGES;
+    let title_ok = !title.is_empty() && title.chars().count() <= 20;
+    let body_ok = !body.is_empty() && body.chars().count() <= 1000;
+    check_passed && count_ok && title_ok && body_ok
 }
 
 /// 等到真正登录（URL 从 login 跳到创作者非登录页），返回该 URL；超时返回空串。
