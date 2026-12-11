@@ -913,9 +913,20 @@ fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
         } else {
             "未登录（请带 --headed 扫码）".to_owned()
         };
-        lines.push(format!(
-            "结论：{why}；真机发布可能失败。用 F12 抓取新选择器后改 src/xhs.rs 常量表。"
-        ));
+        let upload_hit = r.upload.iter().any(|h| h.count > 0);
+        let title_missing = r.missing.iter().any(|m| m == "标题输入");
+        if r.logged_in && upload_hit && title_missing {
+            // 真机诊断（2026-12-11）：/publish/publish 默认停在视频 tab，
+            // 标题/正文框要「切图文 tab + 上传图片」后才出现，probe 只读不传图
+            // 所以看不到属正常，不是选择器失效。
+            lines.push(format!(
+                "结论：{why}。这是初始上传页（默认视频 tab）的正常状态：标题/正文框在切「上传图文」并上传图片后才出现，probe 只读不传图故看不到；真发流程会自动切 tab 并传图。若真发仍失败，再用 F12 抓新选择器。"
+            ));
+        } else {
+            lines.push(format!(
+                "结论：{why}；真机发布可能失败。用 F12 抓取新选择器后改 src/xhs.rs 常量表。"
+            ));
+        }
     }
     lines.push(String::new());
     lines.push(format!("ℹ {}", r.risk_notice));

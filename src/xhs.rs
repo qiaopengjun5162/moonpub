@@ -61,6 +61,11 @@ const CONTENT_SELECTORS: &[&str] = &[
     "div.ql-editor",
     "textarea[placeholder*='正文']",
 ];
+/// 进入图文编辑态的标志：上传图片后标题框才会出现。
+/// 真机 2026-12-11 诊断：/publish/publish 默认是「上传视频」tab，没有标题/正文框；
+/// 必须先点「上传图文」tab 再上传图片，才进入带标题框+TipTap 正文的编辑态。
+const IMAGE_TAB_LABEL: &str = "上传图文";
+const EDITOR_READY_SELECTOR: &str = "div.d-input input";
 /// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
 /// 文本匹配仅作最后兜底。
 const PUBLISH_XPATH: &[&str] = &[
@@ -558,6 +563,36 @@ async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// 切到「上传图文」tab。真机诊断（2026-12-11）：/publish/publish 默认停在
+/// 「上传视频」tab，那里只有上传框、没有标题/正文框；必须点图文 tab 再传图，
+/// 才会进入带 `div.d-input input` 标题框和 TipTap 正文的编辑态。
+///
+/// 用页面内 click 而非坐标点击：tab 是叶子文本节点，find_xpaths 定位不稳。
+/// 找不到时返回 false，交给后续「等编辑态」判失败——若页面本就在图文态则无需点。
+fn select_image_tab_js() -> String {
+    format!(
+        r#"(() => {{
+          const label = {label};
+          const els = [...document.querySelectorAll('div,span,button,li')];
+          const tab = els.find(e => e.children.length === 0 && (e.textContent || '').trim() === label);
+          if (!tab) return false;
+          tab.click();
+          return true;
+        }})()"#,
+        label =
+            serde_json::to_string(IMAGE_TAB_LABEL).unwrap_or_else(|_| "\"上传图文\"".to_owned()),
+    )
+}
+
+async fn select_image_tab(page: &Page) -> bool {
+    let js = select_image_tab_js();
+    page.evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_bool()))
+        .unwrap_or(false)
+}
+
 /// 用 CDP 把本地图片塞进发布页的 file input（走真实浏览器输入，不是 JS 伪造）。
 /// 按 `UPLOAD_SELECTORS` 顺序尝试，兼容新版 `input.upload-input` 与通用 file input。
 async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
@@ -720,7 +755,19 @@ async fn publish_one(
         .map_err(|e| format!("打开发布页: {e}"))?;
     // 页面加载后先「看一眼」再操作，避免打开瞬间就点击的机器特征。
     cdp::sleep_ms(jitter.between(600, 1_400)).await;
-    // 上传控件：新版是 input.upload-input，退回通用 file input。
+    // 关键：/publish/publish 默认停在「上传视频」tab，那里没有标题/正文框。
+    // 先切到「上传图文」tab（找不到也不致命——页面可能本就在图文态）。
+    let switched = select_image_tab(page).await;
+    println!(
+        "  · {}",
+        if switched {
+            "已切到图文上传"
+        } else {
+            "图文 tab 未找到，按当前页面继续"
+        }
+    );
+    cdp::sleep_ms(jitter.between(500, 1_000)).await;
+    // 上传控件：切 tab 后新版是通用 input[type=file]（input.upload-input 会消失）。
     let mut upload_ready = false;
     for &sel in UPLOAD_SELECTORS {
         if cdp::wait_css(page, sel, 8_000).await {
@@ -733,8 +780,11 @@ async fn publish_one(
     }
 
     upload_images(page, plan).await?;
-    // 等图片上传完成：file input 消失或出现图片预览。
-    let _ = cdp::wait_css(page, ".img-container, .pic-item, .image-item", 30_000).await;
+    // 等进入图文编辑态：标题框出现才算图片上传完成（真机：上传后才有标题/正文框）。
+    // 旧版等 .img-container 在切 tab 后不可靠，改用编辑态标志更准。
+    if !cdp::wait_css(page, EDITOR_READY_SELECTOR, 30_000).await {
+        return Err("上传图片后未进入图文编辑态（标题框没出现）；未填、未发布".to_owned());
+    }
     cdp::sleep_ms(jitter.between(800, 1_800)).await;
 
     let title_ok = fill_field(page, TITLE_SELECTORS, &plan.title, &mut jitter).await;
@@ -939,12 +989,12 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTENT_SELECTORS, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES,
-        MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan, PUBLISH_XPATH,
-        PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, TITLE_SELECTORS, UPLOAD_SELECTORS,
-        XhsProbeReport, fill_field, find_and_human_click, is_pause_punct, open_browser,
-        parse_note_md, probe_script, probe_verdict, publish_interval_secs, upload_images,
-        xhs_logged_in,
+        CONTENT_SELECTORS, EDITOR_READY_SELECTOR, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS,
+        KEY_DELAY_MIN_MS, MAX_IMAGES, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS,
+        NotePlan, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, TITLE_SELECTORS,
+        UPLOAD_SELECTORS, XhsProbeReport, fill_field, find_and_human_click, is_pause_punct,
+        open_browser, parse_note_md, probe_script, probe_verdict, publish_interval_secs,
+        select_image_tab_js, upload_images, xhs_logged_in,
     };
     use crate::cdp;
 
@@ -1051,6 +1101,29 @@ mod tests {
         assert!(PUBLISH_XPATH[0].contains("submit-disabled"));
         assert!(PUBLISH_XPATH[1].contains("bg-red"));
         assert!(PUBLISH_XPATH.iter().all(|s| !s.is_empty()));
+        // 真机 2026-12-11 诊断：先切图文 tab 再传图才进入编辑态。
+        assert_eq!(IMAGE_TAB_LABEL, "上传图文");
+        assert_eq!(EDITOR_READY_SELECTOR, "div.d-input input");
+        assert!(TITLE_SELECTORS.contains(&EDITOR_READY_SELECTOR));
+    }
+
+    #[test]
+    fn select_image_tab_js_targets_the_image_tab_only() {
+        // 真机诊断发现 /publish/publish 默认是视频 tab，必须先点图文 tab。
+        // 这段 JS 只做「找叶子文本节点 = 上传图文 → click」，不碰上传/输入/发布。
+        let js = select_image_tab_js();
+        assert!(js.contains(IMAGE_TAB_LABEL), "应定位图文 tab 文案: {js}");
+        assert!(js.contains("textContent"), "按可见文案找 tab: {js}");
+        assert!(js.contains(".click()"), "tab 需要点击才能切换: {js}");
+        // 不填写、不上传、不提交——tab 切换之外没有别的副作用。
+        for bad in [
+            "insertText",
+            "setFileInputFiles",
+            ".submit(",
+            "querySelectorAll('input",
+        ] {
+            assert!(!js.contains(bad), "tab 切换脚本不应含 {bad}: {js}");
+        }
     }
 
     #[test]
