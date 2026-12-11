@@ -155,6 +155,56 @@ mod tests {
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
+    // 代理环境变量是进程全局的：多个测试并行 set/remove 会互相踩踏，
+    // 导致「单跑绿、全量红」的 flaky。这里用一把锁把所有相关测试串行化，
+    // 并用 RAII 守卫在测试结束（含 panic）时恢复原值，不污染操作者的环境。
+    const PROXY_ENV_KEYS: &[&str] = &[
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    static PROXY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct ProxyEnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ProxyEnvGuard {
+        fn set(values: &[(&'static str, &str)]) -> Self {
+            let lock = PROXY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved: Vec<_> = PROXY_ENV_KEYS
+                .iter()
+                .map(|&key| (key, std::env::var_os(key)))
+                .collect();
+            unsafe {
+                for &key in PROXY_ENV_KEYS {
+                    std::env::remove_var(key);
+                }
+                for &(key, value) in values {
+                    std::env::set_var(key, value);
+                }
+            }
+            Self { saved, _lock: lock }
+        }
+    }
+
+    impl Drop for ProxyEnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                for (key, value) in &self.saved {
+                    match value {
+                        Some(v) => std::env::set_var(key, v),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
     /// 「连上了却不回包」是最难自查的形态：连接能建、握手能成，然后就静默。
     /// 没有读超时的 agent 会一直挂在这里，所以这条测试同时钉住两件事——
     /// 超时必须真的被设进 agent，且必须在等待上限附近触发。
@@ -224,51 +274,35 @@ mod tests {
 
     #[test]
     fn loopback_is_never_proxied() {
-        unsafe {
-            std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:7890");
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7890");
-        }
+        let _env = ProxyEnvGuard::set(&[
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("HTTP_PROXY", "http://127.0.0.1:7890"),
+        ]);
 
         assert_eq!(proxy_url_for("http://127.0.0.1:9/cgi-bin/x"), None);
         assert_eq!(proxy_url_for("http://localhost:9/x"), None);
         assert_eq!(proxy_url_for("http://[::1]:9/x"), None);
-
-        unsafe {
-            std::env::remove_var("HTTPS_PROXY");
-            std::env::remove_var("HTTP_PROXY");
-        }
     }
 
     #[test]
     fn proxy_url_prefers_https_proxy_for_https_requests() {
-        unsafe {
-            std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:7890");
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:8888");
-        }
+        let _env = ProxyEnvGuard::set(&[
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("HTTP_PROXY", "http://127.0.0.1:8888"),
+        ]);
 
         let proxy = proxy_url_for("https://api.weixin.qq.com").unwrap();
 
         assert_eq!(proxy, "http://127.0.0.1:7890");
-
-        unsafe {
-            std::env::remove_var("HTTPS_PROXY");
-            std::env::remove_var("HTTP_PROXY");
-        }
     }
 
     #[test]
     fn proxy_url_falls_back_to_http_proxy_for_http_requests() {
-        unsafe {
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:7897");
-        }
+        let _env = ProxyEnvGuard::set(&[("HTTP_PROXY", "http://127.0.0.1:7897")]);
 
         let proxy = proxy_url_for("http://example.com").unwrap();
 
         assert_eq!(proxy, "http://127.0.0.1:7897");
-
-        unsafe {
-            std::env::remove_var("HTTP_PROXY");
-        }
     }
 
     #[test]

@@ -308,6 +308,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &["Offline: it produces card HTML and copy, not images."],
     },
     CommandSpec {
+        name: "xhs-publish",
+        group: Group::Publish,
+        usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
+        summary: "Publish a compliance-checked Xiaohongshu photo note (RISK: see notes)",
+        notes: &[
+            "Only accepts a xhs_package.py compliance package: compliance.json overall_passed=true and publish_action=none, plus each note's checks.json passed. Never publishes arbitrary paths.",
+            "Default is DRY RUN (preflight only). --execute really logs in and clicks publish; without it nothing touches Xiaohongshu.",
+            "Risk: Xiaohongshu's 2026-03 notice bans scripts replacing human actions. This command automates login, upload and publish; account risk is the operator's own. Use only for your own real content, keep it low-frequency, and never simulate likes/comments/follows.",
+            "Separate Chrome profile/cookie from WeChat (~/.config/moonpub/xhs-*). --headed scans the login QR once; --all enforces a >=30s cooldown between notes.",
+            "--probe is a READ-ONLY DOM check: log in, open the publish page and report which upload/title/body/publish selectors actually match. It never fills, clicks or publishes. Conflicts with --execute/--note/--all; run it with --headed to scan the QR first.",
+            "--json returns a structured report with plans, receipts and the risk notice.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
         usage: "login [--temporary-profile]",
@@ -620,7 +634,7 @@ pub fn for_command_json(name: &str) -> Option<String> {
 }
 
 /// `moonpub --json help errors`: the same `error_codes[]` slice as the
-/// overview, without repeating all 40+ commands.
+/// overview, without repeating all 50+ commands.
 pub fn error_codes_json() -> String {
     let payload = ErrorCodesPage {
         schema_version: HELP_SCHEMA_VERSION,

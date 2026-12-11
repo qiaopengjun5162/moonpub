@@ -135,7 +135,7 @@ Constraints:
 ### `moonpub --json help errors`
 
 `errors` is a help topic, not a command. It returns the same `error_codes[]`
-slice as the overview without repeating all 40+ commands:
+slice as the overview without repeating all 50+ commands:
 
 ```json
 {"schema_version":"help/v1","moonpub_version":"<version>","error_schema_version":"error/v1","error_codes":[{"code":"unknown_command","summary":"The command name is not in the registry.","example_next_step":"moonpub help"}]}

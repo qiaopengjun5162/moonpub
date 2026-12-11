@@ -71,6 +71,8 @@ Theme choices: future/tech/anime feel → `geek-black` (dark + neon green) or `c
 
 Standard footer (固定结尾模板) is configured globally via `[footer]` in `moonpub.toml` (auto-read from the `--articles` root). If missing, copy it from `moonpub-data/moonpub.toml` (e.g. the 寻月阁 template + `qrcode.png`) — do not hand-inject footer into body.
 
+**Footer QR codes expire — verify before every publish.** The `[footer]` qrcode image is a WeChat group invite with a printed validity date ("X月X日前有效"). Check the actual image with a quick view: an expired code makes readers unable to join. Replace by converting the fresh JPEG to PNG at the SAME configured path (e.g. `sips -s format png "<new>.JPG" --out moonpub-data/qrcode.png`) so every article picks it up with zero config change; back up the old one first. Footer has only two image slots (group code + follow image) — do not try to cram in more. Red line: a yellow/green-gradient promo card (e.g. 抖音名片) violates the no-yellow rule and must not be used as a footer image.
+
 ### Step 4: Render + preflight
 
 ```bash
@@ -114,10 +116,15 @@ moonpub --articles . push <slug>.md --render
 
 Needs `WECHAT_APPID` / `WECHAT_SECRET` (or `[wechat].auth_method = "cookie"` reusing a `moonpub login` session).
 
+**Preflight before push — check the binary version.** Run `moonpub --version` and compare with `grep -m1 '^version' Cargo.toml`. An installed binary older than the source lacks later fixes — notably v0.4.32 and earlier have **no automatic image compression**, so a photo article with 2–9 MB originals fails at push with a bare "<file>: N bytes exceeds 1 MB" error (WeChat's per-image cap). v0.4.41+ auto-compresses via `image_prep::prepare_image` and `preflight` reports `image_upload_ready`. If they differ, upgrade with `cargo install --path . --force` before pushing a photo-heavy article. (`cargo install` installs release mode to `~/.cargo/bin`; a debug binary in `target/debug/` also has the fix but Lanczos3 downscaling of 23 large JPEGs is slow enough to time out — prefer the release install.)
+
 Known failures:
 
 - `40164 invalid ip` — machine egress IP not in mp.weixin.qq.com IP whitelist. Fix egress (disable proxy so IP is stable), then add the **exact** `current IP` WeChat reports to 公众号后台 → 开发 → 基本配置 → IP白名单. (Proxy rotation makes a single added IP useless — stabilize egress first.)
 - `40007 invalid media_id` — cover not linked (see Step 5).
+- `N bytes exceeds 1 MB` at push — either upgrade to v0.4.41+ (auto-compress) or pre-shrink originals with `sips -Z 2000 -s format jpeg -s formatOptions 60 <file> --out <file>` (backup first; EXIF facts live in the Markdown alt text, so compressing the image file does not falsify the caption). `preflight` on v0.4.41+ lists which images will be converted via the `image_upload_ready` check.
+- Cookie session expired (push redirects to login page, "already logged out") — the WeChat web-session cookies `data_ticket` / `slave_sid` expire; `moonpub login` opens a headed Chrome QR window for the user to scan. Key cookies may have different expiries — check `session.json` and treat the earliest critical one as the effective expiry. Only the user can scan; never auto-publish.
+- `⚠ HTML no longer matches the render record ... edited by hand` — expected when a post-processing script (e.g. `apply_style.py`) edits the rendered HTML. It is a **warning, not a blocker**; `source` (Markdown) mismatch is the only stale condition that hard-fails. Keep the Markdown untouched after render so the source hash still matches.
 
 After a successful push the article moves `drafts/` → `ready/`. **All subsequent commands must use `ready/<slug>.md`**, not the old `drafts/` path.
 
@@ -168,6 +175,8 @@ If a tool can't be installed locally (this environment kills network egress), su
 
 ## Key gotchas (read before every run)
 
+- **Binary version drift:** installed `moonpub` may lag the repo source by several minor versions; check `moonpub --version` vs `Cargo.toml`. Old binary = missing fixes (no image auto-compression, no `image_upload_ready` preflight check) that only show up at push. Upgrade with `cargo install --path . --force`.
+- **Footer QR expiry:** the `[footer]` group-invite image has a printed validity date — view it before publishing; replace by converting the fresh JPEG to PNG at the same configured path (backup first).
 - **Path mode:** `moonpub --articles <dir> <cmd> <file.md>` — `<file.md>` is relative to `--articles`. Absolute paths cause "path duplication" errors.
 - **Post-push relocation:** article moves `drafts/` → `ready/`; update the path in every later command.
 - **Cover must be linked in frontmatter** or push returns `40007`.

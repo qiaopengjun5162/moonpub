@@ -55,6 +55,7 @@ mod theme;
 mod timefmt;
 mod url_util;
 mod wechat;
+mod xhs;
 
 pub use wechat::WechatClient;
 

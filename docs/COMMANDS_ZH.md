@@ -105,6 +105,13 @@ moonpub cover-safe-zone <article.md> [--out <png>]
 moonpub cards <article.md>            把文章拆成小红书式竖版卡片
 ```
 
+### 小红书自动发布（有风险，见说明）
+
+```
+moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
+                                      发布合规包里的图文笔记；默认只预检不发布
+```
+
 行为说明：
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：

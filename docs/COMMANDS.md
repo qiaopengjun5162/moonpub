@@ -117,6 +117,13 @@ moonpub cover-safe-zone <article.md> [--out <png>]
 moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
 ```
 
+### Xiaohongshu auto-publish (RISK: see notes)
+
+```
+moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
+                                      Publish a compliance-checked photo note; DEFAULT = dry run
+```
+
 Behavior notes:
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:

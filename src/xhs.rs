@@ -1,0 +1,1138 @@
+//! 小红书图文笔记自动化发布（本地、低频、只发自己的真实内容）。
+//!
+//! 这个模块刻意与微信自动化隔离：
+//! - 独立 Chrome profile / cookie（`~/.config/moonpub/xhs-chrome-profile`），
+//!   不复用、不污染 `cdp.rs` 的微信登录态；
+//! - 只接受 `moonpub-photo-article` 的合规包（有 `compliance.json`、
+//!   `overall_passed: true`、每篇 `checks.json` 通过），不会发布任意路径；
+//! - 一次只发一篇（默认）或显式 `--all`，篇间强制冷却，不模拟任何互动；
+//! - 全程本机 CDP，不上传登录态、不走第三方服务。
+//!
+//! 拟人化交互（降低「一眼假」的机器特征，不做反风控对抗）：
+//! - 中文走 CDP `Input.insertText` 分批上屏——`type_str` 逐字查 US 键盘布局，
+//!   中文字符会直接失败，这是真机发布必然踩到的硬 bug；
+//! - 输入按词组分批、随机节奏，标点后停顿更久；点击前鼠标分步缓动到目标；
+//! - 步骤间插入随机「思考」停顿；注入脚本隐藏 `navigator.webdriver`。
+//!
+//! 这些都是让事件流更接近真人，**不等于**能通过专业风控、也不改变平台规则。
+//!
+//! 平台风险由操作者自行承担：小红书 2026-03 治理公告把「脚本代替真人操作」
+//! 列为违规。这里把自动化的攻击面压到最小（只发图文、低频、无互动），
+//! 但**不能把它说成合规**，且真机页面选择器尚未实测。命令帮助与每次运行
+//! 输出都会再次提示这一点。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chromiumoxide::browser::Browser;
+use chromiumoxide::cdp::browser_protocol::dom::{
+    GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
+};
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::network::Cookie;
+use chromiumoxide::layout::Point;
+use chromiumoxide::{Element, Page};
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+
+use crate::cdp;
+
+const XHS_CREATOR: &str = "https://creator.xiaohongshu.com/";
+const XHS_PUBLISH: &str = "https://creator.xiaohongshu.com/publish/publish";
+const MAX_IMAGES: usize = 18;
+
+// 发布页选择器：对齐 xpzouying/xiaohongshu-mcp 真机探测结果（2026-11），
+// 按优先级排列；前端改版时只需改这里。AI 初筛 + 社区真机验证，非本仓库实测。
+/// 图片上传 input：首选带 class 的隐藏输入，退回通用 file input。
+const UPLOAD_SELECTORS: &[&str] = &["input.upload-input", "input[type=file]"];
+/// 标题输入框：图文模式真实结构 `div.d-input input`。
+const TITLE_SELECTORS: &[&str] = &[
+    "div.d-input input",
+    "input[placeholder*='填写标题']",
+    "input.d-text",
+    "input[placeholder*='标题']",
+];
+/// 正文编辑器：TipTap/ProseMirror（旧版 Quill 兜底）。
+const CONTENT_SELECTORS: &[&str] = &[
+    "div[role='textbox'][contenteditable='true']",
+    "div.tiptap[contenteditable='true']",
+    "div.tiptap.ProseMirror",
+    "div.ProseMirror[contenteditable='true']",
+    "div.ql-editor",
+    "textarea[placeholder*='正文']",
+];
+/// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
+/// 文本匹配仅作最后兜底。
+const PUBLISH_XPATH: &[&str] = &[
+    "//xhs-publish-btn[not(@is-publish='false')][not(@submit-disabled='true')]",
+    "//button[contains(@class,'publish-page-publish-btn') or contains(@class,'bg-red')][not(@disabled)][not(@aria-disabled='true')]",
+    "//*[self::button or self::span or self::div][normalize-space(.)='发布笔记']",
+    "//*[self::button or self::span or self::div][normalize-space(.)='发布']",
+];
+
+/// 发布间隔下限：即使调用方把环境变量调小，也不低于 30 秒。
+const MIN_INTERVAL_SECS: u64 = 30;
+const DEFAULT_INTERVAL_SECS: u64 = 90;
+
+// ── 拟人节奏 ─────────────────────────────────────────────────────────────────
+// 行为检测识别的是「机器特征」：零延迟、固定间隔、鼠标瞬移、整段文字瞬间出现。
+// 下面这组参数把输入拆成真人打字节奏（词组级上屏 + 随机停顿 + 鼠标缓动），
+// 目的只是让 CDP 事件流更接近真人，不改变「只发合规包、低频、无互动」的风控护栏。
+
+/// 逐字上屏的基础延迟区间（毫秒）。真人中文输入约 80–220ms/字。
+const KEY_DELAY_MIN_MS: u64 = 80;
+const KEY_DELAY_MAX_MS: u64 = 220;
+/// 标点后的额外思考停顿。
+const PUNCT_PAUSE_MIN_MS: u64 = 260;
+const PUNCT_PAUSE_MAX_MS: u64 = 620;
+/// 鼠标缓动步数与每步间隔，模拟真人移动轨迹而非瞬移。
+const MOUSE_STEPS: u32 = 12;
+const MOUSE_STEP_MIN_MS: u64 = 12;
+const MOUSE_STEP_MAX_MS: u64 = 34;
+
+/// 极简 xorshift64* 伪随机源。不引入 `rand` 依赖（避免 Cargo.lock 漂移与
+/// 覆盖率基线变化），种子来自系统时间；单测用固定种子保证可复现。
+struct Jitter(u64);
+
+impl Jitter {
+    fn from_time() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        Self(seed | 1)
+    }
+
+    #[cfg(test)]
+    fn seeded(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// [lo, hi] 闭区间整数。
+    fn between(&mut self, lo: u64, hi: u64) -> u64 {
+        if hi <= lo {
+            return lo;
+        }
+        lo + self.next_u64() % (hi - lo + 1)
+    }
+
+    fn key_delay(&mut self) -> u64 {
+        self.between(KEY_DELAY_MIN_MS, KEY_DELAY_MAX_MS)
+    }
+
+    fn punct_pause(&mut self) -> u64 {
+        self.between(PUNCT_PAUSE_MIN_MS, PUNCT_PAUSE_MAX_MS)
+    }
+}
+
+/// 中文标点集合：命中后多停一会儿，更像真人边想边打。
+fn is_pause_punct(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '！' | '？' | '，' | '、' | '；' | '：' | '…' | '—' | '“' | '”' | '\n'
+    ) || matches!(c, '.' | '!' | '?' | ',' | ';' | ':')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XhsPublishOptions {
+    pub package: PathBuf,
+    /// 只发指定篇目，如 `note-01`；None 且 all=false 时报错要求显式选择。
+    pub note: Option<String>,
+    /// 显式批量发布所有篇目（仍逐篇冷却）。
+    pub all: bool,
+    pub headed: bool,
+    pub temporary_profile: bool,
+    /// 危险开关：不带它只做预检，不碰小红书。
+    pub execute: bool,
+    /// 只读诊断：打开发布页读取 DOM 选择器命中情况，不填、不点、不发。
+    pub probe: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NotePlan {
+    pub name: String,
+    pub title: String,
+    pub body: String,
+    pub images: Vec<PathBuf>,
+    pub image_count: usize,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublishReceipt {
+    pub note: String,
+    pub url_after: String,
+    pub screenshot: PathBuf,
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct XhsReport {
+    pub package: String,
+    pub mode: &'static str,
+    pub notes: Vec<NotePlan>,
+    pub receipts: Vec<PublishReceipt>,
+    pub risk_notice: String,
+    pub passed: bool,
+}
+
+/// 单个选择器组的探测结果：命中数量 + 首个命中元素的描述（供人工核对）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProbeHit {
+    pub selector: String,
+    pub count: usize,
+    pub sample: Option<String>,
+}
+
+/// 发布页只读诊断报告。probe 模式专用：不填任何字段、不点任何按钮、不发布。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XhsProbeReport {
+    pub url: String,
+    pub page_title: String,
+    pub logged_in: bool,
+    /// stealth 注入后 navigator.webdriver 是否仍为 true。
+    pub webdriver: bool,
+    pub upload: Vec<ProbeHit>,
+    pub title_fields: Vec<ProbeHit>,
+    pub content_fields: Vec<ProbeHit>,
+    pub publish_buttons: Vec<ProbeHit>,
+    /// 关键元素组是否全部命中且已登录（由 Rust 侧判定，DOM 不提供）。
+    #[serde(default)]
+    pub ready: bool,
+    /// 未命中的关键元素组名（同上）。
+    #[serde(default)]
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub risk_notice: String,
+}
+
+pub const RISK_NOTICE: &str = "小红书 2026-03 治理公告禁止脚本代替真人操作；\
+本命令会真实登录并自动点击发布，账号风险由操作者自行承担。请只发自己的真实内容、保持低频、不做任何互动。";
+
+fn xhs_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let p = PathBuf::from(format!("{home}/.config/moonpub/xhs-chrome-profile"));
+    std::fs::create_dir_all(&p).ok();
+    p
+}
+
+fn xhs_session_file() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = PathBuf::from(format!("{home}/.config/moonpub"));
+    std::fs::create_dir_all(&dir).ok();
+    dir.join("xhs-session.json")
+}
+
+fn is_xhs_cookie(c: &Cookie) -> bool {
+    c.domain.contains("xiaohongshu.com")
+}
+
+/// 发布间隔：环境变量可覆盖默认值，但永远不低于下限。
+fn publish_interval_secs() -> u64 {
+    let raw = std::env::var("MOONPUB_XHS_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_INTERVAL_SECS);
+    raw.max(MIN_INTERVAL_SECS)
+}
+
+fn parse_note_md(text: &str) -> (String, String) {
+    let mut title = String::new();
+    let mut body: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.starts_with("# ") && title.is_empty() {
+            title = s[2..].trim().to_owned();
+            continue;
+        }
+        if s.starts_with("![") {
+            continue; // 图片通过 CDP 上传，不进正文
+        }
+        if s.starts_with('#') {
+            continue; // 话题标签行
+        }
+        body.push(s.trim_matches('*').to_owned());
+    }
+    (title, body.join("\n"))
+}
+
+/// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
+pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
+    let compliance_path = package.join("compliance.json");
+    let raw = std::fs::read_to_string(&compliance_path)
+        .map_err(|e| format!("找不到合规包 {}：{e}", compliance_path.display()))?;
+    let compliance: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("compliance.json 解析失败：{e}"))?;
+    if compliance["overall_passed"].as_bool() != Some(true) {
+        return Err("compliance.json 的 overall_passed 不是 true，拒绝发布".to_owned());
+    }
+    if compliance["publish_action"].as_str() != Some("none") {
+        return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
+    }
+
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
+        .map_err(|e| format!("读取包目录失败：{e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("note-"))
+        })
+        .collect();
+    dirs.sort();
+    if dirs.is_empty() {
+        return Err("合规包里没有 note-* 目录".to_owned());
+    }
+
+    let selected: Vec<PathBuf> = if all {
+        dirs
+    } else {
+        let name = note.ok_or_else(|| "必须指定 --note <note-01> 或 --all".to_owned())?;
+        let p = package.join(name);
+        if !p.is_dir() || !dirs.contains(&p) {
+            return Err(format!("{name} 不是合规包里的有效篇目"));
+        }
+        vec![p]
+    };
+
+    let mut plans = Vec::new();
+    for dir in selected {
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("note")
+            .to_owned();
+        let check_raw = std::fs::read_to_string(dir.join("checks.json"))
+            .map_err(|e| format!("{name} 缺少 checks.json：{e}"))?;
+        let check: serde_json::Value = serde_json::from_str(&check_raw)
+            .map_err(|e| format!("{name} checks.json 解析失败：{e}"))?;
+        let check_passed = check["passed"].as_bool() == Some(true);
+
+        let note_md = std::fs::read_to_string(dir.join("note.md"))
+            .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
+        let (title, body) = parse_note_md(&note_md);
+
+        let img_dir = dir.join("images");
+        let mut images: Vec<PathBuf> = std::fs::read_dir(&img_dir)
+            .map_err(|e| format!("{name} 缺少 images 目录：{e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("jpg"))
+            })
+            .collect();
+        images.sort();
+
+        // 硬门禁：篇数、逐篇校验、标题长度、正文长度、图片存在。
+        let count_ok = !images.is_empty() && images.len() <= MAX_IMAGES;
+        let title_ok = !title.is_empty() && title.chars().count() <= 20;
+        let body_ok = !body.is_empty() && body.chars().count() <= 1000;
+        let files_ok = images.iter().all(|p| p.exists());
+        let passed = check_passed && count_ok && title_ok && body_ok && files_ok;
+
+        plans.push(NotePlan {
+            name,
+            title,
+            body,
+            image_count: images.len(),
+            images,
+            passed,
+        });
+    }
+
+    let all_passed = plans.iter().all(|p| p.passed);
+    Ok(XhsReport {
+        package: package.display().to_string(),
+        mode: "preflight",
+        notes: plans,
+        receipts: Vec::new(),
+        risk_notice: RISK_NOTICE.to_owned(),
+        passed: all_passed,
+    })
+}
+
+struct BrowserGuard {
+    browser: Browser,
+    page: Page,
+    temporary: bool,
+    temp_dir: Option<PathBuf>,
+}
+
+impl Drop for BrowserGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.temp_dir {
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+async fn open_browser(headed: bool, temporary: bool) -> Result<BrowserGuard, String> {
+    let (profile, temp_dir) = if temporary {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-xhs-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).ok();
+        (dir.clone(), Some(dir))
+    } else {
+        (xhs_dir(), None)
+    };
+    let mut config = chromiumoxide::browser::BrowserConfig::builder()
+        .no_sandbox()
+        .user_data_dir(profile);
+    if headed {
+        config = config.with_head().arg("--start-maximized");
+    } else {
+        config = config.new_headless_mode().window_size(1920, 1080);
+    }
+    let (browser, mut handler) = Browser::launch(config.build().map_err(|e| e.to_string())?)
+        .await
+        .map_err(|e| format!("launch: {e}"))?;
+    tokio::task::spawn(async move {
+        while let Some(h) = handler.next().await {
+            if h.is_err() {
+                break;
+            }
+        }
+    });
+    let pages = browser.pages().await.map_err(|e| e.to_string())?;
+    let page = match pages.into_iter().next() {
+        Some(p) => p,
+        None => browser
+            .new_page("about:blank")
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    install_stealth(&page).await;
+    Ok(BrowserGuard {
+        browser,
+        page,
+        temporary,
+        temp_dir,
+    })
+}
+
+/// 在新文档注入前隐藏最常见的自动化指纹（navigator.webdriver、CDP 运行时痕迹）。
+/// 这些只是降低「一眼假」的概率，不能对抗专业风控，也不改变平台规则判定。
+async fn install_stealth(page: &Page) {
+    let script = r#"
+        Object.defineProperty(Object.getPrototypeOf(navigator), 'webdriver', {
+            get: () => false, configurable: true
+        });
+        try { window.chrome = window.chrome || { runtime: {} }; } catch (e) {}
+    "#;
+    let _ = page.evaluate_on_new_document(script).await;
+}
+
+async fn restore_session(browser: &Browser, page: &Page) -> bool {
+    let path = xhs_session_file();
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_str::<Vec<Cookie>>(&json) else {
+        return false;
+    };
+    let params: Vec<_> = saved
+        .into_iter()
+        .filter_map(|c| {
+            serde_json::to_value(&c)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+        })
+        .collect();
+    if browser.set_cookies(params).await.is_err() {
+        return false;
+    }
+    if page.goto(XHS_CREATOR).await.is_err() {
+        return false;
+    }
+    let url = cdp::wait_url_with(page, "creator.xiaohongshu.com", 8).await;
+    !url.is_empty() && !url.contains("login")
+}
+
+async fn save_session(browser: &Browser, temporary: bool) -> usize {
+    if temporary {
+        return 0;
+    }
+    let cookies = match browser.get_cookies().await {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let xhs: Vec<&Cookie> = cookies.iter().filter(|c| is_xhs_cookie(c)).collect();
+    if xhs.is_empty() {
+        return 0;
+    }
+    let Ok(json) = serde_json::to_string_pretty(&xhs) else {
+        return 0;
+    };
+    if std::fs::write(xhs_session_file(), json).is_err() {
+        return 0;
+    }
+    xhs.len()
+}
+
+async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), String> {
+    if !guard.temporary && restore_session(&guard.browser, &guard.page).await {
+        println!("  ✅ 小红书登录态已恢复");
+        return Ok(());
+    }
+    if !headed {
+        return Err(
+            "小红书登录态不可用：请用 --headed 打开浏览器扫码登录一次（登录态存于 ~/.config/moonpub/xhs-session.json）"
+                .to_owned(),
+        );
+    }
+    println!("▶ 请在打开的浏览器里扫码登录小红书创作者中心…");
+    guard
+        .page
+        .goto(XHS_CREATOR)
+        .await
+        .map_err(|e| format!("nav: {e}"))?;
+    let url = cdp::wait_url(&guard.page, "creator.xiaohongshu.com").await;
+    if url.is_empty() {
+        return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
+    }
+    let saved = save_session(&guard.browser, guard.temporary).await;
+    println!("  ✅ 登录完成，保存了 {saved} 条小红书 cookie");
+    Ok(())
+}
+
+/// 用 CDP 把本地图片塞进发布页的 file input（走真实浏览器输入，不是 JS 伪造）。
+/// 按 `UPLOAD_SELECTORS` 顺序尝试，兼容新版 `input.upload-input` 与通用 file input。
+async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
+    let doc = page
+        .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
+        .await
+        .map_err(|e| format!("DOM.getDocument: {e}"))?;
+    let root = doc.result.root.node_id;
+
+    let mut node_id = None;
+    for &selector in UPLOAD_SELECTORS {
+        let query = page
+            .execute(QuerySelectorParams::new(root, selector))
+            .await
+            .map_err(|e| format!("查询 file input: {e}"))?;
+        // QuerySelector 找不到时返回 null 节点（id=0），要显式判掉。
+        let id = query.result.node_id;
+        let is_null = serde_json::to_value(id).ok().and_then(|v| v.as_u64()) == Some(0);
+        if !is_null {
+            node_id = Some(id);
+            break;
+        }
+    }
+    let node_id =
+        node_id.ok_or_else(|| "发布页没有 file input（页面结构可能已变化）".to_owned())?;
+
+    let files: Vec<String> = plan
+        .images
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let params = SetFileInputFilesParams::builder()
+        .files(files)
+        .node_id(node_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    page.execute(params)
+        .await
+        .map_err(|e| format!("上传图片: {e}"))?;
+    Ok(())
+}
+
+/// 真人式逐段输入：用 CDP `Input.insertText` 写入（唯一能正确输入中文的 trusted 路径），
+/// 每段之间按打字节奏停顿，标点后停顿更久。整段瞬间出现是典型机器人特征。
+async fn human_type(page: &Page, text: &str, jitter: &mut Jitter) -> Result<(), String> {
+    let mut buf = String::new();
+    for ch in text.chars() {
+        buf.push(ch);
+        // 中文逐字上屏；标点后把累计的一段写入并额外停顿。
+        if is_pause_punct(ch) {
+            page.execute(InsertTextParams::new(buf.clone()))
+                .await
+                .map_err(|e| format!("输入文本: {e}"))?;
+            buf.clear();
+            cdp::sleep_ms(jitter.punct_pause()).await;
+        } else if jitter.next_u64().is_multiple_of(3) {
+            // 每 2~4 字分批写入，模拟输入法词组上屏，而不是每个字符一次事件。
+            page.execute(InsertTextParams::new(buf.clone()))
+                .await
+                .map_err(|e| format!("输入文本: {e}"))?;
+            buf.clear();
+            cdp::sleep_ms(jitter.key_delay()).await;
+        }
+    }
+    if !buf.is_empty() {
+        page.execute(InsertTextParams::new(buf))
+            .await
+            .map_err(|e| format!("输入文本: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 真人式点击：鼠标分多步缓动到目标中心，再按真实 CDP 鼠标事件点击。
+/// `el.click()` 会让鼠标瞬移到中心，是行为检测常见的判据之一。
+async fn human_click(page: &Page, element: &Element, jitter: &mut Jitter) -> bool {
+    let center = match element.scroll_into_view().await {
+        Ok(el) => match el.clickable_point().await {
+            Ok(p) => p,
+            Err(_) => return false,
+        },
+        Err(_) => return false,
+    };
+    // 从页面左上区域起步，分步缓动到目标；每步带轻微抖动。
+    let start = Point { x: 40.0, y: 40.0 };
+    for step in 1..=MOUSE_STEPS {
+        let t = step as f64 / MOUSE_STEPS as f64;
+        // ease-out：先快后慢，接近真人移动曲线。
+        let eased = 1.0 - (1.0 - t).powi(2);
+        let jx = jitter.next_u64() % 5;
+        let jy = jitter.next_u64() % 5;
+        let p = Point {
+            x: start.x + (center.x - start.x) * eased + jx as f64,
+            y: start.y + (center.y - start.y) * eased + jy as f64,
+        };
+        if page.move_mouse(p).await.is_err() {
+            return false;
+        }
+        cdp::sleep_ms(jitter.between(MOUSE_STEP_MIN_MS, MOUSE_STEP_MAX_MS)).await;
+    }
+    // 落到精确中心后短暂停顿再点，模拟对准目标。
+    let _ = page.move_mouse(center).await;
+    cdp::sleep_ms(jitter.between(90, 180)).await;
+    page.click(center).await.is_ok()
+}
+
+/// 按 XPath 列表找可见按钮，再用真人缓动点击。
+/// `PUBLISH_XPATH` 已覆盖新版 `xhs-publish-btn`、旧版红按钮、文本兜底，
+/// 且前置排除了 disabled 状态，避免「点了却没反应」。
+async fn find_and_human_click(page: &Page, xpaths: &[&str], jitter: &mut Jitter) -> bool {
+    for xpath in xpaths {
+        if let Ok(els) = page.find_xpaths(*xpath).await
+            && !els.is_empty()
+            && human_click(page, &els[0], jitter).await
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 等待发布按钮从 disabled 变为可点击（真机常见：图片/正文未就绪时按钮置灰）。
+/// 对齐社区实现的做法：轮询 XPath，最多 20 秒。
+async fn wait_publish_ready(page: &Page, jitter: &mut Jitter) -> bool {
+    for _ in 0..20 {
+        for xpath in PUBLISH_XPATH {
+            if let Ok(els) = page.find_xpaths(*xpath).await
+                && !els.is_empty()
+            {
+                return true;
+            }
+        }
+        cdp::sleep_ms(jitter.between(400, 800)).await;
+    }
+    false
+}
+
+/// 找一个输入框并填入文本：真人点击 → 真人逐段输入。
+async fn fill_field(page: &Page, selectors: &[&str], text: &str, jitter: &mut Jitter) -> bool {
+    for sel in selectors {
+        if let Ok(el) = page.find_element(*sel).await
+            && human_click(page, &el, jitter).await
+            && human_type(page, text, jitter).await.is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn publish_one(
+    guard: &mut BrowserGuard,
+    plan: &NotePlan,
+    log_dir: &Path,
+) -> Result<PublishReceipt, String> {
+    std::fs::create_dir_all(log_dir).ok();
+    let page = &guard.page;
+    let mut jitter = Jitter::from_time();
+    page.goto(XHS_PUBLISH)
+        .await
+        .map_err(|e| format!("打开发布页: {e}"))?;
+    // 页面加载后先「看一眼」再操作，避免打开瞬间就点击的机器特征。
+    cdp::sleep_ms(jitter.between(600, 1_400)).await;
+    // 上传控件：新版是 input.upload-input，退回通用 file input。
+    let mut upload_ready = false;
+    for &sel in UPLOAD_SELECTORS {
+        if cdp::wait_css(page, sel, 8_000).await {
+            upload_ready = true;
+            break;
+        }
+    }
+    if !upload_ready {
+        return Err("发布页没有出现上传控件，可能未登录或页面结构变化".to_owned());
+    }
+
+    upload_images(page, plan).await?;
+    // 等图片上传完成：file input 消失或出现图片预览。
+    let _ = cdp::wait_css(page, ".img-container, .pic-item, .image-item", 30_000).await;
+    cdp::sleep_ms(jitter.between(800, 1_800)).await;
+
+    let title_ok = fill_field(page, TITLE_SELECTORS, &plan.title, &mut jitter).await;
+    if !title_ok {
+        return Err("找不到标题输入框（页面结构可能已变化）".to_owned());
+    }
+    cdp::sleep_ms(jitter.between(400, 900)).await;
+
+    let body_ok = fill_field(page, CONTENT_SELECTORS, &plan.body, &mut jitter).await;
+    if !body_ok {
+        return Err("找不到正文输入框（页面结构可能已变化）".to_owned());
+    }
+    // 填完再「检查一遍」才点发布。
+    cdp::sleep_ms(jitter.between(1_000, 2_200)).await;
+
+    // 真机常见：图片/正文未就绪时发布按钮置灰，先等它可点再行动。
+    if !wait_publish_ready(page, &mut jitter).await {
+        return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
+    }
+    // 发布按钮用真人缓动点击；不模拟点赞/评论/关注等任何互动。
+    let clicked = find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
+    if !clicked {
+        return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
+    }
+    cdp::sleep_ms(jitter.between(2_500, 4_000)).await;
+    let url_after = page.url().await.unwrap_or(None).unwrap_or_default();
+    let screenshot = log_dir.join(format!("{}.png", plan.name));
+    cdp::shot(page, &screenshot).await;
+    Ok(PublishReceipt {
+        note: plan.name.clone(),
+        url_after,
+        screenshot,
+        published: true,
+    })
+}
+
+/// 构造一次性 DOM 探测脚本：选择器与上面的常量表共用同一来源，避免漂移。
+/// 递归遍历 shadow DOM；返回 JSON 字符串（沿用项目内 evaluate 的既有模式）。
+fn probe_script() -> String {
+    let upload = serde_json::to_string(UPLOAD_SELECTORS).unwrap_or_else(|_| "[]".to_owned());
+    let title = serde_json::to_string(TITLE_SELECTORS).unwrap_or_else(|_| "[]".to_owned());
+    let content = serde_json::to_string(CONTENT_SELECTORS).unwrap_or_else(|_| "[]".to_owned());
+    let publish = serde_json::to_string(PUBLISH_XPATH).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+          const desc = (el) => {{
+            if (!el) return null;
+            const tag = (el.tagName || '?').toLowerCase();
+            const id = el.id ? '#' + el.id : '';
+            const cls = ((el.getAttribute('class') || '').trim().match(/\S+/g) || []).slice(0, 3).map(c => '.' + c).join('');
+            const ph = el.getAttribute('placeholder');
+            const ce = el.getAttribute('contenteditable');
+            const dis = el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+            return tag + id + cls + (ph ? ' placeholder=' + JSON.stringify(ph) : '') + (ce ? ' editable=' + ce : '') + (dis ? ' DISABLED' : '');
+          }};
+          const roots = [];
+          const walk = (root) => {{
+            roots.push(root);
+            let all;
+            try {{ all = root.querySelectorAll('*'); }} catch (e) {{ return; }}
+            for (let i = 0; i < all.length; i++) {{
+              if (all[i].shadowRoot) walk(all[i].shadowRoot);
+            }}
+          }};
+          walk(document);
+          const css = (sels) => sels.map((sel) => {{
+            let count = 0; let sample = null;
+            for (const r of roots) {{
+              try {{
+                const els = r.querySelectorAll(sel);
+                count += els.length;
+                if (!sample && els.length) sample = desc(els[0]);
+              }} catch (e) {{}}
+            }}
+            return {{ selector: sel, count: count, sample: sample }};
+          }});
+          const xpath = (sels) => sels.map((sel) => {{
+            let count = 0; let sample = null;
+            for (const r of roots) {{
+              try {{
+                const res = document.evaluate(sel, r, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                count += res.snapshotLength;
+                if (!sample && res.snapshotLength) sample = desc(res.snapshotItem(0));
+              }} catch (e) {{}}
+            }}
+            return {{ selector: sel, count: count, sample: sample }};
+          }});
+          let wd = false;
+          try {{ wd = !!navigator.webdriver; }} catch (e) {{}}
+          return JSON.stringify({{
+            url: location.href,
+            page_title: document.title,
+            logged_in: !/login/i.test(location.href),
+            webdriver: wd,
+            upload: css({upload}),
+            title_fields: css({title}),
+            content_fields: css({content}),
+            publish_buttons: xpath({publish})
+          }});
+        }})()"#,
+        upload = upload,
+        title = title,
+        content = content,
+        publish = publish,
+    )
+}
+
+/// 标注诊断结论：抽成纯函数便于单测（无需浏览器）。
+fn probe_verdict(report: &mut XhsProbeReport) {
+    let checks = [
+        ("图片上传", report.upload.iter().any(|h| h.count > 0)),
+        ("标题输入", report.title_fields.iter().any(|h| h.count > 0)),
+        (
+            "正文编辑",
+            report.content_fields.iter().any(|h| h.count > 0),
+        ),
+        (
+            "发布按钮",
+            report.publish_buttons.iter().any(|h| h.count > 0),
+        ),
+    ];
+    let missing: Vec<String> = checks
+        .iter()
+        .filter(|(_, ok)| !*ok)
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    report.ready = missing.is_empty() && report.logged_in;
+    report.missing = missing;
+}
+
+/// 只读诊断入口：登录并打开发布页，采集选择器命中情况；不填、不点、不发。
+/// CLI 层保证 `--probe` 与 `--execute` 互斥，因此不存在误发风险。
+pub fn run_xhs_probe(opts: &XhsPublishOptions) -> Result<XhsProbeReport, String> {
+    let headed = opts.headed;
+    let temporary = opts.temporary_profile;
+    cdp::run(async move {
+        let mut guard = open_browser(headed, temporary).await?;
+        ensure_login(&mut guard, headed).await?;
+        guard
+            .page
+            .goto(XHS_PUBLISH)
+            .await
+            .map_err(|e| format!("打开发布页: {e}"))?;
+        // 等发布页关键元素出现；超时也继续采集，让用户看到真实 DOM 情况。
+        let _ = cdp::wait_css(&guard.page, "input[type=file]", 15_000).await;
+        cdp::sleep_ms(900).await;
+        let script = probe_script();
+        let raw = guard
+            .page
+            .evaluate(script.as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        if raw.is_empty() {
+            return Err("发布页 DOM 探测失败：页面未返回诊断数据".to_owned());
+        }
+        let mut report: XhsProbeReport =
+            serde_json::from_str(&raw).map_err(|e| format!("解析探测结果失败: {e}"))?;
+        report.risk_notice =
+            "probe 只读诊断：已登录并访问发布页，但未填写、未点击、未发布任何内容。".to_owned();
+        probe_verdict(&mut report);
+        Ok(report)
+    })
+}
+
+/// 执行入口：先预检（纯本地、无副作用），通过后才碰浏览器。
+pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
+    let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)?;
+    if !report.passed {
+        return Err("合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned());
+    }
+    if !opts.execute {
+        report.mode = "preflight-only";
+        return Ok(report);
+    }
+
+    println!("⚠ {RISK_NOTICE}");
+    let log_dir = opts.package.join("publish-log");
+    let interval = publish_interval_secs();
+    let notes = report.notes.clone();
+    let headed = opts.headed;
+    let temporary = opts.temporary_profile;
+
+    cdp::run(async move {
+        let mut guard = open_browser(headed, temporary).await?;
+        ensure_login(&mut guard, headed).await?;
+        for (idx, plan) in notes.iter().enumerate() {
+            if idx > 0 {
+                println!("▶ 冷却 {interval} 秒（低频保护）…");
+                tokio::time::sleep(Duration::from_secs(interval)).await;
+            }
+            println!("▶ 发布 {}（{} 张图）…", plan.name, plan.image_count);
+            let receipt = publish_one(&mut guard, plan, &log_dir).await?;
+            report.receipts.push(receipt);
+        }
+        report.mode = "published";
+        Ok(report)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CONTENT_SELECTORS, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES,
+        MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan, PUBLISH_XPATH,
+        PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, TITLE_SELECTORS, UPLOAD_SELECTORS,
+        XhsProbeReport, fill_field, find_and_human_click, is_pause_punct, open_browser,
+        parse_note_md, probe_script, probe_verdict, publish_interval_secs, upload_images,
+    };
+    use crate::cdp;
+
+    #[test]
+    fn parse_note_extracts_title_and_drops_images_and_tags() {
+        let md = "# 9月6日夜（1/2）\n第一句。\n\n**月亮**\n\n![月亮](images/01.jpg)\n\n#夜拍 #生活记录\n";
+        let (title, body) = parse_note_md(md);
+        assert_eq!(title, "9月6日夜（1/2）");
+        assert!(body.contains("第一句"));
+        assert!(body.contains("月亮"));
+        assert!(!body.contains("**"));
+        assert!(!body.contains("!["));
+        assert!(!body.contains("#夜拍"));
+    }
+
+    #[test]
+    fn parse_note_title_is_first_heading_only() {
+        let (title, _) = parse_note_md("# 标题一\n# 标题二\n正文");
+        assert_eq!(title, "标题一");
+    }
+
+    #[test]
+    fn interval_respects_lower_bound() {
+        assert!(publish_interval_secs() >= MIN_INTERVAL_SECS);
+    }
+
+    #[test]
+    fn image_limit_is_eighteen() {
+        assert_eq!(MAX_IMAGES, 18);
+    }
+
+    #[test]
+    fn jitter_is_deterministic_and_within_bounds() {
+        // 同一种子必须复现同一序列；否则节奏不可测、不可调。
+        let mut a = Jitter::seeded(0x1234_5678);
+        let mut b = Jitter::seeded(0x1234_5678);
+        for _ in 0..32 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+        let mut j = Jitter::seeded(42);
+        for _ in 0..200 {
+            let k = j.key_delay();
+            assert!((KEY_DELAY_MIN_MS..=KEY_DELAY_MAX_MS).contains(&k));
+            let p = j.punct_pause();
+            assert!((PUNCT_PAUSE_MIN_MS..=PUNCT_PAUSE_MAX_MS).contains(&p));
+            let m = j.between(MOUSE_STEP_MIN_MS, MOUSE_STEP_MAX_MS);
+            assert!((MOUSE_STEP_MIN_MS..=MOUSE_STEP_MAX_MS).contains(&m));
+        }
+    }
+
+    #[test]
+    fn jitter_between_handles_inverted_and_equal_bounds() {
+        let mut j = Jitter::seeded(7);
+        assert_eq!(j.between(5, 5), 5);
+        // 防御分支：区间反转时返回下界，保证不 panic、结果确定。
+        assert_eq!(j.between(9, 3), 9);
+    }
+
+    #[test]
+    fn pause_punct_recognizes_chinese_and_english() {
+        for c in ['。', '！', '？', '，', '、', '\n', '.', '!', '?', ','] {
+            assert!(is_pause_punct(c), "{c} 应触发停顿");
+        }
+        for c in ['月', '亮', 'a', '1', ' '] {
+            assert!(!is_pause_punct(c), "{c} 不应触发停顿");
+        }
+    }
+
+    #[test]
+    fn selectors_match_community_probe_findings() {
+        // 选择器来自 xpzouying/xiaohongshu-mcp 2026-11 真机探测；
+        // 固定这些断言，防止日后「优化」时改回会失效的 Quill 选择器。
+        assert_eq!(UPLOAD_SELECTORS[0], "input.upload-input");
+        assert_eq!(TITLE_SELECTORS[0], "div.d-input input");
+        assert!(CONTENT_SELECTORS.iter().any(|s| s.contains("tiptap")));
+        assert!(CONTENT_SELECTORS.iter().any(|s| s.contains("textbox")));
+        // 发布按钮必须排除 disabled 状态，且覆盖新旧两版。
+        assert!(PUBLISH_XPATH[0].contains("xhs-publish-btn"));
+        assert!(PUBLISH_XPATH[0].contains("submit-disabled"));
+        assert!(PUBLISH_XPATH[1].contains("bg-red"));
+        assert!(PUBLISH_XPATH.iter().all(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn probe_script_embeds_all_selector_groups_and_is_read_only() {
+        let js = probe_script();
+        for sel in UPLOAD_SELECTORS
+            .iter()
+            .chain(TITLE_SELECTORS)
+            .chain(CONTENT_SELECTORS)
+            .chain(PUBLISH_XPATH)
+        {
+            assert!(js.contains(sel), "探测脚本应包含选择器 {sel}");
+        }
+        // 只读诊断：脚本里不能出现任何写入/点击行为。
+        for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "probe 脚本不应含写入/点击 {bad}");
+        }
+        assert!(js.contains("XPathResult"), "应能统计 XPath 命中");
+        assert!(js.contains("shadowRoot"), "应递归 shadow DOM");
+    }
+
+    /// 真实浏览器端到端自测：用本地模拟发布页跑完整交互链路，不碰小红书、不登录。
+    /// 默认忽略（需要本机 Chrome）；手动跑：
+    /// `cargo test xhs::tests::browser_e2e_interaction_chain -- --ignored --nocapture`
+    #[test]
+    #[ignore = "requires local Chrome; run with --ignored --nocapture"]
+    fn browser_e2e_interaction_chain() {
+        cdp::run(async {
+            let guard = open_browser(false, true).await?;
+            let page = &guard.page;
+
+            // 先导航一次触发 install_stealth 的新文档脚本。
+            page.goto("data:text/html,%3Chtml%3E%3Cbody%3Eseed%3C/body%3E%3C/html%3E")
+                .await
+                .map_err(|e| format!("goto seed: {e}"))?;
+            let wd = page
+                .evaluate("navigator.webdriver")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_bool()))
+                .unwrap_or(true);
+            assert!(!wd, "stealth 未生效：navigator.webdriver 仍为 true");
+
+            // 模拟发布页：结构与社区真机探测的选择器一致。
+            page.set_content(
+                r#"<html><body>
+                    <div class="d-input"><input type="text" placeholder="填写标题" /></div>
+                    <div class="tiptap ProseMirror" role="textbox" contenteditable="true"></div>
+                    <input class="upload-input" type="file" multiple />
+                    <xhs-publish-btn is-publish="true" onclick="window.__clicked=true">发布笔记</xhs-publish-btn>
+                </body></html>"#,
+            )
+            .await
+            .map_err(|e| format!("set_content: {e}"))?;
+            let mut jitter = Jitter::seeded(42);
+
+            // 中文标题：验证 insertText 路径（旧 type_str 会 Key not found）。
+            assert!(
+                fill_field(page, TITLE_SELECTORS, "9月6日夜 · 月亮", &mut jitter).await,
+                "标题填充失败"
+            );
+            let title = page
+                .evaluate("document.querySelector('div.d-input input').value")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+                .unwrap_or_default();
+            assert_eq!(title, "9月6日夜 · 月亮", "中文标题写入错误");
+
+            // 中文正文（含标点，触发 punct_pause）。
+            assert!(
+                fill_field(page, CONTENT_SELECTORS, "那一夜，月亮很圆。", &mut jitter).await,
+                "正文填充失败"
+            );
+            let body = page
+                .evaluate("document.querySelector('div.tiptap').innerText")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+                .unwrap_or_default();
+            assert_eq!(body.trim(), "那一夜，月亮很圆。", "中文正文写入错误");
+
+            // CDP 图片上传：只要文件存在即可，不校验图片内容。
+            let tmp = std::env::temp_dir().join("moonpub-xhs-e2e-upload.bin");
+            std::fs::write(&tmp, b"fake image bytes").map_err(|e| e.to_string())?;
+            let plan = NotePlan {
+                name: "e2e".to_owned(),
+                title: String::new(),
+                body: String::new(),
+                images: vec![tmp.clone()],
+                image_count: 1,
+                passed: true,
+            };
+            upload_images(page, &plan).await?;
+            let files = page
+                .evaluate("document.querySelector('input.upload-input').files.length")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_u64()))
+                .unwrap_or(0);
+            assert_eq!(files, 1, "CDP 图片上传失败");
+            let _ = std::fs::remove_file(&tmp);
+
+            // 真人缓动点击：验证 XPath 能找到自定义元素并触发点击。
+            assert!(
+                find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await,
+                "发布按钮点击失败"
+            );
+            let clicked = page
+                .evaluate("window.__clicked === true")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            assert!(clicked, "发布按钮点击未生效");
+
+            println!("✅ 真实浏览器交互链路全部通过：stealth / 中文标题 / 中文正文 / 图片上传 / 缓动点击");
+            Ok(())
+        })
+        .expect("浏览器端到端自测失败");
+    }
+
+    #[test]
+    fn probe_verdict_flags_missing_and_readiness() {
+        let hit = |sel: &str, count: usize| ProbeHit {
+            selector: sel.to_owned(),
+            count,
+            sample: None,
+        };
+        let mut r = XhsProbeReport {
+            url: "https://creator.xiaohongshu.com/publish/publish".to_owned(),
+            page_title: "发布笔记".to_owned(),
+            logged_in: true,
+            webdriver: false,
+            upload: vec![hit("input.upload-input", 1)],
+            title_fields: vec![hit("div.d-input input", 1)],
+            content_fields: vec![hit("div.tiptap", 1)],
+            publish_buttons: vec![hit("//xhs-publish-btn", 1)],
+            ready: false,
+            missing: Vec::new(),
+            risk_notice: String::new(),
+        };
+        probe_verdict(&mut r);
+        assert!(r.ready);
+        assert!(r.missing.is_empty());
+
+        r.content_fields = vec![hit("div.tiptap", 0)];
+        r.logged_in = false;
+        probe_verdict(&mut r);
+        assert!(!r.ready);
+        assert_eq!(r.missing, vec!["正文编辑"]);
+    }
+}

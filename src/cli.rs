@@ -524,6 +524,17 @@ pub enum Command {
         vault: Option<PathBuf>,
         draft: bool,
     },
+    /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
+    /// --probe 为只读 DOM 诊断：不填、不点、不发。
+    XhsPublish {
+        package: PathBuf,
+        note: Option<String>,
+        all: bool,
+        headed: bool,
+        temporary_profile: bool,
+        execute: bool,
+        probe: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -574,6 +585,7 @@ impl Command {
                 | Self::Cards { .. }
                 | Self::CoverGallery { .. }
                 | Self::CoverSafeZone { .. }
+                | Self::XhsPublish { .. }
         )
     }
 }
@@ -1245,6 +1257,75 @@ fn parse_command(
             let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
             Command::Memoir { dir, name, out }
         }
+        "xhs-publish" => {
+            let (package, tokens) = path_and_flags_with_values(
+                rest,
+                "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
+                &["--note"],
+            )?;
+            let mut note = None;
+            let mut all = false;
+            let mut headed = false;
+            let mut temporary_profile = false;
+            let mut execute = false;
+            let mut probe = false;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--note" => {
+                        if note.is_some() {
+                            return Err(AppError::UnknownOption("--note (repeated)".to_owned()));
+                        }
+                        note = Some(flag_value(&mut extra, "--note")?);
+                    }
+                    "--all" => {
+                        if note.is_some() {
+                            return Err(AppError::MissingValue("--all conflicts with --note"));
+                        }
+                        all = true;
+                    }
+                    "--headed" => headed = true,
+                    "--temporary-profile" => temporary_profile = true,
+                    "--execute" => {
+                        if probe {
+                            return Err(AppError::UnknownOption(
+                                "--execute conflicts with --probe (probe is read-only)".to_owned(),
+                            ));
+                        }
+                        execute = true;
+                    }
+                    "--probe" => {
+                        if execute {
+                            return Err(AppError::UnknownOption(
+                                "--probe conflicts with --execute".to_owned(),
+                            ));
+                        }
+                        probe = true;
+                    }
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            if probe && (note.is_some() || all) {
+                return Err(AppError::UnknownOption(
+                    "--probe cannot be combined with --note/--all".to_owned(),
+                ));
+            }
+            if note.is_none() && !all && !probe {
+                return Err(AppError::MissingValue(
+                    "xhs-publish 需要 --note <note-01>、--all 或 --probe",
+                ));
+            }
+            Command::XhsPublish {
+                package,
+                note,
+                all,
+                headed,
+                temporary_profile,
+                execute,
+                probe,
+            }
+        }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "intake" => {
             let source = rest
@@ -1303,6 +1384,7 @@ fn supports_subcommand_json(command: &str) -> bool {
             | "draft-from-inbox"
             | "intake"
             | "cards"
+            | "xhs-publish"
     )
 }
 
@@ -1602,6 +1684,7 @@ mod tests {
         "draft-from-inbox",
         "intake",
         "cards",
+        "xhs-publish",
     ];
 
     /// Every command with a documented machine-readable payload must also strip
@@ -1956,6 +2039,125 @@ mod tests {
                 strict: false,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_xhs_publish_dry_run_by_default() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "xhs-publish".to_owned(),
+            "pkg".to_owned(),
+            "--note".to_owned(),
+            "note-01".to_owned(),
+            "--headed".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::XhsPublish {
+                package: PathBuf::from("pkg"),
+                note: Some("note-01".to_owned()),
+                all: false,
+                headed: true,
+                temporary_profile: false,
+                execute: false, // 不带 --execute 绝不发布
+                probe: false,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_xhs_probe_without_note_or_all() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "xhs-publish".to_owned(),
+            "pkg".to_owned(),
+            "--probe".to_owned(),
+            "--headed".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::XhsPublish {
+                package: PathBuf::from("pkg"),
+                note: None,
+                all: false,
+                headed: true,
+                temporary_profile: false,
+                execute: false,
+                probe: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn xhs_probe_rejects_execute() {
+        let err = Options::parse([
+            "xhs-publish".to_owned(),
+            "pkg".to_owned(),
+            "--probe".to_owned(),
+            "--execute".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(matches!(err, AppError::UnknownOption(_)), "{err:?}");
+    }
+
+    #[test]
+    fn xhs_probe_rejects_note_or_all() {
+        for extra in [
+            ("--note".to_owned(), "note-01".to_owned()),
+            ("--all".to_owned(), String::new()),
+        ] {
+            let mut args = vec![
+                "xhs-publish".to_owned(),
+                "pkg".to_owned(),
+                "--probe".to_owned(),
+                extra.0,
+            ];
+            if !extra.1.is_empty() {
+                args.push(extra.1);
+            }
+            let err = Options::parse(args).unwrap_err();
+            assert!(matches!(err, AppError::UnknownOption(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn xhs_publish_requires_note_or_all() {
+        let err = Options::parse(["xhs-publish".to_owned(), "pkg".to_owned()]).unwrap_err();
+        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+    }
+
+    #[test]
+    fn xhs_publish_rejects_note_and_all_together() {
+        let err = Options::parse([
+            "xhs-publish".to_owned(),
+            "pkg".to_owned(),
+            "--note".to_owned(),
+            "note-01".to_owned(),
+            "--all".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+    }
+
+    #[test]
+    fn parses_xhs_publish_all_execute() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "xhs-publish".to_owned(),
+            "pkg".to_owned(),
+            "--all".to_owned(),
+            "--execute".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert!(matches!(
+            options.command,
+            Command::XhsPublish {
+                all: true,
+                execute: true,
+                temporary_profile: true,
+                ..
+            }
+        ));
         Ok(())
     }
 

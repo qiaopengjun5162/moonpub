@@ -611,6 +611,52 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::XhsPublish {
+            package,
+            note,
+            all,
+            headed,
+            temporary_profile,
+            execute,
+            probe,
+        } => {
+            let opts = crate::xhs::XhsPublishOptions {
+                package: package.clone(),
+                note: note.clone(),
+                all: *all,
+                headed: *headed,
+                temporary_profile: *temporary_profile,
+                execute: *execute,
+                probe: *probe,
+            };
+            if *probe {
+                let report = crate::xhs::run_xhs_probe(&opts)
+                    .map_err(|m| AppError::AutomationFailed { message: m })?;
+                if options.json {
+                    Ok(
+                        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                            path: package.clone(),
+                            source: std::io::Error::other(e),
+                        })?,
+                    )
+                } else {
+                    Ok(xhs_probe_text(&report))
+                }
+            } else {
+                let report = crate::xhs::run_xhs_publish(&opts)
+                    .map_err(|m| AppError::AutomationFailed { message: m })?;
+                if options.json {
+                    Ok(
+                        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                            path: package.clone(),
+                            source: std::io::Error::other(e),
+                        })?,
+                    )
+                } else {
+                    Ok(xhs_report_text(&report))
+                }
+            }
+        }
         Command::Capabilities => {
             if options.json {
                 Ok(crate::plugin::capabilities_json())
@@ -817,6 +863,98 @@ fn ensure_preflight_passed(report: &PreflightReport) -> Result<(), AppError> {
         failed_checks,
         next_command: report.next_command.clone(),
     })
+}
+
+fn push_probe_group(lines: &mut Vec<String>, name: &str, hits: &[crate::xhs::ProbeHit]) {
+    lines.push(format!("{name}："));
+    for hit in hits {
+        lines.push(format!(
+            "  [{}] {} · {}",
+            if hit.count > 0 { "命中" } else { "未命中" },
+            hit.selector,
+            hit.sample.as_deref().unwrap_or("无")
+        ));
+    }
+}
+
+fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
+    let mut lines = vec![
+        "小红书发布页诊断（只读 · 不填、不点、不发）".to_owned(),
+        format!("URL：{}", r.url),
+        format!("页面标题：{}", r.page_title),
+        format!(
+            "登录状态：{}",
+            if r.logged_in {
+                "已登录"
+            } else {
+                "未登录"
+            }
+        ),
+        format!(
+            "webdriver：{}",
+            if r.webdriver {
+                "仍为 true（stealth 未生效）"
+            } else {
+                "已隐藏"
+            }
+        ),
+        String::new(),
+    ];
+    push_probe_group(&mut lines, "图片上传", &r.upload);
+    push_probe_group(&mut lines, "标题输入", &r.title_fields);
+    push_probe_group(&mut lines, "正文编辑", &r.content_fields);
+    push_probe_group(&mut lines, "发布按钮", &r.publish_buttons);
+    lines.push(String::new());
+    if r.ready {
+        lines.push("结论：关键元素齐全，可谨慎尝试真发；发布前仍需你人工确认页面内容。".to_owned());
+    } else {
+        let why = if r.logged_in {
+            format!("缺失 {}", r.missing.join("、"))
+        } else {
+            "未登录（请带 --headed 扫码）".to_owned()
+        };
+        lines.push(format!(
+            "结论：{why}；真机发布可能失败。用 F12 抓取新选择器后改 src/xhs.rs 常量表。"
+        ));
+    }
+    lines.push(String::new());
+    lines.push(format!("ℹ {}", r.risk_notice));
+    lines.join("\n")
+}
+
+fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
+    let mut lines = vec![
+        format!("小红书发布报告 · {}", report.mode),
+        format!("合规包：{}", report.package),
+        String::new(),
+    ];
+    for plan in &report.notes {
+        lines.push(format!(
+            "  {}：{}（{} 张图，门禁 {}）",
+            plan.name,
+            plan.title,
+            plan.image_count,
+            if plan.passed { "通过" } else { "未过" }
+        ));
+    }
+    if !report.receipts.is_empty() {
+        lines.push(String::new());
+        for r in &report.receipts {
+            lines.push(format!(
+                "  已发布 {}：{}（截图 {}）",
+                r.note,
+                if r.url_after.is_empty() {
+                    "页面未跳转"
+                } else {
+                    &r.url_after
+                },
+                r.screenshot.display()
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push(format!("⚠ {}", report.risk_notice));
+    lines.join("\n")
 }
 
 #[cfg(test)]

@@ -180,6 +180,8 @@ moonpub render article.md
 moonpub preview article.md
 moonpub ship article.md --style literary
 moonpub cards article.md          # split into Xiaohongshu-style vertical cards + publish-copy
+moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
+moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 ```
 
 ### v0.4.1 Demo Output
@@ -700,6 +702,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub preview` | Open the rendered HTML in your browser |
 | `moonpub cover` | Generate a cover from article frontmatter |
 | `moonpub cards` | Split an article into Xiaohongshu-style vertical cards |
+| `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`) |
 
 ### Publish & WeChat backend
 
