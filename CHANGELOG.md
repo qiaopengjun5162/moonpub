@@ -2,6 +2,22 @@
 
 All notable changes to MoonPub.
 
+## [0.4.43](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.42...v0.4.43) (2026-12-11)
+
+
+### Features
+
+* **xhs:** keep a publish ledger so a command rerun cannot post twice ([ff92f4f](https://github.com/qiaopengjun5162/moonpub/commit/ff92f4fb713c84b303d058496a6ff0cc15187e25))
+
+
+### Bug Fixes
+
+* **xhs:** hit-test the publish button before clicking it ([0afe021](https://github.com/qiaopengjun5162/moonpub/commit/0afe021160af7936f553acad8c799aa19c5995c7))
+* **xhs:** measure titles with the platform's ruler, not char count ([1238caa](https://github.com/qiaopengjun5162/moonpub/commit/1238caa12f2cdf7a5164da889a44d2cd0adde78c))
+* **xhs:** send real Enter for line breaks and keep topic tags in body ([4308d53](https://github.com/qiaopengjun5162/moonpub/commit/4308d537c4c3e57a44510be4cb88666304acfd1c))
+* **xhs:** switch to image tab and enter edit view before filling ([9278b14](https://github.com/qiaopengjun5162/moonpub/commit/9278b142219f0db12a664735289239816bd20d34))
+* **xhs:** verify publish landing before reporting success; click real publish control ([2bb52cf](https://github.com/qiaopengjun5162/moonpub/commit/2bb52cf760c2f08ef399254e6226d99ce45ff16a))
+
 ## [0.4.42](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.41...v0.4.42) (2026-12-11)
 
 
