@@ -1927,6 +1927,20 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **证据：** fmt/clippy `-D warnings` 干净、`cargo test --lib` **1319 passed / 0 failed / 1 ignored**；`check-invariants.sh` 9 条对齐、`--selftest` 9 场景全过；`check-gates.sh` 7 道一致；守卫受控变异双向验证。这次同时修好的 `xhs-publish --probe` 真机复跑：15 条 cookie、落到 `/publish/publish`、登录态已确认，上传/发布按钮命中，标题与正文选择器未命中（真机 DOM 缺口，另记）。
 
+## 小红书真发：三类"假成功"误判与一条发布链路（2026-12-11 真机）
+
+自动化真发小红书，连续踩了三类"把看起来像当成真的"误判，全部用 assay 式守卫（纯判据 + 单测 + 受控变异 + invariants 登记）钉死：
+
+1. **登录判据**：`wait_url(..., "creator.xiaohongshu.com")` 把登录页 URL 也匹配了 → 没扫码就报"登录完成"。改为 `xhs_logged_in()` = 域名匹配且路径不含 `/login`。
+2. **tab / 编辑态**：`/publish/publish` 默认是「上传视频」tab，没有标题/正文框 → 旧判断"选择器失效、等 F12"是错的。真相是先切「上传图文」tab、上传图片后才进编辑态，届时所有选择器命中。
+3. **发布成功判据**：点一下发布按钮就 `published=true`，实际被弹窗拦住/点错按钮，URL 没变。改为 `classify_publish()` 必须拿到落地证据（URL 跳到 `/publish/success` 或成功文案）才确认，否则 `Unconfirmed`、踢回 login 为 `LoginExpired`。
+
+**真发布按钮的坑（值得单独记）**：`<xhs-publish-btn>` 是空壳自定义元素——无 shadow DOM、`innerHTML=''`、textContent 空，两个按钮（暂存离开/发布）用 CSS + `submit-text`/`save-text` 属性画在宿主上，点击靠宿主内坐标分区。按文本/XPath 会误点左上角「发布笔记」入口 tab；按宿主正中心（50%）点在两按钮空隙、无效。解法：JS 读宿主 rect → 依次点右侧 60/70/80% 比例 → URL 一变即停（避免重复发布）。真机验证：URL 跳到 `/publish/success`、截图显示"发布成功"。
+
+**另一条内容瑕疵（非阻塞）**：正文里图片名逐行排列，`human_type` 逐段 `insertText` 偶发触发小红书"不支持连续空行输入"提示，但内容已进、发布成功，不影响链路。若要消除提示，可在 `parse_note_md` 把相邻图片名合并或改分隔符。
+
+**证据：** fmt/clippy 干净、`cargo test --lib` **1329 passed**；evidence 重录 **1393 / 84.25%**；`check-invariants.sh` 10 条对齐、`--selftest` 9 场景全过；`check-gates.sh` 7 道一致；判据守卫受控变异双向验证。真发单篇成功（18 图，《9月6日夜·回忆记录（1/2）》）。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

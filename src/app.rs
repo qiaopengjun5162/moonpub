@@ -951,8 +951,14 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
     if !report.receipts.is_empty() {
         lines.push(String::new());
         for r in &report.receipts {
+            let status = if r.published {
+                "已发布"
+            } else {
+                "未确认（请到小红书后台核实，勿盲目重发）"
+            };
             lines.push(format!(
-                "  已发布 {}：{}（截图 {}）",
+                "  {} {}：{}（截图 {}）",
+                status,
                 r.note,
                 if r.url_after.is_empty() {
                     "页面未跳转"

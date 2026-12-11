@@ -92,3 +92,11 @@ id = 9
 kind = "auto"
 title = "小红书登录页 URL 不得被判为已登录（登录判据必须排除 /login）"
 why = "真机 probe 首跑踩过：ensure_login 用「URL 含 creator.xiaohongshu.com」判成功，而登录页 .../login?... 也含该串，脚本没等扫码就误判登录完成、把游客 cookie 当登录态发出去。守卫与 probe 的 `!/login/i.test(href)` 同语义：登录页不算登录。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::clicking_publish_without_navigation_is_never_confirmed"
+id = 10
+kind = "auto"
+title = "小红书点了发布按钮不等于发布成功：必须核实落地才报 published"
+why = "真机 2026-12-11 踩过：引导弹窗遮挡/点错左上角入口 tab，URL 仍停在 /publish/publish?from=tab_switch，旧代码却直接 published=true 误报成功。守卫钉死 classify_publish 判据：URL 没跳走、又无成功文案 = 未确认，绝不报成功；被踢回 login = 明确失败。受控变异验证过：把判据改回「点了就算成功」守卫当场红。"

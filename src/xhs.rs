@@ -66,6 +66,12 @@ const CONTENT_SELECTORS: &[&str] = &[
 /// 必须先点「上传图文」tab 再上传图片，才进入带标题框+TipTap 正文的编辑态。
 const IMAGE_TAB_LABEL: &str = "上传图文";
 const EDITOR_READY_SELECTOR: &str = "div.d-input input";
+/// 真机 2026-12-11：图片上传后会弹「图片可以编辑啦，快来试试吧 → 我知道了」引导弹窗，
+/// 它是模态的、会遮挡发布按钮。不先关掉就点发布，点击被拦截、发布根本没发生，
+/// 但按钮还在、脚本会误以为成功。发布前必须先点掉这些引导按钮。
+const ONBOARDING_DISMISS_LABELS: &[&str] = &["我知道了", "知道了"];
+/// 发布成功文案（真机常见），URL 发生变化时命中任一即视为明确成功。
+const PUBLISH_SUCCESS_TEXTS: &[&str] = &["发布成功", "发布完成", "笔记发布成功"];
 /// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
 /// 文本匹配仅作最后兜底。
 const PUBLISH_XPATH: &[&str] = &[
@@ -586,11 +592,20 @@ fn select_image_tab_js() -> String {
 
 async fn select_image_tab(page: &Page) -> bool {
     let js = select_image_tab_js();
-    page.evaluate(js.as_str())
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|x| x.as_bool()))
-        .unwrap_or(false)
+    // 页面偶发加载慢，tab 起初不在 DOM 里；轮询重试而不是点一次就放弃。
+    for _ in 0..20 {
+        let ok = page
+            .evaluate(js.as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+        cdp::sleep_ms(500).await;
+    }
+    false
 }
 
 /// 用 CDP 把本地图片塞进发布页的 file input（走真实浏览器输入，不是 JS 伪造）。
@@ -675,6 +690,11 @@ async fn human_click(page: &Page, element: &Element, jitter: &mut Jitter) -> boo
         },
         Err(_) => return false,
     };
+    human_click_point(page, center, jitter).await
+}
+
+/// 真人式缓动点击一个视图坐标。供自定义元素（clickable_point 常失败）按 JS 读到的坐标点击复用。
+async fn human_click_point(page: &Page, center: Point, jitter: &mut Jitter) -> bool {
     // 从页面左上区域起步，分步缓动到目标；每步带轻微抖动。
     let start = Point { x: 40.0, y: 40.0 };
     for step in 1..=MOUSE_STEPS {
@@ -713,6 +733,68 @@ async fn find_and_human_click(page: &Page, xpaths: &[&str], jitter: &mut Jitter)
     false
 }
 
+/// 新版真发布按钮是自定义元素 `<xhs-publish-btn submit-text="发布" ...>`：
+/// 空壳无子元素、无 shadow DOM，两个按钮（暂存离开/发布）用 CSS + 属性画在宿主上，
+/// 点击靠宿主内坐标分区处理。宿主正中心 ≈ 50% 落在两按钮间空隙，点它无效；
+/// 「发布」在宿主右侧约 60% 处（真机 2026-12-11 截图+rect 对照）。
+/// 这里返回宿主 rect，由调用方按多个右侧比例点尝试（纯函数 JS 只读，便于单测）。
+fn publish_button_js() -> String {
+    r#"(() => {
+      const host = [...document.querySelectorAll('xhs-publish-btn')]
+        .find(e => e.getAttribute('submit-disabled') !== 'true'
+          && e.getAttribute('is-publish') !== 'false'
+          && e.getBoundingClientRect().width > 0);
+      if (!host) return '';
+      const r = host.getBoundingClientRect();
+      return JSON.stringify({x: r.x, y: r.y, w: r.width, h: r.height});
+    })()"#
+        .to_owned()
+}
+
+/// 发布按钮在宿主内的候选水平比例（从左到右尝试；不含 50% 空隙）。
+/// 真机截图对照：「发布」约在 60% 处；70/80% 作为布局微变的兜底。
+const PUBLISH_CLICK_RATIOS: &[f64] = &[0.60, 0.70, 0.80];
+
+/// 按 JS 读到的宿主 rect，依次尝试右侧比例点真人缓动点击；
+/// 一旦页面 URL 发生变化（说明触发了发布或跳转）立即停止，避免重复发布。
+/// 返回是否至少点到过一个坐标（真正是否发布成功由外层 classify_publish 判定）。
+async fn click_publish_button(page: &Page, jitter: &mut Jitter, url_before: &str) -> bool {
+    let raw = page
+        .evaluate(publish_button_js().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return false;
+    }
+    let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let (Some(x), Some(y), Some(w), Some(h)) = (
+        state["x"].as_f64(),
+        state["y"].as_f64(),
+        state["w"].as_f64(),
+        state["h"].as_f64(),
+    ) else {
+        return false;
+    };
+    let mut clicked_any = false;
+    for &ratio in PUBLISH_CLICK_RATIOS {
+        let point = Point {
+            x: x + w * ratio,
+            y: y + h / 2.0,
+        };
+        if human_click_point(page, point, jitter).await {
+            clicked_any = true;
+        }
+        cdp::sleep_ms(jitter.between(700, 1_200)).await;
+        let now = page.url().await.unwrap_or(None).unwrap_or_default();
+        if !now.is_empty() && now != url_before {
+            break; // URL 变了，说明点击生效（发布/跳转），不再多点。
+        }
+    }
+    clicked_any
+}
+
 /// 等待发布按钮从 disabled 变为可点击（真机常见：图片/正文未就绪时按钮置灰）。
 /// 对齐社区实现的做法：轮询 XPath，最多 20 秒。
 async fn wait_publish_ready(page: &Page, jitter: &mut Jitter) -> bool {
@@ -727,6 +809,72 @@ async fn wait_publish_ready(page: &Page, jitter: &mut Jitter) -> bool {
         cdp::sleep_ms(jitter.between(400, 800)).await;
     }
     false
+}
+
+/// 发布落地状态：只有拿到明确正向证据才确认成功，其余一律不报成功。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublishOutcome {
+    /// 明确成功：URL 离开发布页，或出现"发布成功"文案。
+    Succeeded,
+    /// 明确失败：被踢回登录页（登录态失效）。
+    LoginExpired,
+    /// 未确认：仍停在发布页——可能被弹窗/风控拦截，绝不报成功。
+    Unconfirmed,
+}
+
+/// 纯判据：点击发布按钮后，根据落地 URL 与页面文案判断真实结果。
+/// 关键：URL 没变化 = 没跳走 = 不确认成功（real 2026-12-11 踩坑：点了但被弹窗拦住）。
+pub(crate) fn classify_publish(
+    before_url: &str,
+    after_url: &str,
+    success_text: bool,
+) -> PublishOutcome {
+    let after = after_url.to_ascii_lowercase();
+    let before = before_url.to_ascii_lowercase();
+    if after.contains("/login") || after.contains("bizlogin") {
+        return PublishOutcome::LoginExpired;
+    }
+    if success_text {
+        return PublishOutcome::Succeeded;
+    }
+    // URL 真正发生了变化，且不再停在发布入口页 —— 才视为跳到成功/笔记页。
+    let left_publish = !after.is_empty() && after != before && !after.contains("/publish/publish");
+    if left_publish {
+        return PublishOutcome::Succeeded;
+    }
+    PublishOutcome::Unconfirmed
+}
+
+/// 构造关闭引导弹窗的 JS：只点文案精确匹配「我知道了」等的可见叶子元素，
+/// 不碰发布按钮本身。纯函数便于单测锁定副作用边界。
+fn dismiss_onboarding_js() -> String {
+    let labels =
+        serde_json::to_string(ONBOARDING_DISMISS_LABELS).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+          const labels = {labels};
+          const els = [...document.querySelectorAll('button,span,div,a')];
+          const btn = els.find(e => e.children.length === 0
+            && labels.includes((e.textContent || '').trim())
+            && e.getBoundingClientRect().width > 0);
+          if (!btn) return '';
+          btn.click();
+          return (btn.textContent || '').trim();
+        }})()"#
+    )
+}
+
+/// 构造发布落地探测 JS：只读，返回 URL + 是否出现成功文案。
+fn publish_state_js() -> String {
+    let texts = serde_json::to_string(PUBLISH_SUCCESS_TEXTS).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+          const texts = {texts};
+          const body = document.body ? (document.body.innerText || '') : '';
+          const success = texts.some(t => body.includes(t));
+          return JSON.stringify({{ url: location.href, success: success }});
+        }})()"#
+    )
 }
 
 /// 找一个输入框并填入文本：真人点击 → 真人逐段输入。
@@ -804,20 +952,72 @@ async fn publish_one(
     if !wait_publish_ready(page, &mut jitter).await {
         return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
     }
-    // 发布按钮用真人缓动点击；不模拟点赞/评论/关注等任何互动。
-    let clicked = find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
+    // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
+    // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
+    let dismissed = page
+        .evaluate(dismiss_onboarding_js().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !dismissed.is_empty() {
+        println!("  · 关闭引导弹窗：{dismissed}");
+        cdp::sleep_ms(jitter.between(400, 900)).await;
+    }
+
+    let url_before = page.url().await.unwrap_or(None).unwrap_or_default();
+    // 发布按钮优先按自定义元素 <xhs-publish-btn> 的 JS 坐标点击（真机铁证：文本/XPath
+    // 会误命中左上角「发布笔记」入口 tab）；旧版红按钮退回 XPath。不模拟任何互动。
+    let clicked = click_publish_button(page, &mut jitter, &url_before).await
+        || find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
     if !clicked {
         return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
     }
-    cdp::sleep_ms(jitter.between(2_500, 4_000)).await;
-    let url_after = page.url().await.unwrap_or(None).unwrap_or_default();
+    // 关键修复：点了 ≠ 发出去了。轮询落地状态，只有拿到明确证据才确认成功。
+    let mut outcome = PublishOutcome::Unconfirmed;
+    let mut url_after = url_before.clone();
+    for _ in 0..12 {
+        cdp::sleep_ms(jitter.between(900, 1_600)).await;
+        let raw = page
+            .evaluate(publish_state_js().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        if raw.is_empty() {
+            continue;
+        }
+        let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        url_after = state["url"].as_str().unwrap_or(&url_before).to_owned();
+        outcome = classify_publish(
+            &url_before,
+            &url_after,
+            state["success"].as_bool() == Some(true),
+        );
+        if outcome != PublishOutcome::Unconfirmed {
+            break;
+        }
+    }
     let screenshot = log_dir.join(format!("{}.png", plan.name));
     cdp::shot(page, &screenshot).await;
+    if outcome == PublishOutcome::LoginExpired {
+        return Err(format!(
+            "点击发布后登录态失效（被踢回登录页），可能未发布；请到小红书后台确认。截图：{}",
+            screenshot.display()
+        ));
+    }
+    let published = outcome == PublishOutcome::Succeeded;
+    if !published {
+        println!(
+            "  ⚠ 已点击发布，但页面仍停在发布页、未拿到发布成功证据；按「未确认」处理，请到小红书后台核实（截图：{}）",
+            screenshot.display()
+        );
+    }
     Ok(PublishReceipt {
         note: plan.name.clone(),
         url_after,
         screenshot,
-        published: true,
+        published,
     })
 }
 
@@ -981,7 +1181,15 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
             let receipt = publish_one(&mut guard, plan, &log_dir).await?;
             report.receipts.push(receipt);
         }
-        report.mode = "published";
+        // 如实呈现：只有全部 receipt 拿到发布成功证据才报 published，
+        // 否则报 unconfirmed，绝不把"点了但没确认"写成"已发布"。
+        let all_published = report.receipts.iter().all(|r| r.published);
+        report.passed = all_published;
+        report.mode = if all_published {
+            "published"
+        } else {
+            "unconfirmed"
+        };
         Ok(report)
     })
 }
@@ -991,9 +1199,11 @@ mod tests {
     use super::{
         CONTENT_SELECTORS, EDITOR_READY_SELECTOR, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS,
         KEY_DELAY_MIN_MS, MAX_IMAGES, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS,
-        NotePlan, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, TITLE_SELECTORS,
-        UPLOAD_SELECTORS, XhsProbeReport, fill_field, find_and_human_click, is_pause_punct,
-        open_browser, parse_note_md, probe_script, probe_verdict, publish_interval_secs,
+        NotePlan, ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS, PUBLISH_SUCCESS_TEXTS,
+        PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, PublishOutcome,
+        TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish, dismiss_onboarding_js,
+        fill_field, find_and_human_click, is_pause_punct, open_browser, parse_note_md,
+        probe_script, probe_verdict, publish_button_js, publish_interval_secs, publish_state_js,
         select_image_tab_js, upload_images, xhs_logged_in,
     };
     use crate::cdp;
@@ -1123,6 +1333,98 @@ mod tests {
             "querySelectorAll('input",
         ] {
             assert!(!js.contains(bad), "tab 切换脚本不应含 {bad}: {js}");
+        }
+    }
+
+    #[test]
+    fn clicking_publish_without_navigation_is_never_confirmed() {
+        // 真机 2026-12-11 踩坑：点了发布按钮，但「我知道了」弹窗遮挡，
+        // URL 仍是 .../publish/publish?from=tab_switch。旧代码直接报 published=true。
+        // 判据必须：URL 没跳走、又没有成功文案 = 未确认，绝不报成功。
+        let edit = "https://creator.xiaohongshu.com/publish/publish?from=tab_switch";
+        assert_eq!(
+            classify_publish(edit, edit, false),
+            PublishOutcome::Unconfirmed,
+            "停在编辑页必须判未确认"
+        );
+        // 只有成功文案或真正跳离发布页才算成功。
+        assert_eq!(
+            classify_publish(edit, edit, true),
+            PublishOutcome::Succeeded
+        );
+        assert_eq!(
+            classify_publish(
+                edit,
+                "https://creator.xiaohongshu.com/publish/success?id=1",
+                false
+            ),
+            PublishOutcome::Succeeded
+        );
+        // 被踢回登录页 = 明确失败，不是"未确认"。
+        assert_eq!(
+            classify_publish(
+                edit,
+                "https://creator.xiaohongshu.com/login?redirectReason=401",
+                false
+            ),
+            PublishOutcome::LoginExpired
+        );
+        // 大小写不敏感（URL 里可能有大写 scheme/host）。
+        assert_eq!(
+            classify_publish(edit, "HTTPS://CREATOR.XIAOHONGSHU.COM/LOGIN", false),
+            PublishOutcome::LoginExpired
+        );
+    }
+
+    #[test]
+    fn dismiss_onboarding_js_only_clicks_dismiss_labels() {
+        // 关引导弹窗的 JS 只点「我知道了」类叶子节点，不碰发布按钮本身。
+        let js = dismiss_onboarding_js();
+        for label in ONBOARDING_DISMISS_LABELS {
+            assert!(js.contains(label), "应含引导文案 {label}: {js}");
+        }
+        assert!(js.contains(".click()"), "需要点击关弹窗: {js}");
+        for bad in ["insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "关弹窗脚本不应含 {bad}: {js}");
+        }
+    }
+
+    #[test]
+    fn publish_state_js_is_read_only_and_embeds_success_texts() {
+        // 落地探测只读：返回 url + 成功文案命中，不做任何点击/写入/提交。
+        let js = publish_state_js();
+        assert!(js.contains("location.href"), "应读 URL: {js}");
+        for text in PUBLISH_SUCCESS_TEXTS {
+            assert!(js.contains(text), "应含成功文案 {text}: {js}");
+        }
+        for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "落地探测应只读，不应含 {bad}: {js}");
+        }
+    }
+
+    #[test]
+    fn publish_button_js_targets_custom_element_not_text_tab() {
+        // 真机 2026-12-11：真发布按钮是 <xhs-publish-btn>，textContent 为空；
+        // 按文本/ XPath 会误点左上角「发布笔记」入口 tab。定位必须按标签+属性取坐标。
+        let js = publish_button_js();
+        assert!(js.contains("xhs-publish-btn"), "应按自定义元素定位: {js}");
+        assert!(js.contains("submit-disabled"), "应排除置灰按钮: {js}");
+        assert!(
+            js.contains("getBoundingClientRect"),
+            "应读坐标而非文本: {js}"
+        );
+        assert!(
+            js.contains("r.width") && js.contains("r.height"),
+            "应返回宿主 rect: {js}"
+        );
+        // 真机铁证：宿主正中心（50%）落在「暂存离开/发布」空隙，必须点右侧比例。
+        assert!(
+            PUBLISH_CLICK_RATIOS.iter().all(|r| *r > 0.5 && *r < 1.0),
+            "候选点必须在宿主右半、且不越界"
+        );
+        // 只读：不点击、不提交（点击由 Rust 侧按坐标真人缓动执行）。
+        for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "定位脚本应只读，不应含 {bad}: {js}");
         }
     }
 
