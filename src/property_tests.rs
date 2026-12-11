@@ -379,10 +379,20 @@ fn xhs_note_body_never_contains_images_or_topic_tags() {
         }
         let md = lines.join("\n");
         let (_, body) = parse_note_md(&md);
+        let mut tag_lines = 0;
         for line in body.lines() {
             assert!(!line.starts_with("!["), "图片行漏进正文: {body:?}");
-            assert!(!line.starts_with('#'), "话题标签行漏进正文: {body:?}");
+            // 话题必须保留（否则发出去没有话题入口），但只能出现在末尾那一行，
+            // 且每个 token 都是 `#词`，不能夹进正文文字里。
+            if line.starts_with('#') {
+                tag_lines += 1;
+                assert!(
+                    line.split_whitespace().all(|t| t.starts_with('#')),
+                    "话题行混进非话题文本: {line:?}"
+                );
+            }
         }
+        assert!(tag_lines <= 1, "话题应合并成一行追加在末尾: {body:?}");
     }
 }
 

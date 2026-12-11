@@ -28,7 +28,7 @@ use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
-use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, InsertTextParams};
 use chromiumoxide::cdp::browser_protocol::network::Cookie;
 use chromiumoxide::layout::Point;
 use chromiumoxide::{Element, Page};
@@ -261,6 +261,7 @@ fn publish_interval_secs() -> u64 {
 pub(crate) fn parse_note_md(text: &str) -> (String, String) {
     let mut title = String::new();
     let mut body: Vec<String> = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
     for line in text.lines() {
         let s = line.trim();
         if s.is_empty() {
@@ -274,9 +275,23 @@ pub(crate) fn parse_note_md(text: &str) -> (String, String) {
             continue; // 图片通过 CDP 上传，不进正文
         }
         if s.starts_with('#') {
-            continue; // 话题标签行
+            // 话题标签：小红书靠正文里出现的 `#话题` 建立话题入口，
+            // 早期版本把它整行丢掉，导致发出去的笔记没有任何话题。
+            // 这里收集起来统一追加到正文末尾（去重、保序）。
+            for t in s.split_whitespace() {
+                if t.len() > 1 && t.starts_with('#') {
+                    let tag = t.trim_end_matches('#').to_owned();
+                    if tag.len() > 1 && !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+            }
+            continue;
         }
         body.push(s.trim_matches('*').to_owned());
+    }
+    if !tags.is_empty() {
+        body.push(tags.join(" "));
     }
     (title, body.join("\n"))
 }
@@ -650,11 +665,47 @@ async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
     Ok(())
 }
 
-/// 真人式逐段输入：用 CDP `Input.insertText` 写入（唯一能正确输入中文的 trusted 路径），
-/// 每段之间按打字节奏停顿，标点后停顿更久。整段瞬间出现是典型机器人特征。
+/// 发一次真实回车键（rawKeyDown → char → keyUp）。
+/// 内容编辑器里只有 trusted 的按键事件才会生成干净的段落边界；
+/// 用 JS 造 `KeyboardEvent` 会被 ProseMirror 忽略，用 insertText 塞 `\n` 会留字面换行。
+async fn press_enter(page: &Page) -> Result<(), String> {
+    for (kind, text) in [("rawKeyDown", None), ("char", Some("\r")), ("keyUp", None)] {
+        let raw = serde_json::json!({
+            "type": kind,
+            "key": "Enter",
+            "code": "Enter",
+            "keyIdentifier": "Enter",
+            "windowsVirtualKeyCode": 13,
+            "nativeVirtualKeyCode": 13,
+            "text": text,
+            "unmodifiedText": text,
+        });
+        let params: DispatchKeyEventParams =
+            serde_json::from_value(raw).map_err(|e| format!("构造回车键事件（{kind}）: {e}"))?;
+        page.execute(params)
+            .await
+            .map_err(|e| format!("发送回车键（{kind}）: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 真人式逐段输入：正文用 CDP `Input.insertText` 写入（唯一能正确输入中文的 trusted 路径），
+/// 换行改用真实回车键 —— 真机 2026-12-11 踩过：把 `\n` 也塞进 `insertText`，
+/// ProseMirror 当作字面换行保留下来，再叠加它自己的段落分隔，编辑器就弹
+/// 「不支持连续空行输入」。真人敲回车才产生干净的段落边界。
 async fn human_type(page: &Page, text: &str, jitter: &mut Jitter) -> Result<(), String> {
     let mut buf = String::new();
     for ch in text.chars() {
+        if ch == '\n' {
+            if !buf.is_empty() {
+                page.execute(InsertTextParams::new(std::mem::take(&mut buf)))
+                    .await
+                    .map_err(|e| format!("输入文本: {e}"))?;
+            }
+            press_enter(page).await?;
+            cdp::sleep_ms(jitter.punct_pause()).await;
+            continue;
+        }
         buf.push(ch);
         // 中文逐字上屏；标点后把累计的一段写入并额外停顿。
         if is_pause_punct(ch) {
@@ -1234,15 +1285,19 @@ mod tests {
     }
 
     #[test]
-    fn parse_note_extracts_title_and_drops_images_and_tags() {
+    fn parse_note_extracts_title_drops_images_and_keeps_tags() {
         let md = "# 9月6日夜（1/2）\n第一句。\n\n**月亮**\n\n![月亮](images/01.jpg)\n\n#夜拍 #生活记录\n";
         let (title, body) = parse_note_md(md);
         assert_eq!(title, "9月6日夜（1/2）");
         assert!(body.contains("第一句"));
         assert!(body.contains("月亮"));
-        assert!(!body.contains("**"));
-        assert!(!body.contains("!["));
-        assert!(!body.contains("#夜拍"));
+        assert!(!body.contains("**"), "加粗标记应去掉: {body}");
+        assert!(!body.contains("!["), "图片行不应进正文: {body}");
+        // 话题必须保留：小红书靠正文里的 #话题 建立话题入口。
+        assert!(body.contains("#夜拍"), "话题被丢弃: {body}");
+        assert!(body.contains("#生活记录"), "话题被丢弃: {body}");
+        // 话题统一收在正文最后一行。
+        assert_eq!(body.lines().last(), Some("#夜拍 #生活记录"));
     }
 
     #[test]
