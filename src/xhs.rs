@@ -36,6 +36,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::cdp;
+use crate::xhs_ledger::{self, Ledger, LedgerEntry};
 
 const XHS_CREATOR: &str = "https://creator.xiaohongshu.com/";
 const XHS_PUBLISH: &str = "https://creator.xiaohongshu.com/publish/publish";
@@ -193,12 +194,25 @@ pub struct PublishReceipt {
     pub published: bool,
 }
 
+/// 被台账拦下的篇目。`code` 是稳定原因码（`already_published` / `daily_cap`），
+/// 供脚本分支；`reason` 是给人看的一句话，含出路。两者都留，是因为自动化与
+/// 人看的东西不该共用一种格式。
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedNote {
+    pub note: String,
+    pub code: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct XhsReport {
     pub package: String,
     pub mode: &'static str,
     pub notes: Vec<NotePlan>,
     pub receipts: Vec<PublishReceipt>,
+    /// 台账拦下的篇目（重复内容 / 24 小时额度用尽）。空表示没有被拦。
+    #[serde(default)]
+    pub skipped: Vec<SkippedNote>,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -402,6 +416,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         mode: "preflight",
         notes: plans,
         receipts: Vec::new(),
+        skipped: Vec::new(),
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
     })
@@ -1402,16 +1417,79 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
     let headed = opts.headed;
     let temporary = opts.temporary_profile;
 
+    // 台账：把「同一份内容发过了」「24 小时额度用尽」的篇目在开浏览器之前摘掉。
+    // 真机 2026-12-11 的事故就是命令跑了两遍、同一篇在账号里出现两次——
+    // 这件事没有任何代码挡得住，因为「发过没有」这个事实只存在于账号里，
+    // 必须由我们自己记下来。
+    let ledger_path = xhs_ledger::ledger_path();
+    let (mut ledger, ledger_warning) = Ledger::load(&ledger_path);
+    if let Some(warning) = ledger_warning {
+        println!("  ⚠ {warning}");
+    }
+    let cap = xhs_ledger::daily_cap();
+    let bypass = xhs_ledger::ignore_ledger();
+    if bypass {
+        println!(
+            "  ⚠ {}=1：本次绕过台账检查，同一份内容可能被重复发布",
+            xhs_ledger::IGNORE_ENV
+        );
+    }
+    let mut pending: Vec<(NotePlan, String)> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
+    for plan in &notes {
+        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)?;
+        if !bypass && let Some(reason) = ledger.decide(&fingerprint, xhs_ledger::unix_now(), cap) {
+            let reason_text = reason.text();
+            println!("⏭ 跳过 {}：{reason_text}", plan.name);
+            report.skipped.push(SkippedNote {
+                note: plan.name.clone(),
+                code: reason.code().to_owned(),
+                reason: reason_text.clone(),
+            });
+            refusals.push(format!("{}：{reason_text}", plan.name));
+            continue;
+        }
+        pending.push((plan.clone(), fingerprint));
+    }
+    if pending.is_empty() {
+        // 一篇都没发：不是「成功」，必须让调用方拿到非零结果，否则调度器
+        // 会以为发过了。原因逐条带出去，不吞掉。
+        return Err(format!(
+            "台账拒绝发布，本次未打开发布页：\n  {}",
+            refusals.join("\n  ")
+        ));
+    }
+
     cdp::run(async move {
         let mut guard = open_browser(headed, temporary).await?;
         ensure_login(&mut guard, headed).await?;
-        for (idx, plan) in notes.iter().enumerate() {
+        for (idx, (plan, fingerprint)) in pending.iter().enumerate() {
             if idx > 0 {
                 println!("▶ 冷却 {interval} 秒（低频保护）…");
                 tokio::time::sleep(Duration::from_secs(interval)).await;
             }
             println!("▶ 发布 {}（{} 张图）…", plan.name, plan.image_count);
             let receipt = publish_one(&mut guard, plan, &log_dir).await?;
+            // 只把「确认发布成功」的入账。判据是「未确认」时不记——那一篇人工核实
+            // 后还需要能重试，把「可能发出去」当「已发」会让真正该补发的一条永远发不出去。
+            if receipt.published {
+                ledger.record(LedgerEntry {
+                    fingerprint: fingerprint.clone(),
+                    note: plan.name.clone(),
+                    title: plan.title.clone(),
+                    url: receipt.url_after.clone(),
+                    at: xhs_ledger::unix_now(),
+                });
+                if let Err(e) = ledger.save(&ledger_path) {
+                    // 已经发出去了，不能因为台账写不进去就报失败；但必须吼出来，
+                    // 否则下一次会重复发。
+                    println!(
+                        "  ⚠ 台账写入失败（{e}）；下次运行可能重复发布这一条，请手动记一条：\
+                         {} / {}",
+                        plan.name, receipt.url_after
+                    );
+                }
+            }
             report.receipts.push(receipt);
         }
         // 如实呈现：只有全部 receipt 拿到发布成功证据才报 published，

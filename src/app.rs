@@ -948,6 +948,12 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
             if plan.passed { "通过" } else { "未过" }
         ));
     }
+    if !report.skipped.is_empty() {
+        lines.push(String::new());
+        for s in &report.skipped {
+            lines.push(format!("  跳过 {}（{}）：{}", s.note, s.code, s.reason));
+        }
+    }
     if !report.receipts.is_empty() {
         lines.push(String::new());
         for r in &report.receipts {

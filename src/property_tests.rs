@@ -18,6 +18,7 @@ use crate::xhs::{
     MAX_IMAGES, MAX_TITLE_UNITS, PUBLISH_LABEL, SAVE_LABEL_MARKERS, note_plan_passes,
     parse_note_md, plan_publish_clicks, title_len, xhs_logged_in,
 };
+use crate::xhs_ledger::{Ledger, LedgerEntry, QUOTA_WINDOW_SECS};
 
 /// 确定性 xorshift64：同样的种子跑出同样的用例，失败可原样复现。
 struct Rng(u64);
@@ -590,5 +591,76 @@ fn xhs_click_plan_never_picks_save_or_covered_points() {
             assert!(plan.is_empty(), "全被遮挡却给出点击计划: {plan:?}");
             assert!(blocker.is_some(), "全被遮挡却没报出遮挡者");
         }
+    }
+}
+
+/// 台账的两条硬性质（发布幂等的唯一防线）：
+///
+/// 1. **拒绝必须有证据**：没被记过的指纹，只能因「24 小时额度用完」被拦；
+///    绝不能凭空拒发一条全新的内容——那会让真正该发的笔记永远发不出去。
+/// 2. **记过就永远拦**：同一指纹记一次之后再判定，无论时间过去多久、额度是否
+///    还剩，都必须报 `already_published`。这是「脚本跑两遍不会重复发」的形式化说法。
+#[test]
+fn xhs_ledger_only_blocks_what_it_recorded() {
+    let mut rng = Rng::new(0xA551_0007);
+    for _ in 0..2_000 {
+        let cap = rng.below(4) + 1; // 1..=4
+        let now = 1_700_000_000 + rng.below(1_000_000) as i64;
+        let n = rng.below(8);
+        let mut ledger = Ledger::default();
+        let mut recorded: Vec<String> = Vec::new();
+        for i in 0..n {
+            let fp = format!("fp-{i}");
+            // 时间跨度覆盖窗口内外：一半落在窗口内、一半落在窗口外。
+            let at = now - rng.below(2 * QUOTA_WINDOW_SECS as usize) as i64;
+            ledger.record(LedgerEntry {
+                fingerprint: fp.clone(),
+                note: format!("note-{i:02}"),
+                title: "标题".to_owned(),
+                url: "https://creator.xiaohongshu.com/publish/success".to_owned(),
+                at,
+            });
+            recorded.push(fp);
+        }
+
+        // 未记录过的指纹：只允许因额度被拦；一旦放行，额度必然还没用完。
+        let probe = format!("fp-{n}");
+        match ledger.decide(&probe, now, cap) {
+            Some(reason) => {
+                assert_eq!(
+                    reason.code(),
+                    "daily_cap",
+                    "没记过的内容不能以别的理由被拒: {reason:?}"
+                );
+                assert!(reason.text().contains("过去 24 小时"), "{}", reason.text());
+            }
+            None => assert!(
+                ledger.recent_count(now) < cap,
+                "窗口内已有 {} 篇、上限 {cap}，却放行了新内容",
+                ledger.recent_count(now)
+            ),
+        }
+
+        // 记过的指纹：无条件被拦，且理由必须说清「这条发过了」。
+        for fp in &recorded {
+            let reason = ledger
+                .decide(fp, now, cap)
+                .unwrap_or_else(|| panic!("记过的指纹 {fp} 必须被拦"));
+            assert_eq!(reason.code(), "already_published", "{reason:?}");
+            assert!(reason.text().contains("不重发"), "{}", reason.text());
+        }
+
+        // 记录后立刻再判定：同指纹必拦（发完这一秒又跑一遍的主场景）。
+        ledger.record(LedgerEntry {
+            fingerprint: probe.clone(),
+            note: "note-fresh".to_owned(),
+            title: "标题".to_owned(),
+            url: "https://creator.xiaohongshu.com/publish/success".to_owned(),
+            at: now,
+        });
+        assert!(
+            ledger.decide(&probe, now, cap).is_some(),
+            "刚发布的指纹必须立刻被拦"
+        );
     }
 }

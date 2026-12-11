@@ -318,7 +318,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Risk: Xiaohongshu's 2026-03 notice bans scripts replacing human actions. This command automates login, upload and publish; account risk is the operator's own. Use only for your own real content, keep it low-frequency, and never simulate likes/comments/follows.",
             "Separate Chrome profile/cookie from WeChat (~/.config/moonpub/xhs-*). --headed scans the login QR once; --all enforces a >=30s cooldown between notes.",
             "--probe is a READ-ONLY DOM check: log in, open the publish page and report which upload/title/body/publish selectors actually match. It never fills, clicks or publishes. Conflicts with --execute/--note/--all; run it with --headed to scan the QR first.",
-            "--json returns a structured report with plans, receipts and the risk notice.",
+            "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks notes that were already published (same title+body+image sizes) and enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
+            "--json returns a structured report with plans, receipts, skipped notes and the risk notice.",
         ],
     },
     CommandSpec {
