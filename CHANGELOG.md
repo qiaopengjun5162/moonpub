@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.42](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.41...v0.4.42) (2026-12-11)
+
+
+### Features
+
+* **xhs:** add automated Xiaohongshu publish channel with probe mode ([7360fea](https://github.com/qiaopengjun5162/moonpub/commit/7360fea00b8bf48384292de2e31e50fe04a97267))
+
+
+### Bug Fixes
+
+* **xhs:** treat login-page URL as not logged in, guard the predicate ([b7a63a8](https://github.com/qiaopengjun5162/moonpub/commit/b7a63a8fb8743f64027fafee4fb2de5f80e8100e))
+
 ## [0.4.41](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.40...v0.4.41) (2026-12-10)
 
 
