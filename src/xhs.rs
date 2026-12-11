@@ -1633,4 +1633,34 @@ mod tests {
         assert!(!r.ready);
         assert_eq!(r.missing, vec!["正文编辑"]);
     }
+
+    /// The runbook is the only place that states what has actually been proven on a
+    /// real account. It earns its keep by keeping「已验证」and「未验证」apart — if
+    /// those two sections ever merge (or the real-posting flag stops being named),
+    /// the next session will read a guess as a fact and repeat the 2026-12-11
+    /// mistake of quoting a pre-fix screenshot as post-fix proof.
+    #[test]
+    fn runbook_keeps_verified_and_unverified_apart() {
+        const RUNBOOK: &str = include_str!("../docs/XHS_PUBLISH_ZH.md");
+        assert!(
+            RUNBOOK.contains("## 1. 已验证"),
+            "runbook lost its verified-evidence section"
+        );
+        assert!(
+            RUNBOOK.contains("## 2. 未验证"),
+            "runbook lost its unverified section — guesses would read as facts"
+        );
+        for needle in ["--execute", "--probe", "classify_publish"] {
+            assert!(
+                RUNBOOK.contains(needle),
+                "runbook never mentions `{needle}`"
+            );
+        }
+        // The one verified end-to-end run was note-01; note-02 has no evidence at
+        // all. Keep that asymmetry explicit instead of letting "全部跑通" creep in.
+        assert!(
+            RUNBOOK.contains("note-02") && RUNBOOK.contains("未验证"),
+            "runbook must say note-02 has no evidence"
+        );
+    }
 }
