@@ -2076,11 +2076,76 @@ mod tests {
                 "runbook never mentions `{needle}`"
             );
         }
-        // The one verified end-to-end run was note-01; note-02 has no evidence at
-        // all. Keep that asymmetry explicit instead of letting "全部跑通" creep in.
+        // The one verified end-to-end run was note-01; note-02 was later found to
+        // have a screenshot too, but the asymmetry that matters stays: "全部跑通"
+        // must not creep into the doc.
         assert!(
             RUNBOOK.contains("note-02") && RUNBOOK.contains("未验证"),
-            "runbook must say note-02 has no evidence"
+            "runbook must keep the unverified items marked unverified"
         );
+    }
+
+    /// Section 1 declares that every verified row must point at evidence. Nothing
+    /// checked that, and the table duly carried rows that pointed nowhere: the
+    /// evidence note sat once at the top of the section while eight rows made
+    /// their own claims. A row can be wrong on its own while that one note still
+    /// reads fine — which is exactly how a pre-fix screenshot passed as post-fix
+    /// proof on 2026-12-11.
+    ///
+    /// Three rules, all checkable without the evidence directory (it lives in the
+    /// Obsidian archive, outside this repo, so the test must not require it):
+    ///   1. each table keeps one column count — a row added without evidence shows
+    ///      up as a short row;
+    ///   2. every screenshot named in a table row sits under `publish-log/` — a bare
+    ///      file name is how "wrong directory" hides;
+    ///   3. section 1 names `scripts/xhs-evidence.sh` and states a verdict, because
+    ///      the freshness rule must not live only in someone's head.
+    #[test]
+    fn verified_rows_point_at_evidence_and_state_freshness() {
+        const RUNBOOK: &str = include_str!("../docs/XHS_PUBLISH_ZH.md");
+        let start = RUNBOOK
+            .find("## 1. 已验证")
+            .expect("section 1 heading gone");
+        let rest = &RUNBOOK[start..];
+        let end = rest.find("## 2. ").expect("section 2 heading gone");
+        let section = &rest[..end];
+
+        assert!(
+            section.contains("scripts/xhs-evidence.sh"),
+            "section 1 must name the freshness check, or \"is this still true?\" is back to memory"
+        );
+        assert!(
+            section.contains("STALE") || section.contains("FRESH"),
+            "section 1 must state a freshness verdict instead of implying one"
+        );
+
+        let mut header_pipes: Option<usize> = None;
+        for line in section.lines() {
+            let row = line.trim();
+            if !row.starts_with('|') {
+                header_pipes = None;
+                continue;
+            }
+            // `\|` is a legal escaped pipe inside a cell (e.g. `ls … \| wc -l`);
+            // counting it as a separator would fail a correct table.
+            let pipes = row.matches('|').count() - row.matches("\\|").count();
+            match header_pipes {
+                None => header_pipes = Some(pipes),
+                Some(expected) => assert_eq!(
+                    pipes, expected,
+                    "table row has {pipes} column separators, header has {expected}: {row}"
+                ),
+            }
+        }
+
+        for line in section.lines() {
+            let row = line.trim();
+            if row.starts_with('|') && row.contains(".png") {
+                assert!(
+                    row.contains("publish-log/"),
+                    "table row names a screenshot without publish-log/: {row}"
+                );
+            }
+        }
     }
 }
