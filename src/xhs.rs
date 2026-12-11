@@ -75,6 +75,10 @@ const EDITOR_READY_SELECTOR: &str = "div.d-input input";
 const ONBOARDING_DISMISS_LABELS: &[&str] = &["我知道了", "知道了"];
 /// 发布成功文案（真机常见），URL 发生变化时命中任一即视为明确成功。
 const PUBLISH_SUCCESS_TEXTS: &[&str] = &["发布成功", "发布完成", "笔记发布成功"];
+/// 发布成功页的 URL 标志（真机 2026-12-11 实测落地 `/publish/success`）。
+/// 只有落在这些路径上才算成功：光「离开了发布页」不算——点中「暂存离开」
+/// 同样会跳走，那只是存了草稿。
+const PUBLISH_SUCCESS_URL_MARKERS: &[&str] = &["/success"];
 /// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
 /// 文本匹配仅作最后兜底。
 const PUBLISH_XPATH: &[&str] = &[
@@ -810,30 +814,156 @@ async fn find_and_human_click(page: &Page, xpaths: &[&str], jitter: &mut Jitter)
 /// 空壳无子元素、无 shadow DOM，两个按钮（暂存离开/发布）用 CSS + 属性画在宿主上，
 /// 点击靠宿主内坐标分区处理。宿主正中心 ≈ 50% 落在两按钮间空隙，点它无效；
 /// 「发布」在宿主右侧约 60% 处（真机 2026-12-11 截图+rect 对照）。
-/// 这里返回宿主 rect，由调用方按多个右侧比例点尝试（纯函数 JS 只读，便于单测）。
-fn publish_button_js() -> String {
-    r#"(() => {
+///
+/// 2026-12-11 起不再直接按比例盲点，而是先做**命中检测**：每个采样点用
+/// `elementFromPoint` 查出真实落点元素与其文案，由 Rust 侧纯函数
+/// `plan_publish_clicks` 决定点哪里。思路来自 browser-use（MIT）的 `_point()`：
+/// 「点了没反应」的两个真实原因（被遮挡、点在空隙）都能在点击**之前**判出来，
+/// 而不是点完靠 URL 变化猜。
+fn publish_points_js() -> String {
+    let ratios = PUBLISH_POINT_RATIOS
+        .iter()
+        .map(|r| format!("{r}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"(() => {{
       const host = [...document.querySelectorAll('xhs-publish-btn')]
         .find(e => e.getAttribute('submit-disabled') !== 'true'
           && e.getAttribute('is-publish') !== 'false'
           && e.getBoundingClientRect().width > 0);
       if (!host) return '';
       const r = host.getBoundingClientRect();
-      return JSON.stringify({x: r.x, y: r.y, w: r.width, h: r.height});
-    })()"#
-        .to_owned()
+      const desc = (el) => el
+        ? {{tag: (el.tagName || '?').toLowerCase(), text: (el.textContent || '').trim().slice(0, 40)}}
+        : null;
+      const points = [{ratios}].map(rx => {{
+        const x = r.x + r.width * rx, y = r.y + r.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        return {{
+          rx, x, y,
+          is_host: hit === host,
+          inside: !!hit && host.contains(hit),
+          hit: desc(hit),
+        }};
+      }});
+      return JSON.stringify({{x: r.x, y: r.y, w: r.width, h: r.height, points}});
+    }})()"#
+    )
 }
 
-/// 发布按钮在宿主内的候选水平比例（从左到右尝试；不含 50% 空隙）。
-/// 真机截图对照：「发布」约在 60% 处；70/80% 作为布局微变的兜底。
+/// 命中检测的水平采样比例：0.50 只用于「看见空隙」，不参与盲点。
+/// 0.60/0.70/0.80 是真机验证过的「发布」区间（阶梯兜底），0.90 探边界。
+const PUBLISH_POINT_RATIOS: &[f64] = &[0.50, 0.60, 0.70, 0.80, 0.90];
+/// 文案不可读时（空壳自绘按钮）才用的盲点阶梯，顺序与真机验证一致。
 const PUBLISH_CLICK_RATIOS: &[f64] = &[0.60, 0.70, 0.80];
+/// 「发布」按钮文案；命中它的点才是**确定的**发布按钮。
+const PUBLISH_LABEL: &str = "发布";
+/// 同宿主内另一个按钮的文案标记：点中它只会存草稿，绝不能当发布。
+const SAVE_LABEL_MARKERS: &[&str] = &["暂存", "草稿", "保存"];
 
-/// 按 JS 读到的宿主 rect，依次尝试右侧比例点真人缓动点击；
-/// 一旦页面 URL 发生变化（说明触发了发布或跳转）立即停止，避免重复发布。
+/// 一个候选点击点。`verified` = 落点元素的文案确认是「发布」。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PublishClick {
+    pub x: f64,
+    pub y: f64,
+    pub verified: bool,
+}
+
+/// 命中检测的单个采样点（解析自 `publish_points_js` 的 JSON）。
+struct PublishHit {
+    rx: f64,
+    x: f64,
+    y: f64,
+    inside: bool,
+    is_host: bool,
+    text: String,
+}
+
+/// 纯判据：由命中检测结果决定「点哪个坐标 / 为什么不能点」。
+///
+/// 三级：
+/// 1. 有落点文案是「发布」且不含「暂存/草稿/保存」→ 只点它，`verified=true`；
+/// 2. 文案不可读（空壳自绘按钮，落点就是宿主）→ 按真机验证过的右侧比例阶梯；
+/// 3. 所有采样点都被别的元素挡住 → 返回空计划 + 遮挡者文案，**绝不盲点**。
+///
+/// 第 3 条是 2026-12-11 那次「引导弹窗遮挡却报成功」的正面修复：
+/// 遮挡在点击前就能看见，不必等发布后猜。
+pub(crate) fn plan_publish_clicks(
+    probe: &serde_json::Value,
+) -> (Vec<PublishClick>, Option<String>) {
+    let Some(points) = probe["points"].as_array() else {
+        return (Vec::new(), None);
+    };
+    let hits: Vec<PublishHit> = points
+        .iter()
+        .filter_map(|p| {
+            Some(PublishHit {
+                rx: p["rx"].as_f64()?,
+                x: p["x"].as_f64()?,
+                y: p["y"].as_f64()?,
+                inside: p["inside"].as_bool().unwrap_or(false),
+                is_host: p["is_host"].as_bool().unwrap_or(false),
+                text: p["hit"]["text"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect();
+    if hits.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    // 1) 文案可读：只认「发布」。is_host 的点排除——空壳宿主的 textContent
+    //    可能是两个按钮文案的拼接，按拼接文本判断会点到空隙。
+    if let Some(hit) = hits.iter().find(|h| {
+        h.inside
+            && !h.is_host
+            && h.text.contains(PUBLISH_LABEL)
+            && !SAVE_LABEL_MARKERS.iter().any(|m| h.text.contains(m))
+    }) {
+        return (
+            vec![PublishClick {
+                x: hit.x,
+                y: hit.y,
+                verified: true,
+            }],
+            None,
+        );
+    }
+
+    // 2) 文案不可读：按阶梯试，但只试真正落在宿主体内的点。
+    let mut plan: Vec<PublishClick> = PUBLISH_CLICK_RATIOS
+        .iter()
+        .filter_map(|ratio| {
+            hits.iter()
+                .find(|h| h.inside && (h.rx - ratio).abs() < 0.02)
+                .map(|h| PublishClick {
+                    x: h.x,
+                    y: h.y,
+                    verified: false,
+                })
+        })
+        .collect();
+    if !plan.is_empty() {
+        plan.truncate(PUBLISH_CLICK_RATIOS.len());
+        return (plan, None);
+    }
+
+    // 3) 全被遮挡：报出遮挡者，交给调用方决定（不点击）。
+    let blocker = hits.iter().find(|h| !h.inside).map(|h| {
+        if h.text.is_empty() {
+            format!("未知 {} 元素", h.rx)
+        } else {
+            h.text.clone()
+        }
+    });
+    (Vec::new(), blocker)
+}
+
+/// 按命中检测结果点发布按钮；一旦 URL 变化立即停止，避免重复发布。
 /// 返回是否至少点到过一个坐标（真正是否发布成功由外层 classify_publish 判定）。
 async fn click_publish_button(page: &Page, jitter: &mut Jitter, url_before: &str) -> bool {
     let raw = page
-        .evaluate(publish_button_js().as_str())
+        .evaluate(publish_points_js().as_str())
         .await
         .ok()
         .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
@@ -841,20 +971,19 @@ async fn click_publish_button(page: &Page, jitter: &mut Jitter, url_before: &str
     if raw.is_empty() {
         return false;
     }
-    let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let (Some(x), Some(y), Some(w), Some(h)) = (
-        state["x"].as_f64(),
-        state["y"].as_f64(),
-        state["w"].as_f64(),
-        state["h"].as_f64(),
-    ) else {
+    let probe: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let (plan, blocker) = plan_publish_clicks(&probe);
+    if plan.is_empty() {
+        if let Some(blocker) = blocker {
+            println!("  ⚠ 发布按钮被「{blocker}」遮挡，未点击（先处理遮挡再发，避免空点报成功）");
+        }
         return false;
-    };
+    }
     let mut clicked_any = false;
-    for &ratio in PUBLISH_CLICK_RATIOS {
+    for candidate in &plan {
         let point = Point {
-            x: x + w * ratio,
-            y: y + h / 2.0,
+            x: candidate.x,
+            y: candidate.y,
         };
         if human_click_point(page, point, jitter).await {
             clicked_any = true;
@@ -863,6 +992,9 @@ async fn click_publish_button(page: &Page, jitter: &mut Jitter, url_before: &str
         let now = page.url().await.unwrap_or(None).unwrap_or_default();
         if !now.is_empty() && now != url_before {
             break; // URL 变了，说明点击生效（发布/跳转），不再多点。
+        }
+        if candidate.verified {
+            break; // 已确认点中「发布」，再点第二下就是重复发布。
         }
     }
     clicked_any
@@ -896,25 +1028,35 @@ pub(crate) enum PublishOutcome {
 }
 
 /// 纯判据：点击发布按钮后，根据落地 URL 与页面文案判断真实结果。
-/// 关键：URL 没变化 = 没跳走 = 不确认成功（real 2026-12-11 踩坑：点了但被弹窗拦住）。
+///
+/// 成功的门槛只有「正向证据」：
+/// - 页面出现发布成功文案，或
+/// - URL 落在 `PUBLISH_SUCCESS_URL_MARKERS`（真机实测 `/publish/success`）。
+///
+/// **不再**把「离开了发布页」当成成功。2026-12-11 复盘发现：同一宿主里的
+/// 「暂存离开」按钮点中后也会跳离 `/publish/publish`，旧判据会把「存成草稿」
+/// 报成「已发布」——这正是最坏的一类错（用户以为发出去了，其实没有，
+/// 还会因为「没看到」而再发一遍，变成重复内容）。
 pub(crate) fn classify_publish(
     before_url: &str,
     after_url: &str,
     success_text: bool,
 ) -> PublishOutcome {
     let after = after_url.to_ascii_lowercase();
-    let before = before_url.to_ascii_lowercase();
     if after.contains("/login") || after.contains("bizlogin") {
         return PublishOutcome::LoginExpired;
     }
     if success_text {
         return PublishOutcome::Succeeded;
     }
-    // URL 真正发生了变化，且不再停在发布入口页 —— 才视为跳到成功/笔记页。
-    let left_publish = !after.is_empty() && after != before && !after.contains("/publish/publish");
-    if left_publish {
+    if PUBLISH_SUCCESS_URL_MARKERS
+        .iter()
+        .any(|m| after.contains(m))
+    {
         return PublishOutcome::Succeeded;
     }
+    // 其余一律不确认（含「跳到了别的页面但没有成功标志」= 可能存成草稿）。
+    let _ = before_url;
     PublishOutcome::Unconfirmed
 }
 
@@ -1081,8 +1223,13 @@ async fn publish_one(
     }
     let published = outcome == PublishOutcome::Succeeded;
     if !published {
+        let where_to = if url_after == url_before {
+            "仍停在发布页".to_owned()
+        } else {
+            format!("已跳转到 {url_after}，但没有发布成功标志（可能存成了草稿）")
+        };
         println!(
-            "  ⚠ 已点击发布，但页面仍停在发布页、未拿到发布成功证据；按「未确认」处理，请到小红书后台核实（截图：{}）",
+            "  ⚠ 已点击发布，{where_to}；按「未确认」处理，请到小红书后台核实（截图：{}）",
             screenshot.display()
         );
     }
@@ -1273,12 +1420,13 @@ mod tests {
         CONTENT_SELECTORS, EDITOR_READY_SELECTOR, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS,
         KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS,
         MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS,
-        PUBLISH_SUCCESS_TEXTS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit,
-        PublishOutcome, TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish,
+        PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS,
+        PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, PublishOutcome,
+        SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish,
         dismiss_onboarding_js, fill_field, find_and_human_click, is_pause_punct, note_plan_passes,
-        open_browser, parse_note_md, probe_script, probe_verdict, publish_button_js,
-        publish_interval_secs, publish_state_js, select_image_tab_js, title_len, upload_images,
-        xhs_logged_in,
+        open_browser, parse_note_md, plan_publish_clicks, probe_script, probe_verdict,
+        publish_interval_secs, publish_points_js, publish_state_js, select_image_tab_js, title_len,
+        upload_images, xhs_logged_in,
     };
     use crate::cdp;
 
@@ -1466,7 +1614,7 @@ mod tests {
             PublishOutcome::Unconfirmed,
             "停在编辑页必须判未确认"
         );
-        // 只有成功文案或真正跳离发布页才算成功。
+        // 只有成功文案或落到成功页才算成功。
         assert_eq!(
             classify_publish(edit, edit, true),
             PublishOutcome::Succeeded
@@ -1478,6 +1626,24 @@ mod tests {
                 false
             ),
             PublishOutcome::Succeeded
+        );
+        // 点中「暂存离开」也会跳离发布页 —— 那不是发布成功，必须判未确认。
+        // 2026-12-11 复盘发现的假成功通道：旧判据只看「有没有离开 /publish/publish」。
+        for landed in [
+            "https://creator.xiaohongshu.com/publish/draft?from=leave",
+            "https://creator.xiaohongshu.com/new/note-manage/draft",
+        ] {
+            assert_eq!(
+                classify_publish(edit, landed, false),
+                PublishOutcome::Unconfirmed,
+                "离开发布页但没有成功标志，不能报成功: {landed}"
+            );
+        }
+        // 成功页标志必须真在常量表里，否则上面的断言是空转。
+        assert!(
+            PUBLISH_SUCCESS_URL_MARKERS
+                .iter()
+                .any(|m| "/publish/success".contains(m))
         );
         // 被踢回登录页 = 明确失败，不是"未确认"。
         assert_eq!(
@@ -1522,29 +1688,116 @@ mod tests {
     }
 
     #[test]
-    fn publish_button_js_targets_custom_element_not_text_tab() {
+    fn publish_points_js_hit_tests_instead_of_guessing() {
         // 真机 2026-12-11：真发布按钮是 <xhs-publish-btn>，textContent 为空；
         // 按文本/ XPath 会误点左上角「发布笔记」入口 tab。定位必须按标签+属性取坐标。
-        let js = publish_button_js();
+        let js = publish_points_js();
         assert!(js.contains("xhs-publish-btn"), "应按自定义元素定位: {js}");
         assert!(js.contains("submit-disabled"), "应排除置灰按钮: {js}");
         assert!(
             js.contains("getBoundingClientRect"),
             "应读坐标而非文本: {js}"
         );
+        // 每个采样点都要查真实落点：遮挡与空隙都要在点击前看见。
+        assert!(js.contains("elementFromPoint"), "必须做命中检测: {js}");
         assert!(
-            js.contains("r.width") && js.contains("r.height"),
-            "应返回宿主 rect: {js}"
+            js.contains("is_host") && js.contains("inside"),
+            "应标注落点归属: {js}"
         );
-        // 真机铁证：宿主正中心（50%）落在「暂存离开/发布」空隙，必须点右侧比例。
+        for ratio in PUBLISH_POINT_RATIOS {
+            assert!(js.contains(&format!("{ratio}")), "应采样比例 {ratio}: {js}");
+        }
+        // 0.50 只用于「看见空隙」，绝不进盲点阶梯（真机铁证：中心点是空隙）。
         assert!(
             PUBLISH_CLICK_RATIOS.iter().all(|r| *r > 0.5 && *r < 1.0),
-            "候选点必须在宿主右半、且不越界"
+            "盲点阶梯必须在宿主右半、且不越界"
         );
         // 只读：不点击、不提交（点击由 Rust 侧按坐标真人缓动执行）。
         for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
             assert!(!js.contains(bad), "定位脚本应只读，不应含 {bad}: {js}");
         }
+    }
+
+    /// 造一个命中检测采样点，模拟 `publish_points_js` 的输出。
+    fn probe_point(rx: f64, text: &str, inside: bool, is_host: bool) -> serde_json::Value {
+        serde_json::json!({
+            "rx": rx,
+            "x": 100.0 + 100.0 * rx,
+            "y": 20.0,
+            "inside": inside,
+            "is_host": is_host,
+            "hit": {"tag": "span", "text": text},
+        })
+    }
+
+    fn probe_of(points: Vec<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({"x": 100.0, "y": 0.0, "w": 100.0, "h": 40.0, "points": points})
+    }
+
+    #[test]
+    fn labeled_publish_button_wins_and_save_button_is_never_clicked() {
+        // 宿主内有两个真按钮：0.60 是「暂存离开」，0.80 是「发布」。
+        // 旧逻辑按阶梯先点 0.60 —— 那一下会存草稿并跳离发布页，被判成功。
+        let probe = probe_of(vec![
+            probe_point(0.60, "暂存离开", true, false),
+            probe_point(0.80, PUBLISH_LABEL, true, false),
+        ]);
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(blocker.is_none(), "未被遮挡不应报遮挡: {blocker:?}");
+        assert_eq!(plan.len(), 1, "认准文案后只点一下: {plan:?}");
+        assert!(plan[0].verified, "文案命中应为确定点: {plan:?}");
+        assert!(
+            (plan[0].x - 180.0).abs() < 0.01,
+            "应点「发布」那个点: {plan:?}"
+        );
+        assert!(
+            SAVE_LABEL_MARKERS.iter().any(|m| "暂存离开".contains(m)),
+            "SAVE_LABEL_MARKERS 必须能识别「暂存离开」，否则会点成存草稿"
+        );
+    }
+
+    #[test]
+    fn shell_host_without_readable_text_falls_back_to_ratio_ladder() {
+        // 空壳自绘按钮：落点就是宿主本身、文案读不出来。此时才允许盲点阶梯，
+        // 且必须如实标记 verified=false（后续靠落地判据兜）。
+        let probe = probe_of(vec![
+            probe_point(0.50, "", true, true),
+            probe_point(0.60, "", true, true),
+            probe_point(0.70, "", true, true),
+            probe_point(0.80, "", true, true),
+            probe_point(0.90, "", true, true),
+        ]);
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(blocker.is_none());
+        assert_eq!(plan.len(), PUBLISH_CLICK_RATIOS.len(), "{plan:?}");
+        assert!(plan.iter().all(|c| !c.verified), "空壳不能标确定: {plan:?}");
+        // 0.50 空隙不得出现在计划里。
+        assert!(
+            plan.iter().all(|c| c.x > 150.0),
+            "不得点宿主正中心: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn covered_publish_button_is_reported_not_blind_clicked() {
+        // 真机 2026-12-11：「图片可以编辑啦 → 我知道了」模态弹窗遮挡发布按钮，
+        // 点击全落在弹窗上，发布根本没发生（旧版却报成功）。
+        // 命中检测能看见遮挡者：必须不点、且把遮挡者名字报出来。
+        let probe = probe_of(vec![
+            probe_point(0.60, "我知道了", false, false),
+            probe_point(0.80, "我知道了", false, false),
+        ]);
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(plan.is_empty(), "被遮挡时绝不盲点: {plan:?}");
+        assert_eq!(blocker.as_deref(), Some("我知道了"));
+    }
+
+    #[test]
+    fn publish_plan_is_empty_for_missing_host() {
+        // 没找到宿主（返回空 JSON）时不能 panic，也不能给出点。
+        let (plan, blocker) = plan_publish_clicks(&serde_json::json!({}));
+        assert!(plan.is_empty());
+        assert!(blocker.is_none());
     }
 
     #[test]

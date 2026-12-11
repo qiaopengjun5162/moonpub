@@ -99,4 +99,20 @@ guard = "src/xhs.rs::clicking_publish_without_navigation_is_never_confirmed"
 id = 10
 kind = "auto"
 title = "小红书点了发布按钮不等于发布成功：必须核实落地才报 published"
-why = "真机 2026-12-11 踩过：引导弹窗遮挡/点错左上角入口 tab，URL 仍停在 /publish/publish?from=tab_switch，旧代码却直接 published=true 误报成功。守卫钉死 classify_publish 判据：URL 没跳走、又无成功文案 = 未确认，绝不报成功；被踢回 login = 明确失败。受控变异验证过：把判据改回「点了就算成功」守卫当场红。"
+why = "真机 2026-12-11 踩过：引导弹窗遮挡/点错左上角入口 tab，URL 仍停在 /publish/publish?from=tab_switch，旧代码却直接 published=true 误报成功。守卫钉死 classify_publish 判据：URL 没跳走、又无成功文案 = 未确认，绝不报成功；被踢回 login = 明确失败。同日复盘又发现第二条假成功通道：点中同宿主的「暂存离开」也会跳离发布页，所以判据从「离开发布页就算成功」收紧为「必须有成功文案或落在 /success 页」，并加了 draft/note-manage 两个反例。受控变异验证过：把判据改回「点了就算成功」守卫当场红。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::labeled_publish_button_wins_and_save_button_is_never_clicked"
+id = 11
+kind = "auto"
+title = "小红书发布只能点「发布」按钮，绝不能点同宿主的「暂存离开」"
+why = "`<xhs-publish-btn>` 一个宿主里画了两个按钮（暂存离开/发布），点击按宿主内横坐标分区。旧实现按右侧比例阶梯盲点 0.60 → 若布局变动，这一下会存草稿并跳离发布页，再被旧判据当成「已发布」。守卫钉死 plan_publish_clicks 的优先级：落点文案含「发布」且不含暂存/草稿/保存才点，且只点一下；SAVE_LABEL_MARKERS 必须能识别「暂存离开」。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::covered_publish_button_is_reported_not_blind_clicked"
+id = 12
+kind = "auto"
+title = "发布按钮被遮挡时不得盲点：必须先命中检测，报出遮挡者"
+why = "真机踩过「图片可以编辑啦 → 我知道了」模态弹窗遮挡发布按钮，点击全落在弹窗上、发布根本没发生，而脚本仍报了成功（靠事后判据才补住）。改成点击前用 elementFromPoint 逐点查真实落点：落点不在宿主体内即为被遮挡，直接不点并把遮挡者文案报出来。思路取自 browser-use（MIT）的 _point()/covered 判定。"

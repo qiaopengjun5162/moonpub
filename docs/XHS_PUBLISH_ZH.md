@@ -19,7 +19,7 @@
 | 填正文 | 选择器 `div.tiptap.ProseMirror` 有效，中文走 CDP `Input.insertText` | 发布成功页正文可见 |
 | 引导弹窗 | 「图片可以编辑啦 → 我知道了」会**遮挡发布按钮**，必须先关 | 不关时点击被拦截、发布根本没发生 |
 | 点发布 | 发布按钮是空壳自定义元素 `<xhs-publish-btn>`，须按宿主 rect 点右侧 60%/70%/80% 比例点 | 宿主中心 50% 落在「暂存离开 / 发布」空隙；按文本匹配会误点左上角「发布笔记」入口 |
-| 发布判据 | URL 跳离 `/publish/publish` 才算成功 | `classify_publish()`：调用后落到 `/publish/success`，`receipt.published=true` |
+| 发布判据 | 必须拿到**正向证据**才报成功：成功文案，或落在 `/publish/success` | `classify_publish()`：真机两次落地均为 `/publish/success`，`receipt.published=true` |
 | 篇间冷却 | `--all` 逐篇发布，默认 90 秒、下限 30 秒 | `publish_interval_secs()`，`MOONPUB_XHS_INTERVAL_SECS` 可调但被 `max(30)` 夹住 |
 
 **已验证的只有 note-01（18 张）。** note-02（5 张）在当前工作区**没有任何截图或日志证据**，既不能算跑通，也不能算失败——按「未验证」处理。
@@ -34,6 +34,8 @@
 | 图片/封面观感 | 未发布验证 | 绿边已用 `--fit keep` 重生成，但没有重新发布后的肉眼确认 |
 | 长文通道 | 未实现 | 「写长文」是同一发布页的第三个 tab：`写长文` → `新的创作` → `一键排版` → `.template-card` → `下一步` |
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
+| 点选改为命中检测 | 代码已改成「先 `elementFromPoint` 看落点、再决定点哪」，「发布/暂存离开」按文案区分，被遮挡时**拒点并报遮挡者**，**未真机复验** | 上一次真机跑的还是旧的比例盲点版本。新增 4 个纯函数单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次）；真机待验 |
+| 发布判据收紧 | 代码已从「离开发布页即成功」收紧为「必须有成功文案或落在 `/success`」，**未真机复验** | 正例（`/publish/success`）来自真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
 
 ## 3. 命令速查
 
@@ -60,7 +62,9 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 | 标题框、正文框都找不到 | 页面停在「上传视频」tab | 不要改选择器；先确认 `select_image_tab()` 是否点中「上传图文」 |
 | 上传后一直等不到编辑态 | 图片格式/尺寸不被接受，或上传控件换了选择器 | 检查 `note-*/images/` 是否为 jpg/png/webp、尺寸是否 1080×1440 |
 | 报「登录完成」但随后 401 | 登录判据只看 URL 含域名，`/login` 页也含域名 | 必须用 `xhs_logged_in()`（域名匹配**且**路径不含 `/login`）；见 `invariants.toml` id=9 |
-| 点了发布但页面没跳走 | ①引导弹窗遮挡 ②点到左上角「发布笔记」入口 ③点中宿主中心 50% 空隙 | 先关弹窗；按 60/70/80% 比例点；`classify_publish()` 判 `Unconfirmed` 就**如实报未发布**，不要重试刷屏 |
+| 点了发布但页面没跳走 | ①引导弹窗遮挡 ②点到左上角「发布笔记」入口 ③点中宿主中心 50% 空隙 | 现在这三条都会在**点击前**被命中检测判出：被遮挡 → 打印「被「我知道了」遮挡，未点击」；空隙 → 不在候选计划里。仍没跳走时 `classify_publish()` 判 `Unconfirmed`，如实报未发布，不要重试刷屏 |
+| 点了发布、跳走了，但小红书里是草稿 | 点中同一宿主里的「暂存离开」按钮 | 判据要求正向证据（成功文案或 `/success`），跳到 draft / note-manage 一律 `Unconfirmed`；选点阶段已按文案排除「暂存/草稿/保存」 |
+| 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
 | 编辑器弹「不支持连续空行输入」 | 把 `\n` 当文本塞进 `insertText` | 段落用真实 Enter；正文里不得出现连续空行 |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 |
 
@@ -84,3 +88,4 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 - 本文件「已验证」一节的每一行都必须能指到证据（截图/日志路径或测试名）。新增条目先补证据。
 - 真机复验后，把结论从「未验证」搬到「已验证」，并写明日期与证据位置。
 - 引用外部项目只借**思路**：`op7418/guizang-social-card-skill` 是 AGPL-3.0，本项目 MIT，**不得复制其代码**；`xpzouying/xiaohongshu-mcp`、`BetaStreetOmnis/xhs_ai_publisher` 为 Apache-2.0，复用需保留声明。
+- `browser-use/browser-use`（MIT）只借了两条判据思路：**点之前先做命中检测**（`_point()` 的 `covered`）和**动作后比对页面前后状态**（`_change()`）。我们的 JS 与 Rust 实现都是自己写的，没有引入它的 Python 运行时，也不装它为依赖（见 `AGENTS.md` 红线）。

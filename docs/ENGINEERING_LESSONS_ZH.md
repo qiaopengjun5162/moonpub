@@ -1945,6 +1945,19 @@ warn，测试当场红——失败列表里仍能看到 `markdown_unreadable: wa
 
 **已验证 / 未验证的界线写在哪**：`docs/XHS_PUBLISH_ZH.md`。这份运行手册把「有截图为证」与「只是推测」分两节，并由 `xhs::tests::runbook_keeps_verified_and_unverified_apart` 锁住这两节不被合并——否则下一个会话会把猜测当事实引用，重复上面那次证据时序错误。截止 2026-12-11：只有 note-01（18 图）全程跑通；note-02 **无任何截图或日志**；真回车分段、段落空行、`#话题` 是否变可点、封面观感均未真机验证。
 
+## 从 browser-use 借两条判据：动作前后都要有「看见的能力」（2026-12-11）
+
+`browser-use/browser-use`（MIT，12.3 万★）是 Python + LLM 驱动的浏览器 agent，形态和 moonpub 完全不同（我们是确定性选择器 + Rust，不接大模型做决策）。因此**没有引入它的运行时，也不把它装成依赖**，只借了两条判据思路，落在 `src/xhs.rs`：
+
+1. **点之前先做命中检测**（它的 `_point()` / `covered`）：每个候选点用 `document.elementFromPoint(x,y)` 查出真实落点元素，判断它是否属于目标控件。落点不属于目标 = 被遮挡，此时**报出遮挡者并拒点**，而不是点完靠 URL 变化猜。我们之前踩的「引导弹窗遮挡」正是这一类：弹窗盖在按钮上，点击全落在弹窗上，发布根本没发生。现在这条在点击前就被判出。
+2. **动作之后比对页面前后状态**（它的 `_change()`：doc 身份 / URL / 节点数三项，输出 `navigated to X` / `page changed` / `no change`）：我们对应的是 `classify_publish()`，但更严格——不是「变了就算成功」，而是「必须有正向证据」。
+
+**顺带发现的真 bug（比借鉴本身更值钱）**：写「按文案排除暂存按钮」时，重新审视了旧判据 `left_publish = 离开 /publish/publish 就算成功`。同一宿主里的「暂存离开」也会跳离发布页 → 旧判据会把「存成草稿」报成「已发布」。这是比「点了没反应」更坏的一类错：用户以为发出去了、实际没有，还可能因为「没看到」再发一遍，变成重复内容。已收紧为「成功文案 or 落在 `/success`」，draft / note-manage 两个反例进单测。
+
+**可检验的结论：** 判据守卫做了**受控变异双向验证**——① 去掉文案过滤（按 `inside` 就近选点）→ `labeled_publish_button_wins_and_save_button_is_never_clicked` 变红；② 把 `inside` 恒置 true（忽略遮挡标志）→ `covered_publish_button_is_reported_not_blind_clicked` 变红。还原后 24 个 xhs 测试全绿。登记为 `invariants.toml` id=11/12。
+
+**一条通用经验：** 「有新想法」和「发现旧判据是错的」经常同时发生。这次真正被修掉的那个 bug（草稿当发布），不是借鉴来的，而是**为了写新判据去重读旧判据**时看出来的。移植别人的机制时，顺手把同一条链上自己的旧判据重读一遍，收益往往大于移植本身。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
