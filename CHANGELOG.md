@@ -2,6 +2,14 @@
 
 All notable changes to MoonPub.
 
+## [0.4.44](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.43...v0.4.44) (2026-12-11)
+
+
+### Bug Fixes
+
+* **cover:** decode covers by content, not by extension ([#305](https://github.com/qiaopengjun5162/moonpub/issues/305)) ([c6a2cb8](https://github.com/qiaopengjun5162/moonpub/commit/c6a2cb860e10f90ebebac6356d2e0181288f4411))
+* **xhs:** make "is this evidence still valid" a check, not a memory ([#309](https://github.com/qiaopengjun5162/moonpub/issues/309)) ([ff63e1d](https://github.com/qiaopengjun5162/moonpub/commit/ff63e1d9a279bb87588152d3a67832645a2b63ba))
+
 ## [0.4.43](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.42...v0.4.43) (2026-12-11)
 
 
