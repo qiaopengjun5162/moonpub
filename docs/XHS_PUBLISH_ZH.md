@@ -65,7 +65,7 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 | 点了发布但页面没跳走 | ①引导弹窗遮挡 ②点到左上角「发布笔记」入口 ③点中宿主中心 50% 空隙 | 现在这三条都会在**点击前**被命中检测判出：被遮挡 → 打印「被「我知道了」遮挡，未点击」；空隙 → 不在候选计划里。仍没跳走时 `classify_publish()` 判 `Unconfirmed`，如实报未发布，不要重试刷屏 |
 | 点了发布、跳走了，但小红书里是草稿 | 点中同一宿主里的「暂存离开」按钮 | 判据要求正向证据（成功文案或 `/success`），跳到 draft / note-manage 一律 `Unconfirmed`；选点阶段已按文案排除「暂存/草稿/保存」 |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
-| 编辑器弹「不支持连续空行输入」 | 把 `\n` 当文本塞进 `insertText` | 段落用真实 Enter；正文里不得出现连续空行 |
+| 编辑器弹「不支持连续空行输入」 | ①把 `\n` 当文本塞进 `insertText` ②正文里本来就有空行（含只由 `*` 组成的行 trim 后变空） | 输入用真回车；**解析侧**必须断掉空行：`parse_note_md` 丢空行/纯 `*` 行，性质测试 `xhs_body_never_has_consecutive_blank_lines` 锁死（`invariants.toml` id=13） |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 |
 
 ## 5. 发布前检查清单

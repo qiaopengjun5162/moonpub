@@ -15,7 +15,8 @@ use crate::html::escape;
 use crate::timefmt::{civil_from_days, civil_from_secs};
 use crate::wechat::{DIGEST_MAX_UNITS, bound_digest, digest_units};
 use crate::xhs::{
-    MAX_IMAGES, MAX_TITLE_UNITS, note_plan_passes, parse_note_md, title_len, xhs_logged_in,
+    MAX_IMAGES, MAX_TITLE_UNITS, PUBLISH_LABEL, SAVE_LABEL_MARKERS, note_plan_passes,
+    parse_note_md, plan_publish_clicks, title_len, xhs_logged_in,
 };
 
 /// 确定性 xorshift64：同样的种子跑出同样的用例，失败可原样复现。
@@ -474,4 +475,120 @@ fn xhs_gate_boundaries_are_exact() {
     assert!(!note_plan_passes(true, 1, "", &good_body));
     assert!(!note_plan_passes(true, 1, &good_title, &"文".repeat(1001)));
     assert!(!note_plan_passes(true, 1, &good_title, ""));
+}
+
+// ---------------------------------------------------------------------------
+// 不变量：小红书正文里绝不出现连续空行
+// ---------------------------------------------------------------------------
+
+/// 正文永远不含连续空行，也不含空行/首尾空白。
+///
+/// 这条对应真实故障：把 `\n` 当文本塞进编辑器会弹「不支持连续空行输入」，
+/// 而输入侧（`human_type` 用真回车）只是第二道闸——**第一道闸在解析**，
+/// 空行必须在 `parse_note_md` 就断掉，否则真回车敲出来的照样是连续空行。
+///
+/// 写这条测试时抓到一个真实漏洞：只由 `*` 组成的行（`**` 这类写空的加粗
+/// 标记）通过了「非空行」检查，却在 `trim_matches('*')` 之后变成空串，
+/// `join("\n")` 于是造出 `\n\n`。随机行序列能稳定命中它，肉眼审代码没有。
+#[test]
+fn xhs_body_never_has_consecutive_blank_lines() {
+    let mut rng = Rng::new(0xA551_0005);
+    for _ in 0..10_000 {
+        let mut lines: Vec<String> = Vec::new();
+        for _ in 0..(rng.below(10) + 1) {
+            let no_break = |rng: &mut Rng, n: usize| random_text(rng, n).replace(['\n', '\r'], "");
+            lines.push(match rng.below(7) {
+                0 => String::new(),                            // 真空行
+                1 => "   \t".to_owned(),                       // 纯空白行
+                2 => "*".repeat(rng.below(4) + 1),             // 纯星号行（`**` 这类）
+                3 => format!("**{}**", no_break(&mut rng, 6)), // 加粗行
+                4 => format!("![x](images/{:02}.jpg)", rng.below(20)),
+                5 => format!("#{}", no_break(&mut rng, 4)), // 话题行
+                _ => random_text(&mut rng, 12),
+            });
+        }
+        let md = lines.join("\n");
+        let (_, body) = parse_note_md(&md);
+        assert!(
+            !body.contains("\n\n"),
+            "正文出现连续空行（编辑器会弹「不支持连续空行输入」）: md={md:?} body={body:?}"
+        );
+        for line in body.lines() {
+            assert!(!line.trim().is_empty(), "正文出现空行: md={md:?}");
+            assert_eq!(line, line.trim(), "行首尾残留空白: {line:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 不变量：发布选点绝不落在「暂存离开」或被遮挡的位置
+// ---------------------------------------------------------------------------
+
+/// 随机命中检测网格下，选点计划永远满足三条：
+/// 1. 选中的点都在宿主内（被遮挡的点绝不被点）；
+/// 2. 选中的点文案都不含「暂存/草稿/保存」（点它就是存草稿）；
+/// 3. `verified` 的点文案含「发布」且不是宿主本身（空壳宿主的拼接文本不算）；
+/// 4. 有确定点就只点一下；全部被遮挡时必须给出空计划并报出遮挡者。
+///
+/// 这组性质把 `invariants.toml` id=11/12 的两条红线从「单测举例」升级成
+/// 「对任意构造的命中网格都成立」——单测只能覆盖我想到的布局，
+/// 平台换个宽度、多个元素就换了一套坐标。
+#[test]
+fn xhs_click_plan_never_picks_save_or_covered_points() {
+    let mut rng = Rng::new(0xA551_0006);
+    for _ in 0..5_000 {
+        let n = rng.below(6) + 1;
+        let mut points = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        let mut flags: Vec<(bool, bool)> = Vec::new();
+        for i in 0..n {
+            let label = match rng.below(5) {
+                0 => PUBLISH_LABEL.to_owned(),
+                1 => "暂存离开".to_owned(),
+                2 => SAVE_LABEL_MARKERS[rng.below(SAVE_LABEL_MARKERS.len())].to_owned(),
+                3 => String::new(),
+                _ => "发布笔记".to_owned(),
+            };
+            let inside = rng.below(4) != 0; // 约 1/4 被遮挡
+            let is_host = rng.below(3) == 0;
+            flags.push((inside, is_host));
+            labels.push(label.clone());
+            points.push(serde_json::json!({
+                "rx": 0.50 + 0.05 * i as f64,
+                "x": 1_000.0 + i as f64,
+                "y": 10.0,
+                "inside": inside,
+                "is_host": is_host,
+                "hit": {"tag": "span", "text": label},
+            }));
+        }
+        let probe =
+            serde_json::json!({"x": 0.0, "y": 0.0, "w": 100.0, "h": 40.0, "points": points});
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        for c in &plan {
+            let i = (c.x - 1_000.0) as usize;
+            assert!(i < labels.len(), "选中点无法映射回采样点: {}", c.x);
+            assert!(flags[i].0, "选中了被遮挡的点: {:?}", labels[i]);
+            assert!(
+                !SAVE_LABEL_MARKERS.iter().any(|m| labels[i].contains(m)),
+                "选中了暂存/草稿按钮: {:?}",
+                labels[i]
+            );
+            if c.verified {
+                assert!(
+                    labels[i].contains(PUBLISH_LABEL),
+                    "verified 点的文案不含「发布」: {:?}",
+                    labels[i]
+                );
+                assert!(!flags[i].1, "空壳宿主本身不能标为确定点");
+            }
+        }
+        if plan.iter().any(|c| c.verified) {
+            assert_eq!(plan.len(), 1, "拿到确定点后只应点一下: {plan:?}");
+        }
+        if flags.iter().all(|(inside, _)| !inside) {
+            assert!(plan.is_empty(), "全被遮挡却给出点击计划: {plan:?}");
+            assert!(blocker.is_some(), "全被遮挡却没报出遮挡者");
+        }
+    }
 }

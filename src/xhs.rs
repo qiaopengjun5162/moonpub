@@ -295,7 +295,15 @@ pub(crate) fn parse_note_md(text: &str) -> (String, String) {
             }
             continue;
         }
-        body.push(s.trim_matches('*').to_owned());
+        // 只由 `*` 组成的行（`**`、`***`，或写空的加粗标记）清完就是空串。
+        // 直接 push 会让 body.join("\n") 造出两个连续换行 —— 正是小红书编辑器
+        // 弹「不支持连续空行输入」的那条。空行必须在解析阶段就断掉，不能指望
+        // 输入侧（human_type）兜底。
+        let cleaned = s.trim_matches('*').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        body.push(cleaned.to_owned());
     }
     if !tags.is_empty() {
         body.push(tags.join(" "));
@@ -858,9 +866,9 @@ const PUBLISH_POINT_RATIOS: &[f64] = &[0.50, 0.60, 0.70, 0.80, 0.90];
 /// 文案不可读时（空壳自绘按钮）才用的盲点阶梯，顺序与真机验证一致。
 const PUBLISH_CLICK_RATIOS: &[f64] = &[0.60, 0.70, 0.80];
 /// 「发布」按钮文案；命中它的点才是**确定的**发布按钮。
-const PUBLISH_LABEL: &str = "发布";
+pub(crate) const PUBLISH_LABEL: &str = "发布";
 /// 同宿主内另一个按钮的文案标记：点中它只会存草稿，绝不能当发布。
-const SAVE_LABEL_MARKERS: &[&str] = &["暂存", "草稿", "保存"];
+pub(crate) const SAVE_LABEL_MARKERS: &[&str] = &["暂存", "草稿", "保存"];
 
 /// 一个候选点击点。`verified` = 落点元素的文案确认是「发布」。
 #[derive(Debug, Clone, PartialEq)]
@@ -930,12 +938,17 @@ pub(crate) fn plan_publish_clicks(
         );
     }
 
-    // 2) 文案不可读：按阶梯试，但只试真正落在宿主体内的点。
+    // 2) 文案不可读——只有**落点完全无文字**才走阶梯。有文字但不是「发布」的点
+    //    一律不点：那可能是同宿主的「暂存离开」，点下去是存草稿。
+    //    用 `text.is_empty()` 而不是 `is_host`：宿主有子按钮时 textContent 是两个
+    //    文案的拼接（「暂存离开发布」），那种落点正是 50% 处的空隙，点了没反应。
+    //    属性测试（`xhs_click_plan_never_picks_save_or_covered_points`）曾在这里
+    //    抓到过漏：阶梯不卡这个条件就会选中带文字的暂存按钮。
     let mut plan: Vec<PublishClick> = PUBLISH_CLICK_RATIOS
         .iter()
         .filter_map(|ratio| {
             hits.iter()
-                .find(|h| h.inside && (h.rx - ratio).abs() < 0.02)
+                .find(|h| h.inside && h.text.is_empty() && (h.rx - ratio).abs() < 0.02)
                 .map(|h| PublishClick {
                     x: h.x,
                     y: h.y,
@@ -1469,6 +1482,18 @@ mod tests {
         assert!(body.contains("#生活记录"), "话题被丢弃: {body}");
         // 话题统一收在正文最后一行。
         assert_eq!(body.lines().last(), Some("#夜拍 #生活记录"));
+    }
+
+    #[test]
+    fn parse_note_skips_lines_that_become_empty_after_stripping_bold_markers() {
+        // 真机弹的那条「不支持连续空行输入」的第一现场在这里，不在输入侧：
+        // 只由 `*` 组成的行通过了「非空行」检查，`trim_matches('*')` 之后变成空串，
+        // body.join("\n") 于是造出 `\n\n`。随机行序列（property_tests 里的
+        // xhs_body_never_has_consecutive_blank_lines）先命中了它。
+        let md = "# 标题\n第一段。\n**\n***\n第二段。\n";
+        let (_, body) = parse_note_md(md);
+        assert_eq!(body, "第一段。\n第二段。", "纯星号行必须整行丢掉: {body:?}");
+        assert!(!body.contains("\n\n"), "不得出现连续空行: {body:?}");
     }
 
     #[test]

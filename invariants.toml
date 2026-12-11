@@ -115,4 +115,20 @@ guard = "src/xhs.rs::covered_publish_button_is_reported_not_blind_clicked"
 id = 12
 kind = "auto"
 title = "发布按钮被遮挡时不得盲点：必须先命中检测，报出遮挡者"
-why = "真机踩过「图片可以编辑啦 → 我知道了」模态弹窗遮挡发布按钮，点击全落在弹窗上、发布根本没发生，而脚本仍报了成功（靠事后判据才补住）。改成点击前用 elementFromPoint 逐点查真实落点：落点不在宿主体内即为被遮挡，直接不点并把遮挡者文案报出来。思路取自 browser-use（MIT）的 _point()/covered 判定。"
+why = "真机踩过「图片可以编辑啦 → 我知道了」模态弹窗遮挡发布按钮，点击全落在弹窗上、发布根本没发生，而脚本仍报了成功（靠事后判据才补住）。改成点击前用 elementFromPoint 逐点查真实落点：落点不在宿主体内即为被遮挡，直接不点并把遮挡者文案报出来。思路取自 browser-use（MIT）的 _point()/covered 判定。另有一条对任意命中网格成立的性质测试 `xhs_click_plan_never_picks_save_or_covered_points` 兜底（见 id=14）。"
+
+[[invariant]]
+gate = "test"
+guard = "src/property_tests.rs::xhs_body_never_has_consecutive_blank_lines"
+id = 13
+kind = "auto"
+title = "小红书正文绝不出现连续空行（解析阶段就要断掉，不能靠输入侧兜底）"
+why = "真机弹过「不支持连续空行输入」，当时的修法是把换行改用真回车（输入侧）。但那只是第二道闸：正文里只要存在空行，真回车敲出来照样是连续空行。这条性质测试在解析侧钉死「任意行序列 → body 不含 \\n\\n、不含空行」。写它的当天就抓到一个真实漏洞：只由 `*` 组成的行（`**` 这类写空的加粗标记）通过了非空检查、在 trim_matches('*') 之后变空串，join 造出连续换行。守卫是随机行序列跑出来的，肉眼审代码没看出来。"
+
+[[invariant]]
+gate = "test"
+guard = "src/property_tests.rs::xhs_click_plan_never_picks_save_or_covered_points"
+id = 14
+kind = "auto"
+title = "任意命中网格下，发布选点都不点暂存按钮、不点被遮挡点、确定点只点一下"
+why = "id=11/12 是举例式单测，只覆盖我想到的布局。这条性质测试对随机构造的采样网格（落点文案/是否宿主内/is_host 三类随机组合）断言四条性质，其中「阶梯兜底不得选中带文字的暂存按钮」直接抓出了实现漏洞：兜底原本只卡 `inside`，会点中同宿主里带文字的「暂存离开」。改成「落点必须完全无文字」才允许走阶梯。"
