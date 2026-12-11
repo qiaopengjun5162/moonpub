@@ -170,9 +170,9 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
     // 按 900×383 横版、500×500 方图裁切后，底部确认按钮和左侧素材卡被切掉。
     // 这里复用 cover-safe-zone 的像素启发式，只读、不写预览图；warn 不硬拦。
     checks.push(match &cover {
-        Some(path) => match image::open(path) {
+        Some(path) => match crate::cover::decode_cover(path) {
             Ok(decoded) => {
-                let (_, _, verdicts) = crate::cover::inspect_image(&decoded.to_rgba8());
+                let (_, _, verdicts) = crate::cover::inspect_image(&decoded);
                 // 方图裁切是横版封面的常态：500×500 会从 900 宽里切掉左右各 200px，
                 // 任何把标题放中间的模板都会「损失」三成以上像素。只要横版和缩略图
                 // 没切到内容，方图这点损失不该天天报警——否则 19 篇里 8 篇都 warn，
