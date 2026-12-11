@@ -14,7 +14,9 @@
 use crate::html::escape;
 use crate::timefmt::{civil_from_days, civil_from_secs};
 use crate::wechat::{DIGEST_MAX_UNITS, bound_digest, digest_units};
-use crate::xhs::{MAX_IMAGES, note_plan_passes, parse_note_md, xhs_logged_in};
+use crate::xhs::{
+    MAX_IMAGES, MAX_TITLE_UNITS, note_plan_passes, parse_note_md, title_len, xhs_logged_in,
+};
 
 /// 确定性 xorshift64：同样的种子跑出同样的用例，失败可原样复现。
 struct Rng(u64);
@@ -424,13 +426,18 @@ fn xhs_gate_pass_implies_all_limits_hold() {
     for _ in 0..20_000 {
         let check = rng.below(2) == 0;
         let images = rng.below(22); // 0..21，覆盖 18 上限两侧
-        let title = random_text(&mut rng, 26); // 可能超过 20 字符
+        let title = random_text(&mut rng, 26); // 可能超过标题预算
         let body = random_text(&mut rng, 1_020); // 可能超过 1000 字符
         if note_plan_passes(check, images, &title, &body) {
             assert!(check, "check 未通过却被判通过");
             assert!((1..=MAX_IMAGES).contains(&images), "图片数越界: {images}");
-            let tl = title.chars().count();
-            assert!((1..=20).contains(&tl), "标题长度越界: {tl}");
+            // 标题用平台尺子（ASCII 记 0.5 字）量，不是 chars().count()。
+            let tl = title_len(&title);
+            assert!(
+                (1..=MAX_TITLE_UNITS).contains(&tl),
+                "标题长度越界: {tl} 字（{} 个字符）",
+                title.chars().count()
+            );
             let bl = body.chars().count();
             assert!((1..=1000).contains(&bl), "正文长度越界: {bl}");
         }
@@ -441,8 +448,10 @@ fn xhs_gate_pass_implies_all_limits_hold() {
 /// 单靠 soundness 抓不到「阈值被放宽到 19 图 / 21 字」这种改法。
 #[test]
 fn xhs_gate_boundaries_are_exact() {
-    let good_title = "a".repeat(20);
+    // 标题按平台预算（20 字）卡：20 个汉字正好用满，21 个必须拒。
+    let good_title = "月".repeat(MAX_TITLE_UNITS);
     let good_body = "文".repeat(1000);
+    assert_eq!(title_len(&good_title), MAX_TITLE_UNITS);
     assert!(note_plan_passes(true, 1, &good_title, &good_body));
     assert!(note_plan_passes(true, MAX_IMAGES, &good_title, &good_body));
     assert!(!note_plan_passes(false, 1, &good_title, &good_body));
@@ -453,7 +462,15 @@ fn xhs_gate_boundaries_are_exact() {
         &good_title,
         &good_body
     ));
-    assert!(!note_plan_passes(true, 1, &"a".repeat(21), &good_body));
+    // 半角字符记 0.5 字：40 个字母 = 20 字（放行），41 个 = 21 字（拒）。
+    assert!(note_plan_passes(true, 1, &"a".repeat(40), &good_body));
+    assert!(!note_plan_passes(true, 1, &"a".repeat(41), &good_body));
+    assert!(!note_plan_passes(
+        true,
+        1,
+        &"月".repeat(MAX_TITLE_UNITS + 1),
+        &good_body
+    ));
     assert!(!note_plan_passes(true, 1, "", &good_body));
     assert!(!note_plan_passes(true, 1, &good_title, &"文".repeat(1001)));
     assert!(!note_plan_passes(true, 1, &good_title, ""));

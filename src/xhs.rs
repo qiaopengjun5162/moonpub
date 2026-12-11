@@ -41,6 +41,9 @@ const XHS_CREATOR: &str = "https://creator.xiaohongshu.com/";
 const XHS_PUBLISH: &str = "https://creator.xiaohongshu.com/publish/publish";
 pub(crate) const MAX_IMAGES: usize = 18;
 
+/// 小红书标题的计长上限。注意单位不是「字符数」，见 [`title_len`]。
+pub(crate) const MAX_TITLE_UNITS: usize = 20;
+
 // 发布页选择器：对齐 xpzouying/xiaohongshu-mcp 真机探测结果（2026-11），
 // 按优先级排列；前端改版时只需改这里。AI 初筛 + 社区真机验证，非本仓库实测。
 /// 图片上传 input：首选带 class 的隐藏输入，退回通用 file input。
@@ -477,6 +480,25 @@ pub(crate) fn xhs_logged_in(url: &str) -> bool {
     url.contains("creator.xiaohongshu.com") && !url.to_ascii_lowercase().contains("/login")
 }
 
+/// 小红书标题的计长方式：**非 ASCII 记 2、ASCII 记 1，字节数折半向上取整**。
+///
+/// 等价于「中文 1 字、英文/数字/半角符号 0.5 字」，上限 20。直接数 `chars()` 会
+/// 对中英混排偏严：`"a".repeat(30)` 数出来 30 字被拒，而平台实际只记 15 字、
+/// 允许发。反过来纯中文时两者一致，所以这个偏差只有「浪费预算」一种后果，
+/// 从不会误放超长标题——但既然要按平台的尺子，就按准的来。
+///
+/// 语义对齐 `xiaohongshu-mcp` 的 `pkg/xhsutil/title.go::CalcTitleLength`
+/// （Apache-2.0，仅借鉴规则，实现为独立 Rust 版本）：先按 UTF-16 码元判
+/// 「>127 记 2」，再 `(n+1)/2`。用 UTF-16 而不是 `char` 是为了让 emoji 这类
+/// 非 BMP 字符也占 2 个字（每个代理对 4 字节 → 2 字），与平台一致。
+pub(crate) fn title_len(text: &str) -> usize {
+    let bytes: usize = text
+        .encode_utf16()
+        .map(|unit| if unit > 127 { 2 } else { 1 })
+        .sum();
+    bytes.div_ceil(2)
+}
+
 /// 合规包门禁的纯判定：与文件系统、网络、浏览器完全无关。
 ///
 /// `plan_package` 把「读目录 → 数图片 → 解析 note」的结果喂进来，属性测试则
@@ -489,7 +511,7 @@ pub(crate) fn note_plan_passes(
     body: &str,
 ) -> bool {
     let count_ok = image_count > 0 && image_count <= MAX_IMAGES;
-    let title_ok = !title.is_empty() && title.chars().count() <= 20;
+    let title_ok = !title.is_empty() && title_len(title) <= MAX_TITLE_UNITS;
     let body_ok = !body.is_empty() && body.chars().count() <= 1000;
     check_passed && count_ok && title_ok && body_ok
 }
@@ -1249,13 +1271,14 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
 mod tests {
     use super::{
         CONTENT_SELECTORS, EDITOR_READY_SELECTOR, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS,
-        KEY_DELAY_MIN_MS, MAX_IMAGES, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS,
-        NotePlan, ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS, PUBLISH_SUCCESS_TEXTS,
-        PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, PublishOutcome,
-        TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish, dismiss_onboarding_js,
-        fill_field, find_and_human_click, is_pause_punct, open_browser, parse_note_md,
-        probe_script, probe_verdict, publish_button_js, publish_interval_secs, publish_state_js,
-        select_image_tab_js, upload_images, xhs_logged_in,
+        KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS,
+        MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS,
+        PUBLISH_SUCCESS_TEXTS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit,
+        PublishOutcome, TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish,
+        dismiss_onboarding_js, fill_field, find_and_human_click, is_pause_punct, note_plan_passes,
+        open_browser, parse_note_md, probe_script, probe_verdict, publish_button_js,
+        publish_interval_secs, publish_state_js, select_image_tab_js, title_len, upload_images,
+        xhs_logged_in,
     };
     use crate::cdp;
 
@@ -1314,6 +1337,47 @@ mod tests {
     #[test]
     fn image_limit_is_eighteen() {
         assert_eq!(MAX_IMAGES, 18);
+    }
+
+    #[test]
+    fn title_len_weights_ascii_at_half_a_character() {
+        // 纯中文：一字一字，与 chars().count() 一致。
+        assert_eq!(title_len("月"), 1);
+        assert_eq!(title_len(&"月".repeat(MAX_TITLE_UNITS)), MAX_TITLE_UNITS);
+        // 纯 ASCII：两个字符才记 1 字，所以 2×预算 个字母正好用满。
+        assert_eq!(title_len(&"a".repeat(MAX_TITLE_UNITS * 2)), MAX_TITLE_UNITS);
+        assert_eq!(
+            title_len(&"a".repeat(MAX_TITLE_UNITS * 2 + 1)),
+            MAX_TITLE_UNITS + 1
+        );
+        // 中英混排：10 汉字 + 20 半角 = 10 + 10 = 20。
+        assert_eq!(
+            title_len(&format!("{}abcdabcdabcdabcdabcd", "月".repeat(10))),
+            20
+        );
+        // 空串不为负、也不被当成合法标题（空由 note_plan_passes 单独拒）。
+        assert_eq!(title_len(""), 0);
+    }
+
+    #[test]
+    fn title_len_counts_non_bmp_as_two_characters() {
+        // emoji 是代理对：2 个 UTF-16 码元、各 4 字节 → 记 2 字，与平台一致。
+        assert_eq!(title_len("🌙"), 2);
+        assert_eq!(title_len("🇨🇳"), 4);
+    }
+
+    #[test]
+    fn gate_uses_platform_title_budget_not_char_count() {
+        // 30 个字母：数 chars 会误拒（30 > 20），按平台尺子只记 15 字，应当放行。
+        let ascii30 = "a".repeat(30);
+        assert_eq!(ascii30.chars().count(), 30);
+        assert_eq!(title_len(&ascii30), 15);
+        assert!(note_plan_passes(true, 3, &ascii30, "正文"));
+        // 边界仍然精确：21 个汉字必须拒。
+        assert!(note_plan_passes(true, 3, &"月".repeat(20), "正文"));
+        assert!(!note_plan_passes(true, 3, &"月".repeat(21), "正文"));
+        // 41 个字母 = 21 字，必须拒。
+        assert!(!note_plan_passes(true, 3, &"a".repeat(41), "正文"));
     }
 
     #[test]
