@@ -2,6 +2,19 @@
 
 All notable changes to MoonPub.
 
+## [0.4.46](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.45...v0.4.46) (2026-12-12)
+
+
+### Features
+
+* **xhs:** let xhs-package accept human-written copy, still guarded ([#323](https://github.com/qiaopengjun5162/moonpub/issues/323)) ([606abd5](https://github.com/qiaopengjun5162/moonpub/commit/606abd50b390471061759c780669c5cc97510036))
+
+
+### Refactoring
+
+* **invariants:** move invariant checker into Rust bin ([#322](https://github.com/qiaopengjun5162/moonpub/issues/322)) ([8ab12fe](https://github.com/qiaopengjun5162/moonpub/commit/8ab12fe6c4fc43fe494300e96d4ca58e5e8a8afb))
+* **xhs:** move evidence freshness checker into Rust bin ([#320](https://github.com/qiaopengjun5162/moonpub/issues/320)) ([d77ea4f](https://github.com/qiaopengjun5162/moonpub/commit/d77ea4f3fc89177064490c32b5a1289059b77d4a))
+
 ## [0.4.45](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.44...v0.4.45) (2026-12-12)
 
 
