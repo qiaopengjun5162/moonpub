@@ -133,11 +133,35 @@ pub(crate) fn load_all_samples(path: &Path) -> Result<Vec<TrendSample>, AppError
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(content
+    let samples: Vec<TrendSample> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(TrendSample::from_json_line)
-        .collect())
+        .collect();
+
+    // 同一条热点会被反复抓取：定时任务重跑、手动重试、或同一标题出现在多个来源页。
+    // analyze / suggest 都从这里取样本排 top-N，不去重就会让同一条占掉多个坑位，
+    // 把真正不同的选题挤出榜单。抓取端 extract_from_html 只在同一页内按 title 去重，
+    // 跨抓取的去重只能在读视图做——写入端去重会挡掉「互动数随时间上涨的重跑更新」，
+    // 那些历史值是真实数据，不该丢。
+    //
+    // key 用 (platform, title)：与抓取端的 title 判据一致，同时不让不同平台互相挤压
+    // （消费端虽有 platform filter，键上带上更稳妥）。重复时「位置取首次、内容取最新」：
+    // 位置稳定可读，而 jsonl 是 append-only，后写的互动数更接近当前值。
+    // HashMap 只用来查索引、从不迭代，所以输出顺序完全由正序扫描决定，不会随机化。
+    let mut positions: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut deduped: Vec<TrendSample> = Vec::with_capacity(samples.len());
+    for s in samples {
+        let key = (s.platform.clone(), s.title.clone());
+        if let Some(&idx) = positions.get(&key) {
+            deduped[idx] = s; // 首次位置不变，内容换成最新那条
+        } else {
+            positions.insert(key, deduped.len());
+            deduped.push(s);
+        }
+    }
+    Ok(deduped)
 }
 
 pub(crate) fn trend_store_path(articles_dir: &Path) -> PathBuf {
@@ -356,5 +380,68 @@ mod tests {
         assert!(out.contains("collects=4"));
         assert!(out.contains("comments=2"));
         assert!(out.contains("https://x.com"));
+    }
+
+    // ── load_all_samples：读视图去重的契约 ──────────────────────────
+    fn write_lines(lines: &[TrendSample]) -> std::path::PathBuf {
+        // 测试并行跑，路径必须唯一：只按 lines.len() 命名会让两个 3 行样本的用例互踩。
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("moonpub-radar-dedup-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trends.jsonl");
+        let text = lines
+            .iter()
+            .map(|s| s.to_json_line())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{text}\n")).unwrap();
+        path
+    }
+
+    #[test]
+    fn load_all_samples_dedupes_same_platform_title_keeping_latest() {
+        let mut old = sample();
+        old.likes = Some(10);
+        let mut new = sample(); // 同一 (platform, title)，互动数上涨
+        new.likes = Some(100);
+        let path = write_lines(&[old, new]);
+
+        let got = load_all_samples(&path).unwrap();
+        assert_eq!(got.len(), 1, "同一条热点重复入库应只留一条");
+        assert_eq!(got[0].likes, Some(100), "应保留最后写入（互动数最新）那条");
+    }
+
+    #[test]
+    fn load_all_samples_keeps_distinct_titles_and_distinct_platforms() {
+        let a = sample();
+        let mut b = sample();
+        b.title = "另一条完全不同的选题".into();
+        let mut c = sample();
+        c.platform = "wechat".into(); // 同标题不同平台
+        let path = write_lines(&[a, b, c]);
+
+        let got = load_all_samples(&path).unwrap();
+        assert_eq!(got.len(), 3, "不同标题、不同平台不应被误合并");
+    }
+
+    /// 顺序守卫：去重后仍保持原始相对顺序（旧样本在前、新样本在后）。
+    /// 防止将来有人用 HashSet 直接 collect 导致榜单顺序随机。
+    #[test]
+    fn load_all_samples_dedup_preserves_original_order() {
+        let mut a = sample();
+        a.title = "甲".into();
+        let mut b = sample();
+        b.title = "乙".into();
+        let mut c = sample();
+        c.title = "甲".into(); // 与 a 重复，但带着更新的 likes
+        c.likes = Some(50);
+        let path = write_lines(&[a, b, c]);
+
+        let got = load_all_samples(&path).unwrap();
+        let titles: Vec<_> = got.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, vec!["甲", "乙"]);
+        assert_eq!(got[0].likes, Some(50), "保留的「甲」应是最新那条");
     }
 }
