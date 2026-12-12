@@ -12,8 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// 扫描时跳过的目录：构建产物、依赖、VCS 元数据，以及本地记忆库
-/// （`.workbuddy/memory` 的历史记录会合法地引用旧版本链接）。
-const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", ".workbuddy"];
+/// （`.workbuddy/memory` 与 `.qoder/repowiki` 都会摘录项目文档，历史记录里
+/// 合法地引用旧版本链接；两者都是 IDE / agent 的本地产物，CI 里也不存在）。
+const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", ".workbuddy", ".qoder"];
 
 /// 历史快照文档：它们的职责就是记录**当时**的版本事实，写死版本号是正确的。
 /// 新增白名单必须写清为什么这份文档不能跟着版本走。
