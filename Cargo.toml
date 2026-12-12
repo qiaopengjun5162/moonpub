@@ -15,6 +15,11 @@ base64 = "0.22"
 blake3 = "1"
 chromiumoxide = "0.9.1"
 fs2 = "0.4"
+# Set fixture mtimes in the xhs-evidence checker's selftest. std::fs::set_times
+# is stable only in 1.99, above this crate's 1.88 MSRV; filetime covers 1.88.
+# The alternative — shelling out to `touch -t` — is the cross-platform trap
+# (GNU vs BSD date/stat dialects) this checker exists to remove.
+filetime = "0.2"
 futures = "0.3.32"
 # Article-image preprocessing: WeChat only accepts jpg/png (<=1 MB), so SVG
 # diagrams (Mermaid, charts) must be rasterized and oversized photos re-encoded.
