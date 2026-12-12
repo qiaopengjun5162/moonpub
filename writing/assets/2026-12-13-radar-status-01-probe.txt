@@ -1,0 +1,28 @@
+=== tl1  https://tl1.com/
+scraped 0 samples from https://tl1.com/ (HTTP 403)
+  note: HTTP 403 通常是被反爬或挑战页拦住，不等于站点没有内容
+  tip: try --url to specify a direct search page
+
+=== xbangdan  https://xbangdan.com/
+scraped 0 samples from https://xbangdan.com/ (HTTP 403)
+  note: HTTP 403 通常是被反爬或挑战页拦住，不等于站点没有内容
+  tip: try --url to specify a direct search page
+
+=== newsnow  https://newsnow.busiyi.world/
+scraped 0 samples from https://newsnow.busiyi.world/ (HTTP 200)
+  tip: try --url to specify a direct search page
+
+=== aihot  https://aihot.news/
+scraped 8 samples → /Users/qiaopengjun/Code/Rust/moonpub/target/status-probe/.moonpub/trends.jsonl
+  · OpenAI 11 月几乎全部季度目标未达成，仍瞄准 2027 上半年 IPO
+  · OpenAI 发布 GPT-6.3 Astra：单任务成本大幅降低，新增 24 小时持久推理与原生音视频
+  · PostHog 披露遭链式攻击事件，329 个第三方 AI 提供商密钥泄露
+  · OpenAI 发布 GPT-6.3 Astra，实测原生音视频感知与24小时持续模式
+  · Thinking Machines Lab 开源 Inkling 2 Mini Base 基础模型
+
+=== 落盘样本里有没有把状态码当标题 ===
+0
+0
+      16
+=== 主工作区是否被污染 ===
+clean

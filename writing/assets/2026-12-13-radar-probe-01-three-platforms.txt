@@ -1,0 +1,32 @@
+=== aihot (rc=0, samples=8)
+  · OpenAI 11 月几乎全部季度目标未达成，仍瞄准 2027 上半年 IPO
+  · OpenAI 发布 GPT-6.3 Astra：单任务成本大幅降低，新增 24 小时持久推理与原生音视频
+  · PostHog 披露遭链式攻击事件，329 个第三方 AI 提供商密钥泄露
+  · OpenAI 发布 GPT-6.3 Astra，实测原生音视频感知与24小时持续模式
+  · Thinking Machines Lab 开源 Inkling 2 Mini Base 基础模型
+  · Artificial Analysis 评测 GPT-6.3 Astra：智能指数仅次于 Claude Fable 5.2，单任务成
+  · OpenAI 发布旗舰模型 GPT-6.3 Astra
+  · OpenAI 发布 GPT-6.3 Astra 系统卡：评估为生化能力 High 门槛
+=== github-trending (rc=0, samples=8)
+  · mksglu / context-mode
+  · zed-industries / gpui
+  · langbot-app / LangBot
+  · BaaRai / ARTEX
+  · PathOfBuildingCommunity / PathOfBuilding-PoE2
+  · cloudflare / security-audit-skill
+  · koala73 / worldmonitor
+  · CopilotKit / OpenBot
+=== google-trends (rc=0, samples=8)
+  · devils vs bruins
+  · canadiens vs blue jackets
+  · georgia tech vs florida
+  · unc vs georgetown
+  · ucf vs indiana
+  · wisconsin vs villanova
+  · ferris state football
+  · brooks xc nationals 2026
+=== 主工作区是否被污染 ===
+clean（主工作区没有 .moonpub/trends.jsonl）
+=== 样本落点 ===
+total 24
+-rw-r--r--@ 1 qiaopengjun  staff  8882 Dec 13 01:26 trends.jsonl

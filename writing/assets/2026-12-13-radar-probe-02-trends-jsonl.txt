@@ -1,0 +1,28 @@
+# radar scrape 探针落盘样本（target/radar-probe3/.moonpub/trends.jsonl）
+# 两次运行共 48 条，按 (platform, title) 去重后 24 条
+# 复算：bash writing/assets/2026-12-13-radar-probe-00-script.sh
+
+aihot            len= 39  OpenAI 11 月几乎全部季度目标未达成，仍瞄准 2027 上半年 IPO
+aihot            len= 52  OpenAI 发布 GPT-6.3 Astra：单任务成本大幅降低，新增 24 小时持久推理与原生音视频
+aihot            len= 37  PostHog 披露遭链式攻击事件，329 个第三方 AI 提供商密钥泄露
+aihot            len= 42  OpenAI 发布 GPT-6.3 Astra，实测原生音视频感知与24小时持续模式
+aihot            len= 49  Thinking Machines Lab 开源 Inkling 2 Mini Base 基础模型
+aihot            len= 73  Artificial Analysis 评测 GPT-6.3 Astra：智能指数仅次于 Claude Fable 5.2，单任务成本约低 4 倍
+aihot            len= 27  OpenAI 发布旗舰模型 GPT-6.3 Astra
+aihot            len= 43  OpenAI 发布 GPT-6.3 Astra 系统卡：评估为生化能力 High 门槛
+github-trending  len= 21  mksglu / context-mode
+github-trending  len= 21  zed-industries / gpui
+github-trending  len= 21  langbot-app / LangBot
+github-trending  len= 14  BaaRai / ARTEX
+github-trending  len= 45  PathOfBuildingCommunity / PathOfBuilding-PoE2
+github-trending  len= 33  cloudflare / security-audit-skill
+github-trending  len= 22  koala73 / worldmonitor
+github-trending  len= 20  CopilotKit / OpenBot
+google-trends    len= 16  devils vs bruins
+google-trends    len= 25  canadiens vs blue jackets
+google-trends    len= 23  georgia tech vs florida
+google-trends    len= 17  unc vs georgetown
+google-trends    len= 14  ucf vs indiana
+google-trends    len= 22  wisconsin vs villanova
+google-trends    len= 21  ferris state football
+google-trends    len= 24  brooks xc nationals 2026

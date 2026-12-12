@@ -435,6 +435,41 @@ value fails with `invalid csv: line N: invalid unsigned integer in '<column>' co
 and imports nothing at all — earlier rows are not written before the error, so a
 retry cannot duplicate them and engagement data is never silently dropped.
 
+`radar scrape` picks its entry point from `--platform`; the registered platforms are:
+
+| `--platform` | Entry point | Kind | Notes |
+| --- | --- | --- | --- |
+| `wechat` / `微信` | Sogou WeChat search | keyword search | `--keyword` goes into the query string |
+| `xiaohongshu` / `xhs` / `小红书` | Xiaohongshu search page | keyword search | `--keyword` goes into the query string |
+| `aihot` | `https://aihot.news/` | ranking list | fixed URL |
+| `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
+| `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
+
+List-style platforms have no keyword search page and their URL is fixed: `--keyword` is still
+required, but it only labels the samples written to `trends.jsonl` (`radar analyze` / `suggest`
+group by it). An unregistered platform name falls back to the Sogou URL, so pass `--url` instead
+of guessing a platform name.
+
+`aihot` / `github-trending` / `google-trends` were each verified with the real binary: 8 samples
+each, all real titles (`aihot` trending headlines, `github-trending` `owner / repo` pairs,
+`google-trends` daily search terms). Sites that yielded no usable titles and are therefore **not**
+registered (with the HTTP status and HTML structure measured on 2026-12-13):
+
+- tophub.today: 200, 3137 `<a>` tags, the first dozens are the site's own product navigation
+- NewsNow: 200 but only 1.2 KB with zero `<h2>` / `<h3>` / `<a>` — a client-rendered shell
+- tl1.com: 403 "访问校验" (access verification) page
+- xbangdan.com / xfeed.ai: 403 Cloudflare "Just a moment..." challenge page
+- BlueV: 200, but what comes out is UI copy such as `01 / COLOR`; the viral list is not in the HTML text
+- SoPilot: 200, `script`=65, ranking data is client-rendered, only board titles come out
+- XHunt: 200, `script`=224, extraction yields one concatenated string of rank + name + handle + post + score
+- TikTok Creative Center: 200, extraction yields navigation and advertiser names
+
+Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a
+zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (HTTP 403)` plus
+`note: HTTP 403 通常是被反爬或挑战页拦住，不等于站点没有内容`. "0 samples" may mean "blocked", not
+"the site has nothing". Reaching these sites needs dedicated selectors or a real browser
+(`playwright-cli`); the generic `<h2>` / `<h3>` / `<a>` heuristics cannot.
+
 bili subcommand signatures:
 
 ```

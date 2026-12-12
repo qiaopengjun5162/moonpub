@@ -359,6 +359,39 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 填错会报 `invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入
 （不会先写入前面的行再报错），互动数据不会被静默丢掉。
 
+`radar scrape` 的 `--platform` 决定抓取入口，当前登记的平台：
+
+| `--platform` | 入口 | 类型 | 备注 |
+| --- | --- | --- | --- |
+| `wechat` / `微信` | 搜狗微信搜索 | 关键词搜索 | `--keyword` 拼进查询串 |
+| `xiaohongshu` / `xhs` / `小红书` | 小红书搜索页 | 关键词搜索 | `--keyword` 拼进查询串 |
+| `aihot` | `https://aihot.news/` | 榜单 | URL 固定 |
+| `github-trending` / `github` | `https://github.com/trending` | 榜单 | 标题形如 `owner / repo` |
+| `google-trends` / `gtrends` | 每日热搜 RSS | RSS | 默认 `geo=US`；`geo=CN` 返回 400，换地区用 `--url` |
+
+榜单型平台没有关键词搜索页，URL 固定：`--keyword` 仍是必填参数，但只作为样本标签写进
+`trends.jsonl`（`radar analyze` / `suggest` 按它分组）。未登记的平台名会落到搜狗兜底 URL，
+所以与其猜平台名，不如直接给 `--url`。
+
+`aihot` / `github-trending` / `google-trends` 三个平台都用真实二进制验过：各抓 8 条，全部是
+真实标题（`aihot` 是热点标题、`github-trending` 是 `owner / repo`、`google-trends` 是每日
+热搜词）。实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
+与 HTML 结构）：
+
+- 今日热榜 tophub.today：200，3137 个 `<a>`，前几十个全是站点自家产品导航
+- NewsNow：200 但只有 1.2 KB、零个 `<h2>` / `<h3>` / `<a>`，纯前端渲染空壳
+- 推楼1号 tl1.com：403「访问校验」页
+- X榜单 xbangdan.com / xfeed.ai：403 Cloudflare「Just a moment...」挑战页
+- BlueV：200，但抽出来是「01 / COLOR」这类 UI 文案，爆文列表不在 HTML 文本里
+- SoPilot：200，`script`=65，榜单数据客户端渲染，只抽到榜单标题
+- XHunt：200，`script`=224，抽出的是「排名 + 昵称 + handle + 正文 + 分数」拼接串
+- TikTok Creative Center：200，抽到的是导航与广告主名
+
+注意：`scrape` 遇到 403 或反爬挑战页**不会报错**（curl 退出码仍是 0），但 0 样本时会把 HTTP 状态码
+带出来：`scraped 0 samples from <url> (HTTP 403)` + `note: HTTP 403 通常是被反爬或挑战页拦住，不等于
+站点没有内容`。「0 条」可能是被反爬拦住，不等于站点没有内容。要接上面这些站得先写专用选择器或改用
+真实浏览器（`playwright-cli`），通用 `<h2>` / `<h3>` / `<a>` 启发式抽不出来。
+
 bili 子命令签名：
 
 ```
