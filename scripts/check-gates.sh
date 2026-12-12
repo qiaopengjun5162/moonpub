@@ -10,10 +10,16 @@
 # 具体有效性由各门禁的 --selftest / 工具性质保证（见 gates.toml 的 why）。
 #
 # 用法：
+# 除了 check 链的双向对账，本脚本还锁定 fast 与 check 的关系（图里 V1 规则包的
+# 「单命令验收入口」）：fast 必须是 check 的真子集、必须含 test+invariants
+# （防止快速档退化成「只查格式就报绿」的假安全感），且每道门禁用 gates.toml 的
+# tier 字段声明属于 fast 还是 full-only。三者构成闭环，任一方漂移即红。
+#
+# 用法：
 #   ./scripts/check-gates.sh              # 检查本仓库
 #   ./scripts/check-gates.sh --selftest   # 合成仓库自测，证明检查器会红
 #   ./scripts/check-gates.sh --root DIR   # 指定仓库根（自测用）
-# 退出码：0 = 对账一致；1 = 有门禁没登记 / 登记不存在 / 覆盖方式不自洽；2 = 输入缺失或格式变了。
+# 退出码：0 = 对账一致；1 = 有门禁没登记 / 登记不存在 / 覆盖方式不自洽 / fast 链漂移；2 = 输入缺失或格式变了。
 set -euo pipefail
 
 exec python3 - "$@" <<'PY'
@@ -23,8 +29,11 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-KNOWN_KEYS = {"name", "coverage", "script", "why"}
+KNOWN_KEYS = {"name", "coverage", "script", "why", "tier"}
 COVERAGES = {"selftest", "tool", "runner", "manual"}
+# tier 默认值是 fast；只有显式标 full 的门禁才被排除在快速档之外。
+# 目前唯一的全量专属门禁是 deny：它查 Cargo.lock 的依赖漏洞/许可证，改 src 永远不改变结论。
+TIERS = {"fast", "full"}
 
 
 class BadInput(Exception):
@@ -47,13 +56,14 @@ def load_gates(root: Path):
     return items
 
 
-def check_deps(root: Path) -> list[str]:
-    """从 Justfile 取 `check:` 的直接依赖 recipe 名。"""
+def check_deps(root: Path) -> tuple[list[str], list[str], set[str]]:
+    """从 Justfile 取 `check:` 与 `fast:` 的直接依赖 recipe 名。"""
     justfile = root / "Justfile"
     if not justfile.is_file():
         raise BadInput(f"找不到 {justfile}")
     recipes: set[str] = set()
     deps: list[str] = []
+    fast: list[str] = []
     for line in justfile.read_text(encoding="utf-8").splitlines():
         m = re.match(r"^([a-z][a-z0-9_-]*):(?:\s+(.*))?$", line)
         if not m:
@@ -62,15 +72,19 @@ def check_deps(root: Path) -> list[str]:
         recipes.add(name)
         if name == "check":
             deps = tail.split() if tail else []
+        elif name == "fast":
+            fast = tail.split() if tail else []
     if not deps:
         raise BadInput("Justfile 的 `check:` 没有依赖，无从对账")
-    return deps, recipes
+    if not fast:
+        raise BadInput("Justfile 的 `fast:` 没有依赖，快速档无从对账")
+    return deps, fast, recipes
 
 
 def check(root: Path) -> list[str]:
     problems: list[str] = []
     gates = load_gates(root)
-    deps, recipes = check_deps(root)
+    deps, fast_deps, recipes = check_deps(root)
 
     names = [it.get("name") for it in gates]
     # 名字必须是非空字符串、唯一
@@ -90,6 +104,34 @@ def check(root: Path) -> list[str]:
         problems.append(f"`just check` 依赖 `{d}` 没有在 gates.toml 登记覆盖方式")
     for g in sorted(gate_set - dep_set):
         problems.append(f"gates.toml 登记了 `{g}`，但它不在 `just check` 依赖里")
+
+    # ---- fast vs check 关系锁定 ----
+    fast_set = set(fast_deps)
+    # fast 里出现 check 没有的 recipe：快速档凭空多出一道门禁，check 反而漏了。
+    for d in sorted(fast_set - dep_set):
+        problems.append(f"`just fast` 依赖 `{d}`，但它不在 `just check` 依赖里")
+    # fast 必须含这两道：没有 test 就发现不了行为回归，没有 invariants 就发现不了红线漂移。
+    # 这两条把「快速档」钉在真验收上，而不是只查格式的假绿。
+    for must in ("test", "invariants"):
+        if must not in fast_set:
+            problems.append(f"`just fast` 缺少必需门禁 `{must}`（快速档不许退化成只查格式）")
+    # tier 与 fast 成员双向一致：标了 fast 的必须在 fast 链，标了 full 的必须不在。
+    for it in gates:
+        name = it.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        tier = it.get("tier", "fast")
+        if tier not in TIERS:
+            problems.append(f"gate `{name}` tier={tier!r} 非法，须是 {sorted(TIERS)}")
+            continue
+        in_fast = name in fast_set
+        if tier == "fast" and not in_fast:
+            problems.append(f"gate `{name}` 标 tier=fast，但不在 `just fast` 依赖里")
+        if tier == "full" and in_fast:
+            problems.append(f"gate `{name}` 标 tier=full（全量专属），却出现在 `just fast` 依赖里")
+    # fast 必须是真子集：若与 check 相等，全量档就失去意义（没有任何门禁是 full）。
+    if fast_set == dep_set:
+        problems.append("`just fast` 与 `just check` 依赖完全相同，全量档失去意义；至少一道门禁应标 tier=full")
 
     for it in gates:
         name = it.get("name", "?")
@@ -126,8 +168,11 @@ def make_repo(root: Path, mutate) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "Justfile").write_text(
         "fmt:\n    echo fmt\nclippy:\n    echo clippy\n"
+        "test:\n    cargo nextest\n"
+        "deny:\n    cargo deny check\n"
         "invariants:\n    ./scripts/check-invariants.sh\n"
-        "check: fmt clippy invariants\n",
+        "fast: fmt clippy test invariants\n"
+        "check: fmt clippy test deny invariants\n",
         encoding="utf-8",
     )
     (root / "scripts").mkdir(exist_ok=True)
@@ -137,6 +182,8 @@ def make_repo(root: Path, mutate) -> None:
     gates = [
         '[[gate]]\nname = "fmt"\ncoverage = "tool"\nwhy = "cargo fmt --check 天然对坏输入红"',
         '[[gate]]\nname = "clippy"\ncoverage = "tool"\nwhy = "-D warnings 对任意警告红"',
+        '[[gate]]\nname = "test"\ncoverage = "runner"\nwhy = "nextest 断言失败即红"',
+        '[[gate]]\nname = "deny"\ncoverage = "tool"\ntier = "full"\nwhy = "cargo deny check 依赖违规即失败，改 src 不改变结论故只进全量"',
         '[[gate]]\nname = "invariants"\ncoverage = "selftest"\nscript = "scripts/check-invariants.sh"\nwhy = "check-invariants --selftest 合成破坏全拒"',
     ]
     (root / "gates.toml").write_text("\n\n".join(gates) + "\n", encoding="utf-8")
@@ -164,6 +211,18 @@ def selftest() -> int:
                 'name = "fmt"\ncoverage = "tool"', 'name = "fmt"\ncoverage = "tool"\nscript = "scripts/check-invariants.sh"', 1), encoding="utf-8"), True),
         ("why 太短", lambda r: (r / "gates.toml").write_text(
             (r / "gates.toml").read_text().replace('why = "cargo fmt --check 天然对坏输入红"', 'why = "x"', 1), encoding="utf-8"), True),
+        ("fast 少了 test（退化成只查格式）", lambda r: (r / "Justfile").write_text(
+            (r / "Justfile").read_text().replace("fast: fmt clippy test invariants", "fast: fmt clippy invariants"), encoding="utf-8"), True),
+        ("fast 少了 invariants", lambda r: (r / "Justfile").write_text(
+            (r / "Justfile").read_text().replace("fast: fmt clippy test invariants", "fast: fmt clippy test"), encoding="utf-8"), True),
+        ("fast 混入 check 没有的门禁", lambda r: (r / "Justfile").write_text(
+            (r / "Justfile").read_text().replace("fast: fmt clippy test invariants", "fast: fmt clippy test invariants ghost"), encoding="utf-8"), True),
+        ("full 门禁被塞进 fast", lambda r: (r / "Justfile").write_text(
+            (r / "Justfile").read_text().replace("fast: fmt clippy test invariants", "fast: fmt clippy test deny invariants"), encoding="utf-8"), True),
+        ("deny 改标 fast（导致 fast==check）", lambda r: (r / "gates.toml").write_text(
+            (r / "gates.toml").read_text().replace('name = "deny"\ncoverage = "tool"\ntier = "full"', 'name = "deny"\ncoverage = "tool"', 1), encoding="utf-8"), True),
+        ("tier 值非法", lambda r: (r / "gates.toml").write_text(
+            (r / "gates.toml").read_text().replace('tier = "full"', 'tier = "bogus"', 1), encoding="utf-8"), True),
     ]
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:

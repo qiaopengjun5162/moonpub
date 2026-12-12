@@ -16,6 +16,12 @@
 #   tool      编译器/格式化/依赖审计工具本身：-D warnings / --check / deny 天然对坏输入红
 #   runner    测试运行器（nextest）：测试失败即非零退出，负向由断言本身保证
 #   manual    无法机器判定，写明理由；manual 数量有上限，防止整张表退化成借口
+#
+# tier 取值（默认 fast，可省略）：
+#   fast      进 `just fast` 快速验收档。改完 src 本地想立刻知道有没有搞坏就跑它。
+#   full      只在 `just check` 全量档跑。仅用于「改 src 永不影响结论」的门禁，
+#             当前只有 deny（查 Cargo.lock 漏洞/许可证）。check-gates.sh 会锁定
+#             fast 是 check 的真子集、必须含 test+invariants、tier 与两链成员一致。
 
 [[gate]]
 coverage = "tool"
@@ -40,7 +46,8 @@ why = "cargo nextest run：任一测试断言失败即非零退出；负向由�
 [[gate]]
 coverage = "tool"
 name = "deny"
-why = "cargo deny check：依赖策略违规即失败"
+tier = "full"
+why = "cargo deny check：依赖策略违规即失败。只查 Cargo.lock，改 src 永不影响结论，故仅进全量档；fast 跳过它省时间"
 
 [[gate]]
 coverage = "tool"
