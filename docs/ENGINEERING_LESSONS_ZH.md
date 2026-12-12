@@ -2048,6 +2048,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **文章角度：** 「昨天成功今天崩」最容易被归因为代码退步，实际变的可能只是输入路径——所以对照实验（同一张图换三个目录）比读 diff 更快定位。另一层：「崩溃后不返回也不报错」这种失败形态，没有超时就会把唯一的现场证据一起吃掉——诊断能力也是可靠性的一部分，不是可选的日志级别。
 
+## 2026-12-12 文档声称了一个不存在的守卫：名字像的那个测试守的是另一件事
+
+**现象：** `docs/XHS_PUBLISH_ZH.md` 的维护约定写着「『已验证』每一行都必须能指到证据，**这条由 `runbook_rows_point_at_evidence` 测试守着**」。查证：仓库里没有这个名字的测试。更容易踩的是下一步——`src/xhs.rs` 里确实有个名字很像的 `verified_rows_point_at_evidence_and_state_freshness`，很容易看了就以为「哦有守卫」。但它守的是另一组东西：每张表列数一致、提到截图的行必须写 `publish-log/`、§1 必须点名 `scripts/xhs-evidence.sh` 并给出 STALE/FRESH 结论。**它不检查证据单元格有没有内容** —— 空着只要列数对就过。名字像 + 确实存在 = 最容易误判的组合。
+
+**根因：** 文档里的「由 X 守着」是**声明**，不是约束；声明和约束之间的缝只有被机器逐条对齐过才补得上（`invariants.toml` 文件头自己就写着这句话）。而那两个守卫都没进登记表：既存的那个从未登记，不存在的那个只活在文档里。结果是：一条纪律看起来被守住了，实际没有，于是可以放心地把没验证过的东西搬进「已验证」。
+
+**修复：** 新增 `tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence`：扫 §1 里表头含「证据」的表格，逐行要求有截图 / 日志 / 源码路径 / `模块::符号` 引用或明写「无截图」；反引号里只有状态值（如 `cdp_events=[]`）不算证据，必须写产生它的那份产物。登记为 `invariants.toml` id=16；同时把一直存在却未登记的 `src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness` 补登为 id=17。手册 §7 改成如实写明两个守卫各自管什么、不管什么。
+
+**防复发：** 守卫自带两个自检：`the_evidence_scan_rejects_rows_that_point_at_nothing`（证明它会红，不是恒真空壳）和 `only_tables_with_an_evidence_column_are_checked`（证明表头识别没退化）；扫不到行直接报错（`rows.len() >= 10`），因为「扫不到行」等于「没有违规」。新建当天它就当场抓出两行：证据单元格里只有 `cdp_events=[]`、以及一行完全没写证据引用。
+
+**证据：** 1537 tests passed / 1 skipped；`./scripts/check-invariants.sh` → 17 条（auto 16 / manual 1，上限 2）；fmt / 严格 Clippy / `taplo fmt --check` / `lint-docs` 全清。
+
+**可迁移的部分：** 声称有门禁比没有门禁更糟——没有门禁时人会去查，声称有门禁时人就不查了。而「名字很像的另一个测试」比「完全没有」更危险：它足以让人停止追问。核对守卫时要比对**它断言的是什么**，不是它的名字。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

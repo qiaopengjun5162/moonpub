@@ -76,17 +76,17 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 ### 1.4 2026-12-12 真机重跑：当前实现在新包上跑通（FRESH）
 
 包：`writing/photos-2026-select/20250807/xhs`，单篇 note-01「云隙银河」，1 张 `01.jpg`（89,661 字节）；`compliance.json` 的 `overall_passed=true`、`all_exif_gps_stripped=true`、`image_fit="keep"`、`time_source="文件时间（非拍摄时间）"`。
-实现：HEAD `af00640`（只改 `src/xhs.rs`）。判据：`./scripts/xhs-evidence.sh check --package <该包>` → **FRESH**（`note-01.png` 2026-12-12T20:55:43 ≥ 代码改动 2026-12-12T20:54:52）；`published` → `PUBLISHED: note-01`。
+实现：HEAD `af00640`（只改 `src/xhs.rs`）。判据：`./scripts/xhs-evidence.sh check --package <该包>` → **FRESH**（`publish-log/note-01.png` 2026-12-12T20:55:43 ≥ 代码改动 2026-12-12T20:54:52）；`published` → `PUBLISHED: note-01`。
 
 | 验证项 | 结果 | 证据 |
 | --- | --- | --- |
-| trusted 坐标点击切「上传图文」 | 通过 | `note-01.immediate.json` 的 `tabs`：`上传图文` 有 3 个同名 span，其中一个被 translate 到 @(-9710,-9910) 视口外；`image_tab_click_js` 按「坐标为正 + 面积最大」挑中 @(385,84) 那个 |
-| 图片 input 按 accept 标记（不误塞视频 input） | 通过 | `note-01.immediate.json` 的 `file_inputs`：`accept=".jpg,.jpeg,.png,.webp"`、`marked=true`、`file_count=1`、`file_names=["00-01.jpg"]`、`in_shadow=false` |
-| 上传后进图文编辑态 | 通过 | `note-01.watch.json`：`editor_hit=true` @655ms、`lost_at_ms=null`、`cdp_events=[]`；现场截图 `note-01.uploaded.png` |
-| 上传路径不再引发渲染进程崩溃 | 通过 | 同一次运行 `cdp_events=[]`；崩溃根因与对照实验见 §4 |
-| 填标题 / 正文 / 点发布 | 通过 | `note-01.png` |
-| 发布判据（正向证据） | 通过 | `note-01.png`：居中「发布成功」+ 绿色对勾 +「4 秒后将返回发布页」，URL 落在 `/publish/success` |
-| 台账写入 + 第二次执行被拒 | 通过 | 再跑一次同一条命令：被台账拦下、返回非零、**未打开发布页** |
+| trusted 坐标点击切「上传图文」 | 通过 | `publish-log/note-01.immediate.json` 的 `tabs`：`上传图文` 有 3 个同名 span，其中一个被 translate 到 @(-9710,-9910) 视口外；`image_tab_click_js` 按「坐标为正 + 面积最大」挑中 @(385,84) 那个 |
+| 图片 input 按 accept 标记（不误塞视频 input） | 通过 | `publish-log/note-01.immediate.json` 的 `file_inputs`：`accept=".jpg,.jpeg,.png,.webp"`、`marked=true`、`file_count=1`、`file_names=["00-01.jpg"]`、`in_shadow=false` |
+| 上传后进图文编辑态 | 通过 | `publish-log/note-01.watch.json`：`editor_hit=true` @655ms、`lost_at_ms=null`、`cdp_events=[]`；现场截图 `publish-log/note-01.uploaded.png` |
+| 上传路径不再引发渲染进程崩溃 | 通过 | `publish-log/note-01.watch.json` 的 `cdp_events=[]`（崩溃那轮同名字段里是 `ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` + `targetCrashed`）；根因与对照实验见 §4 |
+| 填标题 / 正文 / 点发布 | 通过 | `publish-log/note-01.png` |
+| 发布判据（正向证据） | 通过 | `publish-log/note-01.png`：居中「发布成功」+ 绿色对勾 +「4 秒后将返回发布页」，URL 落在 `/publish/success` |
+| 台账写入 + 第二次执行被拒 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 里有 note-01 的指纹条目；再跑一次同一条命令：被台账拦下、返回非零、**未打开发布页** |
 
 **这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、长文通道、标题真实计长 —— 仍在 §2。
 
@@ -178,7 +178,9 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 
 ## 7. 维护约定
 
-- 本文件「已验证」一节的每一行都必须能指到证据（截图文件名 / 日志路径 / 测试名），没有证据的写「无截图」。**注意：这条目前没有自动化守卫** —— 旧版这里写着「由 `runbook_rows_point_at_evidence` 测试守着」，但仓库里并不存在这个测试（`tests/`、`src/`、`scripts/` 都没有这个符号），属于声称了不存在的门禁。要么补上测试，要么别再声称有守卫。
+- 本文件「已验证」一节的每一行都必须能指到证据（截图文件名 / 日志路径 / 测试名），没有证据的写「无截图」。这条由 `tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence` 守着（`invariants.toml` id=16）：表头含「证据」的表格逐行扫，扫不到行会直接报错（防恒真），并自带 `the_evidence_scan_rejects_rows_that_point_at_nothing` 自检证明它会红。
+  - **历史**：2026-12-12 之前这一行写的是「由 `runbook_rows_point_at_evidence` 测试守着」，但仓库里没有这个名字的测试。实际存在的是 `src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness`（id=17），它守的是另一组东西：§1 必须点名 `scripts/xhs-evidence.sh`、必须给出 STALE/FRESH 结论、表格列数一致、提到截图的行必须写 `publish-log/`。**它不守「每行都指得到证据」** —— 名字像，但证据单元格空着只要列数对就过。所以那句话把一个不存在的守卫当成了已实现；现在补上的才是它真正承诺的东西。
+  - 边界：两者都只管「写得对不对」，管不了「指的东西新不新」—— 后者看 `xhs-evidence check`（见下一条）。
 - `publish-log/` 产物约定：`<note>.png` 是**唯一**算发布证据的截图（`xhs-evidence check` 只认这个名字）；`<note>.uploaded.png` 是进编辑态现场；`<note>.immediate.json` 是上传后立刻抓的 file input / 选择器命中快照；`<note>.watch.json` 是等编辑态期间的采样 + CDP 事件；`<note>.diag.json` 为 `null` 说明 dump 根本没跑到（崩溃或超时）。
 - **证据 FRESH 期间不要动 `src/xhs*.rs`**：`check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻让它变 STALE，而刷新只能靠再真发一次。
 - **证据是否过期不靠人看时间戳**：跑 `./scripts/xhs-evidence.sh check --package <目录>`。它比较截图 mtime 与 `src/xhs.rs` 最后一次提交，截图更老就 exit 1 并列出之后的改动。2026-12-11 那个「拿修复前截图当修复后证据」的错，就是因为这条判定当时只存在于人脑里。

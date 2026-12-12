@@ -141,3 +141,19 @@ id = 15
 kind = "auto"
 title = "小红书发布必须有台账：同一份内容不许发两遍，24 小时额度用尽即拒发"
 why = "真机 2026-12-11 的事故不是代码逻辑错，而是同一批命令跑了两遍，note-01 在账号里出现了两次——「发过没有」这个事实只存在于账号侧，代码里没有任何地方记得，所以命令重跑必然重复发。台账 `~/.config/moonpub/xhs-publish-ledger.json` 用「标题+正文+每张图的文件名与字节数」的 blake3 指纹去重，再加滚动 24 小时配额（默认 2 篇，`MOONPUB_XHS_DAILY_CAP` 可调、下限 1），**只记 `published=true`** 的成功发布（判据「未确认」不记，否则人工核实后该补发的一条就永远发不出去）。性质测试钉两条：没记过的指纹只能因额度被拦（拒绝必须有证据，否则全新内容会被永久误拒）；记过一次的指纹无条件被拦（这就是「跑两遍不会重复发」的形式化说法）。全篇被拦时命令返回非零错误，而不是「成功」。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence"
+id = 16
+kind = "auto"
+title = "小红书运行手册「已验证」每行必须指得到证据（不许把未验证项写成已跑通）"
+why = "2026-12-12 查证：手册写着「由 runbook_rows_point_at_evidence 测试守着」，但仓库里没有这个名字的测试；实际存在的是 src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness（id=17），它守的是列数一致 / 截图必须写 publish-log/ / §1 必须点名新鲜度判据并给结论，**不守「每行都指得到证据」** —— 证据单元格空着只要列数对就过。声称有门禁比没有门禁更糟：它让人以为那条纪律已被机器守住，于是放心地把没验证过的东西搬进「已验证」。新守卫扫 §1 里表头含「证据」的表格，逐行要求有截图 / 日志 / 源码路径 / `模块::符号` 引用或明写「无截图」；扫不到行直接报错（防解析退化成恒真），并自带 the_evidence_scan_rejects_rows_that_point_at_nothing 自检证明它会红。边界：只证明「每行写了证据引用」，证明不了「那个证据真的支持这一行」—— 那是 xhs-evidence check 的事。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness"
+id = 17
+kind = "auto"
+title = "小红书运行手册 §1 结构：列数一致、截图必须写 publish-log/、必须点名新鲜度判据并给结论"
+why = "2026-12-11 的错是把修复前的截图当修复后的证据。这条守卫管的是手册**结构**：每张表列数一致（少一列就是漏了证据单元格）、提到截图的行必须写 `publish-log/`（裸文件名会把「放错目录」藏起来）、§1 必须点名 `scripts/xhs-evidence.sh` 并给出 STALE/FRESH 结论（新鲜度规则不能只活在某个人脑子里）。它用 `include_str!` 把手册编进二进制，不依赖仓库外的证据目录。2026-12-12 补登记：它一直存在却没进这张表，而 id=16 才是「每行都指得到证据」那条真正缺失的守卫。"
