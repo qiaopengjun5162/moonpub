@@ -54,9 +54,23 @@ USAGE
 }
 
 mtime_of() {
-  # 跨平台取 epoch 秒：macOS 用 -f %m，GNU 用 -c %Y。
-  if stat -f %m "$1" 2>/dev/null; then return 0; fi
-  stat -c %Y "$1" 2>/dev/null
+  # 跨平台取 epoch 秒。**顺序很重要**：GNU 的 `stat -f %m` 不是取修改时间，
+  # 而是打印文件系统信息（多于一行的文本），且退出码是 0。第一版先试 BSD 写法，
+  # 结果这台 Mac 上全绿、Ubuntu runner 上把「File: … Blocks: …」当成时间戳，
+  # `[ "$t" -ge "$code_time" ]` 直接报 integer expected。
+  # 所以先试 GNU 的 -c %Y，只在它不是纯数字时才回退 BSD 的 -f %m。
+  local t
+  t="$(stat -c %Y "$1" 2>/dev/null || true)"
+  case "$t" in
+    '' | *[!0-9]*) t="$(stat -f %m "$1" 2>/dev/null || true)" ;;
+  esac
+  case "$t" in
+    '' | *[!0-9]*)
+      echo "无法读取 mtime: $1（得到: $t）" >&2
+      return 1
+      ;;
+  esac
+  printf '%s' "$t"
 }
 
 fmt_time() {
@@ -248,6 +262,17 @@ selftest() {
   mk_pkg "$p" note-01 note-02
   mk_shot "$p/publish-log/note-01.png" "$new_stamp"
   mk_shot "$p/publish-log/note-02.png" "$new_stamp"
+  # 显式钉住跨平台读时间这件事本身：上一版在 macOS 绿、Ubuntu 红，
+  # 因为 GNU stat 的 -f 语义完全不同。断言「读出来必须是纯数字」。
+  local mt=""
+  mt="$(mtime_of "$p/publish-log/note-01.png")" || true
+  case "$mt" in
+    '' | *[!0-9]*)
+      printf '  ✗ mtime_of 必须返回 epoch 纯数字，实际得到: %s\n' "$mt"
+      fail=$((fail + 1))
+      ;;
+    *) printf '  ✓ mtime_of 返回纯数字 (%s)\n' "$mt" ;;
+  esac
   run_case "两篇都新鲜" 0 "FRESH" "$p" publish-log
 
   # 2) 一篇过期 → STALE，且必须点名那一篇（不能只说「有过期」）
