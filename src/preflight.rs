@@ -155,7 +155,7 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
     });
 
     // 封面缺失时微信会拿正文第一张图当封面——这正是线上文章封面难看的根因。
-    // `moonpub cover --screenshot` 产出的 <slug>.cover.png 存在才算过。
+    // `<slug>.cover.{png,jpg,jpeg}` 任一存在才算过（`cover_image_path` 的清单）。
     let cover = crate::cover::cover_image_path(bundle.markdown_path());
     checks.push(PreflightCheck {
         id: "cover",
@@ -635,10 +635,16 @@ fn find_orphan_images(
             continue;
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        // 工具自己生成的图不算孤儿：`.cover.png` 是封面，`.cover-gallery.png` 是
-        // `cover-gallery` 给作者挑风格看的拼图。正文永远不会引用它们，不跳过的话
-        // 每跑一次 `cover-gallery` 就会让下一次 `preflight` 多一条自己造出来的警告。
-        if name == format!("{slug}.cover.png") || name == format!("{slug}.cover-gallery.png") {
+        // 工具自己生成的图不算孤儿：`<slug>.cover.{png,jpg,jpeg}` 是封面，
+        // `<slug>.cover-gallery.png` 是 `cover-gallery` 给作者挑风格看的拼图。
+        // 正文永远不会引用它们，不跳过的话每跑一次 `cover-gallery` 就会让下一次
+        // `preflight` 多一条自己造出来的警告。封面扩展名走 `cover::COVER_EXTENSIONS`
+        // 同一份清单：只认 png 的话，`ship` 下载远程封面落盘的 `.cover.jpg` 会被
+        // 当成孤儿图误报一遍（2026-12-13 实测）。
+        let is_cover = crate::cover::COVER_EXTENSIONS
+            .iter()
+            .any(|ext| name == format!("{slug}.cover.{ext}"));
+        if is_cover || name == format!("{slug}.cover-gallery.png") {
             continue;
         }
         if referenced.iter().any(|r| r == &path) {
@@ -1167,6 +1173,40 @@ mod tests {
         assert!(
             !report.checks.iter().any(|c| c.id == "orphan_images"),
             "the contact sheet is a tool artifact, not an unreferenced article image: {:?}",
+            report.checks
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `<slug>.cover.jpg` 同样是封面，不是孤儿图。
+    ///
+    /// 只认 png 时，`ship` 下载远程封面落盘的 jpg 会被报成「正文没引用的图」，
+    /// 而它恰恰是这篇文章的封面。
+    #[test]
+    fn jpg_cover_is_not_an_orphan_image() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-jpg-cover")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: \"标题\"\ndigest: 摘要\n---\n\n# 标题\n\n正文\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.cover.jpg"), "jpg-bytes")?;
+
+        let report = preflight_article(&root, &article)?;
+
+        assert!(
+            !report.checks.iter().any(|c| c.id == "orphan_images"),
+            "a .cover.jpg is the article's cover, not an orphan: {:?}",
+            report.checks
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id == "cover" && c.status == "pass"),
+            "cover_image_path 已经认 jpg，cover 检查不该 warn：{:?}",
             report.checks
         );
 

@@ -2074,6 +2074,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 声称有门禁比没有门禁更糟——没有门禁时人会去查，声称有门禁时人就不查了。而「名字很像的另一个测试」比「完全没有」更危险：它足以让人停止追问。核对守卫时要比对**它断言的是什么**，不是它的名字。
 
+## 2026-12-13 封面扩展名清单只认 png：静默失败被报成 40007 invalid media_id
+
+**现象：** 一篇照片文章用 `<slug>.cover.jpg` 作封面、frontmatter 不写 `cover:` 时，`moonpub update-draft` 报 `errcode=40007 invalid media_id`。报错指向 media_id，但 media_id 是对的（`moonpub list-drafts` 拿到的长串）。同一篇文章只要在 frontmatter 里显式写上 `cover: index.cover.jpg` 就成功。
+
+**根因：** 两条路径的封面扩展名清单不一致。`src/cover/mod.rs` 的 `cover_image_path` 按 `COVER_EXTENSIONS = ["png","jpg","jpeg"]` 找第一张存在的封面，而 `src/render.rs::resolve_cover_thumb` 的「frontmatter 无 cover」回退分支写死 `{slug}.cover.png`。`.cover.jpg` 于是走到 `if !generated.exists() { return Ok(None) }` —— **静默返回 None**，draft.json 完全不带 `thumb_media_id`，微信直接 40007。`src/preflight.rs::find_orphan_images` 是同源缺陷：只跳过 `{slug}.cover.png`，`.cover.jpg` 会被报成孤儿图。`ship` 下载远程封面时按 Content-Type / 魔数落盘，本来就会写出 `.cover.jpg`，所以这条路径不是边角。
+
+**修复：** 两处都改成引用同一份 `crate::cover::COVER_EXTENSIONS`：回退分支按偏好顺序取第一张存在的文件，`preflight` 用 `.any()` 匹配文件名。清单仍只有一份，新增格式不会只在一条路径上生效（`COVER_EXTENSIONS` 的注释本来就写着「清单只此一份，两个消费者都引用它」，这次是把两个漏掉的消费者补上）。
+
+**防复发：** 三条新测试钉住：`render::tests::resolve_cover_thumb_falls_back_to_a_generated_cover_jpg`（jpg 必须能解析）、`resolve_cover_thumb_prefers_png_when_both_extensions_exist`（按清单顺序而不是创建顺序：jpg 先落盘也要取 png）、`preflight::tests::jpg_cover_is_not_an_orphan_image`。第一条是这次的关键——写死 png 时它拿到的是 `None` 而不是报错，**静默失败只有测试能钉住**，靠跑命令只能看到下游的 40007。
+
+**证据：** 2026-12-13 复现：一篇用 `<slug>.cover.jpg` 作封面的照片文章（本地 `output/`，未提交），frontmatter 无 `cover:` 时 `update-draft` 报 40007，加 `cover: index.cover.jpg` 后成功。修复后 `cargo nextest run --all-features` → **1659 passed / 1 skipped**；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清。
+
+**可迁移的部分：** 「找不到就返回 None」和「找不到就报错」是两种失败形态，混用时外部只能看到下游的报错，而报错文本指向的是一个完全正确的字段（media_id）。排查这类问题时先问一句：这个调用有没有可能静默返回空？再看报错本身。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
