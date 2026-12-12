@@ -322,13 +322,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "xhs-package",
         group: Group::Publish,
-        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--tags a|b] [--fit keep|fill|pad] [--max-images N]",
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]",
         summary: "Build a compliance-checked Xiaohongshu package from a photo archive (local only)",
         notes: &[
             "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",
             "Accepts jpg/jpeg/png/webp input and transcodes every image to jpg (the only format the publish side reads). EXIF/GPS is stripped; --fit keep (default) scales within 1080x1440 without padding, fill crops, pad adds a solid matte.",
             "Hard guards at build time: note copy dates must come from index.md caption facts; topic tags are validated (default tags are generic ones; pass --tags for judgement calls); forbidden words and >20-char titles fail the checks.",
             "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
+            "--copy-file <note.txt> replaces the body paragraph with human-written copy. The title and topic tags still come from --titles/--tags, and the copy still passes the same date/forbidden-word guards (a made-up date is rejected).",
         ],
     },
     CommandSpec {

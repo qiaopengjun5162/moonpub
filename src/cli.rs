@@ -549,6 +549,7 @@ pub enum Command {
         article: Option<String>,
         titles: Option<String>,
         title_base: String,
+        copy_file: Option<String>,
         tags: Option<String>,
         fit: String,
         max_images: usize,
@@ -1373,12 +1374,13 @@ fn parse_command(
         "xhs-package" => {
             let (src, tokens) = path_and_flags_with_values(
                 rest,
-                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb]",
+                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb]",
                 &[
                     "--out",
                     "--article",
                     "--titles",
                     "--title-base",
+                    "--copy-file",
                     "--tags",
                     "--fit",
                     "--max-images",
@@ -1389,6 +1391,7 @@ fn parse_command(
             let mut article = None;
             let mut titles = None;
             let mut title_base = "照片".to_owned();
+            let mut copy_file = None;
             let mut tags = None;
             let mut fit = "keep".to_owned();
             let mut max_images = "18".to_owned();
@@ -1405,6 +1408,7 @@ fn parse_command(
                     "--article" => article = Some(flag_value(&mut extra, "--article")?),
                     "--titles" => titles = Some(flag_value(&mut extra, "--titles")?),
                     "--title-base" => title_base = flag_value(&mut extra, "--title-base")?,
+                    "--copy-file" => copy_file = Some(flag_value(&mut extra, "--copy-file")?),
                     "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
                     "--fit" => fit = flag_value(&mut extra, "--fit")?,
                     "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
@@ -1423,6 +1427,7 @@ fn parse_command(
                 article,
                 titles,
                 title_base,
+                copy_file,
                 tags,
                 fit,
                 max_images,
@@ -2330,6 +2335,7 @@ mod tests {
                 article: None,
                 titles: None,
                 title_base: "照片".to_owned(),
+                copy_file: None,
                 tags: None,
                 fit: "keep".to_owned(),
                 max_images: 18,
