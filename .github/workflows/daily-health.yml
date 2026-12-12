@@ -25,7 +25,7 @@ jobs:
   supply-chain:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -40,7 +40,7 @@ jobs:
       #      生效过。既然每日巡检的意义就是「用今天的公告检查今天的代码」，
       #      数据库就该每次现拉：一两秒，换来巡检真的在检今天。
       - name: Cache cargo-deny binary
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin
           key: cargo-deny-0.22.2-${{ runner.os }}
@@ -52,7 +52,7 @@ jobs:
   articles:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -81,7 +81,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: health-report
           path: health.json

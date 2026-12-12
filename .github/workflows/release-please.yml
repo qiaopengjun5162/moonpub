@@ -22,7 +22,7 @@ jobs:
     # 几十上百行是假，关掉即可。宁可每次手动关一个空 PR，也不能让发版卡死。
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: .release-please-config.json

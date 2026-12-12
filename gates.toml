@@ -51,4 +51,16 @@ why = "typos 扫描到拼写错误即失败"
 coverage = "selftest"
 name = "invariants"
 script = "scripts/check-invariants.sh"
-why = "check-invariants.sh --selftest 用合成仓库证明 9 种破坏全被拒；另有真实受控变异验证"
+why = "check-invariants.sh --selftest 用合成仓库逐项证明各破坏形态全被拒（场景数由脚本自己打印，不在这写死——写死的数字是最先过期的那种声明）；另有真实受控变异验证"
+
+[[gate]]
+coverage = "selftest"
+name = "ci-actions"
+script = "scripts/check-actions.sh"
+why = "check-actions.sh --selftest 用合成 workflow 证明：已知 action 回退旧版本、新 action 未登记、没有 uses: 三种情况全被拒；清单里的每个版本都核对过 action.yml 的 runs.using=node24，或确认 composite 无嵌套 action"
+
+[[gate]]
+coverage = "selftest"
+name = "xhs-evidence-selftest"
+script = "scripts/xhs-evidence.sh"
+why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒：某篇没截图、只有 diag 过程截图、截图早于代码、没有 publish-log；判据落在每一篇上，不落在「最新那张」上"

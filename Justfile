@@ -30,12 +30,21 @@ typos:
 invariants:
     ./scripts/check-invariants.sh
 
+# GitHub Actions 版本门禁（防止 action 回退到 Node 20 或新增未核对的 action）
+ci-actions:
+    ./scripts/check-actions.sh
+
+# 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）
+# 真正的核对 `./scripts/xhs-evidence.sh check --package <合规包>` 在仓库外，属发布前第 0 步
+xhs-evidence-selftest:
+    ./scripts/xhs-evidence.sh selftest
+
 # 安装到本地
 install:
     cargo install --path . --quiet
 
 # CI 完整检查
-check: fmt taplo-fmt clippy test deny typos invariants
+check: fmt taplo-fmt clippy test deny typos invariants xhs-evidence-selftest ci-actions
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:
