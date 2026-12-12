@@ -398,7 +398,7 @@ pub fn resolve_cover_thumb(
 /// and `?v=1.2` label PNG bytes as `.2` (uploaded as `image/jpeg`). The allowed
 /// spellings come from the same `COVER_EXTENSIONS` constant the other cover
 /// paths use, so a new format cannot be accepted in one place only.
-fn cover_extension_from_url(url: &str) -> &str {
+pub(crate) fn cover_extension_from_url(url: &str) -> &str {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or("");
     let Some((_, ext)) = name.rsplit_once('.') else {

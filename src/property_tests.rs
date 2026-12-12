@@ -11,7 +11,9 @@
 //! 代码一改就红，但只覆盖到生成器能造出来的输入。两者叠起来才既「对所有输入
 //! 成立」又「对真实代码成立」。
 
+use crate::cover::COVER_EXTENSIONS;
 use crate::html::escape;
+use crate::render::cover_extension_from_url;
 use crate::timefmt::{civil_from_days, civil_from_secs};
 use crate::wechat::{DIGEST_MAX_UNITS, bound_digest, digest_units};
 use crate::xhs::{
@@ -663,4 +665,97 @@ fn xhs_ledger_only_blocks_what_it_recorded() {
             "刚发布的指纹必须立刻被拦"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// 不变量：远程封面 URL 的扩展名只来自 path，且永远落在白名单内
+// ---------------------------------------------------------------------------
+
+/// 历史 bug（`76cba14` / `760a3f6`）：对整个 URL 取最后一个点，
+/// `?token=a.b` 会把 `.b` 当扩展名、`?v=1.2` 会把 PNG 字节标成 `.2`，拼进
+/// 临时文件名后写出目录或上传格式错。这条以前只有 5 个列举式单测守着，
+/// 这里改成对任意 query/fragment 注入都不成立反例。
+const QUERY_TRICKS: [&str; 9] = [
+    "?v=1.2",
+    "?token=a.b",
+    "?x=.png",
+    "#section.jpeg",
+    "?file=cover.png&v=2",
+    "?a.b=c.jpg",
+    "#/deep/path.webp",
+    "?q=a?b.c",
+    "",
+];
+
+fn random_cover_path(rng: &mut Rng) -> String {
+    let host = ["img.example.com", "x.cn/pics", "a.b/c/d"][rng.below(3)];
+    let name: String = (0..rng.below(8) + 1)
+        .map(|_| POOL[rng.below(POOL.len())])
+        .collect();
+    let ext = ["png", "jpg", "jpeg", "webp", "b", "1.2", ""][rng.below(7)];
+    let dot = if ext.is_empty() { "" } else { "." };
+    format!("https://{host}/{name}{dot}{ext}")
+}
+
+/// 性质 1（白名单封闭 + 安全片段）：任意 URL 的结果都必须属于
+/// `COVER_EXTENSIONS`，且不能含路径分隔符或点——它会被直接拼进临时文件名。
+#[test]
+fn cover_extension_is_always_whitelisted_and_path_safe() {
+    let mut rng = Rng::new(0x4C0_7E57);
+    for _ in 0..20_000 {
+        let url = random_cover_path(&mut rng);
+        let ext = cover_extension_from_url(&url);
+        assert!(
+            COVER_EXTENSIONS.contains(&ext),
+            "扩展名不在白名单: {ext:?}, url={url:?}"
+        );
+        assert!(
+            !ext.is_empty()
+                && !ext.contains('/')
+                && !ext.contains('\\')
+                && !ext.contains('?')
+                && !ext.contains('#')
+                && !ext.contains('.'),
+            "扩展名不是安全文件名片段: {ext:?}, url={url:?}"
+        );
+    }
+}
+
+/// 性质 2（query/fragment 不改变结论）：给同一个 path 追加任意查询串或锚点，
+/// 结果必须和不带时一致。这正是历史 bug 的形态——把 `?` 后的点当扩展名。
+#[test]
+fn cover_extension_ignores_query_and_fragment_under_random_injection() {
+    let mut rng = Rng::new(0xBEEF_0C0D);
+    for _ in 0..20_000 {
+        let path = random_cover_path(&mut rng);
+        let base = cover_extension_from_url(&path);
+        let injection = QUERY_TRICKS[rng.below(QUERY_TRICKS.len())];
+        let with = format!("{path}{injection}");
+        let got = cover_extension_from_url(&with);
+        assert_eq!(
+            got, base,
+            "query/fragment 改变了扩展名: base={path:?}->{base:?}, with={with:?}->{got:?}"
+        );
+    }
+}
+
+/// 可视自测（防恒真空壳）：函数若被改成「永远返回 jpg」，上面两条性质都过。
+/// 这条保证每个白名单拼写都被真正识别，且不安全的拼写回落 jpg。
+#[test]
+fn cover_extension_recognizes_each_whitelisted_spelling() {
+    for ext in COVER_EXTENSIONS {
+        let url = format!("https://img.example.com/photo.{ext}");
+        assert_eq!(cover_extension_from_url(&url), ext, "白名单拼写必须被识别");
+        let with_query = format!("{url}?token=a.b#frag.jpeg");
+        assert_eq!(
+            cover_extension_from_url(&with_query),
+            ext,
+            "加了 query 后仍须识别白名单拼写"
+        );
+    }
+    assert_eq!(
+        cover_extension_from_url("https://img.example.com/photo.webp"),
+        "jpg",
+        "白名单外的拼写回落 jpg"
+    );
 }
