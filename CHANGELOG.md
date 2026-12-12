@@ -2,6 +2,32 @@
 
 All notable changes to MoonPub.
 
+## [0.4.46](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.45...v0.4.46) (2026-12-12)
+
+
+### Features
+
+* **bili:** add bilibili web integration for reads, video submit and image dynamics ([2b8086f](https://github.com/qiaopengjun5162/moonpub/commit/2b8086f22696ecf4721ecb63ef7375dac381dfa8))
+* **copy-risk:** warn on advertising-law wording in preflight ([c18a9c2](https://github.com/qiaopengjun5162/moonpub/commit/c18a9c27a9331e71c82f24d7e58cb8840da14f6b))
+* **mcp:** replace the fastmcp server with a zero-dependency Rust bin ([dd77dd6](https://github.com/qiaopengjun5162/moonpub/commit/dd77dd65e9270924e60c0433045c61980720af34))
+* **radar:** register list platforms and report HTTP status on empty scrapes ([#325](https://github.com/qiaopengjun5162/moonpub/issues/325)) ([33bd1ee](https://github.com/qiaopengjun5162/moonpub/commit/33bd1eea78437d817b19e2385ad7d3a5547dddb7))
+* **xhs:** let xhs-package accept human-written copy, still guarded ([#323](https://github.com/qiaopengjun5162/moonpub/issues/323)) ([606abd5](https://github.com/qiaopengjun5162/moonpub/commit/606abd50b390471061759c780669c5cc97510036))
+* **xhs:** surface copy_risk in the package checks without blocking ([cd9d30b](https://github.com/qiaopengjun5162/moonpub/commit/cd9d30b5d01b0c209d44d4458ead6e2272874f99))
+* **xhs:** trusted tab click, image input marking, and published verdict ([5ed6ffa](https://github.com/qiaopengjun5162/moonpub/commit/5ed6ffa58aba6d929b869295ad785345a050c3e2))
+
+
+### Bug Fixes
+
+* **cover:** resolve cover thumb and orphan scan via COVER_EXTENSIONS ([570f78c](https://github.com/qiaopengjun5162/moonpub/commit/570f78c314040092170d9d6429cc47faa98c4f82))
+* **wechat:** reject a draft json without articles instead of panicking ([62996b7](https://github.com/qiaopengjun5162/moonpub/commit/62996b7f8a034bbc7b939e715e64aa8191fec62a))
+* **xhs:** stage images in a temp dir and record CDP events while waiting for the editor ([af00640](https://github.com/qiaopengjun5162/moonpub/commit/af006400da983ab714d40acdffd01ae18f5c7507))
+
+
+### Refactoring
+
+* **invariants:** move invariant checker into Rust bin ([#322](https://github.com/qiaopengjun5162/moonpub/issues/322)) ([8ab12fe](https://github.com/qiaopengjun5162/moonpub/commit/8ab12fe6c4fc43fe494300e96d4ca58e5e8a8afb))
+* **xhs:** move evidence freshness checker into Rust bin ([#320](https://github.com/qiaopengjun5162/moonpub/issues/320)) ([d77ea4f](https://github.com/qiaopengjun5162/moonpub/commit/d77ea4f3fc89177064490c32b5a1289059b77d4a))
+
 ## [0.4.45](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.44...v0.4.45) (2026-12-12)
 
 
