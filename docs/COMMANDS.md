@@ -206,6 +206,12 @@ Behavior notes:
   the only one that **fails**: it means the Markdown changed after the HTML was
   rendered, so pushing would publish stale content. A missing record, a
   hand-edited HTML or a record from another version only warn.
+- `preflight` also runs `copy_risk`: it scans the title, digest and body for
+  advertising-law superlatives, effect guarantees, hiring bias and platform
+  wording risks, skipping frontmatter, fenced code, inline code, link targets
+  and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
+  comment is not a violation, so failing the gate on wording would drown real
+  problems in noise.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining

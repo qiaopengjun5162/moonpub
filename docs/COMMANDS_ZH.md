@@ -168,6 +168,10 @@ moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe]
   版本），缺 `.media_id` 只算警告（只代表还没推到微信草稿），最后返回下一步安全命令。
   `artifact_provenance` 这一项是**唯一会 fail 的**：它说明 Markdown 在渲染之后
   又改过，推上去就是旧内容。没有记录、HTML 被手改、记录来自别的版本，都只 warn。
+- `preflight` 还会跑 `copy_risk`：扫标题、摘要与正文里的广告法极限词、效果承诺、
+  招聘歧视和平台诱导用语，跳过 frontmatter、围栏代码块、行内代码、链接目标和
+  HTML 注释。它**只警告不拦**——序数「第一步」和代码注释都不是违规，把文案风险
+  做成硬门禁只会让真问题被噪音淹掉。
 - `preflight` 默认**即使 `passed` 为 false 也返回退出码 0**：报告是「建议性」的，
   插件和 Agent 必须自己读 `passed`。加 `--strict` 才变成进程级门禁，供脚本 / CI
   串联（`moonpub preflight a.md --strict && moonpub push a.md`）：任一项 fail 就非零

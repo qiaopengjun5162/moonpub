@@ -40,6 +40,7 @@ pub mod system;
 
 mod cards;
 mod cdp;
+mod copy_risk;
 mod cover;
 mod fetch;
 mod footer;

@@ -10,7 +10,17 @@
 exclude_globs = ["src/property_tests.rs"]
 
 # 等价变异（改法不改变行为）才写在这里，一条一行理由。
-exclude_re = []
+exclude_re = [
+  # mask_html_comment 只把注释内容换成等长空格，而空格数量不参与任何匹配：
+  # scan_line 按 `line[from..].find(word)` 找词，is_exempt 只看词后的下一个字符，
+  # scan_numeric 按数字所在位置起扫，三者都不受中间隔了几个空格影响。
+  # 所以遮罩长度 `end + 3` 改成 `end * 3` 只改变输出长度，不改变任何命中。
+  #
+  # 只能排除 455:47 这一处。同一函数里 456:38 / 466:40 的 `end + 3` / `start + 4`
+  # 是 rest 的前进量，改成乘法会越界 panic（`&rest[end * 3..]` 在 end * 3 > rest.len()
+  # 时直接切片失败），那两个变异体是被测试抓住的，不能一起排掉。
+  "copy_risk.rs:455:47: replace [+] with [*] in mask_html_comment",
+]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
 # 2.0 只给 28 秒，而变异测试是 N 路并行，每个 job 都在重编译 + 跑全量测试，

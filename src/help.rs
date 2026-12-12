@@ -220,6 +220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Does not call the WeChat API and does not open a browser.",
             "By default the report always exits 0; read `passed` from the output.",
             "--strict exits non-zero when any check fails, for shell/CI chaining.",
+            "copy_risk scans title, digest and body for ad-law and platform wording risks; it only warns.",
         ],
     },
     CommandSpec {
