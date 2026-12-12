@@ -2088,6 +2088,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「找不到就返回 None」和「找不到就报错」是两种失败形态，混用时外部只能看到下游的报错，而报错文本指向的是一个完全正确的字段（media_id）。排查这类问题时先问一句：这个调用有没有可能静默返回空？再看报错本身。
 
+## 2026-12-13 两份 JSON 清单漂移复发：help notes 承诺的后置 `--json` 被解析器拒绝
+
+**现象：** `moonpub cover-safe-zone <article.md> --json` 报 `unknown option: --json`，而 `moonpub help cover-safe-zone` 的 notes 明写 `--json gives a structured verdict for agents`，`Command::CoverSafeZone` 也在 `has_structured_json_output()` 里声明了结构化输出。声明、文档、行为三方都说「支持」，只有解析器不认。同一个缺陷的另一个实例是 `cover-gallery`：同样声明结构化输出、同样不在解析清单里，只是它的 notes 没提 `--json`，所以更隐蔽。
+
+**根因：** 「是否输出结构化 JSON」（`Command::has_structured_json_output()`）与「解析器是否剥掉后置 `--json`」（`cli::supports_subcommand_json()`）是两份互不相干的清单。2026-11-17 那条记录已经点名过这四份清单，当时把自指测试改成读测试模块里手抄的 `JSON_CAPABLE` —— 修的是「测试别再自证」，没修「清单本身有两份」。`cover-gallery` / `cover-safe-zone` 是后加的命令，加的时候只补了行为清单；手抄副本与实现一起漏掉同一个新条目时，桥接测试永远绿。
+
+**修复：** `supports_subcommand_json` 改为读一份 `pub(crate) const SUBCOMMAND_JSON_COMMANDS`，解析器与测试共用同一份数据；补进 `cover-gallery` / `cover-safe-zone`；删掉测试模块里手抄的 `JSON_CAPABLE`。
+
+**防复发：** 三条守卫从三个方向夹住同一个不变量：`notes_that_advertise_json_accept_the_trailing_spelling`（notes 里出现 `--json` 的命令必须在解析清单里，来源是 `help::COMMANDS` 这个独立真源）、`cover_commands_accept_the_trailing_json_spelling`（notes 没提 `--json` 的那两个由显式断言钉住）、`trailing_json_is_stripped_for_every_machine_readable_command`（改为真跑 `Options::parse([name, "--json"])`，只把 `UnknownOption("--json")` 判为失败，缺位置参数的 `MissingValue` 不算）。`docs/ARCHITECTURE_BOUNDARIES_ZH.md` 里点名 `JSON_CAPABLE` 的那句红线同步改成新结构 —— 红线指向一个已不存在的常量，就是本文件 2026-12-12 那条「文档声称了一个不存在的守卫」。
+
+**证据：** 2026-12-13 复现：修复前 `cover-safe-zone <article> --json` → `unknown option: --json`；修复后同一条命令返回结构化 JSON、exit 0。受控变异（从清单删掉 `"cover-safe-zone"`）→ 两条新守卫同时变红，还原后全绿。`cargo nextest run --all-features` → **1674 passed / 1 skipped**（被测树含另一会话未提交的 `src/property_tests.rs` / `src/radar/scrape.rs` 改动）；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清。
+
+**可迁移的部分：** 同一件事存两份清单时，「把测试改成读共享常量」只消除了自证，消除不了两份清单本身 —— 两份一起漏掉同一个新条目，桥接测试照样绿。判据必须挂到第三个独立来源上（这里是 help notes 与命令的行为声明）。另外这类缺陷的报错很轻（一个 `unknown option`），代价却不是「少一个功能」：notes 承诺落空之后，人会以为这个命令本来就没有结构化输出，于是退回人工读文本。
+
 ## 2026-12-13 pre-commit 的 typos 钩子自动改坏接口参数名：`pn` 变成 `on`
 
 **现象：** 提交 `src/bili/` 时 pre-commit 的 `typos` 钩子 Failed，并打印 `files were modified by this hook` —— 工作区里 `src/bili/client.rs` 的 `popular` 接口 query 参数 `pn`（page number）已被改成 `on`，`src/bili/cli.rs` 里一条测试故意写错的子命令 `serch` 被改成 `search`。提交被中止，改动已经落盘。

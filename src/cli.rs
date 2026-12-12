@@ -1537,38 +1537,51 @@ fn parse_command(
     };
     Ok(command)
 }
+
+/// Command names whose trailing `--json` the parser must recognise.
+///
+/// Kept as data rather than a `matches!` arm list so the parser and the tests
+/// read one list. A hand-mirrored copy in the test module is exactly how
+/// `cover-gallery` / `cover-safe-zone` ended up declaring structured JSON
+/// output while rejecting the trailing spelling their help notes advertise
+/// (`cover-safe-zone <article> --json` → `unknown option: --json`).
+pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
+    // `help` has a structured `help/v1` payload and `version` has the
+    // fallback `{"output":...}`; both are documented with a trailing
+    // `--json`. Leaving either out makes the flag silently do nothing
+    // (or, for `help --json`, become a bogus command name).
+    "help",
+    "version",
+    "doctor",
+    "workspace",
+    "workflow-registry",
+    "evidence-status",
+    "release-check",
+    "wechat-checklist",
+    "layout-recipes",
+    "layout-audit",
+    "wechat-health",
+    "capabilities",
+    "status",
+    "check",
+    "preflight",
+    "health",
+    "preview",
+    "push",
+    "draft-from-inbox",
+    "intake",
+    "cards",
+    "photo-article",
+    "xhs-package",
+    "xhs-publish",
+    // Both declare `has_structured_json_output()`, and `cover-safe-zone`'s
+    // notes advertise `--json` for a structured verdict; neither was listed.
+    "cover-gallery",
+    "cover-safe-zone",
+];
+
 fn supports_subcommand_json(command: &str) -> bool {
-    matches!(
-        command,
-        // `help` has a structured `help/v1` payload and `version` has the
-        // fallback `{"output":...}`; both are documented with a trailing
-        // `--json`. Leaving either out makes the flag silently do nothing
-        // (or, for `help --json`, become a bogus command name).
-        "help"
-            | "version"
-            | "doctor"
-            | "workspace"
-            | "workflow-registry"
-            | "evidence-status"
-            | "release-check"
-            | "wechat-checklist"
-            | "layout-recipes"
-            | "layout-audit"
-            | "wechat-health"
-            | "capabilities"
-            | "status"
-            | "check"
-            | "preflight"
-            | "health"
-            | "preview"
-            | "push"
-            | "draft-from-inbox"
-            | "intake"
-            | "cards"
-            | "photo-article"
-            | "xhs-package"
-            | "xhs-publish"
-    )
+    SUBCOMMAND_JSON_COMMANDS.contains(&command)
 }
 
 /// `intake` tokens split without assuming where a switch may appear.
@@ -1842,47 +1855,61 @@ mod tests {
         Ok(())
     }
 
-    /// Command names whose trailing `--json` must be recognised by the parser.
-    /// One source feeds both bridge tests so the "are they stripped" check and
-    /// the "are they registered" check cannot drift from each other.
-    const JSON_CAPABLE: &[&str] = &[
-        "help",
-        "version",
-        "doctor",
-        "workspace",
-        "workflow-registry",
-        "evidence-status",
-        "release-check",
-        "wechat-checklist",
-        "layout-recipes",
-        "layout-audit",
-        "wechat-health",
-        "capabilities",
-        "status",
-        "check",
-        "preflight",
-        "health",
-        "preview",
-        "push",
-        "draft-from-inbox",
-        "intake",
-        "cards",
-        "photo-article",
-        "xhs-package",
-        "xhs-publish",
-    ];
-
-    /// Every command with a documented machine-readable payload must also strip
-    /// a trailing `--json`. `help` used to be missing: `help render --json`
-    /// silently returned prose and `help --json` reported "unknown command".
+    /// Every listed name must really swallow a trailing `--json` instead of
+    /// handing it to the subcommand arm as `unknown option`. `help` used to be
+    /// missing from the list: `help render --json` silently returned prose and
+    /// `help --json` reported "unknown command". A command that needs a
+    /// positional still fails with `MissingValue` — that is the arm's business,
+    /// not the flag's, so only `UnknownOption("--json")` is a failure here.
     #[test]
     fn trailing_json_is_stripped_for_every_machine_readable_command() {
-        for name in JSON_CAPABLE {
+        for name in crate::cli::SUBCOMMAND_JSON_COMMANDS {
+            if let Err(err) = Options::parse([(*name).to_owned(), "--json".to_owned()]) {
+                assert!(
+                    !matches!(err, AppError::UnknownOption(ref flag) if flag == "--json"),
+                    "`{name}` is listed as accepting a trailing --json but the parser rejected it: {err:?}"
+                );
+            }
+        }
+    }
+
+    /// A help note that advertises `--json` must be answered by the parser,
+    /// not by `unknown option: --json`. `cover-safe-zone`'s note promised "a
+    /// structured verdict for agents" while the command rejected the trailing
+    /// spelling, so the note was true only for the leading global form
+    /// `moonpub --json <command>`.
+    #[test]
+    fn notes_that_advertise_json_accept_the_trailing_spelling() {
+        for spec in crate::help::COMMANDS {
+            if !spec.notes.iter().any(|note| note.contains("--json")) {
+                continue;
+            }
             assert!(
-                crate::cli::supports_subcommand_json(name),
-                "`{name}` has a documented JSON payload but ignores a trailing --json"
+                crate::cli::supports_subcommand_json(spec.name),
+                "`{}` advertises --json in its help notes but rejects the trailing spelling",
+                spec.name
             );
         }
+    }
+
+    /// The notes-based guard cannot see a command whose notes never mention
+    /// `--json`, so the pair that drifted is pinned here: both declare
+    /// structured JSON output, so both must accept the trailing spelling.
+    #[test]
+    fn cover_commands_accept_the_trailing_json_spelling() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (name, args) in [
+            ("cover-safe-zone", vec!["a.md", "--json"]),
+            ("cover-gallery", vec!["a.md", "--json"]),
+        ] {
+            let options = Options::parse(argv(name, &args))?;
+            assert!(options.json, "{name} dropped the trailing --json");
+            assert!(
+                options.command.has_structured_json_output(),
+                "{name} must declare structured JSON output"
+            );
+        }
+        Ok(())
     }
 
     /// Bridge between the help registry and the parser: a command advertised by
@@ -1903,11 +1930,11 @@ mod tests {
     }
 
     /// Reverse bridge: a name the parser strips `--json` for must itself be a
-    /// registered command. A typo here used to silently disable `--json` for a
-    /// real command while the self-referential test above stayed green.
+    /// registered command. A typo in the list would silently disable `--json`
+    /// for a real command while the strip test above stayed green.
     #[test]
     fn every_json_capable_name_is_a_registered_command() {
-        for name in JSON_CAPABLE {
+        for name in crate::cli::SUBCOMMAND_JSON_COMMANDS {
             assert!(
                 crate::help::for_command(name).is_some(),
                 "`{name}` accepts trailing --json but has no help entry"
