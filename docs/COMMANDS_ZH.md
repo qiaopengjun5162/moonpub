@@ -103,11 +103,16 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       检查封面在公众号三种裁切下是否切掉内容
 moonpub cards <article.md>            把文章拆成小红书式竖版卡片
+moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
+                                      按拍摄时间分组；图注只写事实，附素材来源清单
 ```
 
-### 小红书自动发布（有风险，见说明）
+### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N]
+                                      本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
