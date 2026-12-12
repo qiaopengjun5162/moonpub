@@ -331,6 +331,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Hard guards at build time: note copy dates must come from index.md caption facts; topic tags are validated (default tags are generic ones; pass --tags for judgement calls); forbidden words and >20-char titles fail the checks.",
             "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
             "--copy-file <note.txt> replaces the body paragraph with human-written copy. The title and topic tags still come from --titles/--tags, and the copy still passes the same date/forbidden-word guards (a made-up date is rejected).",
+            "checks.json also carries a non-blocking `copy_risk` block (advertising-law wording scan, same engine as preflight): it lists hits and never flips `passed` — photo notes legitimately use superlatives like \"first visit\" or \"best season\", so a hard block would only add noise — while FORBIDDEN off-platform steering stays a hard gate.",
         ],
     },
     CommandSpec {

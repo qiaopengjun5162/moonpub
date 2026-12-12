@@ -677,6 +677,10 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
 
         let copy_check = forbidden_hits(&copy);
         let title_ok = title_len(&title) <= TITLE_LIMIT;
+        // 广告法极限词：只提示不拦。照片笔记里「第一次去」「最好的季节」是常态，
+        // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，
+        // 见 src/copy_risk.rs 顶部注释）。所以 copy_risk 不参与 passed 判定。
+        let copy_risk = crate::copy_risk::scan_markdown(&copy);
         let check = json!({
             "note": idx,
             "title": title,
@@ -687,6 +691,16 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "all_images_within_spec": dims_ok,
             "all_exif_gps_stripped": exif_ok,
             "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
+            "copy_risk": {
+                "blocking": false,
+                "hits": copy_risk.hits.iter().map(|h| json!({
+                    "rule_id": h.rule_id,
+                    "level": h.level.label(),
+                    "word": h.word,
+                    "origin": h.origin,
+                })).collect::<Vec<_>>(),
+                "summary": copy_risk.summary(),
+            },
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_facts.as_ref().map(|f| f.label.clone()),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
@@ -976,6 +990,55 @@ mod tests {
             crate::xhs::plan_package(&out, Some("note-01"), false)
                 .unwrap()
                 .passed
+        );
+    }
+
+    #[test]
+    fn copy_risk_warns_without_blocking_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            1,
+        );
+        let copy_path = dir.path().join("hype.txt");
+        // 极限词是提示不是门禁：照片笔记里「第一次去」「最好的季节」是常态。
+        fs::write(&copy_path, "这是 2025-08-07 存进来的那张，行业第一好看。\n").unwrap();
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: Some(copy_path.to_string_lossy().to_string()),
+            tags: Some("夜拍|星空".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap();
+
+        let risk = &comp["notes"][0]["copy_risk"];
+        assert_eq!(risk["blocking"], false, "copy_risk 不参与门禁：{risk}");
+        let hits = risk["hits"].as_array().expect("hits 必须是数组");
+        assert!(!hits.is_empty(), "「行业第一」应该命中：{risk}");
+        assert!(
+            hits.iter().any(|h| h["word"] == "第一"),
+            "命中里要有「第一」：{hits:?}"
+        );
+        assert!(
+            hits.iter().any(|h| h["level"] == "high-risk"),
+            "排名宣称是 high-risk：{hits:?}"
+        );
+
+        // 关键：命中了但包仍然放行，下游发布门禁也不拦。
+        assert_eq!(comp["overall_passed"], true, "copy_risk 命中不能让包变红");
+        assert!(
+            crate::xhs::plan_package(&out, Some("note-01"), false)
+                .unwrap()
+                .passed,
+            "下游门禁也不该因为 copy_risk 拦下"
         );
     }
 
