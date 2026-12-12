@@ -1009,6 +1009,33 @@ fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
     push_probe_group(&mut lines, "标题输入", &r.title_fields);
     push_probe_group(&mut lines, "正文编辑", &r.content_fields);
     push_probe_group(&mut lines, "发布按钮", &r.publish_buttons);
+    if !r.tabs.is_empty() {
+        lines.push("发布页 tab 候选：".to_owned());
+        for t in &r.tabs {
+            let vis = if t["visible"].as_bool() == Some(true) {
+                "可见"
+            } else {
+                "隐藏"
+            };
+            let sh = if t["in_shadow"].as_bool() == Some(true) {
+                "shadow"
+            } else {
+                "main"
+            };
+            lines.push(format!(
+                "  [{}·{}·{}] {}<{}> @({},{}) {}x{}",
+                t["text"].as_str().unwrap_or("?"),
+                vis,
+                sh,
+                t["tag"].as_str().unwrap_or("?"),
+                t["cls"].as_str().unwrap_or(""),
+                t["rect"]["x"].as_i64().unwrap_or(0),
+                t["rect"]["y"].as_i64().unwrap_or(0),
+                t["rect"]["w"].as_i64().unwrap_or(0),
+                t["rect"]["h"].as_i64().unwrap_or(0),
+            ));
+        }
+    }
     lines.push(String::new());
     if r.ready {
         lines.push("结论：关键元素齐全，可谨慎尝试真发；发布前仍需你人工确认页面内容。".to_owned());

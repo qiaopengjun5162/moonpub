@@ -237,6 +237,9 @@ pub struct XhsProbeReport {
     pub title_fields: Vec<ProbeHit>,
     pub content_fields: Vec<ProbeHit>,
     pub publish_buttons: Vec<ProbeHit>,
+    /// 发布页 tab 候选元素（真机适配用），serde default 兼容旧报告。
+    #[serde(default)]
+    pub tabs: Vec<serde_json::Value>,
     /// 关键元素组是否全部命中且已登录（由 Rust 侧判定，DOM 不提供）。
     #[serde(default)]
     pub ready: bool,
@@ -633,70 +636,171 @@ async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), Stri
     Ok(())
 }
 
-/// 切到「上传图文」tab。真机诊断（2026-12-11）：/publish/publish 默认停在
-/// 「上传视频」tab，那里只有上传框、没有标题/正文框；必须点图文 tab 再传图，
-/// 才会进入带 `div.d-input input` 标题框和 TipTap 正文的编辑态。
-///
-/// 用页面内 click 而非坐标点击：tab 是叶子文本节点，find_xpaths 定位不稳。
-/// 找不到时返回 false，交给后续「等编辑态」判失败——若页面本就在图文态则无需点。
-fn select_image_tab_js() -> String {
+/// 验证「上传图文」tab 激活的探针 JS（纯函数，便于单测）：检查是否存在
+/// accept 含图片类型的 file input。视频 tab 的 input accept 只有 .mp4/.mov/...，
+/// 图文 tab 才会出现 image/* 或 .jpg/.png。递归进 shadow root（小红书用 shadow DOM）。
+fn image_tab_probe_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let a; try { a = r.querySelectorAll('*'); } catch(e){ return; }
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); };
+      walk(document);
+      for (const r of roots) {
+        const inputs = r.querySelectorAll('input[type=file]');
+        for (const el of inputs) {
+          const acc = (el.getAttribute('accept') || '').toLowerCase();
+          if (acc.includes('image') || acc.includes('.jpg') || acc.includes('.png')) return true;
+        }
+      }
+      return false;
+    })()"#
+}
+
+/// 返回「上传图文」tab 中坐标在视口内、面积最大的元素中心点。
+/// 真机诊断 2026-12-12：文本「上传图文」有 3 个 span，第一个被 translate 到
+/// (-9710,-9910) 视口外（通用 cdp_click_text 会误点它导致页面异常），
+/// 真正可点的是 @(385,84) 那个。按「坐标为正 + 面积最大」挑，避开屏幕外副本。
+fn image_tab_click_js() -> String {
     format!(
         r#"(() => {{
-          const label = {label};
-          const els = [...document.querySelectorAll('div,span,button,li')];
-          const tab = els.find(e => e.children.length === 0 && (e.textContent || '').trim() === label);
-          if (!tab) return false;
-          tab.click();
-          return true;
+          const roots = [];
+          const walk = (r) => {{ roots.push(r); let a; try {{ a = r.querySelectorAll('*'); }} catch(e){{ return; }}
+            for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); }};
+          walk(document);
+          let best = null; let bestArea = 0;
+          for (const r of roots) {{
+            let all; try {{ all = r.querySelectorAll('span,div,button,li'); }} catch(e){{ continue; }}
+            for (const el of all) {{
+              if (el.children.length !== 0) continue;
+              if ((el.textContent || '').trim() !== {label}) continue;
+              if (el.offsetParent === null) continue;
+              const rc = el.getBoundingClientRect();
+              if (rc.x <= 0 || rc.y <= 0 || rc.width <= 0 || rc.height <= 0) continue;
+              const area = rc.width * rc.height;
+              if (area > bestArea) {{
+                bestArea = area;
+                best = {{ x: rc.x + rc.width/2, y: rc.y + rc.height/2 }};
+              }}
+            }}
+          }}
+          return best ? JSON.stringify({{found:true, x:best.x, y:best.y}}) : JSON.stringify({{found:false}});
         }})()"#,
         label =
             serde_json::to_string(IMAGE_TAB_LABEL).unwrap_or_else(|_| "\"上传图文\"".to_owned()),
     )
 }
 
+/// 切到「上传图文」tab。真机诊断（2026-12-11）：/publish/publish 默认停在
+/// 「上传视频」tab，那里只有上传框、没有标题/正文框；必须点图文 tab 再传图，
+/// 才会进入带 `div.d-input input` 标题框和 TipTap 正文的编辑态。
+///
+/// 真机诊断（2026-12-12）：JS 的 tab.click() 是合成事件，小红书 tab 不响应，
+/// 页面仍停在视频 tab。改用 CDP trusted 坐标点击，并验证 tab 真的切换了——
+/// 「点到了元素」不等于「tab 切了」，旧版就在这里误报成功。
 async fn select_image_tab(page: &Page) -> bool {
-    let js = select_image_tab_js();
-    // 页面偶发加载慢，tab 起初不在 DOM 里；轮询重试而不是点一次就放弃。
+    // 真机诊断（2026-12-12）：JS 的 tab.click() 是合成事件，小红书 tab 不响应，
+    // 页面停在视频 tab，file input 的 accept 仍是 .mp4/...，图片塞不进去。
+    // 改用 CDP trusted 鼠标坐标点击（page.click），并验证切换真的发生——
+    // 「点到了元素」不等于「tab 切了」，旧版就在这里误报「已切到图文上传」。
     for _ in 0..20 {
-        let ok = page
-            .evaluate(js.as_str())
+        let rect_json = page
+            .evaluate(image_tab_click_js().as_str())
             .await
             .ok()
-            .and_then(|v| v.value().and_then(|x| x.as_bool()))
-            .unwrap_or(false);
-        if ok {
-            return true;
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&rect_json)
+            && v["found"].as_bool() == Some(true)
+        {
+            let point = chromiumoxide::layout::Point {
+                x: v["x"].as_f64().unwrap_or(0.0),
+                y: v["y"].as_f64().unwrap_or(0.0),
+            };
+            let _ = page.click(point).await; // trusted CDP 鼠标事件
+            cdp::sleep_ms(600).await;
+            if image_tab_is_active(page).await {
+                return true;
+            }
         }
         cdp::sleep_ms(500).await;
     }
     false
 }
 
+/// 验证「上传图文」tab 真的激活：存在一个 accept 含图片类型的 file input。
+/// 视频 tab 的 input accept 只有 .mp4/.mov/...，图文 tab 才会出现 image/* 类型。
+async fn image_tab_is_active(page: &Page) -> bool {
+    page.evaluate(image_tab_probe_js())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 给「可见的图片上传 input」打标记，便于 CDP setFileInputFiles 精确定位。
+/// 真机诊断 2026-12-12：切图文 tab 后页面同时存在视频 input（class=upload-input,
+/// accept=.mp4/.mov/...）与图片 input。旧代码按 UPLOAD_SELECTORS 优先选
+/// input.upload-input，永远选中视频那个 → 图片塞不进去 → 标题框不出现。
+/// 判据：可见 + accept 不含视频格式（.mp4/.mov/.flv/.../video/*）+ accept 含图片
+/// 或为空；递归 shadow root；给命中者加 data-moonpub-upload 属性。
+fn mark_image_upload_js() -> &'static str {
+    r#"(() => {
+      const VIDEO = /\.(mp4|mov|flv|f4v|mkv|rm|rmvb|m4v|mpg|mpeg|ts)|video\//i;
+      const IMAGE = /image\/|\.(jpg|jpeg|png|webp|gif)/i;
+      const roots = [];
+      const walk = (r) => { roots.push(r); let a; try { a = r.querySelectorAll('*'); } catch(e){ return; }
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); };
+      walk(document);
+      let best = null;
+      for (const r of roots) {
+        for (const el of r.querySelectorAll('input[type=file]')) {
+          if (el.offsetParent === null) continue;  // 隐藏的不算
+          const acc = el.getAttribute('accept') || '';
+          if (VIDEO.test(acc)) continue;           // 视频专用 input 排除
+          if (acc && !IMAGE.test(acc)) continue;   // 非空且非图片，排除
+          el.setAttribute('data-moonpub-upload', '1');
+          if (!best) best = acc;
+        }
+      }
+      return best === null ? '' : ('ok:' + best);
+    })()"#
+}
+
 /// 用 CDP 把本地图片塞进发布页的 file input（走真实浏览器输入，不是 JS 伪造）。
-/// 按 `UPLOAD_SELECTORS` 顺序尝试，兼容新版 `input.upload-input` 与通用 file input。
+/// 真机修正：先按 mark_image_upload_js 选出可见的图片 input 并打标记，再按标记
+/// 定位 node_id——避免误塞给视频专用 input。
 async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
+    // 先用 JS 挑出图片 input 并打标记（打标记本身不改文件、不触发上传）。
+    let mark_raw = page
+        .evaluate(mark_image_upload_js())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !mark_raw.starts_with("ok:") {
+        return Err(format!(
+            "发布页没有可见的图片上传 input（标记结果={mark_raw}）；未填、未发布"
+        ));
+    }
+
     let doc = page
         .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
         .await
         .map_err(|e| format!("DOM.getDocument: {e}"))?;
     let root = doc.result.root.node_id;
-
-    let mut node_id = None;
-    for &selector in UPLOAD_SELECTORS {
-        let query = page
-            .execute(QuerySelectorParams::new(root, selector))
-            .await
-            .map_err(|e| format!("查询 file input: {e}"))?;
-        // QuerySelector 找不到时返回 null 节点（id=0），要显式判掉。
-        let id = query.result.node_id;
-        let is_null = serde_json::to_value(id).ok().and_then(|v| v.as_u64()) == Some(0);
-        if !is_null {
-            node_id = Some(id);
-            break;
-        }
+    let query = page
+        .execute(QuerySelectorParams::new(
+            root,
+            "input[data-moonpub-upload='1']",
+        ))
+        .await
+        .map_err(|e| format!("查询图片 file input: {e}"))?;
+    let id = query.result.node_id;
+    let is_null = serde_json::to_value(id).ok().and_then(|v| v.as_u64()) == Some(0);
+    if is_null {
+        return Err("打了标记的图片 file input 在 CDP DOM 里找不到；未填、未发布".to_owned());
     }
-    let node_id =
-        node_id.ok_or_else(|| "发布页没有 file input（页面结构可能已变化）".to_owned())?;
+    let node_id = id;
 
     let files: Vec<String> = plan
         .images
@@ -1171,10 +1275,68 @@ async fn publish_one(
     }
 
     upload_images(page, plan).await?;
+    // 即时诊断（2026-12-12）：上传刚完成时页面还活着，先抓一次存活状态。
+    // 与 30 秒超时后的现场对比，区分「上传那一刻就崩」与「等待期间崩」。
+    let url_now = page
+        .url()
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "?".to_owned());
+    let probe_raw = page
+        .evaluate(probe_script().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let probe_v: serde_json::Value = serde_json::from_str(&probe_raw).unwrap_or_default();
+    let count_hit = |key: &str| -> usize {
+        probe_v
+            .get(key)
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter(|h| h["count"].as_u64().unwrap_or(0) > 0)
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let title_hits_now = count_hit("title_fields");
+    let content_hits_now = count_hit("content_fields");
+    let upload_hits_now = count_hit("upload");
+    let alive_now = !probe_raw.is_empty();
+    println!(
+        "  · 上传后即时状态：url={url_now} JS存活={alive_now} 上传框命中={upload_hits_now} 标题框命中={title_hits_now} 正文框命中={content_hits_now}"
+    );
+    let _ = std::fs::write(
+        log_dir.join(format!("{}.immediate.json", plan.name)),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "url": url_now, "js_alive": alive_now,
+                "upload_hits": upload_hits_now, "title_hits": title_hits_now,
+                "content_hits": content_hits_now, "probe_raw": probe_v
+            })
+        ),
+    );
+
     // 等进入图文编辑态：标题框出现才算图片上传完成（真机：上传后才有标题/正文框）。
     // 旧版等 .img-container 在切 tab 后不可靠，改用编辑态标志更准。
     if !cdp::wait_css(page, EDITOR_READY_SELECTOR, 30_000).await {
-        return Err("上传图片后未进入图文编辑态（标题框没出现）；未填、未发布".to_owned());
+        // 真机首次适配：上传后编辑态没出现时留下只读现场（选择器命中 + 截图 +
+        // DOM 摘要），供据此精确修选择器/上传事件，而不是盲目改常量反复试真发。
+        // 文件名带 .diag 后缀：按 xhs-evidence 判据不算发布证据，只是过程截图。
+        let diag = dump_upload_diag(page, log_dir, &plan.name).await;
+        let url_later = page
+            .url()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "?".to_owned());
+        return Err(format!(
+            "上传图片后未进入图文编辑态（标题框没出现）；未填、未发布。上传后即时 url={url_now} JS存活={alive_now}，超时后 url={url_later}。诊断现场：{}",
+            diag
+        ));
     }
     cdp::sleep_ms(jitter.between(800, 1_800)).await;
 
@@ -1320,6 +1482,28 @@ fn probe_script() -> String {
             }}
             return {{ selector: sel, count: count, sample: sample }};
           }});
+          // tab 候选：列出所有文本为「上传图文/上传视频」的元素真身，
+          // 供真机适配判断该用哪个标签、是否在 shadow root、坐标在哪。
+          const tabs = [];
+          for (const r of roots) {{
+            let all;
+            try {{ all = r.querySelectorAll('*'); }} catch (e) {{ continue; }}
+            for (let i = 0; i < all.length; i++) {{
+              const e = all[i];
+              const t = (e.textContent || '').trim();
+              if (t !== '上传图文' && t !== '上传视频' && t !== '写长文') continue;
+              if (e.children.length !== 0) continue;  // 只看叶子文本节点
+              const rc = e.getBoundingClientRect();
+              tabs.push({{
+                text: t,
+                tag: (e.tagName || '?').toLowerCase(),
+                cls: ((e.getAttribute('class') || '').trim().match(/\\S+/g) || []).slice(0,3).join('.'),
+                visible: e.offsetParent !== null,
+                in_shadow: r !== document,
+                rect: {{ x: Math.round(rc.x), y: Math.round(rc.y), w: Math.round(rc.width), h: Math.round(rc.height) }}
+              }});
+            }}
+          }}
           let wd = false;
           try {{ wd = !!navigator.webdriver; }} catch (e) {{}}
           return JSON.stringify({{
@@ -1330,13 +1514,87 @@ fn probe_script() -> String {
             upload: css({upload}),
             title_fields: css({title}),
             content_fields: css({content}),
-            publish_buttons: xpath({publish})
+            publish_buttons: xpath({publish}),
+            tabs: tabs
           }});
         }})()"#,
         upload = upload,
         title = title,
         content = content,
         publish = publish,
+    )
+}
+
+/// 上传后编辑态未出现时，抓取只读 DOM 诊断现场并落盘，返回给调用方拼进错误。
+/// 复用 probe_script 的选择器清单，额外把上传 input 的 files 数量也记下来——
+/// 这样能区分「图片没传进去」与「传进去了但编辑器没渲染」两种根因。
+async fn dump_upload_diag(page: &Page, log_dir: &Path, note: &str) -> String {
+    // probe_script() 返回一个 IIFE 字符串，evaluate 后得到 JSON 文本；
+    // 不要把它当函数再调用一次（旧版在这里报 is not a function）。
+    let probe_json = page
+        .evaluate(probe_script().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    // 单独采集 file input 的图象 accept 与已挂文件数——这是本次根因的关键判据。
+    let files_js = r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let a; try { a = r.querySelectorAll('*'); } catch(e){ return; }
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); };
+      walk(document);
+      const out = [];
+      for (const r of roots) for (const el of r.querySelectorAll('input[type=file]'))
+        out.push({ cls: el.getAttribute('class'), file_count: el.files ? el.files.length : -1, accept: el.getAttribute('accept') });
+      return JSON.stringify(out);
+    })()"#;
+    let files_raw = page
+        .evaluate(files_js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    // 合并两份 JSON 落盘，便于人工对照完整现场。
+    let mut v: serde_json::Value = serde_json::from_str(&probe_json).unwrap_or_default();
+    if let Ok(files) = serde_json::from_str::<serde_json::Value>(&files_raw) {
+        v["file_inputs"] = files;
+    }
+    let raw = serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_owned());
+    let json_path = log_dir.join(format!("{note}.diag.json"));
+    let png_path = log_dir.join(format!("{note}.diag.png"));
+    let _ = std::fs::write(&json_path, raw.as_bytes());
+    cdp::shot(page, &png_path).await;
+
+    // 从原始 JSON 里抽几个关键命中数，直接写进错误信息，省得再打开文件。
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let hit = |key: &str| -> usize {
+        v.get(key)
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter(|h| h["count"].as_u64().unwrap_or(0) > 0)
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let files = v["file_inputs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| f["file_count"].as_i64().unwrap_or(-1).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    format!(
+        "url={} 上传框命中={} 标题框命中={} 正文框命中={} file_inputs.files=[{}]，完整现场见 {} 与 {}",
+        v["url"].as_str().unwrap_or("?"),
+        hit("upload"),
+        hit("title_fields"),
+        hit("content_fields"),
+        files,
+        json_path.display(),
+        png_path.display()
     )
 }
 
@@ -1514,10 +1772,10 @@ mod tests {
         PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS,
         PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, PublishOutcome,
         SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish,
-        dismiss_onboarding_js, fill_field, find_and_human_click, is_pause_punct, note_plan_passes,
-        open_browser, parse_note_md, plan_publish_clicks, probe_script, probe_verdict,
-        publish_interval_secs, publish_points_js, publish_state_js, select_image_tab_js, title_len,
-        upload_images, xhs_logged_in,
+        dismiss_onboarding_js, fill_field, find_and_human_click, image_tab_click_js,
+        image_tab_probe_js, is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser,
+        parse_note_md, plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs,
+        publish_points_js, publish_state_js, title_len, upload_images, xhs_logged_in,
     };
     use crate::cdp;
 
@@ -1688,22 +1946,57 @@ mod tests {
     }
 
     #[test]
-    fn select_image_tab_js_targets_the_image_tab_only() {
-        // 真机诊断发现 /publish/publish 默认是视频 tab，必须先点图文 tab。
-        // 这段 JS 只做「找叶子文本节点 = 上传图文 → click」，不碰上传/输入/发布。
-        let js = select_image_tab_js();
-        assert!(js.contains(IMAGE_TAB_LABEL), "应定位图文 tab 文案: {js}");
-        assert!(js.contains("textContent"), "按可见文案找 tab: {js}");
-        assert!(js.contains(".click()"), "tab 需要点击才能切换: {js}");
-        // 不填写、不上传、不提交——tab 切换之外没有别的副作用。
-        for bad in [
-            "insertText",
-            "setFileInputFiles",
-            ".submit(",
-            "querySelectorAll('input",
-        ] {
-            assert!(!js.contains(bad), "tab 切换脚本不应含 {bad}: {js}");
+    fn image_tab_probe_detects_image_accept_and_walks_shadow_roots() {
+        // 真机诊断 2026-12-12：视频 tab 的 file input accept 只有 .mp4/.mov/...，
+        // 图文 tab 才有 image/* 或 .jpg/.png。探针必须按 accept 判断 tab 是否激活，
+        // 而不是只看「点到了 tab 元素」——后者在 JS 合成 click 不生效时会误报。
+        let js = image_tab_probe_js();
+        assert!(js.contains("accept"), "按图片 accept 判断图文态: {js}");
+        assert!(js.contains("image"), "识别 image/*: {js}");
+        assert!(js.contains(".jpg"), "识别 .jpg: {js}");
+        assert!(js.contains(".png"), "识别 .png: {js}");
+        assert!(
+            js.contains("shadowRoot"),
+            "小红书用 shadow DOM，必须递归: {js}"
+        );
+        assert!(js.contains("input[type=file]"), "只查 file input: {js}");
+        // 探针只读：不点击、不填、不上传、不提交。
+        for bad in ["click(", "insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "探针不应含 {bad}: {js}");
         }
+    }
+
+    #[test]
+    fn mark_image_upload_js_excludes_video_and_marks_image_input() {
+        // 真机诊断 2026-12-12：视频 tab 的 input.upload-input accept=.mp4/.mov/...，
+        // 图片塞进去标题框永不出现。选图片 input 必须按 accept 排除视频格式。
+        let js = mark_image_upload_js();
+        assert!(js.contains("mp4"), "排除 .mp4 视频 input: {js}");
+        assert!(js.contains("video\\/"), "排除 video/*: {js}");
+        assert!(js.contains("jpg"), "识别 .jpg 图片 input: {js}");
+        assert!(js.contains("image\\/"), "识别 image/*: {js}");
+        assert!(js.contains("offsetParent"), "只选可见的: {js}");
+        assert!(js.contains("shadowRoot"), "递归 shadow DOM: {js}");
+        assert!(js.contains("data-moonpub-upload"), "给命中者打标记: {js}");
+        // 只打标记，不设置 files、不派发事件、不提交。
+        for bad in ["setFileInputFiles", ".files =", ".click(", ".submit("] {
+            assert!(!js.contains(bad), "标记脚本不应含 {bad}: {js}");
+        }
+    }
+
+    #[test]
+    fn image_tab_click_js_skips_offscreen_duplicate() {
+        // 真机诊断 2026-12-12：「上传图文」有 3 个 span，第一个被 translate 到
+        // (-9710,-9910) 视口外。通用 cdp_click_text 会误点它导致页面异常。
+        // 点击目标 JS 必须只挑坐标为正、面积最大的那个，交给 Rust 发 trusted 点击。
+        let js = image_tab_click_js();
+        assert!(js.contains("rc.x <= 0"), "排除屏幕外 x: {js}");
+        assert!(js.contains("rc.y <= 0"), "排除屏幕外 y: {js}");
+        assert!(js.contains("bestArea"), "取面积最大的候选: {js}");
+        assert!(js.contains("上传图文"), "只点图文 tab: {js}");
+        // JS 只返回坐标，不自己做 .click()——trusted 点击由 Rust 侧 page.click 发。
+        assert!(!js.contains(".click()"), "点击交给 trusted CDP: {js}");
+        assert!(js.contains("found:true"), "返回坐标给调用方: {js}");
     }
 
     #[test]
@@ -2039,6 +2332,7 @@ mod tests {
             title_fields: vec![hit("div.d-input input", 1)],
             content_fields: vec![hit("div.tiptap", 1)],
             publish_buttons: vec![hit("//xhs-publish-btn", 1)],
+            tabs: Vec::new(),
             ready: false,
             missing: Vec::new(),
             risk_notice: String::new(),

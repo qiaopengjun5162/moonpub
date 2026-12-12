@@ -11,6 +11,17 @@
 验证日期 2026-12-11 19:28–19:45，环境：macOS + 持久 profile `~/.config/moonpub/xhs-chrome-profile`，登录态为扫码后的真实账号（截图上为「寻月隐君」）。
 证据目录：合规包下的 `publish-log/`，共 3 张截图；每张对应哪一行见下面三块。
 
+**先把两个不同的问题分开**（2026-12-12 的事故根因就是把它们当一个）：
+
+| 问题 | 判据命令 | 依赖 git | 结果 |
+| --- | --- | --- | --- |
+| **哪几篇发过**（历史事实） | `xhs-evidence published --package "<合规包目录>"` | 否，可对 Obsidian 归档直接跑 | 输出 `PUBLISHED: note-01, note-02` 或 `PUBLISHED: 无`；exit 0=有 / 4=无 |
+| **证据是否覆盖当前代码**（实现有效性） | `xhs-evidence check --package "<合规包目录>"` | 是，须在仓库内跑 | FRESH / STALE / MISSING |
+
+发布是已完成的历史事实，不会因为后来改了代码就变成「没发过」。`compliance.json` 的
+`publish_action: none` 只是"包自身不自动发布"的声明，不是"未发布"状态——曾因此误判。
+Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
+
 **证据新鲜度：STALE —— 这张表不能整体当成现状。** 最新截图 19:45:57，而 `src/xhs*.rs` 在那之后还有改动（最近 `ff63e1d`，12-12 01:57）。这条判定是机械的，不靠谁记得去看：
 
 ```bash
