@@ -2126,7 +2126,7 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **防复发：** 三条测试：`source_fingerprint_changes_only_when_the_source_changes`、`plan_package_rejects_a_package_whose_source_changed_after_packaging`、`plan_package_warns_when_the_source_cannot_be_rechecked`（删 assets / 删 `source_fingerprint` 两种复核不了的情形都必须留下警告）。受控变异（把指纹比较改成永假）→ 拒绝测试变红，还原后全绿。
 
-**证据：** 2026-12-13 真机 dry run 四条路径：源未变 → 预检通过无警告；源图追加 1 字节 → `源内容在打包之后变过（…）：指纹 a1f134e4… → 931d850a…`；源目录删掉 → `⚠ 无法复核源指纹（找不到 assets 目录…），按原包继续发布`；旧包 `output/20220131-chuxi/xhs-final`（无 `source_fingerprint`）→ `⚠ compliance.json 没有 source_fingerprint（旧版本打的包）`。`cargo nextest run --all-features` → **1677 passed / 1 skipped**；fmt / 严格 Clippy 全清。
+**证据：** 2026-12-13 真机 dry run 四条路径：源未变 → 预检通过无警告；源图追加 1 字节 → `源内容在打包之后变过（…）：指纹 a1f134e4… → 931d850a…`；源目录删掉 → `⚠ 无法复核源指纹（找不到 assets 目录…），按原包继续发布`；旧包 `output/20220131-chuxi/xhs-final`（无 `source_fingerprint`）→ `⚠ compliance.json 没有 source_fingerprint（旧版本打的包）`。`cargo nextest run --all-features` → **1676 passed / 1 skipped**（本分支提交树的干净 worktree；含另一会话未提交改动的混合树为 1677 passed / 1 skipped）；fmt / 严格 Clippy 全清。
 
 **可迁移的部分：** 「校验通过」与「被校验的对象没变过」是两件事。硬拦与软警告的分界是能不能复核：能复核就必须拦，复核不了只能警告 —— 但警告必须出现在人看得见的地方，否则守卫等于悄悄失效。
 
