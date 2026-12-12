@@ -1016,3 +1016,17 @@ Every diagnostic field in `--json` was wrong for the situation: `error.code` was
 **Article angle:** "Escaping" is a word people use as if it were one thing. It is four things — text, attribute, URL, structured value — plus two non-HTML sinks that are easy to forget because they never appear in a template: CSS strings and HTTP headers. The test is not "did I call escape?" but "which alphabet does this sink parse, and did I speak it?"
 
 **Evidence:** `src/html.rs` (`escape_toml_string`, two unit tests), `src/export.rs` (delegation plus `export_cannot_inject_toml_fields_via_title`), `src/config.rs` (delegation, `unescape_toml_string` accepts `\r`/`\t`), `src/init.rs` (`toml_prompt_value` delegates; three manual newline replacements removed; test renamed to cover quotes, backslashes and newlines), `src/cover.rs` (`escape_css_url_string` plus two tests), `src/wechat.rs` (`escape_multipart_filename` plus one test), `src/push_browser.rs` (same helper in the cookie upload path). 956 → 962 tests, clippy clean, `fmt` clean.
+
+## 2026-12-13 The pre-commit typos hook rewrote a real API parameter: `pn` became `on`
+
+**Symptom:** Committing `src/bili/` failed in the pre-commit `typos` hook with `files were modified by this hook`. The working tree had already been rewritten: in `src/bili/client.rs` the `popular` endpoint's query parameter `pn` (page number) had become `on`, and in `src/bili/cli.rs` a test's deliberately misspelled subcommand `serch` had become `search`. The commit was aborted; the edits were already on disk.
+
+**Root cause:** The crate-ci/typos v1.47.2 pre-commit hook writes its fixes to disk, and its dictionary treats two- and three-letter identifiers as typos: `pn` is "corrected" to `on`, `serch` to `search`. The first is the real parameter name of bilibili's `popular` endpoint — rewriting it produces a silently wrong request; the second is the input of a test that asserts unknown subcommands are rejected, so "fixing" it removes the only thing that test checks. `_typos.toml` listed only hex strings and `flate2` (the same class of accident, 2026-11-29) and covered neither short parameter names nor deliberate misspellings.
+
+**Fix:** Read `git diff` first to see what the hook changed, restore with `git checkout -- <file>` (the index holds the version you staged), and do **not** stage the hook's output. Then add `"\\bpn\\b"` and `"\\bserch\\b"` to `[default].extend-ignore-re` in `_typos.toml` with the reason in a comment, re-stage, and commit — `typos` passes.
+
+**Prevention:** The comment in `_typos.toml` says why a word must not be rewritten, not merely that it is listed. Whenever a new two- or three-letter parameter name, abbreviation, or deliberately misspelled negative-test input appears, register it in `extend-ignore-re` in the same change (`\b` has to be written `\\b` inside a TOML basic string).
+
+**Evidence:** 2026-12-13: the first `git commit` was blocked by typos and `git diff` showed `("pn".to_owned(), ...)` → `("on".to_owned(), ...)` and `args(&["serch"])` → `args(&["search"])`; after restoring both and registering them, the second commit passed. Commit tree `2b8086f` on a detached worktree: `cargo nextest run --all-features` → 1655 passed / 1 skipped.
+
+**Article angle:** When a hook says it modified your files, read what it changed before deciding whether to keep it. An automatic rewriter can turn a real endpoint's parameter name into a wrong one and nothing turns red — `on` is still a request, it just asks for the wrong thing.
