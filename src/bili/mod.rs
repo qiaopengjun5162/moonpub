@@ -1,0 +1,96 @@
+//! B 站（Bilibili）对接。
+//!
+//! 这个模块与 [`crate::wechat`] / [`crate::xhs`] 平级、互不相认：B 站的登录态、
+//! 签名和端点都和微信、小红书没有任何共用部分，混在一起只会让「公众号发布」
+//! 这条主链被迫跟着第三方接口一起漂。
+//!
+//! # 风险（先读这段再往下看）
+//!
+//! B 站 Web 接口**不是官方公开 API**。2026-01-28，GitHub 上最大的第三方 B 站
+//! API 文档项目（`SocialSisterYi/bilibili-API-collect`）收到 B 站委托律师事务
+//! 所的律师函，指控其整理「非公开 API 接口及其调用逻辑」，维护者当日宣布停止
+//! 维护并清空代码。本模块的 wbi 签名实现正是参考那份文档。
+//!
+//! 官方开放平台（openhome.bilibili.com）有正规的稿件发布接口，但入驻页写明
+//! 「暂未开通个人开发者的申请入驻」——需要企业资质。
+//!
+//! 因此这里的每个能力都按 [`Risk`] 分级，只读能力默认可用，写入能力一律默认
+//! dry-run。**账号风险由操作者自担**；本模块不模拟互动、不做高频请求、不绕过
+//! 任何访问控制。
+
+mod auth;
+mod cli;
+mod client;
+mod image_post;
+mod md5;
+mod publish;
+mod upload;
+mod wbi;
+
+pub(crate) use cli::{BiliCommand, parse_bili_command, run_bili};
+
+/// 单个能力的风险级别。
+///
+/// 分级不是文档装饰：它决定「默认能不能跑」与「要不要读凭据」。`Mutating`
+/// 永远默认 dry-run，必须显式 `--execute` 才真的发出请求。
+///
+/// 只有三级：能花钱的能力（充电、购买）本模块**不实现**，所以没有 `Spending`
+/// 档——留一个永远不会被构造的变体，只会变成一条没人用的死代码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Risk {
+    /// 不需要登录、不改状态：搜索、热门榜、视频详情。
+    PublicRead,
+    /// 需要登录态、只读：自己账号的稿件统计、播放来源。
+    PrivateRead,
+    /// 会改平台状态：投稿、删稿。
+    Mutating,
+}
+
+impl Risk {
+    /// 是否需要携带登录态 Cookie。
+    pub(crate) fn requires_login(self) -> bool {
+        matches!(self, Self::PrivateRead | Self::Mutating)
+    }
+
+    /// 是否可能改变平台状态。
+    pub(crate) fn mutates(self) -> bool {
+        matches!(self, Self::Mutating)
+    }
+
+    /// 对外文案。写进每条输出的 `risk:` 行，别另抄一份。
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::PublicRead => "public-read: no login, no state change",
+            Self::PrivateRead => "private-read: reads your own account, no state change",
+            Self::Mutating => "mutating: changes platform state (dry-run by default)",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Risk;
+
+    /// 分级一旦错位，「默认 dry-run」这条护栏就失效了：
+    /// `Mutating` 被判成只读，投稿就会在没有 `--execute` 的情况下真的发出去。
+    #[test]
+    fn only_write_risks_mutate_and_require_login() {
+        assert!(!Risk::PublicRead.mutates());
+        assert!(!Risk::PublicRead.requires_login());
+
+        assert!(!Risk::PrivateRead.mutates());
+        assert!(Risk::PrivateRead.requires_login());
+
+        assert!(Risk::Mutating.mutates());
+        assert!(Risk::Mutating.requires_login());
+    }
+
+    /// 凡是会改状态的能力，文案里必须出现 dry-run 字样——
+    /// 这是操作者在 `--execute` 之前唯一能看到的提示。
+    #[test]
+    fn write_risks_advertise_dry_run() {
+        assert!(Risk::Mutating.label().contains("dry-run"));
+        assert!(!Risk::PublicRead.label().contains("dry-run"));
+        assert!(!Risk::PrivateRead.label().contains("dry-run"));
+    }
+}

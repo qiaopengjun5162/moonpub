@@ -338,10 +338,19 @@ pub fn resolve_cover_thumb(
     // 否则 thumb_media_id 为空，微信会拿正文第一张图当封面。
     let (file_path, is_temp) = match &front.cover {
         None => {
-            let generated = dir.join(format!("{slug}.cover.png"));
-            if !generated.exists() {
+            // 扩展名必须走 `cover::COVER_EXTENSIONS` 同一份清单，不能写死 png：
+            // `ship` 下载远程封面按 Content-Type / 魔数落盘，产出的是 `.cover.jpg`，
+            // 而 `cover_image_path` 认三种扩展名。写死 png 时这里静默返回 None，
+            // draft.json 于是完全不带 thumb_media_id，微信 draft/update 直接报
+            // 40007 invalid media_id —— 报错指向 media_id，真凶是封面扩展名
+            // （2026-12-13 照片文章实测，绕过去要靠 frontmatter 显式写 cover:）。
+            let Some(generated) = crate::cover::COVER_EXTENSIONS
+                .iter()
+                .map(|ext| dir.join(format!("{slug}.cover.{ext}")))
+                .find(|p| p.exists())
+            else {
                 return Ok(None);
-            }
+            };
             (generated, false)
         }
         Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
@@ -1276,6 +1285,59 @@ mod tests {
             "path: {}",
             requests[0].path()
         );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 回退分支必须认 `.cover.jpg`，不只是 `.cover.png`。
+    ///
+    /// 写死 png 时这个测试拿到的是 `None`（不是报错），draft.json 于是没有
+    /// thumb_media_id，微信报 40007 —— 一个静默失败，所以必须钉住。
+    #[test]
+    fn resolve_cover_thumb_falls_back_to_a_generated_cover_jpg()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("cover-generated-jpg")?;
+        let dir = root.join("Articles/drafts");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("demo.cover.jpg"), b"fake-jpg-bytes")?;
+        let mock = MockWechat::start([r#"{"media_id":"COVER_JPG"}"#]);
+        let client = WechatClient::with_base_url("appid", "secret", mock.base_url());
+        let front = parse_frontmatter("---\ntitle: T\n---\n\n正文\n");
+
+        let media_id =
+            resolve_cover_thumb(&front, &Config::default(), &dir, "demo", &client, "tok")?
+                .expect("a .cover.jpg must resolve just like a .cover.png");
+
+        assert_eq!(media_id, "COVER_JPG");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 两种扩展名并存时按 `COVER_EXTENSIONS` 的偏好顺序取 png。
+    ///
+    /// 顺序是契约（`cover_extension_preference_order_is_pinned` 钉住清单本身），
+    /// 这里钉住回退分支确实照着它走，而不是碰巧取到先创建的那个。
+    #[test]
+    fn resolve_cover_thumb_prefers_png_when_both_extensions_exist()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("cover-preference")?;
+        let dir = root.join("Articles/drafts");
+        fs::create_dir_all(&dir)?;
+        // jpg 先落盘，png 后落盘：按创建顺序取会拿到 jpg。
+        fs::write(dir.join("demo.cover.jpg"), b"fake-jpg-bytes")?;
+        fs::write(dir.join("demo.cover.png"), b"fake-png-bytes")?;
+        let mock = MockWechat::start([r#"{"media_id":"COVER_PNG"}"#]);
+        let client = WechatClient::with_base_url("appid", "secret", mock.base_url());
+        let front = parse_frontmatter("---\ntitle: T\n---\n\n正文\n");
+
+        let media_id =
+            resolve_cover_thumb(&front, &Config::default(), &dir, "demo", &client, "tok")?
+                .expect("cover should resolve");
+
+        assert_eq!(media_id, "COVER_PNG");
+        let requests = mock.requests();
+        let raw = String::from_utf8_lossy(&requests[0].body);
+        assert!(raw.contains("demo.cover.png"), "上传的应是 png：{raw}");
         fs::remove_dir_all(root)?;
         Ok(())
     }

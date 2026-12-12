@@ -141,3 +141,84 @@ id = 15
 kind = "auto"
 title = "小红书发布必须有台账：同一份内容不许发两遍，24 小时额度用尽即拒发"
 why = "真机 2026-12-11 的事故不是代码逻辑错，而是同一批命令跑了两遍，note-01 在账号里出现了两次——「发过没有」这个事实只存在于账号侧，代码里没有任何地方记得，所以命令重跑必然重复发。台账 `~/.config/moonpub/xhs-publish-ledger.json` 用「标题+正文+每张图的文件名与字节数」的 blake3 指纹去重，再加滚动 24 小时配额（默认 2 篇，`MOONPUB_XHS_DAILY_CAP` 可调、下限 1），**只记 `published=true`** 的成功发布（判据「未确认」不记，否则人工核实后该补发的一条就永远发不出去）。性质测试钉两条：没记过的指纹只能因额度被拦（拒绝必须有证据，否则全新内容会被永久误拒）；记过一次的指纹无条件被拦（这就是「跑两遍不会重复发」的形式化说法）。全篇被拦时命令返回非零错误，而不是「成功」。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence"
+id = 16
+kind = "auto"
+title = "小红书运行手册「已验证」每行必须指得到证据（不许把未验证项写成已跑通）"
+why = "2026-12-12 查证：手册写着「由 runbook_rows_point_at_evidence 测试守着」，但仓库里没有这个名字的测试；实际存在的是 src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness（id=17），它守的是列数一致 / 截图必须写 publish-log/ / §1 必须点名新鲜度判据并给结论，**不守「每行都指得到证据」** —— 证据单元格空着只要列数对就过。声称有门禁比没有门禁更糟：它让人以为那条纪律已被机器守住，于是放心地把没验证过的东西搬进「已验证」。新守卫扫 §1 里表头含「证据」的表格，逐行要求有截图 / 日志 / 源码路径 / `模块::符号` 引用或明写「无截图」；扫不到行直接报错（防解析退化成恒真），并自带 the_evidence_scan_rejects_rows_that_point_at_nothing 自检证明它会红。边界：只证明「每行写了证据引用」，证明不了「那个证据真的支持这一行」—— 那是 xhs-evidence check 的事。"
+
+[[invariant]]
+gate = "test"
+guard = "src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness"
+id = 17
+kind = "auto"
+title = "小红书运行手册 §1 结构：列数一致、截图必须写 publish-log/、必须点名新鲜度判据并给结论"
+why = "2026-12-11 的错是把修复前的截图当修复后的证据。这条守卫管的是手册**结构**：每张表列数一致（少一列就是漏了证据单元格）、提到截图的行必须写 `publish-log/`（裸文件名会把「放错目录」藏起来）、§1 必须点名 `scripts/xhs-evidence.sh` 并给出 STALE/FRESH 结论（新鲜度规则不能只活在某个人脑子里）。它用 `include_str!` 把手册编进二进制，不依赖仓库外的证据目录。2026-12-12 补登记：它一直存在却没进这张表，而 id=16 才是「每行都指得到证据」那条真正缺失的守卫。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/cli.rs::public_read_never_touches_the_cookie"
+id = 18
+kind = "auto"
+title = "B 站公开只读（search / popular / view）绝不读 BILI_COOKIE"
+why = "公开接口不需要登录态，把 SESSDATA 顺手发过去只是把账号凭据扩散到一个不该拿到它的域。守卫钉死 `account_for(risk)` 的结构：风险级别不要求登录时直接返回 None，不靠每个调用点自觉。"
+
+[[invariant]]
+also = ["src/bili/publish.rs::dry_run_output_says_nothing_was_sent"]
+gate = "test"
+guard = "src/bili/cli.rs::submit_is_dry_run_unless_execute_is_passed"
+id = 19
+kind = "auto"
+title = "B 站投稿默认预演：只有显式 --execute 才真的上传和提交"
+why = "投稿是本模块唯一会改变平台状态的能力，而 B 站 Web 接口不是官方开放平台、账号风险由调用方承担。预演与执行写成两个函数而不是一个带开关的函数，是为了让「忘记加开关」在结构上不成立；输出里也必须明说「什么都没发」。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/client.rs::v_voucher_is_an_error_not_an_empty_result"
+id = 20
+kind = "auto"
+title = "B 站 wbi 签名的「假成功」（HTTP 200 + code 0 + data.v_voucher）必须当错误"
+why = "wbi 签名被拒时 B 站不发错误码，只发一张凭证；把它当成功会得到一个空 data，上层会报告「没搜到」而不是「被拦了」，排查方向直接错。同组守卫钉住「重试只允许一次」，不无限重签。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/auth.rs::debug_output_never_contains_the_secret"
+id = 21
+kind = "auto"
+title = "B 站 Cookie 的 Debug 输出必须脱敏，不能带出 SESSDATA / bili_jct"
+why = "BILI_COOKIE 就是登录态本身；一个 `{:?}` 就能把它写进日志、报错文本或 issue。`BiliAccount` 手写 Debug，只暴露字段存在性与掩码后的长度。边界：本表证明不了 「所有输出路径都脱敏」，那靠写路径只用 `redacted()`、错误信息去 query 的实现纪律。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/client.rs::public_read_carries_the_fingerprint_but_never_a_login_cookie"
+id = 22
+kind = "auto"
+title = "B 站公开只读只带风控指纹（buvid3/buvid4），绝不混入登录 Cookie"
+why = "指纹是 spi 发的、不代表任何身份；SESSDATA 才是凭据。两者混进同一个 Cookie 头之后，就再也说不清「这个请求为什么能读到私有数据」。2026-12-12 加指纹是为了降低风控概率（Iseenope 的一手做法），不是补一个已证实的故障——不带指纹的只读请求当时实测就能跑通。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/client.rs::write_requests_are_never_retried_on_a_risk_code"
+id = 23
+kind = "auto"
+title = "B 站写通道一个重试都不许（重发 add/v3 可能多投一篇稿）"
+why = "只读 GET 撞 -352/-403 可以「换指纹 + 刷口令」重试一次；写请求重试一次就是多投一篇稿，这个后果不能靠「反正会失败」兜住。守卫用计数 mock 断言「只发了一次」而不是断言报错——后者即使重试了也照样成立，是个假绿。biliup 用 RetryTransientMiddleware 重试所有请求（含 POST），本项目有意不跟：那条链路的代价是重复投稿。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/image_post.rs::a_failed_upload_stops_before_posting"
+id = 24
+kind = "auto"
+title = "B 站图文动态：传图失败必须停，不许带着残缺图片发动态"
+why = "两步链路里第一步已经把图写进了 B 站 CDN，它不会自动回滚；第二步发出去就是一条真实动态。所以「传图失败后继续发」会把半套图片变成一条公开动态——这个后果不能靠「接口大概会拒」兜住。守卫用 mock 只回一个失败 body，并断言整个过程只发了一次请求。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/image_post.rs::render_plan_states_nothing_was_sent"
+id = 25
+kind = "auto"
+title = "B 站图文动态默认预演：不带 --execute 一个请求都不发"
+why = "写操作默认预演是本项目的铁律，而预演输出必须明说「什么都没发」——只打印「将要发生的事」而不说这句，操作者会以为已经发出去了。守卫断言输出里同时出现 dry run 与 --execute 两个词。"

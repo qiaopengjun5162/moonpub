@@ -1,0 +1,992 @@
+//! `moonpub bili <sub>` 的参数解析与执行。
+//!
+//! 一个命令带子命令，而不是给每个能力开一个顶层命令：命令注册表已经 53 项，
+//! 而对外文档写的是「50+」（上限 59），再开六个顶层命令会把那句话撑破。
+//!
+//! # 凭据只在需要时读
+//!
+//! 公开只读能力（搜索 / 热门 / 详情）**不读 `BILI_COOKIE`**：不需要，也不该
+//! 把 `SESSDATA` 顺手发给一个公开接口。[`account_for`] 把这条写死成结构，
+//! 而不是靠每个调用点自觉。
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::cli::flag_value;
+use crate::error::AppError;
+
+use super::auth::{BiliAccount, COOKIE_ENV};
+use super::client::BiliClient;
+use super::image_post::{self, PostImagesPlan};
+use super::publish::{self, SubmitPlan};
+use super::{Risk, upload};
+
+/// 热门榜单页条数上限。
+///
+/// B 站没有公开文档写死这个值；设上限是为了别让一条命令把分页当扫描用。
+const POPULAR_MAX_SIZE: u32 = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BiliCommand {
+    Search { keyword: String, page: u32 },
+    Popular { page: u32, size: u32 },
+    View { bvid: String },
+    Whoami,
+    Stat { what: StatWhat },
+    Submit(SubmitPlan),
+    PostImages(PostImagesPlan),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatWhat {
+    Up,
+    Trend,
+    Source,
+    Article,
+}
+
+impl StatWhat {
+    fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw {
+            "up" => Ok(Self::Up),
+            "trend" => Ok(Self::Trend),
+            "source" => Ok(Self::Source),
+            "article" => Ok(Self::Article),
+            other => Err(AppError::UnknownOption(format!("--what {other}"))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Trend => "trend",
+            Self::Source => "source",
+            Self::Article => "article",
+        }
+    }
+}
+
+impl BiliCommand {
+    /// 这个子命令的风险级别。输出里的 `risk:` 行与「要不要登录」都从它取。
+    pub(crate) fn risk(&self) -> Risk {
+        match self {
+            Self::Search { .. } | Self::Popular { .. } | Self::View { .. } => Risk::PublicRead,
+            Self::Whoami | Self::Stat { .. } => Risk::PrivateRead,
+            Self::Submit(_) | Self::PostImages(_) => Risk::Mutating,
+        }
+    }
+}
+
+pub(crate) fn parse_bili_command(args: &[String]) -> Result<BiliCommand, AppError> {
+    let Some(sub) = args.first() else {
+        return Err(AppError::MissingValue(
+            "bili <search|popular|view|whoami|stat|submit|images>",
+        ));
+    };
+
+    match sub.as_str() {
+        "search" => parse_search(&args[1..]),
+        "popular" => parse_popular(&args[1..]),
+        "view" => parse_view(&args[1..]),
+        "whoami" => parse_whoami(&args[1..]),
+        "stat" => parse_stat(&args[1..]),
+        "submit" => parse_submit(&args[1..]),
+        "images" => parse_post_images(&args[1..]),
+        value => Err(AppError::UnknownCommand(format!("bili {value}"))),
+    }
+}
+
+#[derive(Debug, Default)]
+struct Tokens {
+    positionals: Vec<String>,
+    values: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
+}
+
+impl Tokens {
+    fn value(&self, name: &'static str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(seen, _)| *seen == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn require(&self, name: &'static str) -> Result<String, AppError> {
+        self.value(name)
+            .map(str::to_owned)
+            .ok_or(AppError::MissingValue(name))
+    }
+
+    /// 同一个开关的全部取值。`--image` 可以重复出现，`--page` 不行——
+    /// 区别在 [`split`] 的 `repeatable` 里，不在这里猜。
+    fn all_values(&self, name: &'static str) -> Vec<String> {
+        self.values
+            .iter()
+            .filter(|(seen, _)| *seen == name)
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    fn number(&self, name: &'static str) -> Result<Option<u32>, AppError> {
+        match self.value(name) {
+            Some(raw) => raw.parse().map(Some).map_err(|_| AppError::InvalidNumber {
+                flag: name,
+                value: raw.to_owned(),
+            }),
+            None => Ok(None),
+        }
+    }
+
+    fn no_positionals(&self) -> Result<(), AppError> {
+        match self.positionals.first() {
+            Some(extra) => Err(AppError::UnknownCommand(extra.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn single_positional(&self, usage: &'static str) -> Result<String, AppError> {
+        match self.positionals.as_slice() {
+            [] => Err(AppError::MissingValue(usage)),
+            [only] => Ok(only.clone()),
+            [_, extra, ..] => Err(AppError::UnknownCommand(extra.clone())),
+        }
+    }
+}
+
+/// 拆参数：位置参数、带值开关、布尔开关。
+///
+/// 与 `radar` 的拆法同形（各自独立实现，不共享代码——两个模块的规则一旦
+/// 互相引用，改一边就会悄悄改到另一边）。开关后面跟另一个开关、重复开关、
+/// 未知开关都报错，而不是静默丢弃：旧式手写循环正是那样把
+/// `--page --size` 解析成了 `page = "--size"`。
+///
+/// `repeatable` 里的开关允许重复（`--image a.jpg --image b.jpg`）；不在里面的
+/// 重复出现一律报错——`--page 1 --page 2` 到底听谁的，不该由解析器猜。
+fn split(
+    args: &[String],
+    value_flags: &[&'static str],
+    bool_flags: &[&'static str],
+    repeatable: &[&'static str],
+) -> Result<Tokens, AppError> {
+    let mut tokens = Tokens::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if let Some(&name) = value_flags.iter().find(|flag| **flag == arg.as_str()) {
+            if !repeatable.contains(&name) && tokens.values.iter().any(|(seen, _)| *seen == name) {
+                return Err(AppError::UnknownOption(format!("{name} (repeated)")));
+            }
+            let value = flag_value(&mut args, name)?;
+            tokens.values.push((name, value));
+        } else if let Some(&name) = bool_flags.iter().find(|flag| **flag == arg.as_str()) {
+            if tokens.switches.contains(&name) {
+                return Err(AppError::UnknownOption(format!("{name} (repeated)")));
+            }
+            tokens.switches.push(name);
+        } else if arg.starts_with('-') {
+            return Err(AppError::UnknownOption(arg.clone()));
+        } else {
+            tokens.positionals.push(arg.clone());
+        }
+    }
+    Ok(tokens)
+}
+
+fn parse_search(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &["--page"], &[], &[])?;
+    // 数字开关先验：`search --page kw` 里 `kw` 是被 `--page` 吃掉的关键词，
+    // 此时「缺关键词」和「值不是数字」同时成立，先验数字才会指向真正的原因。
+    let page = tokens.number("--page")?.unwrap_or(1);
+    if page == 0 {
+        return Err(AppError::InvalidNumber {
+            flag: "--page",
+            value: "0".to_owned(),
+        });
+    }
+    let keyword = tokens.single_positional("bili search <keyword>")?;
+    Ok(BiliCommand::Search { keyword, page })
+}
+
+fn parse_popular(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &["--page", "--size"], &[], &[])?;
+    tokens.no_positionals()?;
+    let page = tokens.number("--page")?.unwrap_or(1);
+    if page == 0 {
+        return Err(AppError::InvalidNumber {
+            flag: "--page",
+            value: "0".to_owned(),
+        });
+    }
+    let size = tokens.number("--size")?.unwrap_or(20);
+    if size == 0 || size > POPULAR_MAX_SIZE {
+        return Err(AppError::InvalidNumber {
+            flag: "--size",
+            value: size.to_string(),
+        });
+    }
+    Ok(BiliCommand::Popular { page, size })
+}
+
+fn parse_view(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &[], &[], &[])?;
+    let bvid = tokens.single_positional("bili view <bvid>")?;
+    if !bvid.starts_with("BV") {
+        return Err(AppError::UnknownCommand(format!(
+            "{bvid} (expected a bvid like BV1xx411c7mD; aid lookup is not supported)"
+        )));
+    }
+    Ok(BiliCommand::View { bvid })
+}
+
+fn parse_whoami(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &[], &[], &[])?;
+    tokens.no_positionals()?;
+    Ok(BiliCommand::Whoami)
+}
+
+fn parse_stat(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &["--what"], &[], &[])?;
+    tokens.no_positionals()?;
+    let what = match tokens.value("--what") {
+        Some(raw) => StatWhat::parse(raw)?,
+        None => StatWhat::Up,
+    };
+    Ok(BiliCommand::Stat { what })
+}
+
+const SUBMIT_VALUE_FLAGS: &[&str] = &[
+    "--title",
+    "--file",
+    "--tid",
+    "--desc",
+    "--tag",
+    "--cover",
+    "--copyright",
+];
+
+fn parse_submit(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, SUBMIT_VALUE_FLAGS, &["--execute"], &[])?;
+    tokens.no_positionals()?;
+
+    let tid = match tokens.value("--tid") {
+        Some(raw) => raw.parse::<u16>().map_err(|_| AppError::InvalidNumber {
+            flag: "--tid",
+            value: raw.to_owned(),
+        })?,
+        None => 171,
+    };
+    let copyright = match tokens.value("--copyright") {
+        Some(raw) => raw.parse::<u8>().map_err(|_| AppError::InvalidNumber {
+            flag: "--copyright",
+            value: raw.to_owned(),
+        })?,
+        None => 1,
+    };
+
+    Ok(BiliCommand::Submit(SubmitPlan {
+        title: tokens.require("--title")?,
+        file: PathBuf::from(tokens.require("--file")?),
+        tid,
+        desc: tokens.value("--desc").unwrap_or_default().to_owned(),
+        tag: tokens.value("--tag").unwrap_or_default().to_owned(),
+        copyright,
+        cover: tokens.value("--cover").map(PathBuf::from),
+        execute: tokens.switches.contains(&"--execute"),
+    }))
+}
+
+/// 子命令名是 `images` 而不是 `post-images`：usage 里的 `<a|b|c>` 变体
+/// 全是单词（见 `radar`），`help::tests::usage_variants_that_punt_details_are_all_in_notes`
+/// 按非字母数字分词去 notes 里找变体，带连字符的名字会被切成两个词。
+/// 命名跟随惯例，不去改那道守卫。
+const POST_IMAGES_VALUE_FLAGS: &[&str] = &["--text", "--image"];
+const POST_IMAGES_REPEATABLE: &[&str] = &["--image"];
+
+fn parse_post_images(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(
+        args,
+        POST_IMAGES_VALUE_FLAGS,
+        &["--execute"],
+        POST_IMAGES_REPEATABLE,
+    )?;
+    tokens.no_positionals()?;
+
+    let images: Vec<PathBuf> = tokens
+        .all_values("--image")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    // 解析阶段就拦：命令形状（至少一张图）不该等到校验阶段才说。
+    if images.is_empty() {
+        return Err(AppError::MissingValue("--image"));
+    }
+
+    Ok(BiliCommand::PostImages(PostImagesPlan {
+        text: tokens.require("--text")?,
+        images,
+        execute: tokens.switches.contains(&"--execute"),
+    }))
+}
+
+/// 这个风险级别要不要读凭据。
+///
+/// 公开只读**不读**：`SESSDATA` 没必要、也不该出现在公开接口的请求里。
+pub(crate) fn account_for(risk: Risk) -> Result<Option<BiliAccount>, AppError> {
+    if !risk.requires_login() {
+        return Ok(None);
+    }
+    Ok(Some(BiliAccount::from_env()?))
+}
+
+pub(crate) fn run_bili(command: &BiliCommand) -> Result<String, AppError> {
+    match command {
+        BiliCommand::Search { keyword, page } => {
+            let mut client = BiliClient::new(account_for(command.risk())?);
+            let data = client.search_video(keyword, *page)?;
+            Ok(render_search(keyword, *page, &data))
+        }
+        BiliCommand::Popular { page, size } => {
+            let mut client = BiliClient::new(account_for(command.risk())?);
+            let data = client.popular(*page, *size)?;
+            Ok(render_popular(*page, *size, &data))
+        }
+        BiliCommand::View { bvid } => {
+            let mut client = BiliClient::new(account_for(command.risk())?);
+            let data = client.video_view(bvid)?;
+            Ok(render_view(bvid, &data))
+        }
+        BiliCommand::Whoami => run_whoami(),
+        BiliCommand::Stat { what } => run_stat(*what),
+        BiliCommand::Submit(plan) => run_submit(plan),
+        BiliCommand::PostImages(plan) => run_post_images(plan),
+    }
+}
+
+fn run_whoami() -> Result<String, AppError> {
+    let configured = std::env::var(COOKIE_ENV)
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    if !configured {
+        return Ok(format!(
+            "risk: {}\nnot configured: {COOKIE_ENV} is not set, so nothing was sent\n  export {COOKIE_ENV}='<the whole Cookie header from a logged-in bilibili.com tab>'\n",
+            Risk::PrivateRead.label()
+        ));
+    }
+
+    // 凭据存在但坏了（缺 SESSDATA / bili_jct）必须报错，不能装没事。
+    let account = BiliAccount::from_env()?;
+    let redacted = account.redacted();
+    let mut client = BiliClient::new(Some(account));
+    let logged_in = client.is_logged_in()?;
+
+    Ok(format!(
+        "risk: {}\naccount: {redacted}\nlogged in: {logged_in}\n",
+        Risk::PrivateRead.label()
+    ))
+}
+
+fn run_stat(what: StatWhat) -> Result<String, AppError> {
+    let account = account_for(Risk::PrivateRead)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
+    let mut client = BiliClient::new(Some(account));
+    let data = match what {
+        StatWhat::Up => client.up_stat()?,
+        StatWhat::Trend => client.video_trend()?,
+        StatWhat::Source => client.play_source()?,
+        StatWhat::Article => client.article_stat()?,
+    };
+    Ok(format!(
+        "risk: {}\nwhat: {}\n\n{}\n",
+        Risk::PrivateRead.label(),
+        what.name(),
+        pretty(&data)
+    ))
+}
+
+fn run_submit(plan: &SubmitPlan) -> Result<String, AppError> {
+    // 校验在预演与执行之前：预演报同样的错，才不会让人先上传再回头改参数。
+    publish::validate(plan)?;
+    // 会改状态的能力必须显式 --execute；`mutates()` 是这条护栏的单一真源。
+    if Risk::Mutating.mutates() && !plan.execute {
+        return Ok(publish::render_plan(plan));
+    }
+
+    let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
+    let client = BiliClient::new(Some(account));
+
+    let cover_url = match &plan.cover {
+        Some(path) => publish::upload_cover(&client, client.require_account()?, path)?,
+        None => String::new(),
+    };
+
+    let file_name = plan
+        .file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("video")
+        .to_owned();
+    let size = std::fs::metadata(&plan.file)
+        .map_err(|source| AppError::BiliApi {
+            code: 0,
+            message: format!("cannot stat {}: {source}", plan.file.display()),
+            voucher: false,
+        })?
+        .len();
+
+    let bucket = upload::preupload(&client, &file_name, size)?;
+    let key = upload::upload(&client, &bucket, &plan.file)?;
+    let studio = publish::studio_json(plan, &key, &cover_url);
+    let data = publish::submit(&client, client.require_account()?, &studio)?;
+
+    Ok(render_submit(&data))
+}
+
+fn run_post_images(plan: &PostImagesPlan) -> Result<String, AppError> {
+    // 校验在预演与执行之前：预演报同样的错，才不会让人先传图再回头改参数。
+    image_post::validate(plan)?;
+    // 会改状态的能力必须显式 --execute；`mutates()` 是这条护栏的单一真源。
+    if Risk::Mutating.mutates() && !plan.execute {
+        return Ok(image_post::render_plan(plan));
+    }
+
+    let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
+    let client = BiliClient::new(Some(account));
+    let data = image_post::run(&client, client.require_account()?, plan)?;
+
+    Ok(image_post::render_posted(&data))
+}
+
+// ── 输出 ────────────────────────────────────────────────────────────────────
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn strip_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut inside = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn text(value: &Value, path: &str) -> Option<String> {
+    // 空串当缺失：B 站用 `""` 表示「这个字段没有」，而不是省略它。
+    value
+        .pointer(path)
+        .and_then(Value::as_str)
+        .map(strip_tags)
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn number(value: &Value, path: &str) -> Option<i64> {
+    value.pointer(path).and_then(Value::as_i64)
+}
+
+fn render_search(keyword: &str, page: u32, data: &Value) -> String {
+    let mut out = format!(
+        "risk: {}\nkeyword: {keyword}  page: {page}\n",
+        Risk::PublicRead.label()
+    );
+
+    let Some(items) = data.get("result").and_then(Value::as_array) else {
+        out.push_str("no `result` array in the response — the shape changed; raw data follows\n\n");
+        out.push_str(&pretty(data));
+        out.push('\n');
+        return out;
+    };
+    if items.is_empty() {
+        out.push_str("no results on this page\n");
+        return out;
+    }
+
+    out.push_str(&format!("results: {}\n", items.len()));
+    let mut not_videos = 0_usize;
+    for (index, item) in items.iter().enumerate() {
+        // B 站会把课堂结果（`type: "ketang"`）混进 `search_type=video`：它们有
+        // 标题和播放数，但 `bvid` 是空串而不是缺失。打成空白列看着像渲染坏了，
+        // 而 `bili view` 又打不开它们，所以这里标出类型并在末尾说明。
+        let head = match text(item, "/bvid") {
+            Some(bvid) => bvid,
+            None => {
+                not_videos += 1;
+                let kind = text(item, "/type").unwrap_or_else(|| "unknown".to_owned());
+                format!("[{kind}]")
+            }
+        };
+        out.push_str(&format!(
+            "{}. {}  {}  — {}  播放 {}\n",
+            index + 1,
+            head,
+            text(item, "/title").unwrap_or_else(|| "(no title)".to_owned()),
+            text(item, "/author").unwrap_or_else(|| "(no author)".to_owned()),
+            number(item, "/play").unwrap_or(0),
+        ));
+    }
+    if not_videos > 0 {
+        out.push_str(&format!(
+            "\nnote: {not_videos} of {} results are not videos (no bvid); `bili view` cannot open them\n",
+            items.len()
+        ));
+    }
+    out
+}
+
+fn render_popular(page: u32, size: u32, data: &Value) -> String {
+    let mut out = format!(
+        "risk: {}\npage: {page}  size: {size}\n",
+        Risk::PublicRead.label()
+    );
+
+    let Some(items) = data.get("list").and_then(Value::as_array) else {
+        out.push_str("no `list` array in the response — the shape changed; raw data follows\n\n");
+        out.push_str(&pretty(data));
+        out.push('\n');
+        return out;
+    };
+    if items.is_empty() {
+        out.push_str("no items on this page\n");
+        return out;
+    }
+
+    out.push_str(&format!("items: {}\n", items.len()));
+    for (index, item) in items.iter().enumerate() {
+        out.push_str(&format!(
+            "{}. {}  {}  — {}  播放 {}  弹幕 {}\n",
+            index + 1,
+            text(item, "/bvid").unwrap_or_else(|| "(no bvid)".to_owned()),
+            text(item, "/title").unwrap_or_else(|| "(no title)".to_owned()),
+            text(item, "/owner/name").unwrap_or_else(|| "(no owner)".to_owned()),
+            number(item, "/stat/view").unwrap_or(0),
+            number(item, "/stat/danmaku").unwrap_or(0),
+        ));
+    }
+    out
+}
+
+fn render_view(bvid: &str, data: &Value) -> String {
+    let mut out = format!("risk: {}\nbvid: {bvid}\n", Risk::PublicRead.label());
+    if data.is_null() {
+        out.push_str("the endpoint returned no data\n");
+        return out;
+    }
+
+    out.push_str(&format!(
+        "title: {}\nowner: {}\nviews: {}  danmaku: {}  likes: {}\nduration: {}s\n",
+        text(data, "/title").unwrap_or_else(|| "(no title)".to_owned()),
+        text(data, "/owner/name").unwrap_or_else(|| "(no owner)".to_owned()),
+        number(data, "/stat/view").unwrap_or(0),
+        number(data, "/stat/danmaku").unwrap_or(0),
+        number(data, "/stat/like").unwrap_or(0),
+        number(data, "/duration").unwrap_or(0),
+    ));
+    if let Some(desc) = text(data, "/desc") {
+        out.push_str(&format!("desc: {desc}\n"));
+    }
+    out
+}
+
+fn render_submit(data: &Value) -> String {
+    let mut out = format!("risk: {}\n", Risk::Mutating.label());
+    let bvid = data.get("bvid").and_then(Value::as_str);
+    let aid = data.get("aid").and_then(Value::as_i64);
+    out.push_str(&format!(
+        "submitted: bvid={} aid={}\n",
+        bvid.unwrap_or("(not returned)"),
+        aid.map(|value| value.to_string())
+            .unwrap_or_else(|| "(not returned)".to_owned()),
+    ));
+    if let Some(bvid) = bvid {
+        out.push_str(&format!("url: https://www.bilibili.com/video/{bvid}\n"));
+    }
+    out.push_str(
+        "\nthe archive is now in bilibili's review queue; this is not proof it was published\n",
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// 没有子命令时的提示必须列出全部子命令，否则新增一个就没人知道。
+    #[test]
+    fn missing_subcommand_hint_lists_every_variant() {
+        let err = parse_bili_command(&[]).expect_err("no subcommand is an error");
+        let AppError::MissingValue(hint) = err else {
+            panic!("expected MissingValue, got {err:?}");
+        };
+        for sub in [
+            "search", "popular", "view", "whoami", "stat", "submit", "images",
+        ] {
+            assert!(hint.contains(sub), "hint omits {sub}: {hint}");
+        }
+    }
+
+    #[test]
+    fn unknown_subcommand_keeps_the_bili_prefix() {
+        let err = parse_bili_command(&args(&["serch"])).expect_err("unknown subcommand");
+        assert!(
+            matches!(&err, AppError::UnknownCommand(value) if value == "bili serch"),
+            "got {err:?}"
+        );
+    }
+
+    /// 开关后面跟另一个开关不能被当成值——那会让 `--page --size` 变成
+    /// `page = "--size"` 然后静默跑完。
+    #[test]
+    fn a_switch_cannot_be_the_value_of_another_switch() {
+        for (argv, expected) in [
+            (vec!["popular", "--page", "--size"], "--page"),
+            (vec!["popular", "--size", "--page"], "--size"),
+            (vec!["submit", "--title", "--file"], "--title"),
+        ] {
+            let err = parse_bili_command(&args(&argv)).expect_err("switch is not a value");
+            let AppError::MissingValue(flag) = err else {
+                panic!("argv={argv:?}: expected MissingValue, got {err:?}");
+            };
+            assert_eq!(flag, expected, "argv={argv:?}");
+        }
+    }
+
+    /// `search --page kw`：`kw` 不是数字，但它同时也是唯一像关键词的 token。
+    /// 报错必须指向 `--page`，而不是说「缺关键词」——后者会让人去改错的地方。
+    #[test]
+    fn a_non_numeric_switch_value_names_the_switch() {
+        let err = parse_bili_command(&args(&["search", "--page", "kw"]))
+            .expect_err("a non-numeric --page is an error");
+
+        assert!(
+            matches!(&err, AppError::InvalidNumber { flag, value } if *flag == "--page" && value == "kw"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_and_repeated_switches_are_reported() {
+        let err = parse_bili_command(&args(&["popular", "--typo"])).expect_err("unknown switch");
+        assert!(matches!(&err, AppError::UnknownOption(v) if v == "--typo"));
+
+        let err = parse_bili_command(&args(&["popular", "--page", "1", "--page", "2"]))
+            .expect_err("repeated switch");
+        assert!(matches!(&err, AppError::UnknownOption(v) if v.contains("--page")));
+    }
+
+    #[test]
+    fn stray_positionals_are_reported() {
+        let err = parse_bili_command(&args(&["popular", "stray.md"])).expect_err("stray path");
+        assert!(matches!(&err, AppError::UnknownCommand(v) if v == "stray.md"));
+
+        let err = parse_bili_command(&args(&["search", "one", "two"])).expect_err("two keywords");
+        assert!(matches!(&err, AppError::UnknownCommand(v) if v == "two"));
+    }
+
+    /// 位置参数与开关顺序无关。
+    #[test]
+    fn search_is_order_independent() {
+        let command = parse_bili_command(&args(&["search", "--page", "3", "读书"]))
+            .expect("switch before keyword is valid");
+        assert_eq!(
+            command,
+            BiliCommand::Search {
+                keyword: "读书".to_owned(),
+                page: 3
+            }
+        );
+    }
+
+    #[test]
+    fn numbers_are_validated_against_the_flag_that_owns_them() {
+        let err = parse_bili_command(&args(&["popular", "--size", "many"])).expect_err("bad size");
+        let AppError::InvalidNumber { flag, value } = err else {
+            panic!("expected InvalidNumber, got {err:?}");
+        };
+        assert_eq!(flag, "--size");
+        assert_eq!(value, "many");
+
+        assert!(parse_bili_command(&args(&["popular", "--page", "0"])).is_err());
+        assert!(parse_bili_command(&args(&["popular", "--size", "0"])).is_err());
+        assert!(
+            parse_bili_command(&args(&[
+                "popular",
+                "--size",
+                &(POPULAR_MAX_SIZE + 1).to_string()
+            ]))
+            .is_err()
+        );
+    }
+
+    /// 只收 bvid：aid 查不到就是查不到，别让人以为拼个数字也能用。
+    #[test]
+    fn view_requires_a_bvid() {
+        assert!(parse_bili_command(&args(&["view", "170001"])).is_err());
+        assert_eq!(
+            parse_bili_command(&args(&["view", "BV1xx411c7mD"])).expect("bvid"),
+            BiliCommand::View {
+                bvid: "BV1xx411c7mD".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn stat_defaults_to_up_and_rejects_unknown_kinds() {
+        assert_eq!(
+            parse_bili_command(&args(&["stat"])).expect("default"),
+            BiliCommand::Stat { what: StatWhat::Up }
+        );
+        assert_eq!(
+            parse_bili_command(&args(&["stat", "--what", "source"])).expect("source"),
+            BiliCommand::Stat {
+                what: StatWhat::Source
+            }
+        );
+        assert!(parse_bili_command(&args(&["stat", "--what", "nope"])).is_err());
+    }
+
+    /// `--execute` 是布尔开关：默认必须是 false。
+    #[test]
+    fn submit_is_dry_run_unless_execute_is_passed() {
+        let dry = parse_bili_command(&args(&["submit", "--title", "标题", "--file", "a.mp4"]))
+            .expect("dry run");
+        let BiliCommand::Submit(plan) = dry else {
+            panic!("expected Submit");
+        };
+        assert!(!plan.execute);
+        assert_eq!(plan.tid, 171);
+        assert_eq!(plan.copyright, 1);
+        assert_eq!(plan.cover, None);
+
+        let live = parse_bili_command(&args(&[
+            "submit",
+            "--execute",
+            "--title",
+            "标题",
+            "--file",
+            "a.mp4",
+            "--cover",
+            "c.jpg",
+            "--tid",
+            "21",
+            "--copyright",
+            "2",
+            "--tag",
+            "a,b",
+            "--desc",
+            "简介",
+        ]))
+        .expect("execute");
+        let BiliCommand::Submit(plan) = live else {
+            panic!("expected Submit");
+        };
+        assert!(plan.execute);
+        assert_eq!(plan.cover, Some(PathBuf::from("c.jpg")));
+        assert_eq!(plan.tid, 21);
+        assert_eq!(plan.copyright, 2);
+    }
+
+    #[test]
+    fn submit_requires_title_and_file() {
+        assert!(parse_bili_command(&args(&["submit", "--file", "a.mp4"])).is_err());
+        assert!(parse_bili_command(&args(&["submit", "--title", "t"])).is_err());
+    }
+
+    /// 风险分级决定「读不读凭据」。公开只读必须返回 None——即使环境里有凭据。
+    #[test]
+    fn public_read_never_touches_the_cookie() {
+        assert!(
+            account_for(Risk::PublicRead)
+                .expect("public read must not need a cookie")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn risk_levels_match_the_subcommands() {
+        let public = [
+            parse_bili_command(&args(&["search", "kw"])).expect("search"),
+            parse_bili_command(&args(&["popular"])).expect("popular"),
+            parse_bili_command(&args(&["view", "BV1xx411c7mD"])).expect("view"),
+        ];
+        for command in &public {
+            assert_eq!(command.risk(), Risk::PublicRead);
+            assert!(!command.risk().requires_login());
+        }
+
+        assert_eq!(
+            parse_bili_command(&args(&["whoami"]))
+                .expect("whoami")
+                .risk(),
+            Risk::PrivateRead
+        );
+        assert_eq!(
+            parse_bili_command(&args(&["submit", "--title", "t", "--file", "a.mp4"]))
+                .expect("submit")
+                .risk(),
+            Risk::Mutating
+        );
+        assert_eq!(
+            parse_bili_command(&args(&["images", "--text", "t", "--image", "a.jpg"]))
+                .expect("images")
+                .risk(),
+            Risk::Mutating
+        );
+    }
+
+    /// `--image` 可以重复，`--page` 不行：两者的区别必须在解析器里，
+    /// 而不是在「谁调用了它」里。
+    #[test]
+    fn post_images_collects_every_image_and_stays_dry_run_by_default() {
+        let dry = parse_bili_command(&args(&[
+            "images", "--text", "正文", "--image", "a.jpg", "--image", "b.png",
+        ]))
+        .expect("dry run");
+        let BiliCommand::PostImages(plan) = dry else {
+            panic!("expected PostImages");
+        };
+        assert_eq!(plan.text, "正文");
+        assert_eq!(
+            plan.images,
+            vec![PathBuf::from("a.jpg"), PathBuf::from("b.png")]
+        );
+        assert!(!plan.execute, "不带 --execute 必须是预演");
+
+        let live = parse_bili_command(&args(&[
+            "images",
+            "--execute",
+            "--image",
+            "a.jpg",
+            "--text",
+            "正文",
+        ]))
+        .expect("execute");
+        let BiliCommand::PostImages(plan) = live else {
+            panic!("expected PostImages");
+        };
+        assert!(plan.execute);
+        assert_eq!(plan.images, vec![PathBuf::from("a.jpg")]);
+    }
+
+    #[test]
+    fn post_images_requires_text_and_at_least_one_image() {
+        assert!(
+            parse_bili_command(&args(&["images", "--image", "a.jpg"])).is_err(),
+            "缺 --text 必须报错"
+        );
+        assert!(
+            parse_bili_command(&args(&["images", "--text", "t"])).is_err(),
+            "缺 --image 必须报错"
+        );
+        // `--image` 后面跟开关不能被当成路径。
+        assert!(
+            parse_bili_command(&args(&["images", "--text", "t", "--image", "--execute"])).is_err()
+        );
+    }
+
+    /// 不可重复的开关不受 `repeatable` 影响：给 `--image` 开口子不能顺带
+    /// 把 `--page` / `--size` 的重复检查也放开。
+    #[test]
+    fn repeatable_does_not_leak_into_other_switches() {
+        let err = parse_bili_command(&args(&["popular", "--page", "1", "--page", "2"]))
+            .expect_err("重复 --page 仍必须报错");
+        assert!(
+            matches!(&err, AppError::UnknownOption(v) if v.contains("--page")),
+            "{err:?}"
+        );
+    }
+
+    /// 搜索结果里的标题带 `<em class="keyword">` 高亮，必须剥掉。
+    #[test]
+    fn search_output_strips_highlight_tags() {
+        let data = serde_json::json!({
+            "result": [
+                { "bvid": "BV1x", "title": "<em class=\"keyword\">读书</em>笔记", "author": "UP", "play": 42 }
+            ]
+        });
+
+        let text = render_search("读书", 1, &data);
+
+        assert!(text.contains("读书笔记"), "{text}");
+        assert!(!text.contains("<em"), "{text}");
+        assert!(text.contains("BV1x"));
+        assert!(text.contains("播放 42"));
+        assert!(text.contains("public-read"), "{text}");
+    }
+
+    /// 「没搜到」和「接口形状变了」是两回事，不能都印成一句空结果。
+    #[test]
+    fn search_distinguishes_empty_results_from_a_changed_shape() {
+        let empty = render_search("kw", 1, &serde_json::json!({ "result": [] }));
+        assert!(empty.contains("no results"), "{empty}");
+
+        let changed = render_search("kw", 1, &serde_json::json!({ "result": null }));
+        assert!(changed.contains("shape changed"), "{changed}");
+    }
+
+    /// 课堂结果混进视频搜索是 B 站的真实行为（实测 2026-12：`type: "ketang"`、
+    /// `bvid: ""`）。空白列会被读成渲染坏了，所以必须标出类型，并说清
+    /// `bili view` 打不开它们。
+    #[test]
+    fn non_video_results_are_labelled_instead_of_left_blank() {
+        let data = serde_json::json!({
+            "result": [
+                { "bvid": "BV1x", "title": "视频", "author": "UP", "play": 1 },
+                { "bvid": "", "type": "ketang", "title": "课程", "author": "UP2", "play": 2 }
+            ]
+        });
+
+        let text = render_search("kw", 1, &data);
+
+        assert!(text.contains("[ketang]"), "{text}");
+        assert!(text.contains("not videos"), "{text}");
+        assert!(text.contains("bili view"), "{text}");
+    }
+
+    #[test]
+    fn popular_and_view_render_their_known_fields() {
+        let popular = render_popular(
+            1,
+            20,
+            &serde_json::json!({
+                "list": [{ "bvid": "BV1y", "title": "标题", "owner": { "name": "UP" }, "stat": { "view": 7, "danmaku": 2 } }]
+            }),
+        );
+        assert!(popular.contains("BV1y"));
+        assert!(popular.contains("播放 7"));
+        assert!(popular.contains("弹幕 2"));
+
+        let view = render_view(
+            "BV1y",
+            &serde_json::json!({
+                "title": "标题",
+                "owner": { "name": "UP" },
+                "stat": { "view": 7, "danmaku": 2, "like": 3 },
+                "duration": 61,
+                "desc": "简介"
+            }),
+        );
+        assert!(view.contains("title: 标题"));
+        assert!(view.contains("likes: 3"));
+        assert!(view.contains("duration: 61s"));
+        assert!(view.contains("desc: 简介"));
+    }
+
+    /// 提交成功也不等于已发布：稿件进的是审核队列。
+    #[test]
+    fn submit_output_does_not_claim_the_video_is_live() {
+        let text = render_submit(&serde_json::json!({ "aid": 123, "bvid": "BV1z" }));
+
+        assert!(text.contains("BV1z"));
+        assert!(text.contains("https://www.bilibili.com/video/BV1z"));
+        assert!(text.contains("review queue"), "{text}");
+        assert!(!text.contains("published successfully"), "{text}");
+    }
+}

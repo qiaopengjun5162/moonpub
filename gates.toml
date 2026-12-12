@@ -70,4 +70,4 @@ why = "check-actions.sh --selftest 用合成 workflow 证明：已知 action 回
 coverage = "selftest"
 name = "xhs-evidence-selftest"
 script = "scripts/xhs-evidence.sh"
-why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒：某篇没截图、只有 diag 过程截图、截图早于代码、没有 publish-log；判据落在每一篇上，不落在「最新那张」上"
+why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒：某篇没截图、只有 diag 过程截图、截图早于代码、没有 publish-log；判据落在每一篇上，不落在「最新那张」上。同时验证 published 子命令：旧截图仍判发过、只有 diag/无目录判无、孤儿截图如实标注"

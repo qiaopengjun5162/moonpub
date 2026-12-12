@@ -155,7 +155,7 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
     });
 
     // 封面缺失时微信会拿正文第一张图当封面——这正是线上文章封面难看的根因。
-    // `moonpub cover --screenshot` 产出的 <slug>.cover.png 存在才算过。
+    // `<slug>.cover.{png,jpg,jpeg}` 任一存在才算过（`cover_image_path` 的清单）。
     let cover = crate::cover::cover_image_path(bundle.markdown_path());
     checks.push(PreflightCheck {
         id: "cover",
@@ -307,6 +307,35 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
                 message: "digest empty; WeChat will auto-extract from content".to_owned(),
             }),
         }
+
+        // 文案风险：广告法极限词与违规表述。扫标题、摘要与正文，跳过 frontmatter、
+        // 围栏代码块、行内代码、链接目标和 HTML 注释。warn 不硬拦——「最好的做法」
+        // 这类叙述在技术文章里是常态，硬拦会让门禁变成噪音，真问题反而被淹掉
+        // （与 cover_safe_zone 同一取舍）。
+        let mut copy_hits = crate::copy_risk::scan_plain(&effective_title, "title").hits;
+        if let Some(d) = front.digest.as_deref() {
+            copy_hits.extend(crate::copy_risk::scan_plain(d, "digest").hits);
+        }
+        copy_hits.extend(crate::copy_risk::scan_markdown(&md).hits);
+        let copy_report = crate::copy_risk::CopyRiskReport { hits: copy_hits };
+        checks.push(if copy_report.is_clean() {
+            PreflightCheck {
+                id: "copy_risk",
+                status: "pass",
+                message: "no advertising-law or platform wording risks in title, digest, or body"
+                    .to_owned(),
+            }
+        } else {
+            PreflightCheck {
+                id: "copy_risk",
+                status: "warn",
+                message: format!(
+                    "wording risks found: {} [rules: {}] — a reminder, not legal advice; rewrite or confirm the context before publishing",
+                    copy_report.summary(),
+                    copy_report.rule_ids().join(", ")
+                ),
+            }
+        });
 
         // `cover_style` 写错会被 `cover` / `ship` 硬失败（2026-08-25 D19 事故模式：
         // 名字不存在 → 静默回退 editorial → 暖米褐封面发出去）。这里提前一步拦住，
@@ -606,10 +635,16 @@ fn find_orphan_images(
             continue;
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        // 工具自己生成的图不算孤儿：`.cover.png` 是封面，`.cover-gallery.png` 是
-        // `cover-gallery` 给作者挑风格看的拼图。正文永远不会引用它们，不跳过的话
-        // 每跑一次 `cover-gallery` 就会让下一次 `preflight` 多一条自己造出来的警告。
-        if name == format!("{slug}.cover.png") || name == format!("{slug}.cover-gallery.png") {
+        // 工具自己生成的图不算孤儿：`<slug>.cover.{png,jpg,jpeg}` 是封面，
+        // `<slug>.cover-gallery.png` 是 `cover-gallery` 给作者挑风格看的拼图。
+        // 正文永远不会引用它们，不跳过的话每跑一次 `cover-gallery` 就会让下一次
+        // `preflight` 多一条自己造出来的警告。封面扩展名走 `cover::COVER_EXTENSIONS`
+        // 同一份清单：只认 png 的话，`ship` 下载远程封面落盘的 `.cover.jpg` 会被
+        // 当成孤儿图误报一遍（2026-12-13 实测）。
+        let is_cover = crate::cover::COVER_EXTENSIONS
+            .iter()
+            .any(|ext| name == format!("{slug}.cover.{ext}"));
+        if is_cover || name == format!("{slug}.cover-gallery.png") {
             continue;
         }
         if referenced.iter().any(|r| r == &path) {
@@ -958,6 +993,63 @@ mod tests {
     }
 
     #[test]
+    fn preflight_warns_on_copy_risk_without_blocking() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-copy-risk")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 全网第一的 Rust 教程\ndigest: 摘要\n---\n\n正文一段。\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let copy = report
+            .checks
+            .iter()
+            .find(|check| check.id == "copy_risk")
+            .expect("copy_risk check must exist");
+        assert_eq!(copy.status, "warn", "{}", copy.message);
+        assert!(copy.message.contains("第一@title"), "{}", copy.message);
+        assert!(copy.message.contains("rules:"), "{}", copy.message);
+        // 文案风险是提示不是门禁：passed 只看有没有 fail，这里不该因为它变 false。
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|c| c.id == "copy_risk" && c.status == "fail"),
+            "copy_risk must never fail the gate"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_passes_clean_copy() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-copy-clean")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 用 Rust 写一个发布工具\ndigest: 摘要\n---\n\n第一步先装依赖。\n\n```bash\n# 第一个版本\necho 最强\n```\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let copy = report
+            .checks
+            .iter()
+            .find(|check| check.id == "copy_risk")
+            .expect("copy_risk check must exist");
+        // 序数「第一步」、代码块里的「最强」都不算风险。
+        assert_eq!(copy.status, "pass", "{}", copy.message);
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn preflight_flags_overlong_wechat_title() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("preflight-title-limit")?;
         let article = root.join("Articles/drafts/demo.md");
@@ -1081,6 +1173,40 @@ mod tests {
         assert!(
             !report.checks.iter().any(|c| c.id == "orphan_images"),
             "the contact sheet is a tool artifact, not an unreferenced article image: {:?}",
+            report.checks
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `<slug>.cover.jpg` 同样是封面，不是孤儿图。
+    ///
+    /// 只认 png 时，`ship` 下载远程封面落盘的 jpg 会被报成「正文没引用的图」，
+    /// 而它恰恰是这篇文章的封面。
+    #[test]
+    fn jpg_cover_is_not_an_orphan_image() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-jpg-cover")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: \"标题\"\ndigest: 摘要\n---\n\n# 标题\n\n正文\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.cover.jpg"), "jpg-bytes")?;
+
+        let report = preflight_article(&root, &article)?;
+
+        assert!(
+            !report.checks.iter().any(|c| c.id == "orphan_images"),
+            "a .cover.jpg is the article's cover, not an orphan: {:?}",
+            report.checks
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id == "cover" && c.status == "pass"),
+            "cover_image_path 已经认 jpg，cover 检查不该 warn：{:?}",
             report.checks
         );
 

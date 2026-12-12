@@ -679,6 +679,12 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | `moonpub fetch` | 抓取微信文章标题 + 正文 |
 | `moonpub intake` | 导入飞书秒记 / 妙记或照片到 Inbox |
 | `moonpub radar` | 存储并分析平台热点样本 |
+| `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频或发图文动态（默认预演） |
+
+`moonpub bili` 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，
+而第三方 B 站 API 文档项目已在 2026-01 被下架。公开只读不需要任何凭证；
+`whoami` / `stat` / `submit --execute` / `images --execute` 才读 `BILI_COOKIE`。
+`bili submit` 和 `bili images` 不加 `--execute` 一个请求都不发。账号风险自负。
 
 ### 集成与发布门禁
 

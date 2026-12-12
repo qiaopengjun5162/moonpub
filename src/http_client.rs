@@ -84,6 +84,21 @@ pub(crate) fn agent_for_with(url: &str, timeouts: Timeouts) -> Result<ureq::Agen
     Ok(builder(url, timeouts)?.build())
 }
 
+/// 把一次调用错误拆成「HTTP 状态码 + 响应体」。
+///
+/// 只有本文件认识 `ureq` 的错误形状；调用点要的是**错误体里的业务码**——
+/// B 站上传链路的限流（`code: 601`）只出现在体里，只看状态码就只能报一句
+/// 「400 Bad Request」，操作者无从判断该等一等还是该改参数。
+pub(crate) fn error_status_and_body(error: ureq::Error) -> (Option<u16>, String) {
+    match error {
+        ureq::Error::Status(code, response) => {
+            let body = response.into_string().unwrap_or_default();
+            (Some(code), body)
+        }
+        other => (None, other.to_string()),
+    }
+}
+
 /// 恒定直连的 agent，只补超时、不碰路由。
 ///
 /// 控制台 cookie 通道模拟的是「本机浏览器」，它此前一直是 `AgentBuilder::new()`

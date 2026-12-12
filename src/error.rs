@@ -161,6 +161,23 @@ pub enum AppError {
     #[error("browser automation failed: {message}")]
     AutomationFailed { message: String },
 
+    /// B 站 Web 接口返回了非零 `code`，或返回了「假成功」。
+    ///
+    /// 两种都必须在客户端拦住，否则上层会拿到一个空 `data` 然后报告「没搜到」。
+    /// `code` 保留原始值：它是 B 站侧唯一的错误分类依据（-101 未登录、-412
+    /// 被拦截、-403 无权限……），丢了就只能靠猜。
+    #[error(
+        "bilibili API failed (code {code}): {message}{hint}",
+        hint = bili_hint(*.code, *.voucher)
+    )]
+    BiliApi {
+        code: i64,
+        message: String,
+        /// 响应 `data.v_voucher` 非空即置 true：这是 wbi 签名被拒的标志，
+        /// HTTP 200 且 `code: 0`，不发 `data` 只发一张「凭证」。
+        voucher: bool,
+    },
+
     #[error(
         "WeChat cookie session not ready: {message}\n  run 'moonpub login' to scan the QR code, then: {retry}"
     )]
@@ -230,6 +247,22 @@ fn missing_env_var_hint(name: &str) -> String {
          WECHAT_APPID=wx...\n      WECHAT_SECRET=...",
         cookie_commands_text()
     )
+}
+
+/// B 站错误码对应的那句人话。
+///
+/// 只翻译最常见的四个；其余码不猜——猜错的诊断比没有诊断更糟糕。
+fn bili_hint(code: i64, voucher: bool) -> String {
+    if voucher {
+        return "\n  the response carried v_voucher instead of data: the wbi signature was rejected\n  keys rotate daily — retry once; if it persists, the mixin table in src/bili/wbi.rs is stale".to_owned();
+    }
+    match code {
+        -101 => "\n  not logged in: this endpoint needs a cookie — set BILI_COOKIE".to_owned(),
+        -412 => "\n  request blocked (rate limit / risk control): slow down, and stop retrying in a loop".to_owned(),
+        -403 => "\n  no permission for this endpoint with the current account".to_owned(),
+        -400 => "\n  bad request: a required parameter is missing or malformed".to_owned(),
+        _ => String::new(),
+    }
 }
 
 fn cookie_commands_text() -> String {

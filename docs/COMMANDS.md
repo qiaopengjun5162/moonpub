@@ -206,6 +206,12 @@ Behavior notes:
   the only one that **fails**: it means the Markdown changed after the HTML was
   rendered, so pushing would publish stale content. A missing record, a
   hand-edited HTML or a record from another version only warn.
+- `preflight` also runs `copy_risk`: it scans the title, digest and body for
+  advertising-law superlatives, effect guarantees, hiring bias and platform
+  wording risks, skipping frontmatter, fenced code, inline code, link targets
+  and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
+  comment is not a violation, so failing the gate on wording would drown real
+  problems in noise.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining
@@ -363,6 +369,8 @@ moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       Store and analyze platform trend samples
+moonpub bili <search|popular|view|whoami|stat|submit|images> ...
+                                      Read bilibili; submit an archive only with --execute
 ```
 
 Intake behavior notes:
@@ -426,6 +434,48 @@ one blank is fine, but a filled value must be a non-negative integer. A malforme
 value fails with `invalid csv: line N: invalid unsigned integer in '<column>' column: '<value>'`
 and imports nothing at all — earlier rows are not written before the error, so a
 retry cannot duplicate them and engagement data is never silently dropped.
+
+bili subcommand signatures:
+
+```
+moonpub bili search <keyword> [--page <n>]
+moonpub bili popular [--page <n>] [--size <n>]
+moonpub bili view <bvid>
+moonpub bili whoami
+moonpub bili stat [--what up|trend|source|article]
+moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
+moonpub bili images --text <text> --image <file> [--image <file> ...] [--execute]
+```
+
+bili behavior notes:
+
+- These are bilibili's **web** endpoints, not the official open platform: the
+  official submission API needs a company account, and a third-party bilibili
+  API collection was taken down in 2026-01. Account risk is the caller's.
+- `search` / `popular` / `view` are public reads. They never read
+  `BILI_COOKIE`, and they sign requests with bilibili's wbi scheme. A
+  `v_voucher` response is a failure, never an empty result.
+- `whoami` / `stat` / `submit --execute` / `images --execute` read `BILI_COOKIE`
+  (`SESSDATA`, `bili_jct`, `DedeUserID`). `whoami` prints a redacted summary and
+  makes no request at all when the variable is unset.
+- `submit` is a dry run by default: it validates the plan and prints what would
+  happen, sending nothing. Only `--execute` uploads the cover, streams the video
+  to upos in serial chunks and posts the archive. The cookie is never sent to
+  the upos CDN — those requests carry `X-Upos-Auth` only.
+- A title longer than 80 characters is refused, never truncated. A successful
+  submit means "queued for review", not "published".
+- `images` posts one image dynamic through bilibili's web endpoints: it uploads
+  each image to `x/dynamic/feed/draw/upload_bfs`, then posts one
+  `x/dynamic/feed/create/dyn` with `scene=2`. Like `submit` it is a dry run by
+  default and sends nothing without `--execute`. At most 9 images per dynamic,
+  and only `jpg` / `jpeg` / `png` / `gif` are accepted — anything else is
+  refused locally rather than turned into an opaque parameter error.
+- Both `images` steps are write requests and are **never retried**: a retried
+  `create/dyn` would post a second dynamic. A failed upload stops the run
+  instead of posting a dynamic with missing pictures.
+- A successful `images` run means the dynamic was created, not that it is live.
+  The printed `https://t.bilibili.com/<id>` URL is assembled from the returned
+  id and has not been verified on a real account.
 
 ## Integration & release
 

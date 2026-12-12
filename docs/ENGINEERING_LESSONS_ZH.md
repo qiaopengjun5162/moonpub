@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 草稿 JSON 的 `articles[0]` 会 panic：越界索引必须先校验
+
+**现象：** `moonpub update-draft` 在 `<slug>.draft.json` 被手改、被截断或来自旧版本（`{"articles":[]}` / 缺 `articles` / `articles` 不是数组）时直接 panic（`cannot access index 0 of JSON array of length 0`），而且是在换完 access_token 之后才崩；cookie 通道的建草稿在 `build_create_draft_form` 里同样崩。测试 `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` 也因此在导出过 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里全量红——它原本靠「没有凭据 → 早退」结束，有凭据就真去换 token 再撞空数组。
+
+**根因：** `serde_json` 的 `Index` / `IndexMut` 对越界索引不是返回 `None`，是 panic；`v["articles"][0]` 这种写法把「文件内容不可信」当成了「结构一定对」。第二层根因是测试没有隔离凭据：命令在门禁之后才解析凭据，测试却让它读进程环境。
+
+**修复：** 两处都改成 `get("articles")` → `as_array` → `first`（`update_draft` 用 `get_mut` / `as_array_mut` / `first_mut` + `Value::take`），取不到就返回 `AppError::PushFailed`（`draft json has no articles`），不 panic、不发请求。测试侧把 `update_draft` 拆成 `update_draft_with_client`，注入**构造 client 的闭包**而不是建好的 client——凭据解析必须留在产物门禁之后，否则「产物旧」会晚于缺凭据报错；测试注入 `MockWechat`，门禁本身另用一次直接调用钉住。
+
+**防复发：** 任何从磁盘 / 网络读来的 JSON 取下标前先确认它是数组且非空；命令的凭据解析与网络调用要能在测试里被替换掉，不允许单测读进程环境里的真实凭据（换 token 会让用户正在用的 token 失效）。跑全量测试的结论要写明 shell 环境。
+
+**证据：** 2026-12-13：`cargo nextest run --all-features` 在导出 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里 **1549 passed / 1 skipped**（本提交；修复前父提交 `ad41538` 在同一 shell 里因上述 panic 全量红；含另一会话未提交代码的主工作区为 1653 passed / 1 skipped）；`RUST_BACKTRACE=1` 的栈把 panic 定位到 `src/wechat.rs` 的 `update_draft`；新增 `wechat::tests::update_draft_rejects_draft_json_without_articles` 与 `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` 覆盖空数组 / 缺字段 / 非数组三种输入。
+
 ### 发布是不可撤销的外部副作用：没有台账就一定会重复发
 
 **现象：** 同一天里小红书账号出现了两条《月亮、虫子和花》。代码本身没错——真机证据显示两条都发布成功、落地 `/publish/success`——错的是**命令被执行了两遍**。同一批照片、同一份文案、同一个账号，结果就是重复内容；读者看到的是「这号在刷同一篇」。
@@ -2018,6 +2030,63 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 先在只有样本、没有配置的目录跑一次（看到 `jwt` 639），再在放了 `.gitleaks.toml` 的目录跑一次（看到 `github-app-token-stateless` 651），两次对比就是证据。
 
 **可迁移的部分**：第三方的「实测」不能直接当事实引用——它的版本、规则集、样本都和你的不同，我这台机器上的结论就和它相反。以及：一条安全规则的价值不只在「能不能发现」，还在「发现后告诉你的东西对不对」。
+
+## 2026-12-12 「昨天成功今天崩」变的不是代码是路径：workspace 路径让 Chrome 回读 blob 失败并渲染进程崩溃
+
+**现象：** 2026-12-12 用 `moonpub xhs-publish <合规包> --note note-01 --execute` 真发，图片挂上后约 1 秒页面渲染进程崩溃，命令只报一句「上传图片后未进入图文编辑态」；`note-01.diag.json` 是 4 字节的 `null`、截图没生成。更糟的是崩溃之后 `page.url()` / `evaluate()` / `find_element()` **永不返回**，整条流程挂死，只能 `pkill`；因为挂死，事件日志也没落盘，第一现场什么都没留下。用户视角就是「昨天还成功发布了，今天崩了」。
+
+**根因：** 两个独立原因叠在一起，第二个把第一个的现场吃掉了。
+
+1. **崩溃本身是路径，不是代码退步。** CDP `DOM.setFileInputFiles` 传的是 workspace 里的原路径（`~/Code/Rust/moonpub/writing/...`）。图片**确实挂上了**（`files=1`），页面随后建 `blob:` URL，渲染进程回读该文件时拿不到 → `log.entryAdded Failed to load resource: net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE`（url = `blob:https://creator.xiaohongshu.com/6ffdb937-…`）→ `Inspector.targetCrashed`（上传后 1019ms）。对照实验钉死：同一张图放 workspace 崩，复制到 `~/Downloads` 正常、复制到 `/tmp` 正常。
+2. **挂死是没有超时。** 崩溃后 CDP 调用不返回也不报错，没有 timeout 就是永远等——所以 `dump` 没跑到、`diag.json` 是 `null`、事件日志没写。
+
+**为什么昨天行：** 昨天发的是 Obsidian 归档里的另一个合规包（note-01 18 张 / note-02 5 张），路径不在 workspace 内，Chrome 恰好能读到。今天换成 workspace 内的包，路径变了。两件事不矛盾：**变的是输入路径，不是实现退步**。同时也要说清另一面——昨天那次跑的是旧实现，那次成功本来就不能证明当前实现；「昨天成功」和「今天崩溃」是两个问题，不该合成一个。
+
+**修复：** 提交 `af00640`（只改 `src/xhs.rs`，464 插入 / 53 删除）：
+
+- `UploadStaging`：上传前把本篇图片复制到系统临时目录（`moonpub-xhs-upload-<pid>-<nanos>/NN-<原名>`），把**副本**路径喂给 CDP。暂存区必须**活到整篇发布结束**（`Drop` 才删）——页面会持续通过 blob URL 回读，上传完就删会在后面某一步重新变成「文件不可用」。复制失败直接报错，**不静默回退原路径**（那等于回到崩溃态）。
+- `CDP_CALL_TIMEOUT_MS = 5_000` + `cdp_with_timeout()`：所有 CDP 调用套超时，失联不再挂死。
+- `spawn_event_log()`：上传**之前**就订阅 `EventTargetCrashed` / `EventFrameNavigated` / `EventFrameDetached` / `EventExceptionThrown` / `EventEntryAdded`（先 `Log.enable`）；`wait_editor_ready()` 每 500ms 采样 `{t_ms,url,js_alive,editor_hit}`，**失联或超时时先 `write_watch()` 落盘再 dump**。
+- `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`：进到图文编辑态就停，不填不发——做路径对照实验时不必担心把笔记发出去。
+
+**防复发：** 6 个新单测：`upload_staging_copies_bytes_and_lives_until_drop`、`upload_staging_reports_missing_source_instead_of_falling_back`、`cdp_with_timeout_returns_none_when_the_call_never_returns`、`event_line_truncates_long_detail_but_keeps_label_and_stamp`、`file_inputs_js_is_read_only_and_reports_accept_and_files`、`stop_after_upload_switch_only_fires_on_an_explicit_truthy_value`。
+
+两条**没做到位**、下次必须提前处理的：
+
+- **失败现场会被下一轮覆盖。** `note-*.watch.json` / `immediate.json` 是固定文件名，成功那轮把崩溃那轮重写掉了（现在盘上是 `lost_at_ms: null`、`cdp_events: []`），崩溃时的 `cdp_events` 原文只剩会话记录。要复核失败现场，必须当场另存副本或把 JSON 抄进记录；靠「回头再来看」是拿不到的。
+- **证据 FRESH 期间不要动 `src/xhs*.rs`。** `xhs-evidence check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻把它变 STALE，而刷新只能靠再真发一次（不可逆的外部副作用）。所以「再顺手改一行」这件事本身有成本。
+
+**证据：** 崩溃现场（会话记录原文）：`log.entryAdded Failed to load resource: net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` + `targetCrashed`，上传后 1019ms；`note-01.diag.json` = `null`。成功现场：`note-01.immediate.json`（`accept=".jpg,.jpeg,.png,.webp"`、`marked=true`、`file_count=1`、`file_names=["00-01.jpg"]`——已是暂存副本名）、`note-01.watch.json`（`editor_hit=true` @655ms、`lost_at_ms=null`）、`note-01.uploaded.png`（进编辑态）、`note-01.png`（20:55:43「发布成功」）。判据：`./scripts/xhs-evidence.sh check --package writing/photos-2026-select/20250807/xhs` → **FRESH**（截图 20:55:43 ≥ 代码改动 20:54:52 `af00640`）；`published` → `PUBLISHED: note-01`；再跑一次被台账拦下且未打开发布页。证据目录 `writing/photos-2026-select/` 未提交（178M 照片 + `index.md` 的 alt 含 GPS 坐标），只能在本地复核。
+
+**文章角度：** 「昨天成功今天崩」最容易被归因为代码退步，实际变的可能只是输入路径——所以对照实验（同一张图换三个目录）比读 diff 更快定位。另一层：「崩溃后不返回也不报错」这种失败形态，没有超时就会把唯一的现场证据一起吃掉——诊断能力也是可靠性的一部分，不是可选的日志级别。
+
+## 2026-12-12 文档声称了一个不存在的守卫：名字像的那个测试守的是另一件事
+
+**现象：** `docs/XHS_PUBLISH_ZH.md` 的维护约定写着「『已验证』每一行都必须能指到证据，**这条由 `runbook_rows_point_at_evidence` 测试守着**」。查证：仓库里没有这个名字的测试。更容易踩的是下一步——`src/xhs.rs` 里确实有个名字很像的 `verified_rows_point_at_evidence_and_state_freshness`，很容易看了就以为「哦有守卫」。但它守的是另一组东西：每张表列数一致、提到截图的行必须写 `publish-log/`、§1 必须点名 `scripts/xhs-evidence.sh` 并给出 STALE/FRESH 结论。**它不检查证据单元格有没有内容** —— 空着只要列数对就过。名字像 + 确实存在 = 最容易误判的组合。
+
+**根因：** 文档里的「由 X 守着」是**声明**，不是约束；声明和约束之间的缝只有被机器逐条对齐过才补得上（`invariants.toml` 文件头自己就写着这句话）。而那两个守卫都没进登记表：既存的那个从未登记，不存在的那个只活在文档里。结果是：一条纪律看起来被守住了，实际没有，于是可以放心地把没验证过的东西搬进「已验证」。
+
+**修复：** 新增 `tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence`：扫 §1 里表头含「证据」的表格，逐行要求有截图 / 日志 / 源码路径 / `模块::符号` 引用或明写「无截图」；反引号里只有状态值（如 `cdp_events=[]`）不算证据，必须写产生它的那份产物。登记为 `invariants.toml` id=16；同时把一直存在却未登记的 `src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness` 补登为 id=17。手册 §7 改成如实写明两个守卫各自管什么、不管什么。
+
+**防复发：** 守卫自带两个自检：`the_evidence_scan_rejects_rows_that_point_at_nothing`（证明它会红，不是恒真空壳）和 `only_tables_with_an_evidence_column_are_checked`（证明表头识别没退化）；扫不到行直接报错（`rows.len() >= 10`），因为「扫不到行」等于「没有违规」。新建当天它就当场抓出两行：证据单元格里只有 `cdp_events=[]`、以及一行完全没写证据引用。
+
+**证据：** 1537 tests passed / 1 skipped；`./scripts/check-invariants.sh` → 17 条（auto 16 / manual 1，上限 2）；fmt / 严格 Clippy / `taplo fmt --check` / `lint-docs` 全清。
+
+**可迁移的部分：** 声称有门禁比没有门禁更糟——没有门禁时人会去查，声称有门禁时人就不查了。而「名字很像的另一个测试」比「完全没有」更危险：它足以让人停止追问。核对守卫时要比对**它断言的是什么**，不是它的名字。
+
+## 2026-12-13 封面扩展名清单只认 png：静默失败被报成 40007 invalid media_id
+
+**现象：** 一篇照片文章用 `<slug>.cover.jpg` 作封面、frontmatter 不写 `cover:` 时，`moonpub update-draft` 报 `errcode=40007 invalid media_id`。报错指向 media_id，但 media_id 是对的（`moonpub list-drafts` 拿到的长串）。同一篇文章只要在 frontmatter 里显式写上 `cover: index.cover.jpg` 就成功。
+
+**根因：** 两条路径的封面扩展名清单不一致。`src/cover/mod.rs` 的 `cover_image_path` 按 `COVER_EXTENSIONS = ["png","jpg","jpeg"]` 找第一张存在的封面，而 `src/render.rs::resolve_cover_thumb` 的「frontmatter 无 cover」回退分支写死 `{slug}.cover.png`。`.cover.jpg` 于是走到 `if !generated.exists() { return Ok(None) }` —— **静默返回 None**，draft.json 完全不带 `thumb_media_id`，微信直接 40007。`src/preflight.rs::find_orphan_images` 是同源缺陷：只跳过 `{slug}.cover.png`，`.cover.jpg` 会被报成孤儿图。`ship` 下载远程封面时按 Content-Type / 魔数落盘，本来就会写出 `.cover.jpg`，所以这条路径不是边角。
+
+**修复：** 两处都改成引用同一份 `crate::cover::COVER_EXTENSIONS`：回退分支按偏好顺序取第一张存在的文件，`preflight` 用 `.any()` 匹配文件名。清单仍只有一份，新增格式不会只在一条路径上生效（`COVER_EXTENSIONS` 的注释本来就写着「清单只此一份，两个消费者都引用它」，这次是把两个漏掉的消费者补上）。
+
+**防复发：** 三条新测试钉住：`render::tests::resolve_cover_thumb_falls_back_to_a_generated_cover_jpg`（jpg 必须能解析）、`resolve_cover_thumb_prefers_png_when_both_extensions_exist`（按清单顺序而不是创建顺序：jpg 先落盘也要取 png）、`preflight::tests::jpg_cover_is_not_an_orphan_image`。第一条是这次的关键——写死 png 时它拿到的是 `None` 而不是报错，**静默失败只有测试能钉住**，靠跑命令只能看到下游的 40007。
+
+**证据：** 2026-12-13 复现：一篇用 `<slug>.cover.jpg` 作封面的照片文章（本地 `output/`，未提交），frontmatter 无 `cover:` 时 `update-draft` 报 40007，加 `cover: index.cover.jpg` 后成功。修复后 `cargo nextest run --all-features` → **1659 passed / 1 skipped**；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清。
+
+**可迁移的部分：** 「找不到就返回 None」和「找不到就报错」是两种失败形态，混用时外部只能看到下游的报错，而报错文本指向的是一个完全正确的字段（media_id）。排查这类问题时先问一句：这个调用有没有可能静默返回空？再看报错本身。
 
 ## 相关记录
 

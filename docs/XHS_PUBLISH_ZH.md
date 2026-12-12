@@ -8,10 +8,21 @@
 
 ## 1. 已验证（真机跑通，有截图证据）
 
-验证日期 2026-12-11 19:28–19:45，环境：macOS + 持久 profile `~/.config/moonpub/xhs-chrome-profile`，登录态为扫码后的真实账号（截图上为「寻月隐君」）。
-证据目录：合规包下的 `publish-log/`，共 3 张截图；每张对应哪一行见下面三块。
+1.1–1.3 验证日期 2026-12-11 19:28–19:45，环境：macOS + 持久 profile `~/.config/moonpub/xhs-chrome-profile`，登录态为扫码后的真实账号（截图上为「寻月隐君」）。
+证据目录：合规包下的 `publish-log/`，共 3 张截图；每张对应哪一行见下面三块。**这批证据对应的是旧实现；2026-12-12 在当前实现上的真机结果单独写在 §1.4。**
 
-**证据新鲜度：STALE —— 这张表不能整体当成现状。** 最新截图 19:45:57，而 `src/xhs*.rs` 在那之后还有改动（最近 `ff63e1d`，12-12 01:57）。这条判定是机械的，不靠谁记得去看：
+**先把两个不同的问题分开**（2026-12-12 的事故根因就是把它们当一个）：
+
+| 问题 | 判据命令 | 依赖 git | 结果 |
+| --- | --- | --- | --- |
+| **哪几篇发过**（历史事实） | `xhs-evidence published --package "<合规包目录>"` | 否，可对 Obsidian 归档直接跑 | 输出 `PUBLISHED: note-01, note-02` 或 `PUBLISHED: 无`；exit 0=有 / 4=无 |
+| **证据是否覆盖当前代码**（实现有效性） | `xhs-evidence check --package "<合规包目录>"` | 是，须在仓库内跑 | FRESH / STALE / MISSING |
+
+发布是已完成的历史事实，不会因为后来改了代码就变成「没发过」。`compliance.json` 的
+`publish_action: none` 只是"包自身不自动发布"的声明，不是"未发布"状态——曾因此误判。
+Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
+
+**证据新鲜度分两个包看，别混。** 1.1–1.3 来自 2026-12-11 的旧合规包（Obsidian 归档，note-01 18 张 / note-02 5 张）：最新截图 19:45:57，而 `src/xhs*.rs` 在那之后还有改动（`ff63e1d`、`5ed6ffa`、`af00640`），所以**那三块对当前实现是 STALE**。2026-12-12 换了另一个包在当前实现上重跑，结果写在 §1.4，那个包当前是 **FRESH**。这条判定是机械的，不靠谁记得去看：
 
 ```bash
 ./scripts/xhs-evidence.sh check --package "<合规包目录>"
@@ -60,21 +71,40 @@
 | --- | --- | --- |
 | `publish-log/note-01.diag.png` | 19:28:01 | 拍的是**修复前**：三个「不支持连续空行输入」浮层正是把 `\n` 塞进 `insertText` 的后果。修复提交 `4308d53`（真回车）在 19:47:18，比它晚 19 分钟。用这张图说「已修好」，就是 2026-12-11 犯过的那个错 |
 
-**一句话结论：`note-01` / `note-02` 各成功发布过一次，这是真的；当前实现（真回车、命中检测、判据收紧、台账）一次都没在真机上跑过。**
+**一句话结论：`note-01` / `note-02` 各成功发布过一次，这是真的；那两次跑的都是旧实现。** 当前实现（真回车、命中检测、判据收紧、台账、上传暂存）已在 2026-12-12 的另一个包上真机跑通一次，见 §1.4 —— 但只覆盖那个包的 note-01，不覆盖上面三块。
+
+### 1.4 2026-12-12 真机重跑：当前实现在新包上跑通（FRESH）
+
+包：`writing/photos-2026-select/20250807/xhs`，单篇 note-01「云隙银河」，1 张 `01.jpg`（89,661 字节）；`compliance.json` 的 `overall_passed=true`、`all_exif_gps_stripped=true`、`image_fit="keep"`、`time_source="文件时间（非拍摄时间）"`。
+实现：HEAD `af00640`（只改 `src/xhs.rs`）。判据：`./scripts/xhs-evidence.sh check --package <该包>` → **FRESH**（`publish-log/note-01.png` 2026-12-12T20:55:43 ≥ 代码改动 2026-12-12T20:54:52）；`published` → `PUBLISHED: note-01`。
+
+| 验证项 | 结果 | 证据 |
+| --- | --- | --- |
+| trusted 坐标点击切「上传图文」 | 通过 | `publish-log/note-01.immediate.json` 的 `tabs`：`上传图文` 有 3 个同名 span，其中一个被 translate 到 @(-9710,-9910) 视口外；`image_tab_click_js` 按「坐标为正 + 面积最大」挑中 @(385,84) 那个 |
+| 图片 input 按 accept 标记（不误塞视频 input） | 通过 | `publish-log/note-01.immediate.json` 的 `file_inputs`：`accept=".jpg,.jpeg,.png,.webp"`、`marked=true`、`file_count=1`、`file_names=["00-01.jpg"]`、`in_shadow=false` |
+| 上传后进图文编辑态 | 通过 | `publish-log/note-01.watch.json`：`editor_hit=true` @655ms、`lost_at_ms=null`、`cdp_events=[]`；现场截图 `publish-log/note-01.uploaded.png` |
+| 上传路径不再引发渲染进程崩溃 | 通过 | `publish-log/note-01.watch.json` 的 `cdp_events=[]`（崩溃那轮同名字段里是 `ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` + `targetCrashed`）；根因与对照实验见 §4 |
+| 填标题 / 正文 / 点发布 | 通过 | `publish-log/note-01.png` |
+| 发布判据（正向证据） | 通过 | `publish-log/note-01.png`：居中「发布成功」+ 绿色对勾 +「4 秒后将返回发布页」，URL 落在 `/publish/success` |
+| 台账写入 + 第二次执行被拒 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 里有 note-01 的指纹条目；再跑一次同一条命令：被台账拦下、返回非零、**未打开发布页** |
+
+**这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、长文通道、标题真实计长 —— 仍在 §2。
 
 ## 2. 未验证（禁止当成已确认）
 
 | 项目 | 状态 | 说明 |
 | --- | --- | --- |
-| 段落用真回车换行 | 代码已改成真实 Enter（`4308d53`），**未真机复验** | 19:47 提交，晚于最后一张真机截图（19:30）。旧版把 `\n` 塞进 `insertText` 会被 ProseMirror 留成字面换行，叠加自身段落分隔后弹「不支持连续空行输入」 |
+| 段落用真回车换行 | 当前实现已真机发布成功（§1.4），**段落形态仍未肉眼确认** | 2026-12-12 那次终端未出现「不支持连续空行输入」，但没有正文编辑态截图。旧版把 `\n` 塞进 `insertText` 会被 ProseMirror 留成字面换行，叠加自身段落分隔后弹「不支持连续空行输入」 |
 | 段落间补一个空行 | 未实现 | 参照 `xiaohongshu-mcp` 的 `<p>…</p><p><br></p>`：**单空行允许，连续空行才被拒**。当前是零空行，手机上段落贴死 |
-| 话题是否为「真话题」 | 未核实 | 正文最后一行写 `#夜拍 #自然观察 …`。主流开源项目（17.7k★ / 2.1k★）全都只写纯文本，推测平台会自动识别；**没有任何证据**证明能点进话题页 |
-| 图片/封面观感 | 未发布验证 | 绿边已用 `--fit keep` 重生成，但没有重新发布后的肉眼确认 |
+| 话题是否为「真话题」 | 未核实 | 新包 note-01 正文最后一行是 `#夜拍 #星空 #银河`。主流开源项目（17.7k★ / 2.1k★）全都只写纯文本，推测平台会自动识别；**没有任何证据**证明能点进话题页 |
+| 图片/封面观感 | 已发布，**观感未确认** | 2026-12-12 note-01 已发成功（§1.4），但成功截图只证明「发出去了」，不证明图好看；需自己打开小红书看 |
 | 长文通道 | 未实现 | 「写长文」是同一发布页的第三个 tab：`写长文` → `新的创作` → `一键排版` → `.template-card` → `下一步` |
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
-| 点选改为命中检测 | 代码已改成「先 `elementFromPoint` 看落点、再决定点哪」，「发布/暂存离开」按文案区分，被遮挡时**拒点并报遮挡者**，**未真机复验** | 上一次真机跑的还是旧的比例盲点版本。新增 4 个纯函数单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次）；真机待验 |
-| 发布判据收紧 | 代码已从「离开发布页即成功」收紧为「必须有成功文案或落在 `/success`」，**未真机复验** | 正例（`/publish/success`）来自真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
-| 发布台账（去重 + 24 小时配额） | 代码已实现，13 个单测 + 1 个性质测试通过，**未真机复验「第二次执行被拒」** | 台账文件 `~/.config/moonpub/xhs-publish-ledger.json`；指纹 = blake3(标题, 正文, 每张图名+字节数)；配额默认 2 篇/滚动 24 小时 |
+| 点选改为命中检测 | 正例已真机（§1.4 点中「发布」并落到 `/publish/success`），**反例仍未真机** | 「被引导弹窗遮挡」「点中暂存离开」两条只有单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次），没有真机点中它们的截图 |
+| 发布判据收紧 | 正例已真机（§1.4），**反例仍未真机** | 正例 `/publish/success` 有真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
+| `--all` 多篇 + 篇间冷却 | 未真机 | 2026-12-12 只发了单篇；90 秒冷却（`MOONPUB_XHS_INTERVAL_SECS`，下限 30）与逐篇台账在真机上没跑过 |
+| 旧合规包（Obsidian 归档，note-01 18 张 / note-02 5 张）在当前实现下重跑 | 未做 | 2026-12-12 只跑了新包的单篇；18 张多图与旧包文案在当前实现下没有真机证据 |
+| `copy_risk` 文案风险提示 | 已接入打包器，**未真机** | 2026-12-13 把 `src/copy_risk.rs` 的广告法极限词扫描接进 `xhs_package` 的 `checks.json`（新增 `copy_risk` 块，`blocking: false`）。只提示不拦：照片笔记里「第一次去」「最好的季节」是常态，硬拦会让打包器变成噪音（与 preflight 同一取舍）；站外导流仍由 `FORBIDDEN` 硬拦。**注意**：改 `src/xhs*.rs` 会让现有 FRESH 证据变 STALE，提交后需重跑真机发布才恢复 |
 
 ## 3. 命令速查
 
@@ -106,6 +136,15 @@ MOONPUB_XHS_LEDGER=/path.json  # 台账位置（多账号分台账时用）
 
 被台账拦下时命令**返回非零错误**并逐条列出原因，一篇都不会发；这不是失败，是保护。
 
+诊断开关（**不发笔记**，做对照实验时用）：
+
+```bash
+MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note note-01 --execute
+# 进到图文编辑态就停，不填、不发。用来验证「上传路径 / 选择器」而不承担发布副作用。
+```
+
+注意台账在**开浏览器之前**生效：已发过的篇目会先被台账拦下，根本到不了上传步骤。要真跑到上传那一步得同时加 `MOONPUB_XHS_IGNORE_LEDGER=1` —— 那也只是停在编辑态，不会发。
+
 ## 4. 失败模式 → 判据 → 动作
 
 | 现象 | 真实原因 | 动作 |
@@ -118,6 +157,9 @@ MOONPUB_XHS_LEDGER=/path.json  # 台账位置（多账号分台账时用）
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
 | 命令跑了两遍，同一篇在账号里出现两次 | 发布是不可幂等的外部副作用，而「发过没有」只存在于账号侧，代码里没有任何地方记得 | 台账 `~/.config/moonpub/xhs-publish-ledger.json`：同一指纹（标题+正文+每张图名与字节数）拒绝重发，滚动 24 小时配额默认 2 篇；真要重发设 `MOONPUB_XHS_IGNORE_LEDGER=1`（见 `invariants.toml` id=15） |
 | 编辑器弹「不支持连续空行输入」 | ①把 `\n` 当文本塞进 `insertText` ②正文里本来就有空行（含只由 `*` 组成的行 trim 后变空） | 输入用真回车；**解析侧**必须断掉空行：`parse_note_md` 丢空行/纯 `*` 行，性质测试 `xhs_body_never_has_consecutive_blank_lines` 锁死（`invariants.toml` id=13） |
+| 上传图片后约 1 秒页面崩溃，命令报「上传图片后未进入图文编辑态」，`note-*.diag.json` 是 `null`、截图没生成 | CDP 把 workspace 里的原路径（`~/Code/...`）直接喂给 `setFileInputFiles`，页面建 `blob:` URL 后渲染进程回读不到该文件：`log.entryAdded net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` → `targetCrashed` | 已内建 `UploadStaging`：上传前复制到系统临时目录、**活到整篇发布结束**才删。排查时看 `note-*.watch.json` 的 `cdp_events`；对照实验＝同一张图分别放 workspace / `~/Downloads` / `/tmp` 各跑一次，配 `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`（§3）避免把笔记发出去 |
+| 页面崩溃后整条流程挂死、什么都不落盘 | 崩溃后 `url()` / `evaluate()` / `find_element()` 可能**永不返回**，没有超时就是永远等，事件日志也没机会写 | 所有 CDP 调用套 `cdp_with_timeout`（`CDP_CALL_TIMEOUT_MS = 5_000`）；`wait_editor_ready` 失联或超时时**先 `write_watch` 落盘再 dump** |
+| 崩溃现场被下一轮覆盖，事后无法复核 | `note-*.watch.json` / `immediate.json` 是固定文件名，成功那轮会把崩溃那轮重写掉 | 复核失败现场必须**当场**另存副本或抄进记录。2026-12-12 就吃过这个亏：崩溃时的 `watch.json` 被成功那轮覆盖成 `lost_at_ms: null`，`cdp_events` 原文只剩会话记录 |
 
 ## 5. 发布前检查清单
 
@@ -137,7 +179,11 @@ MOONPUB_XHS_LEDGER=/path.json  # 台账位置（多账号分台账时用）
 
 ## 7. 维护约定
 
-- 本文件「已验证」一节的每一行都必须能指到证据（截图文件名 / 日志路径 / 测试名），没有证据的写「无截图」。这条由 `runbook_rows_point_at_evidence` 测试守着，新增条目先补证据再进表。
+- 本文件「已验证」一节的每一行都必须能指到证据（截图文件名 / 日志路径 / 测试名），没有证据的写「无截图」。这条由 `tests/xhs_runbook_contract.rs::runbook_rows_point_at_evidence` 守着（`invariants.toml` id=16）：表头含「证据」的表格逐行扫，扫不到行会直接报错（防恒真），并自带 `the_evidence_scan_rejects_rows_that_point_at_nothing` 自检证明它会红。
+  - **历史**：2026-12-12 之前这一行写的是「由 `runbook_rows_point_at_evidence` 测试守着」，但仓库里没有这个名字的测试。实际存在的是 `src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness`（id=17），它守的是另一组东西：§1 必须点名 `scripts/xhs-evidence.sh`、必须给出 STALE/FRESH 结论、表格列数一致、提到截图的行必须写 `publish-log/`。**它不守「每行都指得到证据」** —— 名字像，但证据单元格空着只要列数对就过。所以那句话把一个不存在的守卫当成了已实现；现在补上的才是它真正承诺的东西。
+  - 边界：两者都只管「写得对不对」，管不了「指的东西新不新」—— 后者看 `xhs-evidence check`（见下一条）。
+- `publish-log/` 产物约定：`<note>.png` 是**唯一**算发布证据的截图（`xhs-evidence check` 只认这个名字）；`<note>.uploaded.png` 是进编辑态现场；`<note>.immediate.json` 是上传后立刻抓的 file input / 选择器命中快照；`<note>.watch.json` 是等编辑态期间的采样 + CDP 事件；`<note>.diag.json` 为 `null` 说明 dump 根本没跑到（崩溃或超时）。
+- **证据 FRESH 期间不要动 `src/xhs*.rs`**：`check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻让它变 STALE，而刷新只能靠再真发一次。
 - **证据是否过期不靠人看时间戳**：跑 `./scripts/xhs-evidence.sh check --package <目录>`。它比较截图 mtime 与 `src/xhs.rs` 最后一次提交，截图更老就 exit 1 并列出之后的改动。2026-12-11 那个「拿修复前截图当修复后证据」的错，就是因为这条判定当时只存在于人脑里。
 - 真机复验后，把结论从「未验证」搬到「已验证」，并写明日期与证据文件名；**截图必须晚于被验证的那次提交**，否则搬了也不算（脚本会拦）。
 - 引用外部项目只借**思路**：`op7418/guizang-social-card-skill` 是 AGPL-3.0，本项目 MIT，**不得复制其代码**；`xpzouying/xiaohongshu-mcp`、`BetaStreetOmnis/xhs_ai_publisher` 为 Apache-2.0，复用需保留声明。

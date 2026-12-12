@@ -736,6 +736,14 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub fetch` | Fetch a WeChat article and extract title + body |
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
+| `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video or post an image dynamic (dry-run by default) |
+
+`moonpub bili` talks to bilibili's **web** endpoints, not the official open
+platform: the official submission API needs a company account, and a third-party
+bilibili API collection was taken down in 2026-01. Public reads need no
+credentials; `whoami` / `stat` / `submit --execute` / `images --execute` read
+`BILI_COOKIE`. `bili submit` and `bili images` send nothing unless you pass
+`--execute`. Account risk is yours.
 
 ### Integration & release
 

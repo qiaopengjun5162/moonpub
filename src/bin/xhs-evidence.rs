@@ -13,7 +13,13 @@
 //! （多行文本、退出码 0），BSD 的才是 mtime，于是 Mac 绿 / Ubuntu 红。这里改用
 //! `std::fs::metadata().modified()`，跨平台读同一个 SystemTime，方言坑从根上消失。
 //!
-//! 退出码：0 新鲜 / 1 过期 / 2 用法错 / 3 证据缺失。
+//! 两个正交判据，别混为一谈（2026-12-12 三处记录互相矛盾的根因就是把它们当成一个）：
+//!   - `published`：哪几篇发过？只看 publish-log/<note>.png 在不在，不依赖 git，
+//!     能在 Obsidian 归档目录跑。发布是历史事实，不因后来改代码而变「没发过」。
+//!   - `check`：这些证据还覆盖当前实现吗？逐篇比 mtime 与最后一次 xhs 代码改动。
+//!
+//! check 退出码：0 新鲜 / 1 过期 / 2 用法错 / 3 证据缺失。
+//! published 退出码：0 有发布证据 / 4 无 / 2 用法错。
 //! 它不判断「哪个结论还算有效」——平台事实不会因提交失效，被取代的是我们的实现；
 //! 这条分类得人来做，checker 只报时间与覆盖。
 
@@ -28,12 +34,23 @@ const EXIT_FRESH: i32 = 0;
 const EXIT_STALE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_MISSING: i32 = 3;
+/// `published` 专用：没有任何发布截图证据（是事实结论，不是用法错）。
+const EXIT_NO_PUBLISH: i32 = 4;
 
 /// 判定结果：结论(exit) + 报告(stdout) + 诊断(stderr) 分开，便于 selftest 精确断言。
 struct EvalResult {
     code: i32,
     out: String,
     err: String,
+}
+
+/// 一篇的发布事实：id + 证据文件名 + 截图 mtime（仅展示，不参与 check 的新鲜度判定）。
+struct PublishedEntry {
+    note: String,
+    shot: String,
+    mtime: i64,
+    /// 有截图但顶层没有对应 note-* 目录——证据与篇目不一致，如实标注。
+    orphan: bool,
 }
 
 /// 跨平台读文件 mtime 的 epoch 秒。std 的 modified() 在 POSIX/Windows 上语义一致。
@@ -90,6 +107,120 @@ fn is_publish_shot(name: &str) -> bool {
         return false;
     }
     matches!(&rest[digits..], ".png" | ".jpg" | ".jpeg")
+}
+
+/// 从文件名抽出 note id：`note-01.png` -> `note-01`。只接受 is_publish_shot 通过的。
+fn note_id_from_shot(name: &str) -> Option<&str> {
+    if !is_publish_shot(name) {
+        return None;
+    }
+    let dot = name.rfind('.')?;
+    Some(&name[..dot])
+}
+
+/// 【发布事实判据】回答"这个包里哪几篇真的发出去过"。
+///
+/// 与 evaluate（证据是否覆盖当前代码）正交，且刻意不依赖 git：证据包常在 Obsidian
+/// 归档里，根本不在 git 仓库；发布是已完成的历史事实，不会因为后来改了代码就变成
+/// 「没发过」。2026-12-12 事故就是三处记录互相矛盾却没人能一句话说清"到底发过没"。
+///
+/// 判据只有一条：publish-log/ 下有 <note>.<png|jpg|jpeg> 就算这篇发过。
+/// note-01.diag.png 这类过程截图不算（is_publish_shot 已排除）。
+/// 不判定"发得对不对/证据新不新鲜"——那是 check 的职责。
+fn evaluate_published(package: &Path, log_dir: &str) -> EvalResult {
+    let mut out = String::new();
+    let logs = package.join(log_dir);
+    if !logs.is_dir() {
+        out.push_str(&format!(
+            "PUBLISHED: 无（{log_dir}/ 不存在，没有任何发布截图证据）\n"
+        ));
+        return EvalResult {
+            code: EXIT_NO_PUBLISH,
+            out,
+            err: String::new(),
+        };
+    }
+
+    // 顶层 note-* 目录：判断截图是不是孤儿（有截图没篇目）。
+    let mut notes: Vec<String> = match fs::read_dir(package) {
+        Ok(rd) => rd
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()
+                    .filter(|n| n.starts_with("note-"))
+                    .map(str::to_owned)
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    notes.sort();
+
+    let mut shots: Vec<(String, std::path::PathBuf)> = match fs::read_dir(&logs) {
+        Ok(rd) => rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .filter_map(|p| {
+                let name = p.file_name().and_then(|n| n.to_str())?.to_owned();
+                note_id_from_shot(&name).map(|id| (id.to_owned(), p))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    shots.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut entries: Vec<PublishedEntry> = Vec::new();
+    for (id, path) in &shots {
+        let shot = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_owned();
+        let mtime = mtime_of(path).unwrap_or(0);
+        let orphan = !notes.iter().any(|n| n == id);
+        entries.push(PublishedEntry {
+            note: id.clone(),
+            shot,
+            mtime,
+            orphan,
+        });
+    }
+
+    if entries.is_empty() {
+        out.push_str("PUBLISHED: 无（publish-log/ 里没有合法的 <note>.png 发布截图）\n");
+        return EvalResult {
+            code: EXIT_NO_PUBLISH,
+            out,
+            err: String::new(),
+        };
+    }
+
+    out.push_str("发布事实（只看截图在不在，不判断证据是否覆盖当前代码——那是 check 的事）:\n");
+    for e in &entries {
+        let flag = if e.orphan {
+            "  ← 顶层无对应 note-* 目录"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "  {:<10} 已发布  {}  {log_dir}/{}{}\n",
+            e.note,
+            fmt_time(e.mtime),
+            e.shot,
+            flag
+        ));
+    }
+    out.push('\n');
+    // 机器可读的一行：文档/脚本取这一行即可，不必解析人读表格。
+    let ids: Vec<&str> = entries.iter().map(|e| e.note.as_str()).collect();
+    out.push_str(&format!("PUBLISHED: {}\n", ids.join(", ")));
+    EvalResult {
+        code: EXIT_FRESH,
+        out,
+        err: String::new(),
+    }
 }
 
 /// 判定核心。参数显式传入（尤其 code_time），是为了能自测：自测不该伪造一个 git 仓库。
@@ -528,6 +659,64 @@ fn selftest() -> i32 {
         fail += 1;
     }
 
+    // ---- published：回答「发过没」，与代码时间正交，全程不依赖 git ----
+
+    // 8) 两篇都有发布截图 → 0，且机器可读行精确列出两篇（含时间展示）。
+    let p = root.join("pub-both");
+    mk_pkg(&p, &["note-01", "note-02"]);
+    mk_shot(&p.join("publish-log/note-01.png"), old_stamp); // 故意用旧时间：
+    mk_shot(&p.join("publish-log/note-02.png"), old_stamp); // 发布事实不受代码时间影响
+    let r = evaluate_published(&p, "publish-log");
+    check(
+        &mut pass,
+        &mut fail,
+        "两篇都有截图 → 已发布（旧时间也算发过）",
+        EXIT_FRESH,
+        "PUBLISHED: note-01, note-02",
+        &r,
+    );
+
+    // 9) 只有过程截图 → 无发布证据（note-01.diag.png 不算）。
+    let p = root.join("pub-diag");
+    mk_pkg(&p, &["note-01"]);
+    mk_shot(&p.join("publish-log/note-01.diag.png"), new_stamp);
+    let r = evaluate_published(&p, "publish-log");
+    check(
+        &mut pass,
+        &mut fail,
+        "只有 diag 过程截图 → 无发布证据",
+        EXIT_NO_PUBLISH,
+        "PUBLISHED: 无",
+        &r,
+    );
+
+    // 10) publish-log 不存在 → 无发布证据（不是用法错）。
+    let p = root.join("pub-nodir");
+    fs::create_dir_all(p.join("note-01")).unwrap();
+    let r = evaluate_published(&p, "publish-log");
+    check(
+        &mut pass,
+        &mut fail,
+        "没有 publish-log 目录 → 无发布证据",
+        EXIT_NO_PUBLISH,
+        "PUBLISHED: 无",
+        &r,
+    );
+
+    // 11) 孤儿截图（有截图但顶层无对应 note 目录）→ 仍判已发过，但如实标注不一致。
+    let p = root.join("pub-orphan");
+    mk_pkg(&p, &[]);
+    mk_shot(&p.join("publish-log/note-09.png"), new_stamp);
+    let r = evaluate_published(&p, "publish-log");
+    check(
+        &mut pass,
+        &mut fail,
+        "孤儿截图 → 已发布且标注无对应目录",
+        EXIT_FRESH,
+        "顶层无对应",
+        &r,
+    );
+
     println!();
     if fail > 0 {
         eprintln!("SELFTEST FAILED: {pass} 通过 / {fail} 失败");
@@ -540,10 +729,14 @@ fn selftest() -> i32 {
 // ---------------------------------------------------------------- 入口
 fn usage() -> ! {
     eprintln!("用法:");
+    eprintln!("  xhs-evidence published --package <合规包目录> [--log-dir <证据子目录>]");
+    eprintln!("      判定「哪几篇发过」——不依赖 git，可在 Obsidian 归档目录运行");
     eprintln!("  xhs-evidence check --package <合规包目录> [--log-dir <证据子目录>]");
+    eprintln!("      判定「证据是否覆盖当前代码」——依赖 git，须在仓库内运行");
     eprintln!("  xhs-evidence selftest | --selftest");
     eprintln!();
-    eprintln!("退出码: 0 新鲜 / 1 过期 / 2 用法错 / 3 证据缺失");
+    eprintln!("check 退出码: 0 新鲜 / 1 过期 / 2 用法错 / 3 证据缺失");
+    eprintln!("published 退出码: 0 有发布证据 / 4 无发布证据 / 2 用法错");
     std::process::exit(EXIT_USAGE);
 }
 
@@ -557,6 +750,10 @@ fn main() {
         match args[i].as_str() {
             "check" => {
                 mode = "check";
+                i += 1;
+            }
+            "published" => {
+                mode = "published";
                 i += 1;
             }
             "selftest" | "--selftest" => {
@@ -590,7 +787,7 @@ fn main() {
     if mode == "selftest" {
         std::process::exit(selftest());
     }
-    if mode != "check" {
+    if mode != "check" && mode != "published" {
         usage();
     }
     let Some(raw_pkg) = package else {
@@ -611,6 +808,15 @@ fn main() {
     if !package.is_dir() {
         eprintln!("不是目录: {pkg}");
         std::process::exit(EXIT_USAGE);
+    }
+
+    // published 不碰 git——发布是历史事实，证据包也常在 git 仓库外（Obsidian 归档）。
+    // 必须在下面的 git 自证之前返回，否则归档目录会因「glob 匹配不到」被误判用法错。
+    if mode == "published" {
+        let r = evaluate_published(&package, &log_dir);
+        print!("{}", r.out);
+        eprint!("{}", r.err);
+        std::process::exit(r.code);
     }
 
     // 代码覆盖面先自证：glob 一个文件都没匹配到，任何 FRESH 都是假的。

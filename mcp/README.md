@@ -9,19 +9,27 @@
 所有调用统一在全局位追加 `--json`（见 `src/app.rs:453`，非结构化命令也会被包成
 JSON 字符串），因此 tool 拿到的始终是合法 JSON，处理统一。不重复造 JSON 解析。
 
+实现是 [`src/bin/moonpub-mcp.rs`](../src/bin/moonpub-mcp.rs)：**纯 Rust、零额外依赖**，
+只用项目已有的 `serde` / `serde_json`。MCP 的 stdio 传输就是行分隔的 JSON-RPC 2.0，
+手写可控，不需要引入 MCP SDK —— 也就没有新的供应链面，`cargo deny` 无需改动。
+它和 `src/bin/check-gates.rs` 一样不依赖 moonpub lib，可以单独编译。
+
 ## 安装
 
 ```bash
-cd mcp
-pip3 install -r requirements.txt
+cargo build --release --bin moonpub-mcp
+# 产物：target/release/moonpub-mcp
 ```
 
-要求 Python 3.10+（用了 `str | None` 语法）。
+也可以 `cargo install --path . --bin moonpub-mcp`。
+
+> release 资产只打包 `moonpub` 主二进制（`.github/workflows/release.yml` 里是
+> `tar czf … moonpub`），`moonpub-mcp` 和现有 4 个门禁 bin 一样需要本地构建。
 
 ## 运行
 
 ```bash
-python3 mcp/server.py          # stdio 传输，供 MCP client 连接
+moonpub-mcp          # stdio 传输，供 MCP client 连接
 ```
 
 ### 环境变量
@@ -32,6 +40,10 @@ python3 mcp/server.py          # stdio 传输，供 MCP client 连接
 | `MOONPUB_ARTICLES` | 默认 articles 根目录，作为 `--articles` 传入 | 未设置则依赖 moonpub 自动发现（从文章路径向上找 `moonpub.toml`） |
 | `MOONPUB_TIMEOUT` | 单条命令超时秒数 | `300` |
 
+> `MOONPUB_ARTICLES` 在迁移前的 Python 版本里**从未被读取**（`_build_argv` 只用 tool
+> 入参），但文档和 example 配置一直说它会作为 `--articles` 传入。Rust 版本按文档的
+> 承诺修好了：tool 入参优先，缺省回落到环境变量。
+
 ## 接入 MCP client
 
 把下面配置写进对应 client 的 MCP 配置文件（路径见下），注意改成你本机的绝对路径：
@@ -40,8 +52,7 @@ python3 mcp/server.py          # stdio 传输，供 MCP client 连接
 {
   "mcpServers": {
     "moonpub": {
-      "command": "python3",
-      "args": ["/abs/path/to/moonpub/mcp/server.py"],
+      "command": "/abs/path/to/moonpub-mcp",
       "env": {
         "MOONPUB_BIN": "moonpub",
         "MOONPUB_ARTICLES": "/abs/path/to/articles"
@@ -64,6 +75,9 @@ python3 mcp/server.py          # stdio 传输，供 MCP client 连接
 素材：`intake_feishu` / `intake_photos`
 通用：`run`（escape hatch，执行任意子命令）
 
+共 21 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
+少一个或改一个名字，调用会直接失败。
+
 ## 注意事项（踩坑点）
 
 - **封面必须先 `--screenshot`**：`cover` 默认只生成预览，不会写回 frontmatter 的
@@ -80,6 +94,8 @@ python3 mcp/server.py          # stdio 传输，供 MCP client 连接
   `run(command="help", args="errors")`），不要在 server 里硬抄清单。
   `next_step` 一定是可执行的 `moonpub` 命令；报告里的人工提示留在
   `error.message`，不要替调用方执行那段散文。
+- 子进程的 stdin 是 `/dev/null`（Python 版本继承 MCP 的 stdin，会让 moonpub 读到
+  JSON-RPC 流）。moonpub 的命令都是参数驱动的，不需要读 stdin。
 
 ## 与 Skill 的关系
 
@@ -88,15 +104,23 @@ python3 mcp/server.py          # stdio 传输，供 MCP client 连接
 
 ## 本地测试
 
-`test_server.py` 覆盖薄壳的 argv 构造、subprocess 封装（含 4 种失败路径）、
-`intake_feishu` source 解析、`run` escape-hatch 拆分、tool 注册数量与 JSON 回传。
-不依赖真实 `moonpub` 二进制或网络（mock `subprocess.run`）。
-
 ```bash
-# 在 managed python venv 中安装依赖后运行
-pip install -r requirements.txt pytest
-python -m pytest mcp/test_server.py -q
+cargo nextest run --all-features --bin moonpub-mcp
 ```
 
-> 期望：13 passed。改动 server.py 后跑一遍，可防止 `--json` 拼接、错误处理或 tool
-> 注册被悄悄改坏。
+> 期望：23 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
+> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、21 个 tool 注册与
+> schema、JSON-RPC 握手 / 通知不响应 / 未知方法 / parse error，以及**真实子进程**
+> 的超时 kill、binary not found、stdout JSON 解析与非零退出码。
+> 不依赖真实 `moonpub` 二进制或网络。
+
+## 迁移记录
+
+2026-12-12 从 `mcp/server.py`（Python + `fastmcp>=2.0`）迁到 Rust。tool 名、参数、
+返回结构与 argv 规则逐条对齐；与旧版只有两处差异，都是有意为之：
+
+1. `MOONPUB_ARTICLES` 现在真的生效（见上）。
+2. 子进程 stdin 改为 `/dev/null`。
+
+`mcp/server.py`、`mcp/test_server.py`、`mcp/requirements.txt` 已删除，仓库里不再有
+Python 运行时依赖。

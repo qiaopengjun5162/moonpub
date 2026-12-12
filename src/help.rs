@@ -220,6 +220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Does not call the WeChat API and does not open a browser.",
             "By default the report always exits 0; read `passed` from the output.",
             "--strict exits non-zero when any check fails, for shell/CI chaining.",
+            "copy_risk scans title, digest and body for ad-law and platform wording risks; it only warns.",
         ],
     },
     CommandSpec {
@@ -293,7 +294,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "cover-safe-zone <article.md> [--out <png>]",
         summary: "Check if the cover's content survives WeChat's crops",
         notes: &[
-            "Reads the existing <slug>.cover.png (run `moonpub cover <article> --screenshot` first).",
+            "Reads the existing <slug>.cover.{png,jpg,jpeg} (run `moonpub cover <article> --screenshot` first).",
             "Checks three views: 900×383 landscape, 500×500 square, and the shrunk thumbnail.",
             "Writes <slug>.cover-safe-zone.png with the crop boxes drawn on the cover for eyeballing.",
             "Heuristic pixel analysis, not OCR: gradient-heavy covers may warn falsely — check the preview.",
@@ -330,6 +331,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Hard guards at build time: note copy dates must come from index.md caption facts; topic tags are validated (default tags are generic ones; pass --tags for judgement calls); forbidden words and >20-char titles fail the checks.",
             "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
             "--copy-file <note.txt> replaces the body paragraph with human-written copy. The title and topic tags still come from --titles/--tags, and the copy still passes the same date/forbidden-word guards (a made-up date is rejected).",
+            "checks.json also carries a non-blocking `copy_risk` block (advertising-law wording scan, same engine as preflight): it lists hits and never flips `passed` — photo notes legitimately use superlatives like \"first visit\" or \"best season\", so a hard block would only add noise — while FORBIDDEN off-platform steering stays a hard gate.",
         ],
     },
     CommandSpec {
@@ -522,6 +524,23 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar suggest <article.md> --platform <name> [--top <n>]",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
+        ],
+    },
+    CommandSpec {
+        name: "bili",
+        group: Group::Import,
+        usage: "bili <search|popular|view|whoami|stat|submit|images> ...",
+        summary: "Read bilibili; submit an archive only with --execute",
+        notes: &[
+            "bili search <keyword> [--page <n>] — public read, no login",
+            "bili popular [--page <n>] [--size <n>] — public read, no login",
+            "bili view <bvid> — public read, no login",
+            "bili whoami — shows a redacted cookie summary and whether the session is logged in",
+            "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs BILI_COOKIE",
+            "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] — DRY RUN by default; --execute really uploads and submits",
+            "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); DRY RUN by default; --execute really uploads every image and posts",
+            "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
+            "Public reads never read BILI_COOKIE; only whoami / stat / submit --execute / images --execute do.",
         ],
     },
     CommandSpec {
