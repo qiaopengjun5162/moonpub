@@ -781,8 +781,77 @@ fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 }
 
 #[cfg(test)]
+/// WCAG 2.x 相对亮度（sRGB 线性化后按 0.2126/0.7152/0.0722 加权）。
+/// 只用于断言主题正文配色的可读性，不参与渲染。
+fn relative_luminance(rgb: (u8, u8, u8)) -> f64 {
+    fn linear(c: u8) -> f64 {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let (r, g, b) = rgb;
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+#[cfg(test)]
+/// 两个 hex 颜色的 WCAG 对比度，范围 [1, 21]。解析失败返回 None。
+/// `code_color` 为空表示继承正文色，调用方负责传实际前景色。
+fn contrast_ratio(fg: &str, bg: &str) -> Option<f64> {
+    let a = relative_luminance(parse_hex_rgb(fg)?);
+    let b = relative_luminance(parse_hex_rgb(bg)?);
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+#[cfg(test)]
 mod tests {
-    use super::Theme;
+    use super::{Theme, contrast_ratio};
+
+    /// 对比度函数自身的自检：黑白必须是 21:1，同色 1:1。
+    /// 没有这条，下面那条主题测试可能因为函数写错而恒真。
+    #[test]
+    fn contrast_ratio_is_wcag_correct() {
+        assert_eq!(contrast_ratio("#000", "#fff"), Some(21.0));
+        assert_eq!(contrast_ratio("#fff", "#000"), Some(21.0));
+        assert_eq!(contrast_ratio("#888", "#888"), Some(1.0));
+        assert_eq!(contrast_ratio("nope", "#fff"), None);
+    }
+
+    /// 正文可读性：所有主题的正文/标题/代码前景色与各自背景的对比度 ≥ 4.5:1
+    /// （WCAG AA 正文门槛）。现在 30 个主题全部达标；这条把「恰好达标」
+    /// 变成「以后加主题也必须达标」。`text_muted` 是辅助文字（页脚/图注/meta），
+    /// 不在正文之列，按 WCAG 只要求 3:1，故不纳入。
+    #[test]
+    fn every_theme_body_text_meets_wcag_aa_contrast() {
+        for name in Theme::names() {
+            assert!(Theme::is_known_name(name), "{name} must be registered");
+            let t = Theme::from_name(name);
+            let pairs = [
+                ("section_color", t.section_color, t.section_bg),
+                ("text_color", t.text_color, t.section_bg),
+                (
+                    "code_color",
+                    if t.code_color.is_empty() {
+                        t.text_color
+                    } else {
+                        t.code_color
+                    },
+                    t.code_bg,
+                ),
+            ];
+            for (label, fg, bg) in pairs {
+                let ratio = contrast_ratio(fg, bg)
+                    .unwrap_or_else(|| panic!("{name}.{label} 颜色无法解析: fg={fg:?} bg={bg:?}"));
+                assert!(
+                    ratio >= 4.5,
+                    "{name}.{label} 对比度 {ratio:.2} < 4.5 (fg={fg}, bg={bg})"
+                );
+            }
+        }
+    }
 
     #[test]
     fn is_known_name_accepts_every_registered_name_and_alias() {
