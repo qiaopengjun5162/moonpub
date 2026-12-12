@@ -441,6 +441,7 @@ retry cannot duplicate them and engagement data is never silently dropped.
 | --- | --- | --- | --- |
 | `wechat` / `微信` | Sogou WeChat search | keyword search | `--keyword` goes into the query string |
 | `xiaohongshu` / `xhs` / `小红书` | Xiaohongshu search page | keyword search | `--keyword` goes into the query string |
+| `youtube` / `yt` / `油管` | YouTube search results page | keyword search | client-rendered; parsed from the embedded `ytInitialData`; view counts go into `source`, never `likes` |
 | `aihot` | `https://aihot.news/` | ranking list | fixed URL |
 | `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
 | `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
@@ -452,7 +453,13 @@ of guessing a platform name.
 
 `aihot` / `github-trending` / `google-trends` were each verified with the real binary: 8 samples
 each, all real titles (`aihot` trending headlines, `github-trending` `owner / repo` pairs,
-`google-trends` daily search terms). Sites that yielded no usable titles and are therefore **not**
+`google-trends` daily search terms). `youtube` was verified with the real binary on 2026-12-13:
+`rust cli` returned 5 samples and `小红书运营` returned 3, all real search-result titles, each with a
+`videoId` link, channel name and view count. It is the **only** registered platform that needs a
+dedicated parser — the results page is client-rendered, so the generic tag heuristics only pick up
+footer copy (measured: "YouTube 的运作方式").
+
+Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):
 
 - tophub.today: 200, 3137 `<a>` tags, the first dozens are the site's own product navigation
@@ -463,6 +470,8 @@ registered (with the HTTP status and HTML structure measured on 2026-12-13):
 - SoPilot: 200, `script`=65, ranking data is client-rendered, only board titles come out
 - XHunt: 200, `script`=224, extraction yields one concatenated string of rank + name + handle + post + score
 - TikTok Creative Center: 200, extraction yields navigation and advertiser names
+- Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently
+- X search page: 200 but only ~31.9 KB of client-rendered shell with zero tweets; needs a logged-in session plus a real browser
 
 Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a
 zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (HTTP 403)` plus

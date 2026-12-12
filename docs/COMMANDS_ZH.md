@@ -365,6 +365,7 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 | --- | --- | --- | --- |
 | `wechat` / `微信` | 搜狗微信搜索 | 关键词搜索 | `--keyword` 拼进查询串 |
 | `xiaohongshu` / `xhs` / `小红书` | 小红书搜索页 | 关键词搜索 | `--keyword` 拼进查询串 |
+| `youtube` / `yt` / `油管` | YouTube 搜索结果页 | 关键词搜索 | 客户端渲染，走页面内嵌 `ytInitialData` 专用解析；播放量写进 `source`，不进 `likes` |
 | `aihot` | `https://aihot.news/` | 榜单 | URL 固定 |
 | `github-trending` / `github` | `https://github.com/trending` | 榜单 | 标题形如 `owner / repo` |
 | `google-trends` / `gtrends` | 每日热搜 RSS | RSS | 默认 `geo=US`；`geo=CN` 返回 400，换地区用 `--url` |
@@ -375,7 +376,11 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 
 `aihot` / `github-trending` / `google-trends` 三个平台都用真实二进制验过：各抓 8 条，全部是
 真实标题（`aihot` 是热点标题、`github-trending` 是 `owner / repo`、`google-trends` 是每日
-热搜词）。实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
+热搜词）。`youtube` 用真实二进制验过（2026-12-13）：`rust cli` 抓 5 条、`小红书运营` 抓 3 条，
+全部是真实搜索结果标题，每条带 `videoId` 链接、频道名与播放量。它是**唯一**需要专用解析的已登记
+平台——搜索结果页是客户端渲染的，通用标签启发式只会抽到页脚文案（实测抽到「YouTube 的运作方式」）。
+
+实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：
 
 - 今日热榜 tophub.today：200，3137 个 `<a>`，前几十个全是站点自家产品导航
@@ -386,6 +391,8 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 - SoPilot：200，`script`=65，榜单数据客户端渲染，只抽到榜单标题
 - XHunt：200，`script`=224，抽出的是「排名 + 昵称 + handle + 正文 + 分数」拼接串
 - TikTok Creative Center：200，抽到的是导航与广告主名
+- Reddit（`/r/<sub>/hot.json`）：200 但是「You've been blocked by network security」拦截页，带浏览器 UA 变 403。这是**出口 IP 被拦**，换出口结论可能不同
+- X 搜索页：200 但只有约 31.9 KB 的前端渲染空壳，零推文；需要登录态 + 真实浏览器
 
 注意：`scrape` 遇到 403 或反爬挑战页**不会报错**（curl 退出码仍是 0），但 0 样本时会把 HTTP 状态码
 带出来：`scraped 0 samples from <url> (HTTP 403)` + `note: HTTP 403 通常是被反爬或挑战页拦住，不等于
