@@ -307,6 +307,8 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       存储并分析平台热点样本
+moonpub bili <search|popular|view|whoami|stat|submit|images> ...
+                                      读取 B 站；只有 --execute 才真的投稿
 ```
 
 intake 行为说明：
@@ -356,6 +358,39 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 `radar import` 的 `likes` / `collects` / `comments` 列可以留空，但填了必须是非负整数；
 填错会报 `invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入
 （不会先写入前面的行再报错），互动数据不会被静默丢掉。
+
+bili 子命令签名：
+
+```
+moonpub bili search <keyword> [--page <n>]
+moonpub bili popular [--page <n>] [--size <n>]
+moonpub bili view <bvid>
+moonpub bili whoami
+moonpub bili stat [--what up|trend|source|article]
+moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
+moonpub bili images --text <text> --image <file> [--image <file> ...] [--execute]
+```
+
+bili 行为说明：
+
+- 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，而第三方
+  B 站 API 文档项目已在 2026-01 被下架。账号风险由调用方自负。
+- `search` / `popular` / `view` 是公开只读：**不读** `BILI_COOKIE`，请求用 B 站的
+  wbi 方案签名。响应里出现 `v_voucher` 按失败处理，绝不当成空结果。
+- `whoami` / `stat` / `submit --execute` / `images --execute` 才读 `BILI_COOKIE`
+  （`SESSDATA`、`bili_jct`、`DedeUserID`）。`whoami` 只输出脱敏摘要；未设该环境变量时零请求。
+- `submit` 默认预演：只校验并打印将要发生的事，一个请求都不发。只有 `--execute`
+  才上传封面、把视频**串行**分片传到 upos 并提交稿件。Cookie 绝不发往 upos CDN
+  —— 那几步只带 `X-Upos-Auth`。
+- 标题超过 80 字符直接拒绝，不静默截断。提交成功只代表「进审核队列」，不等于已发布。
+- `images` 走 B 站 Web 接口发一条图文动态：先把每张图传到
+  `x/dynamic/feed/draw/upload_bfs`，再发一次 `x/dynamic/feed/create/dyn`（`scene=2`）。
+  和 `submit` 一样默认预演，不带 `--execute` 一个请求都不发。一条动态最多 9 张图，
+  只收 `jpg` / `jpeg` / `png` / `gif`——其余格式在本地就拒，不让它变成一句难懂的参数错误。
+- `images` 两步都是写请求，**一个重试都没有**：重发一次 `create/dyn` 就是多发一条动态。
+  上传失败会直接停，不会带着残缺图片去发动态。
+- `images` 成功只代表动态建出来了，不等于已发布。输出里的
+  `https://t.bilibili.com/<id>` 是按返回的 id 拼的，**未在真实账号上验证过**。
 
 ## 集成与发布门禁
 

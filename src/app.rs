@@ -12,6 +12,7 @@ use crate::app_publish_commands::{
 };
 use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::article::{article_slug, resolve_article_path};
+use crate::bili::run_bili;
 use crate::bundle::{ArticleStage, move_article_bundle};
 use crate::cli::{Command, Options, PreviewOptions};
 use crate::config::Config;
@@ -611,6 +612,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Bili(command) => run_bili(command),
         Command::PhotoArticle {
             srcs,
             out,

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::radar::{RadarCommand, parse_radar_command};
@@ -579,6 +580,8 @@ pub enum Command {
         html: PathBuf,
     },
     Radar(RadarCommand),
+    /// B 站对接：只读能力直接跑，投稿默认预演，`--execute` 才真发。
+    Bili(BiliCommand),
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -1504,6 +1507,7 @@ fn parse_command(
             }
         }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
+        "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "intake" => {
             let source = rest
                 .get(1)

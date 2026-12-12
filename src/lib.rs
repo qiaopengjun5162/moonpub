@@ -38,6 +38,7 @@ pub mod ship;
 pub mod status;
 pub mod system;
 
+mod bili;
 mod cards;
 mod cdp;
 mod copy_risk;

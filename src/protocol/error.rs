@@ -47,6 +47,9 @@ pub enum ErrorCode {
     ImagePrepFailed,
     CoverGalleryFailed,
     CookieAuthUnsupported,
+    /// B 站 Web 接口失败。与 `PushFailed` 分开：两个平台没有共用任何凭据或
+    /// 诊断路径，合并会把人引去跑 `moonpub wechat-health` 查一个完全无关的通道。
+    BiliApi,
     InternalError,
 }
 
@@ -63,7 +66,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -93,6 +96,7 @@ impl ErrorCode {
         Self::ImagePrepFailed,
         Self::CoverGalleryFailed,
         Self::CookieAuthUnsupported,
+        Self::BiliApi,
         Self::InternalError,
     ];
 
@@ -127,6 +131,7 @@ impl ErrorCode {
             Self::ImagePrepFailed => "image_prep_failed",
             Self::CoverGalleryFailed => "cover_gallery_failed",
             Self::CookieAuthUnsupported => "cookie_auth_unsupported",
+            Self::BiliApi => "bili_api",
             Self::InternalError => "internal_error",
         }
     }
@@ -172,6 +177,7 @@ impl ErrorCode {
             Self::CookieAuthUnsupported => {
                 "The selected auth method has no implementation for this command."
             }
+            Self::BiliApi => "A Bilibili web endpoint rejected the request.",
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -191,7 +197,8 @@ impl ErrorCode {
             | Self::PhotoVisionInputInvalid
             | Self::ImageGenerationFailed
             | Self::ImagePrepFailed
-            | Self::CoverGalleryFailed => "moonpub help <command>",
+            | Self::CoverGalleryFailed
+            | Self::BiliApi => "moonpub help <command>",
             // 名字清单只有 `layout-recipes` 印得全（22 个正名 + 各自配哪套主题），
             // 让它当下一步比让人翻文档快。
             Self::InvalidCoverStyle => "moonpub layout-recipes",
@@ -243,6 +250,9 @@ impl ErrorCode {
             }
             Self::CookieAuthUnsupported => {
                 "先确认 auth_method / WECHAT_AUTH_METHOD 有没有把命令切到它不支持的通道，改配置比改代码快。"
+            }
+            Self::BiliApi => {
+                "先读报错里的 code：-101 是没登录、-412 是被限流、v_voucher 是 wbi 签名被拒；不要直接重试或改代码。"
             }
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
@@ -484,6 +494,8 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::CookieAuthUnsupported { next_command, .. } => {
             (ErrorCode::CookieAuthUnsupported, next_command.clone())
         }
+        // B 站没有专属诊断命令，下一步给 help；具体 code 含义在 message 里。
+        AppError::BiliApi { .. } => (ErrorCode::BiliApi, help_step()),
     };
     (code, next_step)
 }
@@ -777,6 +789,20 @@ mod tests {
                 command: "list-drafts",
                 alternative: "set the credentials".into(),
                 next_command: "moonpub status".into(),
+            }
+            .into(),
+            // wbi 签名被拒时 B 站回 HTTP 200 + code 0 + 一张 v_voucher，
+            // 客户端必须把它当失败；这里两种形态都要能被分类到 bili_api。
+            AppError::BiliApi {
+                code: -412,
+                message: "request was intercepted".into(),
+                voucher: false,
+            }
+            .into(),
+            AppError::BiliApi {
+                code: 0,
+                message: "wbi signature rejected".into(),
+                voucher: true,
             }
             .into(),
             io::Error::other("raw io").into(),

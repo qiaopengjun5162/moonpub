@@ -156,3 +156,21 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 如果 Chrome 启动失败并出现 `SingletonLock` / `ProcessSingleton`，通常是持久 profile 已被另一个 MoonPub 自动化 Chrome 占用；错误提示应建议关闭现有自动化 Chrome 窗口，或显式加 `--temporary-profile`，不要把它误判成微信 token 过期。
 - 2026-07-03 已用真实 Obsidian articles 根目录和当前 source build 跑通 `test-yulan --headed` 与 `configure --headed`：持久 session 恢复、进入编辑器、原创声明、赞赏、留言、创作来源和微信公众号后台预览发送均成功；`[template].name` 未配置时模板插入软跳过是预期行为。
 - `push` / `ship` 成功创建微信草稿后，本地文章包进入 `Articles/ready/`；只有真实自动发布成功或用户手动 `mark-published` 后才进入 `Articles/published/`。
+
+## B 站对接（bili）
+
+- `src/bili/` 与 `wechat` / `xhs` 平级、互不相认：只许依赖 `http_client`、`error`、`cli::flag_value` 和自己的子模块，不许 import 微信或小红书的发布链；方向由 `tests/module_boundaries.rs` 的 `bili` 规则守着，改成互引会让两条互不相干的链路一起漂。
+- 公开只读（`bili search` / `popular` / `view`）**绝不读 `BILI_COOKIE`**：要不要读凭据由 `account_for(risk)` 按风险级别决定，把这条写成结构，而不是靠每个调用点自觉。
+- `bili submit` 默认是预演：校验 + 打印计划，**一个请求都不发**；只有显式 `--execute` 才上传封面、把视频串行分片传到 upos、提交稿件。预演与执行是两个函数，不是一个带开关的函数——「忘记加开关」必须在结构上不成立。
+- Cookie 只发创作中心（`member.bilibili.com`）；upos CDN 那几步只带 `X-Upos-Auth`。错误信息里的 URL 必须去 query，`csrf=` / `auth` 不能进日志或报错文本。
+- wbi 签名的「假成功」必须当错误：HTTP 200 + `code: 0` + `data.v_voucher` 不是空结果；重试只允许一次，不无限重签。
+- upos 上传串行不并发（并发只会把风控触发概率乘以并发数）；稿件里的 `filename` 是 `upos_uri` 的 file_stem（对象 key），不是给人看的标题；标题超过 80 字符直接拒绝，不静默截断。
+- 端点与参数名必须有源码依据（逐条对着 biliup 的实现核过），不凭记忆写；写链路目前只有纯函数单测、**没有真实账号验证**，任何文档或进度里都不得把它写成「已验证」。
+- B 站搜索会把课堂结果（`type: "ketang"`、`bvid` 为空串）混进 `search_type=video`：渲染必须标出类型并说明 `bili view` 打不开，不能打成空白列让人以为渲染坏了（2026-12-12 实测 20 条里 3 条）。
+- 风控指纹（`buvid3` / `buvid4`，来自 `x/frontend/finger/spi`）**不是登录凭据**：公开只读只带它、绝不带 `SESSDATA`；登录态请求沿用用户 Cookie 自带的 buvid，不混进 spi 取的值（混了会不自洽）。拿不到指纹必须**软失败且带失败静默期**：spi 挂了不该让只读命令挂掉，更不该让每个请求都多发一次注定失败的请求——那是拿可选加固换请求量翻倍。
+- 只读 GET 撞风控码（`-352` / `-403`）才允许「换指纹 + 刷 wbi 口令」重试一次；**写通道（`post_form` / `post_json` / `upos_post` / `upos_put`，含 preupload 那个 GET）一个重试都不许**：重发 `add/v3` 可能多投一篇稿，而一个中途悄悄重试的状态机会让「哪一步成功过」再也说不清。biliup 用 `RetryTransientMiddleware` 重试所有请求（含 POST），本项目有意不跟。
+- Referer 按目标域推导，但**依据等级必须写在注释里**，别把推理当结论：`api.bilibili.com` 用主站首页（实测可通）；视频详情用视频页 URL（nuko777 的一手说明只覆盖 评论，详情是否同判据**无证据**）；`member.bilibili.com` 用 member 首页是按真实浏览器行为推的、**无一手依据且写链路未验证**；upos 沿用主站首页（biliup 在 upos 上根本不设 Referer，没有依据就不给它发明一个值）。
+- 图文动态（`bili images`）走的是接口而不是浏览器自动化：先逐张传 `x/dynamic/feed/draw/upload_bfs`，再发一次 `x/dynamic/feed/create/dyn`（`scene=2`、`pics` 最多 9 个）。**两步都是写通道、一个重试都不许**——重发 `create/dyn` 就是多发一条动态。传图失败必须立刻停，不许带着残缺图片去发动态（已传上去的图不会自动回滚，但也不能把半套图片发成一条动态）。
+- 图文动态的 multipart 边界是手写的（ureq 2 没有 multipart 构造器）：`filename` 里出现 `"` / `\r` / `\n` / `\` 会截断头部、甚至伪造出一个新字段，必须先 sanitize 成 `_`；字段名只能来自代码常量，不接受外部输入。一条动态最多 9 张图、只收 `jpg` / `jpeg` / `png` / `gif`，校验放在「执行」之外——预演必须报同样的错，否则操作者会先加 `--execute` 撞一次墙，而那一次图片已经传到 CDN 了。
+- 图文动态的**依据等级**：`images` 的端点与请求体形状来自 `pskdje/bilibili-API-collect` 的 `docs/dynamic/publish.md`（一手文档，**不是实测**）；输出里的 `https://t.bilibili.com/<id>` 是按返回的 id 拼的、**未在真实账号上验证**。它和 `submit` 一样只有本地 mock 单测，任何文档、进度或输出都不得把这条链路写成「已验证」，也不得把「接口回 0」写成「已发布」。
+- B 站接口根**只有一处真源**：`BiliClient` 的 `DEFAULT_BASE` 与 `base()`。写通道（`image_post` 等）必须取 `client.base()`，**不许各模块另立一个 `https://api.bilibili.com` 常量**——同一份 base 定义两遍，改了一处另一处不会跟。测试要打本地 mock 就用 `BiliClient::with_base`，**不要为了可测性给写通道的入口函数加 `base` 参数**：上一版正是因为这样才留下一个零覆盖的包装函数（测试全走私有的 `execute()`），变异测试把 `run()` 换成 `Ok(Default::default())` 时没有任何测试会红。本条**无机器守卫**，靠 review 与变异测试。

@@ -527,6 +527,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "bili",
+        group: Group::Import,
+        usage: "bili <search|popular|view|whoami|stat|submit|images> ...",
+        summary: "Read bilibili; submit an archive only with --execute",
+        notes: &[
+            "bili search <keyword> [--page <n>] — public read, no login",
+            "bili popular [--page <n>] [--size <n>] — public read, no login",
+            "bili view <bvid> — public read, no login",
+            "bili whoami — shows a redacted cookie summary and whether the session is logged in",
+            "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs BILI_COOKIE",
+            "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] — DRY RUN by default; --execute really uploads and submits",
+            "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); DRY RUN by default; --execute really uploads every image and posts",
+            "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
+            "Public reads never read BILI_COOKIE; only whoami / stat / submit --execute / images --execute do.",
+        ],
+    },
+    CommandSpec {
         name: "capabilities",
         group: Group::Integrate,
         usage: "capabilities",

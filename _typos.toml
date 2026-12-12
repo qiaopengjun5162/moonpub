@@ -6,4 +6,12 @@ extend-ignore-re = [
   # `flate2` got rewritten to `flat2` in deny.toml/PROGRESS.md on 2026-11-29,
   # which would have shipped a wrong dependency name into the docs.
   "\\bflate2\\b",
+  # Same class of bug, hit by the pre-commit `typos` hook on 2026-12-13 while
+  # committing `src/bili/`: it rewrote the bilibili `popular` query parameter
+  # `pn` (page number) to `on` — a silently wrong request against a real
+  # endpoint — and the deliberately misspelled `serch` in a test that asserts
+  # unknown subcommands are rejected. Both were auto-fixed in the working tree
+  # by the hook; without this list the next commit would have shipped them.
+  "\\bpn\\b",
+  "\\bserch\\b",
 ]
