@@ -110,7 +110,7 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
-moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]

@@ -132,6 +132,9 @@ pub struct XhsPackageOptions {
     pub article: Option<String>,
     pub titles: Option<String>,
     pub title_base: String,
+    /// 自定义正文文件：语义文案由人/模型撰写，但仍经过日期/禁词守卫。
+    /// 未指定时用 facts-only 模板正文（默认行为不变）。
+    pub copy_file: Option<String>,
     pub tags: Option<String>,
     pub fit: String,
     pub max_images: usize,
@@ -623,20 +626,33 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             })
             .collect();
 
-        let body_lines = vec![
+        // 语义文案可以来自 --copy-file（人/模型撰写），但排版骨架由程序拼：
+        // 标题行取自已过 title_len 守卫的 title，话题标签取自已过 normalize_tags
+        // 守卫的 tags——自由文本不能绕过这两道，也不能自己塞 `#话题`。
+        // 只有正文段落可替换，且随后与默认正文走同一条 verify_copy_facts /
+        // forbidden_hits 守卫链，不存在「自定义文案免检」的后门。
+        let body_paragraph = match &opts.copy_file {
+            Some(path) => fs::read_to_string(path)
+                .map_err(|e| format!("读取 --copy-file {path} 失败：{e}"))?
+                .trim()
+                .to_owned(),
+            None => [
+                safe_body(
+                    sources.len(),
+                    idx,
+                    chunk.len(),
+                    note_count,
+                    time_facts.as_ref(),
+                ),
+                names_block(&labels),
+                "你最喜欢哪一张？".to_owned(),
+            ]
+            .join("\n\n"),
+        };
+        let body_lines = [
             format!("# {title}"),
             String::new(),
-            safe_body(
-                sources.len(),
-                idx,
-                chunk.len(),
-                note_count,
-                time_facts.as_ref(),
-            ),
-            String::new(),
-            names_block(&labels),
-            String::new(),
-            "你最喜欢哪一张？".to_owned(),
+            body_paragraph,
             String::new(),
             tags.iter()
                 .map(|t| format!("#{t}"))
@@ -891,6 +907,7 @@ mod tests {
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
             title_base: "测试".to_owned(),
+            copy_file: None,
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
@@ -916,6 +933,82 @@ mod tests {
     }
 
     #[test]
+    fn copy_file_replaces_body_but_keeps_title_tags_and_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            1,
+        );
+        let copy_path = dir.path().join("custom.txt");
+        // 语义文案由人写；只含事实日期，不含话题标签（标签必须由 --tags 生成）。
+        fs::write(
+            &copy_path,
+            "云缝里漏下月光，是 2025-08-07 存进来的那张旧图。\n",
+        )
+        .unwrap();
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: Some(copy_path.to_string_lossy().to_string()),
+            tags: Some("夜拍|星空".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap();
+        let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
+        // 自定义正文进来了。
+        assert!(note.contains("云缝里漏下月光"));
+        // 默认模板的机器说明行不再出现。
+        assert!(!note.contains("共 1 张"));
+        assert!(!note.contains("你最喜欢"));
+        // 标题与标签仍由程序骨架拼装，没被自由文本替换掉。
+        assert!(note.contains("# 云隙银河"));
+        assert!(note.contains("#夜拍 #星空"));
+        // 下游门禁仍放行。
+        assert_eq!(comp["overall_passed"], true);
+        assert!(
+            crate::xhs::plan_package(&out, Some("note-01"), false)
+                .unwrap()
+                .passed
+        );
+    }
+
+    #[test]
+    fn copy_file_with_unfactored_date_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            1,
+        );
+        let copy_path = dir.path().join("evil.txt");
+        // 语义文案如果编造了非事实日期，守卫必须在写盘前拒绝——
+        // --copy-file 不是免检后门。
+        fs::write(&copy_path, "那是 2025-10-01 拍的。\n").unwrap();
+        let err = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: dir.path().join("out"),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: Some(copy_path.to_string_lossy().to_string()),
+            tags: None,
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap_err();
+        assert!(err.contains("非事实日期"), "err={err}");
+        assert!(err.contains("2025-10-01"), "err={err}");
+    }
+
+    #[test]
     fn build_refuses_copy_with_unfactored_date() {
         let dir = tempfile::tempdir().unwrap();
         // 图注事实是 8-07，但标题塞了 10-01：守卫必须在写盘前拒绝。
@@ -930,6 +1023,7 @@ mod tests {
             article: Some("index.md".to_owned()),
             titles: Some("2025 年 10 月 1 日".to_owned()),
             title_base: "测试".to_owned(),
+            copy_file: None,
             tags: None,
             fit: "keep".to_owned(),
             max_images: 18,
@@ -949,6 +1043,7 @@ mod tests {
             article: None,
             titles: None,
             title_base: "测试".to_owned(),
+            copy_file: None,
             tags: Some("#星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
