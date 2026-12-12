@@ -2088,6 +2088,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「找不到就返回 None」和「找不到就报错」是两种失败形态，混用时外部只能看到下游的报错，而报错文本指向的是一个完全正确的字段（media_id）。排查这类问题时先问一句：这个调用有没有可能静默返回空？再看报错本身。
 
+## 2026-12-13 pre-commit 的 typos 钩子自动改坏接口参数名：`pn` 变成 `on`
+
+**现象：** 提交 `src/bili/` 时 pre-commit 的 `typos` 钩子 Failed，并打印 `files were modified by this hook` —— 工作区里 `src/bili/client.rs` 的 `popular` 接口 query 参数 `pn`（page number）已被改成 `on`，`src/bili/cli.rs` 里一条测试故意写错的子命令 `serch` 被改成 `search`。提交被中止，改动已经落盘。
+
+**根因：** crate-ci/typos v1.47.2 的 pre-commit hook 默认带写盘，词典把两三个字母的短标识符判成错字：`pn` 是 `on` 的「错拼」，`serch` 是 `search` 的「错拼」。前者是 B 站 `popular` 接口的真实参数名，改掉之后就是一个静默错误的真实请求；后者是断言「未知子命令被拒」的测试输入，改对了那条测试就失去意义。`_typos.toml` 当时只登记了 hex 串与 `flate2`（同一类事故，2026-11-29），没覆盖短参数名与故意错拼。
+
+**修复：** 先 `git diff` 看钩子改了哪些文件，`git checkout -- <被改文件>` 从 index 还原（index 里是自己 add 的正确版本），**不**把钩子的修改结果 add 进去；在 `_typos.toml` 的 `[default].extend-ignore-re` 里补 `"\\bpn\\b"` / `"\\bserch\\b"` 并写明理由，重新 add 后提交，`typos` 转 Passed。
+
+**防复发：** `_typos.toml` 的注释写「为什么不能改」，不只写「改了什么」。新增两三个字母的短参数名 / 缩写、以及故意拼错的负向测试输入时，同步登记 `extend-ignore-re`（TOML 双引号里 `\b` 要写成 `\\b`）。
+
+**证据：** 2026-12-13 实测：第一次 `git commit` 被 typos 拦下，`git diff` 显示 `("pn".to_owned(), ...)` → `("on".to_owned(), ...)`、`args(&["serch"])` → `args(&["search"])`；还原并登记后第二次提交通过。提交树 `2b8086f` 在 detached worktree 上 `cargo nextest run --all-features` → 1655 passed / 1 skipped。
+
+**可迁移的部分：** 钩子报「文件被改过」时，先看它改了什么再决定还原还是接受 —— 自动改写可能把一个真实接口的参数名改成错值，而这种错误不会有任何测试变红（`on` 一样能发出请求，只是参数名错了）。两三个字母的短标识符与故意拼错的测试输入是这类钩子的高危区。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
