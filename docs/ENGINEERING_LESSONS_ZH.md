@@ -2130,6 +2130,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「校验通过」与「被校验的对象没变过」是两件事。硬拦与软警告的分界是能不能复核：能复核就必须拦，复核不了只能警告 —— 但警告必须出现在人看得见的地方，否则守卫等于悄悄失效。
 
+## 2026-12-13 全量 lint 恒红 964 个错误，而 CI 只跑 --changed
+
+**现象：** `./scripts/lint-docs.sh`（全量）在本机恒红，报 964 个错误；`./scripts/lint-docs.sh --changed` 是绿的。CI 里只有后者（`.github/workflows/build.yml:78`），所以全量这条门禁从来没被真正执行过，红了很久也没人知道。
+
+**根因：** 两处覆盖缺口。其一，markdownlint-cli2 的 `globs: **/*.md` 不认 `.gitignore`，把 `output/`（83）、`ready/`（33）、`.workbuddy/memory/`（848）一起扫进来 —— 全是生成物与本机缓存，没有一个来自仓库文档。其二，`--changed` 只用 `git diff --diff-filter=AM`，未跟踪的新 Markdown 完全不在列表里：刚写完还没 `git add` 的 operations 记录一次 lint 都没跑过，而那正是最容易带着格式问题进提交的一批文档。
+
+**修复：** `--changed` 增列未跟踪文件，并排除隐藏目录（`.qoder/` 等工具缓存天然出局，已跟踪的 `.github/PULL_REQUEST_TEMPLATE.md` 不受影响）。全量模式改为「已跟踪 + 未跟踪且未被 `.gitignore` 忽略」再喂给 `--no-globs` —— 跟随 `.gitignore` 而不是再维护一份忽略清单。`.markdownlint-cli2.yaml` 只补两条真正的生成物：`.qoder` 与 `writing/photos-2026-select`（它的 `#夜拍 #星空` 是小红书话题行、不是标题，按手写文档规则卡只会得到假阳性）。
+
+**防复发：** 全量 → 154 文件 0 issues；`--changed` → 5 文件 0 issues，其中包含本轮新写、当时还未跟踪的 operations 记录。脚本注释写明为什么不能用 markdownlint 自带 glob，避免下次有人「简化」回去。
+
+**证据：** 2026-12-13 实测：修复前全量 964 个错误（`.workbuddy` 848 / `output` 83 / `ready` 33），修复后 0；`--changed` 修复前不含未跟踪文件、修复后包含。
+
+**可迁移的部分：** 「门禁在 CI 里跑」不等于「门禁会红」。修门禁前先问两句：它现在报的错误该不该由它管？它没报的那部分是不是本来就该报？—— 一个恒红到没人看的门禁，比没有门禁更糟。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

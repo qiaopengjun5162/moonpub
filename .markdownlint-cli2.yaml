@@ -18,3 +18,9 @@ ignores:
   - ".agents"
   - "CHANGELOG.md"
   - "docs/CHANGELOG.md"
+  # IDE 生成的仓库 wiki，不是本仓库交付物。
+  - ".qoder"
+  # moonpub 自己生成的产物：index.md 来自 photo-article，xhs/note-*/note.md 与
+  # README.md 来自 xhs-package。末尾的 `#夜拍 #星空` 是小红书话题行、不是标题，
+  # 按手写文档规则卡它只会得到一堆假阳性。
+  - "writing/photos-2026-select"

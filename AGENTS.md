@@ -61,7 +61,7 @@ cargo nextest run --all-features
 
 `gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 8 场景按预期。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
 
-`./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动，并包含当前未提交工作区中的 Markdown 改动；本地改完文档后可以直接用它复查。
+`./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动、当前未提交工作区中的 Markdown 改动，以及**未跟踪的新 Markdown**（隐藏目录除外，`.qoder/` 这类工具缓存天然出局）；本地改完文档后可以直接用它复查。不带参数的全量模式只 lint「已跟踪 + 未跟踪且未被 `.gitignore` 忽略」的 Markdown —— markdownlint 自带的 `**/*.md` glob 不认 `.gitignore`，会把 `output/` / `ready/` / `.workbuddy/memory/` 这些生成物与本机缓存一起扫进来（2026-12-13 实测 964 个错误里没有一个来自仓库文档）。
 
 修改 `obsidian-plugin/` 或 CI 工作流时，额外运行：
 
