@@ -1,0 +1,102 @@
+aihot     direct rc=0 samples=8
+      · OpenAI 11 月几乎全部季度目标未达成，仍瞄准 2027 上半年 IPO
+      · OpenAI 发布 GPT-6.3 Astra：单任务成本大幅降低，新增 24 小时持久推理与原生音视频
+      · PostHog 披露遭链式攻击事件，329 个第三方 AI 提供商密钥泄露
+aihot     proxy  rc=0 samples=8
+      · OpenAI 11 月几乎全部季度目标未达成，仍瞄准 2027 上半年 IPO
+      · OpenAI 发布 GPT-6.3 Astra：单任务成本大幅降低，新增 24 小时持久推理与原生音视频
+      · PostHog 披露遭链式攻击事件，329 个第三方 AI 提供商密钥泄露
+
+tophub    direct rc=0 samples=8
+      · 今日简报 AI 总结全网10000+热榜，让阅读更高效！
+      · 即时写作 AI 人工智能让每个人都可以自信地写作！
+      · 今日历 全球最全的日历，日历届的航空母舰！
+tophub    proxy  rc=0 samples=8
+      · 今日简报 AI 总结全网10000+热榜，让阅读更高效！
+      · 即时写作 AI 人工智能让每个人都可以自信地写作！
+      · 今日历 全球最全的日历，日历届的航空母舰！
+
+newsnow   direct rc=0 samples=0
+    ! scraped 0 samples from https://newsnow.busiyi.world/
+    !   tip: try --url to specify a direct search page
+newsnow   proxy  rc=0 samples=0
+    ! scraped 0 samples from https://newsnow.busiyi.world/
+    !   tip: try --url to specify a direct search page
+
+bluev     direct rc=0 samples=8
+      · 01 / COLOR
+      · 02 / TYPE
+      · 03 / UI LANGUAGE
+bluev     proxy  rc=0 samples=8
+      · 01 / COLOR
+      · 02 / TYPE
+      · 03 / UI LANGUAGE
+
+sopilot   direct rc=0 samples=8
+      · 创作者起爆榜Hall of Fame
+      · 热点话题起爆榜
+      · 1.3K追踪创作者
+sopilot   proxy  rc=0 samples=8
+      · 创作者起爆榜Hall of Fame
+      · 热点话题起爆榜
+      · 1.3K追踪创作者
+
+xhunt     direct rc=0 samples=8
+      · 1CZ 🔶 BNB@cz_binance[引用] CZ提醒更新Ledger81.00
+      · 2DiscusFish@bitfish[引用] unlost托管3760万KAS77.00
+      · 3数字生命卡兹克@khazix0918[引用] AI两小时制特效71.00
+xhunt     proxy  rc=0 samples=8
+      · 1CZ 🔶 BNB@cz_binance[引用] CZ提醒更新Ledger81.00
+      · 2DiscusFish@bitfish[引用] unlost托管3760万KAS77.00
+      · 3数字生命卡兹克@khazix0918[引用] AI两小时制特效71.00
+
+tl1       direct rc=0 samples=0
+    ! scraped 0 samples from https://tl1.com/
+    !   tip: try --url to specify a direct search page
+tl1       proxy  rc=0 samples=0
+    ! scraped 0 samples from https://tl1.com/
+    !   tip: try --url to specify a direct search page
+
+xbangdan  direct rc=0 samples=0
+    ! scraped 0 samples from https://xbangdan.com/
+    !   tip: try --url to specify a direct search page
+xbangdan  proxy  rc=0 samples=0
+    ! scraped 0 samples from https://xbangdan.com/
+    !   tip: try --url to specify a direct search page
+
+xfeed     direct rc=0 samples=0
+    ! scraped 0 samples from https://xfeed.ai/
+    !   tip: try --url to specify a direct search page
+xfeed     proxy  rc=0 samples=0
+    ! scraped 0 samples from https://xfeed.ai/
+    !   tip: try --url to specify a direct search page
+
+gtrends   direct rc=0 samples=8
+      · devils vs bruins
+      · georgia tech vs florida
+      · canadiens vs blue jackets
+gtrends   proxy  rc=0 samples=8
+      · devils vs bruins
+      · georgia tech vs florida
+      · canadiens vs blue jackets
+
+tiktok    direct rc=0 samples=8
+      · Top Ads
+      · TikTok One
+      · Halara
+tiktok    proxy  rc=0 samples=8
+      · Top Ads
+      · TikTok One
+      · Halara
+
+github    direct rc=0 samples=8
+      · mksglu / context-mode
+      · zed-industries / gpui
+      · langbot-app / LangBot
+github    proxy  rc=0 samples=8
+      · mksglu / context-mode
+      · zed-industries / gpui
+      · langbot-app / LangBot
+
+=== 主工作区是否被污染 ===
+clean

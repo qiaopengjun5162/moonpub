@@ -19,13 +19,11 @@ pub fn scrape_radar(
         .map(str::to_owned)
         .unwrap_or_else(|| default_search_url(platform, keyword));
 
-    let raw = fetch_page(&url)?;
-    let samples = extract_samples(&raw, platform, keyword, count);
+    let fetched = fetch_page_with_status(&url)?;
+    let samples = extract_samples(&fetched.body, platform, keyword, count);
 
     if samples.is_empty() {
-        return Ok(format!(
-            "scraped 0 samples from {url}\n  tip: try --url to specify a direct search page"
-        ));
+        return Ok(zero_sample_message(&url, fetched.status));
     }
 
     for s in &samples {
@@ -54,6 +52,17 @@ pub(crate) fn default_search_url(platform: &str, keyword: &str) -> String {
         "xiaohongshu" | "xhs" | "小红书" => {
             format!("https://www.xiaohongshu.com/search_result/?keyword={encoded}")
         }
+        // 榜单型来源没有关键词搜索页：URL 固定，`--keyword` 只作为样本标签写进
+        // trends.jsonl（analyze / suggest 按它分组）。每个平台接入前都用真实二进制
+        // 验过能抽出标题，验不过的不登记——见 docs/COMMANDS_ZH.md 的平台表。
+        //
+        // 今日热榜（tophub.today）实测不接入：首页与 /c/news 的前几十个锚点全是站点
+        // 自家产品导航（「今日简报 AI」「即时写作 AI」…），真正的热榜条目在更深的
+        // 结构里，要接得先写专用选择器。
+        "aihot" => "https://aihot.news/".to_owned(),
+        "github-trending" | "github" => "https://github.com/trending".to_owned(),
+        // geo=CN 的每日热搜 RSS 返回 400，所以默认 US；换地区用 --url。
+        "google-trends" | "gtrends" => "https://trends.google.com/trending/rss?geo=US".to_owned(),
         _ => format!("https://weixin.sogou.com/weixin?type=2&query={encoded}"),
     }
 }
@@ -71,10 +80,22 @@ pub(crate) fn url_encode(s: &str) -> String {
     out
 }
 
+/// A fetched page together with the HTTP status curl reported.
+///
+/// `status` is `None` when the page came from playwright-cli, which does not
+/// expose one.
+pub(crate) struct Fetched {
+    pub(crate) body: String,
+    pub(crate) status: Option<u16>,
+}
+
 /// Fetch a page using playwright-cli (if available) or curl.
-pub(crate) fn fetch_page(url: &str) -> Result<String, AppError> {
+pub(crate) fn fetch_page_with_status(url: &str) -> Result<Fetched, AppError> {
     if let Some(content) = try_playwright_cli(url) {
-        return Ok(content);
+        return Ok(Fetched {
+            body: content,
+            status: None,
+        });
     }
     fetch_with_curl(url)
 }
@@ -110,7 +131,7 @@ pub(crate) fn try_playwright_cli(url: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn fetch_with_curl(url: &str) -> Result<String, AppError> {
+pub(crate) fn fetch_with_curl(url: &str) -> Result<Fetched, AppError> {
     let out = std::process::Command::new("curl")
         .args([
             "-sL",
@@ -121,6 +142,8 @@ pub(crate) fn fetch_with_curl(url: &str) -> Result<String, AppError> {
             "-H",
             "Accept-Language: zh-CN,zh;q=0.9",
             "--compressed",
+            "-w",
+            "\n%{http_code}",
             url,
         ])
         .output()
@@ -136,7 +159,41 @@ pub(crate) fn fetch_with_curl(url: &str) -> Result<String, AppError> {
         });
     }
 
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let (body, status) = split_curl_status(&String::from_utf8_lossy(&out.stdout));
+    Ok(Fetched { body, status })
+}
+
+/// Split curl's `-w '\n%{http_code}'` trailer off the body.
+///
+/// The status must never reach the extractors: a stray `403` line would be
+/// read as page text. Anything that is not a bare three-digit trailer is left
+/// in the body untouched.
+fn split_curl_status(raw: &str) -> (String, Option<u16>) {
+    let Some((body, tail)) = raw.rsplit_once('\n') else {
+        return (raw.to_owned(), None);
+    };
+    let tail = tail.trim();
+    if tail.len() == 3 && tail.chars().all(|c| c.is_ascii_digit()) {
+        (body.to_owned(), tail.parse().ok())
+    } else {
+        (raw.to_owned(), None)
+    }
+}
+
+/// Why a scrape found nothing.
+///
+/// An error status means the page was blocked (403, Cloudflare challenge),
+/// which is not the same as "this site has no titles" — curl exits 0 either
+/// way, so without this the caller only sees "0 samples".
+fn zero_sample_message(url: &str, status: Option<u16>) -> String {
+    const TIP: &str = "  tip: try --url to specify a direct search page";
+    match status {
+        Some(code) if code >= 400 => format!(
+            "scraped 0 samples from {url} (HTTP {code})\n  note: HTTP {code} 通常是被反爬或挑战页拦住，不等于站点没有内容\n{TIP}"
+        ),
+        Some(code) => format!("scraped 0 samples from {url} (HTTP {code})\n{TIP}"),
+        None => format!("scraped 0 samples from {url}\n{TIP}"),
+    }
 }
 
 /// Extract TrendSample candidates from raw HTML or a playwright snapshot.
@@ -152,9 +209,13 @@ pub(crate) fn extract_samples(
     //   - link "文章标题" [ref=e5]
     //   - heading "文章标题"
     // Heuristic 2: HTML <title> / <h3> / <a> text content
+    // Heuristic 3: RSS / Atom feeds — titles live in `<item>` / `<entry>`
+    // blocks, which none of the HTML heuristics above ever match.
     let is_snapshot = raw.contains("[ref=");
 
-    let titles: Vec<String> = if is_snapshot {
+    let titles: Vec<String> = if looks_like_feed(raw) {
+        extract_from_feed(raw)
+    } else if is_snapshot {
         extract_from_snapshot(raw)
     } else {
         extract_from_html(raw)
@@ -184,9 +245,9 @@ pub(crate) fn extract_from_snapshot(snapshot: &str) -> Vec<String> {
             if let Some(rest) = trimmed.strip_prefix(prefix)
                 && let Some(end) = rest.find('"')
             {
-                let text = rest[..end].trim();
-                if is_good_title(text) {
-                    titles.push(text.to_owned());
+                let text = normalize_whitespace(&rest[..end]);
+                if is_good_title(&text) {
+                    titles.push(text);
                 }
             }
         }
@@ -237,10 +298,9 @@ pub(crate) fn extract_from_html(html: &str) -> Vec<String> {
 
             if content_end > content_start {
                 let inner = &text[content_start..content_end];
-                let plain = strip_html_tags(inner);
-                let plain = plain.trim();
-                if is_good_title(plain) {
-                    titles.push(plain.to_owned());
+                let plain = normalize_whitespace(&strip_html_tags(inner));
+                if is_good_title(&plain) {
+                    titles.push(plain);
                 }
             }
 
@@ -282,12 +342,160 @@ pub(crate) fn strip_html_tags(html: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-        .replace("&#34;", "\"")
-        .replace("&#39;", "'")
+    decode_entities(&out)
+}
+
+/// Longest entity body worth decoding (`&#1114111;` is 8 chars after `&`).
+const MAX_ENTITY_LEN: usize = 10;
+
+/// Decode the HTML entities a scraped page realistically contains, in one pass.
+///
+/// The previous chained `replace` calls decoded twice (`&amp;lt;` collapsed to
+/// `<`) and ignored numeric references entirely, so icon-font codepoints such as
+/// `&#xe9c0;` survived as literal text and were stored as "titles".
+pub(crate) fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        if let Some(semi) = tail.find(';').filter(|semi| *semi <= MAX_ENTITY_LEN)
+            && let Some(ch) = decode_one_entity(&tail[1..semi])
+        {
+            out.push(ch);
+            rest = &tail[semi + 1..];
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_one_entity(body: &str) -> Option<char> {
+    match body {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "nbsp" => Some(' '),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let digits = body.strip_prefix('#')?;
+            let code = match digits
+                .strip_prefix('x')
+                .or_else(|| digits.strip_prefix('X'))
+            {
+                Some(hex) if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+                    u32::from_str_radix(hex, 16).ok()?
+                }
+                None if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) => {
+                    digits.parse::<u32>().ok()?
+                }
+                _ => return None,
+            };
+            // Surrogates and out-of-range code points stay literal instead of panicking.
+            char::from_u32(code)
+        }
+    }
+}
+
+/// Collapse every whitespace run into a single space and trim the ends.
+///
+/// List pages put markup between the halves of one title (GitHub Trending's
+/// `<h2>` is `owner /` + newline + `repo`), so the raw inner text carries
+/// newlines that would otherwise be stored verbatim in `trends.jsonl`.
+pub(crate) fn normalize_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// RSS / Atom feeds keep their entries in `<item>` / `<entry>` blocks.
+pub(crate) fn looks_like_feed(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("<rss")
+        || lower.contains("<feed")
+        || lower.contains("<item>")
+        || lower.contains("<entry>")
+}
+
+/// Titles of every `<item>` / `<entry>` in an RSS or Atom document.
+///
+/// The channel-level `<title>` is deliberately not collected: it names the feed
+/// ("Google Trends"), not a topic.
+pub(crate) fn extract_from_feed(raw: &str) -> Vec<String> {
+    let mut titles = Vec::new();
+    for (name, close) in [("item", "</item>"), ("entry", "</entry>")] {
+        let mut from = 0;
+        while let Some(start) = find_open_tag(raw, name, from) {
+            let block_end = raw[start..]
+                .find(close)
+                .map(|i| start + i)
+                .unwrap_or(raw.len());
+            if let Some(title) = first_tag_text(&raw[start..block_end], "title") {
+                let title = normalize_whitespace(&title);
+                if is_good_title(&title) {
+                    titles.push(title);
+                }
+            }
+            from = (block_end + close.len()).min(raw.len());
+            if from >= raw.len() {
+                break;
+            }
+        }
+    }
+    titles
+}
+
+/// Byte offset of the next `<name` opening tag at or after `from`.
+///
+/// `<item` must be followed by `>`, `/` or whitespace, so `itemprop="name"` in
+/// an ordinary HTML page is never mistaken for an RSS entry.
+fn find_open_tag(haystack: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("<{name}");
+    let mut pos = from.min(haystack.len());
+    while pos < haystack.len() {
+        let idx = haystack[pos..].find(&needle)? + pos;
+        let boundary = match haystack[idx + needle.len()..].chars().next() {
+            Some('>') | Some('/') => true,
+            Some(c) => c.is_whitespace(),
+            None => false,
+        };
+        if boundary {
+            return Some(idx);
+        }
+        pos = idx + needle.len();
+    }
+    None
+}
+
+/// Inner text of the first `<name>…</name>` in `block`, CDATA and tags
+/// resolved; `None` when the tag is absent or never closed.
+fn first_tag_text(block: &str, name: &str) -> Option<String> {
+    let start = find_open_tag(block, name, 0)?;
+    let gt = block[start..].find('>')? + start;
+    let content_start = gt + 1;
+    let close = format!("</{name}>");
+    let content_end = block[content_start..].find(&close)? + content_start;
+    let inner = block[content_start..content_end].trim();
+    let inner = inner
+        .strip_prefix("<![CDATA[")
+        .and_then(|rest| rest.strip_suffix("]]>"))
+        .unwrap_or(inner);
+    Some(strip_html_tags(inner))
 }
 
 /// Valid title char count range — shorter is likely nav text, longer is likely body copy.
@@ -303,6 +511,17 @@ pub(crate) fn is_good_title(text: &str) -> bool {
     if text.chars().filter(|c| !c.is_whitespace()).count() < TITLE_MIN_VISIBLE_CHARS {
         return false;
     }
+    // 图标字体（私有区码点）在解码前是 `&#xe9c0;`，解码后仍不是文字。
+    if text.chars().any(is_private_use) {
+        return false;
+    }
+    // 榜单页用日期做分组标题（「12月12日」），它不是选题。
+    if looks_like_date(text) {
+        return false;
+    }
+    if is_nav_label(text) {
+        return false;
+    }
     let lower = text.to_lowercase();
     let nav_words = [
         "javascript",
@@ -313,6 +532,42 @@ pub(crate) fn is_good_title(text: &str) -> bool {
         "©",
     ];
     !nav_words.iter().any(|w| lower.contains(w))
+}
+
+fn is_private_use(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+/// True for date-shaped group headings: only digits and date separators.
+fn looks_like_date(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.chars().count() > 12 {
+        return false;
+    }
+    let mut has_digit = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '0'..='9' => has_digit = true,
+            '年' | '月' | '日' | '-' | '/' | '.' | ':' | ' ' => {}
+            _ => return false,
+        }
+    }
+    has_digit
+}
+
+/// Whole-label matches only: a real title may well contain 「更多」 or 「首页」.
+fn is_nav_label(text: &str) -> bool {
+    const NAV_LABELS: &[&str] = &[
+        "navigation menu",
+        "footer navigation",
+        "更多",
+        "更多作品推荐",
+        "首页",
+        "登录",
+        "注册",
+    ];
+    let lower = text.trim().to_lowercase();
+    NAV_LABELS.iter().any(|label| lower == *label)
 }
 
 #[cfg(test)]
@@ -401,5 +656,170 @@ mod tests {
     #[test]
     fn extract_from_html_returns_empty_without_tags() {
         assert!(extract_from_html("纯文本没有标签也没有标题").is_empty());
+    }
+
+    /// 榜单页的 `<h2>` 常把一个标题拆成两半（GitHub Trending 是 `owner /` + 换行
+    /// + `repo`），不折叠就会把换行原样存进 trends.jsonl。
+    #[test]
+    fn extract_from_html_collapses_whitespace_inside_a_heading() {
+        let html = "<h2>mksglu /\n\n      context-mode</h2>";
+
+        assert_eq!(
+            extract_from_html(html),
+            vec!["mksglu / context-mode".to_owned()]
+        );
+    }
+
+    /// 数字实体此前完全不解码：图标字体的 `&#xe9c0;` 会原样存成「标题」。
+    #[test]
+    fn decode_entities_handles_numeric_refs_without_double_decoding() {
+        assert_eq!(decode_entities("更多&#xe9c0;"), "更多\u{e9c0}");
+        assert_eq!(decode_entities("&#x1F600; 表情"), "😀 表情");
+        assert_eq!(decode_entities("&quot;a&quot; &#39;b&#39;"), "\"a\" 'b'");
+        // 单趟解码：`&amp;lt;` 只解一层，不能变成 `<`。
+        assert_eq!(decode_entities("&amp;lt;"), "&lt;");
+        // 非法码点与未闭合实体保持原样，不能 panic。
+        assert_eq!(
+            decode_entities("&#xD800; &notanentity; &"),
+            "&#xD800; &notanentity; &"
+        );
+    }
+
+    #[test]
+    fn normalize_whitespace_trims_and_collapses_runs() {
+        assert_eq!(normalize_whitespace("  a \n\t b  "), "a b");
+        assert_eq!(normalize_whitespace("   "), "");
+        assert_eq!(normalize_whitespace("中文 标题"), "中文 标题");
+    }
+
+    #[test]
+    fn is_good_title_rejects_icon_font_dates_and_nav_labels() {
+        assert!(!is_good_title("更多作品推荐\u{e9c0}"), "图标字体不是标题");
+        assert!(!is_good_title("12月12日"), "纯日期是分组标题");
+        assert!(!is_good_title("2026-12-12"), "纯日期");
+        assert!(!is_good_title("Navigation Menu"), "导航");
+        assert!(!is_good_title("更多作品推荐"), "导航");
+        assert!(
+            is_good_title("2026 年度总结：三个复盘"),
+            "含数字的真标题要保留"
+        );
+    }
+
+    /// RSS / Atom：`<item>` / `<entry>` 里的 `<title>`，CDATA 与实体都要解开。
+    #[test]
+    fn extract_from_feed_reads_rss_items_and_atom_entries() {
+        let rss = r#"<rss><channel><title>Google Trends</title>
+            <item><title>某地突发新闻标题</title></item>
+            <item><title><![CDATA[带 CDATA 的条目标题]]></title></item>
+            <item><title>短</title></item>
+            </channel></rss>"#;
+
+        assert_eq!(
+            extract_from_feed(rss),
+            vec![
+                "某地突发新闻标题".to_owned(),
+                "带 CDATA 的条目标题".to_owned()
+            ]
+        );
+
+        let atom = "<feed><entry><title>Atom 条目标题</title></entry></feed>";
+        assert_eq!(extract_from_feed(atom), vec!["Atom 条目标题".to_owned()]);
+    }
+
+    /// 频道级 `<title>` 不是选题；普通 HTML 里的 `itemprop` 也不能当成条目。
+    #[test]
+    fn extract_from_feed_skips_channel_title_and_itemprop() {
+        let rss = "<rss><channel><title>频道名</title>\
+                   <item><title>真正的条目标题</title></item></channel></rss>";
+        assert_eq!(extract_from_feed(rss), vec!["真正的条目标题".to_owned()]);
+
+        let html = r#"<div itemprop="name">页面标题</div>"#;
+        assert!(!looks_like_feed(html));
+        assert!(extract_from_feed(html).is_empty());
+    }
+
+    #[test]
+    fn looks_like_feed_detects_rss_and_atom_but_not_html() {
+        assert!(looks_like_feed(
+            "<rss version=\"2.0\"><channel></channel></rss>"
+        ));
+        assert!(looks_like_feed(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>"
+        ));
+        assert!(!looks_like_feed("<html><body><h2>标题</h2></body></html>"));
+    }
+
+    /// 榜单型平台没有关键词搜索页，URL 固定；`--keyword` 只作为样本标签。
+    #[test]
+    fn default_search_url_maps_list_platforms() {
+        assert_eq!(default_search_url("aihot", "AI"), "https://aihot.news/");
+        assert_eq!(
+            default_search_url("github-trending", "AI"),
+            "https://github.com/trending"
+        );
+        assert_eq!(
+            default_search_url("google-trends", "AI"),
+            "https://trends.google.com/trending/rss?geo=US"
+        );
+        // 关键词搜索型平台不受影响。
+        assert!(default_search_url("wechat", "AI 写作").contains("weixin.sogou.com"));
+    }
+
+    /// feed 优先于 HTML 启发式：`extract_samples` 要把 RSS 条目存成样本。
+    #[test]
+    fn extract_samples_prefers_feed_titles() {
+        let rss = "<rss><channel><item><title>RSS 里的条目标题</title></item></channel></rss>";
+
+        let samples = extract_samples(rss, "google-trends", "AI", 5);
+
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].title, "RSS 里的条目标题");
+        assert_eq!(samples[0].platform, "google-trends");
+    }
+
+    /// curl 的 `-w '\n%{http_code}'` 尾行必须被剥掉，否则 `403` 会被当成页面文本。
+    #[test]
+    fn split_curl_status_separates_the_trailing_status_line() {
+        let (body, status) = split_curl_status("<html><body>标题</body></html>\n403");
+        assert_eq!(body, "<html><body>标题</body></html>");
+        assert_eq!(status, Some(403));
+
+        let (body, status) = split_curl_status("<rss></rss>\n200");
+        assert_eq!(body, "<rss></rss>");
+        assert_eq!(status, Some(200));
+    }
+
+    /// 尾行不是裸三位数字时不能乱拆：playwright snapshot / 无 `-w` 的输出都是这样。
+    #[test]
+    fn split_curl_status_keeps_the_body_when_there_is_no_status_line() {
+        let (body, status) = split_curl_status("- heading \"标题\" [ref=e1]");
+        assert_eq!(body, "- heading \"标题\" [ref=e1]");
+        assert_eq!(status, None);
+
+        let (body, status) = split_curl_status("<p>正文</p>\n不是状态码");
+        assert_eq!(body, "<p>正文</p>\n不是状态码");
+        assert_eq!(status, None);
+    }
+
+    /// 0 样本 + 4xx 必须说清是「被拦住」，否则用户会以为站点没内容。
+    #[test]
+    fn zero_sample_message_names_a_blocking_status() {
+        let msg = zero_sample_message("https://xbangdan.com/", Some(403));
+        assert!(msg.contains("(HTTP 403)"), "{msg}");
+        assert!(msg.contains("反爬"), "{msg}");
+        assert!(msg.contains("--url"), "{msg}");
+    }
+
+    /// 2xx / 无状态码（playwright）只给原来的 tip，不编造原因。
+    #[test]
+    fn zero_sample_message_keeps_the_plain_tip_without_an_error_status() {
+        let ok = zero_sample_message("https://newsnow.busiyi.world/", Some(200));
+        assert!(ok.contains("(HTTP 200)"), "{ok}");
+        assert!(!ok.contains("反爬"), "{ok}");
+        assert!(ok.contains("--url"), "{ok}");
+
+        let none = zero_sample_message("https://example.com/", None);
+        assert!(!none.contains("HTTP"), "{none}");
+        assert!(none.contains("--url"), "{none}");
     }
 }
