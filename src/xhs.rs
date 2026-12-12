@@ -22,6 +22,7 @@
 //! 输出都会再次提示这一点。
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chromiumoxide::browser::Browser;
@@ -29,7 +30,11 @@ use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, InsertTextParams};
+use chromiumoxide::cdp::browser_protocol::inspector::EventTargetCrashed;
+use chromiumoxide::cdp::browser_protocol::log::{EnableParams as LogEnableParams, EventEntryAdded};
 use chromiumoxide::cdp::browser_protocol::network::Cookie;
+use chromiumoxide::cdp::browser_protocol::page::{EventFrameDetached, EventFrameNavigated};
+use chromiumoxide::cdp::js_protocol::runtime::EventExceptionThrown;
 use chromiumoxide::layout::Point;
 use chromiumoxide::{Element, Page};
 use futures::StreamExt;
@@ -766,17 +771,88 @@ fn mark_image_upload_js() -> &'static str {
     })()"#
 }
 
+/// 上传暂存区：先把图片复制到系统临时目录，再把副本路径喂给 CDP。
+///
+/// 真机 2026-12-12：直接用 workspace 路径（`~/Code/.../writing/...`）上传时，
+/// 页面拿 `blob:` 回读文件会报 `net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE`，
+/// 紧接着渲染进程 `targetCrashed`。同一张图复制到系统临时目录后正常进编辑态
+/// （对照实验：workspace 路径崩 / `~/Downloads` 与 `/tmp` 都正常）。
+///
+/// 生命周期必须盖过整篇发布：页面会持续通过 blob URL 回读文件，
+/// 上传完就删副本会在后面某一步重新变成「文件不可用」。
+struct UploadStaging {
+    dir: PathBuf,
+}
+
+impl UploadStaging {
+    fn new() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-xhs-upload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("创建上传暂存目录失败（{}）：{e}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    /// 复制一篇的全部图片，返回暂存路径（加序号前缀防多篇同名）。
+    fn stage(&self, images: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        let mut out = Vec::with_capacity(images.len());
+        for (i, src) in images.iter().enumerate() {
+            let name = src
+                .file_name()
+                .ok_or_else(|| format!("图片没有文件名：{}", src.display()))?
+                .to_string_lossy()
+                .into_owned();
+            let dst = self.dir.join(format!("{i:02}-{name}"));
+            std::fs::copy(src, &dst).map_err(|e| {
+                format!(
+                    "复制图片到上传暂存区失败（{} → {}）：{e}",
+                    src.display(),
+                    dst.display()
+                )
+            })?;
+            out.push(dst);
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for UploadStaging {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
 /// 用 CDP 把本地图片塞进发布页的 file input（走真实浏览器输入，不是 JS 伪造）。
 /// 真机修正：先按 mark_image_upload_js 选出可见的图片 input 并打标记，再按标记
 /// 定位 node_id——避免误塞给视频专用 input。
-async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
+/// `files` 必须是 [`UploadStaging`] 的副本路径，不能是 workspace 原路径。
+async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
     // 先用 JS 挑出图片 input 并打标记（打标记本身不改文件、不触发上传）。
-    let mark_raw = page
-        .evaluate(mark_image_upload_js())
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-        .unwrap_or_default();
+    let mark_raw = match cdp_with_timeout(
+        page.evaluate(mark_image_upload_js()),
+        CDP_CALL_TIMEOUT_MS,
+    )
+    .await
+    {
+        Some(Ok(v)) => v
+            .value()
+            .and_then(|x| x.as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        Some(Err(e)) => {
+            return Err(format!("标记图片上传 input 失败：{e}；未填、未发布"));
+        }
+        None => {
+            return Err(format!(
+                "标记图片上传 input 超时（{CDP_CALL_TIMEOUT_MS}ms，页面可能已崩溃）；未填、未发布"
+            ));
+        }
+    };
     if !mark_raw.starts_with("ok:") {
         return Err(format!(
             "发布页没有可见的图片上传 input（标记结果={mark_raw}）；未填、未发布"
@@ -802,8 +878,7 @@ async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
     }
     let node_id = id;
 
-    let files: Vec<String> = plan
-        .images
+    let files: Vec<String> = files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
@@ -812,10 +887,13 @@ async fn upload_images(page: &Page, plan: &NotePlan) -> Result<(), String> {
         .node_id(node_id)
         .build()
         .map_err(|e| e.to_string())?;
-    page.execute(params)
-        .await
-        .map_err(|e| format!("上传图片: {e}"))?;
-    Ok(())
+    match cdp_with_timeout(page.execute(params), CDP_CALL_TIMEOUT_MS).await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(format!("上传图片: {e}")),
+        None => Err(format!(
+            "上传图片超时（{CDP_CALL_TIMEOUT_MS}ms，页面可能已崩溃）；未填、未发布"
+        )),
+    }
 }
 
 /// 发一次真实回车键（rawKeyDown → char → keyUp）。
@@ -1274,20 +1352,50 @@ async fn publish_one(
         return Err("发布页没有出现上传控件，可能未登录或页面结构变化".to_owned());
     }
 
-    upload_images(page, plan).await?;
-    // 即时诊断（2026-12-12）：上传刚完成时页面还活着，先抓一次存活状态。
-    // 与 30 秒超时后的现场对比，区分「上传那一刻就崩」与「等待期间崩」。
-    let url_now = page
-        .url()
+    // 事件订阅必须早于上传：崩溃 / 导航事件一旦发生就再也补不回来。
+    let events = spawn_event_log(page);
+
+    // 先把图片复制到系统临时目录：直接用 workspace 路径会让渲染进程读不到文件而崩溃。
+    // 暂存区必须在整个 publish_one 期间存活（页面会持续回读 blob）。
+    let staging = UploadStaging::new()?;
+    let staged_files = staging.stage(&plan.images)?;
+
+    upload_images(page, &staged_files).await?;
+    // 即时诊断（2026-12-12）：上传刚完成时页面还活着，先抓一次存活状态，
+    // 并把每个 file input 的 accept / files.length 记下来——钉死「图片塞给了谁」。
+    let url_now = cdp_with_timeout(page.url(), CDP_CALL_TIMEOUT_MS)
         .await
-        .ok()
+        .and_then(Result::ok)
         .flatten()
         .unwrap_or_else(|| "?".to_owned());
-    let probe_raw = page
-        .evaluate(probe_script().as_str())
+    let probe_raw = cdp_with_timeout(page.evaluate(probe_script().as_str()), CDP_CALL_TIMEOUT_MS)
         .await
-        .ok()
+        .and_then(Result::ok)
         .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let file_inputs_raw = cdp_with_timeout(page.evaluate(file_inputs_js()), CDP_CALL_TIMEOUT_MS)
+        .await
+        .and_then(Result::ok)
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let file_inputs_v: serde_json::Value =
+        serde_json::from_str(&file_inputs_raw).unwrap_or_default();
+    let inputs_brief = file_inputs_v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| {
+                    format!(
+                        "accept={} files={} marked={} shadow={}",
+                        f["accept"].as_str().unwrap_or(""),
+                        f["file_count"].as_i64().unwrap_or(-1),
+                        f["marked"].as_bool().unwrap_or(false),
+                        f["in_shadow"].as_bool().unwrap_or(false),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
         .unwrap_or_default();
     let probe_v: serde_json::Value = serde_json::from_str(&probe_raw).unwrap_or_default();
     let count_hit = |key: &str| -> usize {
@@ -1308,6 +1416,9 @@ async fn publish_one(
     println!(
         "  · 上传后即时状态：url={url_now} JS存活={alive_now} 上传框命中={upload_hits_now} 标题框命中={title_hits_now} 正文框命中={content_hits_now}"
     );
+    if !inputs_brief.is_empty() {
+        println!("  · file input 现场：{inputs_brief}");
+    }
     let _ = std::fs::write(
         log_dir.join(format!("{}.immediate.json", plan.name)),
         format!(
@@ -1315,27 +1426,26 @@ async fn publish_one(
             serde_json::json!({
                 "url": url_now, "js_alive": alive_now,
                 "upload_hits": upload_hits_now, "title_hits": title_hits_now,
-                "content_hits": content_hits_now, "probe_raw": probe_v
+                "content_hits": content_hits_now, "probe_raw": probe_v,
+                "file_inputs": file_inputs_v
             })
         ),
     );
 
     // 等进入图文编辑态：标题框出现才算图片上传完成（真机：上传后才有标题/正文框）。
-    // 旧版等 .img-container 在切 tab 后不可靠，改用编辑态标志更准。
-    if !cdp::wait_css(page, EDITOR_READY_SELECTOR, 30_000).await {
-        // 真机首次适配：上传后编辑态没出现时留下只读现场（选择器命中 + 截图 +
-        // DOM 摘要），供据此精确修选择器/上传事件，而不是盲目改常量反复试真发。
-        // 文件名带 .diag 后缀：按 xhs-evidence 判据不算发布证据，只是过程截图。
-        let diag = dump_upload_diag(page, log_dir, &plan.name).await;
-        let url_later = page
-            .url()
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "?".to_owned());
+    // 等待期间密集采样页面存活状态，失联时立刻抓现场并把时间线写进 <note>.watch.json。
+    if let Err(e) = wait_editor_ready(page, log_dir, &plan.name, &events, 30_000).await {
         return Err(format!(
-            "上传图片后未进入图文编辑态（标题框没出现）；未填、未发布。上传后即时 url={url_now} JS存活={alive_now}，超时后 url={url_later}。诊断现场：{}",
-            diag
+            "{e}（上传后即时 url={url_now} JS存活={alive_now} 上传框命中={upload_hits_now} file input：{inputs_brief}）"
+        ));
+    }
+    // 诊断开关：已进编辑态但只想看现场时，到此为止（不填、不发）。
+    if stop_after_upload_requested(std::env::var("MOONPUB_XHS_STOP_AFTER_UPLOAD").ok()) {
+        let shot = log_dir.join(format!("{}.uploaded.png", plan.name));
+        let _ = cdp_with_timeout(cdp::shot(page, &shot), CDP_CALL_TIMEOUT_MS).await;
+        return Err(format!(
+            "已按 MOONPUB_XHS_STOP_AFTER_UPLOAD 停在图文编辑态；未填、未发布。截图：{}",
+            shot.display()
         ));
     }
     cdp::sleep_ms(jitter.between(800, 1_800)).await;
@@ -1525,16 +1635,219 @@ fn probe_script() -> String {
     )
 }
 
+/// 单条 CDP 事件详情保留的字符上限：现场要能放进一个 JSON 行里读。
+const EVENT_DETAIL_MAX: usize = 400;
+
+/// 单次 CDP 调用的超时上限。
+/// 真机 2026-12-12：页面崩溃后 `url()` / `evaluate()` / `find_element()` 可能**永不返回**，
+/// 没有超时整条流程会挂死（当次就是这么卡住的，事件日志也没落盘）。
+const CDP_CALL_TIMEOUT_MS: u64 = 5_000;
+
+/// 诊断开关：进到图文编辑态就停，不填、不发。
+/// 真机 2026-12-12：上传后渲染进程崩溃（`ERR_BLOB_REFERENCED_FILE_UNAVAILABLE`），
+/// 要做路径 / 时机对照实验，而对照实验不能真的把笔记发出去。
+/// 截图叫 `<note>.uploaded.png`，按 xhs-evidence 判据不算发布证据。
+fn stop_after_upload_requested(raw: Option<String>) -> bool {
+    matches!(raw, Some(v) if !v.is_empty() && v != "0")
+}
+
+/// 给单次 CDP 调用套超时：超时返回 `None`，由调用方按「页面失联」处理。
+async fn cdp_with_timeout<T>(fut: impl std::future::Future<Output = T>, ms: u64) -> Option<T> {
+    tokio::time::timeout(Duration::from_millis(ms), fut)
+        .await
+        .ok()
+}
+
+/// 事件日志一行：时间戳 + 事件名 + 截断后的详情（纯函数，便于单测）。
+fn event_line(ts_ms: u128, label: &str, detail: &str) -> String {
+    let trimmed: String = detail.chars().take(EVENT_DETAIL_MAX).collect();
+    let suffix = if detail.chars().count() > EVENT_DETAIL_MAX {
+        "…"
+    } else {
+        ""
+    };
+    format!("{ts_ms} {label} {trimmed}{suffix}")
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// 采集页面上每个 file input 的真实状态（纯函数 JS，只读）。
+/// 真机 2026-12-12：上传后页面在等待期间失联，必须先钉死「图片到底塞给了谁、
+/// 挂上了没有」——accept / files.length / 是否被标记 / 是否在 shadow root。
+fn file_inputs_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let a; try { a = r.querySelectorAll('*'); } catch(e){ return; }
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); };
+      walk(document);
+      const out = [];
+      for (const r of roots) for (const el of r.querySelectorAll('input[type=file]')) {
+        const rc = el.getBoundingClientRect();
+        out.push({
+          accept: el.getAttribute('accept') || '',
+          cls: el.getAttribute('class') || '',
+          multiple: !!el.multiple,
+          visible: el.offsetParent !== null,
+          in_shadow: r !== document,
+          marked: el.getAttribute('data-moonpub-upload') === '1',
+          file_count: el.files ? el.files.length : -1,
+          file_names: el.files ? Array.from(el.files).slice(0, 3).map(f => f.name) : [],
+          rect: { x: Math.round(rc.x), y: Math.round(rc.y), w: Math.round(rc.width), h: Math.round(rc.height) }
+        });
+      }
+      return JSON.stringify(out);
+    })()"#
+}
+
+/// 订阅关键 CDP 事件并按时间戳记进共享缓冲（只读：不点击、不填、不发）。
+/// 页面崩溃 / 导航 / 控制台报错都要留痕：2026-12-12 真机是「上传后 30 秒内
+/// 页面失联」，只看最终状态分不清崩溃、跳转还是 target 被换。
+fn spawn_event_log(page: &Page) -> Arc<Mutex<Vec<String>>> {
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        // Log domain 默认不推送，必须先 enable；失败不影响其它事件。
+        let page = page.clone();
+        tokio::spawn(async move {
+            let _ = page.execute(LogEnableParams::default()).await;
+        });
+    }
+    macro_rules! watch {
+        ($ty:ty, $label:literal) => {{
+            let log = Arc::clone(&log);
+            let page = page.clone();
+            tokio::spawn(async move {
+                let Ok(mut stream) = page.event_listener::<$ty>().await else {
+                    return;
+                };
+                while let Some(ev) = stream.next().await {
+                    let detail = format!("{ev:?}");
+                    if let Ok(mut g) = log.lock() {
+                        g.push(event_line(now_millis(), $label, &detail));
+                    }
+                }
+            });
+        }};
+    }
+    watch!(EventTargetCrashed, "targetCrashed");
+    watch!(EventFrameNavigated, "frameNavigated");
+    watch!(EventFrameDetached, "frameDetached");
+    watch!(EventExceptionThrown, "exceptionThrown");
+    watch!(EventEntryAdded, "log.entryAdded");
+    log
+}
+
+/// 把采样时间线 + CDP 事件写进 `<note>.watch.json`（只读诊断产物）。
+fn write_watch(
+    log_dir: &Path,
+    note: &str,
+    samples: &[serde_json::Value],
+    events: &Arc<Mutex<Vec<String>>>,
+    lost_at_ms: Option<u64>,
+) {
+    let cdp_events: Vec<String> = events.lock().map(|g| g.clone()).unwrap_or_default();
+    let body = serde_json::json!({
+        "lost_at_ms": lost_at_ms,
+        "sample_count": samples.len(),
+        "samples": samples,
+        "cdp_events": cdp_events,
+    });
+    let _ = std::fs::write(
+        log_dir.join(format!("{note}.watch.json")),
+        format!("{body}\n"),
+    );
+}
+
+/// 等图文编辑态（标题框出现），同时密集采样页面存活状态。
+/// 真机 2026-12-12：上传后页面在等待期间失联（`url()` 为空、`evaluate` 失败、
+/// 截图写不出来），只看 30 秒后的最终状态无法知道「什么时候、因为什么失联」。
+/// 这里每 500ms 采一次；一旦失联立刻抓现场并返回，把时间线写进 `<note>.watch.json`。
+async fn wait_editor_ready(
+    page: &Page,
+    log_dir: &Path,
+    note: &str,
+    events: &Arc<Mutex<Vec<String>>>,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut samples: Vec<serde_json::Value> = Vec::new();
+    let mut lost_at: Option<u64> = None;
+    let mut last_url = "?".to_owned();
+    loop {
+        let t_ms = started.elapsed().as_millis() as u64;
+        // 页面崩溃后这些调用可能永不返回，必须带超时，否则整条流程挂死。
+        let url = match cdp_with_timeout(page.url(), CDP_CALL_TIMEOUT_MS).await {
+            Some(Ok(Some(u))) => Some(u),
+            _ => None,
+        };
+        if let Some(u) = &url {
+            last_url = u.clone();
+        }
+        let js_alive = matches!(
+            cdp_with_timeout(page.evaluate("1+1"), CDP_CALL_TIMEOUT_MS).await,
+            Some(Ok(_))
+        );
+        let editor_hit = matches!(
+            cdp_with_timeout(
+                page.find_element(EDITOR_READY_SELECTOR),
+                CDP_CALL_TIMEOUT_MS
+            )
+            .await,
+            Some(Ok(_))
+        );
+        samples.push(serde_json::json!({
+            "t_ms": t_ms,
+            "url": url,
+            "js_alive": js_alive,
+            "editor_hit": editor_hit,
+        }));
+        if editor_hit && js_alive {
+            write_watch(log_dir, note, &samples, events, None);
+            return Ok(());
+        }
+        if !js_alive || url.is_none() {
+            lost_at = Some(t_ms);
+            break;
+        }
+        if t_ms >= timeout_ms {
+            break;
+        }
+        cdp::sleep_ms(500).await;
+    }
+    // 先把时间线与 CDP 事件落盘，再去抓现场：抓现场本身可能挂住，
+    // 事件日志丢了就再也拿不回来。
+    write_watch(log_dir, note, &samples, events, lost_at);
+    let diag = dump_upload_diag(page, log_dir, note).await;
+    let ev_count = events.lock().map(|g| g.len()).unwrap_or(0);
+    let watch_path = log_dir.join(format!("{note}.watch.json"));
+    Err(match lost_at {
+        Some(t) => format!(
+            "上传图片后页面在 {t}ms 失联（最后 url={last_url}，JS 不再响应）；未填、未发布。采样 {} 次、CDP 事件 {ev_count} 条，见 {}。诊断现场：{diag}",
+            samples.len(),
+            watch_path.display()
+        ),
+        None => format!(
+            "上传图片后 {timeout_ms}ms 内未进入图文编辑态（标题框没出现）；未填、未发布。采样 {} 次、CDP 事件 {ev_count} 条，见 {}。诊断现场：{diag}",
+            samples.len(),
+            watch_path.display()
+        ),
+    })
+}
+
 /// 上传后编辑态未出现时，抓取只读 DOM 诊断现场并落盘，返回给调用方拼进错误。
 /// 复用 probe_script 的选择器清单，额外把上传 input 的 files 数量也记下来——
 /// 这样能区分「图片没传进去」与「传进去了但编辑器没渲染」两种根因。
 async fn dump_upload_diag(page: &Page, log_dir: &Path, note: &str) -> String {
     // probe_script() 返回一个 IIFE 字符串，evaluate 后得到 JSON 文本；
     // 不要把它当函数再调用一次（旧版在这里报 is not a function）。
-    let probe_json = page
-        .evaluate(probe_script().as_str())
+    // 页面崩溃后 evaluate 可能永不返回，所以每一步都套超时。
+    let probe_json = cdp_with_timeout(page.evaluate(probe_script().as_str()), CDP_CALL_TIMEOUT_MS)
         .await
-        .ok()
+        .and_then(Result::ok)
         .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
         .unwrap_or_default();
     // 单独采集 file input 的图象 accept 与已挂文件数——这是本次根因的关键判据。
@@ -1548,10 +1861,9 @@ async fn dump_upload_diag(page: &Page, log_dir: &Path, note: &str) -> String {
         out.push({ cls: el.getAttribute('class'), file_count: el.files ? el.files.length : -1, accept: el.getAttribute('accept') });
       return JSON.stringify(out);
     })()"#;
-    let files_raw = page
-        .evaluate(files_js)
+    let files_raw = cdp_with_timeout(page.evaluate(files_js), CDP_CALL_TIMEOUT_MS)
         .await
-        .ok()
+        .and_then(Result::ok)
         .and_then(|v| v.value().and_then(|v| v.as_str().map(str::to_owned)))
         .unwrap_or_default();
     // 合并两份 JSON 落盘，便于人工对照完整现场。
@@ -1563,7 +1875,7 @@ async fn dump_upload_diag(page: &Page, log_dir: &Path, note: &str) -> String {
     let json_path = log_dir.join(format!("{note}.diag.json"));
     let png_path = log_dir.join(format!("{note}.diag.png"));
     let _ = std::fs::write(&json_path, raw.as_bytes());
-    cdp::shot(page, &png_path).await;
+    let _ = cdp_with_timeout(cdp::shot(page, &png_path), CDP_CALL_TIMEOUT_MS).await;
 
     // 从原始 JSON 里抽几个关键命中数，直接写进错误信息，省得再打开文件。
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -1766,16 +2078,18 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTENT_SELECTORS, EDITOR_READY_SELECTOR, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS,
-        KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS,
-        MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS,
-        PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS,
-        PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, ProbeHit, PublishOutcome,
-        SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, XhsProbeReport, classify_publish,
-        dismiss_onboarding_js, fill_field, find_and_human_click, image_tab_click_js,
+        CONTENT_SELECTORS, EDITOR_READY_SELECTOR, EVENT_DETAIL_MAX, IMAGE_TAB_LABEL, Jitter,
+        KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS, MIN_INTERVAL_SECS,
+        MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS,
+        PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS,
+        PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS,
+        ProbeHit, PublishOutcome, SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS,
+        UploadStaging, XhsProbeReport, cdp_with_timeout, classify_publish, dismiss_onboarding_js,
+        event_line, file_inputs_js, fill_field, find_and_human_click, image_tab_click_js,
         image_tab_probe_js, is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser,
         parse_note_md, plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs,
-        publish_points_js, publish_state_js, title_len, upload_images, xhs_logged_in,
+        publish_points_js, publish_state_js, stop_after_upload_requested, title_len, upload_images,
+        xhs_logged_in,
     };
     use crate::cdp;
 
@@ -1997,6 +2311,103 @@ mod tests {
         // JS 只返回坐标，不自己做 .click()——trusted 点击由 Rust 侧 page.click 发。
         assert!(!js.contains(".click()"), "点击交给 trusted CDP: {js}");
         assert!(js.contains("found:true"), "返回坐标给调用方: {js}");
+    }
+
+    #[test]
+    fn event_line_truncates_long_detail_but_keeps_label_and_stamp() {
+        // 现场要能放进一个 JSON 行里读：超长详情截断并打省略号，事件名与时间戳不能丢。
+        let short = event_line(7, "targetCrashed", "Inspector.targetCrashed");
+        assert_eq!(short, "7 targetCrashed Inspector.targetCrashed");
+        let long_detail = "x".repeat(EVENT_DETAIL_MAX + 50);
+        let line = event_line(9, "frameNavigated", &long_detail);
+        assert!(
+            line.starts_with("9 frameNavigated "),
+            "前缀必须保留: {line}"
+        );
+        assert!(line.ends_with('…'), "超长详情要标省略号: {line}");
+        assert_eq!(
+            line.chars().count(),
+            "9 frameNavigated ".chars().count() + EVENT_DETAIL_MAX + 1,
+            "截断后长度固定"
+        );
+    }
+
+    #[test]
+    fn file_inputs_js_is_read_only_and_reports_accept_and_files() {
+        // 真机 2026-12-12：上传后页面失联，必须能回答「图片塞给了谁、挂上了没有」。
+        let js = file_inputs_js();
+        assert!(js.contains("accept"), "记录 accept: {js}");
+        assert!(js.contains("file_count"), "记录 files.length: {js}");
+        assert!(js.contains("marked"), "记录是否被我们标记: {js}");
+        assert!(js.contains("in_shadow"), "记录是否在 shadow root: {js}");
+        assert!(
+            js.contains("shadowRoot"),
+            "小红书用 shadow DOM，必须递归: {js}"
+        );
+        // 只读：不点击、不填、不上传、不提交。
+        for bad in ["click(", "setFileInputFiles", ".files =", ".submit("] {
+            assert!(!js.contains(bad), "采集脚本不应含 {bad}: {js}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cdp_with_timeout_returns_none_when_the_call_never_returns() {
+        // 真机 2026-12-12：页面崩溃后 CDP 调用永不返回，没有超时整条流程会挂死。
+        assert!(
+            cdp_with_timeout(std::future::pending::<()>(), 20)
+                .await
+                .is_none()
+        );
+        assert_eq!(cdp_with_timeout(async { 7 }, 1_000).await, Some(7));
+    }
+
+    #[test]
+    fn stop_after_upload_switch_only_fires_on_an_explicit_truthy_value() {
+        // 诊断开关不能被空值或 "0" 意外打开——开了就停在编辑态，笔记发不出去。
+        assert!(stop_after_upload_requested(Some("1".to_owned())));
+        assert!(stop_after_upload_requested(Some("true".to_owned())));
+        assert!(!stop_after_upload_requested(None));
+        assert!(!stop_after_upload_requested(Some(String::new())));
+        assert!(!stop_after_upload_requested(Some("0".to_owned())));
+    }
+
+    #[test]
+    fn upload_staging_copies_bytes_and_lives_until_drop() {
+        // 真机 2026-12-12：workspace 路径会让渲染进程读不到文件而崩溃，必须给副本。
+        let src_dir =
+            std::env::temp_dir().join(format!("moonpub-xhs-stage-src-{}", std::process::id()));
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join("01.jpg");
+        std::fs::write(&src, b"fake-jpeg-bytes").unwrap();
+
+        let staging = UploadStaging::new().unwrap();
+        let staged = staging.stage(std::slice::from_ref(&src)).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_ne!(staged[0], src, "必须是副本路径，不是原路径");
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"fake-jpeg-bytes");
+        assert!(
+            staged[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("01.jpg"),
+            "副本文件名要保留原名"
+        );
+
+        let dir = staging.dir.clone();
+        drop(staging);
+        assert!(!dir.exists(), "暂存区在 drop 后清理");
+        std::fs::remove_dir_all(&src_dir).ok();
+    }
+
+    #[test]
+    fn upload_staging_reports_missing_source_instead_of_falling_back() {
+        // 复制失败必须报错：静默回退到原路径就是当初崩溃的那条路。
+        let staging = UploadStaging::new().unwrap();
+        let err = staging
+            .stage(&[std::path::PathBuf::from("/definitely/not/here.jpg")])
+            .unwrap_err();
+        assert!(err.contains("复制图片到上传暂存区失败"), "{err}");
     }
 
     #[test]
@@ -2287,7 +2698,7 @@ mod tests {
                 image_count: 1,
                 passed: true,
             };
-            upload_images(page, &plan).await?;
+            upload_images(page, &plan.images).await?;
             let files = page
                 .evaluate("document.querySelector('input.upload-input').files.length")
                 .await
