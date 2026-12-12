@@ -15,11 +15,35 @@ pub fn scrape_radar(
     count: usize,
     custom_url: Option<&str>,
 ) -> Result<String, AppError> {
+    scrape_radar_with_fetch(
+        articles_dir,
+        platform,
+        keyword,
+        count,
+        custom_url,
+        fetch_page_with_status,
+    )
+}
+
+/// [`scrape_radar`] with the page fetch injected.
+///
+/// The real fetch needs curl (or playwright-cli) and a live network, so it stays
+/// outside the tested path. Everything around it is deterministic and must not
+/// be left unguarded: which URL gets asked for, whether the extracted samples
+/// actually land in `trends.jsonl`, and how a blocked page is reported.
+fn scrape_radar_with_fetch(
+    articles_dir: &Path,
+    platform: &str,
+    keyword: &str,
+    count: usize,
+    custom_url: Option<&str>,
+    fetch: impl Fn(&str) -> Result<Fetched, AppError>,
+) -> Result<String, AppError> {
     let url = custom_url
         .map(str::to_owned)
         .unwrap_or_else(|| default_search_url(platform, keyword));
 
-    let fetched = fetch_page_with_status(&url)?;
+    let fetched = fetch(&url)?;
     let samples = extract_samples(&fetched.body, platform, keyword, count);
 
     if samples.is_empty() {
@@ -573,6 +597,7 @@ fn is_nav_label(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::temp_root;
 
     /// Baseline: well-formed Chinese headings keep being extracted.
     #[test]
@@ -821,5 +846,200 @@ mod tests {
         let none = zero_sample_message("https://example.com/", None);
         assert!(!none.contains("HTTP"), "{none}");
         assert!(none.contains("--url"), "{none}");
+    }
+
+    /// 抓取链路的接线是可测的：「问哪个 URL」「样本有没有真的落盘」「被拦住时说什么」
+    /// 都不需要网络。此前这一段整函数替换成 `Ok("".into())` 都能存活，所以把 fetch
+    /// 抽成注入点，只测接线，不假装覆盖了真实抓取。
+    #[test]
+    fn scrape_radar_asks_the_platform_default_url() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-default-url")?;
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        let msg = scrape_radar_with_fetch(&root, "wechat", "AI 写作", 3, None, |url| {
+            asked.borrow_mut().push(url.to_owned());
+            Ok(Fetched {
+                body: "<p>没有标题的页面</p>".to_owned(),
+                status: Some(200),
+            })
+        })?;
+        let asked = asked.into_inner();
+
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("https://weixin.sogou.com/"),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("AI%20%E5%86%99%E4%BD%9C"), "{asked:?}");
+        assert!(msg.contains("(HTTP 200)"), "{msg}");
+        assert!(
+            !trend_store_path(&root).exists(),
+            "0 样本不该建 store：{}",
+            trend_store_path(&root).display()
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `--url` 必须原样生效，不能被平台默认值盖掉；playwright 路径没有状态码，
+    /// 所以 0 样本的消息里不能凭空出现 `(HTTP …)`。
+    #[test]
+    fn scrape_radar_prefers_the_custom_url() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-custom-url")?;
+
+        let msg = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Ok(Fetched {
+                    body: "<p>没有标题的页面</p>".to_owned(),
+                    status: None,
+                })
+            },
+        )?;
+
+        assert!(msg.contains("https://example.com/board"), "{msg}");
+        assert!(!msg.contains("sogou"), "{msg}");
+        assert!(!msg.contains("HTTP"), "{msg}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 报出去的样本必须真的写进 trends.jsonl，否则「scraped N samples」是假话。
+    #[test]
+    fn scrape_radar_stores_the_samples_it_reports() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-store")?;
+        let html = "<h2>第一个抓到的中文标题</h2><h2>第二个抓到的中文标题</h2>";
+
+        let msg = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Ok(Fetched {
+                    body: html.to_owned(),
+                    status: Some(200),
+                })
+            },
+        )?;
+
+        assert!(msg.contains("scraped 2 samples"), "{msg}");
+        assert!(msg.contains("第一个抓到的中文标题"), "{msg}");
+        assert!(
+            msg.contains(&trend_store_path(&root).display().to_string()),
+            "{msg}"
+        );
+
+        let stored = std::fs::read_to_string(trend_store_path(&root))?;
+        assert_eq!(stored.lines().count(), 2, "{stored}");
+        assert!(stored.contains(r#""platform":"wechat""#), "{stored}");
+        assert!(stored.contains(r#""source":"scrape""#), "{stored}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 抓取失败要原样上抛，不能退化成「0 样本」这句成功文案。
+    #[test]
+    fn scrape_radar_propagates_a_fetch_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-fetch-err")?;
+
+        let err = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Err(AppError::PushFailed {
+                    message: "curl failed for https://example.com/board".to_owned(),
+                    ip_hint: None,
+                })
+            },
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("curl failed"), "{err}");
+        assert!(!trend_store_path(&root).exists(), "{err}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 真实入口这一层唯一确定的失败路径：curl 在发出任何请求之前就拒绝畸形 URL
+    /// （exit 3）。它守住 `scrape_radar` 这层薄封装本身，也守住「playwright 缺失时
+    /// 回退 curl」的接线；不断言错误文案，因为缺 curl 的机器走的是另一条 AppError。
+    #[test]
+    fn scrape_radar_fails_before_the_network_on_a_malformed_url()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-malformed")?;
+
+        assert!(scrape_radar(&root, "wechat", "AI", 1, Some("://")).is_err());
+        assert!(!trend_store_path(&root).exists());
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 命名字体实体要逐个真的换掉：少解任意一条，标题里就会留下裸 `&lt;` 这类文本。
+    #[test]
+    fn decode_entities_resolves_every_named_entity() {
+        assert_eq!(decode_entities("&lt;tag&gt;"), "<tag>");
+        assert_eq!(decode_entities("&amp;&quot;&apos;"), "&\"'");
+        assert_eq!(decode_entities("a&nbsp;b"), "a b");
+        // nbsp 归一成单个普通空格：既不能留原样，也不能变成别的字符。
+        assert_eq!(decode_entities("a&nbsp;b").chars().count(), 3);
+    }
+
+    /// 数值实体守卫的两个合取项都得真的生效：Rust 的 `from_str_radix` / `parse`
+    /// 接受 `+12`、`1_2` 这类写法，守卫一旦被放宽（`→ true` 或 `&&`→`||`），
+    /// `&#+12;` 就会被解成控制字符，标题里多出看不见的内容，而「这不是合法实体」
+    /// 的判断也没人守了。
+    #[test]
+    fn decode_entities_leaves_malformed_numeric_refs_literal() {
+        for s in [
+            "&#x+1;", "&#x1_0;", "&#x-1;", "&#xg;", "&#x;", "&#+12;", "&#1_2;", "&#-12;", "&#;",
+            "&#٣;",
+        ] {
+            assert_eq!(decode_entities(s), s, "{s} 不该被解码");
+        }
+    }
+
+    /// `len() == 3` 与 `all(is_ascii_digit)` 是独立条件：放宽成 `||` 之后，
+    /// 正文里的 `1234` 行会被当成状态码剥走，`abc` 行会被剥走但状态码是 None，
+    /// 两种都静默改变正文。
+    #[test]
+    fn split_curl_status_needs_a_bare_three_digit_tail() {
+        let (body, status) = split_curl_status("页面\n1234");
+        assert_eq!(body, "页面\n1234");
+        assert_eq!(status, None);
+
+        let (body, status) = split_curl_status("页面\nabc");
+        assert_eq!(body, "页面\nabc");
+        assert_eq!(status, None);
+
+        let (body, status) = split_curl_status("页面\n43");
+        assert_eq!(body, "页面\n43");
+        assert_eq!(status, None);
+    }
+
+    /// 四个标记是「任一命中即算 feed」。收紧成 `&&` 后，只有 `<item>` 或只有
+    /// `<entry>` 的片段会被当成 HTML，feed 抽取整条路径失效。
+    #[test]
+    fn looks_like_feed_accepts_each_marker_on_its_own() {
+        assert!(looks_like_feed(
+            "<item><title>只有 item 标签的片段</title></item>"
+        ));
+        assert!(looks_like_feed(
+            "<entry><title>只有 entry 标签的片段</title></entry>"
+        ));
+        assert!(looks_like_feed("<FEED><title>大写标签</title></FEED>"));
     }
 }
