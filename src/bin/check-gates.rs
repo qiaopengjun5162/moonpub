@@ -1,0 +1,666 @@
+//! Gate negative-coverage reconciliation — Rust rewrite of scripts/check-gates.sh.
+//!
+//! `gates.toml` must stay in one-to-one correspondence with the Justfile's
+//! `check:` deps, every gate must declare how it can be proven red, `fast`
+//! must be a strict subset of `check` carrying test+invariants, and each gate's
+//! `tier` must agree with chain membership. This binary is the *auditor* of the
+//! check chain, so it is deliberately NOT a member of it (else infinite regress).
+//!
+//! Exit codes mirror the original shell/Python checker:
+//!   0 = consistent; 1 = a gate problem; 2 = missing/malformed input.
+//! The shell shim (`scripts/check-gates.sh`) execs this binary so CI keeps its
+//! path while all judgement lives in Rust.
+
+use std::collections::BTreeSet;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const KNOWN_KEYS: &[&str] = &["coverage", "name", "script", "tier", "why"];
+const COVERAGES: &[&str] = &["manual", "runner", "selftest", "tool"];
+const TIERS: &[&str] = &["fast", "full"];
+const MUST_FAST: &[&str] = &["test", "invariants"];
+
+/// (check deps, fast deps, all recipe names)
+type Deps = (Vec<String>, Vec<String>, BTreeSet<String>);
+
+#[derive(Debug, Clone)]
+struct Gate {
+    name: Option<String>,
+    coverage: Option<String>,
+    script: Option<String>,
+    why: Option<String>,
+    tier: Option<String>,
+}
+
+/// Missing or malformed input: "we cannot understand it", distinct from a red gate.
+#[derive(Debug)]
+struct BadInput(String);
+
+fn read_text(path: &Path) -> Result<String, BadInput> {
+    let bytes = fs::read(path).map_err(|_| BadInput(format!("找不到 {}", path.display())))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn load_gates(root: &Path) -> Result<Vec<Gate>, BadInput> {
+    let path = root.join("gates.toml");
+    let text = read_text(&path)?;
+    let value: toml::Value = text
+        .parse()
+        .map_err(|e| BadInput(format!("gates.toml 解析失败：{e}")))?;
+    let items = value
+        .get("gate")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| BadInput("gates.toml 里没有 [[gate]] 条目".to_owned()))?;
+
+    let mut gates = Vec::new();
+    for item in items {
+        let table = item
+            .as_table()
+            .ok_or_else(|| BadInput("gate 条目不是 table".to_owned()))?;
+        let unknown: Vec<&str> = table
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !KNOWN_KEYS.contains(k))
+            .collect();
+        if !unknown.is_empty() {
+            let name = table.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+            return Err(BadInput(format!("gate {name} 有未知字段 {unknown:?}")));
+        }
+        let get = |key: &str| table.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        gates.push(Gate {
+            name: get("name"),
+            coverage: get("coverage"),
+            script: get("script"),
+            why: get("why"),
+            tier: get("tier"),
+        });
+    }
+    Ok(gates)
+}
+
+/// Parse a Justfile recipe header: `name: dep dep ...`.
+/// Returns (name, deps tail); ignores comments, indented commands, non-recipe lines.
+fn parse_recipe_line(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.first().is_none_or(|b| !b.is_ascii_lowercase()) {
+        return None;
+    }
+    let mut i = 1;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_lowercase()
+            || bytes[i].is_ascii_digit()
+            || bytes[i] == b'_'
+            || bytes[i] == b'-')
+    {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b':') {
+        return None;
+    }
+    // Python's regex requires whitespace after ':' when a tail is present.
+    if i + 1 < bytes.len() && !bytes[i + 1].is_ascii_whitespace() {
+        return None;
+    }
+    Some((&line[..i], line[i + 1..].trim()))
+}
+
+fn check_deps(root: &Path) -> Result<Deps, BadInput> {
+    let path = root.join("Justfile");
+    let text = read_text(&path)?;
+    let mut recipes = BTreeSet::new();
+    let mut deps: Vec<String> = Vec::new();
+    let mut fast: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some((name, tail)) = parse_recipe_line(line) else {
+            continue;
+        };
+        recipes.insert(name.to_owned());
+        let tokens: Vec<String> = tail.split_whitespace().map(str::to_owned).collect();
+        if name == "check" {
+            deps = tokens;
+        } else if name == "fast" {
+            fast = tokens;
+        }
+    }
+    if deps.is_empty() {
+        return Err(BadInput(
+            "Justfile 的 `check:` 没有依赖，无从对账".to_owned(),
+        ));
+    }
+    if fast.is_empty() {
+        return Err(BadInput(
+            "Justfile 的 `fast:` 没有依赖，快速档无从对账".to_owned(),
+        ));
+    }
+    Ok((deps, fast, recipes))
+}
+
+fn check(root: &Path) -> Result<Vec<String>, BadInput> {
+    let mut problems = Vec::new();
+    let gates = load_gates(root)?;
+    let (deps, fast_deps, recipes) = check_deps(root)?;
+
+    // Names must be non-empty strings and unique.
+    let mut seen = BTreeSet::new();
+    let mut names: Vec<&str> = Vec::new();
+    for gate in &gates {
+        match gate.name.as_deref() {
+            Some(n) if !n.is_empty() => {
+                if !seen.insert(n) {
+                    problems.push(format!("gate 名字重复: {n}"));
+                }
+                names.push(n);
+            }
+            other => problems.push(format!("gate 缺少合法 name: {other:?}")),
+        }
+    }
+
+    let dep_set: BTreeSet<&str> = deps.iter().map(String::as_str).collect();
+    let gate_set: BTreeSet<&str> = names.iter().copied().collect();
+    for d in dep_set.difference(&gate_set) {
+        problems.push(format!(
+            "`just check` 依赖 `{d}` 没有在 gates.toml 登记覆盖方式"
+        ));
+    }
+    for g in gate_set.difference(&dep_set) {
+        problems.push(format!(
+            "gates.toml 登记了 `{g}`，但它不在 `just check` 依赖里"
+        ));
+    }
+
+    // fast vs check.
+    let fast_set: BTreeSet<&str> = fast_deps.iter().map(String::as_str).collect();
+    for d in fast_set.difference(&dep_set) {
+        problems.push(format!(
+            "`just fast` 依赖 `{d}`，但它不在 `just check` 依赖里"
+        ));
+    }
+    for must in MUST_FAST {
+        if !fast_set.contains(must) {
+            problems.push(format!(
+                "`just fast` 缺少必需门禁 `{must}`（快速档不许退化成只查格式）"
+            ));
+        }
+    }
+    for gate in &gates {
+        let Some(name) = gate.name.as_deref().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let tier = gate.tier.as_deref().unwrap_or("fast");
+        if !TIERS.contains(&tier) {
+            problems.push(format!("gate `{name}` tier={tier:?} 非法，须是 {TIERS:?}"));
+            continue;
+        }
+        let in_fast = fast_set.contains(name);
+        if tier == "fast" && !in_fast {
+            problems.push(format!(
+                "gate `{name}` 标 tier=fast，但不在 `just fast` 依赖里"
+            ));
+        }
+        if tier == "full" && in_fast {
+            problems.push(format!(
+                "gate `{name}` 标 tier=full（全量专属），却出现在 `just fast` 依赖里"
+            ));
+        }
+    }
+    if fast_set == dep_set {
+        problems.push(
+            "`just fast` 与 `just check` 依赖完全相同，全量档失去意义；至少一道门禁应标 tier=full"
+                .to_owned(),
+        );
+    }
+
+    // Per-gate coverage declarations.
+    for gate in &gates {
+        let name = gate.name.as_deref().unwrap_or("?");
+        let cov = gate.coverage.as_deref().unwrap_or("");
+        let why = gate.why.as_deref().unwrap_or("");
+        if !COVERAGES.contains(&cov) {
+            problems.push(format!(
+                "gate `{name}` coverage={cov:?} 非法，须是 {COVERAGES:?}"
+            ));
+        }
+        if why.trim().chars().count() < 8 {
+            problems.push(format!("gate `{name}` 的 why 太短或缺失，必须写清覆盖依据"));
+        }
+        if dep_set.contains(name) && !recipes.contains(name) {
+            problems.push(format!(
+                "gate `{name}` 在 check 依赖里却不是 Justfile recipe"
+            ));
+        }
+        match (cov, gate.script.as_deref()) {
+            ("selftest", None) => {
+                problems.push(format!(
+                    "gate `{name}` coverage=selftest 但没写 script 字段"
+                ));
+            }
+            ("selftest", Some(script)) => {
+                let sp = root.join(script);
+                if !sp.is_file() {
+                    problems.push(format!("gate `{name}` 的 script 不存在: {script}"));
+                } else if !read_text(&sp).unwrap_or_default().contains("--selftest") {
+                    problems.push(format!(
+                        "gate `{name}` 声明 selftest 覆盖，但 {script} 里找不到 --selftest 标志"
+                    ));
+                }
+            }
+            (_, Some(_)) => problems.push(format!(
+                "gate `{name}` coverage={cov} 不该带 script 字段（只有 selftest 需要）"
+            )),
+            _ => {}
+        }
+    }
+    Ok(problems)
+}
+
+// ---------------------------------------------------------------------------
+// Selftest: synthetic repos, each with one deliberate mutation. Mirrors the 14
+// scenarios of the original checker so regression coverage is preserved.
+// ---------------------------------------------------------------------------
+
+const JUSTFILE: &str = "fmt:\n    echo fmt\nclippy:\n    echo clippy\ntest:\n    cargo nextest\n\
+deny:\n    cargo deny check\ninvariants:\n    ./scripts/check-invariants.sh\n\
+fast: fmt clippy test invariants\ncheck: fmt clippy test deny invariants\n";
+const SCRIPT: &str = "#!/usr/bin/env bash\n# supports --selftest\necho ok\n";
+
+fn gates_toml() -> String {
+    [
+        "[[gate]]\nname = \"fmt\"\ncoverage = \"tool\"\nwhy = \"cargo fmt --check 天然对坏输入红\"",
+        "[[gate]]\nname = \"clippy\"\ncoverage = \"tool\"\nwhy = \"-D warnings 对任意警告红\"",
+        "[[gate]]\nname = \"test\"\ncoverage = \"runner\"\nwhy = \"nextest 断言失败即红\"",
+        "[[gate]]\nname = \"deny\"\ncoverage = \"tool\"\ntier = \"full\"\nwhy = \"cargo deny check 依赖违规即失败，改 src 不改变结论故只进全量\"",
+        "[[gate]]\nname = \"invariants\"\ncoverage = \"selftest\"\nscript = \"scripts/check-invariants.sh\"\nwhy = \"check-invariants --selftest 合成破坏全拒\"",
+    ]
+    .join("\n\n")
+        + "\n"
+}
+
+fn replace_in(root: &Path, rel: &str, from: &str, to: &str) {
+    let path = root.join(rel);
+    let text = fs::read_to_string(&path).expect("synthetic file must exist");
+    fs::write(&path, text.replace(from, to)).expect("write synthetic file");
+}
+
+fn make_repo(root: &Path, mutate: &dyn Fn(&Path)) {
+    fs::create_dir_all(root).expect("create synthetic repo");
+    fs::create_dir_all(root.join("scripts")).expect("create scripts dir");
+    fs::write(root.join("Justfile"), JUSTFILE).expect("write synthetic Justfile");
+    fs::write(root.join("gates.toml"), gates_toml()).expect("write synthetic gates.toml");
+    fs::write(root.join("scripts/check-invariants.sh"), SCRIPT).expect("write synthetic script");
+    mutate(root);
+}
+
+fn selftest() -> i32 {
+    type Mutate = Box<dyn Fn(&Path)>;
+    let noop: Mutate = Box::new(|_| {});
+    let cases: Vec<(&str, Mutate, bool)> = vec![
+        ("基线应绿", noop, false),
+        (
+            "check 依赖少登记一道",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "[[gate]]\nname = \"clippy\"\ncoverage = \"tool\"\nwhy = \"-D warnings 对任意警告红\"\n\n",
+                    "",
+                )
+            }),
+            true,
+        ),
+        (
+            "登记了不在 check 里的门禁",
+            Box::new(|r| {
+                let p = r.join("gates.toml");
+                let mut s = fs::read_to_string(&p).unwrap();
+                s.push_str("\n[[gate]]\nname = \"ghost\"\ncoverage = \"tool\"\nwhy = \"这个门禁根本不存在于 check 链\"\n");
+                fs::write(&p, s).unwrap();
+            }),
+            true,
+        ),
+        (
+            "coverage 非法",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "coverage = \"tool\"",
+                    "coverage = \"bogus\"",
+                )
+            }),
+            true,
+        ),
+        (
+            "selftest 但脚本没有 --selftest 标志",
+            Box::new(|r| {
+                fs::write(
+                    r.join("scripts/check-invariants.sh"),
+                    "#!/usr/bin/env bash\necho ok\n",
+                )
+                .unwrap()
+            }),
+            true,
+        ),
+        (
+            "selftest 但缺 script 字段",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "script = \"scripts/check-invariants.sh\"\n",
+                    "",
+                )
+            }),
+            true,
+        ),
+        (
+            "tool 却带 script 字段",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "name = \"fmt\"\ncoverage = \"tool\"",
+                    "name = \"fmt\"\ncoverage = \"tool\"\nscript = \"scripts/check-invariants.sh\"",
+                )
+            }),
+            true,
+        ),
+        (
+            "why 太短",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "why = \"cargo fmt --check 天然对坏输入红\"",
+                    "why = \"x\"",
+                )
+            }),
+            true,
+        ),
+        (
+            "fast 少了 test（退化成只查格式）",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fast: fmt clippy test invariants",
+                    "fast: fmt clippy invariants",
+                )
+            }),
+            true,
+        ),
+        (
+            "fast 少了 invariants",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fast: fmt clippy test invariants",
+                    "fast: fmt clippy test",
+                )
+            }),
+            true,
+        ),
+        (
+            "fast 混入 check 没有的门禁",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fast: fmt clippy test invariants",
+                    "fast: fmt clippy test invariants ghost",
+                )
+            }),
+            true,
+        ),
+        (
+            "full 门禁被塞进 fast",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fast: fmt clippy test invariants",
+                    "fast: fmt clippy test deny invariants",
+                )
+            }),
+            true,
+        ),
+        (
+            "deny 改标 fast（导致 fast==check）",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "name = \"deny\"\ncoverage = \"tool\"\ntier = \"full\"",
+                    "name = \"deny\"\ncoverage = \"tool\"",
+                )
+            }),
+            true,
+        ),
+        (
+            "tier 值非法",
+            Box::new(|r| replace_in(r, "gates.toml", "tier = \"full\"", "tier = \"bogus\"")),
+            true,
+        ),
+    ];
+
+    let mut failed = 0;
+    let tmp = tempfile::tempdir().expect("create selftest tempdir");
+    for (i, (name, mutate, should_be_red)) in cases.iter().enumerate() {
+        let dir = tmp.path().join(format!("case{i}"));
+        make_repo(&dir, mutate);
+        let problems = check(&dir).expect("synthetic repo must be valid input");
+        let got_red = !problems.is_empty();
+        let ok = got_red == *should_be_red;
+        println!(
+            "  {} {}: {}",
+            if ok { "OK " } else { "BAD" },
+            name,
+            if got_red { "红" } else { "绿" }
+        );
+        if !ok {
+            failed += 1;
+            println!("      problems={problems:?}");
+        }
+    }
+    if failed == 0 {
+        println!("  SELFTEST OK：{} 场景全通过", cases.len());
+    }
+    i32::from(failed > 0)
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--selftest") {
+        std::process::exit(selftest());
+    }
+    let root = if let Some(idx) = args.iter().position(|a| a == "--root") {
+        match args.get(idx + 1) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                eprintln!("[check-gates] 输入问题：--root 需要一个目录参数");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    };
+
+    match check(&root) {
+        Err(BadInput(msg)) => {
+            eprintln!("[check-gates] 输入问题：{msg}");
+            std::process::exit(2);
+        }
+        Ok(problems) if problems.is_empty() => {
+            let n = load_gates(&root).map(|g| g.len()).unwrap_or(0);
+            println!("[check-gates] OK：{n} 道门禁与 check 链一致、均有覆盖方式");
+        }
+        Ok(problems) => {
+            eprintln!("[check-gates] 发现 {} 处门禁对账问题：", problems.len());
+            for p in problems {
+                eprintln!("  - {p}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_recipe_line_accepts_valid_headers() {
+        assert_eq!(
+            parse_recipe_line("check: fmt clippy test"),
+            Some(("check", "fmt clippy test"))
+        );
+        assert_eq!(
+            parse_recipe_line("fast: fmt test"),
+            Some(("fast", "fmt test"))
+        );
+        assert_eq!(parse_recipe_line("deny:"), Some(("deny", "")));
+    }
+
+    #[test]
+    fn parse_recipe_line_ignores_commands_and_comments() {
+        assert_eq!(parse_recipe_line("    echo fmt"), None);
+        assert_eq!(parse_recipe_line("# a comment"), None);
+        assert_eq!(parse_recipe_line("2bad: x"), None);
+        assert_eq!(parse_recipe_line("A: x"), None);
+    }
+
+    #[test]
+    fn synthetic_baseline_is_green() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|_| {});
+        assert!(check(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn selftest_scenarios_all_pass() {
+        // Exercise the full 14-scenario matrix through the same entry CI uses.
+        // Capturing stdout is unnecessary; assert the pure function instead.
+        assert_eq!(selftest(), 0);
+    }
+
+    #[test]
+    fn tier_full_in_fast_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "fast: fmt clippy test invariants",
+                "fast: fmt clippy test deny invariants",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("tier=full")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn missing_gate_registration_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(r, "gates.toml", "name = \"clippy\"", "name = \"clippyX\"")
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("没有在 gates.toml 登记")),
+            "{problems:?}"
+        );
+    }
+
+    // Precise-message tests: the selftest matrix only asserts red-vs-green, so a
+    // single broken predicate can hide behind another firing one. These pin each
+    // judgement to its own message and are what the mutation checks exercise.
+    #[test]
+    fn fast_missing_test_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "fast: fmt clippy test invariants",
+                "fast: fmt clippy invariants",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("缺少必需门禁 `test`")),
+            "must report test missing from fast, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn fast_missing_invariants_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "fast: fmt clippy test invariants",
+                "fast: fmt clippy test",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("缺少必需门禁 `invariants`")),
+            "must report invariants missing from fast, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_gate_name_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(r, "gates.toml", "name = \"clippy\"", "name = \"fmt\"")
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("gate 名字重复")),
+            "must report duplicate name, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn selftest_script_without_flag_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            fs::write(
+                r.join("scripts/check-invariants.sh"),
+                "#!/usr/bin/env bash\necho ok\n",
+            )
+            .unwrap()
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("找不到 --selftest 标志")),
+            "must report missing selftest flag, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn tier_illegal_value_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(r, "gates.toml", "tier = \"full\"", "tier = \"bogus\"")
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("tier=\"bogus\" 非法")),
+            "must report illegal tier, got {problems:?}"
+        );
+    }
+}

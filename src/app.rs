@@ -611,6 +611,109 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::PhotoArticle {
+            srcs,
+            out,
+            group,
+            night_cutoff,
+            gps_precision,
+            min_photos,
+            titles_file,
+            photo_notes_file,
+            note,
+            title,
+            name_time,
+            no_hour_headings,
+            compact_caption,
+            dry_run,
+        } => {
+            use crate::photo_article::{self, GroupMode, PhotoArticleOptions};
+            let mode =
+                GroupMode::parse(group).map_err(|m| AppError::AutomationFailed { message: m })?;
+            let opts = PhotoArticleOptions {
+                srcs: srcs.clone(),
+                out: out.clone(),
+                group: mode,
+                night_cutoff: *night_cutoff,
+                gps_precision: *gps_precision,
+                min_photos: *min_photos,
+                titles_file: titles_file.clone(),
+                photo_notes_file: photo_notes_file.clone(),
+                note: note.clone(),
+                title: title.clone(),
+                name_time: *name_time,
+                hour_headings: !*no_hour_headings,
+                compact_caption: *compact_caption,
+                dry_run: *dry_run,
+            };
+            let summary = photo_article::build(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&summary).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                let total: usize = summary.values().sum();
+                let mut text = format!(
+                    "分组模式={}  共 {} 组（{} 张）：\n",
+                    group,
+                    summary.len(),
+                    total
+                );
+                for (key, count) in &summary {
+                    text.push_str(&format!("  {key}: {count} 张\n"));
+                }
+                text.push_str(&format!("输出根目录：{}\n", out.display()));
+                if !*dry_run {
+                    text.push_str("下一步：moonpub render <组目录>/index.md && moonpub preview <组目录>/index.md\n");
+                }
+                Ok(text)
+            }
+        }
+        Command::XhsPackage {
+            src,
+            out,
+            article,
+            titles,
+            title_base,
+            tags,
+            fit,
+            max_images,
+            bg,
+        } => {
+            let opts = crate::xhs_package::XhsPackageOptions {
+                src: src.clone(),
+                out: out.clone(),
+                article: article.clone(),
+                titles: titles.clone(),
+                title_base: title_base.clone(),
+                tags: tags.clone(),
+                fit: fit.clone(),
+                max_images: *max_images,
+                bg: bg.clone(),
+            };
+            let compliance = crate::xhs_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(format!(
+                    "合规包已生成：{}\n共 {} 张，拆成 {} 篇；整体通过：{}\n\n本包不会自动发布。请在小红书 App 内人工上传、逐张确认后再发。",
+                    out.display(),
+                    compliance["source_image_count"],
+                    compliance["note_count"],
+                    compliance["overall_passed"],
+                ))
+            }
+        }
         Command::XhsPublish {
             package,
             note,

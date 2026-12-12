@@ -180,6 +180,8 @@ moonpub render article.md
 moonpub preview article.md
 moonpub ship article.md --style literary
 moonpub cards article.md          # split into Xiaohongshu-style vertical cards + publish-copy
+moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run  # group photos by capture time (facts-only)
+moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package locally (no login)
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 ```
@@ -702,6 +704,8 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub preview` | Open the rendered HTML in your browser |
 | `moonpub cover` | Generate a cover from article frontmatter |
 | `moonpub cards` | Split an article into Xiaohongshu-style vertical cards |
+| `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
+| `moonpub xhs-package` | Build a Xiaohongshu compliance package from a photo archive locally (jpeg/png/webp → jpg, date/tag guards, no login) |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 
 ### Publish & WeChat backend

@@ -48,6 +48,7 @@ mod human_path;
 mod humanize;
 mod illustrate;
 mod image_prep;
+mod photo_article;
 mod publish;
 mod publish_steps;
 mod radar;
@@ -57,6 +58,7 @@ mod url_util;
 mod wechat;
 mod xhs;
 mod xhs_ledger;
+mod xhs_package;
 
 pub use wechat::WechatClient;
 

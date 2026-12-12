@@ -308,6 +308,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &["Offline: it produces card HTML and copy, not images."],
     },
     CommandSpec {
+        name: "photo-article",
+        group: Group::Render,
+        usage: "photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--night-cutoff N] [--gps-precision N] [--min-photos N] [--titles-file f.json] [--title text] [--name-time] [--dry-run]",
+        summary: "Build Markdown photo articles grouped by capture time (facts-only captions)",
+        notes: &[
+            "Offline, no network. Groups photos by EXIF DateTimeOriginal (day=calendar date; night folds pre-dawn shots before the cutoff hour into the prior day). Photos with no EXIF clock use file mtime, explicitly labelled as file time, never disguised as capture time.",
+            "Captions write facts only: time to the second, camera make/model, dimensions, exposure, ISO, GPS. Never describes the scene or reverse-geocodes. --gps-precision 0 disables GPS output.",
+            "--titles-file / --photo-notes-file inject per-photo scene names and notes as JSON {group_key: [text per photo]}; these are human/agent visual judgements, kept visually distinct from the facts caption. --name-time appends each photo's capture clock to its scene name.",
+            "Writes one directory per group with index.md, assets/ and index.sources.json (source folder, original filename, SHA-256 for provenance). --dry-run lists groups without writing. Next: moonpub render <group>/index.md.",
+        ],
+    },
+    CommandSpec {
+        name: "xhs-package",
+        group: Group::Publish,
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--tags a|b] [--fit keep|fill|pad] [--max-images N]",
+        summary: "Build a compliance-checked Xiaohongshu package from a photo archive (local only)",
+        notes: &[
+            "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",
+            "Accepts jpg/jpeg/png/webp input and transcodes every image to jpg (the only format the publish side reads). EXIF/GPS is stripped; --fit keep (default) scales within 1080x1440 without padding, fill crops, pad adds a solid matte.",
+            "Hard guards at build time: note copy dates must come from index.md caption facts; topic tags are validated (default tags are generic ones; pass --tags for judgement calls); forbidden words and >20-char titles fail the checks.",
+            "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",

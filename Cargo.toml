@@ -26,12 +26,20 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 # Read EXIF DateTimeOriginal for photo memoirs. Pure Rust, no system tool.
 kamadak-exif = "0.6"
+# SHA-256 for photo-archive provenance manifests: the archive must record the
+# exact bytes of each source so a copy can be verified later.
+sha2 = "0.10"
+# localtime() for file-mtime fallback. Only used on photos with no EXIF clock;
+# the local wall clock is a fact from the filesystem, not an invented timezone.
+libc = "0.2"
 resvg = "0.50"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.52.3", features = ["full", "macros", "rt-multi-thread"] }
+# Gate-audit checker parses gates.toml. Pure Rust, no Python/tomllib in CI.
+toml = "0.8"
 ureq = { version = "2", features = ["json"] }
 # URL host 解析。此前 `fetch` 用 `url.contains("x.com")` 判来源，会把
 # `netflix.com` / `dropbox.com` 当成 Twitter/X；`url` 本来就在依赖树里

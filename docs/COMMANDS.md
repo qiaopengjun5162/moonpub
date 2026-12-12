@@ -115,11 +115,17 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       Check if the cover survives WeChat's crops
 moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
+moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
+                                      Group photos by capture time; facts-only captions + provenance
 ```
 
-### Xiaohongshu auto-publish (RISK: see notes)
+### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--tags a|b] [--fit keep|fill|pad] [--max-images N]
+                                      Build a compliance package locally: jpeg/png/webp -> jpg,
+                                      dates must come from caption facts, no login/upload
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger

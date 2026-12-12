@@ -524,6 +524,36 @@ pub enum Command {
         vault: Option<PathBuf>,
         draft: bool,
     },
+    /// 把照片目录按拍摄时间分组生成 Markdown 文章：本地操作，图注只写 EXIF/文件时间事实。
+    PhotoArticle {
+        srcs: Vec<PathBuf>,
+        out: PathBuf,
+        group: String,
+        night_cutoff: u32,
+        gps_precision: u32,
+        min_photos: usize,
+        titles_file: Option<PathBuf>,
+        photo_notes_file: Option<PathBuf>,
+        note: Option<String>,
+        title: Option<String>,
+        name_time: bool,
+        no_hour_headings: bool,
+        compact_caption: bool,
+        dry_run: bool,
+    },
+    /// 把照片文章归档打成小红书合规包：本地操作，不登录不发布。
+    /// 输出格式与 xhs-publish 配套；日期事实/标签/格式守卫在打包期强制。
+    XhsPackage {
+        src: PathBuf,
+        out: PathBuf,
+        article: Option<String>,
+        titles: Option<String>,
+        title_base: String,
+        tags: Option<String>,
+        fit: String,
+        max_images: usize,
+        bg: String,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -586,6 +616,8 @@ impl Command {
                 | Self::CoverGallery { .. }
                 | Self::CoverSafeZone { .. }
                 | Self::XhsPublish { .. }
+                | Self::XhsPackage { .. }
+                | Self::PhotoArticle { .. }
         )
     }
 }
@@ -1257,6 +1289,146 @@ fn parse_command(
             let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
             Command::Memoir { dir, name, out }
         }
+        "photo-article" => {
+            const VALUE_FLAGS: &[&str] = &[
+                "--src",
+                "--out",
+                "--group",
+                "--night-cutoff",
+                "--gps-precision",
+                "--min-photos",
+                "--titles-file",
+                "--photo-notes-file",
+                "--note",
+                "--title",
+            ];
+            let mut srcs: Vec<PathBuf> = Vec::new();
+            let mut out = None;
+            let mut group = "day".to_owned();
+            let mut night_cutoff = "6".to_owned();
+            let mut gps_precision = "4".to_owned();
+            let mut min_photos = "1".to_owned();
+            let mut titles_file = None;
+            let mut photo_notes_file = None;
+            let mut note = None;
+            let mut title = None;
+            let mut name_time = false;
+            let mut no_hour_headings = false;
+            let mut compact_caption = false;
+            let mut dry_run = false;
+            let mut extra = rest[1..].iter();
+            while let Some(arg) = extra.next() {
+                if let Some(flag_name) = VALUE_FLAGS.iter().find(|f| **f == arg.as_str()) {
+                    let value = flag_value(&mut extra, flag_name)?;
+                    match *flag_name {
+                        "--src" => srcs.push(PathBuf::from(value)),
+                        "--out" => out = Some(PathBuf::from(value)),
+                        "--group" => group = value,
+                        "--night-cutoff" => night_cutoff = value,
+                        "--gps-precision" => gps_precision = value,
+                        "--min-photos" => min_photos = value,
+                        "--titles-file" => titles_file = Some(PathBuf::from(value)),
+                        "--photo-notes-file" => photo_notes_file = Some(PathBuf::from(value)),
+                        "--note" => note = Some(value),
+                        "--title" => title = Some(value),
+                        _ => unreachable!("VALUE_FLAGS 覆盖所有分支"),
+                    }
+                } else {
+                    match arg.as_str() {
+                        "--name-time" => name_time = true,
+                        "--no-hour-headings" => no_hour_headings = true,
+                        "--compact-caption" => compact_caption = true,
+                        "--dry-run" => dry_run = true,
+                        v if v.starts_with('-') => {
+                            return Err(AppError::UnknownOption(v.to_owned()));
+                        }
+                        v => return Err(AppError::UnknownCommand(v.to_owned())),
+                    }
+                }
+            }
+            if srcs.is_empty() {
+                return Err(AppError::MissingValue("photo-article 至少需要 --src <dir>"));
+            }
+            let out = out.ok_or(AppError::MissingValue("photo-article 需要 --out <dir>"))?;
+            let parse_num = |raw: &str, name: &'static str| -> Result<u32, AppError> {
+                raw.parse::<u32>().map_err(|_| AppError::MissingValue(name))
+            };
+            Command::PhotoArticle {
+                srcs,
+                out,
+                group,
+                night_cutoff: parse_num(&night_cutoff, "--night-cutoff 必须是整数")?,
+                gps_precision: parse_num(&gps_precision, "--gps-precision 必须是整数")?,
+                min_photos: parse_num(&min_photos, "--min-photos 必须是整数")? as usize,
+                titles_file,
+                photo_notes_file,
+                note,
+                title,
+                name_time,
+                no_hour_headings,
+                compact_caption,
+                dry_run,
+            }
+        }
+        "xhs-package" => {
+            let (src, tokens) = path_and_flags_with_values(
+                rest,
+                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb]",
+                &[
+                    "--out",
+                    "--article",
+                    "--titles",
+                    "--title-base",
+                    "--tags",
+                    "--fit",
+                    "--max-images",
+                    "--bg",
+                ],
+            )?;
+            let mut out = None;
+            let mut article = None;
+            let mut titles = None;
+            let mut title_base = "照片".to_owned();
+            let mut tags = None;
+            let mut fit = "keep".to_owned();
+            let mut max_images = "18".to_owned();
+            let mut bg = "#1e4d42".to_owned();
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--out" => {
+                        if out.is_some() {
+                            return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
+                        }
+                        out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
+                    }
+                    "--article" => article = Some(flag_value(&mut extra, "--article")?),
+                    "--titles" => titles = Some(flag_value(&mut extra, "--titles")?),
+                    "--title-base" => title_base = flag_value(&mut extra, "--title-base")?,
+                    "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
+                    "--fit" => fit = flag_value(&mut extra, "--fit")?,
+                    "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
+                    "--bg" => bg = flag_value(&mut extra, "--bg")?,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
+            let max_images = max_images
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
+            Command::XhsPackage {
+                src,
+                out,
+                article,
+                titles,
+                title_base,
+                tags,
+                fit,
+                max_images,
+                bg,
+            }
+        }
         "xhs-publish" => {
             let (package, tokens) = path_and_flags_with_values(
                 rest,
@@ -1384,6 +1556,8 @@ fn supports_subcommand_json(command: &str) -> bool {
             | "draft-from-inbox"
             | "intake"
             | "cards"
+            | "photo-article"
+            | "xhs-package"
             | "xhs-publish"
     )
 }
@@ -1684,6 +1858,8 @@ mod tests {
         "draft-from-inbox",
         "intake",
         "cards",
+        "photo-article",
+        "xhs-package",
         "xhs-publish",
     ];
 
@@ -2040,6 +2216,182 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    #[test]
+    fn parses_photo_article_with_defaults() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "photo-article".to_owned(),
+            "--src".to_owned(),
+            "a".to_owned(),
+            "--out".to_owned(),
+            "out".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::PhotoArticle {
+                srcs: vec![PathBuf::from("a")],
+                out: PathBuf::from("out"),
+                group: "day".to_owned(),
+                night_cutoff: 6,
+                gps_precision: 4,
+                min_photos: 1,
+                titles_file: None,
+                photo_notes_file: None,
+                note: None,
+                title: None,
+                name_time: false,
+                no_hour_headings: false,
+                compact_caption: false,
+                dry_run: false,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_photo_article_repeatable_src_and_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "photo-article".to_owned(),
+            "--src".to_owned(),
+            "a".to_owned(),
+            "--src".to_owned(),
+            "b".to_owned(),
+            "--out".to_owned(),
+            "out".to_owned(),
+            "--group".to_owned(),
+            "night".to_owned(),
+            "--night-cutoff".to_owned(),
+            "5".to_owned(),
+            "--gps-precision".to_owned(),
+            "0".to_owned(),
+            "--min-photos".to_owned(),
+            "3".to_owned(),
+            "--title".to_owned(),
+            "夜记".to_owned(),
+            "--name-time".to_owned(),
+            "--compact-caption".to_owned(),
+            "--dry-run".to_owned(),
+        ])?;
+        let Command::PhotoArticle {
+            srcs,
+            group,
+            night_cutoff,
+            gps_precision,
+            min_photos,
+            title,
+            name_time,
+            compact_caption,
+            dry_run,
+            ..
+        } = opts.command
+        else {
+            panic!("expected PhotoArticle");
+        };
+        assert_eq!(srcs, vec![PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(group, "night");
+        assert_eq!((night_cutoff, gps_precision, min_photos), (5, 0, 3));
+        assert_eq!(title.as_deref(), Some("夜记"));
+        assert!(name_time && compact_caption && dry_run);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_article_requires_src_and_out() {
+        let err = Options::parse([
+            "photo-article".to_owned(),
+            "--out".to_owned(),
+            "x".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("src"), "{err:?}");
+        let err = Options::parse([
+            "photo-article".to_owned(),
+            "--src".to_owned(),
+            "a".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+    }
+
+    #[test]
+    fn parses_xhs_package_with_defaults() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "xhs-package".to_owned(),
+            "archive".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::XhsPackage {
+                src: PathBuf::from("archive"),
+                out: PathBuf::from("pkg"),
+                article: None,
+                titles: None,
+                title_base: "照片".to_owned(),
+                tags: None,
+                fit: "keep".to_owned(),
+                max_images: 18,
+                bg: "#1e4d42".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_xhs_package_all_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "xhs-package".to_owned(),
+            "archive".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--article".to_owned(),
+            "index.md".to_owned(),
+            "--titles".to_owned(),
+            "云隙银河|第二篇".to_owned(),
+            "--title-base".to_owned(),
+            "夜记".to_owned(),
+            "--tags".to_owned(),
+            "夜拍|星空".to_owned(),
+            "--fit".to_owned(),
+            "pad".to_owned(),
+            "--max-images".to_owned(),
+            "9".to_owned(),
+            "--bg".to_owned(),
+            "#ffffff".to_owned(),
+        ])?;
+        let Command::XhsPackage {
+            fit,
+            max_images,
+            tags,
+            titles,
+            ..
+        } = opts.command
+        else {
+            panic!("expected XhsPackage");
+        };
+        assert_eq!(fit, "pad");
+        assert_eq!(max_images, 9);
+        assert_eq!(tags.as_deref(), Some("夜拍|星空"));
+        assert_eq!(titles.as_deref(), Some("云隙银河|第二篇"));
+        Ok(())
+    }
+
+    #[test]
+    fn xhs_package_requires_out_and_valid_max_images() {
+        let err = Options::parse(["xhs-package".to_owned(), "archive".to_owned()]).unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+        let err = Options::parse([
+            "xhs-package".to_owned(),
+            "archive".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--max-images".to_owned(),
+            "abc".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("max-images"), "{err:?}");
     }
 
     #[test]
