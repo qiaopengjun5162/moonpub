@@ -255,7 +255,14 @@ impl WechatClient {
         })?;
         let mut draft_val: Value = serde_json::from_str(&draft)
             .map_err(|e| api_err("update_draft", &e.to_string(), None))?;
-        let first = draft_val["articles"][0].take();
+        // `articles` 缺失 / 为空 / 不是数组时不能索引 `[0]`：serde_json 的 `IndexMut`
+        // 对越界索引直接 panic，会把「草稿文件坏了」变成进程崩溃。
+        let first = draft_val
+            .get_mut("articles")
+            .and_then(Value::as_array_mut)
+            .and_then(|articles| articles.first_mut())
+            .map(Value::take)
+            .ok_or_else(|| api_err("update_draft", "draft json has no articles", None))?;
         let body = serde_json::json!({
             "media_id": media_id,
             "index": 0,
@@ -713,6 +720,30 @@ mod tests {
         let mut v: Value = serde_json::from_str(draft).unwrap();
         let first = v["articles"][0].take();
         assert!(first["meta"]["a"].as_i64() == Some(1));
+    }
+
+    /// 草稿 JSON 缺 `articles` / 空数组 / 不是数组时必须报错，而不是 panic：
+    /// `serde_json` 的 `IndexMut` 对越界索引直接 panic，会把一条「草稿文件坏了」
+    /// 变成进程崩溃（而且是已经换完 token 之后才崩）。
+    #[test]
+    fn update_draft_rejects_draft_json_without_articles() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = crate::test_helpers::temp_root("wechat-update-draft-empty")?;
+        let client = WechatClient::new("fake_appid", "fake_secret");
+        for (name, body) in [
+            ("empty", r#"{"articles":[]}"#),
+            ("missing", r#"{}"#),
+            ("not-an-array", r#"{"articles":{"title":"T"}}"#),
+        ] {
+            let path = root.join(format!("{name}.draft.json"));
+            std::fs::write(&path, body)?;
+            let err = client
+                .update_draft("fake_token", "MEDIA_1", &path)
+                .unwrap_err();
+            assert!(err.to_string().contains("no articles"), "{name}: {err}");
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

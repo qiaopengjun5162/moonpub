@@ -16,6 +16,18 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### Indexing a draft JSON's `articles[0]` panics: bounds-check before you index
+
+**Symptom:** `moonpub update-draft` panics (`cannot access index 0 of JSON array of length 0`) when `<slug>.draft.json` was hand-edited, truncated, or written by an older version (`{"articles":[]}`, a missing `articles`, or an `articles` that is not an array) — and it panics *after* it has already exchanged the appsecret for an access token. The cookie-session path panics the same way in `build_create_draft_form`. The test `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` turned the whole suite red in any shell that exports `WECHAT_APPID` / `WECHAT_SECRET`: it used to end early on "no credentials", and with credentials it really fetched a token and then hit the empty array.
+
+**Root cause:** `serde_json`'s `Index` / `IndexMut` panic on an out-of-range index instead of returning `None`; `v["articles"][0]` treats untrusted file content as a guaranteed shape. The second cause is that the test never isolated credentials: the command resolves them after the freshness gate, and the test let it read the process environment.
+
+**Fix:** Both call sites now go `get("articles")` → `as_array` → `first` (`update_draft` uses `get_mut` / `as_array_mut` / `first_mut` + `Value::take`) and return `AppError::PushFailed` (`draft json has no articles`) instead of panicking or sending a request. On the test side `update_draft` was split into `update_draft_with_client`, which takes a **closure that builds the client** rather than a ready client — credential resolution must stay behind the freshness gate, otherwise "stale render" would be reported after "missing credentials". The test injects `MockWechat` and pins the gate itself with a direct call.
+
+**Prevention:** Confirm a JSON value is a non-empty array before indexing it; anything read from disk or the network has an untrusted shape. Credential resolution and network calls must be replaceable in tests — no unit test may read real credentials from the process environment (fetching a token invalidates the one the user is currently using). State the shell environment whenever you report a full-suite result.
+
+**Evidence:** 2026-12-13: `cargo nextest run --all-features` in a shell exporting `WECHAT_APPID` / `WECHAT_SECRET` gives **1549 passed / 1 skipped** on this commit (the parent commit `ad41538` is red on that same panic in the same shell; the main worktree, which also carries another session's uncommitted code, gives 1653 passed / 1 skipped); `RUST_BACKTRACE=1` located the panic in `src/wechat.rs`'s `update_draft`; new tests `wechat::tests::update_draft_rejects_draft_json_without_articles` and `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` cover empty array, missing key, and non-array.
+
 ### Config copy is user text too: a `<script>` in the footer becomes a real tag
 
 **Symptom:** A probe article put `description: 描述 <script>x</script>` and `follow_text: 关注 <img src=x onerror=alert(2)>` in the `[footer]` config, plus `footer_qrcode_note: 扫码 <div>` and `footer_qrcode: https://x.example/" onerror="alert(1)` in frontmatter. The rendered HTML contained **real tags and real event handlers** — the `<script>` executes and `onerror` is injected onto the QR `<img>`. The local preview opens in a browser, so this is directly exploitable.

@@ -743,7 +743,16 @@ fn build_create_draft_form(
         message: format!("draft_json parse: {e}"),
         ip_hint: None,
     })?;
-    let art = &v["articles"][0];
+    // `articles` 缺失 / 为空 / 不是数组时不能索引 `[0]`：serde_json 的 `Index` 对越界
+    // 索引直接 panic，会把「草稿文件坏了」变成进程崩溃。
+    let art = v
+        .get("articles")
+        .and_then(Value::as_array)
+        .and_then(|articles| articles.first())
+        .ok_or_else(|| AppError::PushFailed {
+            message: "draft_json has no articles".to_owned(),
+            ip_hint: None,
+        })?;
     let title = art["title"].as_str().unwrap_or("").to_owned();
     let author = art["author"].as_str().unwrap_or("").to_owned();
     let digest = crate::wechat::bound_digest(art["digest"].as_str().unwrap_or(""));
@@ -1216,6 +1225,21 @@ mod tests {
         assert_eq!(form_value(&form, "fileid0"), "");
         assert_eq!(form_value(&form, "cdn_url0"), "https://body.example/a.jpg");
         Ok(())
+    }
+
+    /// 草稿 JSON 缺 `articles` / 空数组 / 不是数组时必须报错，而不是 panic：
+    /// `serde_json` 的 `Index` 对越界索引直接 panic，会把「草稿文件坏了」变成
+    /// 进程崩溃。
+    #[test]
+    fn create_draft_form_rejects_draft_json_without_articles() {
+        for draft in [
+            r#"{"articles":[]}"#,
+            r#"{}"#,
+            r#"{"articles":{"title":"T"}}"#,
+        ] {
+            let err = build_create_draft_form("token-1", draft, "", "").unwrap_err();
+            assert!(err.to_string().contains("no articles"), "{draft}: {err}");
+        }
     }
 
     #[test]

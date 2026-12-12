@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 草稿 JSON 的 `articles[0]` 会 panic：越界索引必须先校验
+
+**现象：** `moonpub update-draft` 在 `<slug>.draft.json` 被手改、被截断或来自旧版本（`{"articles":[]}` / 缺 `articles` / `articles` 不是数组）时直接 panic（`cannot access index 0 of JSON array of length 0`），而且是在换完 access_token 之后才崩；cookie 通道的建草稿在 `build_create_draft_form` 里同样崩。测试 `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` 也因此在导出过 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里全量红——它原本靠「没有凭据 → 早退」结束，有凭据就真去换 token 再撞空数组。
+
+**根因：** `serde_json` 的 `Index` / `IndexMut` 对越界索引不是返回 `None`，是 panic；`v["articles"][0]` 这种写法把「文件内容不可信」当成了「结构一定对」。第二层根因是测试没有隔离凭据：命令在门禁之后才解析凭据，测试却让它读进程环境。
+
+**修复：** 两处都改成 `get("articles")` → `as_array` → `first`（`update_draft` 用 `get_mut` / `as_array_mut` / `first_mut` + `Value::take`），取不到就返回 `AppError::PushFailed`（`draft json has no articles`），不 panic、不发请求。测试侧把 `update_draft` 拆成 `update_draft_with_client`，注入**构造 client 的闭包**而不是建好的 client——凭据解析必须留在产物门禁之后，否则「产物旧」会晚于缺凭据报错；测试注入 `MockWechat`，门禁本身另用一次直接调用钉住。
+
+**防复发：** 任何从磁盘 / 网络读来的 JSON 取下标前先确认它是数组且非空；命令的凭据解析与网络调用要能在测试里被替换掉，不允许单测读进程环境里的真实凭据（换 token 会让用户正在用的 token 失效）。跑全量测试的结论要写明 shell 环境。
+
+**证据：** 2026-12-13：`cargo nextest run --all-features` 在导出 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里 **1549 passed / 1 skipped**（本提交；修复前父提交 `ad41538` 在同一 shell 里因上述 panic 全量红；含另一会话未提交代码的主工作区为 1653 passed / 1 skipped）；`RUST_BACKTRACE=1` 的栈把 panic 定位到 `src/wechat.rs` 的 `update_draft`；新增 `wechat::tests::update_draft_rejects_draft_json_without_articles` 与 `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` 覆盖空数组 / 缺字段 / 非数组三种输入。
+
 ### 发布是不可撤销的外部副作用：没有台账就一定会重复发
 
 **现象：** 同一天里小红书账号出现了两条《月亮、虫子和花》。代码本身没错——真机证据显示两条都发布成功、落地 `/publish/success`——错的是**命令被执行了两遍**。同一批照片、同一份文案、同一个账号，结果就是重复内容；读者看到的是「这号在刷同一篇」。

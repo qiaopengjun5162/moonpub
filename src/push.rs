@@ -459,6 +459,26 @@ pub fn update_draft(
     media_id_arg: Option<&str>,
     cfg: &Config,
 ) -> Result<String, AppError> {
+    update_draft_with_client(articles_dir, article, media_id_arg, cfg, || {
+        wechat_client(cfg)
+    })
+}
+
+/// 与 `push_wechat_draft_with_client` 同一道缝，但注入的是「构造 client 的闭包」
+/// 而不是建好的 client：凭据解析必须留在产物门禁之后（`update_draft` 的约定是
+/// 「产物旧」要在换 token 之前就报）。测试注入 mock 之后，这条命令不再读进程环境
+/// 里的真实 `WECHAT_APPID` / `WECHAT_SECRET`，也就不会真打微信接口——换 token 会
+/// 让旧 token 失效，把用户正在用的会话搅坏。
+fn update_draft_with_client<F>(
+    articles_dir: &Path,
+    article: &Path,
+    media_id_arg: Option<&str>,
+    cfg: &Config,
+    make_client: F,
+) -> Result<String, AppError>
+where
+    F: FnOnce() -> Result<WechatClient, AppError>,
+{
     let article = resolve_article_path(articles_dir, article);
     if article.extension().and_then(|e| e.to_str()) != Some("md") {
         return Err(AppError::InvalidArticlePath(article));
@@ -516,7 +536,7 @@ pub fn update_draft(
     // 专属提示优先于「先重渲」——后者会让他白重渲一次再撞同一堵墙。
     ensure_render_is_fresh(&article, &dir, &slug)?;
 
-    let client = wechat_client(cfg)?;
+    let client = make_client()?;
     let token = client.access_token()?;
 
     let md = fs::read_to_string(&article).map_err(|source| AppError::Io {
@@ -932,7 +952,7 @@ mod tests {
     mod pipeline {
         use super::*;
         use crate::mock_wechat::MockWechat;
-        use crate::push::push_wechat_draft_with_client;
+        use crate::push::{push_wechat_draft_with_client, update_draft_with_client};
         use crate::test_helpers::{create_file, temp_root};
         use crate::wechat::WechatClient;
 
@@ -1198,6 +1218,10 @@ mod tests {
         }
 
         /// 反过来：新鲜产物不能被误拦，否则这条命令永远推不出去。
+        ///
+        /// 凭据走注入的 mock：这条命令在门禁之后会去换 token，测试若直接读进程环境
+        /// 里的真实 `WECHAT_APPID` / `WECHAT_SECRET`，就会真的打微信接口（换 token
+        /// 会让旧 token 失效）。门禁本身另用一次直接调用钉住，那条不依赖凭据通道。
         #[test]
         fn update_draft_allows_fresh_html_past_the_gate() -> Result<(), Box<dyn std::error::Error>>
         {
@@ -1213,7 +1237,17 @@ mod tests {
                 "{\"articles\":[]}",
             )?;
 
-            let err = update_draft(&root, &md, Some("MEDIA_1"), &Config::default()).unwrap_err();
+            // 门禁必须放行新鲜产物——这一条与凭据通道无关，是这个测试真正要守的。
+            crate::render::ensure_render_is_fresh(&md, &root.join("Articles/drafts"), "demo")?;
+
+            let mock = MockWechat::start([r#"{"access_token":"TOK","expires_in":7200}"#]);
+
+            let err =
+                update_draft_with_client(&root, &md, Some("MEDIA_1"), &Config::default(), || {
+                    Ok(client(&mock))
+                })
+                .unwrap_err();
+
             assert!(
                 !matches!(err, AppError::StaleRender { .. }),
                 "fresh HTML must pass the gate, got: {err}"
