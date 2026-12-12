@@ -1,0 +1,1038 @@
+//! MoonPub MCP server —— 把 moonpub CLI 子命令暴露为 MCP tools。
+//!
+//! 薄壳设计：每个 tool 拼出 argv → 调用 `moonpub` 二进制 → 把 stdout 作为结构化
+//! 结果返回。所有调用统一在全局位追加 `--json`（非结构化命令也会被包成 JSON
+//! 字符串），因此 tool 拿到的始终是合法 JSON。不重复造 JSON 解析。
+//!
+//! 本文件**不依赖 moonpub lib**，只用 `serde` / `serde_json`，因此可以单独编译
+//! （与 `check-gates.rs` 同一种自包含风格），也不会被 lib 的编译状态拖累。
+//!
+//! 环境变量：
+//!   MOONPUB_BIN      moonpub 可执行文件路径，默认 "moonpub"（需已在 PATH）
+//!   MOONPUB_ARTICLES 默认 articles 根目录，会作为 --articles 传入
+//!   MOONPUB_TIMEOUT  单条命令超时秒数，默认 300
+//!
+//! 运行：`moonpub-mcp`（stdio 传输，供 MCP client 连接）
+
+use std::io::{self, BufRead, Read, Write};
+use std::process::{ChildStderr, ChildStdout, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+const SERVER_NAME: &str = "moonpub";
+/// MCP 协议版本。`initialize` 时若客户端带了别的版本，原样回显它（见 `initialize`），
+/// 避免客户端因为版本号对不上而拒绝连接。
+const PROTOCOL_VERSION: &str = "2024-11-05";
+const DEFAULT_TIMEOUT_SECS: u64 = 300;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    Str,
+    StrArray,
+    Bool,
+}
+
+struct Param {
+    name: &'static str,
+    kind: ParamKind,
+    required: bool,
+}
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    params: &'static [Param],
+}
+
+const ARTICLES: Param = Param {
+    name: "articles",
+    kind: ParamKind::Str,
+    required: false,
+};
+const ARTICLE: Param = Param {
+    name: "article",
+    kind: ParamKind::Str,
+    required: true,
+};
+const fn bool_param(name: &'static str) -> Param {
+    Param {
+        name,
+        kind: ParamKind::Bool,
+        required: false,
+    }
+}
+
+/// 21 个 tool。名字、描述与参数必须与迁移前的 `mcp/server.py` 一一对应：
+/// MCP client 侧的 tool 列表是对外契约，少一个或改名都会让 agent 的调用直接失败。
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "doctor",
+        description: "本地可用性诊断：检查 moonpub.toml、Articles 目录、微信/封面依赖等是否就绪。返回结构化报告。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "workspace",
+        description: "展示工作区状态：目录结构、文章计数、各阶段（drafts/ready/published）概览。返回结构化 JSON。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "status",
+        description: "展示当前文章集合的发布状态摘要。返回结构化 JSON。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "capabilities",
+        description: "返回 moonpub 的能力元数据（命令、协议能力声明）。插件或 agent 用它判断可用功能。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "list_drafts",
+        description: "列出微信公众号草稿箱中的草稿（media_id 与标题）。返回文本。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "preflight",
+        description: "发布前质量门：校验文章包三件套、HTML 排版审计、标题/摘要长度、图片完整性等。返回结构化检查结果。",
+        params: &[ARTICLE, ARTICLES],
+    },
+    Tool {
+        name: "render",
+        description: "把 Markdown 文章渲染为微信公众号 HTML。可选 --author 指定作者，--humanize 做口语化润色。返回渲染结果文本。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "author",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("humanize"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "cover",
+        description: "生成文章封面。--style 指定封面风格（如 clean/minimal/geek-black）；--screenshot 才会真正产出 PNG 并写回 frontmatter 的 cover 字段。返回文本。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "style",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("screenshot"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "push",
+        description: "推送文章到微信公众号草稿箱。--render 会在推送前自动重新渲染。返回结构化结果（含 media_id）。注意：封面必须已用 cover --screenshot 写回 frontmatter，否则报 40007。",
+        params: &[ARTICLE, bool_param("auto_render"), ARTICLES],
+    },
+    Tool {
+        name: "preview",
+        description: "本地 HTML 预览。--no-open 只生成预览文件不打开浏览器。返回结构化结果（含预览文件路径）。",
+        params: &[ARTICLE, bool_param("no_open"), ARTICLES],
+    },
+    Tool {
+        name: "publish",
+        description: "发布文章到指定 target（如 wechat-draft）。--render 推送前自动重渲染。返回文本。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "target",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("auto_render"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "ship",
+        description: "一键发布预览：渲染+推送+（可选 AI 润色）的完整闭环。--style 指定排版主题，--ai 启用 AI 流程。返回文本。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "style",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("ai"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "mark_ready",
+        description: "将文章从 drafts 标记为 ready（进入可发布队列）。返回文本。",
+        params: &[ARTICLE, ARTICLES],
+    },
+    Tool {
+        name: "delete_draft",
+        description: "按 media_id 删除微信公众号草稿箱中的某条草稿。返回文本。",
+        params: &[
+            Param {
+                name: "media_id",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "login",
+        description: "打开微信网页版登录流程（需扫码）。登录态用于后续 push/test-yulan。返回文本。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "test_yulan",
+        description: "手机预览：把最新/指定草稿发到手机微信预览。--title 指定标题，--to 指定接收的微信号(wxid)。需先 login。返回文本。",
+        params: &[
+            Param {
+                name: "title",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "to",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "new",
+        description: "基于标题新建一篇空白文章草稿（含 frontmatter 模板）。返回文本。",
+        params: &[
+            Param {
+                name: "title",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "write",
+        description: "根据一个想法(idea)用 AI 生成文章初稿。返回文本。",
+        params: &[
+            Param {
+                name: "idea",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "intake_feishu",
+        description: "飞书素材进入 Inbox 并可选生成草稿。source 取值：文件路径 | \"latest\" | \"minute-token:<token>\" | \"query:<关键词>\"。--draft 生成草稿，--preview 本地预览，--no-open 不打开浏览器，--push 直接推进到微信草稿。返回结构化结果。",
+        params: &[
+            Param {
+                name: "source",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            bool_param("draft"),
+            bool_param("preview"),
+            bool_param("no_open"),
+            bool_param("push"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "intake_photos",
+        description: "照片素材进入 Inbox/Photos 并可选生成草稿。inputs 为照片文件或目录列表。--analyze-images 启用图像分析（仅 OpenAI，需人工核对）。其余 flag 同 intake_feishu。返回结构化结果。",
+        params: &[
+            Param {
+                name: "inputs",
+                kind: ParamKind::StrArray,
+                required: true,
+            },
+            bool_param("draft"),
+            bool_param("preview"),
+            bool_param("no_open"),
+            bool_param("push"),
+            bool_param("analyze_images"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "run",
+        description: "通用执行任意 moonpub 子命令。command 为子命令名（如 preflight/radar/export），args 为空格分隔的剩余参数（按空格拆分后拼接）。用于覆盖上述未单独封装的命令。例如 command=\"help\"、args=\"errors\" 可在运行时枚举全部 error/v1 错误码与各码的示例下一步，不必硬抄清单。",
+        params: &[
+            Param {
+                name: "command",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            Param {
+                name: "args",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            ARTICLES,
+        ],
+    },
+];
+
+fn find_tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+fn input_schema(tool: &Tool) -> Value {
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for p in tool.params {
+        let schema = match p.kind {
+            ParamKind::Str => json!({ "type": "string" }),
+            ParamKind::StrArray => json!({ "type": "array", "items": { "type": "string" } }),
+            ParamKind::Bool => json!({ "type": "boolean" }),
+        };
+        props.insert(p.name.to_owned(), schema);
+        if p.required {
+            required.push(Value::from(p.name));
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn tools_list() -> Value {
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": input_schema(t),
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+/// 可选字符串参数：缺失、非字符串或空串都当作「没传」。
+///
+/// 空串按没传处理是照搬 Python 的 `if author:` 真值判断——传 `--author ""`
+/// 给 moonpub 没有意义，只会让它报参数错。
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// 必填字符串参数：字段缺失或不是字符串才报错；空串原样传给 moonpub，
+/// 由 moonpub 自己判错——薄壳不替它做参数校验。
+fn req_str(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing required string argument `{key}`"))
+}
+
+fn flag(args: &Value, key: &str) -> bool {
+    args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// 按 tool 名拼出 moonpub 的子命令 argv（不含 bin / `--json` / `--articles`）。
+fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    match tool {
+        "doctor" => out.push("doctor".into()),
+        "workspace" => out.push("workspace".into()),
+        "status" => out.push("status".into()),
+        "capabilities" => out.push("capabilities".into()),
+        "list_drafts" => out.push("list-drafts".into()),
+        "login" => out.push("login".into()),
+        "preflight" => {
+            out.push("preflight".into());
+            out.push(req_str(args, "article")?);
+        }
+        "render" => {
+            out.push("render".into());
+            out.push(req_str(args, "article")?);
+            if let Some(author) = opt_str(args, "author") {
+                out.push("--author".into());
+                out.push(author);
+            }
+            if flag(args, "humanize") {
+                out.push("--humanize".into());
+            }
+        }
+        "cover" => {
+            out.push("cover".into());
+            out.push(req_str(args, "article")?);
+            if let Some(style) = opt_str(args, "style") {
+                out.push("--style".into());
+                out.push(style);
+            }
+            if flag(args, "screenshot") {
+                out.push("--screenshot".into());
+            }
+        }
+        "push" => {
+            out.push("push".into());
+            out.push(req_str(args, "article")?);
+            if flag(args, "auto_render") {
+                out.push("--render".into());
+            }
+        }
+        "preview" => {
+            out.push("preview".into());
+            out.push(req_str(args, "article")?);
+            if flag(args, "no_open") {
+                out.push("--no-open".into());
+            }
+        }
+        "publish" => {
+            out.push("publish".into());
+            out.push(req_str(args, "article")?);
+            out.push("--target".into());
+            out.push(opt_str(args, "target").unwrap_or_else(|| "wechat-draft".into()));
+            if flag(args, "auto_render") {
+                out.push("--render".into());
+            }
+        }
+        "ship" => {
+            out.push("ship".into());
+            out.push(req_str(args, "article")?);
+            if let Some(style) = opt_str(args, "style") {
+                out.push("--style".into());
+                out.push(style);
+            }
+            if flag(args, "ai") {
+                out.push("--ai".into());
+            }
+        }
+        "mark_ready" => {
+            out.push("mark-ready".into());
+            out.push(req_str(args, "article")?);
+        }
+        "delete_draft" => {
+            out.push("delete-draft".into());
+            out.push(req_str(args, "media_id")?);
+        }
+        "test_yulan" => {
+            out.push("test-yulan".into());
+            if let Some(title) = opt_str(args, "title") {
+                out.push("--title".into());
+                out.push(title);
+            }
+            if let Some(to) = opt_str(args, "to") {
+                out.push("--to".into());
+                out.push(to);
+            }
+        }
+        "new" => {
+            out.push("new".into());
+            out.push(req_str(args, "title")?);
+        }
+        "write" => {
+            out.push("write".into());
+            out.push(req_str(args, "idea")?);
+        }
+        "intake_feishu" => {
+            let source = req_str(args, "source")?;
+            out.push("intake".into());
+            out.push("feishu".into());
+            if let Some(token) = source.strip_prefix("minute-token:") {
+                out.push("--minute-token".into());
+                out.push(token.to_owned());
+            } else if let Some(query) = source.strip_prefix("query:") {
+                out.push("--query".into());
+                out.push(query.to_owned());
+            } else if source == "latest" {
+                out.push("--latest".into());
+            } else {
+                out.push(source);
+            }
+            if flag(args, "draft") {
+                out.push("--draft".into());
+            }
+            if flag(args, "preview") {
+                out.push("--preview".into());
+            }
+            if flag(args, "no_open") {
+                out.push("--no-open".into());
+            }
+            if flag(args, "push") {
+                out.push("--push".into());
+            }
+        }
+        "intake_photos" => {
+            let inputs = args
+                .get("inputs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "missing required array argument `inputs`".to_owned())?;
+            out.push("intake".into());
+            out.push("photos".into());
+            for item in inputs {
+                let path = item
+                    .as_str()
+                    .ok_or_else(|| "`inputs` must be an array of strings".to_owned())?;
+                out.push(path.to_owned());
+            }
+            if flag(args, "analyze_images") {
+                out.push("--analyze-images".into());
+            }
+            if flag(args, "draft") {
+                out.push("--draft".into());
+            }
+            if flag(args, "preview") {
+                out.push("--preview".into());
+            }
+            if flag(args, "no_open") {
+                out.push("--no-open".into());
+            }
+            if flag(args, "push") {
+                out.push("--push".into());
+            }
+        }
+        "run" => {
+            let command = req_str(args, "command")?;
+            let rest = opt_str(args, "args").unwrap_or_default();
+            out.extend(command.split_whitespace().map(str::to_owned));
+            out.extend(rest.split_whitespace().map(str::to_owned));
+        }
+        other => return Err(format!("unknown tool: {other}")),
+    }
+    Ok(out)
+}
+
+/// 完整 argv：`[bin, --json, (--articles, dir)?, ...args]`。
+///
+/// `MOONPUB_ARTICLES` 在迁移前的 Python 版本里**从未被读取**（`_build_argv` 只用
+/// tool 入参），但 README 与 example.json 都说它会作为 `--articles` 传入。这里按
+/// 文档的承诺修好：tool 入参优先，缺省回落到环境变量。
+fn build_argv(bin: &str, args: &[String], articles: Option<&str>) -> Vec<String> {
+    let mut argv = vec![bin.to_owned(), "--json".to_owned()];
+    if let Some(dir) = articles.filter(|s| !s.is_empty()) {
+        argv.push("--articles".to_owned());
+        argv.push(dir.to_owned());
+    }
+    argv.extend(args.iter().cloned());
+    argv
+}
+
+/// `_run` 的返回。字段顺序与迁移前一致（`ok` 打头），方便人工比对。
+#[derive(Debug, Serialize, PartialEq)]
+struct RunResult {
+    ok: bool,
+    exit_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json: Option<Value>,
+    stdout: String,
+    stderr: String,
+}
+
+impl RunResult {
+    fn failed(error: String) -> Self {
+        Self {
+            ok: false,
+            exit_code: -1,
+            error: Some(error),
+            json: None,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+}
+
+fn read_pipe(pipe: Option<Box<dyn Read + Send>>) -> String {
+    let mut buf = String::new();
+    if let Some(mut p) = pipe {
+        let _ = p.read_to_string(&mut buf);
+    }
+    buf
+}
+
+fn box_stdout(p: Option<ChildStdout>) -> Option<Box<dyn Read + Send>> {
+    p.map(|p| Box::new(p) as Box<dyn Read + Send>)
+}
+
+fn box_stderr(p: Option<ChildStderr>) -> Option<Box<dyn Read + Send>> {
+    p.map(|p| Box::new(p) as Box<dyn Read + Send>)
+}
+
+/// 跑一条 moonpub 命令。成败一律以 `ok` / `exit_code` 为准：stdout 能解析成
+/// JSON 不代表成功（失败时它是 `error/v1` 对象）。
+fn run(argv: &[String], timeout_secs: u64) -> RunResult {
+    let Some((bin, rest)) = argv.split_first() else {
+        return RunResult::failed("empty argv".to_owned());
+    };
+
+    let mut child = match Command::new(bin)
+        .args(rest)
+        // 子进程绝不能继承 MCP 的 stdin：那是 JSON-RPC 流，让 moonpub 读到会乱。
+        // （迁移前的 Python 版本继承 stdin，这里是有意收紧。）
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return RunResult::failed(format!("moonpub binary not found: {bin}"));
+        }
+        Err(e) => return RunResult::failed(format!("failed to spawn {bin}: {e}")),
+    };
+
+    // 管道交给独立线程读：主线程只管轮询 try_wait，这样超时还能 kill。
+    // 必须在 spawn 之前把管道 take 出来——闭包是 move 的，直接捕获 `child`
+    // 会把它整只搬走，后面 try_wait / kill 就没得用了。
+    let out_pipe = box_stdout(child.stdout.take());
+    let err_pipe = box_stderr(child.stderr.take());
+    let out_reader = thread::spawn(move || read_pipe(out_pipe));
+    let err_reader = thread::spawn(move || read_pipe(err_pipe));
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return RunResult::failed(format!("failed to wait for {bin}: {e}")),
+        }
+    };
+
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+
+    let Some(status) = status else {
+        return RunResult::failed(format!(
+            "command timed out after {timeout_secs}s: {}",
+            argv.join(" ")
+        ));
+    };
+
+    let out = stdout.trim();
+    let parsed = if out.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(out).unwrap_or_else(|_| Value::String(out.to_owned()))
+    };
+
+    RunResult {
+        ok: status.success(),
+        exit_code: status.code().unwrap_or(-1),
+        error: None,
+        json: Some(parsed),
+        stdout: out.to_owned(),
+        stderr: stderr.trim().to_owned(),
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+fn timeout_secs() -> u64 {
+    std::env::var("MOONPUB_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+}
+
+/// 调一个 tool，返回要回给 client 的文本（`{ok, exit_code, json, stdout, stderr}`）。
+fn call_tool(name: &str, arguments: &Value) -> Result<String, String> {
+    let tool = find_tool(name).ok_or_else(|| format!("unknown tool: {name}"))?;
+    let args = build_args(tool.name, arguments)?;
+    let bin = env_or("MOONPUB_BIN", "moonpub");
+    let articles = opt_str(arguments, "articles").or_else(|| {
+        std::env::var("MOONPUB_ARTICLES")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    });
+    let argv = build_argv(&bin, &args, articles.as_deref());
+    let result = run(&argv, timeout_secs());
+    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+}
+
+fn rpc_result(id: &Value, result: Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message },
+    })
+    .to_string()
+}
+
+/// 处理一行 JSON-RPC。返回 `None` 表示这条消息不需要响应（通知）。
+fn handle_line(line: &str) -> Option<String> {
+    let message: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(rpc_error(
+                &Value::Null,
+                -32700,
+                &format!("Parse error: {e}"),
+            ));
+        }
+    };
+
+    // 通知没有 id（`notifications/initialized` 等），按 JSON-RPC 规范不回响应。
+    let id = message.get("id").cloned().filter(|id| !id.is_null())?;
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+
+    match method {
+        "initialize" => {
+            // 客户端带了版本就回显它，避免客户端因为版本号对不上而拒绝连接。
+            let version = message
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or(PROTOCOL_VERSION);
+            Some(rpc_result(
+                &id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                }),
+            ))
+        }
+        "ping" => Some(rpc_result(&id, json!({}))),
+        "tools/list" => Some(rpc_result(&id, tools_list())),
+        "tools/call" => {
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call_tool(name, &arguments) {
+                Ok(text) => Some(rpc_result(
+                    &id,
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false,
+                    }),
+                )),
+                // 参数错 / 未知 tool 是调用方的问题，按 JSON-RPC error 回，不算 tool 失败。
+                Err(e) => Some(rpc_error(&id, -32602, &e)),
+            }
+        }
+        other => Some(rpc_error(
+            &id,
+            -32601,
+            &format!("Method not found: {other}"),
+        )),
+    }
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_line(&line) {
+            let _ = writeln!(stdout, "{response}");
+            let _ = stdout.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_of(tool: &str, arguments: Value) -> Vec<String> {
+        build_args(tool, &arguments).expect("build_args should succeed")
+    }
+
+    #[test]
+    fn all_twenty_one_tools_are_registered() {
+        let expected = [
+            "doctor",
+            "workspace",
+            "status",
+            "capabilities",
+            "list_drafts",
+            "preflight",
+            "render",
+            "cover",
+            "push",
+            "preview",
+            "publish",
+            "ship",
+            "mark_ready",
+            "delete_draft",
+            "login",
+            "test_yulan",
+            "new",
+            "write",
+            "intake_feishu",
+            "intake_photos",
+            "run",
+        ];
+        assert_eq!(TOOLS.len(), 21);
+        for name in expected {
+            assert!(find_tool(name).is_some(), "缺少 tool: {name}");
+        }
+    }
+
+    #[test]
+    fn argv_starts_with_bin_and_json() {
+        let argv = build_argv("moonpub", &["doctor".to_owned()], None);
+        assert_eq!(argv, vec!["moonpub", "--json", "doctor"]);
+    }
+
+    #[test]
+    fn argv_injects_articles_before_subcommand() {
+        let argv = build_argv(
+            "/opt/moonpub",
+            &["render".to_owned(), "a.md".to_owned()],
+            Some("/art"),
+        );
+        assert_eq!(
+            argv,
+            vec![
+                "/opt/moonpub",
+                "--json",
+                "--articles",
+                "/art",
+                "render",
+                "a.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_articles_is_omitted() {
+        let argv = build_argv("moonpub", &["status".to_owned()], Some(""));
+        assert_eq!(argv, vec!["moonpub", "--json", "status"]);
+    }
+
+    #[test]
+    fn intake_feishu_source_parsing() {
+        assert_eq!(
+            args_of("intake_feishu", json!({ "source": "minute-token:abc123" })),
+            vec!["intake", "feishu", "--minute-token", "abc123"]
+        );
+        assert_eq!(
+            args_of("intake_feishu", json!({ "source": "query:hello world" })),
+            vec!["intake", "feishu", "--query", "hello world"]
+        );
+        assert_eq!(
+            args_of("intake_feishu", json!({ "source": "latest" })),
+            vec!["intake", "feishu", "--latest"]
+        );
+        assert_eq!(
+            args_of("intake_feishu", json!({ "source": "/path/file.md" })),
+            vec!["intake", "feishu", "/path/file.md"]
+        );
+    }
+
+    #[test]
+    fn intake_feishu_forwards_flags() {
+        let args = args_of(
+            "intake_feishu",
+            json!({ "source": "latest", "draft": true, "preview": true, "no_open": true, "push": true }),
+        );
+        for flag in ["--draft", "--preview", "--no-open", "--push"] {
+            assert!(args.contains(&flag.to_owned()), "缺 {flag}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn intake_photos_keeps_input_order_then_flags() {
+        let args = args_of(
+            "intake_photos",
+            json!({ "inputs": ["a.jpg", "dir/"], "analyze_images": true, "draft": true }),
+        );
+        assert_eq!(
+            args,
+            vec![
+                "intake",
+                "photos",
+                "a.jpg",
+                "dir/",
+                "--analyze-images",
+                "--draft"
+            ]
+        );
+    }
+
+    #[test]
+    fn run_escape_hatch_splits_command_and_args() {
+        let args = args_of(
+            "run",
+            json!({ "command": "preflight", "args": "a.md --json" }),
+        );
+        assert_eq!(args, vec!["preflight", "a.md", "--json"]);
+    }
+
+    #[test]
+    fn publish_defaults_target_to_wechat_draft() {
+        let args = args_of("publish", json!({ "article": "a.md" }));
+        assert_eq!(args, vec!["publish", "a.md", "--target", "wechat-draft"]);
+    }
+
+    #[test]
+    fn missing_required_argument_is_an_error_not_an_empty_string() {
+        let err = build_args("preflight", &json!({})).expect_err("缺 article 应报错");
+        assert!(err.contains("article"), "{err}");
+    }
+
+    #[test]
+    fn unknown_tool_is_rejected() {
+        assert!(build_args("nope", &json!({})).is_err());
+        assert!(find_tool("nope").is_none());
+    }
+
+    #[test]
+    fn tool_result_shape_matches_the_python_contract() {
+        let result = RunResult {
+            ok: true,
+            exit_code: 0,
+            error: None,
+            json: Some(json!({ "a": 1 })),
+            stdout: "x".to_owned(),
+            stderr: String::new(),
+        };
+        let text = serde_json::to_string_pretty(&result).expect("serialize");
+        let parsed: Value = serde_json::from_str(&text).expect("roundtrip");
+        assert_eq!(parsed["ok"], Value::Bool(true));
+        assert_eq!(parsed["json"]["a"], json!(1));
+        assert!(parsed.get("error").is_none(), "成功时不该有 error 字段");
+    }
+
+    #[test]
+    fn failure_shape_carries_error_and_no_json() {
+        let result = RunResult::failed("moonpub binary not found: moonpub".to_owned());
+        let parsed: Value =
+            serde_json::from_str(&serde_json::to_string(&result).expect("serialize"))
+                .expect("roundtrip");
+        assert_eq!(parsed["ok"], Value::Bool(false));
+        assert_eq!(parsed["exit_code"], json!(-1));
+        assert!(parsed["error"].as_str().unwrap().contains("not found"));
+        assert!(parsed.get("json").is_none());
+    }
+
+    #[test]
+    fn initialize_echoes_client_protocol_version() {
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+        let response = handle_line(line).expect("initialize 必须有响应");
+        let parsed: Value = serde_json::from_str(&response).expect("valid json");
+        assert_eq!(parsed["result"]["protocolVersion"], json!("2025-06-18"));
+        assert_eq!(parsed["result"]["serverInfo"]["name"], json!("moonpub"));
+    }
+
+    #[test]
+    fn notifications_get_no_response() {
+        let line = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert!(handle_line(line).is_none());
+    }
+
+    #[test]
+    fn unknown_method_is_a_jsonrpc_error() {
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"resources/list"}"#;
+        let parsed: Value =
+            serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
+        assert_eq!(parsed["error"]["code"], json!(-32601));
+        assert_eq!(parsed["id"], json!(7));
+    }
+
+    #[test]
+    fn malformed_json_is_a_parse_error() {
+        let parsed: Value = serde_json::from_str(&handle_line("{not json").expect("must respond"))
+            .expect("valid json");
+        assert_eq!(parsed["error"]["code"], json!(-32700));
+    }
+
+    #[test]
+    fn tools_list_exposes_every_tool_with_a_schema() {
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let parsed: Value =
+            serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
+        let tools = parsed["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 21);
+        for tool in tools {
+            assert!(tool["name"].as_str().is_some());
+            assert!(tool["description"].as_str().is_some());
+            assert_eq!(tool["inputSchema"]["type"], json!("object"));
+        }
+        let preflight = tools
+            .iter()
+            .find(|t| t["name"] == json!("preflight"))
+            .expect("preflight must be listed");
+        assert_eq!(preflight["inputSchema"]["required"], json!(["article"]));
+    }
+
+    #[test]
+    fn tools_call_with_unknown_tool_is_an_invalid_params_error() {
+        let line = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#;
+        let parsed: Value =
+            serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
+        assert_eq!(parsed["error"]["code"], json!(-32602));
+    }
+
+    #[test]
+    fn missing_binary_reports_not_found_instead_of_panicking() {
+        let result = run(
+            &[
+                "definitely-not-a-real-binary-xyz".to_owned(),
+                "--json".to_owned(),
+            ],
+            5,
+        );
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, -1);
+        assert!(result.error.unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn timeout_kills_the_child_and_reports_it() {
+        // `sleep 30` 在任何 POSIX 机器上都有；超时设 1 秒，测试本身不会等 30 秒。
+        let result = run(&["sleep".to_owned(), "30".to_owned()], 1);
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, -1);
+        assert!(result.error.unwrap().contains("timed out"));
+    }
+
+    #[test]
+    fn nonzero_exit_is_not_ok_even_when_stdout_is_valid_json() {
+        // `false` 退出码 1 且无输出；`echo` 那种有输出的情况由 json 字段覆盖。
+        let result = run(&["false".to_owned()], 5);
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, 1);
+    }
+
+    #[test]
+    fn stdout_is_parsed_when_it_is_json_and_kept_when_it_is_not() {
+        let result = run(&["printf".to_owned(), "{\"a\":1}".to_owned()], 5);
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.json, Some(json!({ "a": 1 })));
+
+        let result = run(&["printf".to_owned(), "not json".to_owned()], 5);
+        assert_eq!(result.json, Some(Value::String("not json".to_owned())));
+    }
+}

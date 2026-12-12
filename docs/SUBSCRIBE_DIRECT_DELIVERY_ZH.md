@@ -104,7 +104,7 @@ MoonPub 当前是**同步 CLI**，没有常驻的 Router/Worker 运行时，也�
 若未来 MoonPub 演进出以下形态，本机制可作为直接的路由范式：
 
 - 一个常驻的 agent / daemon 模式，并发处理多个 Obsidian Inbox 素材、多个微信草稿或多条 CI 反馈；
-- MCP server（`mcp/server.py`）从「每次调用独立执行」升级为「按会话/任务保持上下文并并发推进」；
+- MCP server（`src/bin/moonpub-mcp.rs`）从「每次调用独立执行」升级为「按会话/任务保持上下文并并发推进」；
 - 把「单个 IM 话题 / 单个 PR / 单个邮件串」映射为 Thread，把「具体执行会话」映射为 Worker，把「统一入口与协调」映射为 Router。
 
 届时落地的第一步建议：先只在新增的并发入口（而非现有 CLI 命令）引入 Thread→Worker 订阅表与 Fast/Slow Path 分流，保持 CLI 既有的确定性行为不变。
