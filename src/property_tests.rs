@@ -11,8 +11,9 @@
 //! 代码一改就红，但只覆盖到生成器能造出来的输入。两者叠起来才既「对所有输入
 //! 成立」又「对真实代码成立」。
 
+use crate::article::parse_frontmatter;
 use crate::cover::COVER_EXTENSIONS;
-use crate::html::escape;
+use crate::html::{escape, escape_yaml_double_quoted};
 use crate::render::cover_extension_from_url;
 use crate::timefmt::{civil_from_days, civil_from_secs};
 use crate::wechat::{DIGEST_MAX_UNITS, bound_digest, digest_units};
@@ -757,5 +758,73 @@ fn cover_extension_recognizes_each_whitelisted_spelling() {
         cover_extension_from_url("https://img.example.com/photo.webp"),
         "jpg",
         "白名单外的拼写回落 jpg"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 不变量：写进双引号 frontmatter 的值，读回来必须等价（换行归一为空格）
+// ---------------------------------------------------------------------------
+
+/// 写侧 `escape_yaml_double_quoted` 与读侧 `article::parse_yaml_scalar` 是一对契约。
+/// 历史上写侧有三份拷贝、其中两份漏了换行折叠，标题里的 `\nstatus: published`
+/// 会在 frontmatter 里注入第二个键。这里对任意文本断言：
+///   1. 写出来的 frontmatter 里只有一行 title（没被换行劈开）；
+///   2. 读回来的标题 == 原文把 `\r\n` 折成空格后的结果。
+#[test]
+fn yaml_frontmatter_round_trips_without_key_injection() {
+    let mut rng = Rng::new(0x1A5_0A5C);
+    for _ in 0..20_000 {
+        let raw = random_text(&mut rng, 40);
+        let md = format!(
+            "---\ntitle: \"{}\"\n---\n正文\n",
+            escape_yaml_double_quoted(&raw)
+        );
+        let fm = parse_frontmatter(&md);
+        // 写侧把换行折成空格，读侧应当拿回同样的归一化结果。
+        let expected = raw.replace(['\r', '\n'], " ");
+        assert_eq!(
+            fm.title.as_deref(),
+            Some(expected.as_str()),
+            "frontmatter 往返不一致: raw={raw:?}, md={md:?}, got={:?}",
+            fm.title
+        );
+        // 没有多出来的键：title 行只有一条，正文没被注入。
+        assert_eq!(
+            md.lines().filter(|l| l.starts_with("title:")).count(),
+            1,
+            "标题注入了额外的 title 行: {md:?}"
+        );
+    }
+}
+
+/// 归属守卫（5S「同一条规则一个权威定义」）：源码里不许再出现私有副本。
+/// 这条是可机械化的——不靠人记得「别再复制一份」。
+#[test]
+fn yaml_escaping_has_one_authoritative_definition() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let src = std::path::Path::new(root).join("src");
+    let mut found = Vec::new();
+    let mut walk = vec![src.clone()];
+    while let Some(dir) = walk.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                // 只看真正的定义行（行首可有空白），不把注释里提到的名字算进去。
+                let has_def = text.lines().any(|line| {
+                    let trimmed = line.trim_start();
+                    !trimmed.starts_with("//") && trimmed.starts_with("fn yaml_escape(")
+                });
+                if has_def {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "出现私有 yaml_escape 副本，转义规则会再次漂移: {found:?}"
     );
 }
