@@ -28,13 +28,6 @@ const TITLE_CHARS: usize = 24;
 /// YAML double-quoted string. Newlines are folded to spaces (a literal newline
 /// inside `"..."` is illegal YAML), which is safe for a one-line quote and
 /// keeps the frontmatter parseable.
-fn yaml_escape(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace(['\r', '\n'], " ")
-}
-
 /// Truncate on a char boundary, appending an ellipsis only when text was cut.
 /// Byte-slicing user-facing strings is forbidden by the project's string
 /// boundary rule; this keeps Chinese, emoji and combining marks intact.
@@ -103,8 +96,8 @@ const QUOTE_COVER_STYLE: &str = "geek-black";
 fn quote_frontmatter(title: &str, digest: &str) -> String {
     format!(
         "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\ncover_style: {}\n---\n",
-        yaml_escape(title),
-        yaml_escape(digest),
+        crate::html::escape_yaml_double_quoted(title),
+        crate::html::escape_yaml_double_quoted(digest),
         date_utc(std::time::SystemTime::now()),
         QUOTE_COVER_STYLE
     )

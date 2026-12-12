@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::AppError;
+use crate::html::escape_yaml_double_quoted;
 use crate::intake::{
-    IntakeAction, IntakeOutput, find_existing_inbox_by_external_id, slugify_shared, yaml_escape,
+    IntakeAction, IntakeOutput, find_existing_inbox_by_external_id, slugify_shared,
 };
 use crate::timefmt::today_utc;
 
@@ -313,16 +314,22 @@ fn build_inbox(
         "status: inbox".to_owned(),
         format!("created: {date}"),
         format!("type: {CONTENT_TYPE}"),
-        format!("external_id: \"{}\"", yaml_escape(&entry.id)),
+        format!("external_id: \"{}\"", escape_yaml_double_quoted(&entry.id)),
         format!(
             "source_url: \"{}\"",
-            yaml_escape(entry.url.as_deref().unwrap_or(url))
+            escape_yaml_double_quoted(entry.url.as_deref().unwrap_or(url))
         ),
-        format!("original_file: \"{}\"", yaml_escape(transcript_rel)),
-        format!("source_title: \"{}\"", yaml_escape(&title)),
+        format!(
+            "original_file: \"{}\"",
+            escape_yaml_double_quoted(transcript_rel)
+        ),
+        format!("source_title: \"{}\"", escape_yaml_double_quoted(&title)),
     ];
     if let Some(rel) = notes_rel {
-        front.push(format!("vault_notes: \"{}\"", yaml_escape(rel)));
+        front.push(format!(
+            "vault_notes: \"{}\"",
+            escape_yaml_double_quoted(rel)
+        ));
     }
     front.push("---".to_owned());
 

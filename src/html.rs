@@ -49,6 +49,19 @@ pub(crate) fn escape_toml_string(input: &str) -> String {
     out
 }
 
+/// 转义写进 `key: "<value>"` 形式 frontmatter 的值。
+///
+/// 反斜杠与双引号按双引号标量转义；`\r` / `\n` 折成空格。后者不是美化：值里带换行
+/// 就等于在 frontmatter 里多写一行，标题 `a\nstatus: published` 会凭空注入第二个键。
+/// quote / memoir / intake_video 都写这种双引号标量，共用这一份——历史上它们各有
+/// 一份私有拷贝，其中两份还漏了换行折叠（5S「同一条业务规则一个权威定义」）。
+pub(crate) fn escape_yaml_double_quoted(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
+}
+
 /// 把会执行脚本或读取本地文件的 URL 目标换成无害的 `#`。
 ///
 /// 公众号后台大概率会过滤这些协议，但 `moonpub preview` 生成的 HTML 是在本地
@@ -90,7 +103,7 @@ pub(crate) fn safe_destination(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape, escape_toml_string, safe_destination};
+    use super::{escape, escape_toml_string, escape_yaml_double_quoted, safe_destination};
 
     #[test]
     fn toml_string_escapes_newlines_that_could_inject_fields() {
@@ -109,6 +122,23 @@ mod tests {
     #[test]
     fn toml_string_leaves_plain_text_untouched() {
         assert_eq!(escape_toml_string("我的文章 hello"), "我的文章 hello");
+    }
+
+    #[test]
+    fn yaml_double_quoted_folds_newlines_that_could_inject_keys() {
+        // 注入载荷整体失去折行能力：换行必须是空格，不能留真实换行。
+        let payload = "a\nstatus: published";
+        let escaped = escape_yaml_double_quoted(payload);
+        assert_eq!(escaped, "a status: published");
+        assert!(!escaped.contains('\n'), "注入载荷里不能有真实换行");
+        assert_eq!(escape_yaml_double_quoted("a\r\nb"), "a  b");
+        assert_eq!(escape_yaml_double_quoted("a\rb"), "a b");
+        // 引号与反斜杠仍要转义。
+        assert_eq!(escape_yaml_double_quoted(r#"a"b\c"#), r#"a\"b\\c"#);
+        assert_eq!(
+            escape_yaml_double_quoted("我的文章 hello"),
+            "我的文章 hello"
+        );
     }
 
     #[test]

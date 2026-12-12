@@ -262,10 +262,6 @@ pub(crate) fn render_memoir_body(photos: &[(PhotoMeta, String)]) -> String {
 }
 
 /// Escape a value for a double-quoted YAML scalar.
-fn yaml_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 /// Build the full Markdown document (frontmatter + body). `title` is the
 /// collection name; `date` is today's UTC date so it is always a strict
 /// `YYYY-MM-DD` (the export gate validates that shape).
@@ -277,8 +273,8 @@ pub(crate) fn render_memoir(title: &str, photos: &[(PhotoMeta, String)]) -> Stri
     );
     format!(
         "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\n---\n\n{}\n",
-        yaml_escape(title),
-        yaml_escape(&digest),
+        crate::html::escape_yaml_double_quoted(title),
+        crate::html::escape_yaml_double_quoted(&digest),
         date_utc(std::time::SystemTime::now()),
         body
     )
