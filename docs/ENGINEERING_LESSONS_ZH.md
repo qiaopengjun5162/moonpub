@@ -2019,6 +2019,35 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分**：第三方的「实测」不能直接当事实引用——它的版本、规则集、样本都和你的不同，我这台机器上的结论就和它相反。以及：一条安全规则的价值不只在「能不能发现」，还在「发现后告诉你的东西对不对」。
 
+## 2026-12-12 「昨天成功今天崩」变的不是代码是路径：workspace 路径让 Chrome 回读 blob 失败并渲染进程崩溃
+
+**现象：** 2026-12-12 用 `moonpub xhs-publish <合规包> --note note-01 --execute` 真发，图片挂上后约 1 秒页面渲染进程崩溃，命令只报一句「上传图片后未进入图文编辑态」；`note-01.diag.json` 是 4 字节的 `null`、截图没生成。更糟的是崩溃之后 `page.url()` / `evaluate()` / `find_element()` **永不返回**，整条流程挂死，只能 `pkill`；因为挂死，事件日志也没落盘，第一现场什么都没留下。用户视角就是「昨天还成功发布了，今天崩了」。
+
+**根因：** 两个独立原因叠在一起，第二个把第一个的现场吃掉了。
+
+1. **崩溃本身是路径，不是代码退步。** CDP `DOM.setFileInputFiles` 传的是 workspace 里的原路径（`~/Code/Rust/moonpub/writing/...`）。图片**确实挂上了**（`files=1`），页面随后建 `blob:` URL，渲染进程回读该文件时拿不到 → `log.entryAdded Failed to load resource: net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE`（url = `blob:https://creator.xiaohongshu.com/6ffdb937-…`）→ `Inspector.targetCrashed`（上传后 1019ms）。对照实验钉死：同一张图放 workspace 崩，复制到 `~/Downloads` 正常、复制到 `/tmp` 正常。
+2. **挂死是没有超时。** 崩溃后 CDP 调用不返回也不报错，没有 timeout 就是永远等——所以 `dump` 没跑到、`diag.json` 是 `null`、事件日志没写。
+
+**为什么昨天行：** 昨天发的是 Obsidian 归档里的另一个合规包（note-01 18 张 / note-02 5 张），路径不在 workspace 内，Chrome 恰好能读到。今天换成 workspace 内的包，路径变了。两件事不矛盾：**变的是输入路径，不是实现退步**。同时也要说清另一面——昨天那次跑的是旧实现，那次成功本来就不能证明当前实现；「昨天成功」和「今天崩溃」是两个问题，不该合成一个。
+
+**修复：** 提交 `af00640`（只改 `src/xhs.rs`，464 插入 / 53 删除）：
+
+- `UploadStaging`：上传前把本篇图片复制到系统临时目录（`moonpub-xhs-upload-<pid>-<nanos>/NN-<原名>`），把**副本**路径喂给 CDP。暂存区必须**活到整篇发布结束**（`Drop` 才删）——页面会持续通过 blob URL 回读，上传完就删会在后面某一步重新变成「文件不可用」。复制失败直接报错，**不静默回退原路径**（那等于回到崩溃态）。
+- `CDP_CALL_TIMEOUT_MS = 5_000` + `cdp_with_timeout()`：所有 CDP 调用套超时，失联不再挂死。
+- `spawn_event_log()`：上传**之前**就订阅 `EventTargetCrashed` / `EventFrameNavigated` / `EventFrameDetached` / `EventExceptionThrown` / `EventEntryAdded`（先 `Log.enable`）；`wait_editor_ready()` 每 500ms 采样 `{t_ms,url,js_alive,editor_hit}`，**失联或超时时先 `write_watch()` 落盘再 dump**。
+- `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`：进到图文编辑态就停，不填不发——做路径对照实验时不必担心把笔记发出去。
+
+**防复发：** 6 个新单测：`upload_staging_copies_bytes_and_lives_until_drop`、`upload_staging_reports_missing_source_instead_of_falling_back`、`cdp_with_timeout_returns_none_when_the_call_never_returns`、`event_line_truncates_long_detail_but_keeps_label_and_stamp`、`file_inputs_js_is_read_only_and_reports_accept_and_files`、`stop_after_upload_switch_only_fires_on_an_explicit_truthy_value`。
+
+两条**没做到位**、下次必须提前处理的：
+
+- **失败现场会被下一轮覆盖。** `note-*.watch.json` / `immediate.json` 是固定文件名，成功那轮把崩溃那轮重写掉了（现在盘上是 `lost_at_ms: null`、`cdp_events: []`），崩溃时的 `cdp_events` 原文只剩会话记录。要复核失败现场，必须当场另存副本或把 JSON 抄进记录；靠「回头再来看」是拿不到的。
+- **证据 FRESH 期间不要动 `src/xhs*.rs`。** `xhs-evidence check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻把它变 STALE，而刷新只能靠再真发一次（不可逆的外部副作用）。所以「再顺手改一行」这件事本身有成本。
+
+**证据：** 崩溃现场（会话记录原文）：`log.entryAdded Failed to load resource: net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` + `targetCrashed`，上传后 1019ms；`note-01.diag.json` = `null`。成功现场：`note-01.immediate.json`（`accept=".jpg,.jpeg,.png,.webp"`、`marked=true`、`file_count=1`、`file_names=["00-01.jpg"]`——已是暂存副本名）、`note-01.watch.json`（`editor_hit=true` @655ms、`lost_at_ms=null`）、`note-01.uploaded.png`（进编辑态）、`note-01.png`（20:55:43「发布成功」）。判据：`./scripts/xhs-evidence.sh check --package writing/photos-2026-select/20250807/xhs` → **FRESH**（截图 20:55:43 ≥ 代码改动 20:54:52 `af00640`）；`published` → `PUBLISHED: note-01`；再跑一次被台账拦下且未打开发布页。证据目录 `writing/photos-2026-select/` 未提交（178M 照片 + `index.md` 的 alt 含 GPS 坐标），只能在本地复核。
+
+**文章角度：** 「昨天成功今天崩」最容易被归因为代码退步，实际变的可能只是输入路径——所以对照实验（同一张图换三个目录）比读 diff 更快定位。另一层：「崩溃后不返回也不报错」这种失败形态，没有超时就会把唯一的现场证据一起吃掉——诊断能力也是可靠性的一部分，不是可选的日志级别。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
