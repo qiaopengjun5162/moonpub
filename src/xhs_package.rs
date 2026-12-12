@@ -522,28 +522,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
 
     let src = fs::canonicalize(&opts.src)
         .map_err(|e| format!("找不到来源目录 {}：{e}", opts.src.display()))?;
-    let assets = src.join("assets");
-    if !assets.is_dir() {
-        return Err(format!("找不到 assets 目录：{}", assets.display()));
-    }
-    let mut sources: Vec<PathBuf> = fs::read_dir(&assets)
-        .map_err(|e| format!("读取 assets 失败：{e}"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| IMG_EXT.contains(&format!(".{}", x.to_lowercase()).as_str()))
-        })
-        .collect();
-    sources.sort(); // 与 Python 按文件名排序一致，分篇与命名确定
-    if sources.is_empty() {
-        return Err(format!(
-            "assets 里没有可用图片（{}）：{}",
-            IMG_EXT.join(", "),
-            assets.display()
-        ));
-    }
+    let sources = collect_sources(&src)?;
     let input_formats: Vec<String> = {
         let mut set = BTreeSet::new();
         for p in &sources {
@@ -711,9 +690,12 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     }
 
     let overall = notes.iter().all(|n| n["passed"].as_bool() == Some(true));
+    let fingerprint = source_fingerprint(&src, opts.article.as_deref())?;
     let compliance = json!({
         "built_at": iso_now(),
         "source_archive": src.display().to_string(),
+        "source_article": opts.article,
+        "source_fingerprint": fingerprint,
         "source_image_count": sources.len(),
         "source_input_formats": input_formats,
         "transcoded_to_jpeg": input_formats.iter()
@@ -755,6 +737,66 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     );
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
     Ok(compliance)
+}
+
+/// 列出归档里参与打包的源图片（已排序）。
+///
+/// 打包与指纹复核共用这一份枚举：两处各写一遍过滤规则，迟早会在「加一种输入格式」
+/// 时只改一处，指纹就会对一个根本没变的源报「变过」。
+fn collect_sources(src: &Path) -> Result<Vec<PathBuf>, String> {
+    let assets = src.join("assets");
+    if !assets.is_dir() {
+        return Err(format!("找不到 assets 目录：{}", assets.display()));
+    }
+    let mut sources: Vec<PathBuf> = fs::read_dir(&assets)
+        .map_err(|e| format!("读取 assets 失败：{e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| IMG_EXT.contains(&format!(".{}", x.to_lowercase()).as_str()))
+        })
+        .collect();
+    sources.sort(); // 与 Python 按文件名排序一致，分篇与命名确定
+    if sources.is_empty() {
+        return Err(format!(
+            "assets 里没有可用图片（{}）：{}",
+            IMG_EXT.join(", "),
+            assets.display()
+        ));
+    }
+    Ok(sources)
+}
+
+/// 源内容指纹：`--article` 指定的那份 md（没有就是空）+ `assets/` 里每张图的
+/// 「文件名 + 字节数 + 内容」。
+///
+/// 每一段都先写长度再写内容：否则 `("ab", "c")` 与 `("a", "bc")` 会算出同一个哈希，
+/// 源改过却判成没改。`xhs-publish` 预检时重算它并与 `compliance.json` 里记的比对，
+/// 不一致说明源在打包之后变过（返工、换图、改图注），那份包只对打包那一刻的源成立。
+pub(crate) fn source_fingerprint(src: &Path, article: Option<&str>) -> Result<String, String> {
+    let sources = collect_sources(src)?;
+    let mut hasher = blake3::Hasher::new();
+    let article_name = article.unwrap_or("");
+    let article_bytes = match article {
+        Some(name) => fs::read(src.join(name)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    hasher.update(&(article_name.len() as u64).to_le_bytes());
+    hasher.update(article_name.as_bytes());
+    hasher.update(&(article_bytes.len() as u64).to_le_bytes());
+    hasher.update(&article_bytes);
+    hasher.update(&(sources.len() as u64).to_le_bytes());
+    for path in &sources {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let bytes = fs::read(path).map_err(|e| format!("读 {} 失败：{e}", path.display()))?;
+        hasher.update(&(name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 #[cfg(test)]
@@ -944,6 +986,149 @@ mod tests {
         let report = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
         assert!(report.passed, "preflight 应放行 Rust 打的包");
         assert_eq!(report.notes[0].image_count, 2);
+    }
+
+    /// 源指纹必须「源不变则不变、源一变就变」：发布端靠它判断旧包还能不能用。
+    #[test]
+    fn source_fingerprint_changes_only_when_the_source_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            2,
+        );
+        let before = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        assert_eq!(
+            before,
+            source_fingerprint(dir.path(), Some("index.md")).unwrap(),
+            "同一个源重算必须一致，指纹里不能有时间戳之类的噪声"
+        );
+
+        // 换图内容（文件名不变）：只按「文件名 + 字节数」的指纹在重新压缩后可能漏掉，
+        // 内容哈希不会。
+        DynamicImage::new_rgb8(99, 30)
+            .write_to(
+                &mut fs::File::create(dir.path().join("assets/0001.png")).unwrap(),
+                ImageFormat::Png,
+            )
+            .unwrap();
+        let after_image = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        assert_ne!(before, after_image, "换图内容后指纹必须变");
+
+        // 改图注：图注决定正文事实，同样是源的一部分。
+        fs::write(
+            dir.path().join("index.md"),
+            "![文件时间（非拍摄时间） 2025-08-08 15:19:31](0001.png)\n",
+        )
+        .unwrap();
+        let after_md = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        assert_ne!(after_image, after_md, "改图注后指纹必须变");
+
+        // 增一张图也要变。
+        DynamicImage::new_rgb8(50, 30)
+            .write_to(
+                &mut fs::File::create(dir.path().join("assets/0003.png")).unwrap(),
+                ImageFormat::Png,
+            )
+            .unwrap();
+        assert_ne!(
+            after_md,
+            source_fingerprint(dir.path(), Some("index.md")).unwrap(),
+            "增图后指纹必须变"
+        );
+    }
+
+    /// 返工之后旧包必须作废：`overall_passed` 只对打包那一刻的源成立。
+    #[test]
+    fn plan_package_rejects_a_package_whose_source_changed_after_packaging() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            2,
+        );
+        let out = dir.path().join("out");
+        build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: None,
+            tags: Some("夜拍|星空".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap();
+
+        // 源没变：放行，且不留警告。
+        let fresh = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
+        assert!(fresh.passed);
+        assert!(fresh.warnings.is_empty(), "{:?}", fresh.warnings);
+
+        // 返工：换掉一张源图。
+        DynamicImage::new_rgb8(99, 30)
+            .write_to(
+                &mut fs::File::create(dir.path().join("assets/0001.png")).unwrap(),
+                ImageFormat::Png,
+            )
+            .unwrap();
+        let err = crate::xhs::plan_package(&out, Some("note-01"), false)
+            .expect_err("源变了，旧包必须被拒");
+        assert!(err.contains("源内容在打包之后变过"), "{err}");
+    }
+
+    /// 复核不了（源目录没了 / 老包没记指纹）不能变成硬拦：按原包继续，但必须留警告
+    /// —— 静默跳过等于守卫悄悄失效。
+    #[test]
+    fn plan_package_warns_when_the_source_cannot_be_rechecked() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
+            1,
+        );
+        let out = dir.path().join("out");
+        build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: None,
+            tags: Some("夜拍|星空".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap();
+
+        // 源目录里的 assets 没了：复核不了 → 警告 + 放行。
+        fs::remove_dir_all(dir.path().join("assets")).unwrap();
+        let report = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
+        assert!(report.passed);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("无法复核源指纹")),
+            "{:?}",
+            report.warnings
+        );
+
+        // 老包没有 source_fingerprint：同样只警告。
+        let compliance_path = out.join("compliance.json");
+        let mut comp: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&compliance_path).unwrap()).unwrap();
+        comp.as_object_mut().unwrap().remove("source_fingerprint");
+        fs::write(&compliance_path, comp.to_string()).unwrap();
+        let report = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("没有 source_fingerprint")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]

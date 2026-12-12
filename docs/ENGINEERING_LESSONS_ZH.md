@@ -2116,6 +2116,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 钩子报「文件被改过」时，先看它改了什么再决定还原还是接受 —— 自动改写可能把一个真实接口的参数名改成错值，而这种错误不会有任何测试变红（`on` 一样能发出请求，只是参数名错了）。两三个字母的短标识符与故意拼错的测试输入是这类钩子的高危区。
 
+## 2026-12-13 合规包不记源内容：源改过之后旧包照样能发
+
+**现象：** 返工时换了一张图、改了一句图注，`moonpub xhs-publish <旧包>` 的预检依旧全绿、依旧能发。`compliance.json` 里的 `overall_passed=true` 看上去像「这份内容合规」，实际它只对打包那一刻的源成立，而包里没有任何东西记录「源是什么」。
+
+**根因：** 打包只把 `source_archive`（路径）和 `source_image_count`（张数）写进 `compliance.json`，不记内容；预检读的是包内 `note-*/images/*.jpg`（已转码），与源目录完全解耦。路径没变、张数没变而内容变了（重新压缩、换图、改图注）时，两条线索都看不出来 —— 记路径不等于记内容。
+
+**修复：** 新增 `xhs_package::source_fingerprint`（长度前缀 + blake3，覆盖 `--article` 指定的 md 与 `assets/` 每张图的文件名 / 字节数 / 内容；长度前缀是为了避免 `("ab","c")` 与 `("a","bc")` 算出同一个哈希）。打包与复核共用同一份 `collect_sources`，不在两处各写一套过滤规则。`compliance.json` 加 `source_article` / `source_fingerprint`；`plan_package` 开头发起复核：指纹不符硬拦并打印新旧指纹，复核不了（源目录已删、旧包没记指纹）只警告放行，警告进 `XhsReport.warnings` 并在文本报告里逐条打印 —— 只放在 `--json` 里等于静默。
+
+**防复发：** 三条测试：`source_fingerprint_changes_only_when_the_source_changes`、`plan_package_rejects_a_package_whose_source_changed_after_packaging`、`plan_package_warns_when_the_source_cannot_be_rechecked`（删 assets / 删 `source_fingerprint` 两种复核不了的情形都必须留下警告）。受控变异（把指纹比较改成永假）→ 拒绝测试变红，还原后全绿。
+
+**证据：** 2026-12-13 真机 dry run 四条路径：源未变 → 预检通过无警告；源图追加 1 字节 → `源内容在打包之后变过（…）：指纹 a1f134e4… → 931d850a…`；源目录删掉 → `⚠ 无法复核源指纹（找不到 assets 目录…），按原包继续发布`；旧包 `output/20220131-chuxi/xhs-final`（无 `source_fingerprint`）→ `⚠ compliance.json 没有 source_fingerprint（旧版本打的包）`。`cargo nextest run --all-features` → **1677 passed / 1 skipped**；fmt / 严格 Clippy 全清。
+
+**可迁移的部分：** 「校验通过」与「被校验的对象没变过」是两件事。硬拦与软警告的分界是能不能复核：能复核就必须拦，复核不了只能警告 —— 但警告必须出现在人看得见的地方，否则守卫等于悄悄失效。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
