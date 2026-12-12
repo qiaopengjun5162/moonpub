@@ -2,6 +2,23 @@
 
 All notable changes to MoonPub.
 
+## [0.4.45](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.44...v0.4.45) (2026-12-12)
+
+
+### Features
+
+* native Rust photo/xhs packaging and gate checkers ([#318](https://github.com/qiaopengjun5162/moonpub/issues/318)) ([070a10e](https://github.com/qiaopengjun5162/moonpub/commit/070a10e854d3a7f84b66e58028c3dbe41fa35697))
+
+
+### Bug Fixes
+
+* **radar:** dedupe trend samples at the single read entry ([#317](https://github.com/qiaopengjun5162/moonpub/issues/317)) ([7a67321](https://github.com/qiaopengjun5162/moonpub/commit/7a67321aa4bd65c3783e0d9bbaf7daeb26ab495c))
+
+
+### Refactoring
+
+* **yaml:** consolidate three frontmatter escapers into one authority ([#313](https://github.com/qiaopengjun5162/moonpub/issues/313)) ([ac28ae9](https://github.com/qiaopengjun5162/moonpub/commit/ac28ae91be31c51f69e4d3fc6f9facafa0f5a9f5))
+
 ## [0.4.44](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.43...v0.4.44) (2026-12-11)
 
 
