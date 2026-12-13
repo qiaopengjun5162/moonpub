@@ -6,6 +6,7 @@ use crate::{
     error::AppError,
 };
 
+use super::topic::{Confidence, CostGuard, Evidence, TopicCandidate, TopicReceipt};
 use super::{TrendSample, load_all_samples, trend_store_path};
 
 /// Suggest titles whose every hook comes from the article itself.
@@ -49,44 +50,49 @@ pub fn suggest_titles(
     output.push('\n');
     output.push_str("────────────────────────────────────────\n\n");
 
+    // ── 四类钩子逐条过证据守卫 ──
+    // 每处钩子先转成带出处的 TopicCandidate，再经 TopicReceipt::from_candidates
+    // 才能进入输出。守卫是唯一入口：出处为空的钩子在结构上到不了读者眼前。
+    // 这与 topic.rs 的契约同源——将来新增钩子（含模型生成的）也必须走同一道门。
+    let number_hook = grounded_hook("body-number", extract_real_numbers(body).into_iter().next());
+    let contrast_hook = grounded_hook("body-contrast", extract_contrast_claim(body));
+    let scene_hook = grounded_hook("body-scene", extract_scene_line(body));
+    let h2_hook = grounded_hook("body-h2", extract_h2_topic(body));
+
     // ── 钩子 1：正文里真实出现的数字 ──
     output.push_str("▎数字钩（只取正文里真实出现的数字）\n");
-    let numbers = extract_real_numbers(body);
-    if let Some((num, source)) = numbers.first() {
-        output.push_str(&format!("  正文里信息量最大的数字：{num}\n"));
-        output.push_str(&format!("  ↳ 出处：{source}\n\n"));
+    if let Some(c) = &number_hook {
+        output.push_str(&format!("  正文里信息量最大的数字：{}\n", c.hook));
+        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
     } else {
         output.push_str("  （正文没有可引用的数字，跳过这一条）\n\n");
     }
 
     // ── 钩子 2：正文里的反差句 ──
     output.push_str("▎反差钩（正文原句，不造「这不是 X 而是 Y」的壳）\n");
-    match extract_contrast_claim(body) {
-        Some((claim, source)) => {
-            output.push_str(&format!("  {claim}\n"));
-            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
-        }
-        None => output.push_str("  （正文没有反差句，跳过这一条）\n\n"),
+    if let Some(c) = &contrast_hook {
+        output.push_str(&format!("  {}\n", c.hook));
+        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+    } else {
+        output.push_str("  （正文没有反差句，跳过这一条）\n\n");
     }
 
     // ── 钩子 3：正文里的具体场景 ──
     output.push_str("▎场景钩（正文里「我」真实做过的一件事）\n");
-    match extract_scene_line(body) {
-        Some((scene, source)) => {
-            output.push_str(&format!("  {scene}\n"));
-            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
-        }
-        None => output.push_str("  （正文没有具体场景，跳过这一条）\n\n"),
+    if let Some(c) = &scene_hook {
+        output.push_str(&format!("  {}\n", c.hook));
+        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+    } else {
+        output.push_str("  （正文没有具体场景，跳过这一条）\n\n");
     }
 
     // ── 钩子 4：小标题里的具体对象 ──
     output.push_str("▎对象钩（来自小标题 + 它后面的第一句）\n");
-    match extract_h2_topic(body) {
-        Some((topic, source)) => {
-            output.push_str(&format!("  {topic}\n"));
-            output.push_str(&format!("  ↳ 出处：{source}\n\n"));
-        }
-        None => output.push_str("  （正文没有小标题，跳过这一条）\n\n"),
+    if let Some(c) = &h2_hook {
+        output.push_str(&format!("  {}\n", c.hook));
+        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+    } else {
+        output.push_str("  （正文没有小标题，跳过这一条）\n\n");
     }
 
     // ── 当前标题体检：把「假」和「空」当场指出来 ──
@@ -99,6 +105,21 @@ pub fn suggest_titles(
         for note in &notes {
             output.push_str(&format!("  ! {note}\n"));
         }
+    }
+    output.push('\n');
+
+    // ── 证据链自检：消费 TopicReceipt 的 detail，让守卫结论对人可见 ──
+    let all_hooks: Vec<TopicCandidate> = [number_hook, contrast_hook, scene_hook, h2_hook]
+        .into_iter()
+        .flatten()
+        .collect();
+    let receipt = TopicReceipt::from_candidates(all_hooks, CostGuard::free());
+    output.push_str("────────────────────────────────────────\n");
+    output.push_str("证据链自检\n");
+    let mark = if receipt.is_ok() { "✓" } else { "!" };
+    output.push_str(&format!("  {mark} {}\n", receipt.detail));
+    if let Some(skipped) = &receipt.skipped {
+        output.push_str(&format!("  ! 跳过原因：{skipped:?}\n"));
     }
     output.push('\n');
 
@@ -116,6 +137,24 @@ pub fn suggest_titles(
     }
 
     Ok(output.trim_end().to_owned())
+}
+
+/// 把一处钩子（文案 + 出处）转成带证据的候选，经守卫后才允许进入输出。
+///
+/// 这是输入侧契约接入现有 `suggest` 链路的接缝：`Evidence` 的 `quote` 是原文片段、
+/// `ref_id` 是人能照着定位的出处；出处为空的钩子在这里被 `TopicReceipt` 剔除。
+/// `confidence` 由 `from_counts` 从程序计数构造——这里每处钩子取 1/1（找到即计 1），
+/// 不是模型自评。将来若换成模型生成的钩子，同样走这道门，无法绕过。
+fn grounded_hook(source: &'static str, raw: Option<(String, String)>) -> Option<TopicCandidate> {
+    let (claim, origin) = raw?;
+    let candidate = TopicCandidate::new(
+        claim.clone(),
+        claim.clone(),
+        vec![Evidence::new(source, origin, claim)],
+        Confidence::from_counts(1, 1),
+    );
+    let receipt = TopicReceipt::from_candidates(vec![candidate], CostGuard::free());
+    receipt.candidates.into_iter().next()
 }
 
 /// Pull out numbers that actually appear in the body, together with the unit
@@ -455,6 +494,33 @@ fn first_paragraph_hook(body: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── grounded_hook：出处空白的钩子进不了输出 ──
+    #[test]
+    fn grounded_hook_keeps_hook_with_real_origin() {
+        let c = grounded_hook(
+            "body-number",
+            Some(("45 条结论".to_owned(), "正文第 3 行".to_owned())),
+        )
+        .expect("有真实出处的钩子应保留");
+        assert_eq!(c.hook, "45 条结论");
+        assert_eq!(c.evidence[0].ref_id, "正文第 3 行");
+    }
+
+    #[test]
+    fn grounded_hook_drops_hook_with_blank_origin() {
+        // 出处是空白：Evidence 不 grounded → TopicReceipt 剔除 → 无候选
+        let c = grounded_hook(
+            "body-number",
+            Some(("编造的钩子".to_owned(), "   ".to_owned())),
+        );
+        assert!(c.is_none(), "空白出处的钩子不得进入输出");
+    }
+
+    #[test]
+    fn grounded_hook_drops_absent_hook() {
+        assert!(grounded_hook("body-scene", None).is_none());
+    }
 
     // ── 新标题规则：钩子必须来自正文，不许编数字、不许套空壳 ──
 

@@ -337,6 +337,30 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
             }
         });
 
+        // AI 腔调提醒：把提示词里「少用长句」「别套 不是…而是…」这类拉不住模型的软约束，
+        // 下沉成可解释的程序扫描（判据来自 Oil 的 AI 视频工作流与 story-studio 的
+        // 事实优先规则，Rust 自写，未搬代码）。和 copy_risk 一样 warn 不硬拦——正文里的
+        // 强转折、长句、数字在人写的文章里都合法，硬拦只会把门禁变成噪音。
+        let flavor_report = crate::ai_flavor::scan_markdown(&md);
+        checks.push(if flavor_report.is_clean() {
+            PreflightCheck {
+                id: "ai_flavor",
+                status: "pass",
+                message: "no repeated cliche patterns, dense long sentences, or unsupported precise numbers"
+                    .to_owned(),
+            }
+        } else {
+            PreflightCheck {
+                id: "ai_flavor",
+                status: "warn",
+                message: format!(
+                    "AI-like writing patterns found: {} [kinds: {}] — a readability reminder, not a block; rewrite or confirm the context",
+                    flavor_report.summary(),
+                    flavor_report.kind_ids().join(", ")
+                ),
+            }
+        });
+
         // `cover_style` 写错会被 `cover` / `ship` 硬失败（2026-08-25 D19 事故模式：
         // 名字不存在 → 静默回退 editorial → 暖米褐封面发出去）。这里提前一步拦住，
         // 让人在还有时间改的时候看到，而不是等到推送那一刻报错。
@@ -1019,6 +1043,42 @@ mod tests {
                 .iter()
                 .any(|c| c.id == "copy_risk" && c.status == "fail"),
             "copy_risk must never fail the gate"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_warns_on_ai_flavor_without_blocking() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-ai-flavor")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 一个普通的标题\ndigest: 摘要\n---\n\n这不是运气，而是长期积累。\n那也不是偶然，而是必然。\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let flavor = report
+            .checks
+            .iter()
+            .find(|check| check.id == "ai_flavor")
+            .expect("ai_flavor check must exist");
+        assert_eq!(flavor.status, "warn", "{}", flavor.message);
+        assert!(
+            flavor.message.contains("cliche@body:L2"),
+            "{}",
+            flavor.message
+        );
+        assert!(flavor.message.contains("kinds:"), "{}", flavor.message);
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|c| c.id == "ai_flavor" && c.status == "fail"),
+            "ai_flavor must never fail the gate"
         );
 
         std::fs::remove_dir_all(root)?;

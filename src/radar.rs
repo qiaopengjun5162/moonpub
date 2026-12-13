@@ -10,6 +10,8 @@ mod import;
 mod scrape;
 mod store;
 mod suggest;
+mod topic;
+mod transcript;
 mod velocity;
 pub use analyze::analyze_article;
 pub(crate) use cli::parse_radar_command;
