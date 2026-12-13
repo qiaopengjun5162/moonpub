@@ -494,6 +494,8 @@ retry cannot duplicate them and engagement data is never silently dropped.
 | `aihot` | `https://aihot.news/` | ranking list | fixed URL |
 | `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
 | `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
+| `v2ex` | `https://www.v2ex.com/index.xml` | Atom feed | parsed by the existing feed path, no dedicated code; titles carry a `[node]` prefix and keep the source's own spacing |
+| `github-search` / `gh-search` | GitHub repository search API | keyword search | dedicated JSON parser; titles are `owner/repo`, stars and language go into `source`, never `likes`; `per_page=30` is the single-page cap |
 
 List-style platforms have no keyword search page and their URL is fixed: `--keyword` is still
 required, but it only labels the samples written to `trends.jsonl` (`radar analyze` / `suggest`
@@ -504,9 +506,29 @@ of guessing a platform name.
 each, all real titles (`aihot` trending headlines, `github-trending` `owner / repo` pairs,
 `google-trends` daily search terms). `youtube` was verified with the real binary on 2026-12-13:
 `rust cli` returned 5 samples and `小红书运营` returned 3, all real search-result titles, each with a
-`videoId` link, channel name and view count. It is the **only** registered platform that needs a
-dedicated parser — the results page is client-rendered, so the generic tag heuristics only pick up
-footer copy (measured: "YouTube 的运作方式").
+`videoId` link, channel name and view count. `v2ex` and `github-search` were verified with the real
+binary on 2026-12-13 as well (curl backend): 8 samples each, all real entries — `v2ex` returns post
+titles with a `[node]` prefix, `github-search` returns `owner/repo` plus the repository link, the
+owner and the stars/language in `source` (`likes` / `collects` / `comments` stay null).
+
+Two registered platforms need a dedicated parser: `youtube` (the results page is client-rendered, so
+the generic tag heuristics only pick up footer copy — measured: "YouTube 的运作方式") and
+`github-search` (the response is JSON, which the tag heuristics cannot read; a parse failure returns
+nothing and deliberately does **not** fall back to the generic heuristics, otherwise the copy inside
+a rate-limit error body would be stored as titles). `v2ex` needs no new parser: its Atom entries live
+in `<entry>` blocks, which the existing feed path already handles.
+
+`v2ex` and `github-search` do not carry HTML (Atom / JSON), so they always fetch the raw body with
+curl and never go through `playwright-cli`: a snapshot is an accessibility tree, JSON parsing fails
+outright and feed markers (`<feed` / `<entry>`) never appear in it, which silently yields zero
+samples — and a snapshot exposes no HTTP status, so the caller cannot even tell it was blocked. That
+reasoning is derived from the shape of a snapshot; this machine has no `playwright-cli`, so the
+consequence of *not* forcing curl on a machine that has one is unmeasured.
+
+`github-search` is rate-limited to 10 requests per minute without authentication, so a 403 usually
+means rate limiting (the error body is JSON, parsing fails, and the zero-sample message still
+reports the HTTP status); `per_page=30` is the single-page cap, so a larger `--count` cannot return
+more — pass `--url` when you need more.
 
 Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):
@@ -521,6 +543,9 @@ registered (with the HTTP status and HTML structure measured on 2026-12-13):
 - TikTok Creative Center: 200, extraction yields navigation and advertiser names
 - Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently. A real browser does not get past it either (measured 2026-12-13, Chrome 158 headless with a throwaway profile): `www.reddit.com` serves a "Reddit - Prove your humanity" captcha page, while `old.reddit.com` and the `.json` endpoint still serve the same `theme-beta` network-security page — all three yield zero real entries
 - X search page: 200 but only ~31.9 KB of client-rendered shell with zero tweets; needs a logged-in session plus a real browser
+- V2EX hot page (`?tab=hot`): 200 with 31 `item_title` and 31 `topic-link` elements, but the generic `<a>` heuristic mixes node names and usernames into 30 samples (measured: `Python`, `iPhone`, `全球工单系统`, `创建一个新节点`, `程沛权 - 养了三只猫`) — it would need a dedicated selector, so only the front-page Atom is registered
+- GitHub search page (`github.com/search?q=…&type=repositories`): 200, extraction yields `Filter by`, `45.7k results`, `Sponsor open source projects you depend on`, `Languages` and `Advanced` mixed with 3 real repos; search goes through the API instead (`github-search`)
+- Xueqiu: the front page returns 200 but all 3 extracted titles are UI copy; the hot-stock endpoint `stock.xueqiu.com/v5/stock/hot_stock/list.json` returns 400
 
 Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a
 zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (HTTP 403)` plus

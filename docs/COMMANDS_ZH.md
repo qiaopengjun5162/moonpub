@@ -405,6 +405,8 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 | `aihot` | `https://aihot.news/` | 榜单 | URL 固定 |
 | `github-trending` / `github` | `https://github.com/trending` | 榜单 | 标题形如 `owner / repo` |
 | `google-trends` / `gtrends` | 每日热搜 RSS | RSS | 默认 `geo=US`；`geo=CN` 返回 400，换地区用 `--url` |
+| `v2ex` | `https://www.v2ex.com/index.xml` | Atom feed | 走现有 feed 解析，零专用代码；标题带 `[节点]` 前缀，源站标题里的空格原样保留 |
+| `github-search` / `gh-search` | GitHub 仓库搜索 API | 关键词搜索 | JSON 专用解析；标题是 `owner/repo`，星标与语言进 `source` 不进 `likes`；`per_page=30` 单页上限 |
 
 榜单型平台没有关键词搜索页，URL 固定：`--keyword` 仍是必填参数，但只作为样本标签写进
 `trends.jsonl`（`radar analyze` / `suggest` 按它分组）。未登记的平台名会落到搜狗兜底 URL，
@@ -413,8 +415,23 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 `aihot` / `github-trending` / `google-trends` 三个平台都用真实二进制验过：各抓 8 条，全部是
 真实标题（`aihot` 是热点标题、`github-trending` 是 `owner / repo`、`google-trends` 是每日
 热搜词）。`youtube` 用真实二进制验过（2026-12-13）：`rust cli` 抓 5 条、`小红书运营` 抓 3 条，
-全部是真实搜索结果标题，每条带 `videoId` 链接、频道名与播放量。它是**唯一**需要专用解析的已登记
-平台——搜索结果页是客户端渲染的，通用标签启发式只会抽到页脚文案（实测抽到「YouTube 的运作方式」）。
+全部是真实搜索结果标题，每条带 `videoId` 链接、频道名与播放量。`v2ex` 与 `github-search` 也在
+2026-12-13 用真实二进制验过（curl 后端）：各抓 8 条，全部是真实条目——`v2ex` 是带 `[节点]` 前缀的
+帖子标题，`github-search` 是 `owner/repo` 加仓库链接、作者与 `source` 里的星标和语言
+（`likes` / `collects` / `comments` 全为 null）。
+
+需要专用解析的已登记平台有两个：`youtube`（搜索结果页是客户端渲染的，通用标签启发式只会抽到
+页脚文案，实测抽到「YouTube 的运作方式」）与 `github-search`（响应是 JSON，标签启发式读不了；
+解析失败一律回空，**不**回落通用启发式，否则限流错误体里的文案会被当成标题写进
+`trends.jsonl`）。`v2ex` 不需要新解析器：Atom 条目在 `<entry>` 里，现有 feed 解析直接可用。
+
+`v2ex` 与 `github-search` 的载荷不是 HTML（Atom / JSON），固定走 curl 拿原始响应体，不走
+`playwright-cli`：snapshot 是无障碍树，JSON 解析会直接失败、feed 标记（`<feed` / `<entry>`）
+也不会出现在里面，于是静默抽到 0 条，而且 snapshot 没有 HTTP 状态码，用户连「被拦住了」都看不到。
+这条判断是按 snapshot 的形状推出来的，本机没有 `playwright-cli`，「装了却不强制 curl」的后果未实测。
+
+`github-search` 未认证限流 10 次/分钟，403 多半是限流（错误体是 JSON，解析失败回空，0 样本消息会
+带出 HTTP 状态）；`per_page=30` 是单页上限，`--count` 更大时拿不到更多，需要更多用 `--url`。
 
 实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：
@@ -429,6 +446,9 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 - TikTok Creative Center：200，抽到的是导航与广告主名
 - Reddit（`/r/<sub>/hot.json`）：200 但是「You've been blocked by network security」拦截页，带浏览器 UA 变 403。这是**出口 IP 被拦**，换出口结论可能不同。真实浏览器同样过不去（2026-12-13 实测，Chrome 158 headless + 一次性 profile）：`www.reddit.com` 给的是「Reddit - Prove your humanity」人机验证页，`old.reddit.com` 与 `.json` 端点仍是同一份 `theme-beta` network security 拦截页，三者真实条目都是 0
 - X 搜索页：200 但只有约 31.9 KB 的前端渲染空壳，零推文；需要登录态 + 真实浏览器
+- V2EX 热门页（`?tab=hot`）：200，页内有 31 个 `item_title` 与 31 个 `topic-link`，但通用 `<a>` 启发式抽 30 条会混进节点名与用户名（实测 `Python` / `iPhone` / `全球工单系统` / `创建一个新节点` / `程沛权 - 养了三只猫`）——要接得先写专用选择器，所以只登记了首页 Atom
+- GitHub 搜索页（`github.com/search?q=…&type=repositories`）：200，抽到 `Filter by` / `45.7k results` / `Sponsor open source projects you depend on` / `Languages` / `Advanced` 混 3 个真 repo；搜索改走 API（`github-search`）
+- 雪球：首页 200 但抽出的 3 条全是 UI 文案；热帖接口 `stock.xueqiu.com/v5/stock/hot_stock/list.json` 返回 400
 
 注意：`scrape` 遇到 403 或反爬挑战页**不会报错**（curl 退出码仍是 0），但 0 样本时会把 HTTP 状态码
 带出来：`scraped 0 samples from <url> (HTTP 403)` + `note: HTTP 403 通常是被反爬或挑战页拦住，不等于
