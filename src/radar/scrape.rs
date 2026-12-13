@@ -15,14 +15,13 @@ pub fn scrape_radar(
     count: usize,
     custom_url: Option<&str>,
 ) -> Result<String, AppError> {
-    scrape_radar_with_fetch(
-        articles_dir,
-        platform,
-        keyword,
-        count,
-        custom_url,
-        fetch_page_with_status,
-    )
+    // feed / JSON 平台的载荷不是 HTML，必须拿原始响应体（见 `requires_raw_body`）。
+    let fetch: fn(&str) -> Result<Fetched, AppError> = if requires_raw_body(platform) {
+        fetch_with_curl
+    } else {
+        fetch_page_with_status
+    };
+    scrape_radar_with_fetch(articles_dir, platform, keyword, count, custom_url, fetch)
 }
 
 /// [`scrape_radar`] with the page fetch injected.
@@ -80,6 +79,17 @@ pub(crate) fn default_search_url(platform: &str, keyword: &str) -> String {
         // 由 `extract_youtube_samples` 专用解析（通用标签启发式只会抽到页脚文案）。
         p if is_youtube_platform(p) => {
             format!("https://www.youtube.com/results?search_query={encoded}")
+        }
+        // V2EX 首页 Atom：真实条目在 `<entry>` 里，现有 `extract_from_feed` 直接可用，
+        // 不需要新解析器。热门页 `?tab=hot` 实测不接：通用 `<a>` 启发式会把节点名与
+        // 用户名当成标题（实测混入 `Python` / `全球工单系统` / `创建一个新节点`）。
+        p if is_v2ex_platform(p) => "https://www.v2ex.com/index.xml".to_owned(),
+        // GitHub 关键词搜索走 API：搜索结果页的 HTML 实测只会抽到 `Filter by` /
+        // `45.7k results` / `Sponsor open source projects you depend on` 这类 UI 文案，
+        // JSON 又不是标签启发式能读的。`per_page=30` 是单页上限，`--count` 更大时
+        // 拿不到更多，需要更多用 `--url`。
+        p if is_github_search_platform(p) => {
+            format!("https://api.github.com/search/repositories?q={encoded}&per_page=30")
         }
         // 榜单型来源没有关键词搜索页：URL 固定，`--keyword` 只作为样本标签写进
         // trends.jsonl（analyze / suggest 按它分组）。每个平台接入前都用真实二进制
@@ -236,6 +246,10 @@ pub(crate) fn extract_samples(
     if is_youtube_platform(platform) {
         return extract_youtube_samples(raw, platform, keyword, limit);
     }
+    // GitHub 搜索结果是 JSON，同样不能交给标签启发式。
+    if is_github_search_platform(platform) {
+        return extract_github_search_samples(raw, platform, keyword, limit);
+    }
 
     let mut samples = Vec::new();
 
@@ -277,6 +291,33 @@ const YOUTUBE_ALIASES: [&str; 3] = ["youtube", "yt", "油管"];
 
 fn is_youtube_platform(platform: &str) -> bool {
     YOUTUBE_ALIASES.contains(&platform)
+}
+
+/// GitHub 关键词搜索平台别名。`default_search_url` 与 `extract_samples` 共用这一份
+/// 判断，避免「URL 认这个平台、抽取却不认」这种漂移。
+const GITHUB_SEARCH_ALIASES: [&str; 2] = ["github-search", "gh-search"];
+
+/// V2EX 平台别名。`default_search_url` 与 `requires_raw_body` 共用这一份判断。
+const V2EX_ALIASES: [&str; 1] = ["v2ex"];
+
+fn is_github_search_platform(platform: &str) -> bool {
+    GITHUB_SEARCH_ALIASES.contains(&platform)
+}
+
+fn is_v2ex_platform(platform: &str) -> bool {
+    V2EX_ALIASES.contains(&platform)
+}
+
+/// 载荷不是 HTML 的平台：必须拿原始响应体，不能走 playwright-cli 的 snapshot。
+///
+/// snapshot 是无障碍树：JSON 解析会直接失败，feed 标记（`<feed` / `<entry>`）也不会
+/// 出现在里面，于是静默抽到 0 条——而且 snapshot 没有 HTTP 状态码，用户连「被拦住
+/// 了」都看不到。`v2ex`（Atom）与 `github-search`（JSON）因此固定走 curl。
+///
+/// 未实测：这两条判断是按 snapshot 的形状推出来的，本机没有 playwright-cli，「装了
+/// playwright-cli 却不强制 curl」的后果也没有实测过。
+fn requires_raw_body(platform: &str) -> bool {
+    is_v2ex_platform(platform) || is_github_search_platform(platform)
 }
 
 /// 从 YouTube 搜索页内嵌的 `ytInitialData` 里抽真实搜索结果。
@@ -435,6 +476,86 @@ fn youtube_source(renderer: &serde_json::Value) -> String {
 fn is_youtube_title(text: &str) -> bool {
     let visible = text.chars().filter(|c| !c.is_whitespace()).count();
     visible >= 2 && !text.chars().any(is_private_use)
+}
+
+/// 从 GitHub 搜索 API 的 JSON 里抽仓库条目。
+///
+/// 搜索结果页的 HTML 实测只会抽到 `Filter by` / `45.7k results` 这类 UI 文案，JSON
+/// 又不是标签启发式能读的，所以这一路必须专用解析。解析失败一律回空：**不**回落
+/// 通用启发式，否则限流错误体里的文案会被当成标题写进 `trends.jsonl`。
+///
+/// star 数**不**写进 `likes`：它是仓库累计星标、不是单条内容的互动，混进
+/// `engagement_score` 会让 `analyze` / `suggest` 的排序整体失真（与 YouTube 播放量
+/// 同一处理）。星标与语言写进 `source`。
+fn extract_github_search_samples(
+    raw: &str,
+    platform: &str,
+    keyword: &str,
+    limit: usize,
+) -> Vec<TrendSample> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("items").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut samples = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for item in items {
+        if samples.len() >= limit {
+            break;
+        }
+        let Some(full_name) = item.get("full_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let title = normalize_whitespace(full_name);
+        if !is_github_repo_title(&title) || seen.contains(&title) {
+            continue;
+        }
+        seen.push(title.clone());
+        samples.push(TrendSample {
+            platform: platform.to_owned(),
+            keyword: keyword.to_owned(),
+            title,
+            url: item
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            author: item
+                .get("owner")
+                .and_then(|owner| owner.get("login"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            likes: None,
+            collects: None,
+            comments: None,
+            source: github_search_source(item),
+        });
+    }
+    samples
+}
+
+/// 星标与语言没有对应字段，放进 `source` 而不是 `likes`。
+fn github_search_source(item: &serde_json::Value) -> String {
+    let mut parts = vec!["github-search".to_owned()];
+    if let Some(stars) = item.get("stargazers_count").and_then(|v| v.as_u64()) {
+        parts.push(format!("★ {stars}"));
+    }
+    if let Some(language) = item.get("language").and_then(|v| v.as_str()) {
+        let language = normalize_whitespace(language);
+        if !language.is_empty() {
+            parts.push(language);
+        }
+    }
+    parts.join(" · ")
+}
+
+/// 仓库全名不套用 `is_good_title`：那份过滤是为网页导航文案写的，6 字符下限会误杀
+/// `go/go` 这类短仓库名。API 返回的 `full_name` 里不会有导航文案，只需要挡空值与
+/// 图标字体私有区码点。
+fn is_github_repo_title(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(is_private_use)
 }
 
 pub(crate) fn extract_from_snapshot(snapshot: &str) -> Vec<String> {
@@ -1350,6 +1471,153 @@ mod tests {
         assert_eq!(
             default_search_url("gtrends", "AI"),
             "https://trends.google.com/trending/rss?geo=US"
+        );
+        assert_eq!(
+            default_search_url("v2ex", "AI"),
+            "https://www.v2ex.com/index.xml"
+        );
+        assert_eq!(
+            default_search_url("github-search", "AI"),
+            "https://api.github.com/search/repositories?q=AI&per_page=30"
+        );
+    }
+
+    /// `github` 仍是 trending 榜单：新增的搜索别名不能把它挤掉，关键词也要真的编码。
+    #[test]
+    fn default_search_url_maps_github_search_aliases_without_hijacking_trending() {
+        for alias in ["github-search", "gh-search"] {
+            assert_eq!(
+                default_search_url(alias, "rust cli"),
+                "https://api.github.com/search/repositories?q=rust%20cli&per_page=30",
+                "platform = {alias}"
+            );
+        }
+        assert_eq!(
+            default_search_url("github", "rust cli"),
+            "https://github.com/trending"
+        );
+        assert_eq!(
+            default_search_url("v2ex", "rust cli"),
+            "https://www.v2ex.com/index.xml"
+        );
+    }
+
+    /// 载荷不是 HTML 的平台必须拿原始响应体；HTML 平台继续走 playwright-cli 优先。
+    /// `google-trends` 是既有 feed 平台，本轮没动它，所以两边都不列。
+    #[test]
+    fn requires_raw_body_covers_only_the_feed_and_json_platforms() {
+        for platform in ["v2ex", "github-search", "gh-search"] {
+            assert!(requires_raw_body(platform), "{platform}");
+        }
+        for platform in [
+            "wechat",
+            "xiaohongshu",
+            "youtube",
+            "aihot",
+            "github-trending",
+        ] {
+            assert!(!requires_raw_body(platform), "{platform}");
+        }
+    }
+
+    /// V2EX 首页 Atom 走现有 feed 解析：真实条目在 `<entry>` 里，频道级 `<title>`
+    /// 不是选题，过短的条目照样被 `is_good_title` 挡掉。
+    #[test]
+    fn extract_samples_reads_v2ex_atom_entries() {
+        let atom = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>V2EX</title>
+<entry><title>[分享创造] 厌倦了大型手势软件的厚重与误触</title></entry>
+<entry><title>[程序员] 有人试过用 Rust 写浏览器扩展吗</title></entry>
+<entry><title>短</title></entry>
+</feed>"#;
+
+        let samples = extract_samples(atom, "v2ex", "v2ex", 5);
+
+        assert_eq!(samples.len(), 2, "{samples:?}");
+        assert_eq!(
+            samples[0].title,
+            "[分享创造] 厌倦了大型手势软件的厚重与误触"
+        );
+        assert_eq!(samples[1].title, "[程序员] 有人试过用 Rust 写浏览器扩展吗");
+        assert!(
+            !samples.iter().any(|s| s.title == "V2EX"),
+            "频道级 title 不是选题: {samples:?}"
+        );
+        assert_eq!(samples[0].platform, "v2ex");
+        assert_eq!(samples[0].source, "scrape");
+    }
+
+    /// GitHub 搜索走 API：仓库全名、链接、作者各归各位，星标与语言进 `source`，
+    /// 重复与空全名跳过。
+    #[test]
+    fn extract_samples_reads_github_search_results_from_json() {
+        let raw = r#"{"total_count":6,"items":[
+{"full_name":"rust-lang/rust","html_url":"https://github.com/rust-lang/rust","owner":{"login":"rust-lang"},"stargazers_count":105000,"language":"Rust"},
+{"full_name":"  空白仓库名  ","html_url":"https://github.com/a/b","owner":{"login":"a"}},
+{"full_name":"rust-lang/rust","html_url":"https://github.com/rust-lang/rust"},
+{"full_name":"","html_url":"https://github.com/empty/empty"},
+{"full_name":"图标\ue9c0仓库","html_url":"https://github.com/icon/icon"},
+{"name":"没有 full_name 的条目"}
+]}"#;
+
+        let samples = extract_samples(raw, "github-search", "rust cli", 10);
+
+        assert_eq!(
+            samples.len(),
+            2,
+            "重复、空全名、图标字体都要跳过: {samples:?}"
+        );
+        assert_eq!(samples[0].title, "rust-lang/rust");
+        assert_eq!(
+            samples[0].url.as_deref(),
+            Some("https://github.com/rust-lang/rust")
+        );
+        assert_eq!(samples[0].author.as_deref(), Some("rust-lang"));
+        assert_eq!(samples[0].source, "github-search · ★ 105000 · Rust");
+        assert_eq!(samples[0].likes, None, "星标不是点赞，不能污染加权");
+        assert_eq!(samples[0].collects, None);
+        assert_eq!(samples[0].comments, None);
+        assert_eq!(samples[1].title, "空白仓库名");
+        assert_eq!(
+            samples[1].source, "github-search",
+            "缺星标与语言时只剩来源名"
+        );
+    }
+
+    /// `--count` 对专用解析同样生效；`gh-search` 别名与 `github-search` 走同一条路。
+    #[test]
+    fn extract_samples_respects_limit_for_github_search() {
+        let raw = r#"{"items":[
+{"full_name":"owner/one"},
+{"full_name":"owner/two"},
+{"full_name":"owner/three"}
+]}"#;
+
+        let one = extract_samples(raw, "github-search", "rust", 1);
+        assert_eq!(one.len(), 1, "limit=1 只留一条");
+        assert_eq!(one[0].title, "owner/one");
+
+        let all = extract_samples(raw, "gh-search", "rust", 10);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all[2].title, "owner/three");
+    }
+
+    /// 限流 / 错误体必须回空，不能回落到通用启发式把错误文案当成标题。
+    #[test]
+    fn extract_samples_returns_nothing_for_a_github_error_body() {
+        let rate_limited = r#"{"message":"API rate limit exceeded for 1.2.3.4.","documentation_url":"https://docs.github.com/rest/overview/rate-limits"}"#;
+        assert!(extract_samples(rate_limited, "github-search", "rust", 5).is_empty());
+        assert!(extract_samples(r#"{"items":"不是数组"}"#, "gh-search", "rust", 5).is_empty());
+        assert!(
+            extract_samples(
+                "<html><h2>不是 JSON 的页面标题</h2></html>",
+                "github-search",
+                "rust",
+                5
+            )
+            .is_empty(),
+            "HTML 不能回落通用启发式"
         );
     }
 
