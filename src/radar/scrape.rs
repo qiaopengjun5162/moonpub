@@ -15,11 +15,35 @@ pub fn scrape_radar(
     count: usize,
     custom_url: Option<&str>,
 ) -> Result<String, AppError> {
+    scrape_radar_with_fetch(
+        articles_dir,
+        platform,
+        keyword,
+        count,
+        custom_url,
+        fetch_page_with_status,
+    )
+}
+
+/// [`scrape_radar`] with the page fetch injected.
+///
+/// The real fetch needs curl (or playwright-cli) and a live network, so it stays
+/// outside the tested path. Everything around it is deterministic and must not
+/// be left unguarded: which URL gets asked for, whether the extracted samples
+/// actually land in `trends.jsonl`, and how a blocked page is reported.
+fn scrape_radar_with_fetch(
+    articles_dir: &Path,
+    platform: &str,
+    keyword: &str,
+    count: usize,
+    custom_url: Option<&str>,
+    fetch: impl Fn(&str) -> Result<Fetched, AppError>,
+) -> Result<String, AppError> {
     let url = custom_url
         .map(str::to_owned)
         .unwrap_or_else(|| default_search_url(platform, keyword));
 
-    let fetched = fetch_page_with_status(&url)?;
+    let fetched = fetch(&url)?;
     let samples = extract_samples(&fetched.body, platform, keyword, count);
 
     if samples.is_empty() {
@@ -272,9 +296,12 @@ pub(crate) fn extract_from_html(html: &str) -> Vec<String> {
 
     let tag_re_patterns = ["<h2", "<h3", "<a "];
     for &tag in &tag_re_patterns {
-        let mut pos = 0;
-        while let Some(start) = text[pos..].find(tag) {
-            let abs_start = pos + start;
+        // 交给 `match_indices` 保证前进，不要自己算游标：三个 needle 都是 3 字节，同一个
+        // needle 不可能在前一次命中的 +1 / +2 处再次开始，所以「跳过整个 needle」与原来
+        // 的「只前进 1 字节」取到完全相同的下标集合。手算游标那版在变异测试里留下两类死
+        // 循环（`pos + start` 乘回去、`abs_start + 1` 减回去都会让扫描回退振荡），那种变异
+        // 体只会记成 Timeout，看不出是哪一行没前进。
+        for (abs_start, _) in text.match_indices(tag) {
             let Some(gt) = text[abs_start..].find('>') else {
                 break;
             };
@@ -303,11 +330,6 @@ pub(crate) fn extract_from_html(html: &str) -> Vec<String> {
                     titles.push(plain);
                 }
             }
-
-            pos = abs_start + 1;
-            if pos >= text.len() {
-                break;
-            }
         }
     }
 
@@ -325,7 +347,14 @@ pub(crate) fn extract_from_html(html: &str) -> Vec<String> {
 /// 1.88, so the boundary is walked back explicitly (at most 3 steps).
 fn floor_char_boundary(text: &str, start: usize, end: usize) -> usize {
     let mut end = end.min(text.len());
-    while end > start && !text.is_char_boundary(end) {
+    // UTF-8 一个码点最多 4 字节，往回走最多 3 步必定落到边界，所以循环上界写死成 3。
+    // 不用 `while end > start && !is_char_boundary(end)`：那个形状下「把 `end -= 1` 改成
+    // `end /= 1`」是一个不动 end 的死循环，只能被记成 Timeout。有界之后，不前进的改法
+    // 会返回非边界下标，调用方切片立刻 panic —— 看得见、也定位得到。
+    for _ in 0..3 {
+        if end <= start || text.is_char_boundary(end) {
+            break;
+        }
         end -= 1;
     }
     end
@@ -451,7 +480,11 @@ pub(crate) fn extract_from_feed(raw: &str) -> Vec<String> {
                     titles.push(title);
                 }
             }
-            from = (block_end + close.len()).min(raw.len());
+            // 扫描必须保证前进：正常路径上 block_end >= start >= from，所以
+            // `block_end + close.len()` 恒大于 from，max 是空转。写出来是为了让
+            // 「前进量算错」（find_open_tag 不再尊重 from 时会发生）表现成可断言的
+            // 错误结果，而不是原地打转的死循环——死循环在变异测试里只能记成 Timeout。
+            from = (block_end + close.len()).max(from + 1).min(raw.len());
             if from >= raw.len() {
                 break;
             }
@@ -573,6 +606,7 @@ fn is_nav_label(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::temp_root;
 
     /// Baseline: well-formed Chinese headings keep being extracted.
     #[test]
@@ -602,8 +636,10 @@ mod tests {
 
         let titles = extract_from_html(&html);
 
-        assert_eq!(titles.len(), 1, "{titles:?}");
-        assert!(titles[0].chars().count() > 6, "{titles:?}");
+        // 断言精确内容而不是「够长」：窗口宽度写成 `text.len() + content_start` 与
+        // `text.len() - content_start` 等价（min 取 200），但写成 `text.len() / content_start`
+        // 只有 55 字节 → 截成 3 组。只断言 `chars().count() > 6` 的话，3 组也能过关。
+        assert_eq!(titles, vec!["中文标题内容".repeat(11)]);
     }
 
     /// Same fallback, different trigger: the closing tag exists but is
@@ -821,5 +857,326 @@ mod tests {
         let none = zero_sample_message("https://example.com/", None);
         assert!(!none.contains("HTTP"), "{none}");
         assert!(none.contains("--url"), "{none}");
+    }
+
+    /// 抓取链路的接线是可测的：「问哪个 URL」「样本有没有真的落盘」「被拦住时说什么」
+    /// 都不需要网络。此前这一段整函数替换成 `Ok("".into())` 都能存活，所以把 fetch
+    /// 抽成注入点，只测接线，不假装覆盖了真实抓取。
+    #[test]
+    fn scrape_radar_asks_the_platform_default_url() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-default-url")?;
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        let msg = scrape_radar_with_fetch(&root, "wechat", "AI 写作", 3, None, |url| {
+            asked.borrow_mut().push(url.to_owned());
+            Ok(Fetched {
+                body: "<p>没有标题的页面</p>".to_owned(),
+                status: Some(200),
+            })
+        })?;
+        let asked = asked.into_inner();
+
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("https://weixin.sogou.com/"),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("AI%20%E5%86%99%E4%BD%9C"), "{asked:?}");
+        assert!(msg.contains("(HTTP 200)"), "{msg}");
+        assert!(
+            !trend_store_path(&root).exists(),
+            "0 样本不该建 store：{}",
+            trend_store_path(&root).display()
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `--url` 必须原样生效，不能被平台默认值盖掉；playwright 路径没有状态码，
+    /// 所以 0 样本的消息里不能凭空出现 `(HTTP …)`。
+    #[test]
+    fn scrape_radar_prefers_the_custom_url() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-custom-url")?;
+
+        let msg = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Ok(Fetched {
+                    body: "<p>没有标题的页面</p>".to_owned(),
+                    status: None,
+                })
+            },
+        )?;
+
+        assert!(msg.contains("https://example.com/board"), "{msg}");
+        assert!(!msg.contains("sogou"), "{msg}");
+        assert!(!msg.contains("HTTP"), "{msg}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 报出去的样本必须真的写进 trends.jsonl，否则「scraped N samples」是假话。
+    #[test]
+    fn scrape_radar_stores_the_samples_it_reports() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-store")?;
+        let html = "<h2>第一个抓到的中文标题</h2><h2>第二个抓到的中文标题</h2>";
+
+        let msg = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Ok(Fetched {
+                    body: html.to_owned(),
+                    status: Some(200),
+                })
+            },
+        )?;
+
+        assert!(msg.contains("scraped 2 samples"), "{msg}");
+        assert!(msg.contains("第一个抓到的中文标题"), "{msg}");
+        assert!(
+            msg.contains(&trend_store_path(&root).display().to_string()),
+            "{msg}"
+        );
+
+        let stored = std::fs::read_to_string(trend_store_path(&root))?;
+        assert_eq!(stored.lines().count(), 2, "{stored}");
+        assert!(stored.contains(r#""platform":"wechat""#), "{stored}");
+        assert!(stored.contains(r#""source":"scrape""#), "{stored}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 抓取失败要原样上抛，不能退化成「0 样本」这句成功文案。
+    #[test]
+    fn scrape_radar_propagates_a_fetch_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-fetch-err")?;
+
+        let err = scrape_radar_with_fetch(
+            &root,
+            "wechat",
+            "AI",
+            3,
+            Some("https://example.com/board"),
+            |_| {
+                Err(AppError::PushFailed {
+                    message: "curl failed for https://example.com/board".to_owned(),
+                    ip_hint: None,
+                })
+            },
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("curl failed"), "{err}");
+        assert!(!trend_store_path(&root).exists(), "{err}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 真实入口这一层唯一确定的失败路径：curl 在发出任何请求之前就拒绝畸形 URL
+    /// （exit 3）。它守住 `scrape_radar` 这层薄封装本身，也守住「playwright 缺失时
+    /// 回退 curl」的接线；不断言错误文案，因为缺 curl 的机器走的是另一条 AppError。
+    #[test]
+    fn scrape_radar_fails_before_the_network_on_a_malformed_url()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("scrape-malformed")?;
+
+        assert!(scrape_radar(&root, "wechat", "AI", 1, Some("://")).is_err());
+        assert!(!trend_store_path(&root).exists());
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 命名字体实体要逐个真的换掉：少解任意一条，标题里就会留下裸 `&lt;` 这类文本。
+    #[test]
+    fn decode_entities_resolves_every_named_entity() {
+        assert_eq!(decode_entities("&lt;tag&gt;"), "<tag>");
+        assert_eq!(decode_entities("&amp;&quot;&apos;"), "&\"'");
+        assert_eq!(decode_entities("a&nbsp;b"), "a b");
+        // nbsp 归一成单个普通空格：既不能留原样，也不能变成别的字符。
+        assert_eq!(decode_entities("a&nbsp;b").chars().count(), 3);
+    }
+
+    /// 数值实体守卫的两个合取项都得真的生效：Rust 的 `from_str_radix` / `parse`
+    /// 接受 `+12`、`1_2` 这类写法，守卫一旦被放宽（`→ true` 或 `&&`→`||`），
+    /// `&#+12;` 就会被解成控制字符，标题里多出看不见的内容，而「这不是合法实体」
+    /// 的判断也没人守了。
+    #[test]
+    fn decode_entities_leaves_malformed_numeric_refs_literal() {
+        for s in [
+            "&#x+1;", "&#x1_0;", "&#x-1;", "&#xg;", "&#x;", "&#+12;", "&#1_2;", "&#-12;", "&#;",
+            "&#٣;",
+        ] {
+            assert_eq!(decode_entities(s), s, "{s} 不该被解码");
+        }
+    }
+
+    /// `len() == 3` 与 `all(is_ascii_digit)` 是独立条件：放宽成 `||` 之后，
+    /// 正文里的 `1234` 行会被当成状态码剥走，`abc` 行会被剥走但状态码是 None，
+    /// 两种都静默改变正文。
+    #[test]
+    fn split_curl_status_needs_a_bare_three_digit_tail() {
+        let (body, status) = split_curl_status("页面\n1234");
+        assert_eq!(body, "页面\n1234");
+        assert_eq!(status, None);
+
+        let (body, status) = split_curl_status("页面\nabc");
+        assert_eq!(body, "页面\nabc");
+        assert_eq!(status, None);
+
+        let (body, status) = split_curl_status("页面\n43");
+        assert_eq!(body, "页面\n43");
+        assert_eq!(status, None);
+    }
+
+    /// 四个标记是「任一命中即算 feed」。收紧成 `&&` 后，只有 `<item>` 或只有
+    /// `<entry>` 的片段会被当成 HTML，feed 抽取整条路径失效。
+    #[test]
+    fn looks_like_feed_accepts_each_marker_on_its_own() {
+        assert!(looks_like_feed(
+            "<item><title>只有 item 标签的片段</title></item>"
+        ));
+        assert!(looks_like_feed(
+            "<entry><title>只有 entry 标签的片段</title></entry>"
+        ));
+        assert!(looks_like_feed("<FEED><title>大写标签</title></FEED>"));
+    }
+
+    /// 没有 `<title>` 的空 item 要跳过，而不是把下一块的起点算负：
+    /// `from = block_end - close.len()` 在 `</item>` 落在下标 6 时直接下溢 panic。
+    #[test]
+    fn extract_from_feed_survives_an_item_without_a_title() {
+        let feed = "<item></item><item><title>有标题的条目</title></item>";
+
+        assert_eq!(extract_from_feed(feed), vec!["有标题的条目".to_owned()]);
+    }
+
+    /// 名字只是以 `item` 开头的标签（`<itemz>`）不是条目：首候选的边界字符不合格时，
+    /// 必须前进到下一个候选。退回去（`pos = idx - needle.len()`）在 idx < needle.len()
+    /// 时直接下溢 panic；乘回去（`pos = idx * needle.len()`）会跳过紧随其后的真条目。
+    /// 两个变异体都要在**下标非 0** 的候选上才区分得开：idx = 0 时乘法让 pos 归零，
+    /// 表现成死循环而不是一错结果。
+    #[test]
+    fn extract_from_feed_skips_a_tag_prefix_that_is_not_an_item() {
+        let feed = "<x><itemz><item><title>真正的条目标题</title></item>";
+
+        assert_eq!(extract_from_feed(feed), vec!["真正的条目标题".to_owned()]);
+    }
+
+    /// 12 个字符是「日期分组标题」的上限，这个边界两侧都得测：恰好 12 个仍算日期，
+    /// 13 个就不算（带完整时间戳的长标题不能被当成日期丢掉）。
+    /// `>` 被换成 `==` / `>=` 后两侧各错一侧，只测一边抓不到。
+    #[test]
+    fn looks_like_date_stops_at_twelve_chars() {
+        assert_eq!("2026/12/13 1".chars().count(), 12);
+        assert!(looks_like_date("2026/12/13 1"), "12 个字符仍是日期形状");
+        assert!(!looks_like_date("2026/12/13 12"), "13 个字符已经太长");
+    }
+
+    /// 不传 `--url` 时，`default_search_url` 就是「问的是哪个站点」的唯一入口。每条
+    /// 登记都要钉精确值：`contains` 挡不住「整条 arm 被删后落进 `_` 兜底」——兜底本身就是
+    /// 搜狗 URL，删掉 `xiaohongshu` 那条只会静默换站点，一条 `contains("sogou")` 照样绿。
+    #[test]
+    fn default_search_url_pins_every_registered_platform() {
+        let sogou = "https://weixin.sogou.com/weixin?type=2&query=AI";
+        assert_eq!(default_search_url("wechat", "AI"), sogou);
+        assert_eq!(default_search_url("微信", "AI"), sogou);
+        for name in ["xiaohongshu", "xhs", "小红书"] {
+            assert_eq!(
+                default_search_url(name, "AI"),
+                "https://www.xiaohongshu.com/search_result/?keyword=AI",
+                "platform = {name}"
+            );
+        }
+        assert_eq!(default_search_url("aihot", "AI"), "https://aihot.news/");
+        assert_eq!(
+            default_search_url("github", "AI"),
+            "https://github.com/trending"
+        );
+        assert_eq!(
+            default_search_url("gtrends", "AI"),
+            "https://trends.google.com/trending/rss?geo=US"
+        );
+    }
+
+    /// `TITLE_MIN_VISIBLE_CHARS` 的两侧都要测：非空白字符数恰好等于下限时仍算好标题，
+    /// 少一个就不算（整页空白只留下分隔符的伪标题要拒掉）。`<` 换成 `<=` 错前一侧，
+    /// 换成 `==` 错后一侧（`3 == 4` 为假，反而把 3 个可见字符放进来）。
+    /// 总长要落在 6..=80 里，否则先被长度门禁挡住，根本走不到这一行。
+    #[test]
+    fn is_good_title_counts_visible_chars_on_both_sides_of_the_minimum() {
+        assert_eq!("a b c d".chars().count(), 7);
+        assert_eq!("a b c d".chars().filter(|c| !c.is_whitespace()).count(), 4);
+        assert!(is_good_title("a b c d"), "可见字符恰好 4 个仍算标题");
+        assert!(!is_good_title("a b c   "), "只剩 3 个可见字符就不算");
+    }
+
+    /// 尖括号里的内容整段丢掉、括号外的文本保留。删 `'<'` arm 会让 in_tag 永远关不上
+    /// （标签本身混进正文），删 `'>'` arm 会让 in_tag 再也开不了（后面的正文全被吞掉），
+    /// 把守卫 `!in_tag` 放宽成 `true` 则把标签内的属性文本当正文。三种改法都要红。
+    #[test]
+    fn strip_html_tags_drops_tags_and_keeps_the_text_between_them() {
+        assert_eq!(strip_html_tags("<b>粗体</b>与正文"), "粗体与正文");
+        assert_eq!(
+            strip_html_tags("<a href='x'>链接文字内容</a>"),
+            "链接文字内容"
+        );
+        assert_eq!(strip_html_tags("无标签的纯文本内容"), "无标签的纯文本内容");
+    }
+
+    /// 往回退必须真的退到字符边界，且不能越过 `start`：4 字节 emoji 内最多要退 3 步（循环
+    /// 上界收成 2 就返回非边界）；`end == start` 且 start 本身非边界时必须原样返回（比较符
+    /// 放宽成 `>=` 会一路减到 0）；方向写反（`-=` → `+=`）返回的是进位边界。
+    #[test]
+    fn floor_char_boundary_walks_back_without_overshooting_start() {
+        assert_eq!(floor_char_boundary("🎉abc", 0, 3), 0, "退 3 步才到边界");
+        assert_eq!(
+            floor_char_boundary("中文标题", 1, 1),
+            1,
+            "end == start 时原样返回"
+        );
+        assert_eq!(floor_char_boundary("中文标题", 0, 2), 0, "只退不回进");
+        assert_eq!(
+            floor_char_boundary("中文标题", 0, 7),
+            6,
+            "退到上一个汉字起点"
+        );
+    }
+
+    /// `.cargo/mutants.toml` 里每条 exclude_re 都主张「这个变异体改不出行为差异」，而那个
+    /// 差异取决于别处的代码事实。事实一旦被改动（换 URL、改 strip 规则、动 is_good_title
+    /// 的下限），排除就从「合理」变成「静默漏洞」。这里把前提逐条钉住：前提变了这条就红，
+    /// 逼着改代码的人回去重看那条排除。
+    #[test]
+    fn excluded_equivalent_mutants_keep_their_premises() {
+        // wechat arm 与 `_` 兜底逐字节同值 → 「删掉 wechat arm」不可观测。
+        assert_eq!(
+            default_search_url("wechat", "AI"),
+            default_search_url("platform-nobody-registered", "AI")
+        );
+        // `<script` 与 `</script>` 的第 2 个字节不同，同一位置不可能同时是两者起点，
+        // 所以 `a < b` 里的 `a == b` 是不可达分支 → 改成 `<=` 不可观测。
+        assert_ne!(&"<script"[1..2], &"</script>"[1..2]);
+        // 内容窗口多带一个前导 '>' 时 strip_html_tags 会吃掉它（且不改变 in_tag），
+        // 这是 `abs_start + gt + 1` 少进一位不可观测的原因。
+        assert_eq!(strip_html_tags(">标题内容示例"), "标题内容示例");
+        // content_end == content_start 时 inner 是空串，而 is_good_title 不收空标题，
+        // 这是 `content_end > content_start` 改成 `>=` 不可观测的原因。
+        assert!(!is_good_title(""));
+        // floor_char_boundary 先把 end 收到 len 以内，所以上界算成 `len + start` 与
+        // `len - start` 在超过 200 时给出同样的截断点。
+        assert_eq!(floor_char_boundary("abc", 0, 99), 3);
     }
 }

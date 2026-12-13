@@ -123,6 +123,8 @@ moonpub test-yulan --to <wxid>  # 预览发送
 判定标准见 `docs/BROWSER_AUTOMATION.md` 与 `docs/RELEASE_GATE_v*.md`。
 **发版前这些必须人工过一遍，覆盖率数字不能替代它。**
 
+另一类人工边界是「只有装了外部二进制才会走到的分支」：`radar scrape` 优先用 `playwright-cli` 取页，没装就回退 curl（`src/radar/scrape.rs::try_playwright_cli`）。本机与 CI 都没装，这个分支上的任何断言都只会测到「回退」那一侧，测不到「真的按 open → snapshot → close 用过浏览器」。要核它，在 PATH 里放一份真 `playwright-cli` 再跑 `moonpub radar scrape --platform wechat --keyword <词>`，看输出的样本是否来自 snapshot。
+
 ## 门槛策略
 
 `scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.33%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
@@ -191,13 +193,20 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 先判断这个变异体**值得不值得测**：
 
 - 值得 → 补测试，断言改成看具体值/边界，而不是看 `is_some()`；
-- 不值得（等价变异：改法不改变行为，比如日志文案）→ 在 `.cargo/mutants.toml` 的 `exclude_re` 里加正则 + 写理由。
+- 不值得（等价变异：改法不改变行为，比如日志文案）→ 在 `.cargo/mutants.toml` 的 `exclude_re` 里加正则 + 写理由。两条纪律：① `exclude_re` **是正则**，`|` `+` `*` 都要写成字符类（`[+]`）或转义，写完用 `cargo mutants --list` 数一下条数，确认它真的少了一条；② 「等价」的理由靠的是别的代码事实（两个分支同值、上层函数会把空值拒掉），这些事实要有一条测试钉住，不然代码演化到后来，排除就从「合理」变成「静默漏洞」（现例：`radar::scrape::tests::excluded_equivalent_mutants_keep_their_premises`）。
+- 报成 `Timeout` 的也要先判原因，不能一律当「测试太慢」：并行把慢测试拖过阈值是误报（调 `--jobs` / `minimum_test_timeout`），但串行重跑仍超时、日志里是 `has been running for over 60 seconds` + SIGTERM，那是变异造出了死循环——应该给扫描循环加一条「保证前进」的守卫（例：`from = (block_end + close.len()).max(from + 1).min(raw.len())`），让变异退化成可断言的错误结果。守卫自己会带出一条等价变异（真实输入下永不被选中），那条才写 `exclude_re`。
+- 但守卫不是万能，**优先消灭「手算前进量」这个形状本身**。同一个形状的扫描循环（`extract_from_html` 的 `while let Some(start) = text[pos..].find(tag)`）加守卫会把变异体变成「只是慢一点、结果仍正确」的等价变异（前进量错了，但后面的内容切片恰好没错、重复标题又被 dedup 吞掉），反而把已经能抓到的信号弄没。更好的写法是把前进保证交给标准库（`for (at, _) in text.match_indices(tag)`）或把循环写成有界（往回退字符边界最多 3 步，就写 `for _ in 0..3`）：死循环这个形状直接不存在。判据：只有当「前进量算错」会**同时污染结果**时，加守卫才是净收益。
+- **`Timeout` 不等于「没抓住」**：同一条变异的日志里可能已经写着 `test result: FAILED`（多条 `FAIL [` 开头），只因为还有一条测试挂死被 SIGTERM，cargo-mutants 就把整条记成 Timeout（2026-12-13 实测：`replace + with - in extract_from_html` 一条的日志里同时有 6 条 FAILED 和 1 条 SIGTERM）。看 `mutants.out/log/<那条>.log` 再决定要不要动代码，别照着 `timeout.txt` 的数量盲补测试。
 
 **不要**用 `continue-on-error` 或整体 exclude 换绿灯——那等于把这条门禁也变成「假装覆盖」。
 
 ### 一个实测坑：并行度会把「抓住」误报成「超时」
 
 第一版配置 `timeout_multiplier = 2.0` + 8 路并行，结果 74 个变异体里 7 个记成 `Timeout`——实际是属性测试当场抓住了它们，但整套测试在跑完前被 SIGTERM 打断（`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 一条在 8 路并行下从 6 秒涨到 22 秒）。现在 `jobs ≤ 4`，且 `timeout_multiplier = 3.0` **配合** `minimum_test_timeout = 120`：倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定得太紧」。
+
+### 另一个实测坑：外部 `CARGO_TARGET_DIR` 会把「没重编译」报成「存活」
+
+并行不是唯一的假结论来源。copy 模式给每个变异体 reflink 一份源码树，但若外部设了 `CARGO_TARGET_DIR`，所有 job 的产物写进同一个目录：job A 刚编出的二进制比 job B 刚改写的源文件更新，cargo 按 mtime 判 fresh 就跳过重编译——变异根本没进二进制，测试跑的是旧产物，结论却被记成「存活」。2026-12-13 实测那一轮 54 份日志只有 15 份真的重编译，12 条「存活」里 8 条是假的。单条 MISSED 可不可信，看它自己的日志里有没有 `Compiling <crate>`；`scripts/mutants.sh` 现在检测到外部 `CARGO_TARGET_DIR` 就把 `JOBS` 强制降到 1 并打印原因。完整现场与机械动作见 [ENGINEERING_LESSONS_ZH.md](ENGINEERING_LESSONS_ZH.md) 的「变异测试报的『存活』可能是门禁自己的假阴性」。
 
 ## 复现命令
 

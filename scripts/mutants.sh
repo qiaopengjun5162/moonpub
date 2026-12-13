@@ -71,6 +71,18 @@ if [ "$JOBS" -gt 4 ]; then
   JOBS=4
 fi
 
+# 外部 CARGO_TARGET_DIR + 并行 = 假阴性，而且是「门禁自己算错」那一种。
+# copy 模式给每个变异体 reflink 一份源码树，但产物全写进同一个 target dir：job A 刚
+# 编出的 moonpub 比 job B 刚改写的源文件更新，cargo 按 mtime 判 fresh，直接跳过重
+# 编译——变异根本没进二进制，跑的是别的 job 留下的旧产物，结论却被记成「存活」。
+# 2026-12-13 实测：那一轮 54 份日志只有 15 份真的重编译，12 条「存活」里 8 条是假的。
+# 单条 MISSED 可不可信，看它自己的日志里有没有 `Compiling <crate>`；理由见
+# docs/ENGINEERING_LESSONS_ZH.md 「变异测试报的『存活』可能是门禁自己的假阴性」。
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "$JOBS" -gt 1 ]; then
+  echo "检测到外部 CARGO_TARGET_DIR：并行 job 共享同一份产物会让变异体跳过重编译（假阴性），JOBS 由 $JOBS 降到 1" >&2
+  JOBS=1
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
