@@ -2168,6 +2168,51 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「判据收拢成一份常量」只收拢了当时数得出来的消费者；第四个消费者（这里是 AI 提示文本）如果没被一起登记，就会安静地绕过整条红线——因为它根本不经过那个常量的判断。给字符串型配置 / 提示做清理时，先问「这份清单还有谁在读」，别只数已经改过的那几处；同理，只改文档不改代码里的同款字符串，等于把同一条红线留了一个不报错的洞。
 
+## 2026-12-13 发版闸只问「合不合规」，不问「有没有内容」：净新增 0 的幻影发版 PR
+
+**现象：** v0.4.50 发完 98 秒，release-please 又开了一个 `chore(main): release 0.4.51`（#349）。它只改 5 个版本元数据文件、CI 全绿、`scripts/release-pr-check.sh` 当时四道判定（纯版本 PR / 证据新鲜 / CI 真跑过 / 必绿检查齐）全部放行——但它的 CHANGELOG 新增段有 189 条 bullet、184 个去重 commit，逐个 `git merge-base --is-ancestor <sha> v0.4.50` 全部为真：**这个版本净新增 0 条内容**，合下去就是发一个空版本外加把已发布历史重列一遍。同一形状 2026-12-11 在 #342 上出现过一次，当时靠人工识别 + 等它自愈过去，没留下任何机器判据，于是两次发版之内原样复现。
+
+**根因：** 两层，都有 run 日志原文。
+
+① **release-please 自己的锚点在同一次 run 里丢了**。run `49075689389`（06:15:12Z 起，由 #346 的合并提交点火）先建 release/tag（`created_at=06:15:23Z`，当时仍是 draft，06:26:51Z 才 publish），84 秒后接着算下一个发版 PR，日志里两个锚点来源同时落空：
+
+```
+✔ No latest release found for path: ., component: , but a previous version (0.4.50) was specified in the manifest.
+⚠ No latest release pull request found.
+✔ Considering: 446 commits
+```
+
+manifest 明明写着 0.4.50，但它查的是「latest release」——刚建的那条还是草稿、不算 latest；「latest release pull request」也没有（上一版是 squash 合并，PR 已关）。两条都落空后它退回配置里的 `bootstrap-sha`（`88007ace`，2026-10-29 之前）整部重算。实测对照：`git log --no-merges 88007ace..v0.4.50` 里 user-facing 类型（`feat|fix|perf|refactor|revert`）共 179 条，**全部**是 #349 那 184 个 sha 的子集（差集 0），段里最早一条是 2026-10-29 的 `fix(push):`——「回退到 bootstrap」不是推测，是集合算出来的。
+
+② **我们的闸只看形式，不看内容**。一个空 PR 在「只改元数据吗 / CI 绿吗 / 必绿齐吗 / 证据新鲜吗」四条上都是满分——**形式判据对「这个版本到底有没有新东西」是恒真的**。这是本轮真正的失误：#342 那次已经知道 release-please 会犯这个毛病，处置却是「人工盯一次」，没把它变成判据。
+
+还有一条本轮顺带纠正的**错误结论**：上一条记录写着「往 main 推提交后 release-please 会以 tag 为锚点重算同一个 PR（#342 即此路径）」。run `49078338749`（06:46:25Z，head=833bf7c，即 #350 那个 `docs(progress):` 提交落地后）证明这个自愈**不会自动来**：
+
+```
+✔ Considering: 1 commits
+⚠ No user facing commits found since 2d0f068c369e710805f40b125fa181fb01d26f0a - skipping
+```
+
+它锚点找对了（`2d0f068` = v0.4.50），但因为 `.release-please-config.json` 把 `docs` / `chore` / `test` / `ci` / `style` / `build` 全设成 `hidden`，这类提交不算 user-facing，于是直接 skip，#349 的 head 一直停在旧基线。要触发重算，必须往 main 上落一个 `feat`/`fix`/`perf`/`refactor`/`revert` 类型的提交——所以本轮这个门禁修复本身就以 `fix(gates):` 提交，既是修复也是重算的点火。
+
+**修复：** `scripts/release-pr-check.sh` 加 1c，三条纯 git 判据，任一命中 exit 4、缺本地数据 exit 3 而不是跳过：
+
+- **幻影**：上一个 tag 之后 main 上只有 release-please 自己的 `chore(...): release` 提交；
+- **落后**：live base tip 不是 PR head 的祖先（合进去会漏掉刚合入的工作，这正是 #349 今天的状态）；
+- **重列**：新版本段里引用的 sha 是上一个 tag 的祖先（changelog 在把旧活当新活卖）。
+
+判据读 `git show <head>:CHANGELOG.md` 里新版本那一段，不读 PR 的 diff（`gh` 报的 `.base.sha` 在 PR 创建后就冻结了，实测 #349 在 main 已推进到 833bf7c 之后仍返回 2d0f068），也**不要求段非空**——隐藏类型的新版本段本来就可以一条 bullet 都没有，拿「段里有没有条目」当判据会误伤。同时补 `.gitignore` 一条 `/.moonpub/trends.jsonl`，并把 smoke 的 `--config` 纪律在 `docs/RELEASE_CHECKLIST.md` 里写清「只读命令也算」。
+
+**防复发：**
+
+- 闸自带负向证明：`./scripts/release-pr-check.sh --selftest` 用一次性合成仓库跑 5 个场景（幻影→4、落后→4、重列→4、正常→0、sha 取不到→3），和 `check-gates.sh` / `check-invariants.sh` 同一个规矩——**没见过自己变红的门禁只是一个猜测**。合成仓库里发版提交必须建在 detached HEAD 上，否则它落在 main 上，测的就不是「PR head 分叉」这个形状了。
+- `docs/RELEASE_CHECKLIST.md` 同步退出码（新增 `4`）与处置口径：**往 main 落一个 user-facing 提交让 release-please 重算**，不要手改发版 PR 的 CHANGELOG（改了下一轮 run 照样覆盖，还会掩盖锚点问题）。
+- 泛化一条：**凡是「形式全绿但内容可能为空」的自动化产物，判据里必须有一条直接问内容**。CI 绿、只改元数据、按钮可点，三者叠加能骗过一道又一道闸，因为它们问的都是包装而不是货。
+
+**证据：** 2026-12-13 实测。合成仓库：`--selftest` 五条全过且**原因行各不相同**（临时去掉 `expect` 的输出重定向逐条核对，确认不是同一个 fallback 在假装成功）；真实 PR：`./scripts/release-pr-check.sh --pr 349` 在「只改版本元数据 ✓」「FRESH: 1747 测试 / 82.12%」之后报 `content: 发版 PR 落后于 main（833bf7c 不是 7439bdc 的祖先）`、exit 4，并且是在批准任何 CI run 之前就拦下。锚点集合：`88007ace..v0.4.50` 的 179 条 user-facing 提交 ⊆ #349 的 184 个 sha。tag 完整性复核：远程 `v0.4.50` 是带注释 tag 对象 `3f2c7b41`，`v0.4.50^{commit}` = `2d0f068`（release 提交），release `published_at=06:26:51Z`。
+
+**可迁移的部分：** 「它上次也这样，等等就好」不是一个处置方案——那是一句关于某个第三方系统行为的假设，而假设可以用一行 run 日志证伪（本轮就证伪了自己写的自愈结论）。凡是依赖外部自动化的自愈路径，要么找到它的判定日志确认触发条件，要么在本地把它需要的那个条件做成门禁。同理，一个「已经人工确认过两次」的问题如果第三次还在，那缺的不是注意力，是判据。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
