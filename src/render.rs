@@ -73,7 +73,27 @@ pub fn render_article(
     }
 
     let t = theme::Theme::from_name(effective_theme);
-    let html_body = md_to_wechat_html(body, &t);
+    // `layout: quote` 走引文固定版式：字体/字号/颜色/装饰全部由 quote 模块写死，
+    // 不吃主题配色，也不挂页脚（参考号是干干净净的一段引文 + 出处）。
+    //
+    // 引文版式没有照片分段的位置，正文里一旦出现 Markdown 图片就回落普通主题，
+    // 并明确告知——静默丢图比排版不统一严重得多。
+    let wants_quote_layout = front.is_quote_layout();
+    let has_images = body.contains("![");
+    if wants_quote_layout && has_images {
+        eprintln!(
+            "  ⚠ layout: quote 不支持正文图片（会丢照片），已回落普通主题渲染；引文版式只用于纯文字引文"
+        );
+    }
+    let is_quote_layout = wants_quote_layout && !has_images;
+    let dir = article
+        .parent()
+        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
+    let html_body = if is_quote_layout {
+        crate::quote::render_quote_article(&front, body, dir)?
+    } else {
+        md_to_wechat_html(body, &t)
+    };
     // 2026-08-25: 封面 HTML 不再嵌入正文。
     //
     // 此前 `cover_html` 会整段拼到正文开头（<main class="cover"
@@ -151,7 +171,11 @@ pub fn render_article(
         &abs_follow
     };
     final_footer.follow_image = resolved_follow.to_owned();
-    let full_html = wrap_wechat_html(&body_with_cover, &t, &final_footer);
+    let full_html = if is_quote_layout {
+        body_with_cover
+    } else {
+        wrap_wechat_html(&body_with_cover, &t, &final_footer)
+    };
 
     let title = wechat_title(&front, &md);
     // Only use explicit digest from frontmatter. If empty, WeChat auto-extracts.
@@ -161,14 +185,15 @@ pub fn render_article(
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
-    let dir = article
-        .parent()
-        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
 
     let html_path = dir.join(format!("{slug}.html"));
     let json_path = dir.join(format!("{slug}.draft.json"));
 
-    let preview_html = wrap_preview_html(&full_html);
+    let preview_html = if is_quote_layout {
+        crate::quote::wrap_quote_document(&full_html)
+    } else {
+        wrap_preview_html(&full_html)
+    };
     fs::write(&html_path, &preview_html).map_err(|source| AppError::Io {
         path: html_path.clone(),
         source,
