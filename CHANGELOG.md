@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.48](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.47...v0.4.48) (2026-12-13)
+
+
+### Features
+
+* **xhs:** read-only search suggestions with `xhs-keywords` ([4db2bbd](https://github.com/qiaopengjun5162/moonpub/commit/4db2bbdb2d149218d52a16a440b7bcc8bd7606ea))
+
 ## [0.4.47](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.46...v0.4.47) (2026-12-13)
 
 
