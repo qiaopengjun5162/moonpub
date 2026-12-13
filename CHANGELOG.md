@@ -2,6 +2,19 @@
 
 All notable changes to MoonPub.
 
+## [0.4.52](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.51...v0.4.52) (2026-12-13)
+
+
+### Features
+
+* **radar:** 新增 radar velocity 增速榜并把 YouTube 播放量落成结构化 views ([3de37c7](https://github.com/qiaopengjun5162/moonpub/commit/3de37c77e1ba694e32f65dfcbbe7be76fff66bfe))
+* **radar:** 新增 radar velocity 增速榜并把 YouTube 播放量落成结构化 views ([fc670ea](https://github.com/qiaopengjun5162/moonpub/commit/fc670ea89d34ab6c926c239df1143601e9f91798))
+
+
+### Bug Fixes
+
+* **gates:** scope release-PR content checks to changelog-visible commits ([#357](https://github.com/qiaopengjun5162/moonpub/issues/357)) ([ee7cf88](https://github.com/qiaopengjun5162/moonpub/commit/ee7cf88981bfec8d3948a83ee37a12ad3c8a36a2))
+
 ## [0.4.51](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.50...v0.4.51) (2026-12-13)
 
 
