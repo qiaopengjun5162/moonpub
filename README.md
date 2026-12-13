@@ -374,6 +374,17 @@ ornament: my-branch.png                 # ornament override; empty = built-in br
 
 Three boundaries: `heading` / `subheading` are never back-filled from `title` (the book name comes from you, it is not derived); a body containing images **falls back to the normal theme with a printed warning** (this layout has no place for photo sections); and only the exact value `quote` enables it — a typo renders with the normal theme instead of silently changing the layout.
 
+The everyday path needs two things only — the text and one cover picture:
+
+```bash
+moonpub quote '<verbatim text>' --source '<source>' --cover book.jpg \
+  --heading '<book>' --subheading '<author/translator>'
+moonpub render Articles/drafts/<slug>.md
+moonpub push   Articles/drafts/<slug>.md
+```
+
+`--cover` derives two artifacts from that one picture: `<slug>.cover.png` (1175×500, used by `push` as the draft thumbnail) and `<slug>.头图.png` (480×480, the header image above the book line, written into `header_image:` automatically). The derivation does the one deterministic thing — scale to cover the target box, then crop from the centre. Which part of the frame that keeps is decided by the picture you hand in; swap the picture, or re-run `moonpub cover`, if you want a different crop.
+
 ### Feishu Publishing Flow
 
 For Feishu content that already enters the draft-generation path, there are two recommended follow-up modes:
