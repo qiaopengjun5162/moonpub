@@ -2118,6 +2118,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 钩子报「文件被改过」时，先看它改了什么再决定还原还是接受 —— 自动改写可能把一个真实接口的参数名改成错值，而这种错误不会有任何测试变红（`on` 一样能发出请求，只是参数名错了）。两三个字母的短标识符与故意拼错的测试输入是这类钩子的高危区。
 
+## 2026-12-13 忽略规则只认原名，改名备份全漏：面板上 549 个「未提交」其实是机器产物
+
+**现象：** IDE 源代码管理面板显示 549 个变更，看着像一大批活没提交。同一片工作区 `git status --porcelain` 只有 25 条（16 改 + 9 未跟踪）——两个数差了 20 倍。
+
+**根因：** 三层叠在一起。① **口径不同**：面板按展开后的文件计数（等价 `git status --porcelain -uall`），未跟踪目录会被摊平成每个文件；`git status --porcelain` 一行只算一个目录。② **规则只认原名**：`.gitignore` 写的是 `/mutants.out/`，而排查变异测试时会把它改名留档（`mutants.out.old/`、`mutants.out.copy_risk-backup/`），改名那份完全逃过规则，实测 202 个产物文件全被当成待办。③ **IDE 缓存从未登记**：`.qoder/repowiki/` 266 个生成文件不在任何规则里。顺带还有个隐私边界：`.env.tmp` 对 `git add .` 是可见的（只写了 `.env`）。
+
+**修复：** PR #333（`11678b9`）补三条：`/mutants.out/` → `/mutants.out*/`、`/.qoder/*` 加 `!/.qoder/rules/` 与 `!/.qoder/commands/`、新增 `.env.tmp`。`.qoder` 那条不能偷懒写成 `/.qoder/`：git 不会进入被忽略的目录，父目录一封，将来提交的项目级 rules / commands 会被静默吞掉——所以用 `/*` 再逐条 re-include。
+
+**防复发：** 写忽略规则时先问一句「这个名字下面会不会有改名变体」，有就写通配前缀而不是字面目录名。改完必须在一次性 `git init` 仓库里对**每种形状各摆一个文件**，用 `git check-ignore -q <path>` 逐条判「该拦的拦住、不该拦的还看得见」——只看 `git status` 数字变小不算验证，反向用例（`rules/`、`commands/`、`.env.example` 仍可见）才是那条 `/*` 写法的唯一证据。
+
+**证据：** 2026-12-13 实测归类：`.qoder` 266 + `mutants.out.copy_risk-backup` 137 + `mutants.out.old` 65 + `writing` 60 + 其余 20 = 548。自测表：`repowiki/zh/a.md` IGNORED、`mutants.out.old/log/1.log` IGNORED、`mutants.out.copy_risk-backup/diff/2.txt` IGNORED、`.env.tmp` IGNORED，而 `.qoder/rules/project.md` / `.qoder/commands/x.md` / `.env.example` 保持 VISIBLE。**自测第一次是错的**：`cp ../../.gitignore .` 从测试树相对取到了主工作区的旧规则，于是 `mutants.out.old/` 报 VISIBLE——那轮测的是 bug 本身而不是修复，换成改后的文件重跑才得到上表。**另有一条必须说清的边界**：规则落在 main，主工作区仍显示 548，因为它在 `codex/bili-image-post-metadata` 分支上、那份 `.gitignore` 还是旧的；忽略规则只对取到它的树生效。
+
+**可迁移的部分：** 「有多少个未提交变更」不是一个可比较的数字，先问它是按路径还是按展开文件；面板把机器产物算成待办时，先按顶层目录 `| cut -d/ -f1 | uniq -c` 归一遍类，再判断有没有真活——这一步花 10 秒，能省掉一次「以为欠了几百个提交」的返工。同理，改名留档是排查现场的自然动作，忽略规则要按前缀写，不然每留一份档就多冒出一批幽灵文件。适用边界：任何有「改名备份」习惯且 IDE 会往工作区写缓存的仓库。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
