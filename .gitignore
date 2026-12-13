@@ -42,5 +42,20 @@ docs/*.html
 # Lean build artifacts (verification/lean/ is a decision record, not part of the build)
 /verification/lean/.lake/
 
-# Mutation-testing report (scripts/mutants.sh); rebuilt on demand, machine-specific
-/mutants.out/
+# Mutation-testing reports (scripts/mutants.sh); rebuilt on demand, machine-specific.
+# The wildcard also covers the renamed snapshots people keep while triaging a run
+# (mutants.out.old/, mutants.out.copy_risk-backup/) — the bare /mutants.out/ rule
+# missed every one of them and they showed up as 200+ untracked files.
+/mutants.out*/
+
+# Qoder IDE local cache (repowiki index, session state); regenerated per machine.
+# Pattern is `/*` + re-includes rather than `/.qoder/`, because git never descends
+# into an excluded directory, so a plain directory ignore would also silently swallow
+# project-level rules and commands that are meant to be committed.
+/.qoder/*
+!/.qoder/rules/
+!/.qoder/commands/
+
+# Scratch env files from local experiments; may hold real credentials.
+# .env.example stays tracked on purpose — it is the documented template.
+.env.tmp
