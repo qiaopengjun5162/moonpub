@@ -150,6 +150,7 @@ Stop and confirm with the user/owner before proceeding when:
 - Use the repository PR template (`.github/PULL_REQUEST_TEMPLATE.md`).
 - State the change type, verification commands, documentation updates, production boundaries, and credential checks.
 - Treat PR-Agent comments as suggestions; they do not replace CI, CODEOWNERS, or owner review.
+- **Pick the merge style by how many commits the branch has** (decided 2026-12-13): squash single-commit PRs (`gh pr merge <num> --squash`), keep merge commits for multi-commit PRs. The reason is one: release-please also writes a changelog bullet for a merge commit, using the PR title, so a title equal to one of the branch commits' subjects prints the same line twice in the public release notes (`0.4.49` / `0.4.50` / `0.4.52` each hit it once) — while squashing a multi-commit PR collapses per-commit granularity into one line (`#324`'s 11 commits produced 7 bullets in the `0.4.46` section). The judgement lives in `./scripts/release-pr-check.sh`; see `docs/RELEASE_CHECKLIST.md` for the wording, the escape hatch and the evidence — not repeated here.
 
 ## Related Files
 

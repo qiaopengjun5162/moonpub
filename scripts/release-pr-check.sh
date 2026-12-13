@@ -34,11 +34,13 @@
 #   0  ready to merge: pure release PR, CI ran and passed
 #   1  CI failed
 #   2  not a pure release PR: something other than version metadata changed
-#   3  not verifiable by a script: runs still held, still running, never ran,
-#      or the history needed for the content check is not available locally
+#   3  not verifiable by a script: runs still held, still running, never ran, the
+#      history needed for the content check is not available locally, or the
+#      CHANGELOG section the manifest announces is not in the PR head at all
 #   4  the release itself is empty or dishonest: nothing new on main since the
-#      previous tag, the PR was cut before the newest main, or the new CHANGELOG
-#      section re-lists commits the previous release already published
+#      previous tag, the PR was cut before the newest main, the new CHANGELOG
+#      section re-lists commits the previous release already published, or it
+#      lists the same piece of work twice
 #
 # Requires `gh` authenticated with write access for --approve.
 set -euo pipefail
@@ -70,15 +72,20 @@ manifest_version() {
 
 # Would this release publish anything honest?
 #
-# Three git-only facts, deliberately not read off the PR's diff (GitHub's
+# Four git-only facts, deliberately not read off the PR's diff (GitHub's
 # `.base.sha` is frozen at PR creation, so it is not the live base tip):
 #   C2 nothing-new  no commit on main between the previous tag and the live base
-#                   tip except release-please's own `chore(...): release` commits.
-#   C1 stale-head  the live base tip is not an ancestor of the PR head, i.e. work
-#                   merged after the PR was cut would be silently left out.
+#                   tip carries a changelog-visible type (see RELEASE_VISIBLE_TYPES).
+#   C1 stale-head  the live base tip is not an ancestor of the PR head *and* the
+#                  delta holds visible work, i.e. work merged after the PR was cut
+#                  would be silently left out.
 #   C3 re-listed   the section that is about to be published quotes a commit the
-#                   previous release already contained - the changelog would be
-#                   claiming old work as new, which is exactly #349's shape.
+#                  previous release already contained - the changelog would be
+#                  claiming old work as new, which is exactly #349's shape.
+#   C4 duplicated  the same line appears twice inside the new section. release-please
+#                  also writes a bullet for a merge commit, using the PR title, so a
+#                  title equal to one of the branch commits' subjects prints the same
+#                  sentence twice with two different shas (#343/#345/#351).
 #
 # C2 is checked first because it is the cheapest and the one that explains the
 # 2026-12-13 incident. C3 is checked against the head's own CHANGELOG rather
@@ -99,7 +106,7 @@ RELEASE_VISIBLE_SUBJECT="^($RELEASE_VISIBLE_TYPES)(\([^)]*\))?!?:|^Revert \""
 # Returns 0 ok / 3 unverifiable / 4 empty or dishonest release.
 release_content_check() {
   local prev_ref="$1" head_sha="$2" base_sha="$3" new_version="$4"
-  local rc=0 sha n=0 relisted="" new_work missed
+  local rc=0 sha n=0 relisted="" new_work missed section dup dup_allowed=0
 
   # 幻影判据与落后判据共用同一份「会不会进 changelog」的语义。旧口径把所有
   # 非 `chore(…): release` 提交都算成新工作，于是「tag 后只多了 docs」会被当成
@@ -133,6 +140,20 @@ release_content_check() {
     echo "  content: PR head 落后 main，但差集全是不进 changelog 的 hidden 提交，不阻塞"
   fi
 
+  # The section that is about to be published, extracted once: the re-list scan and
+  # the duplicate scan below both read it, so they cannot disagree about where the
+  # section ends. An empty extraction is not a pass - it used to fall through as
+  # "段内无重列 ✓", which is a permanently true branch whenever the manifest and the
+  # CHANGELOG disagree, or CHANGELOG.md is missing from the head entirely.
+  section="$(git show "$head_sha:CHANGELOG.md" 2>/dev/null \
+    | awk -v want="## [$new_version]" 'index($0, want) == 1 { f = 1; next }
+        f && /^## \[/ { exit }
+        f { print }' || true)"
+  if [ -z "$section" ]; then
+    echo "  content: PR head $head_sha 的 CHANGELOG 里没有 $new_version 段，无内容可核（manifest 与 changelog 对不上？）" >&2
+    return 3
+  fi
+
   while IFS= read -r sha; do
     [ -z "$sha" ] && continue
     if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
@@ -143,10 +164,7 @@ release_content_check() {
       n=$((n + 1))
       relisted="$relisted ${sha:0:7}"
     fi
-  done <<<"$(git show "$head_sha:CHANGELOG.md" 2>/dev/null \
-    | awk -v want="## [$new_version]" 'index($0, want) == 1 { f = 1; next }
-        f && /^## \[/ { exit }
-        f { print }' \
+  done <<<"$(printf '%s\n' "$section" \
     | grep -oE '/commit/[0-9a-f]{40}' | cut -d/ -f3 | sort -u || true)"
 
   if [ "$n" -gt 0 ]; then
@@ -154,14 +172,47 @@ release_content_check() {
     return 4
   fi
 
-  echo "  content: $new_work 个新提交，段内无重列 ✓"
+  # 同一条工作被列两遍。两个 sha 都比上一个 tag 新，所以 C3 抓不到；它纯粹是对外
+  # release notes 把一件事数成两件。既有记录只把它当「抽 SHA 时的噪声」
+  # （docs/ENGINEERING_LESSONS_ZH.md 2026-12-13 ③、docs/RELEASE_CHECKLIST.md 末段），
+  # 这里升级成闸。判据只看剥掉尾部链接后的 bullet 文本，不猜 sha 关系：#324 那种
+  # PR 标题是 `chore:` 的合并不会重复（hidden 型那条根本不列出）。
+  dup="$(printf '%s\n' "$section" \
+    | awk '/^[*+-] / {
+        s = $0
+        while (sub(/ \(\[[^]]*\]\([^)]*\)\)$/, "", s)) { }
+        sub(/^[*+ -]+/, "", s)
+        if (s != "") print s
+      }' \
+    | sort | uniq -d || true)"
+  if [ -n "$dup" ]; then
+    # 默认判红，但留一条显式、会打印出来的放行口子：历史上那些 merge 提交是既成
+    # 事实，release-please 每次重算都会把同样的重复再生成一遍，硬卡等于永久拦住发版
+    # ——这正是 #357 刚修掉的那类死锁。放行必须带理由写进 PR，不改判据本身。
+    if [ "${RELEASE_ALLOW_DUP_BULLETS:-0}" = "1" ]; then
+      echo "  content: 段内有重复 bullet，已按 RELEASE_ALLOW_DUP_BULLETS=1 放行（把原因写进 PR）"
+      dup_allowed=1
+    else
+      echo "  content: $new_version 段里同一条工作被列了两遍：$(printf '%s\n' "$dup" | sed -n '1p' | cut -c1-72)" >&2
+      echo "  content: 成因通常是 PR 用 merge 合并且标题等于某条分支提交的 subject（单提交 PR 改用 squash 即消除）" >&2
+      echo "  content: 确实要发这一版就显式带 RELEASE_ALLOW_DUP_BULLETS=1 复跑，别改判据、别手改发版 PR 的 CHANGELOG" >&2
+      return 4
+    fi
+  fi
+
+  # 放行不能假装「无重复」：上一行已经说过有重复，这里再打✓就是自相矛盾的输出。
+  if [ "$dup_allowed" -eq 1 ]; then
+    echo "  content: $new_work 个新提交，段内无重列（重复 bullet 已显式放行）✓"
+  else
+    echo "  content: $new_work 个新提交，段内无重列、无重复 bullet ✓"
+  fi
   return "$rc"
 }
 
-# Prove the three judgements actually go red, on a synthetic repo. Same discipline
+# Prove the four judgements actually go red, on a synthetic repo. Same discipline
 # as check-gates.sh / check-invariants.sh: a gate nobody has seen fail is a guess.
 run_selftest() {
-  local tmp repo sha1 base0 main1 main2 bogus phantom relst good unknown docs_only hidden_tip visible cfg rc failures=0
+  local tmp repo sha1 base0 main1 main2 main3 bogus phantom relst good unknown docs_only hidden_tip visible merged branch_commit cfg rc failures=0
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-pr-selftest.XXXXXX")"
   repo="$tmp/repo"
   mkdir -p "$repo"
@@ -271,6 +322,22 @@ run_selftest() {
     git checkout -q --detach "$base0"
     docs_only=$(mk_release 0.1.1)
 
+    # 场景 8 重复 bullet：#343 / #345 / #351 的真实形状——分支一条 feat，main 上留下
+    # 一个标题等于该 subject 的 merge 提交，release-please 两条都列成一样的文字。
+    # 前三道判据在这里全绿（段里有可见提交、head 就建在 base 上、两个 sha 都不是
+    # v0.1.0 的祖先），所以只有重复判据会红——它就是这条判据的唯一守门人。
+    git checkout -q main
+    git checkout -qb single-feat
+    echo twice > TWICE.md
+    git add -A
+    git commit -qm 'feat: landed twice'
+    branch_commit=$(git rev-parse HEAD)
+    git checkout -q main
+    git merge --no-ff -q -m 'Merge pull request #999 from o/single-feat' "$branch_commit"
+    main3=$(git rev-parse HEAD)
+    git checkout -q --detach "$main3"
+    merged=$(mk_release 0.1.2 "$main3" "$branch_commit")
+
     expect 4 '幻影：v0.1.0 之后 main 上没有新提交' v0.1.0 "$phantom" "$base0" 0.1.1
     expect 4 '落后：PR head 漏了最新 main 上的 fix' v0.1.0 "$phantom" "$main1" 0.1.1
     expect 4 '重列：段里混入已发布提交' v0.1.0 "$relst" "$main1" 0.1.1
@@ -278,6 +345,13 @@ run_selftest() {
     expect 3 '不可判：段里引用本地取不到的 sha' v0.1.0 "$unknown" "$main1" 0.1.1
     expect 0 '落后但差集全为 hidden：不阻塞' v0.1.0 "$good" "$main2" 0.1.1
     expect 4 '幻影：tag 后只多 docs 且段里没 bullet' v0.1.0 "$docs_only" "$hidden_tip" 0.1.1
+    expect 4 '重复 bullet：merge 提交与分支提交同 subject' v0.1.0 "$merged" "$main3" 0.1.2
+    expect 3 '不可判：head 里没有 manifest 宣称的那个版本段' v0.1.0 "$good" "$main1" 0.9.9
+
+    # 放行口子也必须验证：它是同一条判据的另一侧，不跑一下就不知道真能放行。
+    # 历史里的 merge 提交是既成事实，release-please 每次重算都会把重复再生成一遍，
+    # 没有这条口子闸就会变成 #357 刚拆掉的那类死锁。
+    RELEASE_ALLOW_DUP_BULLETS=1 expect 0 '重复但显式放行：RELEASE_ALLOW_DUP_BULLETS=1' v0.1.0 "$merged" "$main3" 0.1.2
 
     # 白名单必须与 config 同源：有人把某个 type 改成 hidden，判据得跟着变，否则
     # 「谁会进 changelog」就有两份真源，而这两份只在发版时才互相打脸。
@@ -315,7 +389,7 @@ run_selftest() {
     echo "FAIL: 内容判据 selftest 有 $failures 个场景不符合预期" >&2
     exit 1
   fi
-  echo "OK: selftest 7 个场景全部按预期（4/4/4/0/3/0/4），白名单与 config 同源。"
+  echo "OK: selftest 10 个场景全部按预期（4/4/4/0/3/0/4/4/3/0），白名单与 config 同源。"
 }
 
 PR=""
