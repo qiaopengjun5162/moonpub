@@ -16,6 +16,54 @@
 
 ## 高优先级经验
 
+### 本地 mock 服务端「写完就关」是随机 flake：close 时接收队列里还有未读字节
+
+**现象：** `bili::client::tests::write_requests_are_never_retried_on_a_risk_code` 在同一棵树、同一 shell 里十次挂一次，报错两种：`ureq` 侧 `failed to read exact buffer length from stream: Os { code: 22, kind: InvalidInput }`，或 `expect("HTTP 200 就该回 body")` 直接失败。这条测试是登记在册的守卫（`invariants.toml` id=23），十次挂一次就等于 CI 随机红。
+
+**根因：** 三个 mock 辅助（`mock` / `mock_recording` / `mock_counting`）都是「单次 `read` 4096 字节 → `write_all` 响应 → 丢句柄关连接」。单次 `read` 往往只拿到请求头，正文还堆在服务端接收队列里；带着未读数据 `close` 会让内核发 RST，客户端随后的读直接失败（macOS 上是 `EINVAL`）。与被测代码无关——它是测试自己的 TCP 行为。
+
+**修复：** 抽一个 `respond(stream, body)`：写完响应 → `flush` → `shutdown(Write)` → 设 500ms 读超时后**读到 EOF 或超时为止**，保证 `close` 时接收队列是空的；三个 mock 全部改用它。
+
+**防复发：** 本地 mock HTTP 服务端不能「写完就关」。判据很简单：关连接前把对方发来的字节读完（或者干脆不关、等到客户端先关）。凡是「同一个测试偶尔挂、报错在 ureq / 客户端读流里」的，先怀疑 mock 的连接生命周期，而不是去给被测逻辑加 `sleep`。
+
+**证据：** 2026-12-13：修前混合工作区树 9/10 通过、在 `git worktree add --detach target/_wt-head HEAD`（提交 `db005fe`）的干净树上同样 9/10——证明与本轮改动无关；修后单测 20/20，全量 `cargo nextest run --all-features` 连跑两遍均 1715 passed / 1 skipped。
+
+### B 站图文动态明明发出去了，默认明细接口却让我以为「正文丢了」
+
+**现象：** `moonpub bili images --execute` 首次真发成功（`dynamic id: 1281149926547390466`），我拿 `x/polymer/web-dynamic/v1/detail?id=...` 回读核对，看到 `modules.module_dynamic.desc` 是 `null`、`major.opus` 也是 `null`，整份响应里搜不到我们发的那句文案——看上去「只建了图、文字被 B 站静默丢弃」，差点去改 `create/dyn` 的 `contents[]` 形状（而那个形状和一手文档示例逐字一致）。
+
+**根因：** 回读用的默认 feature 集不包含 `itemOpusStyle`。不带它时，带图的动态在明细接口里 `desc` 恒为 `null`、文字整个不返回；带上 `features=itemOpusStyle` 后同一条动态变成 `MAJOR_TYPE_OPUS`，文案在 `major.opus.summary.text` 里逐字可读。同一账号空间里另外 11 条图文动态用默认接口回读**也全是 `desc: null`**，说明这不是这条动态的问题，而是读法的问题。写入是对的，错的是我选的验证口径。
+
+**修复：** 代码没改（发出去的本来就是对的）。验证口径改成两条同时成立才算「发出去了」：带 `features=itemOpusStyle` 的明细接口回读（核 `visible` / 作者 mid / `opus.summary.text` 原文 / 图片张数与尺寸），或 `www.bilibili.com/opus/<id>` 页面 HTML 里能搜到那句文案。默认明细接口的 `desc: null` **不能**当正文丢失的证据。
+
+**防复发：** 核验「写进去了没有」时，读接口必须和写接口同代——很多平台把新旧两套返回形状放在同一个端点的 feature 开关后面。回读要核到**内容原文**（文案、张数、尺寸、作者 mid），只核 `code: 0` 或 `id` 存在都证明不了内容对；而「字段是 null」在没排除 feature 开关之前，同样证明不了内容错。
+
+**证据：** 2026-12-13 真机：默认 `.../v1/detail?id=1281149926547390466` → `code: 0`、`desc: null`、全文无文案；同 id 加 `&features=itemOpusStyle,opusBigVideo,decorationCard` → `MAJOR_TYPE_OPUS`、`opus.summary.text` = 「MoonPub 第一次在 B 站发图文动态（试水）」、`visible: true`、作者 寻月隐君 `mid=408226866`、`opus.pics` 1 张 900×500 / 203.553 KB / `i0.hdslb.com`；`https://www.bilibili.com/opus/<id>`（带登录 Cookie + 浏览器 UA）页面含同一句文案、title「寻月隐君的动态 - 哔哩哔哩」；`feed/space?host_mid=408226866` 的 12 条图文动态默认接口全为 `desc: null`。
+
+### 凭据不该让人手工抠：`bili login` 落地，以及「坏的环境变量绝不静默换账号」
+
+**现象：** B 站链路只认 `BILI_COOKIE`，于是取凭据变成了「打开 DevTools → 复制整条 Cookie 头 → 贴进 `.env`」。我一度把它当成方案，用户直接否决：「不对 不应该人工的」。同一段时间 `.env` 里的 `BILI_COOKIE` 先后是模板占位符、缺 `SESSDATA` 的 55 字符垃圾值，命令每次都诚实地失败在解析层。
+
+**根因：** 微信（`moonpub login`）和小红书（独立 profile）都是扫码登录，B 站却只有环境变量一条路——这是能力缺口，不是配置问题。补 `bili login` 时又撞上两个判据缺陷：① cookie 域判据写成 `domain.contains("bilibili.com")`，`bilibili.com.evil.example` 会被当成 B 站域（测试当场抓红）；② 环境变量优先于登录态的直觉写法，在「环境变量设了但解析不了」时会把刚扫码存下的好登录态堵死，或者更糟——静默换用另一个账号。
+
+**修复：** 新增 `src/bili/login.rs`：CDP 拉起**独立** profile（`~/.config/moonpub/bili-chrome-profile`）让人扫码，拿到能拼出 `SESSDATA` + `bili_jct` + `DedeUserID` 的 cookie 才算成功（不看 URL、不看页面文案），存 `~/.config/moonpub/bili-session.json` 并 `chmod 600`；域判据改成域边界匹配（`== "bilibili.com"` 或 `ends_with(".bilibili.com")`）。凭据来源选择抽成纯函数 `auth::pick(env_raw, session_header)`：环境变量优先、没设或空白才回落登录态、**设了但解析不了就报错并同时说清「有一份登录态但不会自动换用」**。`Risk` 加第四档 `Session`（不要求已有登录态、不改平台状态、文案必须写明会开浏览器）。`whoami` 多印一行 `source:`。
+
+**防复发：** ① 取凭据是产品能力，不是文档里的一句「请自行获取」；能扫码就不要人抠 DevTools。② cookie / token 的域判据一律按域边界匹配，`contains` 迟早会漏一个 `xxx.com.evil.example`。③ 多个凭据来源并存时，「坏的那个」不能被静默跳过——写命令会把内容发到平台上，用一个操作者没选的账号发出去，比直接失败坏得多。④ 凭据落盘必须收紧权限（0600），`set_permissions` 失败也算失败。
+
+**证据：** 2026-12-13：`moonpub bili login` → `logged in as mid=408226866; saved 27 B 站 cookies to ~/.config/moonpub/bili-session.json`（实测 `mode=600 size=9105`）；`moonpub bili whoami` → `source: saved session …` + `logged in: true`；紧接着 `bili images --execute` 首次真发成功。测试：`bili::login::tests::only_bilibili_domains_are_bilibili` 在 `contains` 版本下红、改域边界后绿；`bili::auth::tests::a_broken_env_var_never_silently_switches_accounts` / `env_var_wins_over_the_saved_session` / `the_saved_session_is_used_when_the_env_var_is_absent_or_blank` / `no_credential_anywhere_names_the_env_var` 覆盖四条分支；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 干净；`cargo nextest run --all-features` → 1715 passed / 1 skipped（含其他会话未提交改动的混合工作区树；本轮新增 10 条测试）。
+
+### 不带 UA 的状态码会骗人：我差点把 B 站动态链接改错
+
+**现象：** `image_post::render_posted` 拼的是 `https://t.bilibili.com/{dyn_id}`，注释写着「未在真机验证过」。想用公开只读消掉这个未知，就拿文档示例里的真实 id 直接 `curl -I`，结果 `t.bilibili.com` 回 404、`www.bilibili.com/opus/<id>` 回 200——看上去该把 URL 换成 opus。
+
+**根因：** B 站按 User-Agent 反爬，curl 默认 UA 会被当脚本，两个路径的状态码一起翻面。带上浏览器 UA 重测，结论正好反过来：`t.bilibili.com/<id>` 回 200、标题「动态-哔哩哔哩」；`www.bilibili.com/opus/<id>` 回 404、标题「出错啦! - bilibili.com」。第一轮那个「该换形状」的结论，完全是 UA 造出来的。
+
+**修复：** 没改 URL——它本来就是对的。只把注释改准：形状已实测（带 UA 回 200），并写清实测暴露的局限：这条路径回的是前端壳页面（3873 字节）、**不校验 id 是否存在**，因此它证明不了动态真的建出来了；判断发没发出去只能拿 dynamic id 去 App / 网页打开。
+
+**防复发：** 判断外部站点可用性时，退出码和状态码都不够——必须带浏览器 UA，并看一眼响应内容（title / 正文），两条都满足才算结论。已有那条「子进程 curl 退出码为零不代表请求成功」要往上再补一层：连状态码也会因 UA 翻转。
+
+**证据：** 2026-12-13：无 UA 的 `curl -I https://t.bilibili.com/755402172521250838` → 404、`.../opus/...` → 200；带 Chrome UA 的 `curl -L -o file -w '%{http_code}'` → `t` 200 / 3873 字节 / title「动态-哔哩哔哩」，`opus` 404 / 5671 字节 / title「出错啦! - bilibili.com」。测试用的 id 取自 `pskdje/bilibili-API-collect` 的 `docs/dynamic/publish.md` 响应示例。
+
 ### 草稿 JSON 的 `articles[0]` 会 panic：越界索引必须先校验
 
 **现象：** `moonpub update-draft` 在 `<slug>.draft.json` 被手改、被截断或来自旧版本（`{"articles":[]}` / 缺 `articles` / `articles` 不是数组）时直接 panic（`cannot access index 0 of JSON array of length 0`），而且是在换完 access_token 之后才崩；cookie 通道的建草稿在 `build_create_draft_form` 里同样崩。测试 `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` 也因此在导出过 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里全量红——它原本靠「没有凭据 → 早退」结束，有凭据就真去换 token 再撞空数组。
@@ -27,6 +75,54 @@
 **防复发：** 任何从磁盘 / 网络读来的 JSON 取下标前先确认它是数组且非空；命令的凭据解析与网络调用要能在测试里被替换掉，不允许单测读进程环境里的真实凭据（换 token 会让用户正在用的 token 失效）。跑全量测试的结论要写明 shell 环境。
 
 **证据：** 2026-12-13：`cargo nextest run --all-features` 在导出 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里 **1549 passed / 1 skipped**（本提交；修复前父提交 `ad41538` 在同一 shell 里因上述 panic 全量红；含另一会话未提交代码的主工作区为 1653 passed / 1 skipped）；`RUST_BACKTRACE=1` 的栈把 panic 定位到 `src/wechat.rs` 的 `update_draft`；新增 `wechat::tests::update_draft_rejects_draft_json_without_articles` 与 `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` 覆盖空数组 / 缺字段 / 非数组三种输入。
+
+### 二手摘要会换掉因果链：一手 README 才是依据
+
+**现象：** 为 B 站写链路找风控依据时，检索到聚合站（glama.ai / lobehub）的摘要写着「B 站 2026-11 起，**未签名**的纯表单请求即使返回 `state=0`，评论也会被标记为仅自己可见（`state=17`，匿名读取 12006）；签名后恢复公开」。如果采信，会直接推出「写请求必须带 wbi 签名」这条红线。
+
+**根因：** 摘要不是压缩，是改写。去读一手 README（`nuko777/bilibili-mcp`）原文，写的是「视频评论的 `Referer` 必须是视频页 URL；用默认首页会被判为低信任请求并进入 `state=17`」——成因是 Referer，不是签名。两条结论方向完全不同：一条要你加签名，一条要你改 Referer，共同点只是都提到了 `state=17`。把摘要当依据，等于给自己造了一条不存在的要求。
+
+**修复：** 聚合站摘要只用来找线索，结论必须回到一手源码 / 文档。据此实现的 Referer 推导在注释里写明依据等级：视频页 Referer 有一手依据（但只覆盖评论，详情接口无证据）；member 域 Referer 是按真实浏览器行为推的、**无一手依据且写链路未验证**；upos 沿用现状，因为 biliup 在 upos 上根本不设 Referer——没有依据就不发明一个值。
+
+**防复发：** 写进红线的一条：依据等级必须写在注释里，别把推理当结论。判断口径是「这句话的出处能不能打开看到原句」——打不开的摘要只能当检索线索，不能当设计依据。
+
+**证据：** 2026-12-12：聚合站摘要 vs `raw.githubusercontent.com/nuko777/bilibili-mcp/main/README.md` 原文逐句对照；另读 biliup 的 `client.rs` / `uploader/bilibili.rs` / `uploader/line/upos.rs` 一手核实「整条 web 投稿链路不设 Referer、buvid 是本地随机生成的假值」。
+
+### 可选加固不能变成新故障点：软失败还得带静默期
+
+**现象：** 给公开只读加上风控指纹（`buvid3` / `buvid4`，取自 `x/frontend/finger/spi`）之后，新写的「指纹拿不到也该成功」测试红了：少给一个 `spi` 路由时，每个后续请求都会再打一次 `spi`。
+
+**根因：** 第一版只缓存成功、失败直接返回 `None`。而指纹是**加固不是必需品**（不带指纹的只读请求实测能跑通，biliup 甚至本地随机生成假 buvid 就能投稿），所以拿不到时选了软失败——但「软失败」只解决了「不会挂」，没解决「每个请求都多发一次注定失败的请求」。一个可选优化就此变成请求量翻倍，还多了一个新的失败点。
+
+**修复：** 缓存位连失败时间一起记：成功静默 1 小时、失败静默 60 秒；`-352` / `-403` 作废缓存（连同失败静默期）后重试一次。测试断言「`spi` 只被调用一次」而不是断言成功——后者在请求量翻倍时照样绿，是个假绿。
+
+**防复发：** 任何「拿不到就用默认值」的软失败都要问一句：下一个请求会不会再试一次？同类场景：可选元数据、可选配置、可选重试。另有一条独立红线：只读 GET 才可以重试，**写通道一个重试都不许**——重发 `add/v3` 可能多投一篇稿。
+
+**证据：** 2026-12-12 `src/bili/client.rs`：`fingerprint_failure_is_soft_and_not_retried_on_every_request`（断言 `spi` 调用次数 == 1）与 `write_requests_are_never_retried_on_a_risk_code`（计数 mock 断言额外请求 == 0）；真实接口复验 `bili popular` / `bili view` 正常，每次运行 `spi` 只取一次。
+
+### 「字段没有」有两种写法：空串和缺失不是一回事
+
+**现象：** `moonpub bili search 读书` 在真实接口上跑通后，20 条结果里有 3 条的 bvid 那一列是空白，看起来像渲染坏了。同一页其它 17 条都正常，代码里也明明写了「没有 bvid 就打 `(no bvid)`」的兜底。
+
+**根因：** B 站把课堂结果（`type: "ketang"`）混进了 `search_type=video`：这些条目有标题、作者、播放数，但 `bvid` 是**空串**而不是字段缺失。读取函数只判「字段在不在」，于是拿到 `Some("")`，`unwrap_or_else` 的兜底根本不触发，输出里就是一段空白。也就是说，「外部接口说没有」至少有三种写法——字段缺失、`null`、空串——而兜底只盖住了前两种。
+
+**修复：** `text()` 一次性把空串 / 纯空白当缺失；搜索渲染对没有 bvid 的条目打出类型标记（如 `[ketang]`），并在末尾写明「N 条不是视频、`bili view` 打不开」——空白列会被读成渲染坏了，而它们确实也打不开。
+
+**防复发：** 单测 `non_video_results_are_labelled_instead_of_left_blank`（一条视频 + 一条课堂，断言类型标记与说明行都在）。通用口径：字段读取层统一收口「缺失 / null / 空串」，不要在每个渲染点各判一遍。
+
+**证据：** 2026-12-12 真实接口 `moonpub bili search 读书 --page 1`：20 条里 3 条 `type=ketang`、`bvid=""`（同一页的 `popular` / `view` 均正常）。同一次取证还确认：未签名的直连请求被 HTTP 412 拦截，签名客户端正常返回——wbi 签名是必需的，不是可选优化。
+
+### 新增错误码必须同时补一条能产生它的失败样本
+
+**现象：** `src/bili/` 加了 `ErrorCode::BiliApi` 之后，全量测试红：`ErrorCode::ALL lists codes no failure can produce: ["bili_api"]`。并行会话的变异测试也因此在未变异的树上就失败、拒绝开跑。
+
+**根因：** 注册表对账 `every_classified_code_is_in_the_registry_and_vice_versa` 是**双向**的：`classify()` 能产生的码必须在 `ALL` 里，`ALL` 里的码也必须真的能被某条失败路径产生。新增错误码时只改了 `ALL` 和 `classify()` 的 match，没往 `all_failures()` 样本里加一条，于是这条码在测试眼里是「永远不会被产生的注册项」。
+
+**修复：** 往 `all_failures()` 补两条 `AppError::BiliApi`（业务码失败 + `v_voucher` 假成功），把两种形态都盖住。
+
+**防复发：** 改 `ErrorCode` 时三处一起改：`ALL`（含数组长度）、`classify()` 的 match、`all_failures()` 的样本。这条测试本身就是防复发机制——漏一处会当场红，而且会连带挡住同一工作区里别人的门禁。
+
+**证据：** `src/protocol/error.rs`；修复后全量 `cargo nextest run --all-features` 1627 passed / 1 skipped。
 
 ### 发布是不可撤销的外部副作用：没有台账就一定会重复发
 
@@ -2143,6 +2239,64 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 **证据：** 2026-12-13 实测：修复前全量 964 个错误（`.workbuddy` 848 / `output` 83 / `ready` 33），修复后 0；`--changed` 修复前不含未跟踪文件、修复后包含。
 
 **可迁移的部分：** 「门禁在 CI 里跑」不等于「门禁会红」。修门禁前先问两句：它现在报的错误该不该由它管？它没报的那部分是不是本来就该报？—— 一个恒红到没人看的门禁，比没有门禁更糟。
+
+## 2026-12-13 B 站图文动态原样上传字节，把拍摄地点一起交给了平台
+
+**现象：** `moonpub bili images --execute` 把 `std::fs::read` 拿到的字节原样塞进 multipart 上传，不检查也不剥离 EXIF/GPS。实测除夕那批华为原图（`output/20220131-chuxi/src/*.jpg` 与 `src-crop/`）的 EXIF 里有 GPS 纬度、经度、海拔和 GPS 时间戳，机型 HUAWEI CDY-AN90。同一批照片走小红书是安全的（重新编码天然剥离，`compliance.json` 里 `all_exif_gps_stripped = true`），走 B 站原图则会把「那顿饭拍在哪」一起传上 B 站 CDN。
+
+**根因：** 图文动态的 `check_image` 只校验「metadata 可读 + 是文件 + 扩展名在白名单」，格式判据跟扩展名走，上传路径没有任何元数据处理。而同一模块的 `publish.rs::cover_mime` 按魔数判格式，注释里明写「声明成 image/jpeg 却塞 PNG 字节，B 站要么拒、要么存下一张坏图」—— 同一条链路里两套判据，谁都没觉得该统一。另一层原因是小红书那条链路把「剥离」做成了重编码的副产品，B 站这条走接口直传，根本没有那一步。
+
+**修复：** 新增 `src/media_meta.rs`（底座，登记进 `tests/module_boundaries.rs` 的 `LEAVES`）：`sniff_format` 按魔数认格式，`scan` 一次扫描同时给出「有哪些元数据段」和「剥离后的字节」，`has_metadata` 在结构读不懂时返回 true（故障关闭）。图文动态改为 `inspect_image`：字节与扩展名不一致就报错，结构读不懂就硬拦；`upload_image` 上传剥离后的字节、MIME 跟字节走；`render_plan` 逐张报出 `carries APP1/Exif …` 或 `no EXIF/GPS`。`cover_mime` 与 `xhs_package::jpeg_has_exif` 都改为委托 `media_meta`，三处判据收成一份。
+
+**防复发：** 剥离是段级的而不是重编码：只丢 COM 与 APP1–APP15 里除 APP2（ICC，丢了会偏色）/ APP14（Adobe，影响 YCbCr / CMYK 解释）之外的段，图像数据一个字节不动，所以画质不变；华为原图在 APP7–APP10 藏的私有段也一并丢。检测与剥离来自同一次扫描，不会出现「检测说干净、剥离却没处理」。红线写进 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的 B 站小节，`bili->media_meta` 登记为 `module_boundaries` 的已知依赖边。
+
+**证据：** 2026-12-13 实测：真机预演（默认 DRY RUN，未发任何请求）输出 `1. …/IMG_20220131_172540.jpg — JPEG, carries APP1/Exif / APPn / APPn / APPn / APPn (3899030 → 3678071 bytes once stripped; stripping happens before upload)`；临时单测（跑完即删）对同一张真实原图验证剥离后仍可解码，3456×4608，像素逐字节一致；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清，`cargo nextest run --all-features` 全绿。
+
+**可迁移的部分：** 「这批图能不能原样传上去」要在**上传前**问，而不是等出事再问。隐私剥离和格式判据都应该是底座能力，不该由每条发布链各自实现 —— 各自实现就会长出两套判据，而两套判据迟早分叉。
+
+## 2026-12-13 对没查过的格式说「干净」，等于替一张没看过的图做担保
+
+**现象：** `media_meta` 落地后，预演输出里 GIF 会打 `no EXIF/GPS`。而 GIF 压根没被扫描：`scan` 对它只做 `stripped.extend_from_slice(bytes)`，不解析任何块结构。`markers` 为空在这里的意思是「没查」，不是「查过且干净」；`upload_image` 里的剥离后复验 `has_metadata(&scan.stripped)` 也照样对 GIF 下结论。
+
+**根因：** 把「没发现」当成了「不存在」。`markers` 是一个空集合，两种语义塞进了同一个值里，调用方只能看见集合空不空，于是必然把两种情况说成同一句话。
+
+**修复：** `Scan` 加 `inspected: bool`（JPEG / PNG 为真，GIF 为假）—— 凭据放进数据里，而不是留在注释里靠人记。`render_plan` 改三分支：没查过的说 `metadata not inspected (GIF carries no standard EXIF/GPS segment; uploaded unchanged)`，查过且干净才说 `no EXIF/GPS`，带元数据说 `carries …`。`upload_image` 的复验加 `scan.inspected &&` 前置：对没看过的图复验，等于对没看的东西下结论。负向边界测试 `a_gif_is_reported_as_not_inspected_rather_than_clean` 钉住这条，登记为 `invariants.toml` id 28（同批还有 id 26「预演必须报出 EXIF 且上传前剥离」、id 27「结构读不懂必须硬拦」）。
+
+**防复发：** 三条守卫都在 `just check` 的 test 依赖链上。以后再加「不解析结构」的格式，`inspected` 必须为假，否则这条测试会红。`xhs_package` 侧不受影响：打包产物恒为 JPEG（`transcode` 用 `JpegEncoder` 重编码），不会碰到没查过的格式。
+
+**证据：** 2026-12-13 实测：`./scripts/check-invariants.sh` → `不变量守卫对齐：28 条（auto 27 / manual 1，上限 2）`；`./scripts/lint-docs.sh --changed` → 0 issues；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1704 passed / 1 skipped（其中 `media_meta` 22 条）。未做真实发布：`--execute` 从未运行，B 站侧仍需 `BILI_COOKIE` 才能真发。
+
+**可迁移的部分：** 「没发现」和「不存在」是两个结论，代码里必须有一个字段把它们分开。只靠注释提醒，迟早有人只看集合空不空就开口。
+
+## 2026-12-13 变异测试里的三类噪音：假等价变异、死循环变异、静默失效的 exclude
+
+**现象：** 给 `media_meta` 跑变异测试（`./scripts/mutants.sh --lib --module media_meta --jobs 1`）连跑三轮，每轮的「存活」都不是同一类东西：
+
+1. 第一轮 97 个变异体：24 存活 / 70 抓住 / 2 无法变异 / 1 超时（27 分钟）。24 个全在 `scan_jpeg` / `scan_png` 的未覆盖分支上——真缺口。
+2. 补完 11 条测试后重跑，冒出新的超时与存活，其中两条让扫描原地打转，被迫中断。
+3. 修完写法跑完 84 个变异体：81 抓住 / 1 存活 / 2 无法变异。剩下那条 `bytes[i + 1]` → `bytes[i * 1]` 看着也是等价变异。
+4. 补一条 70 KB 块的测试后再跑 84 个：82 抓住 / 0 存活 / 0 超时 / 2 无法变异（17 分钟）。
+
+**根因：** 三类噪音各有出处。
+
+- **等价变异是写法养出来的。** 手推的填充循环 `while bytes[j] == 0xFF { j += 1 }`：`+`→`*` 在 `bytes[i] == 0xFF` 已被断言拦过之后行为完全相同（等价），`+=`→`*=` 则原地打转（死循环）。同一行同时养出两类噪音。
+- **exclude 会静默失效。** `"media_meta.rs:270:18: replace [<] with [<=] in scan_png"` 从写下那天起就没生效过：`[<=]` 在正则里是字符类，匹配 `<` 或 `=`，永远匹配不上 `replace < with <=` 这个名字。失配不报错，变异体照样被跑出来。
+- **行号会漂。** 给 `Scan` 临时加一行 `#[derive(Debug)]`，`164:23` 就变成 `165:23`，exclude 当场失效。
+- **「等价」可能只是夹具等价。** 那条存活的 `bytes[i + 1]` → `bytes[i * 1]` 在所有夹具上都等价：PNG 块长度全都小于 256，长度字段前两个字节都是 0。而真实照片的 IDAT 动辄几十万字节。
+
+**修复：**
+
+- 手推循环改成声明式的 `find`：`(i..bytes.len()).find(|&k| bytes[k] != 0xFF)`。没有可漂移的推进量，等价变异和死循环变异一起消失。
+- 推进量可能被写错的地方，给循环一个与输入长度挂钩的上限：`for _ in 0..=bytes.len()`。每轮至少前进 1，所以上限对合法图永远够用；推进量算错也只会多转几圈然后报错，而不是把整个 nextest 挂到 120s 超时——**超时救不回被别的测试挂住的进程**，`scanning_always_terminates` 那条「线程 + 10 秒超时」的测试拦不住它。
+- `scan_png` 里 `if i < bytes.len()` 改写成 `if i != bytes.len()`（i 恒 ≤ len，两者等价）：算子只生成 `!=`→`==`，而那个会被 `bytes_after_iend_are_kept_untouched` 抓住，那条 exclude 直接删掉。
+- 补 `a_chunk_longer_than_64k_is_measured_by_its_real_length`：插一个 70 KB 的 `tEXt` 块，断言剥掉后正好回到原图。
+- `.cargo/mutants.toml` 顶部写清：改完 src 对应文件后先跑 `cargo mutants --list --file <文件>` 复核行号（`--list` 会应用 exclude，列表里看不到某条才算排掉）。
+
+**防复发：** 三轮下来 `media_meta` 从 24 存活收敛到 0；`.cargo/mutants.toml` 现在只剩 3 条 exclude（`copy_risk` 1 条 + `jpeg_segment_label` 2 条），每条都带行号和「为什么不能连着排掉别的」。变异测试本身不在 `just check` 里（太慢），改了核心逻辑按 AGENTS.md 手动跑一次。
+
+**证据：** 2026-12-13 实测：`cargo mutants --list --file src/media_meta.rs` → 84 个（exclude 生效后）；三轮 `scripts/mutants.sh --lib --module media_meta --jobs 1` 分别为 `97 tested in 27m: 24 missed, 70 caught, 2 unviable, 1 timeouts`、`84 tested: 81 caught, 1 missed, 2 unviable`、`84 mutants tested in 17m: 82 caught, 2 unviable`（脚本退出码 0）；`cargo nextest run --all-features` → 1704 passed / 1 skipped；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 零警告。脚本按 80 秒/个估出 112 分钟、实际 17 分钟——估错不影响结论，但会让人不敢跑。同一轮 `./scripts/mutants.sh --lib --module bili/image_post --jobs 1` → `25 mutants tested in 4m: 23 caught, 2 unviable`（0 存活 / 0 超时，脚本退出码 0）。
+
+**可迁移的部分：** 看到「等价变异」先问一句：它是对**代码**等价，还是只对**夹具**等价？夹具太小会让一堆真缺口伪装成等价变异。exclude 写完要验证一次（`--list` 里少一条才算生效），因为失配不报错。死循环变异别靠「加个超时测试」兜，要靠写法让循环有界。
 
 ## 相关记录
 

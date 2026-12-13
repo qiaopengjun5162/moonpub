@@ -14,4 +14,8 @@ extend-ignore-re = [
   # by the hook; without this list the next commit would have shipped them.
   "\\bpn\\b",
   "\\bserch\\b",
+  # Same class again: `APPn` is the JPEG marker family (APP1 / APP2 / APP7…), not a
+  # misspelling of "on". `src/media_meta.rs` emits it as a marker label and the mutants
+  # excludes name it, so an auto-fix would silently change what the code prints.
+  "\\bAPPn\\b",
 ]

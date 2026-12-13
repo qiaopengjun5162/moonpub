@@ -22,6 +22,7 @@ mod auth;
 mod cli;
 mod client;
 mod image_post;
+mod login;
 mod md5;
 mod publish;
 mod upload;
@@ -34,7 +35,7 @@ pub(crate) use cli::{BiliCommand, parse_bili_command, run_bili};
 /// 分级不是文档装饰：它决定「默认能不能跑」与「要不要读凭据」。`Mutating`
 /// 永远默认 dry-run，必须显式 `--execute` 才真的发出请求。
 ///
-/// 只有三级：能花钱的能力（充电、购买）本模块**不实现**，所以没有 `Spending`
+/// 只有四级：能花钱的能力（充电、购买）本模块**不实现**，所以没有 `Spending`
 /// 档——留一个永远不会被构造的变体，只会变成一条没人用的死代码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Risk {
@@ -42,6 +43,12 @@ pub(crate) enum Risk {
     PublicRead,
     /// 需要登录态、只读：自己账号的稿件统计、播放来源。
     PrivateRead,
+    /// 换取登录态本身：拉起独立 Chrome profile 让人扫码，把 cookie 存到本地。
+    ///
+    /// 它不需要已有登录态（那正是它要造的东西），也不改平台上的任何内容——
+    /// 所以既不 `requires_login` 也不 `mutates`。单独一档是因为文案必须说清
+    /// 「这条命令会开一个浏览器」，把它塞进 `PublicRead` 会让 `risk:` 行骗人。
+    Session,
     /// 会改平台状态：投稿、删稿。
     Mutating,
 }
@@ -62,6 +69,9 @@ impl Risk {
         match self {
             Self::PublicRead => "public-read: no login, no state change",
             Self::PrivateRead => "private-read: reads your own account, no state change",
+            Self::Session => {
+                "session: opens a browser so you can sign in; no platform state change"
+            }
             Self::Mutating => "mutating: changes platform state (dry-run by default)",
         }
     }
@@ -81,6 +91,11 @@ mod tests {
         assert!(!Risk::PrivateRead.mutates());
         assert!(Risk::PrivateRead.requires_login());
 
+        // 登录这条命令的存在前提就是「还没有登录态」：它一旦被判成需要登录，
+        // `account_for` 就会先去要一份 BILI_COOKIE，于是永远走不到扫码那一步。
+        assert!(!Risk::Session.mutates());
+        assert!(!Risk::Session.requires_login());
+
         assert!(Risk::Mutating.mutates());
         assert!(Risk::Mutating.requires_login());
     }
@@ -92,5 +107,8 @@ mod tests {
         assert!(Risk::Mutating.label().contains("dry-run"));
         assert!(!Risk::PublicRead.label().contains("dry-run"));
         assert!(!Risk::PrivateRead.label().contains("dry-run"));
+        // 登录不改平台状态，但它会开一个浏览器：文案必须说出这件事，
+        // 否则 `risk:` 行会让人以为这条命令什么都不碰。
+        assert!(Risk::Session.label().contains("browser"));
     }
 }

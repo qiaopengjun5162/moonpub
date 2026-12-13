@@ -473,6 +473,7 @@ zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (H
 bili subcommand signatures:
 
 ```
+moonpub bili login
 moonpub bili search <keyword> [--page <n>]
 moonpub bili popular [--page <n>] [--size <n>]
 moonpub bili view <bvid>
@@ -487,12 +488,21 @@ bili behavior notes:
 - These are bilibili's **web** endpoints, not the official open platform: the
   official submission API needs a company account, and a third-party bilibili
   API collection was taken down in 2026-01. Account risk is the caller's.
+- `login` opens a **dedicated** Chrome profile (`~/.config/moonpub/bili-chrome-profile`)
+  and waits for you to scan the QR code; once the cookies are usable it saves them to
+  `~/.config/moonpub/bili-session.json` (mode 0600), so no DevTools copy-paste is needed.
+  It waits 120 seconds by default; `MOONPUB_BILI_LOGIN_TIMEOUT_SECS` extends that. It needs
+  no existing session and changes nothing on the platform.
 - `search` / `popular` / `view` are public reads. They never read
   `BILI_COOKIE`, and they sign requests with bilibili's wbi scheme. A
   `v_voucher` response is a failure, never an empty result.
-- `whoami` / `stat` / `submit --execute` / `images --execute` read `BILI_COOKIE`
-  (`SESSDATA`, `bili_jct`, `DedeUserID`). `whoami` prints a redacted summary and
-  makes no request at all when the variable is unset.
+- `whoami` / `stat` / `submit --execute` / `images --execute` read the credential:
+  `BILI_COOKIE` (`SESSDATA`, `bili_jct`, `DedeUserID`) first, then the session saved by
+  `login`. `whoami` names which one it used and prints a redacted summary; it makes no
+  request at all when neither exists.
+- A `BILI_COOKIE` that is set but cannot be parsed is **never** silently replaced by the saved
+  session: a write command posts to the platform, and posting as an account you did not
+  pick is worse than failing. The error names the missing field and how to fix it.
 - `submit` is a dry run by default: it validates the plan and prints what would
   happen, sending nothing. Only `--execute` uploads the cover, streams the video
   to upos in serial chunks and posts the archive. The cookie is never sent to

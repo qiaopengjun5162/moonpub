@@ -20,7 +20,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -478,13 +477,19 @@ fn transcode(src: &Path, dst: &Path, fit: Fit, bg: Rgba<u8>) -> Result<(u32, u32
     Ok((w, h))
 }
 
+/// 这张图带不带元数据（EXIF / XMP / IPTC / PNG 文本块）。
+///
+/// 判据在 [`crate::media_meta`] 一处，和 B 站图文动态用的是同一份——两份判据迟早
+/// 分叉，分叉之后没人知道哪份是真的。读不到或读不懂都算「带」（故障关闭）：
+/// 打包器宁可报不过，也不把一张没查清的图当成干净的。
+///
+/// 打包产物恒为 JPEG（[`transcode`] 用 `JpegEncoder` 重编码），所以这里不会碰到
+/// [`crate::media_meta`] 明确标记为「没查过」的格式。换输出格式时回来复核这句。
 fn jpeg_has_exif(path: &Path) -> bool {
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(bytes) = fs::read(path) else {
         return true;
     };
-    exif::Reader::new()
-        .read_from_container(&mut BufReader::new(file))
-        .is_ok()
+    crate::media_meta::has_metadata(&bytes)
 }
 
 fn iso_now() -> String {

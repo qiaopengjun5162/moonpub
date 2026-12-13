@@ -28,6 +28,54 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 **Evidence:** 2026-12-13: `cargo nextest run --all-features` in a shell exporting `WECHAT_APPID` / `WECHAT_SECRET` gives **1549 passed / 1 skipped** on this commit (the parent commit `ad41538` is red on that same panic in the same shell; the main worktree, which also carries another session's uncommitted code, gives 1653 passed / 1 skipped); `RUST_BACKTRACE=1` located the panic in `src/wechat.rs`'s `update_draft`; new tests `wechat::tests::update_draft_rejects_draft_json_without_articles` and `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` cover empty array, missing key, and non-array.
 
+### A second-hand summary swaps the causal chain: only the first-hand README counts
+
+**Symptom:** While looking for risk-control evidence for the bilibili write path, a search surfaced an aggregator summary (glama.ai / lobehub) stating that "since 2026-11, **unsigned** plain-form requests get comments marked visible-to-self-only even when they return `state=0` (`state=17`, anonymous read 12006); signing restores public visibility". Had that been believed, it would have produced a red line saying "write requests must carry a wbi signature".
+
+**Root cause:** A summary is not a compression, it is a rewrite. The first-hand README (`nuko777/bilibili-mcp`) actually says "the video comment `Referer` must be the video page URL; the default homepage is treated as a low-trust request and lands in `state=17`" — the cause is the Referer, not the signature. The two conclusions point in different directions (add a signature vs change the Referer) and share only the mention of `state=17`. Treating the summary as evidence invents a requirement that does not exist.
+
+**Fix:** Aggregator summaries are leads, never design evidence. The Referer derivation implemented from this writes its evidence grade into the comments: the video-page Referer has first-hand backing (but only for comments; no evidence for the detail endpoint); the member-domain Referer is inferred from real browser behaviour, with **no first-hand backing and no real-account verification**; upos keeps the status quo because biliup sets no Referer at all there — do not invent a value without evidence.
+
+**Prevention:** One red line: the evidence grade must be written in the comment; never present inference as a conclusion. The test is "can you open the source and read the original sentence" — a summary you cannot open is a search lead, not a design basis.
+
+**Evidence:** 2026-12-12: aggregator summary vs `raw.githubusercontent.com/nuko777/bilibili-mcp/main/README.md` compared sentence by sentence; biliup's `client.rs` / `uploader/bilibili.rs` / `uploader/line/upos.rs` read first-hand, confirming that "the whole web submission path sets no Referer, and buvid is a locally generated fake".
+
+### Optional hardening must not become a new failure point: a soft failure still needs a quiet period
+
+**Symptom:** After adding a risk fingerprint (`buvid3` / `buvid4` from `x/frontend/finger/spi`) to public reads, the new "a missing fingerprint must still succeed" test went red: with one `spi` route missing, every later request called `spi` again.
+
+**Root cause:** The first version cached only successes and returned `None` on failure. The fingerprint is **hardening, not a requirement** (public reads worked without it against the real API, and biliup submits with a locally generated fake buvid), so failure was made soft — but "soft" only solved "it does not crash", not "every request now issues one more doomed request". An optional optimisation became a doubled request count plus a new failure point.
+
+**Fix:** The cache slot records the failure timestamp too: 1 hour of quiet after a success, 60 seconds after a failure; `-352` / `-403` invalidates the slot (quiet period included) and retries once. The test asserts "`spi` was called exactly once" rather than asserting success — the latter stays green while the request count doubles.
+
+**Prevention:** Any "fall back to a default when unavailable" soft failure must answer one question: will the next request try again? Same shape: optional metadata, optional config, optional retry. One separate red line: only read-only GETs may retry, and the **write channel retries nothing** — resending `add/v3` can submit a second archive.
+
+**Evidence:** 2026-12-12 `src/bili/client.rs`: `fingerprint_failure_is_soft_and_not_retried_on_every_request` (asserts `spi` call count == 1) and `write_requests_are_never_retried_on_a_risk_code` (a counting mock asserts extra requests == 0); real-API re-verification of `bili popular` / `bili view` succeeded with `spi` fetched once per run.
+
+### "A field is missing" has two spellings: an empty string is not an absent field
+
+**Symptom:** After `moonpub bili search 读书` ran against the real API, 3 of 20 results printed a blank bvid column, which reads as a broken renderer. The other 17 rows were fine, and the code even had a `(no bvid)` fallback.
+
+**Root cause:** bilibili mixes classroom results (`type: "ketang"`) into `search_type=video`. Those entries carry a title, an author and a play count, but their `bvid` is an **empty string**, not an absent field. The reader only checked presence, got `Some("")`, so the fallback never fired. "The upstream says there is none" has at least three spellings — absent, `null`, empty string — and the fallback covered only the first two.
+
+**Fix:** `text()` treats empty / whitespace-only as missing in one place; search rendering prints a type marker (`[ketang]`) for entries without a bvid and adds a trailing note that N results are not videos and `bili view` cannot open them. A blank column reads as a rendering bug, and those entries really cannot be opened.
+
+**Guarding against recurrence:** unit test `non_video_results_are_labelled_instead_of_left_blank` (one video + one classroom entry, asserting both the marker and the note). General rule: collapse absent / `null` / empty string in the field reader, not at every render site.
+
+**Evidence:** 2026-12-12 against the real API: 3 of 20 results had `type=ketang` and `bvid=""`, while `popular` / `view` on the same run were normal. The same investigation confirmed that an unsigned direct request is rejected with HTTP 412 while the signed client works — the wbi signature is required, not an optimisation.
+
+### A new error code needs a failure that can actually produce it
+
+**Symptom:** After `src/bili/` added `ErrorCode::BiliApi`, the full suite went red with `ErrorCode::ALL lists codes no failure can produce: ["bili_api"]`, and a parallel session's mutation run refused to start because the unmutated tree already failed.
+
+**Root cause:** `every_classified_code_is_in_the_registry_and_vice_versa` is **bidirectional**: every code `classify()` can emit must be in `ALL`, and every code in `ALL` must be producible by some real failure. Only `ALL` and the `classify()` match were updated; no sample was added to `all_failures()`, so the new code looked like a registry entry nothing can ever produce.
+
+**Fix:** add two `AppError::BiliApi` samples to `all_failures()` (a business-code failure and the `v_voucher` false success), covering both shapes.
+
+**Guarding against recurrence:** when touching `ErrorCode`, change three places together: `ALL` (including the array length), the `classify()` match, and the `all_failures()` samples. The test itself is the guard — missing one turns it red and blocks other people's gates in the same worktree.
+
+**Evidence:** `src/protocol/error.rs`; full `cargo nextest run --all-features` 1627 passed / 1 skipped afterwards.
+
 ### Config copy is user text too: a `<script>` in the footer becomes a real tag
 
 **Symptom:** A probe article put `description: 描述 <script>x</script>` and `follow_text: 关注 <img src=x onerror=alert(2)>` in the `[footer]` config, plus `footer_qrcode_note: 扫码 <div>` and `footer_qrcode: https://x.example/" onerror="alert(1)` in frontmatter. The rendered HTML contained **real tags and real event handlers** — the `<script>` executes and `onerror` is injected onto the QR `<img>`. The local preview opens in a browser, so this is directly exploitable.

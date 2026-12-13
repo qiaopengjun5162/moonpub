@@ -159,7 +159,7 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 
 ## B 站对接（bili）
 
-- `src/bili/` 与 `wechat` / `xhs` 平级、互不相认：只许依赖 `http_client`、`error`、`cli::flag_value` 和自己的子模块，不许 import 微信或小红书的发布链；方向由 `tests/module_boundaries.rs` 的 `bili` 规则守着，改成互引会让两条互不相干的链路一起漂。
+- `src/bili/` 与 `wechat` / `xhs` 平级、互不相认：只许依赖 `http_client`、`error`、`cli::flag_value`、`media_meta` 和自己的子模块，不许 import 微信或小红书的发布链；方向由 `tests/module_boundaries.rs` 的 `bili` 规则守着，改成互引会让两条互不相干的链路一 起漂。
 - 公开只读（`bili search` / `popular` / `view`）**绝不读 `BILI_COOKIE`**：要不要读凭据由 `account_for(risk)` 按风险级别决定，把这条写成结构，而不是靠每个调用点自觉。
 - `bili submit` 默认是预演：校验 + 打印计划，**一个请求都不发**；只有显式 `--execute` 才上传封面、把视频串行分片传到 upos、提交稿件。预演与执行是两个函数，不是一个带开关的函数——「忘记加开关」必须在结构上不成立。
 - Cookie 只发创作中心（`member.bilibili.com`）；upos CDN 那几步只带 `X-Upos-Auth`。错误信息里的 URL 必须去 query，`csrf=` / `auth` 不能进日志或报错文本。
@@ -174,3 +174,6 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 图文动态的 multipart 边界是手写的（ureq 2 没有 multipart 构造器）：`filename` 里出现 `"` / `\r` / `\n` / `\` 会截断头部、甚至伪造出一个新字段，必须先 sanitize 成 `_`；字段名只能来自代码常量，不接受外部输入。一条动态最多 9 张图、只收 `jpg` / `jpeg` / `png` / `gif`，校验放在「执行」之外——预演必须报同样的错，否则操作者会先加 `--execute` 撞一次墙，而那一次图片已经传到 CDN 了。
 - 图文动态的**依据等级**：`images` 的端点与请求体形状来自 `pskdje/bilibili-API-collect` 的 `docs/dynamic/publish.md`（一手文档，**不是实测**）；输出里的 `https://t.bilibili.com/<id>` 是按返回的 id 拼的、**未在真实账号上验证**。它和 `submit` 一样只有本地 mock 单测，任何文档、进度或输出都不得把这条链路写成「已验证」，也不得把「接口回 0」写成「已发布」。
 - B 站接口根**只有一处真源**：`BiliClient` 的 `DEFAULT_BASE` 与 `base()`。写通道（`image_post` 等）必须取 `client.base()`，**不许各模块另立一个 `https://api.bilibili.com` 常量**——同一份 base 定义两遍，改了一处另一处不会跟。测试要打本地 mock 就用 `BiliClient::with_base`，**不要为了可测性给写通道的入口函数加 `base` 参数**：上一版正是因为这样才留下一个零覆盖的包装函数（测试全走私有的 `execute()`），变异测试把 `run()` 换成 `Ok(Default::default())` 时没有任何测试会红。本条**无机器守卫**，靠 review 与变异测试。
+- 图片的**格式与元数据判据只有一处真源**：`src/media_meta.rs`（`sniff_format` 认魔数、`scan` 一次扫描同时给出「有没有元数据」和「剥离后的字节」）。图文动态、封面 MIME（`publish.rs::cover_mime`）和小红书打包门禁（`xhs_package.rs::jpeg_has_exif`）三处都从它取，不许各自再写一份——「同一件事两种判据」迟早分叉，分叉之后没人知道哪份是真的（2026-12-13 修过一次：图文动态按扩展名判、封面按魔数判，同一条链路里两套规则）。`media_meta` 是底座（`tests/module_boundaries.rs` 的 `LEAVES`），自己不许依赖任何业务模块。
+- 图文动态的格式判据是**魔数**，扩展名只用来查「有没有骗人」：`inspect_image` 在字节与扩展名不一致时报错（`.jpg` 里塞 PNG 字节），MIME 也跟字节走——声明成 `image/jpeg` 却塞 PNG 字节，B 站要么拒、要么存下一张坏图。**结构读不懂就硬拦**（截断、段长度越界、缺 SOS / IEND）：读不懂的图，「它带不带 EXIF/GPS」无从判断，而默认它干净正是泄露发生的地方。
+- `bili images` 上传前**必须剥离 EXIF/GPS**，不许原样传字节：手机原图的 EXIF 里通常有 GPS 纬度和经度、机型和拍摄时间，原样传上第三方 CDN 等于把「这顿饭拍在哪」交给平台（2026-12-13 实测除夕那批华为原图带完整 GPS）。剥离是段级的——图像数据一个字节都不动，只丢 COM 与 APP1–APP15 里除 APP2（ICC，丢了会偏色）/ APP14（Adobe，影响 YCbCr / CMYK 解释）之外的段；实测 3899030 → 3678071 字节，剥离后 3456×4608 像素逐字节一致。PNG 丢 `eXIf` 与 `tEXt` / `zTXt` / `iTXt`，GIF 原样通过且**不声称查过**（它没有标准化的定位元数据段，本模块不猜它的块结构）。**预演必须逐张报出它带什么**（`carries APP1/Exif …`，查过且干净则 `no EXIF/GPS`，没查过则 `metadata not inspected`），因为那一步是操作者唯一能反悔的地方——**对没查过的格式说「干净」就是谎报**：`markers` 为空只说明没发现，说明不了没查过，凭据是 `Scan::inspected`。三条守卫（预演报出且真剥离、读不懂硬拦、没查过不说干净）登记在 `invariants.toml` id 26–28。

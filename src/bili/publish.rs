@@ -266,13 +266,14 @@ pub(crate) fn submit(
 ///
 /// 声明成 `image/jpeg` 却塞 PNG 字节，B 站要么拒、要么存下一张坏图——两种都
 /// 比在这里报错难查。
+///
+/// 判据在 [`crate::media_meta::sniff_format`] 一处，和图文动态用的是同一份：
+/// 「同一件事两种判据」迟早分叉，分叉之后没人知道哪份是真的。
 fn cover_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        Some("image/png")
-    } else {
-        None
+    match crate::media_meta::sniff_format(bytes) {
+        Some(crate::media_meta::ImageFormat::Jpeg) => Some("image/jpeg"),
+        Some(crate::media_meta::ImageFormat::Png) => Some("image/png"),
+        _ => None,
     }
 }
 
@@ -367,10 +368,12 @@ mod tests {
     fn cover_mime_reads_the_magic_bytes() {
         assert_eq!(cover_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
         assert_eq!(
-            cover_mime(&[0x89, b'P', b'N', b'G', 0x0D]),
+            cover_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
             Some("image/png")
         );
         assert_eq!(cover_mime(b"GIF89a"), None);
         assert_eq!(cover_mime(&[]), None);
+        // PNG 签名要 8 字节齐全：半截签名不该被当成 PNG。
+        assert_eq!(cover_mime(&[0x89, b'P', b'N', b'G', 0x0D]), None);
     }
 }

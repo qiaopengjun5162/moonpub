@@ -19,6 +19,7 @@ use crate::error::AppError;
 use super::auth::{BiliAccount, COOKIE_ENV};
 use super::client::BiliClient;
 use super::image_post::{self, PostImagesPlan};
+use super::login;
 use super::publish::{self, SubmitPlan};
 use super::{Risk, upload};
 
@@ -34,6 +35,7 @@ pub enum BiliCommand {
     View { bvid: String },
     Whoami,
     Stat { what: StatWhat },
+    Login,
     Submit(SubmitPlan),
     PostImages(PostImagesPlan),
 }
@@ -73,6 +75,7 @@ impl BiliCommand {
         match self {
             Self::Search { .. } | Self::Popular { .. } | Self::View { .. } => Risk::PublicRead,
             Self::Whoami | Self::Stat { .. } => Risk::PrivateRead,
+            Self::Login => Risk::Session,
             Self::Submit(_) | Self::PostImages(_) => Risk::Mutating,
         }
     }
@@ -81,11 +84,12 @@ impl BiliCommand {
 pub(crate) fn parse_bili_command(args: &[String]) -> Result<BiliCommand, AppError> {
     let Some(sub) = args.first() else {
         return Err(AppError::MissingValue(
-            "bili <search|popular|view|whoami|stat|submit|images>",
+            "bili <login|search|popular|view|whoami|stat|submit|images>",
         ));
     };
 
     match sub.as_str() {
+        "login" => parse_login(&args[1..]),
         "search" => parse_search(&args[1..]),
         "popular" => parse_popular(&args[1..]),
         "view" => parse_view(&args[1..]),
@@ -244,6 +248,16 @@ fn parse_whoami(args: &[String]) -> Result<BiliCommand, AppError> {
     Ok(BiliCommand::Whoami)
 }
 
+/// `bili login` 不吃任何参数：它开一个浏览器等人扫码，没东西可配。
+///
+/// 位置参数一律报错而不是忽略——`bili login 扫码` 里那个词不会被当成账号或路径，
+/// 但静默丢弃会让人以为它生效了。
+fn parse_login(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &[], &[], &[])?;
+    tokens.no_positionals()?;
+    Ok(BiliCommand::Login)
+}
+
 fn parse_stat(args: &[String]) -> Result<BiliCommand, AppError> {
     let tokens = split(args, &["--what"], &[], &[])?;
     tokens.no_positionals()?;
@@ -357,31 +371,42 @@ pub(crate) fn run_bili(command: &BiliCommand) -> Result<String, AppError> {
         }
         BiliCommand::Whoami => run_whoami(),
         BiliCommand::Stat { what } => run_stat(*what),
+        BiliCommand::Login => run_login(),
         BiliCommand::Submit(plan) => run_submit(plan),
         BiliCommand::PostImages(plan) => run_post_images(plan),
     }
 }
 
+fn run_login() -> Result<String, AppError> {
+    // 登录失败的原因（没 Chrome、超时、扫码没完成）都是浏览器自动化层面的，
+    // 不是 B 站接口返回的错误码，所以不走 `BiliApi`——后者会把 `code 0` 印给人看。
+    let message = login::login().map_err(|message| AppError::AutomationFailed { message })?;
+    Ok(format!("risk: {}\n{message}\n", Risk::Session.label()))
+}
+
 fn run_whoami() -> Result<String, AppError> {
-    let configured = std::env::var(COOKIE_ENV)
+    let from_env = std::env::var(COOKIE_ENV)
         .ok()
         .is_some_and(|value| !value.trim().is_empty());
-    if !configured {
+    let from_session = login::saved_session_header().is_some();
+    if !from_env && !from_session {
         return Ok(format!(
-            "risk: {}\nnot configured: {COOKIE_ENV} is not set, so nothing was sent\n  export {COOKIE_ENV}='<the whole Cookie header from a logged-in bilibili.com tab>'\n",
+            "risk: {}\nnot configured: no {COOKIE_ENV} and no saved session, so nothing was sent\n  run `moonpub bili login` to scan a QR code in a dedicated Chrome profile\n  or export {COOKIE_ENV}='<the whole Cookie header from a logged-in bilibili.com tab>'\n",
             Risk::PrivateRead.label()
         ));
     }
 
-    // 凭据存在但坏了（缺 SESSDATA / bili_jct）必须报错，不能装没事。
-    let account = BiliAccount::from_env()?;
+    // 凭据存在但坏了（缺 SESSDATA / bili_jct）必须报错，不能装没事；
+    // `resolve` 也不会因为「另有一份好的登录态」就静默换账号。
+    let (account, source) = BiliAccount::resolve()?;
     let redacted = account.redacted();
     let mut client = BiliClient::new(Some(account));
     let logged_in = client.is_logged_in()?;
 
     Ok(format!(
-        "risk: {}\naccount: {redacted}\nlogged in: {logged_in}\n",
-        Risk::PrivateRead.label()
+        "risk: {}\naccount: {redacted}\nsource: {}\nlogged in: {logged_in}\n",
+        Risk::PrivateRead.label(),
+        source.label()
     ))
 }
 
@@ -626,7 +651,7 @@ mod tests {
             panic!("expected MissingValue, got {err:?}");
         };
         for sub in [
-            "search", "popular", "view", "whoami", "stat", "submit", "images",
+            "login", "search", "popular", "view", "whoami", "stat", "submit", "images",
         ] {
             assert!(hint.contains(sub), "hint omits {sub}: {hint}");
         }
@@ -839,6 +864,21 @@ mod tests {
                 .risk(),
             Risk::Mutating
         );
+    }
+
+    /// `bili login` 必须落在 `Session` 档：不要求已有登录态（那正是它要造的），
+    /// 也不改平台状态。判错成 `PrivateRead` 的话，`account_for` 会先要一份
+    /// `BILI_COOKIE`，而没凭据正是要跑这条命令的原因——死锁在第一步。
+    #[test]
+    fn login_is_a_session_risk_and_takes_no_arguments() {
+        let command = parse_bili_command(&args(&["login"])).expect("login");
+        assert_eq!(command, BiliCommand::Login);
+        assert_eq!(command.risk(), Risk::Session);
+        assert!(!command.risk().requires_login());
+        assert!(!command.risk().mutates());
+
+        assert!(parse_bili_command(&args(&["login", "扫码"])).is_err());
+        assert!(parse_bili_command(&args(&["login", "--execute"])).is_err());
     }
 
     /// `--image` 可以重复，`--page` 不行：两者的区别必须在解析器里，

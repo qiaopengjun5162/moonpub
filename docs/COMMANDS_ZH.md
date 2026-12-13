@@ -395,6 +395,7 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 bili 子命令签名：
 
 ```
+moonpub bili login
 moonpub bili search <keyword> [--page <n>]
 moonpub bili popular [--page <n>] [--size <n>]
 moonpub bili view <bvid>
@@ -408,10 +409,16 @@ bili 行为说明：
 
 - 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，而第三方
   B 站 API 文档项目已在 2026-01 被下架。账号风险由调用方自负。
+- `login` 拉起一个**独立**的 Chrome profile（`~/.config/moonpub/bili-chrome-profile`）让人扫码，
+  拿到能用的 cookie 就存到 `~/.config/moonpub/bili-session.json`（权限 0600），之后不用再碰 DevTools。
+  默认最多等 120 秒，`MOONPUB_BILI_LOGIN_TIMEOUT_SECS` 可调长。它不需要已有登录态，也不改平台上任何内容。
 - `search` / `popular` / `view` 是公开只读：**不读** `BILI_COOKIE`，请求用 B 站的
   wbi 方案签名。响应里出现 `v_voucher` 按失败处理，绝不当成空结果。
-- `whoami` / `stat` / `submit --execute` / `images --execute` 才读 `BILI_COOKIE`
-  （`SESSDATA`、`bili_jct`、`DedeUserID`）。`whoami` 只输出脱敏摘要；未设该环境变量时零请求。
+- `whoami` / `stat` / `submit --execute` / `images --execute` 才读凭据：先看 `BILI_COOKIE`
+  （`SESSDATA`、`bili_jct`、`DedeUserID`），没设才回落到 `login` 存下的登录态。`whoami` 会写明
+  凭据来自哪一条，并输出脱敏摘要；两边都没有时零请求。
+- `BILI_COOKIE` 设了但解析不了时**不会**静默改用登录态：写命令会把内容发到平台上，
+  悄悄换一个账号发出去比直接失败坏得多。报错里会同时说清缺哪个字段、怎么修。
 - `submit` 默认预演：只校验并打印将要发生的事，一个请求都不发。只有 `--execute`
   才上传封面、把视频**串行**分片传到 upos 并提交稿件。Cookie 绝不发往 upos CDN
   —— 那几步只带 `X-Upos-Auth`。

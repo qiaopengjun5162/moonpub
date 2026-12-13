@@ -23,6 +23,7 @@ pub mod intake_video;
 pub mod json_util;
 mod layout_audit;
 pub mod markdown;
+mod media_meta;
 mod memoir;
 pub mod plugin;
 pub mod preflight;

@@ -6,8 +6,13 @@
 //! **不把它写进任何输出**。因此 [`BiliAccount`] 手写 `Debug`——`#[derive(Debug)]`
 //! 会让凭据跟着 `{:?}` 进日志、panic 消息和 CI 输出，这是最常见的泄露方式。
 //!
-//! 凭据来源只有环境变量 [`COOKIE_ENV`]，不进 `moonpub.toml`：和 `WECHAT_SECRET`
-//! 同一条纪律，配置文件会被提交、会被 `cat` 给人看。
+//! 凭据有两个来源，优先级固定：环境变量 [`COOKIE_ENV`] > [`super::login`] 存下的
+//! 登录态。两者都不进 `moonpub.toml`：和 `WECHAT_SECRET` 同一条纪律，配置文件会被
+//! 提交、会被 `cat` 给人看。
+//!
+//! 环境变量排前面是为了「换个账号试一次」不必去删 session 文件；回落则是为了让
+//! `moonpub bili login` 之后不用再手工导出任何东西——扫码登录的意义就在于不碰
+//! DevTools。
 //!
 //! # 隔离
 //!
@@ -17,8 +22,29 @@
 
 use crate::error::AppError;
 
-/// 唯一凭据来源。
+/// 唯一凭据变量名。
 pub(crate) const COOKIE_ENV: &str = "BILI_COOKIE";
+
+/// 凭据实际来自哪里。
+///
+/// 写路径（`bili images --execute`）会把内容发到平台上，所以「用哪个账号发」
+/// 必须是人能事先看见的事实，不能是解析顺序的副产物。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CredentialSource {
+    /// 环境变量 `BILI_COOKIE`。
+    Env,
+    /// `moonpub bili login` 存下的登录态。
+    Session,
+}
+
+impl CredentialSource {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Env => COOKIE_ENV,
+            Self::Session => "saved session (~/.config/moonpub/bili-session.json)",
+        }
+    }
+}
 
 /// 登录态 Cookie。字段私有，只暴露脱敏后的访问器。
 pub(crate) struct BiliAccount {
@@ -56,13 +82,20 @@ impl BiliAccount {
         })
     }
 
-    /// 从环境变量读取。
+    /// 读取凭据：先 [`COOKIE_ENV`]，没有再回落到 [`super::login`] 存下的登录态。
     pub(crate) fn from_env() -> Result<Self, AppError> {
-        let raw = std::env::var(COOKIE_ENV)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
-        Self::from_cookie(&raw)
+        Self::resolve().map(|(account, _)| account)
+    }
+
+    /// 同 [`Self::from_env`]，但连「凭据从哪来」一起给。
+    ///
+    /// `whoami` 要把它印出来：人得能确认「待会儿真发是用哪个账号发的」。
+    pub(crate) fn resolve() -> Result<(Self, CredentialSource), AppError> {
+        let env_raw = std::env::var(COOKIE_ENV).ok();
+        pick(
+            env_raw.as_deref(),
+            super::login::saved_session_header().as_deref(),
+        )
     }
 
     /// 写操作要的 CSRF token（B 站叫 `csrf`，值取自 `bili_jct`）。
@@ -131,12 +164,55 @@ fn parse_pairs(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 凭据来源的选择。**纯函数**：两个来源都当参数传进来，所以测试不用碰进程环境
+/// 也不用碰磁盘（改环境变量的测试在并行下本来就不可靠）。
+///
+/// 三条判据，缺一不可：
+/// 1. 环境变量优先（要换账号试一次，不必去删 session 文件）；
+/// 2. 环境变量没设或只是空白，才回落到已保存的登录态；
+/// 3. **环境变量设了但解析不了时，绝不静默换用登录态**——写命令会把内容发到
+///    平台上，悄悄换一个账号发出去比直接失败坏得多。要么修好那行，要么删掉它。
+fn pick(
+    env_raw: Option<&str>,
+    session_header: Option<&str>,
+) -> Result<(BiliAccount, CredentialSource), AppError> {
+    let env_raw = env_raw.map(str::trim).filter(|raw| !raw.is_empty());
+    match env_raw {
+        Some(raw) => match BiliAccount::from_cookie(raw) {
+            Ok(account) => Ok((account, CredentialSource::Env)),
+            Err(reason) => match session_header {
+                Some(_) => Err(broken_env_with_session(&reason)),
+                None => Err(reason),
+            },
+        },
+        None => {
+            let header = session_header.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
+            Ok((BiliAccount::from_cookie(header)?, CredentialSource::Session))
+        }
+    }
+}
+
+fn broken_env_with_session(reason: &AppError) -> AppError {
+    AppError::BiliApi {
+        code: 0,
+        message: format!(
+            "{COOKIE_ENV} is set but unusable: {reason}\n  \
+             a saved session exists, but moonpub will NOT switch to it on its own: \
+             a write command would then post as an account you did not pick\n  \
+             remove the {COOKIE_ENV} line from .env to use the saved session, \
+             or run `moonpub bili login` and fix it there"
+        ),
+        voucher: false,
+    }
+}
+
 fn missing(name: &str) -> AppError {
     AppError::BiliApi {
         code: 0,
         message: format!(
             "{COOKIE_ENV} is missing `{name}`\n  \
-             copy the whole Cookie header from a logged-in bilibili.com tab \
+             easiest: run `moonpub bili login` and scan the QR code — it saves a usable cookie for you\n  \
+             otherwise copy the whole Cookie header from a logged-in bilibili.com tab \
              (it must contain SESSDATA, bili_jct and DedeUserID)"
         ),
         voucher: false,
@@ -145,10 +221,11 @@ fn missing(name: &str) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::{BiliAccount, mask, parse_pairs};
+    use super::{AppError, BiliAccount, COOKIE_ENV, CredentialSource, mask, parse_pairs, pick};
 
     const FULL: &str =
         "SESSDATA=abc123def456; bili_jct=csrf789token; DedeUserID=12345; buvid3=buvid-xyz";
+    const SESSION: &str = "SESSDATA=sess; bili_jct=jct; DedeUserID=7";
 
     #[test]
     fn parses_a_full_cookie_header() {
@@ -261,5 +338,47 @@ mod tests {
         let pairs = parse_pairs("a=1; garbage; b=2");
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[1].0, "b");
+    }
+
+    /// 环境变量优先：这是「换个账号试一次」不必去删 session 文件的前提。
+    #[test]
+    fn env_var_wins_over_the_saved_session() {
+        let (account, source) = pick(Some(FULL), Some(SESSION)).expect("env 应优先");
+        assert_eq!(source, CredentialSource::Env);
+        assert!(account.redacted().contains("mid=12345"));
+    }
+
+    /// 没设、或者只设了空白，才回落到登录态（扫码登录的全部意义）。
+    #[test]
+    fn the_saved_session_is_used_when_the_env_var_is_absent_or_blank() {
+        for env in [None, Some(""), Some("   ")] {
+            let (account, source) = pick(env, Some(SESSION)).expect("应回落到 session");
+            assert_eq!(source, CredentialSource::Session, "env={env:?}");
+            assert!(account.redacted().contains("mid=7"), "env={env:?}");
+        }
+    }
+
+    /// 最关键的一条：环境变量设了但坏了，即使有好的登录态也必须**失败**。
+    /// 静默换账号会把内容以一个操作者没选的账号发到平台上。
+    #[test]
+    fn a_broken_env_var_never_silently_switches_accounts() {
+        let err = pick(Some("buvid3=x; other=1"), Some(SESSION))
+            .expect_err("坏的环境变量必须报错，不能悄悄换成 session");
+        let message = err.to_string();
+        assert!(message.contains("set but unusable"), "{message}");
+        assert!(message.contains("will NOT switch"), "{message}");
+        assert!(message.contains("moonpub bili login"), "{message}");
+        // 原来的原因不能被吞掉：人得知道到底缺哪个字段。
+        assert!(message.contains("SESSDATA"), "{message}");
+    }
+
+    /// 两边都没有时报「缺哪个变量」，而不是一个看不懂的解析错。
+    #[test]
+    fn no_credential_anywhere_names_the_env_var() {
+        let err = pick(None, None).expect_err("两边都没有必须失败");
+        assert!(
+            matches!(err, AppError::MissingEnvVar(COOKIE_ENV)),
+            "{err:?}"
+        );
     }
 }

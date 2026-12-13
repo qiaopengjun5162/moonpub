@@ -222,3 +222,47 @@ id = 25
 kind = "auto"
 title = "B 站图文动态默认预演：不带 --execute 一个请求都不发"
 why = "写操作默认预演是本项目的铁律，而预演输出必须明说「什么都没发」——只打印「将要发生的事」而不说这句，操作者会以为已经发出去了。守卫断言输出里同时出现 dry run 与 --execute 两个词。"
+
+[[invariant]]
+also = ["src/bili/image_post.rs::a_clean_image_is_reported_as_clean"]
+gate = "test"
+guard = "src/bili/image_post.rs::exif_is_reported_in_the_plan_and_never_uploaded"
+id = 26
+kind = "auto"
+title = "B 站图文动态上传前必须剥离 EXIF/GPS，预演逐张报出它带什么"
+why = "手机原图的 EXIF 带 GPS 纬度和经度、机型和拍摄时间，原样传上第三方 CDN 等于把拍摄地点交给平台（2026-12-13 实测除夕那批华为原图带完整 GPS）。守卫端到端跑一遍本地 mock：预演输出里要出现 APP1/Exif 与「上传前剥离」，**并且真正上传的那份字节里不能再出现 Exif** —— 只断言预演文案，会漏掉「报归报、传归传」这种假绿。"
+
+[[invariant]]
+also = [
+  "src/bili/image_post.rs::validate_rejects_a_file_whose_bytes_contradict_its_extension",
+]
+gate = "test"
+guard = "src/bili/image_post.rs::validate_rejects_a_file_whose_structure_cannot_be_read"
+id = 27
+kind = "auto"
+title = "B 站图文动态：结构读不懂的图硬拦，扩展名骗人的图也硬拦"
+why = "读不懂的图，「它带不带 EXIF/GPS」无从判断，而默认它干净正是泄露发生的地方；声明成 .jpg 却塞 PNG 字节，B 站要么拒、要么存下一张坏图。判据在 src/media_meta.rs 一处（魔数认格式、段/块认元数据），读不懂就失败关闭。边界：本表证明不了「所有读不懂的形状都被认出来」，那靠 media_meta 自带的几条拒绝测试与变异测试。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/image_post.rs::a_gif_is_reported_as_not_inspected_rather_than_clean"
+id = 28
+kind = "auto"
+title = "没查过元数据的格式不许被说成「干净」"
+why = "markers 为空有两种意思：「查过，干净」和「压根没查」（GIF 没有标准化的定位元数据段，本模块不猜它的块结构）。把两者混成一句 no EXIF/GPS，就是对一张没看过的图承诺它干净——2026-12-13 修的就是这句谎报。守卫断言预演输出里有 metadata not inspected 且不含 no EXIF/GPS。边界：它只管「预演怎么说话」，管不了 GIF 字节里到底藏了什么（那需要真的解析 GIF 块结构，本轮有意不做）。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/auth.rs::a_broken_env_var_never_silently_switches_accounts"
+id = 29
+kind = "auto"
+title = "凭据来源：坏掉的 BILI_COOKIE 绝不静默换成已保存的登录态"
+why = "登录态有两个来源（环境变量 / `bili login` 存下的 session），写命令会把内容发到平台上，所以「用哪个账号发」必须是操作者事先看得见的事实。环境变量设了但解析不了时若悄悄改用 session，等于以一个操作者没选的账号发帖——比直接失败坏得多。守卫钉死 `auth::pick` 的这条分支：报错，且报错里同时点名「有一份登录态但不会自动换用」。边界：它管的是来源选择，不保证 session 里的凭据本身有效（那由 whoami 的真实请求暴露）。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/login.rs::only_bilibili_domains_are_bilibili"
+id = 30
+kind = "auto"
+title = "B 站登录态只认 bilibili.com 域，且按域边界匹配"
+why = "`bili login` 会把浏览器里读到的 cookie 存成本地登录态，域判据写松一点就是把攻击者域下的 cookie 当成账号凭据。第一版写成 `domain.contains(\"bilibili.com\")`，`bilibili.com.evil.example` 会被认成 B 站——这条守卫当场抓红。判据改为 `== \"bilibili.com\"` 或 `ends_with(\".bilibili.com\")`，并把 `notbilibili.com` / `bilibili.cn` / 空串一并钉成否。边界：它只管域归属，不管 cookie 值本身是否有效。"

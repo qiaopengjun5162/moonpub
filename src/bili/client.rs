@@ -799,10 +799,33 @@ pub(crate) fn unwrap_envelope(body: &str) -> Result<Value, AppError> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    /// 写完响应后把接收缓冲区读干净再关连接。
+    ///
+    /// 不读就关是一个随机 flake：服务端 close 时接收队列里还堆着客户端发来的未读
+    /// 字节（单次 `read` 常常只拿到请求头），内核会直接发 RST，客户端随后的读就失败
+    /// （macOS 上是 `EINVAL` / code 22），表现为「同一个测试十次里挂一次」。
+    /// 所以：写完 → 关写半边 → 读到 EOF 或超时为止，保证 close 时没有未读数据。
+    fn respond(stream: &mut std::net::TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let mut sink = [0_u8; 4096];
+        while let Ok(read) = stream.read(&mut sink) {
+            if read == 0 {
+                break;
+            }
+        }
+    }
 
     /// 起一个本地 mock：按请求行里的路径返回固定 body。
     ///
@@ -822,11 +845,7 @@ mod tests {
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
         });
         (format!("http://{addr}"), handle)
@@ -857,11 +876,7 @@ mod tests {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
                 log.lock().expect("log").push(request);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
         });
         (format!("http://{addr}"), handle, seen)
@@ -887,11 +902,7 @@ mod tests {
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
             // 服务完了：等一下（重试会紧跟着发），再非阻塞地数排队中的连接。
             listener.set_nonblocking(true).expect("nonblocking");
@@ -899,12 +910,10 @@ mod tests {
             let mut extra = 0_usize;
             while let Ok((mut stream, _)) = listener.accept() {
                 extra += 1;
-                let body = r#"{"code":-352,"message":"unexpected extra request"}"#;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                respond(
+                    &mut stream,
+                    r#"{"code":-352,"message":"unexpected extra request"}"#,
                 );
-                let _ = stream.write_all(response.as_bytes());
             }
             extra
         });

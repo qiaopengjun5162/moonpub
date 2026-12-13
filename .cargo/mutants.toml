@@ -10,6 +10,12 @@
 exclude_globs = ["src/property_tests.rs"]
 
 # 等价变异（改法不改变行为）才写在这里，一条一行理由。
+#
+# 行号会漂移：改 src/ 下对应文件（哪怕只是加一行注释）都会让下面的 `文件:行:列`
+# 失配，而失配的 exclude **不会报错**，只会静默失效——那个变异体重新变回「存活」。
+# 所以改完 src/media_meta.rs 或 src/copy_risk.rs 后，先跑
+# `cargo mutants --list --file src/<文件>` 复核行号再重跑（--list 会应用这里的
+# 排除：列表里看不到某条，就说明它确实被排掉了）。
 exclude_re = [
   # mask_html_comment 只把注释内容换成等长空格，而空格数量不参与任何匹配：
   # scan_line 按 `line[from..].find(word)` 找词，is_exempt 只看词后的下一个字符，
@@ -20,6 +26,23 @@ exclude_re = [
   # 是 rest 的前进量，改成乘法会越界 panic（`&rest[end * 3..]` 在 end * 3 > rest.len()
   # 时直接切片失败），那两个变异体是被测试抓住的，不能一起排掉。
   "copy_risk.rs:455:47: replace [+] with [*] in mask_html_comment",
+
+  # jpeg_segment_label 里 APP0 / APP2 两个 arm 显式写成 `=> None`，是为了把「为什么
+  # 保留」写在代码旁边（JFIF 结构、ICC 色彩配置）。0xE0 与 0xE2 都在 `0xE3..=0xEF`
+  # 范围之外，删掉这两行（单独看）后会落到 `_ => None`，返回值同样是 None，行为完全
+  # 相同。
+  #
+  # 只排除这两处：APP14（0xEE）**不能**一起排——它落在 `0xE3..=0xEF` 范围里，删掉
+  # 那个 arm 会变成 `Some("APPn")` 并把 Adobe 标记剥掉，那是 `comments_are_removed_but_
+  # colour_critical_segments_stay` 抓住的真缺口（实测 caught）。
+  "media_meta.rs:228:9: delete match arm 0xE0 in jpeg_segment_label",
+  "media_meta.rs:230:9: delete match arm 0xE2 in jpeg_segment_label",
+
+  # 2026-12-13：原先还有一条 scan_png 的 `<`→`<=` 等价变异，而它一直静默失效——
+  # `[<=]` 在正则里是字符类（匹配 `<` 或 `=`），永远匹配不上 `replace < with <=`
+  # 这个名字，变异体照样被跑出来。与其修好行号再接着养它，不如在源码里把判断写成
+  # `i != bytes.len()`（i 恒 ≤ len，两者完全等价）：算子只会生成 `!=`→`==`，而那个
+  # 会被 `bytes_after_iend_are_kept_untouched` 抓住。这条 exclude 就没了。
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
