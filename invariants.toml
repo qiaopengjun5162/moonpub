@@ -222,3 +222,12 @@ id = 25
 kind = "auto"
 title = "B 站图文动态默认预演：不带 --execute 一个请求都不发"
 why = "写操作默认预演是本项目的铁律，而预演输出必须明说「什么都没发」——只打印「将要发生的事」而不说这句，操作者会以为已经发出去了。守卫断言输出里同时出现 dry run 与 --execute 两个词。"
+
+[[invariant]]
+also = ["src/xhs_keywords.rs::hide_modal_touches_the_modal_itself_only"]
+gate = "test"
+guard = "src/xhs_keywords.rs::close_candidate_never_reaches_for_a_login_button"
+id = 26
+kind = "auto"
+title = "xhs-keywords 关登录弹窗只许点「只可能是关闭」的控件，绝不点登录入口"
+why = "未登录的 explore 页会自动弹登录引导弹窗挡住搜索框，关掉它是必需的；但候选控件一旦放宽（不限弹窗内 / 不限 class 含 close / 不限文字长度）就可能点到「登录」——那等于替用户去登录，而这条命令的硬约束是不登录。守卫钉死三道限定，以及兜底只隐藏弹窗自身（动 parentElement / body 可能把整页一起藏掉）。边界：本表证明不了「真实页面上那个 close 控件确实是关闭」，那靠每步之后用 elementFromPoint 复核搜索框是否真的可点、不可点就报错拒绝盲点。"

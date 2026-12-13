@@ -183,3 +183,13 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 汇总口径是确定性算术，不许引入模型判断：互动率只算 点赞 + 收藏 + 评论（分享单列——它衡量传播不是反馈）；标题长度必须用 `xhs::title_len` 的平台尺子（非 ASCII 记 2、ASCII 记 1、折半向上取整，上限 `MAX_TITLE_UNITS`），**不许在诊断模块里另写一套长度算法**；互动率用万分比整数（`checked_div`）避免浮点；所有排序同分按 id，保证同输入同输出。
 - `xhs-analyze` 与 `xhs-publish` 共用同一个登录 profile 与 `xhs::ensure_login`；**登录态判定必须等「已登录」这个状态**（`wait_logged_in`，即 URL 不含 `/login`），不许用「URL 含某域名」的轮询：2026-12-13 实测恢复登录态时 URL 序列是 `chrome://new-tab-page/` → `.../login` → `.../new/home`，轮询抓到那一瞬间的 `/login` 就会把明明有效的登录态判成不可用（`xhs-publish --probe` 与 `xhs-analyze` 都因此误报）。
 - `--limit N` 的语义是**最多读多少篇**，不是读几页：页面每次请求 10 篇，翻页靠滚动 `div.content` 触发，读到够数或连续两次没等到新页就收手（`MAX_IDLE_ROUNDS`）。不要为了「读全」无限刷后台；账号笔记总数（`data.tags` 里 `checked: true` 的 `notes_count`）单独报出，别把它和「本次读到几篇」混成一个数。
+
+## 小红书搜索下拉词（xhs-keywords）
+
+- `xhs-keywords`（`src/xhs_keywords.rs`）是**只读且不登录**的命令，**不登录是硬约束不是默认选项**：恒定跑一次性 profile（`open_browser(_, true)`），既不读 `~/.config/moonpub/xhs-session.json` 也不调 `xhs::ensure_login`——登录后的联想词带个性化，同一个种子词在不同账号、不同时间会给出不同结果，词库不可复现，而且这条命令没有任何理由碰用户账号。只读边界：只 `goto` explore 页、在搜索框里键入、读联想面板文本；**不点搜索、不回车提交、不打开任何笔记、不发任何互动、不往账号里写任何东西**。
+- 联想接口**只能让页面自己发、我们读 DOM**：2026-12-13 实测裸 GET `edith.xiaohongshu.com/api/sns/web/v1/search/recommend?keyword=<词>` 返回 `{"code":-1,"success":false}`，同一路径挂在 `www.xiaohongshu.com` 上返回 `create invoker failed, service: jarvis-gateway-default`——两条路都不通。实现读 `.sug-container-wrapper .sug-item` 的 `textContent`（命中部分在 `span.highlight`，整词必须取整条 item，只取 `span.highlight` 会只剩前缀），并递归进 shadow root，页面结构变了也不至于一条都读不到。
+- 「10 条」是 2026-12-13 的观测值，**不是平台承诺，不许写进任何契约、断言或文档**：当天一级、二级都稳定给 10 条，但同一轮 `--depth 2` 实测有节点给 0 条（`小红书运营小白入门攻略`）。实现按实际读到的条数报告，读到几条就是几条；不许因为「不是 10」判失败，也不许在 README / COMMANDS / `help.rs` notes 里承诺条数。
+- **默认有头，不提供静默的 headless 降级**：2026-12-13 实测 headless 打开 explore 页直接拿到风控拦截页（`<title>安全限制</title>`、「当前网络存在风险，请切换可靠网络后重试 300012」），搜索框 / 登录弹窗 / 联想词一个都读不到；同一出口换成有头窗口读到 10 条真实一级词。`--headless` 保留给不同出口的用户，但**必须先读 `page.get_title()` 认拦截页再谈选择器**（`block_hint`）：被拦时要报「风控拦截页」，不许报「搜索框找不到」——两种失败要修的地方完全不一样，后者会把人引到改选择器这条死路上。
+- 关未登录自动弹出的登录引导弹窗必须**三道限定，缺一不可**：候选控件必须在 `.login-modal` 内部、class 含 `close`、文字不超过 2 个字符（关闭按钮是图标，「登录」「扫码」这种大字一律排除）；兜底只允许隐藏弹窗自身，**不许动 `parentElement` / `body`**（动父节点可能把整页一起藏掉）。点错成登录按钮等于替用户去登录，那是这条命令绝对不能做的事。每步之后必须用 `elementFromPoint` 复核搜索框是否真的可点，都不行就报错**拒绝盲点**——盲点会把点击送到登录入口上。
+- 中文必须走 CDP `Input.insertText`：`type_str` 逐字查 US 键盘布局，中文字符直接 `Key not found`（`src/xhs.rs` 真机发布踩过）。清空用逐字 Backspace（可信按键），不用 JS 改 value——受控组件可能不认外部赋值。另外公开的 `chromiumoxide::Page` **没有** `press_key` / `type_str`，按键只能挂在 `Element` 上（先 `page.find_element(sel).await?` 拿到元素再按）。
+- 稳定态判读：键入后前端有防抖 + 异步请求，必须先等 `SETTLE_MS` 再轮询到「两次读到的词表完全一致」才算稳定；**空面板永远不算稳定**（读到空就收手会把「还没出来」误当成「没有联想词」）。超时返回最后一次读到的、如实报告条数——这条命令**不区分「平台没有联想词」和「8 秒内没渲染出来」**，所以报告里的 0 条只等于「这次没读到」，不许在任何文档里写成「该词没有联想词」。

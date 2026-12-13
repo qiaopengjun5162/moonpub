@@ -185,6 +185,7 @@ moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a 
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
+moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
 ```
 
 ### v0.4.1 Demo Output
@@ -739,6 +740,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video or post an image dynamic (dry-run by default) |
+| `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile |
 
 `moonpub bili` talks to bilibili's **web** endpoints, not the official open
 platform: the official submission API needs a company account, and a third-party

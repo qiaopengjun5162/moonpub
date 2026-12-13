@@ -559,6 +559,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-keywords",
+        group: Group::Import,
+        usage: "xhs-keywords <seed> [--depth 1|2] [--headless]",
+        summary: "Read Xiaohongshu search suggestions for a seed keyword (no login)",
+        notes: &[
+            "READ-ONLY and NOT LOGGED IN: it opens the public explore page, types the keyword into the search box and reads the suggestion panel. It never logs in, never presses search, never opens a note and never interacts with anything.",
+            "Always runs on a throwaway Chrome profile: it neither reads nor writes ~/.config/moonpub/xhs-session.json, so the same seed gives the same kind of answer for every account.",
+            "Opens a real browser window by default. --headless was measured on 2026-12-13 to be refused with an interception page (\"network at risk\", code 300012) on this egress, so the command reports that page instead of pretending the search box is missing.",
+            "Suggestions are read from the DOM (.sug-container-wrapper .sug-item) after a settle delay and two identical reads. A bare HTTP call to the suggest endpoint is rejected (measured 2026-12-13: edith returns code -1, www returns a gateway error), so the page has to issue the request itself.",
+            "--depth 1 (default) reads the seed's first-level suggestions; --depth 2 also reads one level below each of them. The count per level is whatever the page returns: 10 was measured on 2026-12-13, but it is not a platform promise.",
+            "Chinese input goes through CDP Input.insertText; typing it key by key fails because the US keyboard layout has no CJK key definitions.",
+            "--json returns every node with its suggestions.",
+        ],
+    },
+    CommandSpec {
         name: "capabilities",
         group: Group::Integrate,
         usage: "capabilities",
@@ -1027,13 +1042,14 @@ mod tests {
     fn overview_fits_on_one_screen() {
         // Kept as a soft ceiling, not an exact count: adding a real command
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
-        // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, so it
-        // is 82 now — two lines past a strict 80-row terminal. The guard is
+        // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
+        // `xhs-keywords` (2026-12-13) pushed it to 82, so it is 83 now — three
+        // lines past a strict 80-row terminal. The guard is
         // here to catch accidental duplication or runaway prose, not to freeze
         // the command set; bump it again only for a real command, and say
         // which one.
         let lines = overview().lines().count();
-        assert!(lines <= 82, "overview grew to {lines} lines");
+        assert!(lines <= 83, "overview grew to {lines} lines");
     }
 
     #[test]

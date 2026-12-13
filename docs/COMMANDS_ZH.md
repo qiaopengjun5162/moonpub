@@ -320,7 +320,27 @@ moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       存储并分析平台热点样本
 moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       读取 B 站；只有 --execute 才真的投稿
+moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
+                                      读小红书搜索下拉词；只读、不登录
 ```
+
+xhs-keywords 行为说明：
+
+- `xhs-keywords` 只读且**不登录**：只打开公开的 explore 页、在搜索框里键入种子词、
+  读联想面板文本。不点搜索、不回车提交、不打开任何笔记、不发任何互动。它恒定跑在
+  一次性 Chrome profile 上，既不读也不写 `~/.config/moonpub/xhs-session.json`——
+  登录后的联想词带个性化，词库就不可复现了。
+- 默认开真实浏览器窗口。2026-12-13 实测同一出口下 `--headless` 会被风控拦成
+  「当前网络存在风险」拦截页（错误码 300012），而有头窗口读到了 10 条真实联想词。
+  命令会把这张拦截页直接报出来，而不是报「搜索框找不到」——两种失败要修的地方
+  完全不一样。
+- 联想词是从 DOM（`.sug-container-wrapper .sug-item`）读的：先等防抖，再连续两次读到
+  完全一致才算稳定。裸调联想接口会被拒（2026-12-13 实测：`edith` 返回 `code:-1`，
+  `www` 返回网关错误），所以只能让页面自己发请求、我们读 DOM。
+- `--depth 1`（默认）只读种子词的一级联想词；`--depth 2` 再对每个一级词读一层。
+  每层多少条以页面实际返回为准——2026-12-13 实测是 10 条，但那不是平台承诺，
+  实现里不假设这个数。
+- 中文走 CDP `Input.insertText`：逐字敲会失败，因为 US 键盘布局里没有 CJK 键位定义。
 
 intake 行为说明：
 

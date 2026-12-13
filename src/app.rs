@@ -787,6 +787,31 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(crate::xhs_analyze::report_text(&report))
             }
         }
+        Command::XhsKeywords {
+            seed,
+            depth,
+            headless,
+        } => {
+            let opts = crate::xhs_keywords::KeywordsOptions {
+                seed: seed.clone(),
+                depth: *depth,
+                headless: *headless,
+                // --json 时不往 stdout 打进度，否则结构化输出会被污染。
+                quiet: options.json,
+            };
+            let report = crate::xhs_keywords::run_xhs_keywords(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_keywords::report_text(&report))
+            }
+        }
         Command::Capabilities => {
             if options.json {
                 Ok(crate::plugin::capabilities_json())
