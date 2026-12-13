@@ -271,6 +271,9 @@ mod tests {
             "moonpub-velocity-{tag}-{}-{seq}",
             std::process::id()
         ));
+        // 同名残留必须清掉：macOS 重用 pid，而 `add_trend_sample` 是 append，旧样本会
+        // 留在同一个 `trends.jsonl` 里（同 `store.rs::fresh_temp_dir` 那次 flake）。
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
