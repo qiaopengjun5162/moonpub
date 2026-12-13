@@ -124,19 +124,21 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
 1. 往 `main` 推 conventional 提交（`feat:`/`fix:` 会进 changelog，`style:`/`docs:` 默认不进）。
 2. release-please 自动开/更新发版 PR。
-3. **合并前过两道闸**，用脚本一次做完（只读，不批准任何东西；`--pr <num>` 可查指定 PR）：
+3. **合并前过闸**，用脚本一次做完（只读，不批准任何东西；`--pr <num>` 可查指定 PR）：
 
    ```bash
    ./scripts/release-pr-check.sh            # 只检查
    ./scripts/release-pr-check.sh --approve  # 批准被扣住的 run，并等到全绿
+   ./scripts/release-pr-check.sh --selftest # 只依赖 git：证明内容判据真的会变红
    ```
 
    - **只改版本元数据**：允许清单内置在脚本的 `ALLOWED_FILES` 里（`.release-please-manifest.json` / `CHANGELOG.md` / `Cargo.toml` / `Cargo.lock` / `ROADMAP.md`），本文不再抄第二份，免得两处漂移。出现 `src/` 说明它不是纯 release PR，脚本 exit 2，停下。
+   - **这个版本真的有内容**（2026-12-13 补）：三条只看 git 的判据——上一个 tag 之后 main 上没有除 release-please 自己提交以外的新提交（幻影发版）、PR head 不含最新 main（落后，合进去会漏掉刚合入的工作）、新版本段里引用了上一个版本已发布的 commit（changelog 重列历史）。任一条命中 exit 4；引用的 sha 在本地取不到则 exit 3，不猜。判据不读 PR 的 diff，也不要求新版本段非空——`.release-please-config.json` 把 `docs` / `chore` / `test` / `ci` 设成 `hidden`，一个只含这类提交的版本段本来就没有 bullet，拿「段里有没有条目」当判据会误伤。正确处置是**往 main 推一个真提交让 release-please 重算**（#342 这样变成干净的 0.4.49，#349 同理），不要手改发版 PR 的 CHANGELOG。
    - **CI 真的跑过**：这是最容易漏的一条。release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准之前**根本不启动**它的 workflow run——run 记录存在，但 **job 数是 0**。v0.4.15 到 v0.4.23 九个发版 PR 全是这样合掉的：`gh pr checks` 只给一行 `no checks reported`（退出码 1），而当时合并这条路根本不看 CI，绿「Merge」按钮不校验（当时仓库没设 required checks）、`gh pr merge` 也不校验。所以那时「没红」和「没跑」在操作上没有区别。被扣住时先 `--approve`。
 
    2026-12-12 起 `main` 已设必绿检查（见上节「分支保护」），「job 数 0 也能合」这条路已经堵死。但脚本仍不可省：它额外负责识别「run 被扣住」和「这不是纯版本 PR」两件事，前者会让 PR 永远 blocked，后者合进去就是事故。
 
-   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、或一个检查都没有）。
+   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、一个检查都没有、或内容判据缺本地数据）/ `4` 这个版本没有新东西或在重列历史。
 
    合并（`gh pr merge <num> --squash`）。release-please 通过 API 建 release + tag，配置里 `"draft": true`，所以此刻它是**草稿**——草稿不计入 `latest`，`releases/latest/download/...` 仍指向上一版，安装链接不会因为正在构建而 404。
 
@@ -258,6 +260,10 @@ curl -fsSL "$BASE/moonpub-macos-arm64.tar.gz" -o bin.tar.gz
 祖先目录的 `moonpub.toml` 命中，`new` 于是写进仓库自己的 `Articles/drafts/`（2026-12-13 踩过，报
 `config already exists: .`）。正确写法：`./moonpub init ./moonpub.toml --yes` 后，每条命令都带
 `--articles . --config ./moonpub.toml`。
+
+「每条」包括看起来只读的那类：同日另一轮 smoke 给 `radar scrape` 省了这两个 flag，它照旧向上找到仓库
+根的配置，把样本写进 `.moonpub/trends.jsonl`（已在 `.gitignore` 补了规则兜底，但 smoke 本身应当落在
+隔离目录里，别靠 ignore 遮掉）。
 
 CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个二进制**可用（v0.4.14 的 0 资产、旧版仍带 `white-space:pre-wrap` 都属于这一类）。本轮安全修复的验证方式可作为模板：用 release 二进制跑 `export`，再把生成的 frontmatter 交给 TOML 解析器，断言注入载荷没有变成独立字段。
 

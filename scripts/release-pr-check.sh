@@ -19,17 +19,26 @@
 #   4. are all required contexts present? A missing one blocks the merge with
 #      an opaque "base branch policy" error, which tempts people into editing
 #      the protection settings instead of making CI run.
+#   5. does this release publish anything honest? release-please re-opens a PR
+#      whose bump carries no new work (2026-12-13, #349: 189 changelog bullets,
+#      184 distinct commits, every one already an ancestor of v0.4.50). CI cannot
+#      catch that - a metadata-only PR is green by definition - so it is caught here.
 #
 # Usage:
 #   ./scripts/release-pr-check.sh            # inspect only, never approves
 #   ./scripts/release-pr-check.sh --approve  # approve held runs, then wait
 #   ./scripts/release-pr-check.sh --pr 243   # inspect a specific PR (debug)
+#   ./scripts/release-pr-check.sh --selftest # prove the content judgements go red
 #
 # Exit codes:
 #   0  ready to merge: pure release PR, CI ran and passed
 #   1  CI failed
 #   2  not a pure release PR: something other than version metadata changed
-#   3  not verifiable by a script: runs still held, still running, or never ran
+#   3  not verifiable by a script: runs still held, still running, never ran,
+#      or the history needed for the content check is not available locally
+#   4  the release itself is empty or dishonest: nothing new on main since the
+#      previous tag, the PR was cut before the newest main, or the new CHANGELOG
+#      section re-lists commits the previous release already published
 #
 # Requires `gh` authenticated with write access for --approve.
 set -euo pipefail
@@ -51,11 +60,195 @@ ALLOWED_FILES=(
 POLL_SECONDS="${RELEASE_PR_POLL_SECONDS:-20}"
 TIMEOUT_SECONDS="${RELEASE_PR_TIMEOUT_SECONDS:-1800}"
 
+# Version from a tree's `.release-please-manifest.json`; empty when absent.
+# Parsed with sed because this single-package repo writes exactly one entry,
+# and pulling in `jq` here would make the gate depend on a second tool.
+manifest_version() {
+  git show "$1:.release-please-manifest.json" 2>/dev/null \
+    | sed -n 's/.*: *"\([0-9][0-9.]*\)".*/\1/p' | head -1
+}
+
+# Would this release publish anything honest?
+#
+# Three git-only facts, deliberately not read off the PR's diff (GitHub's
+# `.base.sha` is frozen at PR creation, so it is not the live base tip):
+#   C2 nothing-new  no commit on main between the previous tag and the live base
+#                   tip except release-please's own `chore(...): release` commits.
+#   C1 stale-head  the live base tip is not an ancestor of the PR head, i.e. work
+#                   merged after the PR was cut would be silently left out.
+#   C3 re-listed   the section that is about to be published quotes a commit the
+#                   previous release already contained - the changelog would be
+#                   claiming old work as new, which is exactly #349's shape.
+#
+# C2 is checked first because it is the cheapest and the one that explains the
+# 2026-12-13 incident. C3 is checked against the head's own CHANGELOG rather
+# than the diff, because hidden section types (`docs`/`chore` are hidden in
+# .release-please-config.json) legitimately produce an empty diff.
+#
+# Returns 0 ok / 3 unverifiable / 4 empty or dishonest release.
+release_content_check() {
+  local prev_ref="$1" head_sha="$2" base_sha="$3" new_version="$4"
+  local rc=0 sha n=0 relisted="" new_work
+
+  new_work="$(git log --no-merges --format='%s' "$prev_ref..$base_sha" 2>/dev/null \
+    | grep -cvE '^chore\([^)]*\): release ' || true)"
+  if [ "${new_work:-0}" -eq 0 ]; then
+    echo "  content: $prev_ref 之后 main 上只有 release-please 自己的提交——这个版本没有新东西" >&2
+    return 4
+  fi
+
+  if ! git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null; then
+    echo "  content: 发版 PR 落后于 main（$base_sha 不是 $head_sha 的祖先），合进去会漏掉最新合入的工作" >&2
+    return 4
+  fi
+
+  while IFS= read -r sha; do
+    [ -z "$sha" ] && continue
+    if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+      echo "  content: changelog 引用的 $sha 本地取不到，无法判断它是否已发布（先 git fetch --tags origin）" >&2
+      return 3
+    fi
+    if git merge-base --is-ancestor "$sha" "$prev_ref" 2>/dev/null; then
+      n=$((n + 1))
+      relisted="$relisted ${sha:0:7}"
+    fi
+  done <<<"$(git show "$head_sha:CHANGELOG.md" 2>/dev/null \
+    | awk -v want="## [$new_version]" 'index($0, want) == 1 { f = 1; next }
+        f && /^## \[/ { exit }
+        f { print }' \
+    | grep -oE '/commit/[0-9a-f]{40}' | cut -d/ -f3 | sort -u || true)"
+
+  if [ "$n" -gt 0 ]; then
+    echo "  content: $new_version 段里有 $n 条提交（${relisted# } …）在 $prev_ref 之前就发过，changelog 在重列历史" >&2
+    return 4
+  fi
+
+  echo "  content: $new_work 个新提交，段内无重列 ✓"
+  return "$rc"
+}
+
+# Prove the three judgements actually go red, on a synthetic repo. Same discipline
+# as check-gates.sh / check-invariants.sh: a gate nobody has seen fail is a guess.
+run_selftest() {
+  local tmp repo sha1 base0 main1 bogus phantom relst good unknown rc failures=0
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-pr-selftest.XXXXXX")"
+  repo="$tmp/repo"
+  mkdir -p "$repo"
+
+  expect() { # $1 want  $2 desc  $3.. release_content_check args
+    local want="$1" desc="$2"
+    shift 2
+    rc=0
+    release_content_check "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq "$want" ]; then
+      echo "  ✓ $desc → exit $rc"
+    else
+      echo "  ✗ $desc：期望 $want，实际 $rc" >&2
+      failures=$((failures + 1))
+    fi
+  }
+
+  (
+    cd "$repo" || exit 1
+    git init -q .
+    git config user.email selftest@example.invalid
+    git config user.name selftest
+    git config commit.gpgsign false
+    git checkout -qb main
+
+    # v0.1.0 已发布：sha1 进 changelog，manifest=0.1.0，tag 落在发版提交上。
+    echo hi > README.md
+    git add -A
+    git commit -qm 'feat: one'
+    sha1=$(git rev-parse HEAD)
+    {
+      printf '# Changelog\n\n'
+      printf '## [0.1.0](https://github.com/o/r/compare) (x)\n\n### Features\n\n'
+      printf '* one ([%s](https://github.com/o/r/commit/%s))\n' "${sha1:0:7}" "$sha1"
+    } > CHANGELOG.md
+    printf '{\n  ".": "0.1.0"\n}\n' > .release-please-manifest.json
+    git add -A
+    git commit -qm 'chore(main): release 0.1.0'
+    git tag v0.1.0
+    base0=$(git rev-parse HEAD)
+
+    # mk_release <version> <sha...>: 在当前 HEAD 上写一个 release-please 形状的发版提交。
+    # 通过全局 sha1 复用 0.1.0 段（子函数看得到调用者的 local，bash 是动态作用域）。
+    mk_release() {
+      local v="$1"
+      shift
+      {
+        printf '# Changelog\n\n'
+        printf '## [%s](https://github.com/o/r/compare) (x)\n\n### Features\n\n' "$v"
+        local s
+        for s in "$@"; do
+          printf '* entry ([%s](https://github.com/o/r/commit/%s))\n' "${s:0:7}" "$s"
+        done
+        printf '\n## [0.1.0](https://github.com/o/r/compare) (x)\n\n### Features\n\n'
+        printf '* one ([%s](https://github.com/o/r/commit/%s))\n' "${sha1:0:7}" "$sha1"
+      } > CHANGELOG.md
+      printf '{\n  ".": "%s"\n}\n' "$v" > .release-please-manifest.json
+      git add -A
+      git commit -qm "chore(main): release $v"
+      git rev-parse HEAD
+    }
+
+    # 场景 1 幻影：PR head 从 base0 分叉，main 没动（base0 就是 v0.1.0），
+    # 段里只重列 sha1。发版提交必须建在 detached HEAD 上——真实场景里它是
+    # release-please 自己的分支，不在 main 上。
+    git checkout -q --detach "$base0"
+    phantom=$(mk_release 0.1.1 "$sha1")
+
+    # 场景 2 落后：main 上又合了一个真提交，PR head 还停在旧基线上。
+    git checkout -q main
+    echo fix >> README.md
+    git add -A
+    git commit -qm 'fix: two'
+    main1=$(git rev-parse HEAD)
+
+    # 场景 3 重列：PR 重新基于 main1 算过，有新提交，但段里仍混着 sha1。
+    git checkout -q --detach "$main1"
+    relst=$(mk_release 0.1.1 "$sha1" "$main1")
+
+    # 场景 4 正常：段里只有真新提交。
+    git checkout -q --detach "$main1"
+    good=$(mk_release 0.1.1 "$main1")
+
+    # 场景 5 不可判：段里引用了本地不存在的 sha（模拟 fetch 不全）。
+    bogus=$(printf 'dead%.0s' 1 2 3 4 5 6 7 8 9 10)
+    bogus="${bogus:0:40}"
+    git checkout -q --detach "$main1"
+    unknown=$(mk_release 0.1.1 "$bogus")
+
+    expect 4 '幻影：v0.1.0 之后 main 上没有新提交' v0.1.0 "$phantom" "$base0" 0.1.1
+    expect 4 '落后：PR head 不含最新 main' v0.1.0 "$phantom" "$main1" 0.1.1
+    expect 4 '重列：段里混入已发布提交' v0.1.0 "$relst" "$main1" 0.1.1
+    expect 0 '正常：段里只有新提交' v0.1.0 "$good" "$main1" 0.1.1
+    expect 3 '不可判：段里引用本地取不到的 sha' v0.1.0 "$unknown" "$main1" 0.1.1
+
+    echo "$failures" > "$tmp/failures"
+  ) || {
+    echo "FAIL: selftest 的子进程异常退出（合成仓库没建起来？）" >&2
+    exit 1
+  }
+
+  # 子 shell 里的 local 传不回来，计数只能走文件；读不到就当失败，别默认 0。
+  failures="$(cat "$tmp/failures" 2>/dev/null || echo 9)"
+  rm -rf "$tmp"
+  if [ "$failures" -ne 0 ]; then
+    echo "FAIL: 内容判据 selftest 有 $failures 个场景不符合预期" >&2
+    exit 1
+  fi
+  echo "OK: selftest 5 个场景全部按预期（4/4/4/0/3）。"
+}
+
 PR=""
 DO_APPROVE=0
+RUN_SELFTEST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --approve) DO_APPROVE=1 ;;
+    --selftest) RUN_SELFTEST=1 ;;
     --pr)
       shift
       PR="${1:-}"
@@ -76,6 +269,13 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# Selftest needs git only - run it before the gh requirement so it stays usable
+# on a machine without GitHub credentials.
+if [ "$RUN_SELFTEST" -eq 1 ]; then
+  run_selftest
+  exit 0
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "gh is required: https://cli.github.com" >&2
@@ -134,6 +334,52 @@ if [ -f "$ROOT/scripts/evidence.sh" ]; then
     echo "FAIL: 验证证据过期。先跑 ./scripts/evidence.sh record 重录，再发版。" >&2
     exit 1
   fi
+fi
+
+# --- 1c. does this release publish anything honest? -----------------------
+# 2026-12-13 的 #349：CHANGELOG 新增段 189 条 bullet、184 个去重 sha，逐个
+# `git merge-base --is-ancestor <sha> v0.4.50` 全部为真——这个版本净新增 0，却把
+# 上一版已发布的条目重列了一遍。它 CI 全绿、只改版本元数据，前面几道闸全部放行，
+# 因为没有任何一道看「内容」。这里补上，并且三条判据全部走 git，不信 PR 记录。
+#
+# 必须自己 fetch：`gh` 报的 `.base.sha` 在 PR 创建后就冻结了（实测 #349 在 main 已
+# 推进到 833bf7c 之后仍返回 2d0f068），而 PR head 在一个本地未必有的分支上。
+base_branch="$(gh pr view "$PR" --json baseRefName --jq .baseRefName)"
+fetch_ok=1
+git fetch -q origin --tags "refs/heads/$base_branch:refs/remotes/origin/$base_branch" || fetch_ok=0
+git fetch -q origin "+refs/heads/$head_branch:refs/remotes/origin/$head_branch" || fetch_ok=0
+if [ "$fetch_ok" -eq 0 ]; then
+  echo "FAIL: 抓不到 origin/$base_branch 或 origin/$head_branch，内容判据无法进行。不猜，当人工处理。" >&2
+  exit 3
+fi
+live_base="$(git rev-parse refs/remotes/origin/$base_branch)"
+live_head="$(git rev-parse refs/remotes/origin/$head_branch)"
+if [ "$live_head" != "$head_sha" ]; then
+  echo "FAIL: $head_branch 的 tip 是 $live_head，已经不是这个 PR 记录的 head $head_sha。" >&2
+  echo "      说明分支刚被推过，结论对不上产物；重跑一次本脚本。" >&2
+  exit 3
+fi
+
+prev_version="$(manifest_version "$live_base")"
+new_version="$(manifest_version "$live_head")"
+prev_ref="refs/tags/v$prev_version"
+if [ -z "$prev_version" ] || [ -z "$new_version" ]; then
+  echo "FAIL: 读不出上一个/新版本号（.release-please-manifest.json），无法定位比较基准。" >&2
+  exit 3
+fi
+if ! git rev-parse -q --verify "$prev_ref^{commit}" >/dev/null; then
+  echo "FAIL: 本地没有 tag v$prev_version（main 上 manifest 写的当前版本）。" >&2
+  echo "      先 git fetch --tags origin；仍缺就是上一个版本没打 tag，那是发版事故，不是这个 PR 的问题。" >&2
+  exit 3
+fi
+
+content_rc=0
+release_content_check "$prev_ref" "$live_head" "$live_base" "$new_version" || content_rc=$?
+if [ "$content_rc" -ne 0 ]; then
+  echo "FAIL: 发版内容判据不过（exit $content_rc，见上一行）。" >&2
+  echo "      自愈路径：往 main 推一个真提交，release-please 会以已存在的 tag 为锚点重算这个 PR" >&2
+  echo "      （#342 就是这么变成干净的 0.4.49 的）；不要手改发版 PR 的 CHANGELOG。" >&2
+  exit "$content_rc"
 fi
 
 # --- 2. did CI actually run? ------------------------------------------------
