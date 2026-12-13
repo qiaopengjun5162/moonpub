@@ -174,3 +174,12 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 图文动态的 multipart 边界是手写的（ureq 2 没有 multipart 构造器）：`filename` 里出现 `"` / `\r` / `\n` / `\` 会截断头部、甚至伪造出一个新字段，必须先 sanitize 成 `_`；字段名只能来自代码常量，不接受外部输入。一条动态最多 9 张图、只收 `jpg` / `jpeg` / `png` / `gif`，校验放在「执行」之外——预演必须报同样的错，否则操作者会先加 `--execute` 撞一次墙，而那一次图片已经传到 CDN 了。
 - 图文动态的**依据等级**：`images` 的端点与请求体形状来自 `pskdje/bilibili-API-collect` 的 `docs/dynamic/publish.md`（一手文档，**不是实测**）；输出里的 `https://t.bilibili.com/<id>` 是按返回的 id 拼的、**未在真实账号上验证**。它和 `submit` 一样只有本地 mock 单测，任何文档、进度或输出都不得把这条链路写成「已验证」，也不得把「接口回 0」写成「已发布」。
 - B 站接口根**只有一处真源**：`BiliClient` 的 `DEFAULT_BASE` 与 `base()`。写通道（`image_post` 等）必须取 `client.base()`，**不许各模块另立一个 `https://api.bilibili.com` 常量**——同一份 base 定义两遍，改了一处另一处不会跟。测试要打本地 mock 就用 `BiliClient::with_base`，**不要为了可测性给写通道的入口函数加 `base` 参数**：上一版正是因为这样才留下一个零覆盖的包装函数（测试全走私有的 `execute()`），变异测试把 `run()` 换成 `Ok(Default::default())` 时没有任何测试会红。本条**无机器守卫**，靠 review 与变异测试。
+
+## 小红书账号诊断（xhs-analyze）
+
+- `xhs-analyze`（`src/xhs_analyze.rs`）是**只读**命令：只 `goto` 笔记管理页 `https://creator.xiaohongshu.com/new/note-manager`、滚动列表容器、读 CDP 截获的响应体；**不许点任何发布 / 编辑 / 删除控件，不许发任何互动，不往账号里写任何东西**。给它加能力前先问「这一步会不会往账号里写东西」，会写的就不属于这条命令——那是 `xhs-publish` 的地盘（自带台账与 `--execute`）。
+- 列表接口 `GET /api/galaxy/v2/creator/note/user/posted?tab=0&page=N` 是**签名接口，只能截获不能直调**：2026-12-13 实测页内裸 `fetch` 同一 URL 返回 `406 {"code":-1,"success":false}`（页面 XHR 层加了签名头）。实现必须让页面自己发请求、用 CDP Network 域取响应体，且**必须在 `loadingFinished` 之后再 `GetResponseBody`**——`responseReceived` 时 body 可能还没到，会取到空串。不要为了「省一个浏览器」去复刻签名，那是一条永远追不上的路。
+- 单篇深度指标（曝光、封面点击率、小时曲线）在 `GET /api/galaxy/creator/datacenter/note/base?note_id=<id>` 里，同样是签名接口，**它的页面入口 2026-12-13 没验出来**（行内操作按钮 hover 才出现）。没验过的路径不登记成能力：命令、`help.rs` notes、README、COMMANDS 都不得出现「拆爆款 / 单篇深挖」，直到有人用真实二进制把入口跑通。
+- 汇总口径是确定性算术，不许引入模型判断：互动率只算 点赞 + 收藏 + 评论（分享单列——它衡量传播不是反馈）；标题长度必须用 `xhs::title_len` 的平台尺子（非 ASCII 记 2、ASCII 记 1、折半向上取整，上限 `MAX_TITLE_UNITS`），**不许在诊断模块里另写一套长度算法**；互动率用万分比整数（`checked_div`）避免浮点；所有排序同分按 id，保证同输入同输出。
+- `xhs-analyze` 与 `xhs-publish` 共用同一个登录 profile 与 `xhs::ensure_login`；**登录态判定必须等「已登录」这个状态**（`wait_logged_in`，即 URL 不含 `/login`），不许用「URL 含某域名」的轮询：2026-12-13 实测恢复登录态时 URL 序列是 `chrome://new-tab-page/` → `.../login` → `.../new/home`，轮询抓到那一瞬间的 `/login` 就会把明明有效的登录态判成不可用（`xhs-publish --probe` 与 `xhs-analyze` 都因此误报）。
+- `--limit N` 的语义是**最多读多少篇**，不是读几页：页面每次请求 10 篇，翻页靠滚动 `div.content` 触发，读到够数或连续两次没等到新页就收手（`MAX_IDLE_ROUNDS`）。不要为了「读全」无限刷后台；账号笔记总数（`data.tags` 里 `checked: true` 的 `notes_count`）单独报出，别把它和「本次读到几篇」混成一个数。

@@ -76,6 +76,11 @@ pub(crate) fn default_search_url(platform: &str, keyword: &str) -> String {
         "xiaohongshu" | "xhs" | "小红书" => {
             format!("https://www.xiaohongshu.com/search_result/?keyword={encoded}")
         }
+        // 搜索结果页是客户端渲染的，真实条目在页面内嵌的 `ytInitialData` 里，
+        // 由 `extract_youtube_samples` 专用解析（通用标签启发式只会抽到页脚文案）。
+        p if is_youtube_platform(p) => {
+            format!("https://www.youtube.com/results?search_query={encoded}")
+        }
         // 榜单型来源没有关键词搜索页：URL 固定，`--keyword` 只作为样本标签写进
         // trends.jsonl（analyze / suggest 按它分组）。每个平台接入前都用真实二进制
         // 验过能抽出标题，验不过的不登记——见 docs/COMMANDS_ZH.md 的平台表。
@@ -227,6 +232,11 @@ pub(crate) fn extract_samples(
     keyword: &str,
     limit: usize,
 ) -> Vec<TrendSample> {
+    // YouTube 搜索结果不在 HTML 标签里，走专用解析。
+    if is_youtube_platform(platform) {
+        return extract_youtube_samples(raw, platform, keyword, limit);
+    }
+
     let mut samples = Vec::new();
 
     // Heuristic 1: playwright-cli snapshot lines look like:
@@ -259,6 +269,172 @@ pub(crate) fn extract_samples(
         });
     }
     samples
+}
+
+/// YouTube 平台别名。`default_search_url` 与 `extract_samples` 共用这一份判断，
+/// 避免「URL 认这个平台、抽取却不认」这种漂移。
+const YOUTUBE_ALIASES: [&str; 3] = ["youtube", "yt", "油管"];
+
+fn is_youtube_platform(platform: &str) -> bool {
+    YOUTUBE_ALIASES.contains(&platform)
+}
+
+/// 从 YouTube 搜索页内嵌的 `ytInitialData` 里抽真实搜索结果。
+///
+/// 搜索结果页是客户端渲染的：HTML 里没有结果标题，通用标签启发式只会抽到
+/// 页脚文案（实测抽到「YouTube 的运作方式」）。真实条目在 `videoRenderer`。
+///
+/// 播放量**不**写进 `likes`：搜索结果里没有点赞数，把播放量塞进点赞会污染
+/// `engagement_score` 的加权。播放量与发布时间写进 `source`。
+fn extract_youtube_samples(
+    raw: &str,
+    platform: &str,
+    keyword: &str,
+    limit: usize,
+) -> Vec<TrendSample> {
+    let Some(json) = find_embedded_json(raw, "ytInitialData") else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+
+    let mut renderers = Vec::new();
+    collect_video_renderers(&value, &mut renderers);
+
+    let mut samples = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for renderer in renderers {
+        if samples.len() >= limit {
+            break;
+        }
+        let Some(video_id) = renderer.get("videoId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if seen.iter().any(|id| id == video_id) {
+            continue;
+        }
+        let Some(title) = renderer_text(renderer.get("title")) else {
+            continue;
+        };
+        if !is_youtube_title(&title) {
+            continue;
+        }
+        seen.push(video_id.to_owned());
+        samples.push(TrendSample {
+            platform: platform.to_owned(),
+            keyword: keyword.to_owned(),
+            title,
+            url: Some(format!("https://www.youtube.com/watch?v={video_id}")),
+            author: renderer_text(renderer.get("ownerText")),
+            likes: None,
+            collects: None,
+            comments: None,
+            source: youtube_source(renderer),
+        });
+    }
+    samples
+}
+
+/// 取出 `marker` 之后紧跟的那段 JSON 对象文本。
+///
+/// YouTube 把数据写成 `var ytInitialData = {...};`，也可能写成
+/// `window["ytInitialData"] = {...};`。这里从标记后的第一个 `{` 开始做括号
+/// 配对，并跳过字符串字面量里的括号与转义——否则标题里一个 `}` 就会把 JSON
+/// 截断成非法片段。
+fn find_embedded_json<'a>(raw: &'a str, marker: &str) -> Option<&'a str> {
+    let marker_at = raw.find(marker)?;
+    let bytes = raw.as_bytes();
+    let mut idx = marker_at + marker.len();
+    while idx < bytes.len() && bytes[idx] != b'{' {
+        idx += 1;
+    }
+    if idx >= bytes.len() {
+        return None;
+    }
+    let start = idx;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte == b'{' {
+            depth += 1;
+        } else if byte == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&raw[start..=idx]);
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// 递归收集所有 `videoRenderer` 对象。
+fn collect_video_renderers<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                if key == "videoRenderer" && child.is_object() {
+                    out.push(child);
+                }
+                collect_video_renderers(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_video_renderers(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// YouTube 的文本节点有两种形状：`{"simpleText": "..."}` 与
+/// `{"runs": [{"text": "..."}, ...]}`。
+fn renderer_text(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value?;
+    if let Some(text) = value.get("simpleText").and_then(|v| v.as_str()) {
+        let text = normalize_whitespace(text);
+        return (!text.is_empty()).then_some(text);
+    }
+    let runs = value.get("runs")?.as_array()?;
+    let joined: String = runs
+        .iter()
+        .filter_map(|run| run.get("text").and_then(|t| t.as_str()))
+        .collect();
+    let joined = normalize_whitespace(&joined);
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// 播放量与发布时间没有对应字段，放进 `source` 而不是 `likes`。
+fn youtube_source(renderer: &serde_json::Value) -> String {
+    let mut parts = vec!["youtube".to_owned()];
+    if let Some(views) = renderer_text(renderer.get("viewCountText")) {
+        parts.push(views);
+    }
+    if let Some(age) = renderer_text(renderer.get("publishedTimeText")) {
+        parts.push(age);
+    }
+    parts.join(" · ")
+}
+
+/// 视频标题不套用 `is_good_title`：那份过滤是为网页导航文案写的，会误杀
+/// 含 `function` / `javascript` 这类词的真实编程视频标题。
+fn is_youtube_title(text: &str) -> bool {
+    let visible = text.chars().filter(|c| !c.is_whitespace()).count();
+    visible >= 2 && !text.chars().any(is_private_use)
 }
 
 pub(crate) fn extract_from_snapshot(snapshot: &str) -> Vec<String> {
@@ -726,6 +902,72 @@ mod tests {
         assert_eq!(normalize_whitespace("  a \n\t b  "), "a b");
         assert_eq!(normalize_whitespace("   "), "");
         assert_eq!(normalize_whitespace("中文 标题"), "中文 标题");
+    }
+
+    /// YouTube 搜索页是客户端渲染的：真实条目在 `ytInitialData` 的
+    /// `videoRenderer` 里，通用标签启发式只会抽到页脚文案。
+    #[test]
+    fn extract_samples_reads_youtube_results_from_embedded_json() {
+        let raw = r#"<html><body><div>YouTube 的运作方式</div>
+<script>var ytInitialData = {"contents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[
+{"videoRenderer":{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"Rust CLI 入门教程"}]},"ownerText":{"runs":[{"text":"某频道"}]},"viewCountText":{"simpleText":"1.2万次观看"},"publishedTimeText":{"simpleText":"3 天前"}}},
+{"videoRenderer":{"videoId":"bbbbbbbbbbb","title":{"runs":[{"text":"标题里有 } 和 \" 的视频"}]},"ownerText":{"runs":[{"text":"另一个频道"}]}}},
+{"videoRenderer":{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"重复条目"}]}}}
+]}}]}}}};
+</script></body></html>"#;
+
+        let samples = extract_samples(raw, "youtube", "rust cli", 5);
+
+        assert_eq!(samples.len(), 2, "同 videoId 只留一条: {samples:?}");
+        assert_eq!(samples[0].title, "Rust CLI 入门教程");
+        assert_eq!(
+            samples[0].url.as_deref(),
+            Some("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+        );
+        assert_eq!(samples[0].author.as_deref(), Some("某频道"));
+        assert_eq!(samples[0].source, "youtube · 1.2万次观看 · 3 天前");
+        assert_eq!(samples[0].likes, None, "播放量不是点赞，不能污染加权");
+        assert_eq!(samples[1].title, "标题里有 } 和 \" 的视频");
+        assert_eq!(samples[1].source, "youtube");
+    }
+
+    /// 找不到内嵌 JSON 时必须回空，不能回落到通用启发式去抽页脚文案。
+    #[test]
+    fn extract_samples_returns_nothing_without_youtube_json() {
+        let raw = "<html><body>YouTube 的运作方式</body></html>";
+
+        assert!(extract_samples(raw, "youtube", "rust", 5).is_empty());
+        assert!(extract_samples(raw, "yt", "rust", 5).is_empty());
+        assert!(extract_samples(raw, "油管", "rust", 5).is_empty());
+    }
+
+    #[test]
+    fn default_search_url_maps_youtube_aliases() {
+        for alias in ["youtube", "yt", "油管"] {
+            assert_eq!(
+                default_search_url(alias, "rust cli"),
+                "https://www.youtube.com/results?search_query=rust%20cli"
+            );
+        }
+    }
+
+    /// `--count` 对专用解析同样生效；缺 videoId 或标题为空的条目直接跳过。
+    #[test]
+    fn extract_samples_respects_limit_and_skips_incomplete_youtube_entries() {
+        let raw = r#"var ytInitialData = {"contents":[
+{"videoRenderer":{"videoId":"ccccccccccc","title":{"simpleText":"第一条"}}},
+{"videoRenderer":{"title":{"simpleText":"没有 videoId"}}},
+{"videoRenderer":{"videoId":"ddddddddddd","title":{"simpleText":"  "}}},
+{"videoRenderer":{"videoId":"eeeeeeeeeee","title":{"simpleText":"第二条"}}}
+]};"#;
+
+        let samples = extract_samples(raw, "youtube", "rust", 1);
+        assert_eq!(samples.len(), 1, "limit=1 只留一条");
+        assert_eq!(samples[0].title, "第一条");
+
+        let all = extract_samples(raw, "youtube", "rust", 10);
+        assert_eq!(all.len(), 2, "缺 videoId 与空标题被跳过: {all:?}");
+        assert_eq!(all[1].title, "第二条");
     }
 
     #[test]

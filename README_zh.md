@@ -650,6 +650,7 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
 | `moonpub xhs-package` | 本地把照片归档打成小红书合规包（图片统一转 jpg、日期/标签硬守卫，不登录不上传） |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
+| `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 
 ### 发布与微信后台
 
