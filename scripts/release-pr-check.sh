@@ -85,21 +85,52 @@ manifest_version() {
 # than the diff, because hidden section types (`docs`/`chore` are hidden in
 # .release-please-config.json) legitimately produce an empty diff.
 #
+# Conventional-commit types that release-please actually lists in the changelog,
+# i.e. the non-`hidden` entries of `.release-please-config.json` (alphabetised
+# here so the selftest can diff the two). Anything else — `docs`, `chore`, `test`,
+# `ci`, `style`, `build` — neither bumps the version nor moves the release PR head,
+# so a release PR may legitimately lag behind main by such commits. Kept as one
+# constant because the lag judgement below and the operator hint both need it.
+RELEASE_VISIBLE_TYPES='feat|fix|perf|refactor|revert'
+# `git revert` writes `Revert "feat: …"` rather than `revert: …`; matching it too
+# errs towards a red gate instead of letting real work slip past the lag check.
+RELEASE_VISIBLE_SUBJECT="^($RELEASE_VISIBLE_TYPES)(\([^)]*\))?!?:|^Revert \""
+
 # Returns 0 ok / 3 unverifiable / 4 empty or dishonest release.
 release_content_check() {
   local prev_ref="$1" head_sha="$2" base_sha="$3" new_version="$4"
-  local rc=0 sha n=0 relisted="" new_work
+  local rc=0 sha n=0 relisted="" new_work missed
 
+  # 幻影判据与落后判据共用同一份「会不会进 changelog」的语义。旧口径把所有
+  # 非 `chore(…): release` 提交都算成新工作，于是「tag 后只多了 docs」会被当成
+  # 有内容，而 release-please 根本不会为它 bump，发出来就是一个空版本。发版提交
+  # 本身是 chore 型，不需要再单独排除。
   new_work="$(git log --no-merges --format='%s' "$prev_ref..$base_sha" 2>/dev/null \
-    | grep -cvE '^chore\([^)]*\): release ' || true)"
+    | grep -cE "$RELEASE_VISIBLE_SUBJECT" || true)"
   if [ "${new_work:-0}" -eq 0 ]; then
-    echo "  content: $prev_ref 之后 main 上只有 release-please 自己的提交——这个版本没有新东西" >&2
+    echo "  content: $prev_ref 之后 main 上没有会进 changelog 的提交——这个版本没有新东西" >&2
     return 4
   fi
 
   if ! git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null; then
-    echo "  content: 发版 PR 落后于 main（$base_sha 不是 $head_sha 的祖先），合进去会漏掉最新合入的工作" >&2
-    return 4
+    # Lag only matters when it drops user-facing work. release-please refuses to
+    # recompute the PR for hidden commits (`No user facing commits found … -
+    # skipping`), so judging any lag as fatal deadlocks the release: 2026-12-13,
+    # #353 exited 4 because main had gained three `docs` commits, while the
+    # `chore(evidence)` re-record required to clear its other gate only pushed
+    # main further ahead. The release PR touches version metadata only (checked
+    # above), so merging it into a newer main cannot overwrite anyone's files.
+    if ! git cat-file -e "$head_sha^{commit}" 2>/dev/null; then
+      echo "  content: PR head $head_sha 本地取不到，无法判断它落后了 main 多少（先 git fetch origin）" >&2
+      return 3
+    fi
+    missed="$(git log --no-merges --format='%s' "$head_sha..$base_sha" 2>/dev/null \
+      | grep -cE "$RELEASE_VISIBLE_SUBJECT" || true)"
+    if [ "${missed:-0}" -gt 0 ]; then
+      echo "  content: 发版 PR 落后于 main，且漏了 $missed 个 user-facing 提交（$base_sha 不是 $head_sha 的祖先）" >&2
+      return 4
+    fi
+    echo "  content: PR head 落后 main，但差集全是不进 changelog 的 hidden 提交，不阻塞"
   fi
 
   while IFS= read -r sha; do
@@ -130,7 +161,7 @@ release_content_check() {
 # Prove the three judgements actually go red, on a synthetic repo. Same discipline
 # as check-gates.sh / check-invariants.sh: a gate nobody has seen fail is a guess.
 run_selftest() {
-  local tmp repo sha1 base0 main1 bogus phantom relst good unknown rc failures=0
+  local tmp repo sha1 base0 main1 main2 bogus phantom relst good unknown docs_only hidden_tip visible cfg rc failures=0
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-pr-selftest.XXXXXX")"
   repo="$tmp/repo"
   mkdir -p "$repo"
@@ -220,11 +251,56 @@ run_selftest() {
     git checkout -q --detach "$main1"
     unknown=$(mk_release 0.1.1 "$bogus")
 
+    # 场景 6 hidden-only 落后：good 的 PR head 建在 main1 上，main 之后又多了一个
+    # docs 提交。release-please 不会为 docs 把 head 推上来，所以这种落后不阻塞；
+    # 判红就会死锁（0.4.52 实测卡在 #353 上）。
+    git checkout -q main
+    echo note >> README.md
+    git add -A
+    git commit -qm 'docs: note'
+    main2=$(git rev-parse HEAD)
+
+    # 场景 7 hidden-only 幻影：main 上只多了 docs 提交，而 PR head 是在它们之前算的，
+    # 段里一个 bullet 都没有。这是真正该拦的空版本，但只能被幻影判据拦住：落后
+    # 判据已收窄（差集全 hidden），重列判据也抓不到（段是空的）。
+    git checkout -q --detach "$base0"
+    echo note > NOTES.md
+    git add -A
+    git commit -qm 'docs: silent'
+    hidden_tip=$(git rev-parse HEAD)
+    git checkout -q --detach "$base0"
+    docs_only=$(mk_release 0.1.1)
+
     expect 4 '幻影：v0.1.0 之后 main 上没有新提交' v0.1.0 "$phantom" "$base0" 0.1.1
-    expect 4 '落后：PR head 不含最新 main' v0.1.0 "$phantom" "$main1" 0.1.1
+    expect 4 '落后：PR head 漏了最新 main 上的 fix' v0.1.0 "$phantom" "$main1" 0.1.1
     expect 4 '重列：段里混入已发布提交' v0.1.0 "$relst" "$main1" 0.1.1
     expect 0 '正常：段里只有新提交' v0.1.0 "$good" "$main1" 0.1.1
     expect 3 '不可判：段里引用本地取不到的 sha' v0.1.0 "$unknown" "$main1" 0.1.1
+    expect 0 '落后但差集全为 hidden：不阻塞' v0.1.0 "$good" "$main2" 0.1.1
+    expect 4 '幻影：tag 后只多 docs 且段里没 bullet' v0.1.0 "$docs_only" "$hidden_tip" 0.1.1
+
+    # 白名单必须与 config 同源：有人把某个 type 改成 hidden，判据得跟着变，否则
+    # 「谁会进 changelog」就有两份真源，而这两份只在发版时才互相打脸。
+    # 只认同时带 "section" 的行：extra-files 的 `{ "type": "generic", … }` 不是
+    # changelog 条目（第一版只过滤 "type" 就把 generic 提了出来）。如果将来
+    # config 改成每个键一行的排版，这里会解析出空集从而报红，不会静默放行。
+    cfg="$ROOT/.release-please-config.json"
+    visible="$(awk '
+        /"type"[[:space:]]*:/ && /"section"[[:space:]]*:/ {
+          t = $0
+          sub(/.*"type"[[:space:]]*:[[:space:]]*"/, "", t)
+          sub(/".*/, "", t)
+          types[++n] = t
+          if ($0 ~ /"hidden"[[:space:]]*:[[:space:]]*true/) hid[t] = 1
+        }
+        END { for (i = 1; i <= n; i++) if (!hid[types[i]]) print types[i] }
+      ' "$cfg" 2>/dev/null | sort -u | paste -sd'|' -)"
+    if [ "$visible" != "$RELEASE_VISIBLE_TYPES" ]; then
+      echo "  ✗ 白名单与 $cfg 漂移：脚本 '$RELEASE_VISIBLE_TYPES' / config '${visible:-未解析出任何类型}'" >&2
+      failures=$((failures + 1))
+    else
+      echo "  ✓ 白名单与 config 的非 hidden 类型一致（$RELEASE_VISIBLE_TYPES）"
+    fi
 
     echo "$failures" > "$tmp/failures"
   ) || {
@@ -239,7 +315,7 @@ run_selftest() {
     echo "FAIL: 内容判据 selftest 有 $failures 个场景不符合预期" >&2
     exit 1
   fi
-  echo "OK: selftest 5 个场景全部按预期（4/4/4/0/3）。"
+  echo "OK: selftest 7 个场景全部按预期（4/4/4/0/3/0/4），白名单与 config 同源。"
 }
 
 PR=""
@@ -377,10 +453,13 @@ content_rc=0
 release_content_check "$prev_ref" "$live_head" "$live_base" "$new_version" || content_rc=$?
 if [ "$content_rc" -ne 0 ]; then
   echo "FAIL: 发版内容判据不过（exit $content_rc，见上一行）。" >&2
-  echo "      自愈路径：往 main 合一个 user-facing 提交（feat / fix / perf / refactor / revert），" >&2
+  visible_hint="$(printf '%s' "$RELEASE_VISIBLE_TYPES" | tr '|' '/')"
+  echo "      自愈路径：往 main 合一个 user-facing 提交（$visible_hint），" >&2
   echo "      release-please 才会以已存在的 tag 为锚点重算这个 PR（#342 就是这么变成干净的 0.4.49 的）。" >&2
   echo "      docs / chore 不算 user-facing：推上去只会看到「No user facing commits found … - skipping」，" >&2
   echo "      PR 原样不动（2026-12-13 在 run 49078338749 上实测）。不要手改发版 PR 的 CHANGELOG。" >&2
+  echo "      但只差这类 hidden 提交的落后已经不判红（selftest 场景 6）：那种漂移不丢任何" >&2
+  echo "      会进 changelog 的工作，发版 PR 本来也追不上它。" >&2
   exit "$content_rc"
 fi
 

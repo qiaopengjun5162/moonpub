@@ -2269,6 +2269,35 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **证据：** `--list --module radar` 实测 `grep -c '^src/'` = 552；6 条完整排除项各 0 次、9 条兄弟变体仍在；`./scripts/mutants.sh` 抓住 97 / 存活 0 / 超时 0 / 无法变异 12（`mutants_exit=0`），测试数 1769 → 1773 passed / 1 skipped。
 
+## 2026-12-13 发版闸自己制造了一个死锁：「落后」判据不看提交类型，而清场所需的重录恰好是 hidden 型
+
+**现象：** 同一条命令 `./scripts/release-pr-check.sh --pr 353` 在一小时内给了三种答案。站在 `de9c35c` 上它是 `content: refs/tags/v0.4.51 之后 main 上只有 release-please 自己的提交` + exit 4（幻影，真拦截）；`feat(radar)` 经 `3de37c7` 落 main 后它变 `content: 3 个新提交，段内无重列 ✓` + exit 3（只剩一个被 `action_required` 扣住的 run）；等 #354 / #355 两条 docs PR 合进去，我在 `ffea9c7` 上重跑，它又退回 exit 4，原因行换成 `发版 PR 落后于 main（ffea9c7… 不是 652923a… 的祖先）`。而 #353 当时唯一的其它阻塞是 `evidence.json` STALE（#351 合了 `src/radar/**` 没重录），清除它的唯一手段是一个 `chore(evidence)` 提交——恰好也是 hidden 型，只会把 main 推得更远。
+
+**根因：** 三条判据用了三套不同的「什么叫新东西」。
+
+- 幻影判据数的是 `grep -cvE '^chore\([^)]*\): release '`，即除 release-please 自己的提交外全算，`docs` / `test` / `chore(mutants)` 都算「新工作」；
+- 落后判据完全不看类型，`merge-base --is-ancestor` 失败就红；
+- release-please 的真实语义是第三套：只有 `.release-please-config.json` 的 `changelog-sections` 里**非 `hidden`** 的 type 才会让它重算并移动 PR head，其余类型它锚点找对也只打印 `No user facing commits found … - skipping`。
+
+用一份与上游触发条件不一致的口径去要求上游的产物，得到的就是不可满足条件：只要 main 还在接 docs 提交（这个仓库每天如此），发版 PR 永远落后。上一轮我把「推个提交就会自愈」的错结论改成「必须是 user-facing」，却没发现同一脚本里的落后判据在反着要求它——修了文案没修判据，等于把一个错口径换了个地方放。
+
+**修复：** 三条判据收敛到一份常量，而不是各自内联正则。
+
+- 新增 `RELEASE_VISIBLE_TYPES='feat|fix|perf|refactor|revert'` 与派生的 `RELEASE_VISIBLE_SUBJECT`，额外匹配 `^Revert "`（`git revert` 写的是 `Revert "feat: …"` 而不是 `revert: …`）；方向上宁可多红不可漏放。
+- 落后判据只在 `head..base` 差集里存在 user-facing 提交时才 exit 4，否则打一行「差集全是不进 changelog 的 hidden 提交，不阻塞」继续；因为发版 PR 只改版本元数据（`ALLOWED_FILES` 那道闸已核），合进更新的 main 不会覆盖他人文件。补上 `git cat-file -e "$head_sha^{commit}"` 前置，取不到 head 时 exit 3，避免差集算成空集而把判据变成恒真。
+- 幻影判据改成同一份白名单计数，顺手删掉 `grep -vE '^chore…release '` 这条特例（发版提交本身就是 chore 型）。
+- exit 4 提示语里的类型列表改为从常量渲染，文案与判据不再各写一份。
+
+**防复发：**
+
+- `--selftest` 从 5 场景变 7 个（`4/4/4/0/3/0/4`）：场景 6 守收窄（落后但只差 docs 时必须绿），场景 7 守收窄的代价——它是唯一能隔离幻影判据的形状（PR head 建在 docs 提交之前、新版本段零 bullet），因为那里落后判据已收窄、重列判据因段空而抓不到。两个方向各自做过单点变异验证：去掉收窄只打红场景 6，把幻影计数条件改成恒假只打红场景 7。
+- 白名单与 config 同源由 selftest 反向对账兜住：awk 抽 `changelog-sections` 里非 `hidden` 的 type 与常量比，不等就计 failure。第一版就抓到一次误报——`extra-files` 里的 `{ "type": "generic" }` 被当成 changelog 条目，改成只认同行含 `"section"` 的行；若将来 config 改成每键一行的排版，解析会得空集从而报红，失败方向是保守的。
+- 泛化一条：**凡是与外部自动化对账的门禁，判据必须建立在那个自动化真实的触发条件上**，而这个条件要去它的运行日志里读，不能从「看起来合理」的集合推。本轮两处误报（自愈文案、落后判据）根子是同一个：拿我以为的 release-please 行为当事实，而不是拿它打印的那行 `skipping` 当事实。
+
+**证据：** 2026-12-13 实测。`--selftest` 7 场景全绿 + `bash -n` 通过；三个变异分别只打红对应场景（含一个失败变异：第一次 sed 同时命中 `new_work` 和 `missed` 两处，导致红的是场景 6 而不是场景 7，改用行号唯一定位重跑才算隔离成功）。真实 PR：改后在 `a426ef6` 上 `--pr 353` 得 `content: PR head 落后 main，但差集全是不进 changelog 的 hidden 提交，不阻塞` + `content: 1 个新提交，段内无重列 ✓` + exit 3，其中那个 1 逐条核对过：`git log --no-merges --format='%s' v0.4.51..origin/main` 共 6 条（`feat(radar)` × 1、`docs` × 3、`chore(mutants)` × 1、`test(radar)` × 1），白名单只给 1 条。
+
+**可迁移的部分：** 一段自动化流水线的多个判据，如果各自内联「什么算有效变更」的判定，它们会在不同日子以不同方向坏掉，而且互相看起来矛盾（同一个 PR 上午绿下午红）。把这类判定收拢成一份常量并让测试反向对账它到真正驱动系统的那个配置，是唯一能阻止「修了文案没修判据」的做法。另一个可复用的诊断动作：同一条只读命令在同一份产物上跑三次拿到的三个答案，比任何一次单点结论都值钱。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
