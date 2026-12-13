@@ -10,6 +10,7 @@ mod import;
 mod scrape;
 mod store;
 mod suggest;
+mod velocity;
 pub use analyze::analyze_article;
 pub(crate) use cli::parse_radar_command;
 pub use import::import_csv;
@@ -19,8 +20,9 @@ pub use scrape::scrape_radar;
 #[cfg(test)]
 pub(crate) use scrape::{extract_from_snapshot, extract_samples, is_good_title, url_encode};
 pub use store::{TrendSample, add_trend_sample, list_trend_samples};
-pub(crate) use store::{load_all_samples, trend_store_path};
+pub(crate) use store::{load_all_samples, load_all_samples_raw, trend_store_path};
 pub use suggest::suggest_titles;
+pub use velocity::velocity_report;
 
 // ── radar ─────────────────────────────────────────────────────────────────────
 
@@ -51,6 +53,11 @@ pub enum RadarCommand {
         count: usize,
         url: Option<String>,
     },
+    Velocity {
+        platform: Option<String>,
+        keyword: Option<String>,
+        top: usize,
+    },
 }
 
 pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, AppError> {
@@ -78,6 +85,11 @@ pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, 
             count,
             url,
         } => scrape_radar(articles_dir, platform, keyword, *count, url.as_deref()),
+        RadarCommand::Velocity {
+            platform,
+            keyword,
+            top,
+        } => velocity_report(articles_dir, platform.as_deref(), keyword.as_deref(), *top),
     }
 }
 
@@ -88,7 +100,7 @@ mod tests {
     use crate::cli::{Command, Options};
     use crate::radar::{
         RadarCommand, TrendSample, add_trend_sample, analyze_article, extract_from_snapshot,
-        extract_samples, import_csv, is_good_title, list_trend_samples, parse_csv_row,
+        extract_samples, import_csv, is_good_title, list_trend_samples, parse_csv_row, run_radar,
         suggest_titles, url_encode,
     };
     use crate::test_helpers::{create_file, temp_root};
@@ -132,7 +144,9 @@ mod tests {
                 likes: Some(100),
                 collects: Some(50),
                 comments: Some(8),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -174,7 +188,9 @@ mod tests {
             likes: None,
             collects: None,
             comments: None,
+            views: None,
             source: "manual".to_owned(),
+            captured_at: None,
         };
 
         let line = sample.to_json_line();
@@ -329,7 +345,9 @@ mod tests {
                 likes: Some(500),
                 collects: Some(200),
                 comments: Some(50),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
         add_trend_sample(
@@ -343,7 +361,9 @@ mod tests {
                 likes: Some(5),
                 collects: None,
                 comments: None,
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -393,7 +413,9 @@ mod tests {
                 likes: Some(320),
                 collects: Some(88),
                 comments: Some(12),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -558,6 +580,111 @@ digest: 这是一篇关于AI写作的摘要\n\
         Ok(())
     }
 
+    /// 分发层本身要有测试。
+    ///
+    /// 变异测试抓到过一个存活变异体：把 `run_radar` 整个换成 `Ok("xyzzy")`。各个子命令的
+    /// 实现都单独测过，但没有一个测试跑过这层 match——于是「分发接错了」这件事没有任何
+    /// 测试在管：子命令测试全绿，命令行却跑的是另一个函数。
+    ///
+    /// `Scrape` 那条 arm 走真实网络，这里故意不碰（按 AGENTS.md 不用单测假装覆盖网络链路）。
+    #[test]
+    fn run_radar_dispatches_every_subcommand() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("radar-dispatch")?;
+        let csv = root.join("trends.csv");
+        create_file(
+            &csv,
+            "platform,keyword,title,likes\nwechat,AI写作,导入的标题,100\n",
+        )?;
+        let article = root.join("demo.md");
+        create_file(
+            &article,
+            "---\n\
+title: 原始标题\n\
+digest: 这是一篇关于AI写作的摘要\n\
+---\n\
+\n\
+总是写了很久却没有成果？\n\
+\n\
+## 写作系统\n\
+\n\
+这不是更努力。\n",
+        )?;
+
+        let added = run_radar(
+            &root,
+            &RadarCommand::Add(TrendSample {
+                platform: "wechat".to_owned(),
+                keyword: "AI写作".to_owned(),
+                title: "手动加的标题".to_owned(),
+                url: None,
+                author: None,
+                likes: Some(42),
+                collects: None,
+                comments: None,
+                views: None,
+                source: "manual".to_owned(),
+                captured_at: None,
+            }),
+        )?;
+        assert!(added.contains("added trend sample"), "{added}");
+
+        let imported = run_radar(
+            &root,
+            &RadarCommand::Import {
+                path: csv,
+                platform: None,
+            },
+        )?;
+        assert!(imported.contains("imported 1 samples"), "{imported}");
+
+        let listed = run_radar(
+            &root,
+            &RadarCommand::List {
+                platform: None,
+                keyword: None,
+            },
+        )?;
+        assert!(listed.contains("手动加的标题"), "{listed}");
+        assert!(listed.contains("导入的标题"), "{listed}");
+
+        let analyzed = run_radar(
+            &root,
+            &RadarCommand::Analyze {
+                article: article.clone(),
+                platform: "wechat".to_owned(),
+                top: 5,
+            },
+        )?;
+        assert!(
+            analyzed.contains("title suggestions for [wechat]"),
+            "{analyzed}"
+        );
+        assert!(analyzed.contains("导入的标题"), "{analyzed}");
+
+        let suggested = run_radar(
+            &root,
+            &RadarCommand::Suggest {
+                article,
+                platform: "wechat".to_owned(),
+                top: 5,
+            },
+        )?;
+        assert!(suggested.contains("当前标题体检"), "{suggested}");
+
+        let velocity = run_radar(
+            &root,
+            &RadarCommand::Velocity {
+                platform: None,
+                keyword: None,
+                top: 5,
+            },
+        )?;
+        assert!(velocity.contains("velocity · "), "{velocity}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     fn add_sample(root: &Path, platform: &str, title: &str) -> Result<(), crate::error::AppError> {
         add_trend_sample(
             root,
@@ -570,7 +697,9 @@ digest: 这是一篇关于AI写作的摘要\n\
                 likes: None,
                 collects: None,
                 comments: None,
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
         Ok(())

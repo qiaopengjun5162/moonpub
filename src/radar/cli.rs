@@ -9,7 +9,7 @@ use super::{RadarCommand, TrendSample};
 pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppError> {
     let Some(command) = args.first() else {
         return Err(AppError::MissingValue(
-            "radar <add|list|import|analyze|suggest|scrape>",
+            "radar <add|list|import|analyze|suggest|scrape|velocity>",
         ));
     };
 
@@ -20,6 +20,7 @@ pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppEr
         "analyze" => parse_radar_analyze(&args[1..]),
         "suggest" => parse_radar_suggest(&args[1..]),
         "scrape" => parse_radar_scrape(&args[1..]),
+        "velocity" => parse_radar_velocity(&args[1..]),
         value => Err(AppError::UnknownCommand(format!("radar {value}"))),
     }
 }
@@ -138,7 +139,9 @@ fn parse_radar_add(args: &[String]) -> Result<RadarCommand, AppError> {
         likes: tokens.parsed("--likes")?,
         collects: tokens.parsed("--collects")?,
         comments: tokens.parsed("--comments")?,
+        views: None,
         source: tokens.value("--source").unwrap_or("manual").to_owned(),
+        captured_at: None,
     }))
 }
 
@@ -196,6 +199,19 @@ fn parse_radar_scrape(args: &[String]) -> Result<RadarCommand, AppError> {
     })
 }
 
+const VELOCITY_VALUE_FLAGS: &[&str] = &["--platform", "--keyword", "--top"];
+
+/// `radar velocity` 不需要文章路径，三个开关都是可选的：不给就比全部平台、全部关键词。
+fn parse_radar_velocity(args: &[String]) -> Result<RadarCommand, AppError> {
+    let tokens = split_radar_tokens(args, VELOCITY_VALUE_FLAGS)?;
+    tokens.no_positionals()?;
+    Ok(RadarCommand::Velocity {
+        platform: tokens.value("--platform").map(str::to_owned),
+        keyword: tokens.value("--keyword").map(str::to_owned),
+        top: tokens.parsed("--top")?.unwrap_or(10),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_radar_command;
@@ -212,9 +228,66 @@ mod tests {
         let AppError::MissingValue(hint) = err else {
             panic!("expected MissingValue, got {err:?}");
         };
-        for sub in ["add", "list", "import", "analyze", "suggest", "scrape"] {
+        for sub in [
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+        ] {
             assert!(hint.contains(sub), "hint omits {sub}: {hint}");
         }
+    }
+
+    #[test]
+    fn velocity_parses_filters_and_top() {
+        let command = parse_radar_command(&args(&[
+            "velocity",
+            "--platform",
+            "youtube",
+            "--keyword",
+            "rust cli",
+            "--top",
+            "3",
+        ]))
+        .expect("valid velocity args");
+        let super::RadarCommand::Velocity {
+            platform,
+            keyword,
+            top,
+        } = command
+        else {
+            panic!("expected Velocity, got {command:?}");
+        };
+        assert_eq!(platform.as_deref(), Some("youtube"));
+        assert_eq!(keyword.as_deref(), Some("rust cli"));
+        assert_eq!(top, 3);
+    }
+
+    #[test]
+    fn velocity_without_flags_uses_defaults() {
+        let command = parse_radar_command(&args(&["velocity"])).expect("bare velocity is valid");
+        assert!(matches!(
+            command,
+            super::RadarCommand::Velocity {
+                platform: None,
+                keyword: None,
+                top: 10
+            }
+        ));
+    }
+
+    #[test]
+    fn velocity_rejects_stray_paths_and_unknown_switches() {
+        let err = parse_radar_command(&args(&["velocity", "stray.md"]))
+            .expect_err("stray path is an error");
+        assert!(
+            matches!(&err, AppError::UnknownCommand(value) if value == "stray.md"),
+            "expected UnknownCommand(stray.md), got {err:?}"
+        );
+
+        let err = parse_radar_command(&args(&["velocity", "--typo-flag"]))
+            .expect_err("unknown switch must not be swallowed");
+        assert!(
+            matches!(&err, AppError::UnknownOption(value) if value == "--typo-flag"),
+            "expected UnknownOption(--typo-flag), got {err:?}"
+        );
     }
 
     /// Keep the `radar ` prefix so the hint reads like the other subcommand
