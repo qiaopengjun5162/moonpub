@@ -2,6 +2,15 @@
 
 All notable changes to MoonPub.
 
+## [0.4.49](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.48...v0.4.49) (2026-12-13)
+
+
+### Features
+
+* **ai:** 草稿提示先判断再动笔，未决问题落 frontmatter ([8aad46a](https://github.com/qiaopengjun5162/moonpub/commit/8aad46af3f9819fbe90e177291a212d524012ed0))
+* **ai:** 草稿提示先判断再动笔，未决问题落 frontmatter ([1629505](https://github.com/qiaopengjun5162/moonpub/commit/162950578972cb9f9b02bb77b1a65fe4e12471b9))
+* **xhs:** xhs-keywords 给每个下拉词打本地意图标签 ([008725c](https://github.com/qiaopengjun5162/moonpub/commit/008725cc9b9aa655fcdb659ba09012ebab4d9e1d))
+
 ## [0.4.48](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.47...v0.4.48) (2026-12-13)
 
 
