@@ -2,6 +2,14 @@
 
 All notable changes to MoonPub.
 
+## [0.4.50](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.49...v0.4.50) (2026-12-13)
+
+
+### Features
+
+* **radar:** 新增 v2ex 与 github-search 两个读取入口 ([340c9e3](https://github.com/qiaopengjun5162/moonpub/commit/340c9e3a55048e88df54e4193d0bc16325f61162))
+* **radar:** 新增 v2ex 与 github-search 两个读取入口 ([1f749b6](https://github.com/qiaopengjun5162/moonpub/commit/1f749b65e195d18e0b2e2467903adf8bfbfc1462))
+
 ## [0.4.49](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.48...v0.4.49) (2026-12-13)
 
 
