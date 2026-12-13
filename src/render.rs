@@ -172,7 +172,10 @@ pub fn render_article(
     };
     final_footer.follow_image = resolved_follow.to_owned();
     let full_html = if is_quote_layout {
-        body_with_cover
+        // 引文版式的页脚是「标准结尾去掉入群二维码」那一版，不是整段砍掉：
+        // 用户 2026-12-14 说「不要二维码了 其它的要的」。
+        let ending = footer::render_footer_brief(&final_footer, &t);
+        crate::quote::append_quote_footer(&body_with_cover, &ending)
     } else {
         wrap_wechat_html(&body_with_cover, &t, &final_footer)
     };
@@ -1374,7 +1377,7 @@ mod tests {
     /// `layout: quote` 必须不带。只在末端加一个 if 很容易在改 footer 时被顺手
     /// 抹平，所以两边都要断言，而不是只测「引文没有」。
     #[test]
-    fn quote_layout_drops_the_footer_while_normal_articles_keep_it()
+    fn quote_layout_keeps_the_sign_off_line_but_drops_the_qrcode()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("quote-footer")?;
         let quote_md = root.join("q.md");
@@ -1387,7 +1390,12 @@ mod tests {
 
         let footer_cfg = footer::FooterConfig {
             enabled: true,
-            qrcode_note: String::from("扫码关注"),
+            title: String::from("加入「寻月阁」"),
+            rules: String::from("入阁规矩"),
+            qrcode_note: String::from("长按下方二维码即可入阁"),
+            follow_text: String::from(
+                "点个「赞」让我知道你喜欢，点个「推荐」让更多「寻月者」看到。",
+            ),
             ..footer::FooterConfig::default()
         };
 
@@ -1397,20 +1405,39 @@ mod tests {
         let quote_html = fs::read_to_string(root.join("q.html"))?;
         let normal_html = fs::read_to_string(root.join("n.html"))?;
 
-        // 页脚以这条上边框开场，是「尾巴到底有没有」最稳的判据。
+        // 收尾那句必须在，并且落在 677px 容器里（页脚上边框在 </main> 之前）。
         assert!(
-            !quote_html.contains("margin-top:3em"),
-            "layout: quote 不该出现页脚：{quote_html}"
+            quote_html.contains("点个「赞」让我知道你喜欢"),
+            "引文短文缺了标准结尾那句：{quote_html}"
         );
         assert!(
-            !quote_html.contains("扫码关注"),
-            "layout: quote 不该带二维码文案：{quote_html}"
+            quote_html.contains("margin-top:3em"),
+            "页脚上边框不该被整段砍掉：{quote_html}"
         );
-        assert!(
-            normal_html.contains("margin-top:3em"),
-            "普通文章必须保留页脚：{normal_html}"
-        );
-        assert!(normal_html.contains("扫码关注"), "{normal_html}");
+        let footer_at = quote_html.find("margin-top:3em").expect("footer present");
+        let main_at = quote_html.rfind("</main>").expect("main closes");
+        assert!(footer_at < main_at, "页脚跑到 677px 容器外了：{quote_html}");
+
+        // 入群那半块必须消失：标题、规矩、二维码说明一条都不能剩。
+        for gone in ["加入「寻月阁」", "入阁规矩", "长按下方二维码即可入阁"] {
+            assert!(
+                !quote_html.contains(gone),
+                "引文短文不该带入群区块（{gone}）：{quote_html}"
+            );
+        }
+
+        // 普通文章六件套照旧，一个都不能少——否则「引文没带」也可能只是页脚整体没了。
+        for kept in [
+            "加入「寻月阁」",
+            "入阁规矩",
+            "长按下方二维码即可入阁",
+            "点个「赞」让我知道你喜欢",
+        ] {
+            assert!(
+                normal_html.contains(kept),
+                "普通文章少了（{kept}）：{normal_html}"
+            );
+        }
         Ok(())
     }
 }
