@@ -245,6 +245,23 @@ pub fn render_footer(cfg: &FooterConfig, theme: &Theme) -> String {
     html
 }
 
+/// 引文版式的页脚：**保留收尾文案**（分隔符、「点个赞/推荐」那句、关注图），
+/// **去掉整块入群招募**（标题、简介、入阁规矩、群二维码及其说明）。
+///
+/// 用户 2026-12-14 的原话：「我忘了说了 我们的标准模版结尾没了 以后这种文章就不要
+/// 二维码了 其它的要的」。也就是不要再把整段页脚砍掉——入群那块全靠扫码才成立，
+/// 二维码没了留着「长按下方二维码入阁」只会自相矛盾；而「点个「赞」让我知道你喜欢」
+/// 这类收尾跟二维码无关，必须留着。
+pub fn render_footer_brief(cfg: &FooterConfig, theme: &Theme) -> String {
+    let mut brief = cfg.clone();
+    brief.title.clear();
+    brief.description.clear();
+    brief.rules.clear();
+    brief.qrcode.clear();
+    brief.qrcode_note.clear();
+    render_footer(&brief, theme)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FooterConfig, render_footer};
