@@ -73,7 +73,27 @@ pub fn render_article(
     }
 
     let t = theme::Theme::from_name(effective_theme);
-    let html_body = md_to_wechat_html(body, &t);
+    // `layout: quote` 走引文固定版式：字体/字号/颜色/装饰全部由 quote 模块写死，
+    // 不吃主题配色，也不挂页脚（参考号是干干净净的一段引文 + 出处）。
+    //
+    // 引文版式没有照片分段的位置，正文里一旦出现 Markdown 图片就回落普通主题，
+    // 并明确告知——静默丢图比排版不统一严重得多。
+    let wants_quote_layout = front.is_quote_layout();
+    let has_images = body.contains("![");
+    if wants_quote_layout && has_images {
+        eprintln!(
+            "  ⚠ layout: quote 不支持正文图片（会丢照片），已回落普通主题渲染；引文版式只用于纯文字引文"
+        );
+    }
+    let is_quote_layout = wants_quote_layout && !has_images;
+    let dir = article
+        .parent()
+        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
+    let html_body = if is_quote_layout {
+        crate::quote::render_quote_article(&front, body, dir)?
+    } else {
+        md_to_wechat_html(body, &t)
+    };
     // 2026-08-25: 封面 HTML 不再嵌入正文。
     //
     // 此前 `cover_html` 会整段拼到正文开头（<main class="cover"
@@ -151,7 +171,11 @@ pub fn render_article(
         &abs_follow
     };
     final_footer.follow_image = resolved_follow.to_owned();
-    let full_html = wrap_wechat_html(&body_with_cover, &t, &final_footer);
+    let full_html = if is_quote_layout {
+        body_with_cover
+    } else {
+        wrap_wechat_html(&body_with_cover, &t, &final_footer)
+    };
 
     let title = wechat_title(&front, &md);
     // Only use explicit digest from frontmatter. If empty, WeChat auto-extracts.
@@ -161,14 +185,15 @@ pub fn render_article(
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
-    let dir = article
-        .parent()
-        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
 
     let html_path = dir.join(format!("{slug}.html"));
     let json_path = dir.join(format!("{slug}.draft.json"));
 
-    let preview_html = wrap_preview_html(&full_html);
+    let preview_html = if is_quote_layout {
+        crate::quote::wrap_quote_document(&full_html)
+    } else {
+        wrap_preview_html(&full_html)
+    };
     fs::write(&html_path, &preview_html).map_err(|source| AppError::Io {
         path: html_path.clone(),
         source,
@@ -1339,6 +1364,53 @@ mod tests {
         let raw = String::from_utf8_lossy(&requests[0].body);
         assert!(raw.contains("demo.cover.png"), "上传的应是 png：{raw}");
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 引文版式刻意**不挂页脚**：参考号那类读书号文末没有「关注/二维码」的推广
+    /// 尾巴，用户 2026-12-14 明确「以后这种文章就不要二维码了 其它的要的」。
+    ///
+    /// 这条守的正是那个分界：**同一份启用页脚的配置**下，普通文章必须带页脚、
+    /// `layout: quote` 必须不带。只在末端加一个 if 很容易在改 footer 时被顺手
+    /// 抹平，所以两边都要断言，而不是只测「引文没有」。
+    #[test]
+    fn quote_layout_drops_the_footer_while_normal_articles_keep_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-footer")?;
+        let quote_md = root.join("q.md");
+        create_file(
+            &quote_md,
+            "---\ntitle: \"引文\"\nlayout: quote\nheading: \"人生智慧录\"\n---\n\n> 一句话。\n\n> —— 选自　某人\n",
+        )?;
+        let normal_md = root.join("n.md");
+        create_file(&normal_md, "---\ntitle: \"普通\"\n---\n\n普通正文。\n")?;
+
+        let footer_cfg = footer::FooterConfig {
+            enabled: true,
+            qrcode_note: String::from("扫码关注"),
+            ..footer::FooterConfig::default()
+        };
+
+        render_article(&root, &quote_md, "作者", "", "mist", None, &footer_cfg)?;
+        render_article(&root, &normal_md, "作者", "", "mist", None, &footer_cfg)?;
+
+        let quote_html = fs::read_to_string(root.join("q.html"))?;
+        let normal_html = fs::read_to_string(root.join("n.html"))?;
+
+        // 页脚以这条上边框开场，是「尾巴到底有没有」最稳的判据。
+        assert!(
+            !quote_html.contains("margin-top:3em"),
+            "layout: quote 不该出现页脚：{quote_html}"
+        );
+        assert!(
+            !quote_html.contains("扫码关注"),
+            "layout: quote 不该带二维码文案：{quote_html}"
+        );
+        assert!(
+            normal_html.contains("margin-top:3em"),
+            "普通文章必须保留页脚：{normal_html}"
+        );
+        assert!(normal_html.contains("扫码关注"), "{normal_html}");
         Ok(())
     }
 }

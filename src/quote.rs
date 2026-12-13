@@ -83,6 +83,213 @@ pub(crate) fn render_quote_body(quote: &str, source: Option<&str>) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// 引文/书摘固定版式（`layout: quote`）
+//
+// 2026-12-13 用户拿参考号 mp.weixin.qq.com/s/kzoJJK4e-Zh0un8-ZsLfnQ 逐项比对排版，
+// 要求「它用什么我们就用什么 什么字体 什么颜色 抄啊」。当时的产物是手改 HTML，
+// 每次重渲都被打回 mist 主题。这里把那份手改版式固化：字体栈、字号、行高、
+// 颜色、间距、墨枝装饰全部写死在常量里，渲染只填内容，不再受主题支配。
+//
+// 版式结构（与参考号逐项对齐）：
+//   题头图 55% 宽居中（可选）
+//   → 书名 24px/1.2 蓝 rgb(0,110,145) 居中
+//   → 副行 20px/1.8 同色居中
+//   → 墨枝小图 23% 宽居中（内置）
+//   → 正文 20px/1.8 rgb(62,62,62) 两端对齐，section padding 25px 0 20px
+//   → 出处 16px/1.2 #8c8c8c 居中
+// ---------------------------------------------------------------------------
+
+/// 内置墨枝装饰图（618×241，白底黑线），抄自参考号正文中间那张 23% 宽小图。
+/// 渲染时落到文章目录，`push` 会像其它本地图一样自动上传微信图床。
+const QUOTE_ORNAMENT_BYTES: &[u8] = include_bytes!("../assets/quote-ornament.png");
+
+/// 内置装饰图落盘后的文件名（文章目录下的相对引用）。
+pub(crate) const QUOTE_ORNAMENT_FILE: &str = "quote-ornament.png";
+
+/// 参考号实测的字体栈与配色。改这里等于改整版排版，别再往每篇文章里手写。
+const QUOTE_FONT_STACK: &str = "-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif";
+/// 书名/副行的蓝。参考号 `getComputedStyle` 实测值。
+const QUOTE_BLUE: &str = "rgb(0,110,145)";
+/// 正文深灰。参考号同样是 `rgb(62,62,62)` 而不是纯黑。
+const QUOTE_TEXT_COLOR: &str = "rgb(62,62,62)";
+/// 出处灰。
+const QUOTE_SOURCE_COLOR: &str = "#8c8c8c";
+
+/// 解析后的引文正文：段落 + 出处。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct QuoteSections {
+    pub paragraphs: Vec<String>,
+    pub source: Option<String>,
+}
+
+/// 把 Markdown 正文读成「段落 + 出处」。
+///
+/// 规则与 [`render_quote_body`] 对称：
+/// - `> ` 前缀被剥掉（允许 `>` 后无空格）；
+/// - 以 `——` 开头的行是出处，只保留破折号之后的内容；
+/// - 空行分段；
+/// - 同一段内的多行是排版折行，不是语义换行，直接拼回一段（加空格会在中文里
+///   凭空多出间距，加换行会把一段话拆散）。
+pub(crate) fn parse_quote_body(body: &str) -> QuoteSections {
+    let mut sections = QuoteSections::default();
+    let mut current = String::new();
+
+    let flush = |current: &mut String, paragraphs: &mut Vec<String>| {
+        let text = current.trim();
+        if !text.is_empty() {
+            paragraphs.push(text.to_owned());
+        }
+        current.clear();
+    };
+
+    for raw in body.lines() {
+        let line = raw.trim_start();
+        let line = line.strip_prefix('>').unwrap_or(line).trim();
+        if line.is_empty() {
+            flush(&mut current, &mut sections.paragraphs);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("——") {
+            flush(&mut current, &mut sections.paragraphs);
+            let source = rest.trim();
+            if !source.is_empty() {
+                sections.source = Some(source.to_owned());
+            }
+            continue;
+        }
+        current.push_str(line);
+    }
+    flush(&mut current, &mut sections.paragraphs);
+    sections
+}
+
+/// 渲染一段居中、指定宽度、指定底边距的区块（题头图 / 饰图的共同外框）。
+fn centered_block(inner: &str, width_pct: u32, padding_bottom: u32) -> String {
+    format!(
+        "  <section style=\"text-align:left;display:flex;flex-flow:row;width:100%;align-self:flex-start;padding:0 0 {padding_bottom}px;box-sizing:border-box;\">\n    <section style=\"text-align:center;margin-top:10px;margin-bottom:10px;line-height:0;width:100%;box-sizing:border-box;\">\n      <section style=\"max-width:100%;vertical-align:middle;display:inline-block;line-height:0;width:{width_pct}%;height:auto;box-sizing:border-box;\">\n        {inner}\n      </section>\n    </section>\n  </section>\n"
+    )
+}
+
+/// 一行居中的大字/副行。
+fn centered_line(text: &str, style: &str) -> String {
+    format!(
+        "  <section style=\"padding:0 0 30px;\">\n    <section style=\"text-align:center;{style}\">{text}</section>\n  </section>\n"
+    )
+}
+
+/// 渲染 `layout: quote` 的正文 HTML（含外层 `<main>` 与 677px 容器）。
+///
+/// `dir` 是文章所在目录：内置饰图不存在时写进去，返回的 HTML 用相对文件名引用，
+/// 这样 `push` 的本地图上传链路能直接接管。用户用 `ornament:` 指定了自己的图时，
+/// 不写内置图，也不去碰用户的文件。
+pub(crate) fn render_quote_article(
+    front: &crate::article::Frontmatter,
+    body: &str,
+    dir: &Path,
+) -> Result<String, AppError> {
+    let sections = parse_quote_body(body);
+
+    let ornament_ref = match front
+        .ornament
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(custom) => custom.to_owned(),
+        None => {
+            let path = dir.join(QUOTE_ORNAMENT_FILE);
+            if !path.exists() {
+                fs::write(&path, QUOTE_ORNAMENT_BYTES).map_err(|source| AppError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            }
+            QUOTE_ORNAMENT_FILE.to_owned()
+        }
+    };
+
+    let mut out = String::new();
+    out.push_str(
+        "<main style=\"box-sizing:border-box;max-width:677px;margin:0 auto;background:#ffffff;padding:12px 12px 24px;\">\n",
+    );
+    out.push_str(&format!(
+        "<section style=\"font-family:{QUOTE_FONT_STACK};font-size:20px;line-height:1.8;padding:0 5px;box-sizing:border-box;font-style:normal;font-weight:400;text-align:justify;color:{QUOTE_TEXT_COLOR};letter-spacing:normal;overflow-wrap:break-word;\">\n"
+    ));
+
+    if let Some(image) = front
+        .header_image
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let inner = format!(
+            "<img src=\"{}\" style=\"vertical-align:middle;max-width:100%;width:100%;box-sizing:border-box;border-radius:4px;\" />",
+            crate::html::escape(image)
+        );
+        out.push_str(&centered_block(&inner, 55, 30));
+    }
+
+    if let Some(heading) = front
+        .heading
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        out.push_str(&centered_line(
+            &crate::html::escape(heading),
+            &format!("font-size:24px;line-height:1.2;color:{QUOTE_BLUE};"),
+        ));
+    }
+
+    if let Some(subheading) = front
+        .subheading
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        out.push_str(&centered_line(
+            &crate::html::escape(subheading),
+            &format!("font-size:20px;line-height:1.8;color:{QUOTE_BLUE};font-weight:400;"),
+        ));
+    }
+
+    let ornament_inner = format!(
+        "<img src=\"{}\" style=\"vertical-align:middle;max-width:100%;width:100%;box-sizing:border-box;\" />",
+        crate::html::escape(&ornament_ref)
+    );
+    out.push_str(&centered_block(&ornament_inner, 23, 30));
+
+    out.push_str("  <section style=\"padding:25px 0 20px;box-sizing:border-box;\">\n");
+    for paragraph in &sections.paragraphs {
+        out.push_str(&format!(
+            "    <p style=\"margin:0;padding:0;text-align:justify;font-size:20px;line-height:1.8;color:{QUOTE_TEXT_COLOR};\">{}</p>\n",
+            crate::html::escape(paragraph)
+        ));
+    }
+    out.push_str("  </section>\n");
+
+    if let Some(source) = &sections.source {
+        out.push_str(&format!(
+            "  <section style=\"padding:0 0 8px;text-align:center;\">\n    <section style=\"font-size:16px;line-height:1.2;color:{QUOTE_SOURCE_COLOR};text-align:center;\">{}</section>\n  </section>\n",
+            crate::html::escape(source)
+        ));
+    }
+
+    out.push_str("</section>\n</main>");
+    Ok(out)
+}
+
+/// 给 `layout: quote` 的片段套上文档外壳。
+///
+/// 普通文章走 `render::wrap_preview_html`（灰底 + 白卡阴影）。引文版式要按公众号里
+/// 的真实样子看，所以只补 doctype/head/body，不加任何预览装饰。
+pub(crate) fn wrap_quote_document(fragment: &str) -> String {
+    format!(
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>MoonPub Preview</title>\n</head>\n<body style=\"margin:0;background:#ffffff;padding:0;\">\n{fragment}\n</body>\n</html>\n"
+    )
+}
+
 /// The cover style written into every quote article. `theme: mist` is a body
 /// theme with no same-named cover style, so leaving `cover_style` out makes
 /// `cover`/`ship` silently fall back to `editorial` (warm beige — on the
@@ -93,13 +300,19 @@ const QUOTE_COVER_STYLE: &str = "geek-black";
 
 /// Shared frontmatter for both quote modes. One template so a field added
 /// later cannot drift between the quote-only and quote+photos articles.
-fn quote_frontmatter(title: &str, digest: &str) -> String {
+///
+/// `layout: quote` only goes into the quote-only document: it selects the fixed
+/// 引文 layout (20px/1.8 body, blue book line, 23% ornament, grey source) which
+/// has no representation for the photo sections the combined mode appends.
+fn quote_frontmatter(title: &str, digest: &str, quote_layout: bool) -> String {
+    let layout = if quote_layout { "layout: quote\n" } else { "" };
     format!(
-        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\ncover_style: {}\n---\n",
+        "---\ntitle: \"{}\"\ndigest: \"{}\"\ndate: {}\ntheme: mist\ncover_style: {}\n{}---\n",
         crate::html::escape_yaml_double_quoted(title),
         crate::html::escape_yaml_double_quoted(digest),
         date_utc(std::time::SystemTime::now()),
-        QUOTE_COVER_STYLE
+        QUOTE_COVER_STYLE,
+        layout
     )
 }
 
@@ -109,7 +322,7 @@ pub(crate) fn render_quote(quote: &str, source: Option<&str>) -> String {
     let title = title_from_quote(quote);
     let digest = truncate_chars(quote.trim(), 60);
     let body = render_quote_body(quote, source);
-    format!("{}\n{}", quote_frontmatter(&title, &digest), body)
+    format!("{}\n{}", quote_frontmatter(&title, &digest, true), body)
 }
 
 /// Body for the combined mode: the quote first (verbatim blockquote + the
@@ -140,7 +353,7 @@ pub(crate) fn render_quote_with_photos(
     let title = title_from_quote(quote);
     let digest = truncate_chars(quote.trim(), 60);
     let body = render_quote_with_photos_body(quote, source, photos);
-    format!("{}\n{}", quote_frontmatter(&title, &digest), body)
+    format!("{}\n{}", quote_frontmatter(&title, &digest, false), body)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +713,134 @@ mod tests {
         fs::write(&image, b"bytes")?;
         generate_quote_with_photos(&root, "同一句话", None, &photos)?;
         assert!(generate_quote_with_photos(&root, "同一句话", None, &photos).is_err());
+        Ok(())
+    }
+
+    // -- 引文固定版式（layout: quote） --------------------------------------
+
+    fn quote_front() -> crate::article::Frontmatter {
+        crate::article::Frontmatter {
+            layout: Some("quote".into()),
+            heading: Some("人生智慧录".into()),
+            subheading: Some("［德］叔本华　著　胡百华　译".into()),
+            header_image: Some("head-book.png".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn quote_layout_is_opt_in_by_exact_name() {
+        let mut front = crate::article::Frontmatter::default();
+        assert!(!front.is_quote_layout());
+        front.layout = Some("  quote  ".into());
+        assert!(front.is_quote_layout());
+        // 拼错或大小写混写不能悄悄改掉整篇排版。
+        for wrong in ["quotes", "Quote", "layuot", ""] {
+            front.layout = Some(wrong.into());
+            assert!(
+                !front.is_quote_layout(),
+                "{wrong:?} must not enable the layout"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_quote_body_splits_source_and_paragraphs() {
+        let body = "> 第一段\n> 折行的后半句。\n>\n> 第二段。\n\n> —— 选自　叔本华《人生智慧录》\n";
+        let parsed = parse_quote_body(body);
+        assert_eq!(
+            parsed.paragraphs,
+            vec!["第一段折行的后半句。".to_owned(), "第二段。".to_owned()]
+        );
+        assert_eq!(parsed.source.as_deref(), Some("选自　叔本华《人生智慧录》"));
+    }
+
+    #[test]
+    fn parse_quote_body_without_source_leaves_source_empty() {
+        let parsed = parse_quote_body("> 一句话。");
+        assert_eq!(parsed.paragraphs, vec!["一句话。".to_owned()]);
+        assert!(parsed.source.is_none());
+    }
+
+    #[test]
+    fn quote_layout_html_carries_the_reference_metrics() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-layout-metrics")?;
+        let dir = root.join("Articles").join("ready");
+        fs::create_dir_all(&dir)?;
+
+        let html = render_quote_article(
+            &quote_front(),
+            "> 所谓人生的幸福和艰辛。\n\n> —— 选自　叔本华《人生智慧录》",
+            &dir,
+        )?;
+
+        // 外层容器与正文段落的实测参数（参考号 getComputedStyle 取值）。
+        assert!(html.contains("max-width:677px"), "{html}");
+        assert!(html.contains("font-size:20px;line-height:1.8"), "{html}");
+        assert!(html.contains("rgb(62,62,62)"), "{html}");
+        assert!(html.contains("letter-spacing:normal"), "{html}");
+        assert!(html.contains("text-align:justify"), "{html}");
+        // 书名蓝、24px；饰图 23%；出处 16px 灰。
+        assert!(
+            html.contains("font-size:24px;line-height:1.2;color:rgb(0,110,145)"),
+            "{html}"
+        );
+        assert!(html.contains("width:23%"), "{html}");
+        assert!(
+            html.contains("font-size:16px;line-height:1.2;color:#8c8c8c"),
+            "{html}"
+        );
+        // 题头图 55%。
+        assert!(html.contains("width:55%"), "{html}");
+        assert!(html.contains("head-book.png"), "{html}");
+        // 内置饰图落盘，HTML 用相对文件名引用，push 才能接管上传。
+        assert!(html.contains(QUOTE_ORNAMENT_FILE), "{html}");
+        assert!(dir.join(QUOTE_ORNAMENT_FILE).is_file());
+        // 正文原样出现，没有被改写。
+        assert!(html.contains("所谓人生的幸福和艰辛。"), "{html}");
+        assert!(html.contains("选自　叔本华《人生智慧录》"), "{html}");
+        Ok(())
+    }
+
+    #[test]
+    fn quote_layout_omits_blocks_the_caller_did_not_supply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-layout-minimal")?;
+        let dir = root.join("a");
+        fs::create_dir_all(&dir)?;
+        let front = crate::article::Frontmatter {
+            layout: Some("quote".into()),
+            ..Default::default()
+        };
+
+        let html = render_quote_article(&front, "> 一句话。", &dir)?;
+        assert!(!html.contains("width:55%"), "{html}");
+        assert!(!html.contains("rgb(0,110,145)"), "{html}");
+        assert!(!html.contains("#8c8c8c"), "{html}");
+        // 饰图仍在内置默认上：这是版式的固定部分，不是可选内容。
+        assert!(html.contains("width:23%"), "{html}");
+        Ok(())
+    }
+
+    #[test]
+    fn quote_layout_escapes_content_and_keeps_custom_ornament()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-layout-escape")?;
+        let dir = root.join("b");
+        fs::create_dir_all(&dir)?;
+        let front = crate::article::Frontmatter {
+            layout: Some("quote".into()),
+            heading: Some("A < B".into()),
+            ornament: Some("my-branch.png".into()),
+            ..Default::default()
+        };
+
+        let html = render_quote_article(&front, "> 5 < 7 且 8 > 3。", &dir)?;
+        assert!(html.contains("A &lt; B"), "{html}");
+        assert!(html.contains("5 &lt; 7 且 8 &gt; 3。"), "{html}");
+        // 用户指定了饰图就不再写内置图，避免覆盖用户文件。
+        assert!(html.contains("my-branch.png"), "{html}");
+        assert!(!dir.join(QUOTE_ORNAMENT_FILE).exists());
         Ok(())
     }
 }

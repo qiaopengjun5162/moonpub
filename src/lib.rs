@@ -39,6 +39,7 @@ pub mod ship;
 pub mod status;
 pub mod system;
 
+mod ai_flavor;
 mod bili;
 mod cards;
 mod cdp;

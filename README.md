@@ -358,6 +358,22 @@ moonpub export article.md --target zola                   # Blog export
 
 Discovery commands (`doctor`, `workspace`, `workflow-registry`, `capabilities`, `layout-recipes`, `layout-audit`, `evidence-status`, `release-check`, `wechat-checklist`) all support `--json` for plugins and agents. Full list: [docs/COMMANDS.md](docs/COMMANDS.md).
 
+### Quote Layout (`layout: quote`)
+
+A one-sentence quote or a book excerpt is content you must not rewrite — you only want it laid out. Pure-text articles from `moonpub quote` carry `layout: quote` automatically. The layout lives in the renderer instead of the theme: 20px body at 1.8 line-height, dark grey `rgb(62,62,62)`, justified; 24px blue book line centred, 20px subtitle beneath it; a 23%-wide ink-branch ornament above the body; 16px grey source line. It **ignores the `theme` palette and appends no footer** — that is what these reading accounts look like.
+
+Frontmatter fields (only meaningful in this layout):
+
+```yaml
+layout: quote                           # enable it; the value must be exactly quote
+heading: 人生智慧录                      # large line (usually the book title); empty = omitted
+subheading: ［德］叔本华　著　胡百华　译      # second line (author/translator); empty = omitted
+header_image: head-book.png             # header image (path relative to the article); push uploads it automatically
+ornament: my-branch.png                 # ornament override; empty = built-in branch (written out as quote-ornament.png)
+```
+
+Three boundaries: `heading` / `subheading` are never back-filled from `title` (the book name comes from you, it is not derived); a body containing images **falls back to the normal theme with a printed warning** (this layout has no place for photo sections); and only the exact value `quote` enables it — a typo renders with the normal theme instead of silently changing the layout.
+
 ### Feishu Publishing Flow
 
 For Feishu content that already enters the draft-generation path, there are two recommended follow-up modes:
