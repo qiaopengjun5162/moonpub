@@ -61,7 +61,12 @@ moonpub version                       显示版本号
 ```
 moonpub new <title>                   创建带 frontmatter 模板的新文章
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
+                    [--cover <图片>] [--heading <书名>] [--subheading <作者>]
                                       把一句话做成短文（逐字保留，不编造出处）；
+                                      --cover 用你给的那一张图同时派生 1175×500 封面
+                                      缩略图和 480×480 文内题头图；
+                                      --heading / --subheading 是文内书名行和作者行，
+                                      原样写入，绝不由标题推导；
                                       --photos 在引文后附一个只写事实的照片合集；
                                       纯文字引文自动带 `layout: quote`（固定书摘版式）
 moonpub memoir <dir> --name <合集名> [--out <目录>]

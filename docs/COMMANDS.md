@@ -70,7 +70,12 @@ article you pointed at explicitly) keeps its absolute form — truncating it int
 ```
 moonpub new <title>                   Scaffold an article with frontmatter and body template
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
+                    [--cover <image>] [--heading <book>] [--subheading <author>]
                                       Turn one quote into a short article (verbatim, no invented source);
+                                      --cover derives both the 1175x500 cover thumbnail and the
+                                      480x480 header image from that one picture;
+                                      --heading / --subheading are the in-article book line and
+                                      author line, written verbatim (never derived from the title);
                                       --photos adds a facts-only photo collection after the quote;
                                       pure-text quotes carry `layout: quote` (fixed reading layout)
 moonpub memoir <dir> --name <name> [--out <dir>]

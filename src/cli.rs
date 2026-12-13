@@ -96,8 +96,28 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
     Ok(text)
 }
 
-/// Split free-form text (the quote) from the optional `--source <出处>` flag
-/// for `quote <一句话> [--source <出处>]`.
+/// `quote` 的全部输入：一句原文 + 四个可选件。
+///
+/// 抽成结构体而不是继续加长元组：用户 2026-12-14 定的日常形态是「只给文字和封面」，
+/// 这条流水线的入口每加一个字段都改一次返回类型，迟早有一个调用点漏改。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct QuoteArgs {
+    pub text: String,
+    /// 显式标题；不给就从原文第一句里取（可能被截断成 24 字加省略号）。
+    pub title: Option<String>,
+    pub source: Option<String>,
+    pub photos: Option<PathBuf>,
+    /// 封面图：同一张图派生封面缩略图和文内题头图，见 `quote::prepare_cover_assets`。
+    pub cover: Option<PathBuf>,
+    /// 文内大字（通常是书名）。绝不由 title 顶替。
+    pub heading: Option<String>,
+    /// 文内副行（作者/译者）。
+    pub subheading: Option<String>,
+}
+
+/// Split free-form text (the quote) from the optional `--source <出处>` flags
+/// for `quote <一句话> [--source <出处>] [--cover <图>] [--heading <书名>]
+/// [--subheading <作者>]`.
 ///
 /// The flags may appear before or after the prose. Every token is accounted
 /// for: a value that looks like a switch is a `MissingValue`, an unknown flag
@@ -105,51 +125,60 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
 /// joins the quote verbatim. This mirrors `path_and_flags_with_values` so the
 /// free-text-plus-flags shape cannot silently swallow arguments the way the
 /// old scanners did.
-fn quote_text_flags(
-    rest: &[String],
-    usage: &'static str,
-) -> Result<(String, Option<String>, Option<PathBuf>), AppError> {
+fn quote_text_flags(rest: &[String], usage: &'static str) -> Result<QuoteArgs, AppError> {
     let mut words: Vec<&str> = Vec::new();
-    let mut source: Option<String> = None;
-    let mut photos: Option<PathBuf> = None;
+    let mut args = QuoteArgs::default();
     let mut index = 1;
     while index < rest.len() {
-        let arg = &rest[index];
-        let flag = match arg.as_str() {
+        let arg = rest[index].as_str();
+        // 取成 `&'static str` 再交给 `flag_value`：它的签名要求静态字面量，
+        // 直接传 `arg`（借用自 `rest`）会把 `rest` 的生命周期泄漏进错误类型。
+        let flag: Option<&'static str> = match arg {
+            "--title" => Some("--title"),
             "--source" => Some("--source"),
             "--photos" => Some("--photos"),
+            "--cover" => Some("--cover"),
+            "--heading" => Some("--heading"),
+            "--subheading" => Some("--subheading"),
             _ => None,
         };
         if let Some(flag) = flag {
-            let already_taken = if flag == "--source" {
-                source.is_some()
-            } else {
-                photos.is_some()
+            let already_taken = match flag {
+                "--title" => args.title.is_some(),
+                "--source" => args.source.is_some(),
+                "--photos" => args.photos.is_some(),
+                "--cover" => args.cover.is_some(),
+                "--heading" => args.heading.is_some(),
+                _ => args.subheading.is_some(),
             };
             if already_taken {
-                return Err(AppError::UnknownOption(arg.clone()));
+                return Err(AppError::UnknownOption(arg.to_owned()));
             }
             index += 1;
             let value = flag_value(&mut rest[index..].iter(), flag)?;
-            if flag == "--source" {
-                source = Some(value);
-            } else {
-                photos = Some(PathBuf::from(value));
+            match flag {
+                "--title" => args.title = Some(value),
+                "--source" => args.source = Some(value),
+                "--photos" => args.photos = Some(PathBuf::from(value)),
+                "--cover" => args.cover = Some(PathBuf::from(value)),
+                "--heading" => args.heading = Some(value),
+                _ => args.subheading = Some(value),
             }
             index += 1;
             continue;
         }
         if looks_like_switch(arg) {
-            return Err(AppError::UnknownOption(arg.clone()));
+            return Err(AppError::UnknownOption(arg.to_owned()));
         }
-        words.push(arg.as_str());
+        words.push(arg);
         index += 1;
     }
     let text = words.join(" ");
     if text.trim().is_empty() {
         return Err(AppError::MissingValue(usage));
     }
-    Ok((text, source, photos))
+    args.text = text;
+    Ok(args)
 }
 
 /// Rejects any argument outside `allowed`.
@@ -490,8 +519,16 @@ pub enum Command {
     },
     Quote {
         text: String,
+        /// 显式标题；`None` 时由原文推导。
+        title: Option<String>,
         source: Option<String>,
         photos: Option<PathBuf>,
+        /// 一张封面图；文内题头图从它派生（只用于 `layout: quote`）。
+        cover: Option<PathBuf>,
+        /// 文内大字（书名）；`None` 表示这块不渲染，绝不由 title 顶替。
+        heading: Option<String>,
+        /// 文内副行（作者/译者）。
+        subheading: Option<String>,
     },
     DraftFromInbox {
         input: PathBuf,
@@ -789,12 +826,18 @@ fn parse_command(
             idea: join_free_text(rest, "write <idea>")?,
         },
         "quote" => {
-            let (text, source, photos) =
-                quote_text_flags(rest, "quote <一句话> [--source <出处>] [--photos <文件夹>]")?;
+            let args = quote_text_flags(
+                rest,
+                "quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--title <标题>] [--heading <书名>] [--subheading <作者>]",
+            )?;
             Command::Quote {
-                text,
-                source,
-                photos,
+                text: args.text,
+                title: args.title,
+                source: args.source,
+                photos: args.photos,
+                cover: args.cover,
+                heading: args.heading,
+                subheading: args.subheading,
             }
         }
         "draft-from-inbox" => {
@@ -2902,6 +2945,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能 静止 不动 吗？");
                 assert!(source.is_none());
@@ -2920,6 +2964,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能 静止不动吗？");
                 assert_eq!(source.as_deref(), Some("《智慧的觉醒》"));
@@ -2935,6 +2980,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能静止吗？");
                 assert_eq!(source.as_deref(), Some("克里希那穆提"));
@@ -2956,6 +3002,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "一句话");
                 assert_eq!(source.as_deref(), Some("《书》"));
@@ -2988,6 +3035,63 @@ mod tests {
             Options::parse(argv(
                 "quote",
                 &["一句话", "--photos", "/a", "--photos", "/b"]
+            )),
+            Err(AppError::UnknownOption(_))
+        ));
+    }
+
+    #[test]
+    fn quote_accepts_cover_and_the_two_book_lines_on_either_side() {
+        let parsed = Options::parse(argv(
+            "quote",
+            &[
+                "--cover",
+                "/pics/book.jpg",
+                "一句话",
+                "--heading",
+                "人生智慧录",
+                "--subheading",
+                "［德］叔本华　著",
+                "--source",
+                "《人生智慧录》",
+            ],
+        ))
+        .expect("cover flags must parse");
+        match parsed.command {
+            Command::Quote {
+                text,
+                source,
+                cover,
+                heading,
+                subheading,
+                ..
+            } => {
+                // 只有非选项的裸词进正文：五个 flag 的值都不许混进引文。
+                assert_eq!(text, "一句话");
+                assert_eq!(source.as_deref(), Some("《人生智慧录》"));
+                assert_eq!(
+                    cover.as_deref(),
+                    Some(PathBuf::from("/pics/book.jpg").as_path())
+                );
+                assert_eq!(heading.as_deref(), Some("人生智慧录"));
+                assert_eq!(subheading.as_deref(), Some("［德］叔本华　著"));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+
+        // 每个新 flag 都要有自己的缺失值与重复值报错，而不是静默吞掉。
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--cover"])),
+            Err(AppError::MissingValue("--cover"))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--heading"])),
+            Err(AppError::MissingValue("--heading"))
+        ));
+        assert!(matches!(
+            Options::parse(argv(
+                "quote",
+                &["一句话", "--heading", "甲", "--heading", "乙"]
             )),
             Err(AppError::UnknownOption(_))
         ));

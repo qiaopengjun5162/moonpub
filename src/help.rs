@@ -129,12 +129,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "quote",
         group: Group::Write,
-        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>]",
+        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--heading <书名>] [--subheading <作者>]",
         summary: "Turn one quote or thought into a short article",
         notes: &[
             "The quote is reproduced verbatim; nothing is expanded or polished.",
             "Title comes from the quote itself. --source is written only when you supply it.",
             "Without --source no book or author is invented. Local only; publish is manual.",
+            "--cover takes the one image you already have and derives both the 1175x500 cover",
+            "thumbnail and the 480x480 header image above the book name.",
+            "--heading / --subheading are written verbatim as the in-article book line and",
+            "author line; they are never derived from the title, and both may be omitted.",
             "--photos adds a facts-only photo collection (EXIF time, file time labelled)",
             "after the quote and writes a self-contained article directory.",
         ],

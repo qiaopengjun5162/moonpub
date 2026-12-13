@@ -523,17 +523,34 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::New { title } => new_article(&options.articles, title),
         Command::Quote {
             text,
+            title,
             source,
             photos,
+            cover,
+            heading,
+            subheading,
         } => {
+            let meta = crate::quote::QuoteMeta {
+                title: title.clone(),
+                heading: heading.clone(),
+                subheading: subheading.clone(),
+                header_image: None,
+            };
             let output = match photos {
-                Some(dir) => crate::quote::generate_quote_with_photos(
+                Some(dir) => crate::quote::generate_quote_with_photos_and_cover(
                     &options.articles,
                     text,
                     source.as_deref(),
                     dir,
+                    cover.as_deref(),
                 )?,
-                None => crate::quote::generate_quote(&options.articles, text, source.as_deref())?,
+                None => crate::quote::generate_quote_with_cover(
+                    &options.articles,
+                    text,
+                    source.as_deref(),
+                    cover.as_deref(),
+                    &meta,
+                )?,
             };
             let shown = crate::human_path::display_path(&options.articles, &output.path);
             let mut message = format!(
@@ -550,6 +567,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 message.push_str(&format!(
                     "\n  {} 张照片，按年月分组，只记录可确认的事实",
                     output.photos
+                ));
+            }
+            if let Some(path) = &output.cover {
+                message.push_str(&format!(
+                    "\n  封面：{}（1175×500，push 会自动当草稿缩略图）",
+                    crate::human_path::display_path(&options.articles, path)
+                ));
+            }
+            if let Some(path) = &output.header_image {
+                message.push_str(&format!(
+                    "\n  题头图：{}（480×480，排在书名上方）",
+                    crate::human_path::display_path(&options.articles, path)
                 ));
             }
             if !output.skipped.is_empty() {
