@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.53](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.52...v0.4.53) (2026-12-13)
+
+
+### Features
+
+* absorb external AI-workflow ideas into copy-quality and radar guards ([#361](https://github.com/qiaopengjun5162/moonpub/issues/361)) ([d60fe8d](https://github.com/qiaopengjun5162/moonpub/commit/d60fe8d8f42eaba4cfb971bedb693d961d9d026d))
+
+
+### Bug Fixes
+
+* **gates:** red-gate release PRs that list the same work twice ([#360](https://github.com/qiaopengjun5162/moonpub/issues/360)) ([7f59e4d](https://github.com/qiaopengjun5162/moonpub/commit/7f59e4d173d2dce8c593e35ae46da926b7ac3359))
+
 ## [0.4.52](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.51...v0.4.52) (2026-12-13)
 
 
