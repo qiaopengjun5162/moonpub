@@ -2213,6 +2213,62 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **可迁移的部分：** 「它上次也这样，等等就好」不是一个处置方案——那是一句关于某个第三方系统行为的假设，而假设可以用一行 run 日志证伪（本轮就证伪了自己写的自愈结论）。凡是依赖外部自动化的自愈路径，要么找到它的判定日志确认触发条件，要么在本地把它需要的那个条件做成门禁。同理，一个「已经人工确认过两次」的问题如果第三次还在，那缺的不是注意力，是判据。
 
+## 2026-12-13 冲突的 PR 不会触发 `on: pull_request`：查了一整圈 CI 配置，最后发现它只是 dirty
+
+**现象：** PR #351 创建于 08:13:05Z，到 08:29:50Z force-push 为止**一个 run 都没有**。`gh pr checks 351` → `no checks reported`；`actions/runs?branch=feat/radar-velocity` → `total_count: 0`；`?head_sha=7518cf6` → 0；`commits/7518cf6/check-runs` → 0；PR 的 `statusCheckRollup` 是空数组。同一时段 `fix/release-pr-content-gate`（08:23:55）、`release-please--branches--main--components--moonpub`（08:27:19 / 08:36:07）的 `pull_request` run 都正常跑完——**触发机制本身没坏**。
+
+**走过的弯路（全是排除法，没有一条是正判据）：** `.github/workflows/` 与 main 逐字节一致（`git diff origin/main -- .github/workflows/` 为空）；`actions/permissions` → `{"enabled":true,"allowed_actions":"all"}`；6 个 workflow 全部 `active`；`git ls-remote origin refs/heads/feat/radar-velocity` 的 SHA 与 PR `headRefOid` 一致；PR 不含任何 workflow 文件改动（`gh pr diff 351 --name-only` 12 个文件）；不是 fork（`isCrossRepository: false`，作者是仓库 owner）。这些每一条都“正常”，于是排查在原地打转。
+
+**根因：** `build.yml` 是裸 `on: pull_request`，GitHub 为该事件准备的是 PR 的 **merge ref**（`refs/pull/N/merge`）。#351 自创建起就是 `mergeable: false / dirty`，GitHub 生成不出 merge commit，于是**没有 merge ref，workflow 无从调度**。判据只有这一个，其余都是噪音。
+
+**判据是一组可证伪的对照，不是一句解释：**
+
+| PR | mergeable | `refs/pull/N/merge` | run |
+| --- | --- | --- | --- |
+| #353 | `true` / blocked | `822d6709` 存在 | 创建后 4 秒（08:36:03 → 08:36:07） |
+| #351（修前） | `false` / dirty | **不存在**，只有 head | 零 |
+| #351（rebase 后） | `true` / blocked | `4044edeb` 出现 | 0 → 1 |
+
+最后一行是**预测被证实**：rebase 消掉冲突后 merge ref 立刻生成、run 数从 0 变 1，因果链闭合。
+
+**修复：** rebase 到 `origin/main`（`de9c35c` v0.4.51 + `015e8be` #352）。冲突只有 `PROGRESS.md`，两个提交各撞一次。第二个冲突的解法有据：两 stage 末行逐字节相同（2657 字符），差异只在 ours 多出的 2 行正是 main 新条目，所以取 `ours`——0 冲突标记残留、main 条目在、我的条目在、相对 main 恰好 +2 行。
+
+**防复发：**
+
+- `gh pr checks` 报 `no checks reported` 时，**第一步看 `mergeable` 和 `refs/pull/N/merge` 在不在**，不要先查 workflow 文件 / Actions 权限 / 分支 SHA——本轮这三项全部正常，它们只提供“排除”不提供“定位”。
+- “这个 PR 到底跑没跑”的可靠判据是 `git ls-remote origin 'refs/pull/<N>/*'` 有没有 `merge` 这一行，加上拉最近一页 run 在**客户端**按 `head_branch` 筛。后者不是多余的：本文 2026-11-30 那条补正实测过 `?head_sha=` 对 `pull_request` 事件比对的是**合并提交**而非 run 自己的 `head_sha`（#279 的 run `46356770692` 存在，`?head_sha=` 却返回 0）。本轮若只信 `?head_sha=`，拿到的 0 无法区分“真没有”和“过滤器语义不对”；我是拉了 100 条 `pull_request` run 逐条看 `head_branch` 确认 `feat/radar-velocity` 从未出现，所以这次的 0 是真 0。
+- 那条补正的诊断文案写过“必要时重新 push 一次”。**冲突状态下重新 push 只会得到同一个 dirty 状态、同样不触发**——本轮真正的解是 rebase。推而广之：给“没跑”开的处方要对着根因开，不要对着症状开。
+- 与本文 2026-11-22「CI 全绿，锁文件里却躺着一个已知漏洞」那条是同一类误判的两个方向：那条是“CI 跑过了但结论已过期”，这条是“CI 根本没跑”。两者都说明**“绿”和“跑过”是两个独立事实**，缺一不可。
+
+**证据：** run `49089780849`（head `97ea705`）5 道 checks 全绿——coverage 1m11s / test 1m17s / windows-smoke 2m11s / msrv 22s / secret-scan 9s；`mergeable: true` / `mergeStateStatus: CLEAN`；merge commit `3de37c77`，`merged_at=2026-12-13T09:02:34Z`。rebase 后 `git diff 7518cf6 HEAD -- src/` 为空（src 逐字节未变），所以上一轮的变异测试结论可迁移、不必重跑 39 分钟。
+
+**可迁移的部分：** 排查自动化系统时，“每一项都检查过了、每一项都正常”是最容易骗到自己的状态——排除法能证明“不是它”，永远证明不了“是它”。真正的判据是找一个**同类的、行为不同的对照样本**，用它把假设变成可证伪的预测（“如果根因是缺 merge ref，那么消掉冲突后 merge ref 就会出现、run 数会从 0 变 1”），然后去验。本轮前面查的六项都只是排除，只有 `#351 vs #353` 的 merge ref 对照和最后那次 0→1 是证据。
+
+## 2026-12-13 自己插入的代码会静默打漂别人刚重钉的 `exclude_re` 坐标；顺带纠正一个计数口径
+
+**现象：** 本分支在 `src/radar/scrape.rs` 插入 `youtube_views`（约 +35 行），而 main 上 #348 刚重钉过 9 条 `exclude_re` 坐标，其中 6 条因此失配。**cargo-mutants 对失配不报任何错**——`exclude_re` 不命中只是让本该被排除的变异体重新出现在 `--list` 里，进而在跑测试时被报成“存活”。如果不去核对，会被当成“又有 6 条等价变异体要写进排除表”，方向完全反了。
+
+**根因：** `exclude_re` 钉的是 `file:line:col` 绝对坐标，任何在目标函数之前插入或删除行都会让坐标整体位移；而排除规则是纯正则、不带“这条规则有没有命中过”的反馈。这是一个**静默失效的守卫**：它看起来还在，作用已经没了。
+
+**修复：** 按 `cargo mutants --list --module radar` 的真实输出重钉 6 条（`800:15`→`835:15`、`784:55`→`819:55`、`585:18`→`620:18`、`605:48`→`640:48`、`619:60`→`654:60`、`623:28`→`658:28`），注释里引用的 `784:55` / `784:31` 同步改成 `819:55` / `819:31`，头部补一段说明。`taplo fmt --option reorder_keys=true --check` 通过。
+
+**两个方向都要验，只验一个方向不够：**
+
+- **排除生效**：6 条**完整排除项**（含变异描述，不只是坐标）在 `--list` 里各出现 0 次。
+- **没有排宽**：同坐标的**兄弟变体**仍在列表里共 9 条（`835:15` 的 `==` / `>`、`819:55` 的 `-`、`620:18` 的 `==` / `>`、`640:48` 的 `-`、`654:60` 的 `/`、`658:28` 的 `==` / `<`）。
+
+只看坐标会误判：重钉后这 6 个坐标在 `--list` 里仍出现 9 次，若把这当成“没排上”就会去改一份本来正确的配置。
+
+**防复发：**
+
+- 任何改动 `src/` 的分支，push 前跑一次 `./scripts/mutants.sh --list --module <m>`，把条数与 base 对比——**凭空多出来的条数就是失配的坐标数**。本轮第二次 rebase 后又核了一次（main 那两个提交没碰 `scrape.rs`，条数不变），这条纪律在本轮救了两次。
+- **计数口径要跟脚本同口径**：`mutants.sh --list` 的输出带 3 行头部（`cargo-mutants 27.1.0` / `范围：src/radar` / `模式：模块`），用 `wc -l` 会多数 3。脚本自己用的是 `grep -c '^src/'`（见 `scripts/mutants.sh` 第 191 行），复核时必须用同一个口径。本轮我一度报过 555 与 561 两个数，差值 6 是对的（头部队数相同），但绝对值各偏大 3——真实是 **552** 与 558。
+- 空结果先证明查询跑通了再采信：本次 `--list` 的非零总量（552 行 `^src/`）就是“查询跑通”的前置断言；如果这个数是 0，那说明参数拼错或范围给错，而不是“全部已被排除”。
+
+**边界：** `--list` 只能证明“排除规则命中了它想命中的那一个变异体、且没误伤同坐标的兄弟”，**不证明覆盖充分**——被排除的变异体是否真是等价变异，仍然要靠人读代码判断。本轮没有新增任何 `exclude_re`，13 条存活变异体全部按真实覆盖缺口补了测试。
+
+**证据：** `--list --module radar` 实测 `grep -c '^src/'` = 552；6 条完整排除项各 0 次、9 条兄弟变体仍在；`./scripts/mutants.sh` 抓住 97 / 存活 0 / 超时 0 / 无法变异 12（`mutants_exit=0`），测试数 1769 → 1773 passed / 1 skipped。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
