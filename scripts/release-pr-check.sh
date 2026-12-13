@@ -377,8 +377,10 @@ content_rc=0
 release_content_check "$prev_ref" "$live_head" "$live_base" "$new_version" || content_rc=$?
 if [ "$content_rc" -ne 0 ]; then
   echo "FAIL: 发版内容判据不过（exit $content_rc，见上一行）。" >&2
-  echo "      自愈路径：往 main 推一个真提交，release-please 会以已存在的 tag 为锚点重算这个 PR" >&2
-  echo "      （#342 就是这么变成干净的 0.4.49 的）；不要手改发版 PR 的 CHANGELOG。" >&2
+  echo "      自愈路径：往 main 合一个 user-facing 提交（feat / fix / perf / refactor / revert），" >&2
+  echo "      release-please 才会以已存在的 tag 为锚点重算这个 PR（#342 就是这么变成干净的 0.4.49 的）。" >&2
+  echo "      docs / chore 不算 user-facing：推上去只会看到「No user facing commits found … - skipping」，" >&2
+  echo "      PR 原样不动（2026-12-13 在 run 49078338749 上实测）。不要手改发版 PR 的 CHANGELOG。" >&2
   exit "$content_rc"
 fi
 
