@@ -592,6 +592,17 @@ ornament: my-branch.png                 # 饰图覆盖；留空用内置墨枝�
 
 三条边界：`heading` / `subheading` 不会被 `title` 自动顶替（书名是用户给的，不是推导出来的）；正文里一旦出现图片会**回落普通主题并打印提示**（引文版式没有照片分段的位置）；`layout` 只认精确的 `quote`，拼错按普通文章渲染，不会悄悄换掉整篇排版。
 
+日常最短路径只要两样东西——文字和一张封面图：
+
+```bash
+moonpub quote '<原文>' --source '<出处>' --cover book.jpg \
+  --heading '<书名>' --subheading '<作者/译者>'
+moonpub render Articles/drafts/<slug>.md
+moonpub push   Articles/drafts/<slug>.md
+```
+
+`--cover` 用那一张图派生两份产物：`<slug>.cover.png`（1175×500，`push` 当草稿缩略图）和 `<slug>.头图.png`（480×480，书名上方的题头图，自动写进 `header_image:`）。派生只做「等比放大到盖住目标框再居中裁切」这件确定性的事，选哪一块构图由你那张图决定；想换构图就换图，或事后 `moonpub cover` 重做。
+
 ## 飞书发布流程
 
 对于已经进入“生成草稿”这条链路的飞书内容，推荐固定区分成两种后续模式：
