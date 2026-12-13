@@ -199,7 +199,7 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
 这次末尾 `release` job **没有复现** `Resource not accessible by integration`（v0.4.23 曾两次撞上），但**根因未确证**——不要据此认为该问题已消失，撞上时仍按上面「场景 B」手工补资产。
 
-只验证过一次，所以**默认流程仍按上面 3–6 步走**，推 tag 作为备选。
+验证过两次（v0.4.24、v0.4.47），但**默认流程仍按上面 3–6 步走**，推 tag 作为备选。选路时多一条实测判据：`release.yml` 的 `release` job 现在写死 `draft: false`（见 workflow 里的注释），所以 tag 路线是「资产上传完才发布」，`latest` 不会经历「先发布一个 0 资产空壳」的窗口；而默认第 4 步会把空壳先推成 `latest`，且同时点火 `release` + `push` 两个 run（v0.4.46 两个都跑完了，没按第 4 步取消）。反面代价没变：tag 一旦推出去，构建失败只能重跑而不能换 tag，所以推 tag 之前必须已经看到 `--approve` 把 5 个检查跑绿。
 
 ### 陷阱：合并发版 PR 后立刻冒出一个「下一版」PR
 
@@ -256,6 +256,8 @@ CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个
 - [x] v0.4.1 tag 初次触发 release workflow，但 macOS ARM64 build 因 `ring` + `target-cpu=native` 失败，未产出 release 资产。
 - [x] 如果更新了 README 中的版本号，确认链接可下载。
 - [x] 记录真实验证结果到 `PROGRESS.md`，不要把本地测试说成真实微信验证。
+- [x] 2026-12-13 v0.4.47 走第 196 行的 tag 路线：`git tag -a v0.4.47 c528dcb && git push origin v0.4.47`，只点火一个 `event=push` run（`49059452287`），终检 11 个资产、`draft=false`、`prerelease=false`，tag 对象 peel 到发版合并提交；`latest` 全程没指向过 0 资产版本。
+- [x] 2026-12-13 下载 v0.4.47 的 `moonpub-macos-arm64.tar.gz`，`shasum -a 256 -c` 通过；用这个 release 二进制（不是本地 `cargo build --release` 那个）跑通 `--version` → `--help` → `init` → `new` → `render` → `check`（走到 `publishable: yes`），每步 `</dev/null` 断开 stdin 以复现 CI 的非交互条件。
 
 备注：当前开发机是 Apple Silicon。v0.4.0 macOS 资产只有 `macos-amd64`，已验证可下载、sha256 通过、`--help` 可运行，但 `--version` 不存在，且非交互 `init` 写入 `/path/to/ObsidianMain` 导致本地首跑失败；v0.4.1 已重新触发 release workflow 并成功产出 macOS ARM64/AMD64、Linux ARM64/AMD64、Windows AMD64 资产。macOS ARM64 资产已完成本地 smoke test，Windows 侧同时有源码构建 PR smoke 和打包 zip release smoke——这组证据是 **v0.4.1 当时**的对外主推依据，当前版本以 GitHub `releases/latest` 为准。
 
