@@ -740,7 +740,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video or post an image dynamic (dry-run by default) |
-| `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile |
+| `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
 
 `moonpub bili` talks to bilibili's **web** endpoints, not the official open
 platform: the official submission API needs a company account, and a third-party
