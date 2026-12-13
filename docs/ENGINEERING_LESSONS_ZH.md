@@ -899,6 +899,16 @@ next: moonpub render /private/tmp/pathtest/Articles/drafts/测试文章.md
 
 **证据：** `#238` 的 CHANGELOG diff `+102`（正常 +7）；加 `if:` 后合并 `#239`（v0.4.23）那次 run `44551734102` 结论是 `skipped`，`v0.4.23` draft 始终未出现；revert 后恢复。
 
+**第二层（2026-12-13 补）：这个假 PR 会自愈，而且能自愈成一条必须被合的真 PR。** v0.4.48 合并发版 PR 后开出的 #342 就是本节的典型：CHANGELOG diff **262 行**，抽出的 `3d73291` / `2b8086f` / `64090c9` 经 CHANGELOG 交叉验证分别已在 0.4.13/0.4.15、0.4.46、0.4.33 发过——按原判据应当「关掉不合」。但本轮之后还往 main 推了一个 evidence 重录 PR，release-please 以已存在的 `v0.4.48` tag 为锚点重算了**同一个 PR**：head `8d34a858` → `880353b9`，diff 掉到 **68 行**，只剩本次该发的三条，变成一个合法发版 PR（已合并为 v0.4.49）。后果不是「多关一个空 PR」而是**少发一个版本**——把「关掉不合」当无条件处置就会撞上。
+
+**修正后的处置：先重测，再决定关不关。** 如果你本轮不再往 main 推任何东西，「关掉」仍然正确；只要后面还要合 PR（evidence 重录、文档归档都算），推完之后必须重新量一次 diff 行数和 SHA 归属再判。
+
+**第三层（2026-12-13 补）：窗口可以被压成 0，不是只能忍。** 根因是「tag 比下一次 push 晚到」，而默认流程里 tag 要等人工 publish 草稿才生成，天然有分钟级间隔。改用本地推 tag 的发版路线后，v0.4.49 把 `gh pr merge 342 --squash` 与 `git push origin v0.4.49` 写进了同一条命令，之后 `gh pr list --state open` 为空——假 PR 一次都没出现。这只是把窗口压掉，**没有换发版模型**，所以不算上面「修复」段说的根治；一旦合并与推 tag 被拆开（比如中间先去做别的），这个陷阱会回来。
+
+**防复发（补）：** ① 判据本身会过期：得手的「假 PR」结论只在那一刻成立，本轮还会往 main 推东西就必须重测；② 做 SHA 交叉验证时参照系写 `origin/main`，本地 `main` 落后一个发版提交时，查本版新加的条目会得空结果，差点误判成「这提交不在 changelog 里」；③ 功能 PR 用 merge 而非 squash 合并时，release-please 会把同一条变更列两次（v0.4.49 的 `**ai:**` 同时指向 merge commit `8aad46a` 与分支内提交 `1629505`），抽 SHA 时要避开这种重复对；④ 合并发版 PR 后，推 tag 与合并尽量放在同一条命令里。
+
+**证据（补）：** #342 diff 262 → 68 行（head `8d34a858` → `880353b9`），合并为 main `39384c1`；`v0.4.49` tag 与 merge 在同一条命令内推送，`gh pr list --state open` 结果为空；`v0.4.49` 的 CHANGELOG 里 `**ai:** 草稿提示先判断再动笔` 出现两行（`8aad46a` 两个父 / `1629505` 一个父）。逐轮命令与 run 号见 `docs/RELEASE_CHECKLIST.md`「陷阱」节与「发布后回归」历史记录。
+
 **证据：** `.release-please-config.json`；PR #139 / #140 / #141（均已关闭或合并）；release-please run `40867017954` conclusion=success 且 `gh pr list --state open` 为空；v0.4.6 release：`https://github.com/qiaopengjun5162/moonpub/releases/tag/v0.4.6`。
 
 **文章角度：** 自动化里的自指陷阱——当一个系统的输出会再次成为它的输入时，一条看似无害的「可见」配置就能把发版变成死循环。
