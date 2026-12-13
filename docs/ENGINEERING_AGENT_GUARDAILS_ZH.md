@@ -150,6 +150,7 @@ npx markdownlint-cli2
 - 使用仓库提供的 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`）。
 - 说明改动类型、验证命令、文档同步、生产边界和凭据检查。
 - 把 PR-Agent 的评论当作建议，不能替代 CI、CODEOWNERS 或 owner review。
+- **合并方式按分支提交数定**（2026-12-13 定）：单提交 PR 用 `gh pr merge <num> --squash`，多提交 PR 保留 merge commit。理由只有一条：release-please 会拿 PR 标题给 merge 提交也写一条 changelog bullet，标题等于分支里某条提交的 subject 时，对外 release notes 就把同一件事列两遍（`0.4.49` / `0.4.50` / `0.4.52` 各中一次）；而多提交 PR 改用 squash 会把逐提交粒度压成一行（`#324` 的 11 条提交在 `0.4.46` 段里产出 7 条 bullet）。判据在 `./scripts/release-pr-check.sh`，口径、放行开关与取证见 `docs/RELEASE_CHECKLIST.md`，本文件不复述。
 
 ## 相关文件
 

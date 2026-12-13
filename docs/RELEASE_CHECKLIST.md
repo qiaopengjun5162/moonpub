@@ -133,16 +133,17 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
    ```
 
    - **只改版本元数据**：允许清单内置在脚本的 `ALLOWED_FILES` 里（`.release-please-manifest.json` / `CHANGELOG.md` / `Cargo.toml` / `Cargo.lock` / `ROADMAP.md`），本文不再抄第二份，免得两处漂移。出现 `src/` 说明它不是纯 release PR，脚本 exit 2，停下。
-   - **这个版本真的有内容**（2026-12-13 补，同日收窄过一次）：三条只看 git 的判据——上一个 tag 之后 main 上没有会进 changelog 的提交（幻影发版）、PR head 落后 main **且差集里漏了会进 changelog 的提交**、新版本段里引用了上一个版本已发布的 commit（changelog 重列历史）。任一命中 exit 4；引用的 sha 或 PR head 在本地取不到则 exit 3，不猜。三条现在共用脚本里的一份 `RELEASE_VISIBLE_TYPES`（= `.release-please-config.json` 里非 `hidden` 的 type：`feat` / `fix` / `perf` / `refactor` / `revert`，外加 `git revert` 写的 `Revert "…"`），并由 `--selftest` 拿 config 反向对账——白名单与 config 漂移本身就是红。
+   - **这个版本真的有内容**（2026-12-13 补，同日收窄过一次，又加了一条）：四条只看 git 的判据——上一个 tag 之后 main 上没有会进 changelog 的提交（幻影发版）、PR head 落后 main **且差集里漏了会进 changelog 的提交**、新版本段里引用了上一个版本已发布的 commit（changelog 重列历史）、新版本段里同一条工作被列了两遍（merge 合并让 PR 标题那条 bullet 与分支提交重复）。任一命中 exit 4；引用的 sha、PR head 在本地取不到，或 head 的 CHANGELOG 里根本没有 manifest 宣称的那一段，都 exit 3，不猜。前三条共用脚本里的一份 `RELEASE_VISIBLE_TYPES`（= `.release-please-config.json` 里非 `hidden` 的 type：`feat` / `fix` / `perf` / `refactor` / `revert`，外加 `git revert` 写的 `Revert "…"`），并由 `--selftest` 拿 config 反向对账——白名单与 config 漂移本身就是红。
    - **为什么「落后」不能一律判红**（2026-12-13 实测的死锁）：release-please 只在有 user-facing 提交时才移动发版 PR 的 head，`docs` / `chore` 会让它锚点找对却打印 `No user facing commits found … - skipping`。所以「head 必须包含最新 main」这条判据一旦不看差集类型，就会被 main 上任何一条 docs 提交永久卡住，而唯一能清掉其它闸门的提交（`chore(evidence)` 重录）恰好是 hidden 型、只会让 head 更落后。#353 在 `ffea9c7` 上就是这么 exit 4 的。差集全是 hidden 时判据只打一行说明不阻塞：那种落后不丢任何会进 changelog 的工作，而且发版 PR 只改版本元数据（上面第一道闸已核过文件清单），合进更新的 main 不会覆盖别人的文件。
-   - 反向的代价也要守住：只看类型不看内容，就会放过「tag 后只多了 docs」的空版本——旧幻影口径把这类提交算成新工作，段里一条 bullet 都没有也能全绿。所以幻影判据同样改成只数 user-facing，`--selftest` 场景 7 专门隔离它（那条场景里落后判据已收窄、重列判据因段空而抓不到，只有幻影判据会红）。`./scripts/release-pr-check.sh --selftest` 现有 7 个场景（`4/4/4/0/3/0/4`）。
+   - 反向的代价也要守住：只看类型不看内容，就会放过「tag 后只多了 docs」的空版本——旧幻影口径把这类提交算成新工作，段里一条 bullet 都没有也能全绿。所以幻影判据同样改成只数 user-facing，`--selftest` 场景 7 专门隔离它（那条场景里落后判据已收窄、重列判据因段空而抓不到，只有幻影判据会红）。`./scripts/release-pr-check.sh --selftest` 现有 10 个场景（`4/4/4/0/3/0/4/4/3/0`）。
+   - **重复 bullet 这条判据为什么留放行口子**（2026-12-13）：`0.4.49` / `0.4.50` / `0.4.52` 三个版本的 Features 段里，同一条 `feat` 都被列了两遍（取证：`8aad46a` / `340c9e3` / `3de37c7` 都是两父的 merge commit，各自还带着分支里那条同 subject 的提交）。成因是 release-please 会拿 **PR 标题**给 merge 提交也写一条 bullet，标题等于分支某条提交的 subject 时两行文字一模一样。它和「重列历史」不同：两个 sha 都比上一个 tag 新，所以前三条判据全绿。处置口径是**单提交 PR 用 squash 合并**（重复必然消失），**多提交 PR 保留 merge**——`#324` 实测 11 条分支提交在 `0.4.46` 段里产出 7 条 bullet，squash 会压成一行，粒度是真实代价。已经躺在 main 上的 merge 提交改不掉，release-please 每次重算都会把同样的重复再生成一遍，所以判红之外必须留一条**显式、会打印出来**的放行：`RELEASE_ALLOW_DUP_BULLETS=1` 复跑，并把理由写进 PR。不许改判据，也不许手改发版 PR 的 CHANGELOG。
    - 判据不读 PR 的 diff，也不要求新版本段非空——`docs` / `chore` / `test` / `ci` 是 `hidden`，一个只含这类提交的版本段本来就没有 bullet，拿「段里有没有条目」当判据会误伤。真撞到幻影发版时的正确处置仍是**往 main 合一个 user-facing 提交让 release-please 重算**（#342 这样变成干净的 0.4.49，#349 同理）：`docs` / `chore` 推上去 PR 原样不动（run `49078338749` 实测，当时我按「推个提交就会自愈」等过一轮，没等到）。不要手改发版 PR 的 CHANGELOG。
    - **证据对应当前源码（但有一句口径要当心）**：`FRESH` 来自 `$ROOT/scripts/evidence.sh check`，而它的 `source_hash()` 是 `find src -name '*.rs'` 散列**当前工作树**——这一行回答的是「我站的那个 checkout 的源码」，不是「这个 PR head 的 tree」。发版 PR 只改元数据时两者通常等价，**本地分支落后于 main 时不等价**（2026-12-13 实测：站在 `de9c35c` 上跑 `--pr 353` 打印 `FRESH: 1747 测试 / 82.12%`，把同一个分支 rebase 到 `3de37c7` 后同一条命令变 STALE，差的是 #351 的 `src/radar/**`）。所以过闸前先确认本地 base 就是 `origin/main`，别把这句 FRESH 当成「发版 PR 的源码有证据」。把哈希算到 `git ls-tree -r <head> -- src` 上是正解，但要配一条「本地树新鲜而 PR head 过期」的红场景才能算证住，另开一次 `fix(gates)`。
    - **CI 真的跑过**：这是最容易漏的一条。release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准之前**根本不启动**它的 workflow run——run 记录存在，但 **job 数是 0**。v0.4.15 到 v0.4.23 九个发版 PR 全是这样合掉的：`gh pr checks` 只给一行 `no checks reported`（退出码 1），而当时合并这条路根本不看 CI，绿「Merge」按钮不校验（当时仓库没设 required checks）、`gh pr merge` 也不校验。所以那时「没红」和「没跑」在操作上没有区别。被扣住时先 `--approve`。
 
    2026-12-12 起 `main` 已设必绿检查（见上节「分支保护」），「job 数 0 也能合」这条路已经堵死。但脚本仍不可省：它额外负责识别「run 被扣住」和「这不是纯版本 PR」两件事，前者会让 PR 永远 blocked，后者合进去就是事故。
 
-   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、一个检查都没有、或内容判据缺本地数据）/ `4` 这个版本没有新东西或在重列历史。
+   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、一个检查都没有、内容判据缺本地数据、或 head 里没有 manifest 宣称的版本段）/ `4` 这个版本没有新东西、在重列历史、或把同一条工作列了两遍。
 
    合并（`gh pr merge <num> --squash`）。release-please 通过 API 建 release + tag，配置里 `"draft": true`，所以此刻它是**草稿**——草稿不计入 `latest`，`releases/latest/download/...` 仍指向上一版，安装链接不会因为正在构建而 404。
 
@@ -228,6 +229,8 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 判据：看到 release PR 的版本号跳变、但 main 上并没有新的 `feat`/`fix` 时，第一件事是看 CHANGELOG diff 有多长——几行是正常增量，上百行就是锚点丢了。别只靠行数：从新段落里抽两三个 commit 短 SHA，`git show origin/main:CHANGELOG.md | awk -v c=<sha> '/^## \[/ {ver=$2} $0 ~ c {print ver}'`，打出来的是早已发布的版本号才算钉死（2026-12-13 就是这样确认 #342 当时是假的）。参照系必须写 `origin/main`：发版提交只存在于远端，本地 `main` 落后一个提交时查本版新加的条目会直接得空结果（2026-12-13 拿本地 `main` 跑这条，`1629505` 就查不出来，差点误判成「这提交不在 changelog 里」）。
 
 **另一种噪声，别误判成锚点丢失：功能 PR 用 merge（非 squash）合并时，同一条变更会在 CHANGELOG 里出现两次。** 2026-12-13 v0.4.49 实测：`**ai:** 草稿提示先判断再动笔，未决问题落 frontmatter` 有两行，分别指向 `8aad46a`（merge commit，两个父）与 `1629505`（分支内那条真实提交）；同段的 `**xhs:**` 只出现一次，说明去重不可依赖。它只多一行，撼不动「上百行 = 锚点丢了」这个阈值，但抽 SHA 做交叉验证时要避开这种重复对，否则会得出「同一个 commit 发过两次」的错误结论。
+
+当时把它定性成「抽 SHA 时的噪声」，没当缺陷——于是 `0.4.50`（`340c9e3` / `1f749b6`）和 `0.4.52`（`3de37c7` / `fc670ea`）又各中一次，2026-12-13 统共三个版本段。**记成噪声而不配门禁，等价于没人知道**：后来的人（本轮的我）会重新推导一遍当成新发现。现已升级成 `release-pr-check.sh` 的第四条判据（C4，exit 4），口径、放行开关与取舍全部写在上面第 3 步，不在这里复述。
 
 ## 对外材料
 
