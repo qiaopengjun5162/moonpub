@@ -485,7 +485,7 @@ registered (with the HTTP status and HTML structure measured on 2026-12-13):
 - SoPilot: 200, `script`=65, ranking data is client-rendered, only board titles come out
 - XHunt: 200, `script`=224, extraction yields one concatenated string of rank + name + handle + post + score
 - TikTok Creative Center: 200, extraction yields navigation and advertiser names
-- Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently
+- Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently. A real browser does not get past it either (measured 2026-12-13, Chrome 158 headless with a throwaway profile): `www.reddit.com` serves a "Reddit - Prove your humanity" captcha page, while `old.reddit.com` and the `.json` endpoint still serve the same `theme-beta` network-security page — all three yield zero real entries
 - X search page: 200 but only ~31.9 KB of client-rendered shell with zero tweets; needs a logged-in session plus a real browser
 
 Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a

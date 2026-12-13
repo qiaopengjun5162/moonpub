@@ -402,7 +402,7 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 - SoPilot：200，`script`=65，榜单数据客户端渲染，只抽到榜单标题
 - XHunt：200，`script`=224，抽出的是「排名 + 昵称 + handle + 正文 + 分数」拼接串
 - TikTok Creative Center：200，抽到的是导航与广告主名
-- Reddit（`/r/<sub>/hot.json`）：200 但是「You've been blocked by network security」拦截页，带浏览器 UA 变 403。这是**出口 IP 被拦**，换出口结论可能不同
+- Reddit（`/r/<sub>/hot.json`）：200 但是「You've been blocked by network security」拦截页，带浏览器 UA 变 403。这是**出口 IP 被拦**，换出口结论可能不同。真实浏览器同样过不去（2026-12-13 实测，Chrome 158 headless + 一次性 profile）：`www.reddit.com` 给的是「Reddit - Prove your humanity」人机验证页，`old.reddit.com` 与 `.json` 端点仍是同一份 `theme-beta` network security 拦截页，三者真实条目都是 0
 - X 搜索页：200 但只有约 31.9 KB 的前端渲染空壳，零推文；需要登录态 + 真实浏览器
 
 注意：`scrape` 遇到 403 或反爬挑战页**不会报错**（curl 退出码仍是 0），但 0 样本时会把 HTTP 状态码
