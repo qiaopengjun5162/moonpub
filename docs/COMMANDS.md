@@ -71,7 +71,8 @@ article you pointed at explicitly) keeps its absolute form — truncating it int
 moonpub new <title>                   Scaffold an article with frontmatter and body template
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
                                       Turn one quote into a short article (verbatim, no invented source);
-                                      --photos adds a facts-only photo collection after the quote
+                                      --photos adds a facts-only photo collection after the quote;
+                                      pure-text quotes carry `layout: quote` (fixed reading layout)
 moonpub memoir <dir> --name <name> [--out <dir>]
                                       Build a photo memoir article (EXIF time, facts-only captions)
 moonpub write <idea>                  Generate an article from an idea (AI)
