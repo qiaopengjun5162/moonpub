@@ -2400,6 +2400,20 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **可迁移的部分：** 一个「偶尔红」的测试，先问它读的东西有没有可能来自上一轮运行，再怀疑机器负载或时钟。诊断动作很便宜：把临时目录当成日志读——`ls $TMPDIR` 数一数残留、`wc -l` 看看本该只有一行的文件有几行，比给断言加 `sleep` 或重试有用得多。凡是「名字里只有 pid」+「写入是 append」+「运行完不删目录」三者同时成立的测试，都已经是这个缺陷，只是还没等到 pid 转回来。
 
+## 2026-12-13 mock HTTP 服务只 `read` 一次就回话，RST 把刚写进去的响应一起吃掉（`record` 第二次被 flake 挡住，这次 30 秒就定位了）
+
+**现象：** rebase 到 v0.4.53 之后重录证据，`./scripts/evidence.sh record` 在全量测试 `(169/1840)` 处红：`bili::client::tests::write_requests_are_never_retried_on_a_risk_code` panic `HTTP 200 就该回 body: cannot read response body from http://127.0.0.1:64675/x/vu/web/add/v3: Invalid argument (os error 22)`。同一棵源码树九分钟前刚测过 1840 全绿；把那条测试单独跑十次，红一次。值得记一笔的是**这次定位只花了几十秒**：上一轮 `record` 失败只会留下一行 `== 1/3 全量测试 ==` 和 rc=100，而补上「先接住、再打印」之后，失败输出直接把测试名和断言消息打在屏幕上。
+
+**根因：** `src/bili/client.rs` 的三个 mock helper（`mock` / `mock_recording` / `mock_counting`）都写成 `let mut sink = [0_u8; 4096]; let _ = stream.read(&mut sink);`——读一次就当收到完整请求，然后写响应、出作用域关连接。一次 `read` 只保证拿到内核当前有的那一段：loopback 上 header 与 body 通常合在一个 segment 里，但机器高负载时（当时另有会话在跑 `cargo mutants`，load avg 39）会分成两段。服务端读完第一段（只有 header）就 `write_all(response)` 并 `close`，随后到达的 body 落在一个已关闭的 socket 上，内核回 **RST 而不是 FIN**，而 RST 会丢弃客户端**尚未被读走**的接收队列——「服务端明明写了 200」在客户端就成了 `Invalid argument (os error 22)` / `Connection reset by peer`。生产代码没问题，是测试脚手架自己造出来的时序。
+
+**修复：** ① 新增 `read_request()`：读到 `\r\n\r\n` 为止，再按 `Content-Length` 承诺的字节数收完，`set_read_timeout(500ms)` 兜底。**不等 EOF**——keep-alive 客户端不会关写入方向，等 EOF 就是死等；超时则返回已收到的部分，让上层那句「期望请求 {path}」的断言去报可懂的错。三个 mock 统一改走它。② `content_length()` 单独补一条纯函数测试：它的第一个版本把冒号后的空格当数字开头，`Content-Length: 7` 读成 `None` → 需要的 body 长度算成 0 → 退化成「拿到 header 就走」，分段测试依旧 5/5 红。只看行为测试会误判成「修复没生效」，纯函数先钉住这一层就分得清是解析错还是流程错。
+
+**防复发：** 手写 mock server 的判据只有一句：**`read` 一次不等于「收到一个请求」**。凡是「服务端读完就关、客户端可能还在发」的形状都可能触发 RST，要么把请求读完整，要么在关闭前把已到达的字节排空。任何会带 body 的 mock 都必须配一条手工分段发送的测试；同理，任何只 `read` 一次就应答的本地 HTTP stub，在 CI 高负载批次里都是待爆的 flake。
+
+**证据：** 2026-12-13 本机实测。新测试 `mock_answers_a_request_that_arrives_in_two_segments`（手工分两段写 header / body，中间 sleep 120ms 让 mock 先读到 header，写完 body 再 sleep 150ms 给 RST 一个来回）：修复前 **5/5 红**，报 `分段到达的请求该有的响应: Os { code: 54, kind: ConnectionReset }`；`content_length` 写错那一版仍 **5/5 红**；改对后 **5/5 绿**。原先偶发的那条 `write_requests_are_never_retried_on_a_risk_code` 连跑 **15/15 绿**，`cargo nextest run --all-features -E 'test(bili::)'` **108/108**，`cargo fmt` / clippy（`--all-targets --all-features --tests --benches -D warnings`）干净。顺带记一个 macOS 细节：连接已被 RST 之后，`set_read_timeout` 自己就会返回 `os error 22`——所以那句 `Cannot read response body … Invalid argument` 未必来自 `read`。测试第一版把 `set_read_timeout` 写在两次 sleep 之后，红的是「设超时失败」而不是「读不到响应」，等于给自己造了个假信号；挪到 `connect` 之后立刻调用，报错才落回真正的读取路径。
+
+**可迁移的部分：** 「本地 mock + 客户端」这类测试里出现 `Connection reset by peer` / `os error 22`，先怀疑服务端在客户端发完之前就关了连接，而不是怀疑网络、负载或超时。便宜的诊断动作：把 mock 的读改成「读到 header 结束 + 收满 Content-Length」，再写一条手工分段的测试——它能稳定复现，就不必再等高负载那天。这一条和同日「临时目录名只到 pid + 序号」是同族缺陷的两种形态：**测试脚手架的隐含前提（目录名跨运行唯一 / 一次 read 等于一个完整请求）不成立时，红的位置和真正的原因隔着一整个协议栈**。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
