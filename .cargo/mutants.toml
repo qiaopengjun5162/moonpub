@@ -22,7 +22,10 @@ exclude_globs = ["src/property_tests.rs"]
 #
 # 这套坐标已经漂过三次（2026-12-11 #332、同日 #336、2026-12-13 #345）。#345 对
 # scrape.rs 是 `+276 / -8` 分 6 个 hunk，下面 9 条 scrape.rs 坐标全部失配，只剩
-# copy_risk.rs 那条还命中——因为 #345 没碰那个文件。重钉一律以
+# copy_risk.rs 那条还命中——因为 #345 没碰那个文件。# 本 PR（radar velocity）在 scrape.rs 的 extract_from_html 之前插入约 35 行（youtube_views 与它的新测试），
+# 下面 9 条 scrape.rs 坐标里 6 条再失配（`72:9` / `145:5` / `152:8` 在插入点之前，仍命中），
+# 已按 `cargo mutants --list --file src/radar/scrape.rs` 的真实输出重钉：位移一律 +35。
+# 重钉一律以
 # `cargo mutants --list --file <f>` 的真实输出为准（`--list` 会应用 exclude_re，所以
 # 重钉后条数会正好掉对应数量），不要照着 diff 的行数推：位移量随位置从 −1 变到 +121，
 # 而 `delete match arm` 记的是 pattern 所在行、不是 arm body 行（73:9 → 72:9 就是这么错的）。
@@ -40,14 +43,14 @@ exclude_re = [
   # find_open_tag 的扫描循环 `while pos < haystack.len()` 改成 `<=` 只多走一轮：
   # 进入时 pos == len，`haystack[len..]` 是合法的串，needle 非空所以 find 必返回
   # None，`?` 直接上抛——与「跳出循环后 return None」的语义完全一致。
-  "scrape.rs:800:15: replace < with <= in find_open_tag",
+  "scrape.rs:835:15: replace < with <= in find_open_tag",
 
-  # 784:55 是 extract_from_feed 的前进守卫 `(block_end + close.len()).max(from + 1)`。
+  # 819:55 是 extract_from_feed 的前进守卫 `(block_end + close.len()).max(from + 1)`。
   # 真实输入下 block_end >= start >= from，所以 block_end + close.len() 恒大于 from + 1，
   # max 永远选前者；把 `from + 1` 乘成 `from * 1` 不改变任何输出（写这个守卫是为了
   # 让「find_open_tag 不再尊重 from」这类改动变成错结果而不是死循环）。只排除这一列，
-  # 同列 784:31 的 `block_end + close.len()` 改成乘法会跳过条目，是被测试抓住的。
-  "scrape.rs:784:55: replace [+] with [*] in extract_from_feed",
+  # 同列 819:31 的 `block_end + close.len()` 改成乘法会跳过条目，是被测试抓住的。
+  "scrape.rs:819:55: replace [+] with [*] in extract_from_feed",
 
   # default_search_url 的 `"wechat" | "微信"` 这条 arm 与 `_` 兜底逐字节同值（都是搜狗
   # 微信搜索），删掉它只是让同样的输入换一条 arm 落地。前提（两边同 URL）由上面那条
@@ -57,24 +60,24 @@ exclude_re = [
   # extract_from_html 剔 <script> 时的 `a < b`：`<script` 与 `</script>` 的第 2 个字节
   # 不同（`s` vs `/`），同一个下标不可能同时候选两者，`a == b` 不可达 → 改成 `<=`
   # 只改一个走不到的分支。同列的 `==` / `>` 是可达的，都被现有测试抓住，不能一起排。
-  "scrape.rs:585:18: replace < with <= in extract_from_html",
+  "scrape.rs:620:18: replace < with <= in extract_from_html",
 
   # `content_start = abs_start + gt + 1` 的 `+ 1` 乘回 `gt * 1` 只让内容窗口多一个前导
   # '>'，strip_html_tags 的 '>' 分支会吃掉它且不改变 in_tag；窗口整体左移一位也不影响
   # `find(close_tag)`（'</h2>' 以 '<' 开头，不是 '>'）。同列 `+ 1` 改成 `- 1` 会多一个
   # '2' 前缀，是被测试抓住的。`+` / `*` 写成字符类 `[+]` / `[*]`：裸写的 `+` 会被正则
   # 当成「前一个字符重复一次以上」，`*` 会当成「零次以上」，两条都永远匹配不上。
-  "scrape.rs:605:48: replace [+] with [*] in extract_from_html",
+  "scrape.rs:640:48: replace [+] with [*] in extract_from_html",
 
   # 兜底窗口宽度 `text.len() - content_start` 改成加法只会让入参变大，`200.min(..)`
   # 仍取 200，而 floor_char_boundary 第一行 `end.min(text.len())` 又把越界端点收回 →
   # 逐字节同值。改成除法会真的把窗口缩到 `len / content_start` 字节，那条是被新测试
   # 抓住的（见同文件里对截断结果的精确断言）。
-  "scrape.rs:619:60: replace - with [+] in extract_from_html",
+  "scrape.rs:654:60: replace - with [+] in extract_from_html",
 
   # `if content_end > content_start` 放宽成 `>=` 只多进一个空内容分支：inner 是空串，
   # normalize / strip 后仍空，is_good_title 不收空标题 → 输出不变。
-  "scrape.rs:623:28: replace > with >= in extract_from_html",
+  "scrape.rs:658:28: replace > with >= in extract_from_html",
 
   # 下面两条不是等价变异，而是「环境门控」：try_playwright_cli 要走到真分支，PATH 里
   # 必须有真的 playwright-cli 可执行文件。本机与 CI（ubuntu test / coverage、windows-smoke）
