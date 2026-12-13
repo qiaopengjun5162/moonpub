@@ -279,7 +279,9 @@ pub(crate) fn extract_samples(
             likes: None,
             collects: None,
             comments: None,
+            views: None,
             source: "scrape".to_owned(),
+            captured_at: None,
         });
     }
     samples
@@ -371,7 +373,9 @@ fn extract_youtube_samples(
             likes: None,
             collects: None,
             comments: None,
+            views: youtube_views(renderer),
             source: youtube_source(renderer),
+            captured_at: None,
         });
     }
     samples
@@ -459,7 +463,10 @@ fn renderer_text(value: Option<&serde_json::Value>) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-/// 播放量与发布时间没有对应字段，放进 `source` 而不是 `likes`。
+/// 播放量与发布时间的**原文**放进 `source`。
+///
+/// 结构化的播放量走 `views`（见 [`youtube_views`]）。原文仍要留：`views` 只认实测到
+/// 的形状，解析不了时用户还能从 `source` 看到 YouTube 实际显示的是什么。
 fn youtube_source(renderer: &serde_json::Value) -> String {
     let mut parts = vec!["youtube".to_owned()];
     if let Some(views) = renderer_text(renderer.get("viewCountText")) {
@@ -469,6 +476,32 @@ fn youtube_source(renderer: &serde_json::Value) -> String {
         parts.push(age);
     }
     parts.join(" · ")
+}
+
+/// 把 `viewCountText` 解析成结构化播放量。
+///
+/// 实测形状（2026-12-13，`Accept-Language: zh-CN`，18 条 `videoRenderer` 无一例外）：
+/// `"1,136次观看"` —— 千分位数字 + 中文「次观看」，全是 `simpleText`，没有 `runs`。
+///
+/// **其它形状一律回 `None`，不猜**：
+/// - `"1.2万次观看"` 这类缩写：把舍入后的值当精确值算增速会失真（两次快照各自舍入，
+///   Δ 可能是 0 也可能虚高）。这个形状本轮**没有实测到**，所以解析器不认它。
+/// - `"12K views"` 等英文 locale 形状：同样未实测。
+///
+/// 回 `None` 的代价只是这一条算不出增速（`radar velocity` 会把它归到「无法计算」并说明
+/// 原因），比给一个错的数字好。
+fn youtube_views(renderer: &serde_json::Value) -> Option<u64> {
+    let text = renderer_text(renderer.get("viewCountText"))?;
+    let digits = text.strip_suffix("次观看")?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit() || c == ',') {
+        return None;
+    }
+    // 千分位逗号只能出现在数字之间：`1,,136` / `,136` / `136,` 静默 strip 掉逗号
+    // 会得到一个看起来合法的错值。
+    if digits.starts_with(',') || digits.ends_with(',') || digits.contains(",,") {
+        return None;
+    }
+    digits.replace(',', "").parse().ok()
 }
 
 /// 视频标题不套用 `is_good_title`：那份过滤是为网页导航文案写的，会误杀
@@ -530,7 +563,9 @@ fn extract_github_search_samples(
             likes: None,
             collects: None,
             comments: None,
+            views: None,
             source: github_search_source(item),
+            captured_at: None,
         });
     }
     samples
@@ -1048,8 +1083,54 @@ mod tests {
         assert_eq!(samples[0].author.as_deref(), Some("某频道"));
         assert_eq!(samples[0].source, "youtube · 1.2万次观看 · 3 天前");
         assert_eq!(samples[0].likes, None, "播放量不是点赞，不能污染加权");
+        assert_eq!(
+            samples[0].views, None,
+            "缩写形状本轮未实测，解析器不认，不能当精确值用"
+        );
         assert_eq!(samples[1].title, "标题里有 } 和 \" 的视频");
         assert_eq!(samples[1].source, "youtube");
+        assert_eq!(samples[1].views, None, "没有 viewCountText 就是 None");
+    }
+
+    /// 实测形状（2026-12-13 zh-CN）：全数字 + 千分位 + 「次观看」。
+    #[test]
+    fn youtube_views_parses_the_measured_shape() {
+        for (text, expected) in [
+            ("1,136次观看", 1136u64),
+            ("121次观看", 121),
+            ("170,933次观看", 170_933),
+            ("0次观看", 0),
+        ] {
+            let renderer = serde_json::json!({"viewCountText": {"simpleText": text}});
+            assert_eq!(youtube_views(&renderer), Some(expected), "{text}");
+        }
+    }
+
+    /// 认不出的形状一律 None：缩写、英文 locale、畸形千分位、空值。
+    #[test]
+    fn youtube_views_rejects_shapes_it_was_not_measured_on() {
+        for text in [
+            "1.2万次观看",
+            "3.5亿次观看",
+            "12K views",
+            "1.2K次观看",
+            "次观看",
+            "1,,136次观看",
+            ",136次观看",
+            "136,次观看",
+            "1,136 次观看",
+            "观看",
+        ] {
+            let renderer = serde_json::json!({"viewCountText": {"simpleText": text}});
+            assert_eq!(youtube_views(&renderer), None, "{text} 不该被当成精确值");
+        }
+        // 缺字段、runs 里拼不出后缀也一样。
+        assert_eq!(youtube_views(&serde_json::json!({})), None);
+        assert_eq!(
+            youtube_views(&serde_json::json!({"viewCountText": {"runs": [{"text": "1,136"}]}})),
+            None,
+            "runs 形式本轮未实测"
+        );
     }
 
     /// 找不到内嵌 JSON 时必须回空，不能回落到通用启发式去抽页脚文案。

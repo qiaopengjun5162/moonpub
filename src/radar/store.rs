@@ -20,7 +20,16 @@ pub struct TrendSample {
     pub likes: Option<u64>,
     pub collects: Option<u64>,
     pub comments: Option<u64>,
+    /// 播放量 / 浏览量。**不参与** `engagement_score`：它是累计曝光、不是单条内容的
+    /// 互动，混进加权会让「老爆款」永远压过「正在起势的新内容」。增速计算
+    /// （`radar velocity`）单独读它。
+    pub views: Option<u64>,
     pub source: String,
+    /// 这条快照写进 `trends.jsonl` 的时刻（Unix epoch 秒）。
+    ///
+    /// `None` 只出现在 2026-12 之前写入的旧行里——那些行没有这个字段，读回来就是
+    /// `None`，`radar velocity` 会把它们归到「无法计算」而不是当 0 处理。
+    pub captured_at: Option<u64>,
 }
 
 /// Weights for engagement scoring: likes count 1x, collects 2x, comments 3x.
@@ -45,7 +54,9 @@ impl TrendSample {
             json_optional_u64_field("likes", self.likes),
             json_optional_u64_field("collects", self.collects),
             json_optional_u64_field("comments", self.comments),
+            json_optional_u64_field("views", self.views),
             json_string_field("source", &self.source),
+            json_optional_u64_field("captured_at", self.captured_at),
         ];
         format!("{{{}}}", fields.join(","))
     }
@@ -60,7 +71,9 @@ impl TrendSample {
             likes: extract_json_optional_u64(line, "likes"),
             collects: extract_json_optional_u64(line, "collects"),
             comments: extract_json_optional_u64(line, "comments"),
+            views: extract_json_optional_u64(line, "views"),
             source: extract_json_string(line, "source")?,
+            captured_at: extract_json_optional_u64(line, "captured_at"),
         })
     }
 }
@@ -73,6 +86,18 @@ pub fn add_trend_sample(articles_dir: &Path, sample: &TrendSample) -> Result<Str
             source,
         })?;
     }
+
+    // 写入时补采集时刻：`radar add` / `radar import` / `radar scrape` 都不带时间戳
+    // 参数，调用方给 None 就由这里盖上「入库时刻」。显式给了值（测试构造历史快照、
+    // 将来若有回填工具）就原样保留，绝不覆盖。
+    let mut stamped;
+    let sample = if sample.captured_at.is_none() {
+        stamped = sample.clone();
+        stamped.captured_at = now_epoch_secs();
+        &stamped
+    } else {
+        sample
+    };
 
     let mut file = OpenOptions::new()
         .create(true)
@@ -88,6 +113,14 @@ pub fn add_trend_sample(articles_dir: &Path, sample: &TrendSample) -> Result<Str
     })?;
 
     Ok(format!("added trend sample to {}", path.display()))
+}
+
+/// 当前 Unix epoch 秒。系统时钟早于 epoch 时返回 `None` 而不是 panic。
+fn now_epoch_secs() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
 }
 
 pub fn list_trend_samples(
@@ -126,18 +159,7 @@ pub fn list_trend_samples(
 }
 
 pub(crate) fn load_all_samples(path: &Path) -> Result<Vec<TrendSample>, AppError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(path).map_err(|source| AppError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let samples: Vec<TrendSample> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(TrendSample::from_json_line)
-        .collect();
+    let samples = load_all_samples_raw(path)?;
 
     // 同一条热点会被反复抓取：定时任务重跑、手动重试、或同一标题出现在多个来源页。
     // analyze / suggest 都从这里取样本排 top-N，不去重就会让同一条占掉多个坑位，
@@ -162,6 +184,26 @@ pub(crate) fn load_all_samples(path: &Path) -> Result<Vec<TrendSample>, AppError
         }
     }
     Ok(deduped)
+}
+
+/// 原始读：每一行都保留，**不**按 `(platform, title)` 折叠。
+///
+/// `load_all_samples` 的去重是为 analyze / suggest 的 top-N 榜单准备的，但增速计算
+/// 恰恰要靠「同一条热点的多次快照」——折叠成最新一条就把 T0 丢了。这里只做一件事：
+/// 把 JSONL 原样读成样本，解析不了的行照旧跳过。
+pub(crate) fn load_all_samples_raw(path: &Path) -> Result<Vec<TrendSample>, AppError> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = fs::read_to_string(path).map_err(|source| AppError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(TrendSample::from_json_line)
+        .collect())
 }
 
 pub(crate) fn trend_store_path(articles_dir: &Path) -> PathBuf {
@@ -229,7 +271,9 @@ mod tests {
             likes: None,
             collects: None,
             comments: None,
+            views: None,
             source: "scrape".into(),
+            captured_at: None,
         }
     }
 
@@ -260,6 +304,20 @@ mod tests {
             ..sample()
         };
         assert_eq!(s.engagement_score(), 1 + 2 + 3);
+    }
+
+    /// `views` 是累计曝光，不是单条内容的互动：混进加权会让老爆款永远压过正在起势的
+    /// 新内容，`radar analyze` / `suggest` 的排序口径也会悄悄变掉。增速（`radar velocity`）
+    /// 单独读它，不走这个分数。
+    #[test]
+    fn views_never_enter_the_engagement_score() {
+        let without = sample();
+        let with = TrendSample {
+            views: Some(1_000_000),
+            ..sample()
+        };
+        assert_eq!(without.engagement_score(), with.engagement_score());
+        assert_eq!(with.engagement_score(), 0);
     }
 
     // ── to_json_line ↔ from_json_line 往返 ─────────────────────────
@@ -443,5 +501,92 @@ mod tests {
         let titles: Vec<_> = got.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, vec!["甲", "乙"]);
         assert_eq!(got[0].likes, Some(50), "保留的「甲」应是最新那条");
+    }
+
+    // ── views / captured_at：新增可选字段的兼容契约 ─────────────────
+
+    fn unique_dir(tag: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("moonpub-radar-{tag}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn round_trip_with_views_and_captured_at() {
+        let s = TrendSample {
+            views: Some(1136),
+            captured_at: Some(1_796_958_359),
+            ..sample()
+        };
+        let back = TrendSample::from_json_line(&s.to_json_line()).expect("round-trip");
+        assert_eq!(s, back);
+    }
+
+    /// 旧行没有 `views` / `captured_at`：必须读成 None，而不是整行解析失败。
+    /// 存量 trends.jsonl 全是这种行，解析失败等于把历史样本全丢掉。
+    #[test]
+    fn from_json_line_without_new_fields_reads_none() {
+        let legacy = r#"{"platform":"youtube","keyword":"rust","title":"旧样本","url":null,"author":null,"likes":null,"collects":null,"comments":null,"source":"scrape"}"#;
+        let s = TrendSample::from_json_line(legacy).expect("旧行必须仍能解析");
+        assert_eq!(s.views, None);
+        assert_eq!(s.captured_at, None);
+        assert_eq!(s.title, "旧样本");
+    }
+
+    #[test]
+    fn add_trend_sample_stamps_captured_at_when_missing() {
+        let dir = unique_dir("stamp");
+        add_trend_sample(&dir, &sample()).expect("write");
+        let got = load_all_samples_raw(&trend_store_path(&dir)).expect("read");
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].captured_at.is_some(),
+            "写入时必须盖上采集时刻，否则 velocity 永远配不了对"
+        );
+    }
+
+    #[test]
+    fn add_trend_sample_keeps_an_explicit_captured_at() {
+        let dir = unique_dir("explicit");
+        let s = TrendSample {
+            captured_at: Some(42),
+            ..sample()
+        };
+        add_trend_sample(&dir, &s).expect("write");
+        let got = load_all_samples_raw(&trend_store_path(&dir)).expect("read");
+        assert_eq!(got[0].captured_at, Some(42), "显式时间戳不能被覆盖");
+    }
+
+    #[test]
+    fn load_all_samples_raw_keeps_every_snapshot() {
+        let mut old = sample();
+        old.views = Some(100);
+        old.captured_at = Some(1_000);
+        let mut new = sample();
+        new.views = Some(900);
+        new.captured_at = Some(4_600);
+        let path = write_lines(&[old, new]);
+
+        let raw = load_all_samples_raw(&path).expect("read");
+        assert_eq!(raw.len(), 2, "原始读必须保留两次快照");
+        assert_eq!(raw[0].views, Some(100));
+        assert_eq!(raw[1].views, Some(900));
+
+        let deduped = load_all_samples(&path).expect("read");
+        assert_eq!(deduped.len(), 1, "去重读仍只留最新一条");
+        assert_eq!(deduped[0].views, Some(900));
+    }
+
+    #[test]
+    fn load_all_samples_raw_on_missing_file_is_empty() {
+        let path = unique_dir("missing").join("trends.jsonl");
+        assert!(
+            load_all_samples_raw(&path)
+                .expect("missing file is empty")
+                .is_empty()
+        );
     }
 }

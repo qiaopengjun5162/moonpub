@@ -529,7 +529,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "radar",
         group: Group::Import,
-        usage: "radar <add|list|import|analyze|suggest|scrape> ...",
+        usage: "radar <add|list|import|analyze|suggest|scrape|velocity> ...",
         summary: "Store and analyze platform trend samples",
         notes: &[
             "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]",
@@ -538,6 +538,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar analyze <article.md> --platform <name> [--top <n>]",
             "radar suggest <article.md> --platform <name> [--top <n>]",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
+            "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
         ],
     },
@@ -1073,7 +1074,9 @@ mod tests {
     #[test]
     fn radar_help_page_lists_every_subcommand() {
         let page = for_command("radar").expect("radar is a command");
-        for sub in ["add", "list", "import", "analyze", "suggest", "scrape"] {
+        for sub in [
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+        ] {
             assert!(
                 page.contains(&format!("radar {sub}")),
                 "help radar omits `radar {sub}`"

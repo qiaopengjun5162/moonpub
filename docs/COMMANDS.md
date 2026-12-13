@@ -382,7 +382,7 @@ moonpub intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] 
                                       Import a batch of real photo files into Inbox/Photos
 moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
-moonpub radar <add|list|import|analyze|suggest|scrape> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       Store and analyze platform trend samples
 moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       Read bilibili; submit an archive only with --execute
@@ -468,6 +468,7 @@ moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
+moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 Radar parsing is order-independent: a value flag may appear anywhere, and
@@ -490,7 +491,7 @@ retry cannot duplicate them and engagement data is never silently dropped.
 | --- | --- | --- | --- |
 | `wechat` / `微信` | Sogou WeChat search | keyword search | `--keyword` goes into the query string |
 | `xiaohongshu` / `xhs` / `小红书` | Xiaohongshu search page | keyword search | `--keyword` goes into the query string |
-| `youtube` / `yt` / `油管` | YouTube search results page | keyword search | client-rendered; parsed from the embedded `ytInitialData`; view counts go into `source`, never `likes` |
+| `youtube` / `yt` / `油管` | YouTube search results page | keyword search | client-rendered; parsed from the embedded `ytInitialData`; view counts go into the structured `views` field (measured shape only) while the displayed text stays in `source`; neither ever reaches `likes` |
 | `aihot` | `https://aihot.news/` | ranking list | fixed URL |
 | `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
 | `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
@@ -529,6 +530,35 @@ consequence of *not* forcing curl on a machine that has one is unmeasured.
 means rate limiting (the error body is JSON, parsing fails, and the zero-sample message still
 reports the HTTP status); `per_page=30` is the single-page cap, so a larger `--count` cannot return
 more — pass `--url` when you need more.
+
+`radar velocity` behavior notes:
+
+- It ranks **growth**, not totals: the earliest and the latest dated snapshot of the same entry are
+  paired, `Δviews/h` is computed (falling back to the engagement-score delta and printing
+  `views n/a` when a view count is missing), rows are sorted by growth and each row also carries its
+  **total rank** (`total #N`) for comparison — an entry that is first by total and last by growth is
+  an old hit that stopped climbing long ago.
+- Pairing prefers `url` and falls back to `(platform, title)`. Search results drift: measured on
+  2026-12-13, two scrapes of the same keyword returned 8 entries each and only 6 reappeared; the
+  remaining 4 rows hold a single snapshot and are reported in `skipped` instead of being counted as
+  zero growth.
+- Only snapshots carrying `captured_at` take part. Rows written before 2026-12 have no such field;
+  a group made entirely of them is reported as `undated` (not computable) and is never treated as 0.
+  Two snapshots in the same second (`same-instant`) are skipped as well.
+- **Two-point comparison only**: rows are labelled `growing` / `flat` / `falling`. "Slowing down"
+  needs at least three snapshots and is not claimed.
+- `span` is the real gap between the two snapshots. The shorter the gap, the more a single blip
+  inflates the per-hour rate, so rescanning across hours is what makes the number stable.
+- Verified with the real binary on 2026-12-13 (`youtube` / `rust cli tutorial`, two scrapes about
+  5 minutes apart): 6 of the 16 rows paired by URL, every delta was `+0.0 views/h` (the view counts
+  genuinely did not move in 5 minutes) and 4 rows were reported as `skipped 4: 4 single snapshot`.
+- One rule that cannot be ported: a freshness gate such as "drop anything without a publish time or
+  older than 48 hours" is **not** possible on the YouTube search page — the measured
+  `publishedTimeText` granularity is months and years ("1 month ago", "3 years ago"), never days or
+  hours.
+- `views` does not take part in `engagement_score`: it is cumulative exposure, not per-entry
+  engagement, and mixing it into the weights would let old hits outrank content that is only now
+  taking off. `radar analyze` / `suggest` ranking is therefore unchanged.
 
 Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):

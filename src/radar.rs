@@ -10,6 +10,7 @@ mod import;
 mod scrape;
 mod store;
 mod suggest;
+mod velocity;
 pub use analyze::analyze_article;
 pub(crate) use cli::parse_radar_command;
 pub use import::import_csv;
@@ -19,8 +20,9 @@ pub use scrape::scrape_radar;
 #[cfg(test)]
 pub(crate) use scrape::{extract_from_snapshot, extract_samples, is_good_title, url_encode};
 pub use store::{TrendSample, add_trend_sample, list_trend_samples};
-pub(crate) use store::{load_all_samples, trend_store_path};
+pub(crate) use store::{load_all_samples, load_all_samples_raw, trend_store_path};
 pub use suggest::suggest_titles;
+pub use velocity::velocity_report;
 
 // ── radar ─────────────────────────────────────────────────────────────────────
 
@@ -51,6 +53,11 @@ pub enum RadarCommand {
         count: usize,
         url: Option<String>,
     },
+    Velocity {
+        platform: Option<String>,
+        keyword: Option<String>,
+        top: usize,
+    },
 }
 
 pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, AppError> {
@@ -78,6 +85,11 @@ pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, 
             count,
             url,
         } => scrape_radar(articles_dir, platform, keyword, *count, url.as_deref()),
+        RadarCommand::Velocity {
+            platform,
+            keyword,
+            top,
+        } => velocity_report(articles_dir, platform.as_deref(), keyword.as_deref(), *top),
     }
 }
 
@@ -132,7 +144,9 @@ mod tests {
                 likes: Some(100),
                 collects: Some(50),
                 comments: Some(8),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -174,7 +188,9 @@ mod tests {
             likes: None,
             collects: None,
             comments: None,
+            views: None,
             source: "manual".to_owned(),
+            captured_at: None,
         };
 
         let line = sample.to_json_line();
@@ -329,7 +345,9 @@ mod tests {
                 likes: Some(500),
                 collects: Some(200),
                 comments: Some(50),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
         add_trend_sample(
@@ -343,7 +361,9 @@ mod tests {
                 likes: Some(5),
                 collects: None,
                 comments: None,
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -393,7 +413,9 @@ mod tests {
                 likes: Some(320),
                 collects: Some(88),
                 comments: Some(12),
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
 
@@ -570,7 +592,9 @@ digest: 这是一篇关于AI写作的摘要\n\
                 likes: None,
                 collects: None,
                 comments: None,
+                views: None,
                 source: "manual".to_owned(),
+                captured_at: None,
             },
         )?;
         Ok(())

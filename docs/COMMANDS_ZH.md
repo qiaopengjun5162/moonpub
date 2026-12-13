@@ -316,7 +316,7 @@ moonpub intake photos <文件或目录>... [--analyze-images] [--draft] [--previ
                                       导入一组真实照片到 Inbox/Photos
 moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
-moonpub radar <add|list|import|analyze|suggest|scrape> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
 moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       读取 B 站；只有 --execute 才真的投稿
@@ -383,6 +383,7 @@ moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
+moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`import` / `analyze` /
@@ -401,7 +402,7 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 | --- | --- | --- | --- |
 | `wechat` / `微信` | 搜狗微信搜索 | 关键词搜索 | `--keyword` 拼进查询串 |
 | `xiaohongshu` / `xhs` / `小红书` | 小红书搜索页 | 关键词搜索 | `--keyword` 拼进查询串 |
-| `youtube` / `yt` / `油管` | YouTube 搜索结果页 | 关键词搜索 | 客户端渲染，走页面内嵌 `ytInitialData` 专用解析；播放量写进 `source`，不进 `likes` |
+| `youtube` / `yt` / `油管` | YouTube 搜索结果页 | 关键词搜索 | 客户端渲染，走页面内嵌 `ytInitialData` 专用解析；播放量进结构化 `views`（只认实测形状），显示原文仍写进 `source`，两者都不进 `likes` |
 | `aihot` | `https://aihot.news/` | 榜单 | URL 固定 |
 | `github-trending` / `github` | `https://github.com/trending` | 榜单 | 标题形如 `owner / repo` |
 | `google-trends` / `gtrends` | 每日热搜 RSS | RSS | 默认 `geo=US`；`geo=CN` 返回 400，换地区用 `--url` |
@@ -432,6 +433,26 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 
 `github-search` 未认证限流 10 次/分钟，403 多半是限流（错误体是 JSON，解析失败回空，0 样本消息会
 带出 HTTP 状态）；`per_page=30` 是单页上限，`--count` 更大时拿不到更多，需要更多用 `--url`。
+
+`radar velocity` 行为说明：
+
+- 它比的是**增量**不是总量：把 `trends.jsonl` 里同一条热点的最早与最新两次带时间戳的快照
+  配成一对，算 `Δviews/h`（没有播放量就退回互动分增量并标 `views n/a`），按增速降序输出，
+  每行同时给**总量排名**（`total #N`）做对照——总量第一、增速垫底的那条才是早就停涨的老爆款。
+- 配对键优先 `url`，没有链接才退回 `(platform, title)`。搜索结果会漂移：2026-12-13 实测同一
+  关键词两次抓取各 8 条，只有 6 条再次出现，剩下 4 行只有一次快照、被如实计入 `skipped`，
+  不会当成零增长混进榜里。
+- 只用带 `captured_at` 的快照。2026-12 之前写入的旧行没有这个字段，整组归入 `undated`
+  （无法计算），绝不当 0 参与计算；两次快照落在同一秒（`same-instant`）同样不计。
+- **只做两点比较**：只标 `growing` / `flat` / `falling`，不判「已减速」——那需要至少三次快照。
+- `span` 列是两次快照的真实间隔。间隔越短，每小时增量越容易被单次抖动放大，跨小时复扫才稳。
+- 真实二进制实测（2026-12-13，`youtube` / `rust cli tutorial`，两次抓取间隔约 5 分钟）：
+  16 行里 6 条按 URL 配对成功，Δ 全为 `+0.0 views/h`（5 分钟内播放量确实没动），4 行只有
+  一次快照，被报成 `skipped 4: 4 single snapshot`。
+- 做不到的一条：「缺发布时间或超 48 小时不进池」这种时效硬红线，在 YouTube 搜索页**做不到**——
+  实测 `publishedTimeText` 的粒度只有「1个月前 / 3年前」这种月和年，没有天和小时。
+- `views` 不参与 `engagement_score`：它是累计曝光不是单条互动，混进加权会让老爆款永远压过
+  正在起势的新内容。`radar analyze` / `suggest` 的排序口径因此不变。
 
 实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：

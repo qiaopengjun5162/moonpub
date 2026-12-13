@@ -99,7 +99,9 @@ mod tests {
             likes,
             collects: None,
             comments: None,
+            views: None,
             source: "s".into(),
+            captured_at: None,
         }
     }
 

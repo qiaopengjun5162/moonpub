@@ -105,7 +105,9 @@ pub fn import_csv(
             likes: parse_metric(idx_likes)?,
             collects: parse_metric(idx_collects)?,
             comments: parse_metric(idx_comments)?,
+            views: None,
             source: get(idx_source).unwrap_or_else(|| "csv".to_owned()),
+            captured_at: None,
         });
     }
 
