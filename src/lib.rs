@@ -60,6 +60,7 @@ mod url_util;
 mod wechat;
 mod xhs;
 mod xhs_analyze;
+mod xhs_keywords;
 mod xhs_ledger;
 mod xhs_package;
 

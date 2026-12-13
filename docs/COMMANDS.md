@@ -386,7 +386,33 @@ moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       Store and analyze platform trend samples
 moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       Read bilibili; submit an archive only with --execute
+moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
+                                      Read Xiaohongshu search suggestions; read-only, never logs in
 ```
+
+xhs-keywords behavior notes:
+
+- `xhs-keywords` is read-only and **never logs in**: it opens the public
+  explore page, types the seed into the search box and reads the suggestion
+  panel. It never presses search, never opens a note and never interacts with
+  anything. It always runs on a throwaway Chrome profile, so it neither reads
+  nor writes `~/.config/moonpub/xhs-session.json` — logged-in suggestions are
+  personalised, which would make a keyword list irreproducible.
+- It opens a real browser window by default. `--headless` was measured on
+  2026-12-13 to be refused with an interception page ("current network is at
+  risk", code 300012) on this egress, while the same egress in a headed window
+  read 10 real suggestions. The command names that page instead of reporting a
+  missing search box, because the two failures need completely different fixes.
+- Suggestions are read from the DOM (`.sug-container-wrapper .sug-item`) after
+  a settle delay and two identical reads. A bare HTTP call to the suggest
+  endpoint is rejected (measured 2026-12-13: `edith` returns `code:-1`, `www`
+  returns a gateway error), so the page has to issue the request itself.
+- `--depth 1` (default) reads the seed's first-level suggestions; `--depth 2`
+  also reads one level below each of them. The per-level count is whatever the
+  page returns — 10 was measured on 2026-12-13, but it is not a platform
+  promise, so nothing here assumes it.
+- Chinese input goes through CDP `Input.insertText`: typing it key by key
+  fails because the US keyboard layout has no CJK key definitions.
 
 Intake behavior notes:
 

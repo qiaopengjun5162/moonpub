@@ -573,6 +573,12 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 小红书搜索下拉词：只读、不登录，从种子词读搜索框的联想词。
+    XhsKeywords {
+        seed: String,
+        depth: usize,
+        headless: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -627,6 +633,7 @@ impl Command {
                 | Self::CoverSafeZone { .. }
                 | Self::XhsPublish { .. }
                 | Self::XhsAnalyze { .. }
+                | Self::XhsKeywords { .. }
                 | Self::XhsPackage { .. }
                 | Self::PhotoArticle { .. }
         )
@@ -1541,6 +1548,33 @@ fn parse_command(
                 temporary_profile,
             }
         }
+        "xhs-keywords" => {
+            let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
+            let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
+            let mut headless = false;
+            let mut extra = rest.iter().skip(2);
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--depth" => {
+                        let raw = flag_value(&mut extra, "--depth")?;
+                        depth = raw.parse::<usize>().map_err(|_| {
+                            AppError::MissingValue("--depth 必须是 1 或 2（默认 1）")
+                        })?;
+                        if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
+                            return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
+                        }
+                    }
+                    "--headless" => headless = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::XhsKeywords {
+                seed,
+                depth,
+                headless,
+            }
+        }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "intake" => {
@@ -1604,6 +1638,7 @@ fn supports_subcommand_json(command: &str) -> bool {
             | "xhs-package"
             | "xhs-publish"
             | "xhs-analyze"
+            | "xhs-keywords"
     )
 }
 
@@ -1907,6 +1942,7 @@ mod tests {
         "xhs-package",
         "xhs-publish",
         "xhs-analyze",
+        "xhs-keywords",
     ];
 
     /// Every command with a documented machine-readable payload must also strip
