@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.51](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.50...v0.4.51) (2026-12-13)
+
+
+### Bug Fixes
+
+* **gates:** refuse release PRs that publish nothing new ([#352](https://github.com/qiaopengjun5162/moonpub/issues/352)) ([015e8be](https://github.com/qiaopengjun5162/moonpub/commit/015e8be4782e3861059f9eeea9c9ccf1eb44d929))
+
 ## [0.4.50](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.49...v0.4.50) (2026-12-13)
 
 
