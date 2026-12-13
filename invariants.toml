@@ -276,3 +276,14 @@ id = 30
 kind = "auto"
 title = "验证证据只能绑定提交：source_hash 取自 ref 的 src 树，--at 两侧同 ref，未提交的 src 一律判 stale"
 why = "旧 `source_hash()` 用 `find src -name '*.rs'` 扫工作区，2026-12-13 实测两处失真：① 在一棵干净且 FRESH 的树上只加一个不属于任何提交的 `src/zz_untracked_probe.rs`，check 当场变 STALE——证据自称绑定 `commit`，却把没落库的文件算进哈希，那个 (hash, commit) 对从提交里重算不出来；② `release-pr-check.sh` 不带 `--at` 时读本地 HEAD，回答的是「我这个 checkout 有没有证据」而不是「这个 PR head 有没有」，本地落后于 main 时会给一个源码毫无证据的 PR head 打 FRESH。原口径只写在 docs/RELEASE_CHECKLIST.md 第 3 步让人自己小心，本轮升级成机械判定：哈希取自 ref 的 src 树、`--at` 两侧同 ref、未提交的 src 一律 stale。`check_at_reads_that_refs_own_evidence_file` 是变异验证逗出来的——只测「ref 里没有证据会红」并不证明读的是哪一份 evidence.json（把路径换回本地文件后旧测试集全绿，那是真实空洞不是假存活）。失败关闭那条守的是同一类恒真分支：扫不到 .rs 时两侧都哈希空输入（e3b0c442…）仍然相等，照样打 FRESH。边界：本表只证明哈希算自提交且两侧同 ref，证明不了 `record` 跑的那套测试真对应那批源码（那是 nextest 与 coverage.sh 自己的事）。"
+
+[[invariant]]
+also = [
+  "tests/evidence_contract.rs::record_surfaces_a_broken_coverage_run_instead_of_exiting_silently",
+]
+gate = "test"
+guard = "tests/evidence_contract.rs::record_surfaces_a_failing_test_run_instead_of_exiting_silently"
+id = 31
+kind = "auto"
+title = "证据脚本的失败路径必须把原因打到屏幕上，不许 set -e 静默退出"
+why = "2026-12-13 真实事故：`record` 里 `test_out=\"$(cargo nextest run ...)\"` 在 `set -euo pipefail` 下把非零退出码直接变成脚本退出，而命令替换的输出一个字都留不下来——日志只剩一行 `== 1/3 全量测试 ==` 和 rc=100，没人知道是哪个测试红了，只能重跑一遍去猜。同一条脚本里还有第二个位置：`./scripts/coverage.sh >/dev/null 2>&1` 不在命令替换里，非零退出时连后面那句「无法解析 Total 行」都到不了。两道守卫用 PATH 接缝塞一个假 `cargo`（一个 exit 100 带 sentinel、一个报成功但仓库里没有 `scripts/coverage.sh`），100 毫秒内确定性地重演这两个位置，不必真跑几分钟的 nextest。边界：它只证明「这两步失败时会打原因」，证明不了打出来的原因足够定位问题——那是 nextest / llvm-cov 自己的输出质量。"

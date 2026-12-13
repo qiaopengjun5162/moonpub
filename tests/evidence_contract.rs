@@ -177,6 +177,39 @@ impl Sandbox {
             .output()
             .expect("run evidence.sh")
     }
+
+    /// 把 `record` 会调的 `cargo` / `coverage.sh` 换成可控的假货，只影响这一次调用。
+    ///
+    /// 为什么需要 PATH 接缝：`record` 真跑起来是几分钟的 nextest + 插桩构建，而这里要验的
+    /// 不是「测试能不能过」，是「测试跑挂时脚本会不会把原因丢掉」——后者必须能在
+    /// 100 毫秒内确定性地重演。sandbox 本身是个 git 仓库，`fake-bin/` 不在 `src/` 下，
+    /// 不影响源码哈希，也不影响 `src_dirty`（未跟踪）。
+    fn record_with_fake_steps(&self, cargo_body: &str) -> Output {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.dir.join("fake-bin");
+        fs::create_dir_all(&bin).expect("fake bin");
+        let cargo = bin.join("cargo");
+        fs::write(&cargo, format!("#!/bin/sh\n{cargo_body}\n")).expect("fake cargo");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod fake cargo");
+        Command::new("bash")
+            .arg(root().join("scripts/evidence.sh"))
+            .arg("record")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("MOONPUB_EVIDENCE_ROOT", &self.dir)
+            .env("HOME", &self.dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&self.dir)
+            .output()
+            .expect("run evidence.sh record")
+    }
 }
 
 impl Drop for Sandbox {
@@ -448,6 +481,42 @@ fn a_source_tree_without_rust_fails_closed() {
         "要说清是没找到 .rs: {}",
         combined(&out)
     );
+}
+
+#[test]
+fn record_surfaces_a_failing_test_run_instead_of_exiting_silently() {
+    // 2026-12-13 真实踩到：一次全量测试里的 flake 让 `record` 在 `set -e` 下直接退出
+    // （rc=100），日志只剩一行 `== 1/3 全量测试 ==`，什么失败原因都没打，只能重跑
+    // 一遍去猜「到底哪个测试红了」。证据绑定失败也得说人话。
+    let sandbox = Sandbox::new("recordfail", 100, 100, 90.0);
+    let out = sandbox.record_with_fake_steps(
+        "echo 'simulated nextest failure: SENTINEL-NEXT-FAIL' >&2\nexit 100",
+    );
+    let text = combined(&out);
+    assert!(!out.status.success(), "全量测试失败时 record 必须红");
+    assert!(
+        text.contains("SENTINEL-NEXT-FAIL"),
+        "要把 nextest 的输出透出来，不能只剩一行标题: {text}"
+    );
+    assert!(text.contains("拒绝写证据"), "要给出可行动的原因: {text}");
+}
+
+#[test]
+fn record_surfaces_a_broken_coverage_run_instead_of_exiting_silently() {
+    // 同一个坑的第二个位置：`./scripts/coverage.sh` 不在命令替换里，它非零退出时
+    // `set -e` 连那句「无法解析 Total 行」都到不了。这里让假 cargo 报成功、但不提供
+    // scripts/coverage.sh，于是只能撞上覆盖率那一步。
+    let sandbox = Sandbox::new("covfail", 100, 100, 90.0);
+    let out = sandbox.record_with_fake_steps(
+        "echo 'Summary [  1.0s] 100 tests run: 100 passed, 0 failed'\nexit 0",
+    );
+    let text = combined(&out);
+    assert!(
+        !out.status.success(),
+        "覆盖率跑不成时 record 必须红: {text}"
+    );
+    assert!(text.contains("覆盖率"), "要指名是覆盖率这一步坏的: {text}");
+    assert!(text.contains("拒绝写证据"), "要给出可行动的原因: {text}");
 }
 
 #[test]

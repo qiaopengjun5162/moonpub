@@ -251,7 +251,14 @@ case "$MODE" in
     fi
 
     echo "== 1/3 全量测试 =="
-    test_out="$(cargo nextest run --all-features 2>&1)"
+    # 不能让它裸奔：`test_out="$(...)"` 在 set -e 下会把非零退出码直接变成脚本退出，
+    # 而命令替换里的输出一个字都留不下来。2026-12-13 真撞过——一次全量测试里的 flake
+    # 让 record 只留下一行 "1/3"（rc=100），没人知道是哪个测试红了。先接住、再判、再打。
+    if ! test_out="$(cargo nextest run --all-features 2>&1)"; then
+      printf '%s\n' "$test_out" | tail -40
+      echo "FAIL: 全量测试没通过，拒绝写证据（上面是 nextest 的结尾输出）。" >&2
+      exit 1
+    fi
     echo "$test_out" | tail -4
     # nextest 的汇总行形如：Summary [  22.7s] 1280 tests run: 1280 passed, 0 failed
     passed="$(echo "$test_out" | grep -oE '[0-9]+ passed' | tail -1 | grep -oE '[0-9]+')"
@@ -261,7 +268,13 @@ case "$MODE" in
     fi
 
     echo "== 2/3 覆盖率 =="
-    ./scripts/coverage.sh >/dev/null 2>&1
+    # 同一个坑的第二个位置：这条不在命令替换里，非零退出时 set -e 直接掐掉脚本，
+    # 连后面那句「无法解析 Total 行」都到不了，屏幕上只剩一行 "2/3"。
+    if ! cov_out="$(./scripts/coverage.sh 2>&1)"; then
+      printf '%s\n' "$cov_out" | tail -40
+      echo "FAIL: 覆盖率脚本没跑成，拒绝写证据（上面是它的结尾输出）。" >&2
+      exit 1
+    fi
     # llvm-cov 一行给 Regions / Functions / Lines 三列百分比，门禁只认 Lines。
     # TOTAL 行按空白切：字段 10 是 Lines（4=Regions, 7=Functions, 10=Lines）。
     cov="$(./scripts/coverage.sh --report 2>&1 | awk '/^TOTAL[[:space:]]/ {print $10}' | tr -d '%')"
