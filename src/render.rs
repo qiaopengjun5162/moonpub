@@ -1366,4 +1366,51 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
+
+    /// 引文版式刻意**不挂页脚**：参考号那类读书号文末没有「关注/二维码」的推广
+    /// 尾巴，用户 2026-12-14 明确「以后这种文章就不要二维码了 其它的要的」。
+    ///
+    /// 这条守的正是那个分界：**同一份启用页脚的配置**下，普通文章必须带页脚、
+    /// `layout: quote` 必须不带。只在末端加一个 if 很容易在改 footer 时被顺手
+    /// 抹平，所以两边都要断言，而不是只测「引文没有」。
+    #[test]
+    fn quote_layout_drops_the_footer_while_normal_articles_keep_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-footer")?;
+        let quote_md = root.join("q.md");
+        create_file(
+            &quote_md,
+            "---\ntitle: \"引文\"\nlayout: quote\nheading: \"人生智慧录\"\n---\n\n> 一句话。\n\n> —— 选自　某人\n",
+        )?;
+        let normal_md = root.join("n.md");
+        create_file(&normal_md, "---\ntitle: \"普通\"\n---\n\n普通正文。\n")?;
+
+        let footer_cfg = footer::FooterConfig {
+            enabled: true,
+            qrcode_note: String::from("扫码关注"),
+            ..footer::FooterConfig::default()
+        };
+
+        render_article(&root, &quote_md, "作者", "", "mist", None, &footer_cfg)?;
+        render_article(&root, &normal_md, "作者", "", "mist", None, &footer_cfg)?;
+
+        let quote_html = fs::read_to_string(root.join("q.html"))?;
+        let normal_html = fs::read_to_string(root.join("n.html"))?;
+
+        // 页脚以这条上边框开场，是「尾巴到底有没有」最稳的判据。
+        assert!(
+            !quote_html.contains("margin-top:3em"),
+            "layout: quote 不该出现页脚：{quote_html}"
+        );
+        assert!(
+            !quote_html.contains("扫码关注"),
+            "layout: quote 不该带二维码文案：{quote_html}"
+        );
+        assert!(
+            normal_html.contains("margin-top:3em"),
+            "普通文章必须保留页脚：{normal_html}"
+        );
+        assert!(normal_html.contains("扫码关注"), "{normal_html}");
+        Ok(())
+    }
 }
