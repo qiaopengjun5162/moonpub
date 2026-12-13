@@ -2144,6 +2144,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「有多少个未提交变更」不是一个可比较的数字，先问它是按路径还是按展开文件；面板把机器产物算成待办时，先按顶层目录 `| cut -d/ -f1 | uniq -c` 归一遍类，再判断有没有真活——这一步花 10 秒，能省掉一次「以为欠了几百个提交」的返工。同理，改名留档是排查现场的自然动作，忽略规则要按前缀写，不然每留一份档就多冒出一批幽灵文件。适用边界：任何有「改名备份」习惯且 IDE 会往工作区写缓存的仓库。
 
+## 2026-12-13 提示里写着 `theme: letter`：AI 草稿会把用户否决过的暖黄底带进文章
+
+**现象：** 读 AI 草稿链路时发现 `src/ai_workflow.rs` 的飞书秒记分支让 AI 在 frontmatter 里优先写 `theme: letter`，而 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 第 43 行写的是 `theme: mist`（`letter` 属禁用黄色系），`docs/USER_GUIDE.md:217` 与 `README_zh.md:586` 也都是 `mist`。代码与红线、文档三方不一致，且没有任何测试会红——提示是字符串，不经过任何主题校验。
+
+**根因：** 2026-11-29 那轮把「禁用黄色」从散文收拢成一份判据（`src/theme.rs::YELLOWISH_THEMES`）时，数的是数得出来的消费者：安装向导、`layout-recipes` 的推荐位与文档可抄示例、`cover` / `ship` 的隐式回退提示，并把 `README_zh` / `USER_GUIDE` / `AGENTS` 里教用户用被禁主题的活文档一并改掉——**漏了代码里的 AI 提示字符串**。那句 `theme: letter` 是 2026-07-06 接入口述随记配方时写进去的（`PROGRESS.md` 当天的条目有记），它既不经过 `Theme::is_known_name`，也不经过任何配色判断，AI 照抄就落进草稿，用户拿到的是一篇暖黄底的文章，而工具全程不报错。
+
+**修复：** 提示改成 `theme: mist`，并新增守卫 `feishu_hint_never_guides_a_yellowish_theme`：扫提示里所有 `theme: <名>`，判据从 `theme::YELLOWISH_THEMES` 取（不另抄第二份清单），并断言至少命中一个主题名，避免守卫退化成恒真。同一轮把「动笔前判断」提示段（`src/ai_brief.rs::PRE_WRITE_BRIEF`）接进 `write` / `draft-from-inbox`，那段提示显式写着「不要替用户决定 theme / cover_style / cover」。
+
+**防复发：** 红线加一条：提示里若要出现主题名，判据一律从 `YELLOWISH_THEMES` 派生；`AGENTS.md` 的配色红线段从「三个消费者」改成四个，把两条 AI 提示守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`）列进去；`invariants.toml` 登记 id=29。
+
+**证据：** 2026-12-13 在 worktree `target/wt-brief`（分支 `feat/ai-style-brief`，基于 `origin/main` `008725c`）实测：全仓 `grep -rn "theme: letter"` 只命中 `src/ai_workflow.rs` 那一处及其测试断言（改后只剩断言里的负向检查与注释），其余 `docs/USER_GUIDE.md:217` / `README_zh.md:586` / `src/quote.rs` / `src/memoir.rs` / `src/photo_article.rs` 都是 `mist`；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` exit 0。
+
+**可迁移的部分：** 「判据收拢成一份常量」只收拢了当时数得出来的消费者；第四个消费者（这里是 AI 提示文本）如果没被一起登记，就会安静地绕过整条红线——因为它根本不经过那个常量的判断。给字符串型配置 / 提示做清理时，先问「这份清单还有谁在读」，别只数已经改过的那几处；同理，只改文档不改代码里的同款字符串，等于把同一条红线留了一个不报错的洞。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

@@ -1,4 +1,5 @@
 mod ai;
+mod ai_brief;
 mod ai_workflow;
 pub mod app;
 mod app_article_commands;

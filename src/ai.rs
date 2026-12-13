@@ -244,6 +244,7 @@ pub fn call_ai(
 ) -> Result<String, AppError> {
     #[cfg(test)]
     if let Some(mock) = test_ai_response() {
+        record_test_ai_prompt(user);
         return Ok(mock);
     }
 
@@ -487,11 +488,28 @@ pub fn generate_image(
 #[cfg(test)]
 thread_local! {
     static TEST_AI_RESPONSE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static LAST_TEST_AI_PROMPT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 fn test_ai_response() -> Option<String> {
     TEST_AI_RESPONSE.with(|cell| cell.borrow().clone())
+}
+
+/// 记下最近一次走测试替身的 `call_ai` 收到的 user prompt。
+///
+/// 只记 prompt、不记 key：测试替身本来就绕开了网络，这里要的是「真实命令路径到底
+/// 把什么交给了模型」——只看纯函数的返回值不够，`draft_from_inbox` / `write_article`
+/// 哪天自己另拼一份 prompt，旁边的单测照样是绿的。
+#[cfg(test)]
+fn record_test_ai_prompt(user: &str) {
+    LAST_TEST_AI_PROMPT.with(|cell| *cell.borrow_mut() = Some(user.to_owned()));
+}
+
+/// 测试用：最近一次走测试替身的 `call_ai` 收到的 user prompt。
+#[cfg(test)]
+pub fn last_test_ai_prompt() -> Option<String> {
+    LAST_TEST_AI_PROMPT.with(|cell| cell.borrow().clone())
 }
 
 #[cfg(test)]
