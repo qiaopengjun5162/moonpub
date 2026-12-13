@@ -184,6 +184,7 @@ moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run 
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package locally (no login)
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
+moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
 ```
 
 ### v0.4.1 Demo Output
@@ -707,6 +708,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package from a photo archive locally (jpeg/png/webp → jpg, date/tag guards, no login) |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
+| `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
 ### Publish & WeChat backend
 

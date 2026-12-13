@@ -129,9 +129,24 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger
+
+moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
+                                      Read-only diagnosis of your own account's notes: views / likes /
+                                      collects / comments / shares, publish hours, title-length buckets
 ```
 
 Behavior notes:
+
+- `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
+  and reads the metrics the backend returns. It never clicks a publish, edit or
+  delete control and never sends an interaction. The list API is signed — a bare
+  in-page `fetch` of the same URL returns 406 (measured 2026-12-13) — so the
+  command lets the page issue the request and reads the response body through
+  CDP. `--limit N` is a note count, not a page count (the page serves 10 notes
+  per request); reading stops at N notes or after two idle scroll rounds.
+  Single-note deep metrics (impressions, cover click-through, hourly curves)
+  live behind another signed endpoint whose page entry was not verified, so the
+  command does not offer them.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the
@@ -441,6 +456,7 @@ retry cannot duplicate them and engagement data is never silently dropped.
 | --- | --- | --- | --- |
 | `wechat` / `微信` | Sogou WeChat search | keyword search | `--keyword` goes into the query string |
 | `xiaohongshu` / `xhs` / `小红书` | Xiaohongshu search page | keyword search | `--keyword` goes into the query string |
+| `youtube` / `yt` / `油管` | YouTube search results page | keyword search | client-rendered; parsed from the embedded `ytInitialData`; view counts go into `source`, never `likes` |
 | `aihot` | `https://aihot.news/` | ranking list | fixed URL |
 | `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
 | `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
@@ -452,7 +468,13 @@ of guessing a platform name.
 
 `aihot` / `github-trending` / `google-trends` were each verified with the real binary: 8 samples
 each, all real titles (`aihot` trending headlines, `github-trending` `owner / repo` pairs,
-`google-trends` daily search terms). Sites that yielded no usable titles and are therefore **not**
+`google-trends` daily search terms). `youtube` was verified with the real binary on 2026-12-13:
+`rust cli` returned 5 samples and `小红书运营` returned 3, all real search-result titles, each with a
+`videoId` link, channel name and view count. It is the **only** registered platform that needs a
+dedicated parser — the results page is client-rendered, so the generic tag heuristics only pick up
+footer copy (measured: "YouTube 的运作方式").
+
+Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):
 
 - tophub.today: 200, 3137 `<a>` tags, the first dozens are the site's own product navigation
@@ -463,6 +485,8 @@ registered (with the HTTP status and HTML structure measured on 2026-12-13):
 - SoPilot: 200, `script`=65, ranking data is client-rendered, only board titles come out
 - XHunt: 200, `script`=224, extraction yields one concatenated string of rank + name + handle + post + score
 - TikTok Creative Center: 200, extraction yields navigation and advertiser names
+- Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently. A real browser does not get past it either (measured 2026-12-13, Chrome 158 headless with a throwaway profile): `www.reddit.com` serves a "Reddit - Prove your humanity" captcha page, while `old.reddit.com` and the `.json` endpoint still serve the same `theme-beta` network-security page — all three yield zero real entries
+- X search page: 200 but only ~31.9 KB of client-rendered shell with zero tweets; needs a logged-in session plus a real browser
 
 Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a
 zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (HTTP 403)` plus

@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 恢复登录态时把瞬时 `/login` 判成「未登录」：等状态，不等域名
+
+**现象：** 2026-12-13 真实账号上，`moonpub xhs-publish /tmp --probe` 与新加的 `moonpub xhs-analyze` 都报「小红书登录态不可用」，而 `~/.config/moonpub/xhs-session.json` 里的 16 条 cookie 明明没过期（`web_session` 有效到 2027）。用户视角是「昨天还能发，今天什么都没改就说我没登录」——照提示重新扫码，扫完还是同一份 cookie，等于白扫。
+
+**根因：** `src/xhs.rs::restore_session` 恢复 cookie 后用 `cdp::wait_url_with(page, "creator.xiaohongshu.com", 8)` 等页面就绪，判据是「URL 含这个域名」。而真实 profile 下恢复登录态的 URL 序列是 `chrome://new-tab-page/` → `https://creator.xiaohongshu.com/login` → `https://creator.xiaohongshu.com/new/home`：`/login` 也含这个域名，轮询刚好抓到那一瞬间就返回，「URL 命中」被当成了「已登录」，实际判反。**根因不是 cookie 失效，是把「URL 匹配」当成了「状态匹配」**——登录态是一个状态（URL 不含 `/login`），不是一个域名前缀。
+
+**修复：** `restore_session` 改用同一模块里已有的 `wait_logged_in(page, 8)`（轮询到 `xhs_logged_in(&url)` 为真，即 URL 不含 `/login`；超时返回空串再判），并在函数里写下 URL 序列与后果的注释。修完同一台机器、同一份 cookie：`xhs-analyze --limit 20` 读到 20 篇真实笔记（跨 2 页，账号笔记总数 1057），`xhs-publish /tmp --probe --json` 回到 `logged_in: true`（`ready:false` 是已知现象：发布页默认停在视频 tab，缺标题/正文）。
+
+**防复发：** 判定登录态只能等「已登录」这个状态，不许用「URL 含某域名 / 某路径」的轮询——中间态永远可能经过目标域名。已写进 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的「小红书账号诊断」节与 `src/xhs.rs` 的行内注释。**本条无机器守卫**：`restore_session` 需要真实浏览器与真实 profile，单测覆盖不到，只能靠 review 加真实二进制复验；任何改动 `ensure_login` / `restore_session` / `wait_logged_in` 的提交都必须附一次真实账号的 `--probe` 结果。
+
+**证据：** 2026-12-13 本机实测（`~/.config/moonpub/` 下真实登录态；排查时 `ps` 无进程占用 profile，只有一个失效的残留 `SingletonLock`）。定位用的临时探针（完全模拟 `open_browser`：复用首个已有页面 + stealth）抓到上述三段 URL 序列后即删除，未留在仓库里——所以「URL 序列」这条证据只存在于当时的输出，可复现的方式是同一台机器再跑一次 `moonpub xhs-publish --probe --headed`；修复前后两次真实二进制输出如上。
+
 ### 草稿 JSON 的 `articles[0]` 会 panic：越界索引必须先校验
 
 **现象：** `moonpub update-draft` 在 `<slug>.draft.json` 被手改、被截断或来自旧版本（`{"articles":[]}` / 缺 `articles` / `articles` 不是数组）时直接 panic（`cannot access index 0 of JSON array of length 0`），而且是在换完 access_token 之后才崩；cookie 通道的建草稿在 `build_create_draft_form` 里同样崩。测试 `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` 也因此在导出过 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里全量红——它原本靠「没有凭据 → 早退」结束，有凭据就真去换 token 再撞空数组。
