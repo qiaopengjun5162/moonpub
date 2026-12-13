@@ -388,6 +388,8 @@ moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       Read bilibili; submit an archive only with --execute
 moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
                                       Read Xiaohongshu search suggestions; read-only, never logs in
+moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
+                                      Import the IDE repowiki export into docs/wiki
 ```
 
 xhs-keywords behavior notes:
@@ -624,6 +626,27 @@ bili behavior notes:
 - A successful `images` run means the dynamic was created, not that it is live.
   The printed `https://t.bilibili.com/<id>` URL is assembled from the returned
   id and has not been verified on a real account.
+
+wiki import behavior notes:
+
+- It reads the Markdown half of the IDE repository wiki
+  (`<from>/zh/content`, default `.qoder/repowiki`) and writes one page per
+  export page under `<out>` (default `docs/wiki`). It copies prose only: the
+  export's managed index and its `last_commit_id` are exactly the parts that
+  go stale, so they are not imported.
+- Everything the command writes sits between `<!-- wiki:begin -->` and
+  `<!-- wiki:end -->`; text after the end marker is human-written and survives
+  every re-import. Re-running the import is therefore safe and idempotent.
+- Every page records the blake3 hash of each file it cites, plus the cited
+  paths that no longer exist (`missing_sources`). Staleness is decided by
+  content, not by mtime — a fresh clone has no meaningful mtimes.
+- `](file://path)` links are rewritten to repo-relative links, so the pages
+  work outside the IDE. Pages that cite `docs/*.md` are listed in the report as
+  `docs overlap`: those are the pages most likely to drift from the hand-written
+  documents, which stay the source of truth.
+- It must run from the repository root: cited paths and the relative links are
+  resolved against the working directory. `--dry-run` prints the same report
+  without writing anything.
 
 ## Integration & release
 

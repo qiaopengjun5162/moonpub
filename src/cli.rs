@@ -4,6 +4,7 @@ use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::radar::{RadarCommand, parse_radar_command};
+use crate::wiki::{WikiCommand, parse_wiki_command};
 
 const DEFAULT_CONFIG: &str = "moonpub.toml";
 
@@ -594,6 +595,8 @@ pub enum Command {
     Radar(RadarCommand),
     /// B 站对接：只读能力直接跑，投稿默认预演，`--execute` 才真发。
     Bili(BiliCommand),
+    /// 仓库 wiki：把 IDE 的 repowiki 导出导入 `docs/wiki/`，可提交、可重跑。
+    Wiki(WikiCommand),
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -1576,6 +1579,7 @@ fn parse_command(
             }
         }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
+        "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "intake" => {
             let source = rest

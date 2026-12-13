@@ -37,6 +37,7 @@ use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
+use crate::wiki::run_wiki;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -612,6 +613,13 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Wiki(command) => {
+            let repo_root = std::env::current_dir().map_err(|source| AppError::Io {
+                path: std::path::PathBuf::from("."),
+                source,
+            })?;
+            run_wiki(command, &repo_root)
+        }
         Command::Bili(command) => run_bili(command),
         Command::PhotoArticle {
             srcs,

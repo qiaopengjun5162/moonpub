@@ -2316,6 +2316,26 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **可迁移的部分：** 「写进文档」和「挡住它」是两件事，前者不产生后者；一条缺陷如果只得到一句提醒，它的默认结局是复发，而复发时最先受害的是信任那份文档的人——他会以为已经查过了。可复用的具体做法：每条已知缺陷入档时就决定它的守卫类型（机器闸 / 显式接受 + 理由 / 待办 + 触发条件），并让闸自带一条验证放行路径的测试。另一条方法学：变异验证的结论只有在「文件确实改了」与「红的恰好只有目标场景」两条同时成立时才算数，否则全绿可能只是你的 perl 转义在静默 no-op。
 
+## 2026-12-13 `echo | xargs` 把带空格的文件名切碎，markdownlint 静默跳过——16 个页面一次都没被 lint 过
+
+**现象：** 把 IDE 的 repowiki 导出导入 `docs/wiki/`（新增 `moonpub wiki import`，101 篇）后跑 `./scripts/lint-docs.sh --changed`，退出码 1、3696 条错误，但按文件统计只有 84 个文件报错，而 `docs/wiki/` 下共 101 篇——差 17。逐条比对后定位：16 个**文件名含空格**的页面一条错误都没有，而其中 `docs/wiki/API 参考/API 参考.md` 第 33 行确实有 3 个行尾空格（MD009）。守卫既没报错也没警告，它只是没检查这些文件。
+
+**根因：** `lint-docs.sh` 用 `git diff --name-only` 取变更列表，再 `echo "$CHANGED" | xargs -r "$MDLINT" --no-globs`。xargs 按空白切分，`docs/wiki/API 参考/API 参考.md` 被切成 `docs/wiki/API`、`参考/API`、`参考.md` 三个参数；markdownlint-cli2 对不存在的路径**静默跳过**（实测 `Finding:` 行照打、`Linting: 0 files`、exit 0）。脚本里那条 `core.quotepath=false` 注释只解决了中文被转义成八进制的问题，没解决空格——两者是不同的失效模式，而后者失败得更安静。
+
+**修复：** 列表改用 `git diff --name-only -z` 写入临时文件，`while IFS= read -r -d ''` 逐条读进 bash 数组，再 `"${MDLINT[@]}" --no-globs "${FILES[@]}"` 直接传参（不再经 xargs）。顺带把 `$MDLINT` 从字符串改成数组：回退到 `npx markdownlint-cli2` 时命令名是两个词，带引号的 `"$MDLINT"` 会被当成一个不存在的可执行文件。
+
+**防复发：**
+
+- 修完后 `Finding:` 行里带空格的完整路径原样出现，证明路径完整到达 lint；同一批文件此前的「零报错」是假绿。
+- 生成物另加显式 ignore（`.markdownlint-cli2.yaml` 的 `docs/wiki/**`）并写明理由：逐字复制导出的内容，重跑导入会覆盖任何手改。**这两件事必须分开看**：ignore 是看得见的排除，xargs 切碎是看不见的漏检；只做后者会得到「绿灯但什么都没查」。
+- 同一判据还要覆盖 pre-commit：`.pre-commit-config.yaml` 顶层加 `exclude: ^docs/wiki/`。实测 `trim trailing-whitespace` 会改 102 个页面里的 64 个、删掉 646 处行尾空格，其中 **341 处是 Markdown 两空格硬换行**——删掉会把两行合并、直接改变渲染。钩子手改生成物还会被下次导入覆盖，等于每次 `wiki import` 之后都留下一批假 diff，review 时分不清是真变化还是空格。
+- 同一类漏洞在 `tests/doc_version_contract.rs` 又出现一次：导入页里 `releases/download/vX.Y.Z`（占位写法）触发 `live_docs_never_hardcode_a_release_version_in_install_links`。那里按既有判据处理——`.qoder` 本来就在 `SKIP_DIRS` 里，理由是导出内容会摘录项目文档，`docs/wiki/` 是同一份内容的逐字副本，于是加 `is_generated_doc()` 跳过，而不是去改生成物。
+- 可复用的检查动作：**按文件统计报错数，再与文件总数对账**。这次 84 vs 101 的差值就是全部线索；只看退出码或总错误数永远发现不了「漏检」。
+
+**证据：** 2026-12-13 实测。修前：`./scripts/lint-docs.sh --changed` exit 1、3696 条错误（MD032 2484 / MD022 837 / MD009 250 / MD056 11 / MD038 7 / MD051 3 / MD034 2 / MD031 1）、84 个文件有报错、含空格文件 0 条；`grep -nE " +$" "docs/wiki/API 参考/API 参考.md"` 第 33 行有行尾空格。修后：exit 0，`Finding:` 行含完整带空格路径，`Linting: 4 files`（本轮改的 README / README_zh / docs/COMMANDS / docs/COMMANDS_ZH）`0 issues`。仓库 HEAD 此前 155 个 md 里 0 个含空格，所以这个漏洞此前没有受害者。
+
+**可迁移的部分：** 一道门禁「没报错」和「检查过了」是两件事，而两者的区别通常只在**分母**上：把报错数与应检文件数对一下，漏检就会自己跳出来。另一条：凡是把文件列表交给外部命令的管道，都要问一句「这个命令拿到不存在的路径时会怎样」——`xargs` 切碎 + 工具静默跳过，是最安静的一种失败。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

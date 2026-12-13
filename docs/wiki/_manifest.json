@@ -1,0 +1,2638 @@
+{
+  "schema_version": 1,
+  "generated_by": "moonpub wiki import",
+  "hash": "blake3",
+  "pages": [
+    {
+      "path": "docs/wiki/API 参考/API 参考.md",
+      "imported_from": "zh/content/API 参考/API 参考.md",
+      "sources": [
+        "docs/AGENT_PROTOCOL_ZH.md",
+        "docs/COMMANDS_ZH.md",
+        "mcp/server.py",
+        "src/cli.rs",
+        "src/error.rs",
+        "src/protocol/error.rs",
+        "src/protocol/mod.rs"
+      ],
+      "source_hashes": {
+        "docs/AGENT_PROTOCOL_ZH.md": "2ac144f2081eab6e3a370d18e0a546205bccbdce581c585fe2f06e9973ecc45e",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/protocol/error.rs": "9996410a72c104e44829fe7f93fd311e628ef6119ffb4195c1ad972a3342307f",
+        "src/protocol/mod.rs": "04d61812569e414374a2f429fbfe443ebb1fa8aa5840cd7afe1806a75440d0cf"
+      },
+      "missing_sources": [
+        "mcp/server.py"
+      ],
+      "docs_overlap": [
+        "docs/AGENT_PROTOCOL_ZH.md",
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/API 参考/Agent 集成协议.md",
+      "imported_from": "zh/content/API 参考/Agent 集成协议.md",
+      "sources": [
+        "docs/AGENT_PROTOCOL.md",
+        "docs/AGENT_PROTOCOL_ZH.md",
+        "src/protocol/check.rs",
+        "src/protocol/doctor.rs",
+        "src/protocol/error.rs",
+        "src/protocol/evidence.rs",
+        "src/protocol/layout.rs",
+        "src/protocol/mod.rs",
+        "src/protocol/wechat.rs",
+        "src/protocol/workflow.rs",
+        "src/protocol/workspace.rs"
+      ],
+      "source_hashes": {
+        "docs/AGENT_PROTOCOL.md": "560614962d8a3a0f28dcf79fc007f99b1e04b1a87977f829ba60cc6b1c702b97",
+        "docs/AGENT_PROTOCOL_ZH.md": "2ac144f2081eab6e3a370d18e0a546205bccbdce581c585fe2f06e9973ecc45e",
+        "src/protocol/check.rs": "e3eeac7b7b7ef11c5666c62eb45d3b3fc8ed6ba4835f17da0b920b84ce0e0a63",
+        "src/protocol/doctor.rs": "feb935cc6fba61f1c899e866b81a0b526ecc0f996d7d0e1f7c090bdf976b3e65",
+        "src/protocol/error.rs": "9996410a72c104e44829fe7f93fd311e628ef6119ffb4195c1ad972a3342307f",
+        "src/protocol/evidence.rs": "648f5faf19c8a282fbc85c3126369141aabe7d71ad174c765b4818858b0d003e",
+        "src/protocol/layout.rs": "c4db86cb497b967f3069a43017a8db590b4951b53ca049a44a50f9c24d901d4b",
+        "src/protocol/mod.rs": "04d61812569e414374a2f429fbfe443ebb1fa8aa5840cd7afe1806a75440d0cf",
+        "src/protocol/wechat.rs": "8c27fc0d62d7a8bd5491c7c8691a0cf9f076e6dabc2565cab5fd2d2fdf96c5eb",
+        "src/protocol/workflow.rs": "1ef520af8554c9d0271054fa76d2d4a5ec42271dd5fb7a31c81c345a290f1f16",
+        "src/protocol/workspace.rs": "49cedaa82b4afdbbf7811c67e2facb948c89b1c0a420ecbc6828cd34fd198dd7"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/AGENT_PROTOCOL.md",
+        "docs/AGENT_PROTOCOL_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/API 参考/JSON 协议规范.md",
+      "imported_from": "zh/content/API 参考/JSON 协议规范.md",
+      "sources": [
+        "docs/AGENT_PROTOCOL.md",
+        "docs/AGENT_PROTOCOL_ZH.md",
+        "src/protocol/check.rs",
+        "src/protocol/doctor.rs",
+        "src/protocol/error.rs",
+        "src/protocol/evidence.rs",
+        "src/protocol/layout.rs",
+        "src/protocol/mod.rs",
+        "src/protocol/workflow.rs",
+        "src/protocol/workspace.rs"
+      ],
+      "source_hashes": {
+        "docs/AGENT_PROTOCOL.md": "560614962d8a3a0f28dcf79fc007f99b1e04b1a87977f829ba60cc6b1c702b97",
+        "docs/AGENT_PROTOCOL_ZH.md": "2ac144f2081eab6e3a370d18e0a546205bccbdce581c585fe2f06e9973ecc45e",
+        "src/protocol/check.rs": "e3eeac7b7b7ef11c5666c62eb45d3b3fc8ed6ba4835f17da0b920b84ce0e0a63",
+        "src/protocol/doctor.rs": "feb935cc6fba61f1c899e866b81a0b526ecc0f996d7d0e1f7c090bdf976b3e65",
+        "src/protocol/error.rs": "9996410a72c104e44829fe7f93fd311e628ef6119ffb4195c1ad972a3342307f",
+        "src/protocol/evidence.rs": "648f5faf19c8a282fbc85c3126369141aabe7d71ad174c765b4818858b0d003e",
+        "src/protocol/layout.rs": "c4db86cb497b967f3069a43017a8db590b4951b53ca049a44a50f9c24d901d4b",
+        "src/protocol/mod.rs": "04d61812569e414374a2f429fbfe443ebb1fa8aa5840cd7afe1806a75440d0cf",
+        "src/protocol/workflow.rs": "1ef520af8554c9d0271054fa76d2d4a5ec42271dd5fb7a31c81c345a290f1f16",
+        "src/protocol/workspace.rs": "49cedaa82b4afdbbf7811c67e2facb948c89b1c0a420ecbc6828cd34fd198dd7"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/AGENT_PROTOCOL.md",
+        "docs/AGENT_PROTOCOL_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/API 参考/MCP 服务器接口.md",
+      "imported_from": "zh/content/API 参考/MCP 服务器接口.md",
+      "sources": [
+        "mcp/README.md",
+        "mcp/moonpub-mcp.example.json",
+        "src/bin/moonpub-mcp.rs"
+      ],
+      "source_hashes": {
+        "mcp/README.md": "a249dd7f229821bd0e2d4b556cc8421cf624356aab79aa3c0ca41a862e7cb956",
+        "mcp/moonpub-mcp.example.json": "36ac725337f7dac8d815020782ced12a4d5a5b1216f5b7073ea7e5169c29d41b",
+        "src/bin/moonpub-mcp.rs": "465c7003a717ec84f27d2ed1b48357f4b6da1b1c8771349062339732f1668912"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/API 参考/错误码与异常处理.md",
+      "imported_from": "zh/content/API 参考/错误码与异常处理.md",
+      "sources": [
+        "src/app_publish_commands.rs",
+        "src/bundle.rs",
+        "src/cli.rs",
+        "src/draft.rs",
+        "src/error.rs",
+        "src/evidence.rs",
+        "src/help.rs",
+        "src/main.rs",
+        "src/protocol/error.rs"
+      ],
+      "source_hashes": {
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/protocol/error.rs": "9996410a72c104e44829fe7f93fd311e628ef6119ffb4195c1ad972a3342307f"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/内容创作/AI 辅助写作.md",
+      "imported_from": "zh/content/内容创作/AI 辅助写作.md",
+      "sources": [
+        "docs/COMMANDS_ZH.md",
+        "docs/USER_GUIDE.md",
+        "src/ai.rs",
+        "src/ai_workflow.rs",
+        "src/cli.rs",
+        "src/config.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "docs/USER_GUIDE.md": "ef872f128dc078a0c3fb887e9dedf54deab5261e0f6222dc6b56d0b0b9e7c250",
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/ai_workflow.rs": "55d1f93a1cf892426a43530444bb01d410fab9f0cf1638a6c8fd321c1244f057",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md",
+        "docs/USER_GUIDE.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/内容创作/Markdown 语法扩展.md",
+      "imported_from": "zh/content/内容创作/Markdown 语法扩展.md",
+      "sources": [
+        "src/article.rs",
+        "src/illustrate.rs",
+        "src/markdown.rs",
+        "src/markdown/blocks.rs",
+        "src/markdown/inline.rs",
+        "src/markdown/parser.rs",
+        "src/markdown/plain.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/illustrate.rs": "ea3e2c5f8e5f9640c028ed4d2fb8c9550b9a702d193908b59257d8ece405dc8e",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/markdown/inline.rs": "910b88bb4b48d84bea6ca256c5b52ac5ca442019d24f50e9621692e50ef5d88d",
+        "src/markdown/parser.rs": "a1682e7ebee03bad65b19b059a4420e38eed168f7a0096cd241cd32eb222e657",
+        "src/markdown/plain.rs": "cba4d22d7119f842848bb2cb04dd1f419e8cf21b073a346bfd610abc782cf3fb",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/内容创作/内容创作.md",
+      "imported_from": "zh/content/内容创作/内容创作.md",
+      "sources": [
+        "README_zh.md",
+        "docs/COMMANDS_ZH.md",
+        "src/ai.rs",
+        "src/article.rs",
+        "src/markdown/blocks.rs",
+        "src/quote.rs"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/quote.rs": "a3f24b0bdaf7af7a103e445141db23b3cd8cf9994c276afee715e50b6e156c51"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/内容创作/内容创作命令.md",
+      "imported_from": "zh/content/内容创作/内容创作命令.md",
+      "sources": [
+        "docs/COMMANDS_ZH.md",
+        "src/app_article_commands.rs",
+        "src/cards.rs",
+        "src/cli.rs",
+        "src/memoir.rs",
+        "src/quote.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/cards.rs": "c4ad920437351042c883456962a76183a3f87ebf5f1e0b2a4e1ce5648c2615ee",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/memoir.rs": "65a87180ac3ac66a8d95c7f199280e5f1d10a1c6e76f4fe049a62f2ca84b836b",
+        "src/quote.rs": "a3f24b0bdaf7af7a103e445141db23b3cd8cf9994c276afee715e50b6e156c51"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/内容创作/草稿管理.md",
+      "imported_from": "zh/content/内容创作/草稿管理.md",
+      "sources": [
+        "README_zh.md",
+        "docs/COMMANDS_ZH.md",
+        "src/bundle.rs",
+        "src/draft.rs",
+        "src/push.rs",
+        "src/render.rs",
+        "writing/articles/intro/moonpub-intro.draft.json"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [
+        "writing/articles/intro/moonpub-intro.draft.json"
+      ],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/发布管理/发布管理.md",
+      "imported_from": "zh/content/发布管理/发布管理.md",
+      "sources": [
+        "README.md",
+        "gates.toml",
+        "src/cdp.rs",
+        "src/config.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/wechat.rs",
+        "src/xhs.rs"
+      ],
+      "source_hashes": {
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/发布质量闸门.md",
+      "imported_from": "zh/content/发布管理/发布质量闸门.md",
+      "sources": [
+        "gates.toml",
+        "scripts/check-gates.sh",
+        "src/bin/check-gates.rs",
+        "src/evidence.rs",
+        "src/preflight.rs",
+        "src/release_check.rs"
+      ],
+      "source_hashes": {
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "src/bin/check-gates.rs": "43e56c0ed21a2e1d03cae565a7742201f2a7d3ec3f6d2787f2da01e3dcb9add9",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/release_check.rs": "728bcbe8e5b97587a180312ee02c57b47a4bc659c8b38466631a0d1e054a40de"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/哔哩哔哩集成.md",
+      "imported_from": "zh/content/发布管理/哔哩哔哩集成.md",
+      "sources": [
+        "src/bili/auth.rs",
+        "src/bili/cli.rs",
+        "src/bili/client.rs",
+        "src/bili/image_post.rs",
+        "src/bili/md5.rs",
+        "src/bili/mod.rs",
+        "src/bili/publish.rs",
+        "src/bili/upload.rs",
+        "src/bili/wbi.rs"
+      ],
+      "source_hashes": {
+        "src/bili/auth.rs": "b29fbdaa398d4ab5788bb712c7c5715107b671e75f2574af6118c1d81301a335",
+        "src/bili/cli.rs": "efe0636fe43ae8dbfb609602cf74024c70f6c338af8afe96cf677d9d0929573c",
+        "src/bili/client.rs": "33f32ea90ea282469b40f73e89c47f502841102f4a16a5d606b6e06abd07a7b7",
+        "src/bili/image_post.rs": "0a68d817293138291d90e444186087298fe8859da92eed5ee660edecd057a0a7",
+        "src/bili/md5.rs": "8a51e53ae460204b676cf1246729f69f90106496ac0e9017179d72a771678418",
+        "src/bili/mod.rs": "05c988bc5cc9754a1760b7e64c7811bd779a308b7696b70e7645c0365ea76dbe",
+        "src/bili/publish.rs": "64c3a502759deb5e423e4521edb98c08366ae45d7c0cc31c4c2c2fcdb64f55ee",
+        "src/bili/upload.rs": "8c3c051025b9613dd2963e5f58a59a135509151ee09ffb4833a80b53328f9277",
+        "src/bili/wbi.rs": "f341b94a62c05b35fb0c29bb14ca25e559da935534f75472139574e19420923e"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/小红书发布.md",
+      "imported_from": "zh/content/发布管理/小红书发布.md",
+      "sources": [
+        "docs/XHS_PUBLISH_ZH.md",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/copy_risk.rs",
+        "src/xhs.rs",
+        "src/xhs_ledger.rs",
+        "src/xhs_package.rs"
+      ],
+      "source_hashes": {
+        "docs/XHS_PUBLISH_ZH.md": "f583d8fa69653013bf627f7abe789756b186ee0dbff7218b2ed9355ca4aabde0",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/copy_risk.rs": "c1a3dcd5eeb82262a1cb15cbe6aceb39aa100972e6cc00421f4454af1f2aee4b",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c",
+        "src/xhs_ledger.rs": "81d837ec8ff20cc667e22bff9d8aa5e73af57d277292ba78fd7fe7de54c976b5",
+        "src/xhs_package.rs": "3b52b450097625ba564e706c067bb96f55a55c8a29d7d6a34acab7d998388b68"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/XHS_PUBLISH_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/发布管理/微信公众号发布/微信公众号发布.md",
+      "imported_from": "zh/content/发布管理/微信公众号发布/微信公众号发布.md",
+      "sources": [
+        "docs/BROWSER_AUTOMATION.md",
+        "src/cdp.rs",
+        "src/config.rs",
+        "src/draft.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/push.rs",
+        "src/push_browser.rs",
+        "src/render.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "docs/BROWSER_AUTOMATION.md": "00ad7e7e479a0363f11dacbe77f6b6e48eda2a468ece78ea2a24815fdddfea46",
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/push_browser.rs": "2c48a8b90ae14fc8615389b0050732d3abe438e5dd96ad355483edd9cd4d9d1a",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/BROWSER_AUTOMATION.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/发布管理/微信公众号发布/浏览器自动化路径.md",
+      "imported_from": "zh/content/发布管理/微信公众号发布/浏览器自动化路径.md",
+      "sources": [
+        "src/cdp.rs",
+        "src/publish_steps.rs",
+        "src/push_browser.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/push_browser.rs": "2c48a8b90ae14fc8615389b0050732d3abe438e5dd96ad355483edd9cd4d9d1a",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/微信公众号发布/草稿推送流程.md",
+      "imported_from": "zh/content/发布管理/微信公众号发布/草稿推送流程.md",
+      "sources": [
+        "src/app_publish_commands.rs",
+        "src/draft.rs",
+        "src/publish.rs",
+        "src/wechat.rs",
+        "writing/articles/12-推送.draft.json",
+        "writing/articles/14-配图.draft.json"
+      ],
+      "source_hashes": {
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [
+        "writing/articles/12-推送.draft.json",
+        "writing/articles/14-配图.draft.json"
+      ],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/微信公众号发布/认证配置.md",
+      "imported_from": "zh/content/发布管理/微信公众号发布/认证配置.md",
+      "sources": [
+        "PROGRESS.md",
+        "README_zh.md",
+        "docs/COMMANDS_ZH.md",
+        "docs/ENGINEERING_LESSONS_ZH.md",
+        "src/config.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/push.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "PROGRESS.md": "ffb050ab23d962c90d84af87fe2144609cf5ffb5f783689cb4cb29f0f45b15cf",
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "docs/ENGINEERING_LESSONS_ZH.md": "4ecb9e0cb8c33e96c071d5ce614ee31969b4196975ea61e755d9e171b4accbc8",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md",
+        "docs/ENGINEERING_LESSONS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/发布管理/微信公众号发布/错误处理与重试.md",
+      "imported_from": "zh/content/发布管理/微信公众号发布/错误处理与重试.md",
+      "sources": [
+        "src/http_client.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "src/http_client.rs": "1a550f6f4daa04a4d69459dbef802870c2e154106a9ebd65efed652e8c437f2b",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/发布管理/浏览器自动化.md",
+      "imported_from": "zh/content/发布管理/浏览器自动化.md",
+      "sources": [
+        "docs/BROWSER_AUTOMATION.md",
+        "src/cdp.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/push_browser.rs"
+      ],
+      "source_hashes": {
+        "docs/BROWSER_AUTOMATION.md": "00ad7e7e479a0363f11dacbe77f6b6e48eda2a468ece78ea2a24815fdddfea46",
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/push_browser.rs": "2c48a8b90ae14fc8615389b0050732d3abe438e5dd96ad355483edd9cd4d9d1a"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/BROWSER_AUTOMATION.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/命令行参考/内容创作命令.md",
+      "imported_from": "zh/content/命令行参考/内容创作命令.md",
+      "sources": [
+        "src/ai.rs",
+        "src/app_article_commands.rs",
+        "src/article.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/draft.rs",
+        "src/markdown.rs",
+        "src/quote.rs",
+        "src/render.rs"
+      ],
+      "source_hashes": {
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/quote.rs": "a3f24b0bdaf7af7a103e445141db23b3cd8cf9994c276afee715e50b6e156c51",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/命令行参考/发布管理命令.md",
+      "imported_from": "zh/content/命令行参考/发布管理命令.md",
+      "sources": [
+        "docs/COMMANDS_ZH.md",
+        "src/app_publish_commands.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/draft.rs",
+        "src/error.rs",
+        "src/push.rs",
+        "src/wechat.rs",
+        "src/xhs.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/命令行参考/命令行参考.md",
+      "imported_from": "zh/content/命令行参考/命令行参考.md",
+      "sources": [
+        "docs/COMMANDS_ZH.md",
+        "src/cli.rs",
+        "src/help.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/命令行参考/命令行概览.md",
+      "imported_from": "zh/content/命令行参考/命令行概览.md",
+      "sources": [
+        "src/app.rs",
+        "src/cli.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/命令行参考/基础命令.md",
+      "imported_from": "zh/content/命令行参考/基础命令.md",
+      "sources": [
+        "src/app.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/help.rs",
+        "src/init.rs",
+        "src/main.rs",
+        "src/status.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/init.rs": "4fd7788caae3bca672d2b48cb5528dc28ed65a9f6121220dd9b1f21d2f8e69e2",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/命令行参考/媒体处理命令.md",
+      "imported_from": "zh/content/命令行参考/媒体处理命令.md",
+      "sources": [
+        "README_zh.md",
+        "src/app_article_commands.rs",
+        "src/cards.rs",
+        "src/cli.rs",
+        "src/cover/mod.rs",
+        "src/intake/photos.rs",
+        "src/intake_video.rs",
+        "src/photo_article.rs",
+        "src/xhs_package.rs"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/cards.rs": "c4ad920437351042c883456962a76183a3f87ebf5f1e0b2a4e1ce5648c2615ee",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/cover/mod.rs": "241c427d5e9b16318822f41391fe555d56040f197830b68e51340cd886e8f292",
+        "src/intake/photos.rs": "71ec16af2ebe5344cded77eeb1f822adfe2c6b7782ccee3851d633331d86a6ac",
+        "src/intake_video.rs": "bf4a407ba1ea6e0c8d00647546ccf750e76562f2faa91fed597ee20771785b81",
+        "src/photo_article.rs": "33964431354c63090c6ca4a425a86414155f7627b727abecff05a44e519886eb",
+        "src/xhs_package.rs": "3b52b450097625ba564e706c067bb96f55a55c8a29d7d6a34acab7d998388b68"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/命令行参考/渲染预览命令.md",
+      "imported_from": "zh/content/命令行参考/渲染预览命令.md",
+      "sources": [
+        "src/cdp.rs",
+        "src/cli.rs",
+        "src/layout_audit.rs",
+        "src/preflight.rs",
+        "src/preview.rs",
+        "src/protocol/check.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/layout_audit.rs": "43273dfcb46b19f6f18a31f40ac965b5462b8c2f20057520abef962d045b50d6",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/preview.rs": "7351dd06951f5c1cb5a10d040408b31e24c2dc59974d9930fc767db7caadccca",
+        "src/protocol/check.rs": "e3eeac7b7b7ef11c5666c62eb45d3b3fc8ed6ba4835f17da0b920b84ce0e0a63",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/命令行参考/集成工具命令.md",
+      "imported_from": "zh/content/命令行参考/集成工具命令.md",
+      "sources": [
+        "docs/COMMANDS_ZH.md",
+        "src/app.rs",
+        "src/bundle.rs",
+        "src/cli.rs",
+        "src/evidence.rs",
+        "src/plugin.rs",
+        "src/radar.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/plugin.rs": "b994e138c960eeb826000972903a0b64ceb285607ca3dd8dfd18108ea5e225f9",
+        "src/radar.rs": "a83d46b9847c4bf918699f12767e2cbe9f16c7196de3aae160e948aedb5d0893"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/媒体处理/图片预处理.md",
+      "imported_from": "zh/content/媒体处理/图片预处理.md",
+      "sources": [
+        "src/image_dedup.rs",
+        "src/image_prep.rs",
+        "src/push.rs",
+        "src/push_browser.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "src/image_dedup.rs": "a4af0d93b9711ab900ab40b836779506c69e551a40c93d5de7d324021d7db2b9",
+        "src/image_prep.rs": "0a7c683d1f883d126c9208f6059287895b92e49ac432fa0979b4761bdcc24b83",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/push_browser.rs": "2c48a8b90ae14fc8615389b0050732d3abe438e5dd96ad355483edd9cd4d9d1a",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/媒体处理/媒体处理.md",
+      "imported_from": "zh/content/媒体处理/媒体处理.md",
+      "sources": [
+        "src/cover/ai.rs",
+        "src/cover/capture.rs",
+        "src/cover/gallery.rs",
+        "src/cover/mod.rs",
+        "src/cover/safe_zone.rs",
+        "src/cover/styles.rs",
+        "src/image_prep.rs",
+        "src/intake/photos.rs",
+        "src/intake_video.rs",
+        "src/photo_article.rs"
+      ],
+      "source_hashes": {
+        "src/cover/ai.rs": "fe846a6d9ca12c90c97a1becf53494805a941be5d5cba42efb8221584eadcd25",
+        "src/cover/capture.rs": "c142d794de661fd37c7f8a6e1b74f7ea23c19edf67f483279fe8f438973bcce6",
+        "src/cover/gallery.rs": "af4e8123f23222121ba5b185a0c07be96de9d13ada35778398a0f79415f5f83a",
+        "src/cover/mod.rs": "241c427d5e9b16318822f41391fe555d56040f197830b68e51340cd886e8f292",
+        "src/cover/safe_zone.rs": "e046ef34bc2edcd8d2ce305b67fef4b5b4227a014453a8b61039b2c32f3480b3",
+        "src/cover/styles.rs": "a43df122e77d763f6accb467157e758c15d53936863c543c0b853bb8881afbcc",
+        "src/image_prep.rs": "0a7c683d1f883d126c9208f6059287895b92e49ac432fa0979b4761bdcc24b83",
+        "src/intake/photos.rs": "71ec16af2ebe5344cded77eeb1f822adfe2c6b7782ccee3851d633331d86a6ac",
+        "src/intake_video.rs": "bf4a407ba1ea6e0c8d00647546ccf750e76562f2faa91fed597ee20771785b81",
+        "src/photo_article.rs": "33964431354c63090c6ca4a425a86414155f7627b727abecff05a44e519886eb"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/媒体处理/封面生成.md",
+      "imported_from": "zh/content/媒体处理/封面生成.md",
+      "sources": [
+        "src/app_article_commands.rs",
+        "src/article.rs",
+        "src/config.rs",
+        "src/cover/ai.rs",
+        "src/cover/capture.rs",
+        "src/cover/mod.rs",
+        "src/cover/safe_zone.rs",
+        "src/cover/styles.rs"
+      ],
+      "source_hashes": {
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/cover/ai.rs": "fe846a6d9ca12c90c97a1becf53494805a941be5d5cba42efb8221584eadcd25",
+        "src/cover/capture.rs": "c142d794de661fd37c7f8a6e1b74f7ea23c19edf67f483279fe8f438973bcce6",
+        "src/cover/mod.rs": "241c427d5e9b16318822f41391fe555d56040f197830b68e51340cd886e8f292",
+        "src/cover/safe_zone.rs": "e046ef34bc2edcd8d2ce305b67fef4b5b4227a014453a8b61039b2c32f3480b3",
+        "src/cover/styles.rs": "a43df122e77d763f6accb467157e758c15d53936863c543c0b853bb8881afbcc"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/媒体处理/照片导入.md",
+      "imported_from": "zh/content/媒体处理/照片导入.md",
+      "sources": [
+        "src/image_dedup.rs",
+        "src/image_prep.rs",
+        "src/intaint/photos.rs",
+        "src/intake/photos.rs",
+        "src/photo_article.rs"
+      ],
+      "source_hashes": {
+        "src/image_dedup.rs": "a4af0d93b9711ab900ab40b836779506c69e551a40c93d5de7d324021d7db2b9",
+        "src/image_prep.rs": "0a7c683d1f883d126c9208f6059287895b92e49ac432fa0979b4761bdcc24b83",
+        "src/intake/photos.rs": "71ec16af2ebe5344cded77eeb1f822adfe2c6b7782ccee3851d633331d86a6ac",
+        "src/photo_article.rs": "33964431354c63090c6ca4a425a86414155f7627b727abecff05a44e519886eb"
+      },
+      "missing_sources": [
+        "src/intaint/photos.rs"
+      ],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/媒体处理/视频处理.md",
+      "imported_from": "zh/content/媒体处理/视频处理.md",
+      "sources": [
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/intake_video.rs"
+      ],
+      "source_hashes": {
+        "docs/COMMANDS.md": "a60521f5e85ad16cde0d17addf61dab916f4e41e78a1c4c4178128b82f3d6ab7",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/intake_video.rs": "bf4a407ba1ea6e0c8d00647546ccf750e76562f2faa91fed597ee20771785b81"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/代码质量工具.md",
+      "imported_from": "zh/content/开发者指南/代码质量工具.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        ".gitleaks.toml",
+        ".markdownlint-cli2.yaml",
+        ".rustfmt.toml",
+        "Cargo.toml",
+        "Justfile",
+        "_typos.toml",
+        "deny.toml",
+        "gates.toml",
+        "invariants.toml",
+        "scripts/check-actions.sh",
+        "scripts/check-gates.sh",
+        "scripts/check-invariants.sh",
+        "scripts/lint-docs.sh",
+        "scripts/supply-chain.sh",
+        "scripts/xhs-evidence.sh"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".gitleaks.toml": "4b56dc50bf82c82f884346ab495472cec4b698e4eb5bea19eda581b0c556f2d7",
+        ".markdownlint-cli2.yaml": "d4f8c52974653810fabfa4733af326d86e58f201f5b40cf43911a45783907a6f",
+        ".rustfmt.toml": "0f33596ace1246c53d9033d631be167a1def9cf5b247e2eaa7f1862f1e84c791",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "Justfile": "1bcbf7dd069bb405d34901104c6a59f8096d7e55d83245c363ca342a4dc4be2d",
+        "_typos.toml": "e0dda5eb7f75f2daf4b104d6076246e1d87337297f7623eabe7df1fc295e692e",
+        "deny.toml": "0beda1fb2f9e3898b9f352396433eb35be625071f6a396ef2266c618dd557bad",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "invariants.toml": "9967276b846370d9049b7b5eea3945497906ec27a48b60b9c7fe66ce32f797e6",
+        "scripts/check-actions.sh": "636512faa6df3ad72f3523917ce73cd5afa4256bc42aaf18e04c292ae3f04377",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "scripts/check-invariants.sh": "4cc32b2ee94265b87e4454a56a05c7f5eb20b0d61c59d1bcf0854f4d47ee7348",
+        "scripts/lint-docs.sh": "14cb016400fda360c040495d3bf4eb448e4976a258b49a7d727cc555dc74b950",
+        "scripts/supply-chain.sh": "020284c2b44553e968fd375d88460578194afd6676aa945d8ab9a794e9f55b68",
+        "scripts/xhs-evidence.sh": "96f2940a510e530504179a5de50b4168f6f4a7898e0536ecce879940f5ed6d95"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/开发环境搭建.md",
+      "imported_from": "zh/content/开发者指南/开发环境搭建.md",
+      "sources": [
+        ".cargo/config.toml",
+        ".pre-commit-config.yaml",
+        ".rustfmt.toml",
+        "Cargo.toml",
+        "Justfile",
+        "obsidian-plugin/package.json",
+        "obsidian-plugin/tsconfig.json",
+        "scripts/check-commits.sh",
+        "scripts/install-git-hooks.sh"
+      ],
+      "source_hashes": {
+        ".cargo/config.toml": "34e11f9b2c8426b14a0ac4ec71fadf3a64d2dc2c50140441b5cf287efc4cb58d",
+        ".pre-commit-config.yaml": "f089d1323913e15393ba0ca40be788517f270f94ba0d493fa3ed60046e14065d",
+        ".rustfmt.toml": "0f33596ace1246c53d9033d631be167a1def9cf5b247e2eaa7f1862f1e84c791",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "Justfile": "1bcbf7dd069bb405d34901104c6a59f8096d7e55d83245c363ca342a4dc4be2d",
+        "obsidian-plugin/package.json": "e09b1c6eec49dfa54223f3eb0fc1ea9a2be068e68bcafed05667567d736eea4e",
+        "obsidian-plugin/tsconfig.json": "ff5ef107ff502d55a44abcb90e24649e2c20b9c0b10fdce120212c6f69f37fd8",
+        "scripts/check-commits.sh": "94ddf054f0439a4d44842e9aec7a3cdafbcf0ab1ba95d765138d6665def90283",
+        "scripts/install-git-hooks.sh": "8e717f1d2ac7ebf70f0c66b6f33488d9c9f4ae3afbf8e7cfadcfb52c01af63f7"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/开发者指南.md",
+      "imported_from": "zh/content/开发者指南/开发者指南.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        ".pre-commit-config.yaml",
+        ".rustfmt.toml",
+        "CONTRIBUTING.md",
+        "Cargo.toml",
+        "README.md",
+        "docs/FORMAL_VERIFICATION_ZH.md",
+        "docs/GETTING_STARTED.md",
+        "scripts/coverage.sh",
+        "scripts/install-git-hooks.sh",
+        "scripts/mutants.sh",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/lib.rs",
+        "src/main.rs",
+        "verification/lean/README.md"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".pre-commit-config.yaml": "f089d1323913e15393ba0ca40be788517f270f94ba0d493fa3ed60046e14065d",
+        ".rustfmt.toml": "0f33596ace1246c53d9033d631be167a1def9cf5b247e2eaa7f1862f1e84c791",
+        "CONTRIBUTING.md": "f9a61411d80317231c982d927417a3953e728762ea4ccfd3982b7e1659a0ea85",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "docs/FORMAL_VERIFICATION_ZH.md": "f41acce1c0a5ff2a3b8cde471cb4a4bb6718a552c1873d59fc4b2b3821db608d",
+        "docs/GETTING_STARTED.md": "9e57861d69c0a4522b03fbd982bccb2428e195709fcd4b08ad029539b4e6d3d3",
+        "scripts/coverage.sh": "124d99773b64d7575adb24e2f51ebf84d500c572c13ac62774cace8ab5a9d897",
+        "scripts/install-git-hooks.sh": "8e717f1d2ac7ebf70f0c66b6f33488d9c9f4ae3afbf8e7cfadcfb52c01af63f7",
+        "scripts/mutants.sh": "f04b040f6c5f3e8b8245adfe8a95c0815a73949e43998b30946649d659649d69",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "verification/lean/README.md": "0a37dce05c1271e3ce4a7a9bde12ea650344105441771aab0d2fac3ab0469a97"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/FORMAL_VERIFICATION_ZH.md",
+        "docs/GETTING_STARTED.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/单元测试.md",
+      "imported_from": "zh/content/开发者指南/测试策略/单元测试.md",
+      "sources": [
+        "Cargo.toml",
+        "src/ai.rs",
+        "src/ai_workflow.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/main.rs",
+        "src/markdown.rs",
+        "tests/first_run_contract.rs",
+        "tests/http_policy.rs",
+        "tests/module_boundaries.rs",
+        "tests/readme_commands.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/ai_workflow.rs": "55d1f93a1cf892426a43530444bb01d410fab9f0cf1638a6c8fd321c1244f057",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "tests/first_run_contract.rs": "db1b5f52cca913b4dde8eeccf17d5c325815aebe65a70d3e1a80259c7fb20fd6",
+        "tests/http_policy.rs": "af2fda2af69e122fcc5450dc244ff2d6053047a70270783c2644b7ec4b872514",
+        "tests/module_boundaries.rs": "37132a90481bc610a9f1f5a2e2a40db169e4a2d2f52eafd533af3f5b6e1eb6bd",
+        "tests/readme_commands.rs": "4fdea7957873985043425bde164aa12f46855805dbe6e6361c0e61a764d68288"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/契约测试.md",
+      "imported_from": "zh/content/开发者指南/测试策略/契约测试.md",
+      "sources": [
+        "src/lib.rs",
+        "tests/directive_body_contract.rs",
+        "tests/doc_version_contract.rs",
+        "tests/escape_contract.rs",
+        "tests/evidence_contract.rs",
+        "tests/first_run_contract.rs",
+        "tests/json_error_contract.rs",
+        "tests/render_syntax_contract.rs",
+        "tests/status_contract.rs",
+        "tests/workspace_path_contract.rs"
+      ],
+      "source_hashes": {
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "tests/directive_body_contract.rs": "a78d8784d4d179096f38d06dda5bbe2e0bcef1f113d9ab52712f718de559f5b1",
+        "tests/doc_version_contract.rs": "d6231bbe7650edcc4e82ce7e44f401adf9d6446af53a1d9119a9422b4d8672b5",
+        "tests/escape_contract.rs": "e4485733ca17552c1c0de21bf5a72c69daf7f3caef32e6ed804b698beb103962",
+        "tests/evidence_contract.rs": "aaa2472c8e75a772dc383c7c184a5ec57ef871aa81eab6270c004294eb50d627",
+        "tests/first_run_contract.rs": "db1b5f52cca913b4dde8eeccf17d5c325815aebe65a70d3e1a80259c7fb20fd6",
+        "tests/json_error_contract.rs": "ed3a70b422516b65009666f94bb00d303960cfbc92f83552bd9ad43e44ca1e4a",
+        "tests/render_syntax_contract.rs": "e9939979e6307c0fdfbcb250b79c95f97817aecb80eb653ce04f478751f114ec",
+        "tests/status_contract.rs": "159789237d63ac5ce13b92333cb258278da4dc842b3e390751233b8ae888ebe4",
+        "tests/workspace_path_contract.rs": "42b2fe78bd6c5c194ed7dbc99bd0738a80fba70c139fba8cfdf61a90ea940843"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/属性测试.md",
+      "imported_from": "zh/content/开发者指南/测试策略/属性测试.md",
+      "sources": [
+        "Cargo.toml",
+        "src/html.rs",
+        "src/property_tests.rs",
+        "src/timefmt.rs",
+        "src/wechat.rs",
+        "src/xhs.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/property_tests.rs": "7878e8d3223c100d90d75ecb54796383691a573b29e22db89fca4fa9b82e38c7",
+        "src/timefmt.rs": "0b8d9bb1f25c12ea6aa1dabf116b18b863d39d5205cf579ee86514a6e3566f15",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/形式化验证.md",
+      "imported_from": "zh/content/开发者指南/测试策略/形式化验证.md",
+      "sources": [
+        "docs/FORMAL_VERIFICATION_ZH.md",
+        "src/property_tests.rs",
+        "src/wechat.rs",
+        "verification/lean/BoundDigest.lean",
+        "verification/lean/README.md"
+      ],
+      "source_hashes": {
+        "docs/FORMAL_VERIFICATION_ZH.md": "f41acce1c0a5ff2a3b8cde471cb4a4bb6718a552c1873d59fc4b2b3821db608d",
+        "src/property_tests.rs": "7878e8d3223c100d90d75ecb54796383691a573b29e22db89fca4fa9b82e38c7",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "verification/lean/BoundDigest.lean": "41bf16d90cb0e702a1daed059d1bc2ee3b7f1086df8c1a68edbf23ad575b737d",
+        "verification/lean/README.md": "0a37dce05c1271e3ce4a7a9bde12ea650344105441771aab0d2fac3ab0469a97"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/FORMAL_VERIFICATION_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/测试策略.md",
+      "imported_from": "zh/content/开发者指南/测试策略/测试策略.md",
+      "sources": [
+        ".cargo/config.toml",
+        ".cargo/mutants.toml",
+        "Cargo.toml",
+        "src/property_tests.rs",
+        "tests/directive_body_contract.rs",
+        "tests/doc_version_contract.rs",
+        "tests/escape_contract.rs",
+        "tests/evidence_contract.rs",
+        "tests/first_run_contract.rs",
+        "tests/http_policy.rs",
+        "tests/json_error_contract.rs",
+        "tests/module_boundaries.rs",
+        "tests/readme_commands.rs",
+        "tests/render_syntax_contract.rs",
+        "tests/status_contract.rs"
+      ],
+      "source_hashes": {
+        ".cargo/config.toml": "34e11f9b2c8426b14a0ac4ec71fadf3a64d2dc2c50140441b5cf287efc4cb58d",
+        ".cargo/mutants.toml": "70b071ea2659d3a4e13ff341d86f1b3cb3bbabe362901755dfe26ab448930716",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/property_tests.rs": "7878e8d3223c100d90d75ecb54796383691a573b29e22db89fca4fa9b82e38c7",
+        "tests/directive_body_contract.rs": "a78d8784d4d179096f38d06dda5bbe2e0bcef1f113d9ab52712f718de559f5b1",
+        "tests/doc_version_contract.rs": "d6231bbe7650edcc4e82ce7e44f401adf9d6446af53a1d9119a9422b4d8672b5",
+        "tests/escape_contract.rs": "e4485733ca17552c1c0de21bf5a72c69daf7f3caef32e6ed804b698beb103962",
+        "tests/evidence_contract.rs": "aaa2472c8e75a772dc383c7c184a5ec57ef871aa81eab6270c004294eb50d627",
+        "tests/first_run_contract.rs": "db1b5f52cca913b4dde8eeccf17d5c325815aebe65a70d3e1a80259c7fb20fd6",
+        "tests/http_policy.rs": "af2fda2af69e122fcc5450dc244ff2d6053047a70270783c2644b7ec4b872514",
+        "tests/json_error_contract.rs": "ed3a70b422516b65009666f94bb00d303960cfbc92f83552bd9ad43e44ca1e4a",
+        "tests/module_boundaries.rs": "37132a90481bc610a9f1f5a2e2a40db169e4a2d2f52eafd533af3f5b6e1eb6bd",
+        "tests/readme_commands.rs": "4fdea7957873985043425bde164aa12f46855805dbe6e6361c0e61a764d68288",
+        "tests/render_syntax_contract.rs": "e9939979e6307c0fdfbcb250b79c95f97817aecb80eb653ce04f478751f114ec",
+        "tests/status_contract.rs": "159789237d63ac5ce13b92333cb258278da4dc842b3e390751233b8ae888ebe4"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/测试策略/覆盖率与变异测试.md",
+      "imported_from": "zh/content/开发者指南/测试策略/覆盖率与变异测试.md",
+      "sources": [
+        ".cargo/config.toml",
+        ".cargo/mutants.toml",
+        "docs/TEST_COVERAGE_ZH.md",
+        "gates.toml",
+        "scripts/coverage.sh",
+        "scripts/mutants.sh",
+        "src/copy_risk.rs",
+        "tests/evidence_contract.rs"
+      ],
+      "source_hashes": {
+        ".cargo/config.toml": "34e11f9b2c8426b14a0ac4ec71fadf3a64d2dc2c50140441b5cf287efc4cb58d",
+        ".cargo/mutants.toml": "70b071ea2659d3a4e13ff341d86f1b3cb3bbabe362901755dfe26ab448930716",
+        "docs/TEST_COVERAGE_ZH.md": "2e9c7670ed19076c88489ad24d805cde50c4e98b74734b161b2ef8b2e64b07ec",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "scripts/coverage.sh": "124d99773b64d7575adb24e2f51ebf84d500c572c13ac62774cace8ab5a9d897",
+        "scripts/mutants.sh": "f04b040f6c5f3e8b8245adfe8a95c0815a73949e43998b30946649d659649d69",
+        "src/copy_risk.rs": "c1a3dcd5eeb82262a1cb15cbe6aceb39aa100972e6cc00421f4454af1f2aee4b",
+        "tests/evidence_contract.rs": "aaa2472c8e75a772dc383c7c184a5ec57ef871aa81eab6270c004294eb50d627"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/TEST_COVERAGE_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/调试与故障排查.md",
+      "imported_from": "zh/content/开发者指南/调试与故障排查.md",
+      "sources": [
+        "Cargo.toml",
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/error.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "docs/COMMANDS.md": "a60521f5e85ad16cde0d17addf61dab916f4e41e78a1c4c4178128b82f3d6ab7",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/贡献工作流程.md",
+      "imported_from": "zh/content/开发者指南/贡献工作流程.md",
+      "sources": [
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/workflows/build.yml",
+        ".github/workflows/release.yml",
+        "CONTRIBUTING.md",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/WORKFLOW.md",
+        "gates.toml",
+        "scripts/check-commits.sh",
+        "scripts/check-gates.sh",
+        "scripts/check-invariants.sh",
+        "scripts/install-git-hooks.sh",
+        "scripts/release-pr-check.sh"
+      ],
+      "source_hashes": {
+        ".github/PULL_REQUEST_TEMPLATE.md": "9dec3ecfbf8cd803002de7bb438f2319de9d2bcee36a73c958389fdba49179eb",
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".github/workflows/release.yml": "6a77509aa3da3dc6a0bfc119cdefc1244fc19831322e6faba8114176542f6fa9",
+        "CONTRIBUTING.md": "f9a61411d80317231c982d927417a3953e728762ea4ccfd3982b7e1659a0ea85",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md": "9ae5771ea1a43224de592bf2cb661757b973a4da3637108116c26d902f54fee1",
+        "docs/WORKFLOW.md": "8de6907bc766e2a5c96a4c19e0abafce0a759eb17c19e6ce4c24c095bca01a5c",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "scripts/check-commits.sh": "94ddf054f0439a4d44842e9aec7a3cdafbcf0ab1ba95d765138d6665def90283",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "scripts/check-invariants.sh": "4cc32b2ee94265b87e4454a56a05c7f5eb20b0d61c59d1bcf0854f4d47ee7348",
+        "scripts/install-git-hooks.sh": "8e717f1d2ac7ebf70f0c66b6f33488d9c9f4ae3afbf8e7cfadcfb52c01af63f7",
+        "scripts/release-pr-check.sh": "29d5e7cef32fbbd73493dc8032e6fab36ce06aee5b7b882d39e857c1916150ca"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/WORKFLOW.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/CLI 解析层.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/CLI 解析层.md",
+      "sources": [
+        "src/cli.rs",
+        "src/error.rs",
+        "src/help.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/AI集成模块.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/AI集成模块.md",
+      "sources": [
+        "src/ai.rs",
+        "src/ai_workflow.rs",
+        "src/config.rs",
+        "src/error.rs",
+        "src/http_client.rs"
+      ],
+      "source_hashes": {
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/ai_workflow.rs": "55d1f93a1cf892426a43530444bb01d410fab9f0cf1638a6c8fd321c1244f057",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/http_client.rs": "1a550f6f4daa04a4d69459dbef802870c2e154106a9ebd65efed652e8c437f2b"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/业务逻辑层.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/业务逻辑层.md",
+      "sources": [
+        "src/app.rs",
+        "src/article.rs",
+        "src/bundle.rs",
+        "src/config.rs",
+        "src/draft.rs",
+        "src/lib.rs",
+        "src/preflight.rs",
+        "src/publish.rs",
+        "src/render.rs",
+        "src/status.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/发布工作流模块.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/发布工作流模块.md",
+      "sources": [
+        "README_zh.md",
+        "src/app_publish_commands.rs",
+        "src/config.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/wechat.rs",
+        "src/xhs.rs"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/文章管理模块.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/文章管理模块.md",
+      "sources": [
+        "src/app_article_commands.rs",
+        "src/article.rs",
+        "src/draft.rs",
+        "src/footer.rs",
+        "src/markdown.rs",
+        "src/protocol/mod.rs",
+        "src/provenance.rs",
+        "src/render.rs",
+        "src/status.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/protocol/mod.rs": "04d61812569e414374a2f429fbfe443ebb1fa8aa5840cd7afe1806a75440d0cf",
+        "src/provenance.rs": "5b7adaa17d97ed54d696cd44796e14423b569e682229a5705ee4c3e2f352dcd3",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/渲染引擎模块.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/渲染引擎模块.md",
+      "sources": [
+        "src/footer.rs",
+        "src/html.rs",
+        "src/lib.rs",
+        "src/markdown.rs",
+        "src/markdown/blocks.rs",
+        "src/markdown/inline.rs",
+        "src/markdown/parser.rs",
+        "src/markdown/plain.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a",
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/markdown/inline.rs": "910b88bb4b48d84bea6ca256c5b52ac5ca442019d24f50e9621692e50ef5d88d",
+        "src/markdown/parser.rs": "a1682e7ebee03bad65b19b059a4420e38eed168f7a0096cd241cd32eb222e657",
+        "src/markdown/plain.rs": "cba4d22d7119f842848bb2cb04dd1f419e8cf21b073a346bfd610abc782cf3fb",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/业务逻辑层/配置系统模块.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/业务逻辑层/配置系统模块.md",
+      "sources": [
+        "src/ai.rs",
+        "src/app.rs",
+        "src/app_support.rs",
+        "src/cli.rs",
+        "src/config.rs"
+      ],
+      "source_hashes": {
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_support.rs": "82845b2826bc4b13949535931a4bd29afc71de4fc8925794fddcf47bf583e58c",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/分层架构设计.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/分层架构设计.md",
+      "sources": [
+        "src/app.rs",
+        "src/app_article_commands.rs",
+        "src/app_publish_commands.rs",
+        "src/app_support.rs",
+        "src/cli.rs",
+        "src/error.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/app_support.rs": "82845b2826bc4b13949535931a4bd29afc71de4fc8925794fddcf47bf583e58c",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/基础设施层.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/基础设施层.md",
+      "sources": [
+        "src/error.rs",
+        "src/http_client.rs",
+        "src/json_util.rs",
+        "src/lib.rs",
+        "src/system.rs",
+        "src/url_util.rs"
+      ],
+      "source_hashes": {
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/http_client.rs": "1a550f6f4daa04a4d69459dbef802870c2e154106a9ebd65efed652e8c437f2b",
+        "src/json_util.rs": "6e82c1fbebaa61ca354ffbcebd8bf5f14f76a9f43a7e3a7301c42e4e0db406a0",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/system.rs": "9f50e65e2582e8279d7c7bcc64e6cb2c95084e7e97ebee22c8e6e9f306560558",
+        "src/url_util.rs": "619c1a3df7da4c4aadf640bbc4fafb5b8406cfbbdc27ba14e1ebc17a44df4cfe"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/分层架构设计/应用调度层.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/分层架构设计/应用调度层.md",
+      "sources": [
+        "src/app.rs",
+        "src/app_article_commands.rs",
+        "src/app_draft_follow_up.rs",
+        "src/app_publish_commands.rs",
+        "src/app_support.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/error.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/app_draft_follow_up.rs": "258fbea187aa473897137f2c37953c8542da7a403cb6d22b4d3b963eb9d8cbb6",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/app_support.rs": "82845b2826bc4b13949535931a4bd29afc71de4fc8925794fddcf47bf583e58c",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/数据流与控制流/工作流执行引擎.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/数据流与控制流/工作流执行引擎.md",
+      "sources": [
+        "README.md",
+        "src/ai_workflow.rs",
+        "src/app_publish_commands.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/protocol/workflow.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/ship.rs"
+      ],
+      "source_hashes": {
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "src/ai_workflow.rs": "55d1f93a1cf892426a43530444bb01d410fab9f0cf1638a6c8fd321c1244f057",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/protocol/workflow.rs": "1ef520af8554c9d0271054fa76d2d4a5ec42271dd5fb7a31c81c345a290f1f16",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/ship.rs": "4e06282638b0956f1f419f6de91ad171548cbacdfb187d1da261c9a667659c5f"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/数据流与控制流/数据流与控制流.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/数据流与控制流/数据流与控制流.md",
+      "sources": [
+        "src/app.rs",
+        "src/app_article_commands.rs",
+        "src/app_publish_commands.rs",
+        "src/article.rs",
+        "src/bundle.rs",
+        "src/cli.rs",
+        "src/draft.rs",
+        "src/lib.rs",
+        "src/main.rs",
+        "src/preflight.rs",
+        "src/publish.rs",
+        "src/publish_steps.rs",
+        "src/render.rs",
+        "src/status.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/publish_steps.rs": "c44e239f31cdbf84d5f804c2cd06b2483262cc1414f0a168095211e4f378e8b9",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/数据流与控制流/数据转换管道.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/数据流与控制流/数据转换管道.md",
+      "sources": [
+        "src/article.rs",
+        "src/config.rs",
+        "src/error.rs",
+        "src/html.rs",
+        "src/markdown.rs",
+        "src/markdown/blocks.rs",
+        "src/markdown/inline.rs",
+        "src/markdown/parser.rs",
+        "src/markdown/plain.rs",
+        "src/render.rs"
+      ],
+      "source_hashes": {
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/markdown/inline.rs": "910b88bb4b48d84bea6ca256c5b52ac5ca442019d24f50e9621692e50ef5d88d",
+        "src/markdown/parser.rs": "a1682e7ebee03bad65b19b059a4420e38eed168f7a0096cd241cd32eb222e657",
+        "src/markdown/plain.rs": "cba4d22d7119f842848bb2cb04dd1f419e8cf21b073a346bfd610abc782cf3fb",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/数据流与控制流/文章生命周期管理.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/数据流与控制流/文章生命周期管理.md",
+      "sources": [
+        "src/app_article_commands.rs",
+        "src/app_publish_commands.rs",
+        "src/bundle.rs",
+        "src/draft.rs",
+        "src/push.rs",
+        "src/render.rs",
+        "src/status.rs"
+      ],
+      "source_hashes": {
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/数据流与控制流/错误处理与恢复机制.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/数据流与控制流/错误处理与恢复机制.md",
+      "sources": [
+        "src/error.rs",
+        "src/evidence.rs",
+        "src/health.rs",
+        "src/preflight.rs",
+        "src/protocol/error.rs",
+        "src/publish.rs",
+        "src/push.rs"
+      ],
+      "source_hashes": {
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/protocol/error.rs": "9996410a72c104e44829fe7f93fd311e628ef6119ffb4195c1ad972a3342307f",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/架构概览.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/架构概览.md",
+      "sources": [
+        "Cargo.toml",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/模块依赖关系.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/模块依赖关系.md",
+      "sources": [
+        "src/app.rs",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/export/zola.rs",
+        "src/lib.rs",
+        "src/main.rs",
+        "src/plugin.rs",
+        "src/push.rs",
+        "src/render.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/export/zola.rs": "d735a239a9160f1cc91b18fda86e1bb48af312f03a5cff345cabbb199d139b8c",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/plugin.rs": "b994e138c960eeb826000972903a0b64ceb285607ca3dd8dfd18108ea5e225f9",
+        "src/push.rs": "91a5cdde4c3966119194a9c8fd067d5fdf1658c2f1efb1fcad3bee92db1a2856",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/设计模式应用.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/设计模式应用.md",
+      "sources": [
+        "src/app.rs",
+        "src/cli.rs",
+        "src/main.rs",
+        "src/publish.rs",
+        "src/render.rs",
+        "src/theme.rs",
+        "src/wechat.rs",
+        "src/xhs.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6",
+        "src/xhs.rs": "4b57dbfa94f92beee9b54359de3136e1b0a7ef8f04eec53a96efe8fe5dcf961c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/开发者指南/项目架构设计/项目架构设计.md",
+      "imported_from": "zh/content/开发者指南/项目架构设计/项目架构设计.md",
+      "sources": [
+        "Cargo.toml",
+        "src/app.rs",
+        "src/app_article_commands.rs",
+        "src/app_publish_commands.rs",
+        "src/cli.rs",
+        "src/error.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/app_publish_commands.rs": "5de2c3f3c3e5d84dd4fb0402e2946bf77e6adf845ca1794994c9885e663a33af",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/快速开始.md",
+      "imported_from": "zh/content/快速开始.md",
+      "sources": [
+        "Cargo.toml",
+        "README.md",
+        "docs/COMMANDS_ZH.md",
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md",
+        "docs/GETTING_STARTED.md",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/USER_ONBOARDING_ZH.md",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/intake.rs",
+        "src/publish.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md": "004e74591bb99a53bb5723688238e893b5a3056c9099057aa0e5576118c49ba3",
+        "docs/GETTING_STARTED.md": "9e57861d69c0a4522b03fbd982bccb2428e195709fcd4b08ad029539b4e6d3d3",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md": "9ae5771ea1a43224de592bf2cb661757b973a4da3637108116c26d902f54fee1",
+        "docs/USER_ONBOARDING_ZH.md": "9e10a2f4da706d17adeb88bc71799c14c3ff0c28ea7883bb1f5e5573dbd7f1c2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/intake.rs": "26541dc9e82f72bbf165fc485df4f331d95b2a83b4298dd82a5d74eee6308e43",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md",
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md",
+        "docs/GETTING_STARTED.md",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/USER_ONBOARDING_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/插件开发/MCP 服务器开发.md",
+      "imported_from": "zh/content/插件开发/MCP 服务器开发.md",
+      "sources": [
+        "mcp/README.md",
+        "mcp/moonpub-mcp.example.json",
+        "src/bin/moonpub-mcp.rs"
+      ],
+      "source_hashes": {
+        "mcp/README.md": "a249dd7f229821bd0e2d4b556cc8421cf624356aab79aa3c0ca41a862e7cb956",
+        "mcp/moonpub-mcp.example.json": "36ac725337f7dac8d815020782ced12a4d5a5b1216f5b7073ea7e5169c29d41b",
+        "src/bin/moonpub-mcp.rs": "465c7003a717ec84f27d2ed1b48357f4b6da1b1c8771349062339732f1668912"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/插件开发/Obsidian 插件开发.md",
+      "imported_from": "zh/content/插件开发/Obsidian 插件开发.md",
+      "sources": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md",
+        "obsidian-plugin/main.ts",
+        "obsidian-plugin/manifest.json",
+        "obsidian-plugin/package.json",
+        "obsidian-plugin/styles.css",
+        "obsidian-plugin/workflow-ui.ts"
+      ],
+      "source_hashes": {
+        "docs/PLUGIN_ARCHITECTURE_ZH.md": "be4d762d9958b8fbea1bedd331208a00ef769978777fd0b6d0201484a5474fa5",
+        "obsidian-plugin/main.ts": "38275317efddcdd71481ef651f075ec53b5f351434df3eaf4150445a2b10fa6a",
+        "obsidian-plugin/manifest.json": "b95e0d593a1e9e414743c3e1dc84eb786db213bcc1d3a5fd8e9db6f12b7d47b8",
+        "obsidian-plugin/package.json": "e09b1c6eec49dfa54223f3eb0fc1ea9a2be068e68bcafed05667567d736eea4e",
+        "obsidian-plugin/styles.css": "3c760195860446837259b4c50d5d84a221222cd94085b4025cef1867af8fb32d",
+        "obsidian-plugin/workflow-ui.ts": "77970eca90440067d2d8d889a23aff1d368881b0a0b1e097f38817adfd4da0ac"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/插件开发/插件开发.md",
+      "imported_from": "zh/content/插件开发/插件开发.md",
+      "sources": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md",
+        "mcp/README.md",
+        "mcp/server.py",
+        "mcp/test_server.py",
+        "obsidian-plugin/main.ts",
+        "obsidian-plugin/package.json",
+        "obsidian-plugin/workflow-ui.ts",
+        "src/cli.rs",
+        "src/plugin.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "docs/PLUGIN_ARCHITECTURE_ZH.md": "be4d762d9958b8fbea1bedd331208a00ef769978777fd0b6d0201484a5474fa5",
+        "mcp/README.md": "a249dd7f229821bd0e2d4b556cc8421cf624356aab79aa3c0ca41a862e7cb956",
+        "obsidian-plugin/main.ts": "38275317efddcdd71481ef651f075ec53b5f351434df3eaf4150445a2b10fa6a",
+        "obsidian-plugin/package.json": "e09b1c6eec49dfa54223f3eb0fc1ea9a2be068e68bcafed05667567d736eea4e",
+        "obsidian-plugin/workflow-ui.ts": "77970eca90440067d2d8d889a23aff1d368881b0a0b1e097f38817adfd4da0ac",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/plugin.rs": "b994e138c960eeb826000972903a0b64ceb285607ca3dd8dfd18108ea5e225f9",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [
+        "mcp/server.py",
+        "mcp/test_server.py"
+      ],
+      "docs_overlap": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/插件开发/插件架构设计.md",
+      "imported_from": "zh/content/插件开发/插件架构设计.md",
+      "sources": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md",
+        "src/export/mod.rs",
+        "src/export/zola.rs",
+        "src/plugin.rs",
+        "src/publish.rs"
+      ],
+      "source_hashes": {
+        "docs/PLUGIN_ARCHITECTURE_ZH.md": "be4d762d9958b8fbea1bedd331208a00ef769978777fd0b6d0201484a5474fa5",
+        "src/export/mod.rs": "d49a6a7dfaf50fb0705e279608d6be56551ebd4836f36dc03af3cb4b52b63969",
+        "src/export/zola.rs": "d735a239a9160f1cc91b18fda86e1bb48af312f03a5cff345cabbb199d139b8c",
+        "src/plugin.rs": "b994e138c960eeb826000972903a0b64ceb285607ca3dd8dfd18108ea5e225f9",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/PLUGIN_ARCHITECTURE_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/插件开发/插件测试与调试.md",
+      "imported_from": "zh/content/插件开发/插件测试与调试.md",
+      "sources": [
+        "Cargo.toml",
+        "src/plugin.rs",
+        "tests/directive_body_contract.rs",
+        "tests/doc_version_contract.rs",
+        "tests/escape_contract.rs",
+        "tests/evidence_contract.rs",
+        "tests/http_policy.rs",
+        "tests/json_error_contract.rs",
+        "tests/module_boundaries.rs",
+        "tests/readme_commands.rs",
+        "tests/render_syntax_contract.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/plugin.rs": "b994e138c960eeb826000972903a0b64ceb285607ca3dd8dfd18108ea5e225f9",
+        "tests/directive_body_contract.rs": "a78d8784d4d179096f38d06dda5bbe2e0bcef1f113d9ab52712f718de559f5b1",
+        "tests/doc_version_contract.rs": "d6231bbe7650edcc4e82ce7e44f401adf9d6446af53a1d9119a9422b4d8672b5",
+        "tests/escape_contract.rs": "e4485733ca17552c1c0de21bf5a72c69daf7f3caef32e6ed804b698beb103962",
+        "tests/evidence_contract.rs": "aaa2472c8e75a772dc383c7c184a5ec57ef871aa81eab6270c004294eb50d627",
+        "tests/http_policy.rs": "af2fda2af69e122fcc5450dc244ff2d6053047a70270783c2644b7ec4b872514",
+        "tests/json_error_contract.rs": "ed3a70b422516b65009666f94bb00d303960cfbc92f83552bd9ad43e44ca1e4a",
+        "tests/module_boundaries.rs": "37132a90481bc610a9f1f5a2e2a40db169e4a2d2f52eafd533af3f5b6e1eb6bd",
+        "tests/readme_commands.rs": "4fdea7957873985043425bde164aa12f46855805dbe6e6361c0e61a764d68288",
+        "tests/render_syntax_contract.rs": "e9939979e6307c0fdfbcb250b79c95f97817aecb80eb653ce04f478751f114ec"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/主题系统.md",
+      "imported_from": "zh/content/核心概念/主题系统.md",
+      "sources": [
+        "src/markdown/blocks.rs",
+        "src/markdown/inline.rs",
+        "src/markdown/parser.rs",
+        "src/markdown/plain.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/markdown/inline.rs": "910b88bb4b48d84bea6ca256c5b52ac5ca442019d24f50e9621692e50ef5d88d",
+        "src/markdown/parser.rs": "a1682e7ebee03bad65b19b059a4420e38eed168f7a0096cd241cd32eb222e657",
+        "src/markdown/plain.rs": "cba4d22d7119f842848bb2cb04dd1f419e8cf21b073a346bfd610abc782cf3fb",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/工作区结构.md",
+      "imported_from": "zh/content/核心概念/工作区结构.md",
+      "sources": [
+        "README.md",
+        "src/app_article_commands.rs",
+        "src/article.rs",
+        "src/config.rs",
+        "src/init.rs",
+        "src/publish.rs",
+        "src/status.rs",
+        "writing/README.md"
+      ],
+      "source_hashes": {
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/init.rs": "4fd7788caae3bca672d2b48cb5528dc28ed65a9f6121220dd9b1f21d2f8e69e2",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2",
+        "writing/README.md": "ef5d4d52ada8222c43ac2b1de858b8c9e3cdb8b66b1f249601298a5893e51374"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/文章模型与 Frontmatter.md",
+      "imported_from": "zh/content/核心概念/文章模型与 Frontmatter.md",
+      "sources": [
+        "README.md",
+        "src/article.rs"
+      ],
+      "source_hashes": {
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/核心概念.md",
+      "imported_from": "zh/content/核心概念/核心概念.md",
+      "sources": [
+        "src/article.rs",
+        "src/config.rs",
+        "src/draft.rs",
+        "src/lib.rs",
+        "src/markdown/blocks.rs",
+        "src/publish.rs",
+        "src/render.rs",
+        "src/status.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/草稿 JSON 格式.md",
+      "imported_from": "zh/content/核心概念/草稿 JSON 格式.md",
+      "sources": [
+        "src/app_draft_follow_up.rs",
+        "src/bundle.rs",
+        "src/draft.rs",
+        "src/error.rs",
+        "src/help.rs",
+        "src/render.rs",
+        "writing/articles/01-第一个提交4967行.draft.json",
+        "writing/articles/intro/moonpub-intro.draft.json"
+      ],
+      "source_hashes": {
+        "src/app_draft_follow_up.rs": "258fbea187aa473897137f2c37953c8542da7a403cb6d22b4d3b963eb9d8cbb6",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/draft.rs": "2ef4b4fb034c121087661b43e70d5baf69e6f470e0407e1583f8b42d5e0aefa5",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [
+        "writing/articles/01-第一个提交4967行.draft.json",
+        "writing/articles/intro/moonpub-intro.draft.json"
+      ],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/核心概念/配置系统.md",
+      "imported_from": "zh/content/核心概念/配置系统.md",
+      "sources": [
+        "src/cli.rs",
+        "src/config.rs",
+        "src/init.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/init.rs": "4fd7788caae3bca672d2b48cb5528dc28ed65a9f6121220dd9b1f21d2f8e69e2",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/渲染与预览/主题系统.md",
+      "imported_from": "zh/content/渲染与预览/主题系统.md",
+      "sources": [
+        "README_zh.md",
+        "docs/ARCHITECTURE_BOUNDARIES_ZH.md",
+        "docs/COMMANDS_ZH.md",
+        "src/config.rs",
+        "src/cover/mod.rs",
+        "src/footer.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/ARCHITECTURE_BOUNDARIES_ZH.md": "799aefb422e40b7dbf5db23c9e3cc82bc64b8e11cc4255dc488041ab5768825a",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/cover/mod.rs": "241c427d5e9b16318822f41391fe555d56040f197830b68e51340cd886e8f292",
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/ARCHITECTURE_BOUNDARIES_ZH.md",
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/渲染与预览/去 AI 化管道.md",
+      "imported_from": "zh/content/渲染与预览/去 AI 化管道.md",
+      "sources": [
+        "src/app_article_commands.rs",
+        "src/config.rs",
+        "src/humanize.rs"
+      ],
+      "source_hashes": {
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/humanize.rs": "11250d9d1ebf6e74d0cbc3d81da23ecfaba2ca3cde20c4e3d038ea4553bcd89e"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/渲染与预览/渲染与预览.md",
+      "imported_from": "zh/content/渲染与预览/渲染与预览.md",
+      "sources": [
+        "src/html.rs",
+        "src/humanize.rs",
+        "src/markdown.rs",
+        "src/markdown/blocks.rs",
+        "src/markdown/inline.rs",
+        "src/markdown/parser.rs",
+        "src/markdown/plain.rs",
+        "src/preview.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/humanize.rs": "11250d9d1ebf6e74d0cbc3d81da23ecfaba2ca3cde20c4e3d038ea4553bcd89e",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/markdown/blocks.rs": "98dcf8d32f82346c48dc9801edf175cf0c5e5a4e3eb0ea8818a347bc88560a2c",
+        "src/markdown/inline.rs": "910b88bb4b48d84bea6ca256c5b52ac5ca442019d24f50e9621692e50ef5d88d",
+        "src/markdown/parser.rs": "a1682e7ebee03bad65b19b059a4420e38eed168f7a0096cd241cd32eb222e657",
+        "src/markdown/plain.rs": "cba4d22d7119f842848bb2cb04dd1f419e8cf21b073a346bfd610abc782cf3fb",
+        "src/preview.rs": "7351dd06951f5c1cb5a10d040408b31e24c2dc59974d9930fc767db7caadccca",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/渲染与预览/渲染引擎核心.md",
+      "imported_from": "zh/content/渲染与预览/渲染引擎核心.md",
+      "sources": [
+        "src/html.rs",
+        "src/markdown.rs",
+        "src/provenance.rs",
+        "src/render.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/markdown.rs": "0244e8f7baef2592802d79af57a386228c75c138724abdfe0e85b782b82cd313",
+        "src/provenance.rs": "5b7adaa17d97ed54d696cd44796e14423b569e682229a5705ee4c3e2f352dcd3",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/渲染与预览/预览功能.md",
+      "imported_from": "zh/content/渲染与预览/预览功能.md",
+      "sources": [
+        "src/app.rs",
+        "src/app_article_commands.rs",
+        "src/cli.rs",
+        "src/preview.rs",
+        "src/render.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/app_article_commands.rs": "8c0c50ec39fde848ffe8a399eb0df23a66325dcd6fbb5c1b2c2c310dbe4b467e",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/preview.rs": "7351dd06951f5c1cb5a10d040408b31e24c2dc59974d9930fc767db7caadccca",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/质量保证/健康检查.md",
+      "imported_from": "zh/content/质量保证/健康检查.md",
+      "sources": [
+        "docs/HEALTH_CHECK_ZH.md",
+        "src/app.rs",
+        "src/cdp.rs",
+        "src/cli.rs",
+        "src/health.rs",
+        "src/help.rs",
+        "src/main.rs",
+        "src/protocol/doctor.rs",
+        "src/publish.rs"
+      ],
+      "source_hashes": {
+        "docs/HEALTH_CHECK_ZH.md": "38d9ad9b2f5ab1096b4d0850570c0b7af088bc6d8e3c5b9f9a6852b47e71b461",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/protocol/doctor.rs": "feb935cc6fba61f1c899e866b81a0b526ecc0f996d7d0e1f7c090bdf976b3e65",
+        "src/publish.rs": "6df867e5df24ec6d27b803802c6cc4e697be35fe0ad4c9be6ee46277620096c7"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/HEALTH_CHECK_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/质量保证/发布闸门.md",
+      "imported_from": "zh/content/质量保证/发布闸门.md",
+      "sources": [
+        "docs/RELEASE_GATE_v0.4.4_ZH.md",
+        "gates.toml",
+        "scripts/check-gates.sh",
+        "src/bin/check-gates.rs",
+        "src/release_check.rs"
+      ],
+      "source_hashes": {
+        "docs/RELEASE_GATE_v0.4.4_ZH.md": "ce5b0b52c992795d1193a715a50afa596f66ebf7da0c0523837e7f5b96b48029",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "src/bin/check-gates.rs": "43e56c0ed21a2e1d03cae565a7742201f2a7d3ec3f6d2787f2da01e3dcb9add9",
+        "src/release_check.rs": "728bcbe8e5b97587a180312ee02c57b47a4bc659c8b38466631a0d1e054a40de"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/RELEASE_GATE_v0.4.4_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/质量保证/布局审计.md",
+      "imported_from": "zh/content/质量保证/布局审计.md",
+      "sources": [
+        "src/html.rs",
+        "src/layout_audit.rs",
+        "src/preflight.rs",
+        "src/render.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "src/html.rs": "576389bd48692610f18fc5d4ce3d18ff27a5b88a8a0185f720d5ba735d193626",
+        "src/layout_audit.rs": "43273dfcb46b19f6f18a31f40ac965b5462b8c2f20057520abef962d045b50d6",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/render.rs": "d21af222d7ad0869bd16af5e7ae7564092b66ca9fba1a503cec1824939816484",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/质量保证/测试策略.md",
+      "imported_from": "zh/content/质量保证/测试策略.md",
+      "sources": [
+        ".cargo/config.toml",
+        ".cargo/mutants.toml",
+        ".github/workflows/build.yml",
+        ".github/workflows/mutants.yml",
+        "Cargo.toml",
+        "docs/TEST_COVERAGE_ZH.md",
+        "scripts/coverage.sh",
+        "scripts/mutants.sh"
+      ],
+      "source_hashes": {
+        ".cargo/config.toml": "34e11f9b2c8426b14a0ac4ec71fadf3a64d2dc2c50140441b5cf287efc4cb58d",
+        ".cargo/mutants.toml": "70b071ea2659d3a4e13ff341d86f1b3cb3bbabe362901755dfe26ab448930716",
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".github/workflows/mutants.yml": "528d5d1e1004ca260944a022751beff8bc25cc68cfa93e405c0e08435eb86090",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "docs/TEST_COVERAGE_ZH.md": "2e9c7670ed19076c88489ad24d805cde50c4e98b74734b161b2ef8b2e64b07ec",
+        "scripts/coverage.sh": "124d99773b64d7575adb24e2f51ebf84d500c572c13ac62774cace8ab5a9d897",
+        "scripts/mutants.sh": "f04b040f6c5f3e8b8245adfe8a95c0815a73949e43998b30946649d659649d69"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/TEST_COVERAGE_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/质量保证/证据收集.md",
+      "imported_from": "zh/content/质量保证/证据收集.md",
+      "sources": [
+        "docs/first-run-evidence/README.md",
+        "evidence.json",
+        "scripts/evidence.sh",
+        "src/app.rs",
+        "src/cli.rs",
+        "src/evidence.rs",
+        "src/help.rs",
+        "src/protocol/evidence.rs",
+        "tests/evidence_contract.rs"
+      ],
+      "source_hashes": {
+        "docs/first-run-evidence/README.md": "fb028404008af04aa620ea6884db8eeb825928c101766a2eeb74568a7710a6d8",
+        "evidence.json": "9b5b398993728f0b20094f836f1155550baea89f04a91fb7ace4671d9101bf41",
+        "scripts/evidence.sh": "ec3a6b6915e0d173b446d545b008d6bfc1cdbe44d6c783340d2259f961559485",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/help.rs": "5b9bed4102ca9f320213ecee722ea8067cfdd2ea173fa1de9afdab56a6e6267f",
+        "src/protocol/evidence.rs": "648f5faf19c8a282fbc85c3126369141aabe7d71ad174c765b4818858b0d003e",
+        "tests/evidence_contract.rs": "aaa2472c8e75a772dc383c7c184a5ec57ef871aa81eab6270c004294eb50d627"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/first-run-evidence/README.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/质量保证/质量保证.md",
+      "imported_from": "zh/content/质量保证/质量保证.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        "Cargo.toml",
+        "gates.toml",
+        "invariants.toml",
+        "scripts/check-gates.sh",
+        "scripts/check-invariants.sh",
+        "scripts/mutants.sh",
+        "src/evidence.rs",
+        "src/health.rs",
+        "src/layout_audit.rs",
+        "src/preflight.rs",
+        "src/release_check.rs"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "invariants.toml": "9967276b846370d9049b7b5eea3945497906ec27a48b60b9c7fe66ce32f797e6",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "scripts/check-invariants.sh": "4cc32b2ee94265b87e4454a56a05c7f5eb20b0d61c59d1bcf0854f4d47ee7348",
+        "scripts/mutants.sh": "f04b040f6c5f3e8b8245adfe8a95c0815a73949e43998b30946649d659649d69",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/layout_audit.rs": "43273dfcb46b19f6f18a31f40ac965b5462b8c2f20057520abef962d045b50d6",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/release_check.rs": "728bcbe8e5b97587a180312ee02c57b47a4bc659c8b38466631a0d1e054a40de"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/质量保证/预检系统.md",
+      "imported_from": "zh/content/质量保证/预检系统.md",
+      "sources": [
+        "src/article.rs",
+        "src/bundle.rs",
+        "src/copy_risk.rs",
+        "src/cover/mod.rs",
+        "src/layout_audit.rs",
+        "src/preflight.rs",
+        "src/provenance.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "src/article.rs": "61939aec2ca08db7abfd950d0f83702625407b45ce231b424ef5144e21483644",
+        "src/bundle.rs": "c26921b1ebf0a612145ad22087d960d5de9e7be0dad9495e97a1350ac6fb17dd",
+        "src/copy_risk.rs": "c1a3dcd5eeb82262a1cb15cbe6aceb39aa100972e6cc00421f4454af1f2aee4b",
+        "src/cover/mod.rs": "241c427d5e9b16318822f41391fe555d56040f197830b68e51340cd886e8f292",
+        "src/layout_audit.rs": "43273dfcb46b19f6f18a31f40ac965b5462b8c2f20057520abef962d045b50d6",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/provenance.rs": "5b7adaa17d97ed54d696cd44796e14423b569e682229a5705ee4c3e2f352dcd3",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/部署与运维/CI_CD 流水线.md",
+      "imported_from": "zh/content/部署与运维/CI_CD 流水线.md",
+      "sources": [
+        ".github/workflows/audit.yml",
+        ".github/workflows/build.yml",
+        ".github/workflows/daily-health.yml",
+        ".github/workflows/mutants.yml",
+        ".github/workflows/release-please.yml",
+        ".github/workflows/release.yml",
+        "Cargo.toml",
+        "scripts/check-actions.sh",
+        "scripts/check-gates.sh",
+        "scripts/check-invariants.sh",
+        "scripts/coverage.sh",
+        "scripts/mutants.sh",
+        "scripts/supply-chain.sh"
+      ],
+      "source_hashes": {
+        ".github/workflows/audit.yml": "ec7f664fee5d50de0bc109faaeeecce3543236e2fe98402a471c4c7568efd20a",
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".github/workflows/daily-health.yml": "2ed9ac1ae163be8aa3e3c473a5806600d987e0afced04dd4d823444a16ed67b2",
+        ".github/workflows/mutants.yml": "528d5d1e1004ca260944a022751beff8bc25cc68cfa93e405c0e08435eb86090",
+        ".github/workflows/release-please.yml": "ff420ba44bf37057e7e5f687b3bb9f7d60b888f12589b3cd3cdee91069215934",
+        ".github/workflows/release.yml": "6a77509aa3da3dc6a0bfc119cdefc1244fc19831322e6faba8114176542f6fa9",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "scripts/check-actions.sh": "636512faa6df3ad72f3523917ce73cd5afa4256bc42aaf18e04c292ae3f04377",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "scripts/check-invariants.sh": "4cc32b2ee94265b87e4454a56a05c7f5eb20b0d61c59d1bcf0854f4d47ee7348",
+        "scripts/coverage.sh": "124d99773b64d7575adb24e2f51ebf84d500c572c13ac62774cace8ab5a9d897",
+        "scripts/mutants.sh": "f04b040f6c5f3e8b8245adfe8a95c0815a73949e43998b30946649d659649d69",
+        "scripts/supply-chain.sh": "020284c2b44553e968fd375d88460578194afd6676aa945d8ab9a794e9f55b68"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/部署与运维/Docker 容器化部署.md",
+      "imported_from": "zh/content/部署与运维/Docker 容器化部署.md",
+      "sources": [
+        ".dockerignore",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "Dockerfile",
+        "README_zh.md"
+      ],
+      "source_hashes": {
+        ".dockerignore": "238eea3953c62bab434156ff3a27b366dad8ff716a206ae1e4275c4b183a52a9",
+        "AGENTS.md": "c6a166f4b907de5faf01442d2cad333adf6007861a3060947b7d7e87f0bb6485",
+        "CLAUDE.md": "be24aea5afb371f567dce8d1da496d419383d1794db9aa556c3e0579237efd57",
+        "Dockerfile": "35876e95eae628224e87df34ab0fd1e6ad4fe037a2b99b4481483106af8269e8",
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/部署与运维/Windows 平台部署.md",
+      "imported_from": "zh/content/部署与运维/Windows 平台部署.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        ".github/workflows/release.yml",
+        "Cargo.toml",
+        "README_zh.md",
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md",
+        "src/cdp.rs"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".github/workflows/release.yml": "6a77509aa3da3dc6a0bfc119cdefc1244fc19831322e6faba8114176542f6fa9",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md": "28df671559389978681251254c57971fb3e66bd8a979cb713567bf90babb1a2a",
+        "src/cdp.rs": "5746f0df925db7920dae237bd9de79a84518da302908cb63518c8394380abf8e"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/部署与运维/故障排查与常见问题.md",
+      "imported_from": "zh/content/部署与运维/故障排查与常见问题.md",
+      "sources": [
+        "Cargo.toml",
+        "src/config.rs",
+        "src/error.rs",
+        "src/health.rs",
+        "src/main.rs",
+        "src/preflight.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/部署与运维/监控与日志.md",
+      "imported_from": "zh/content/部署与运维/监控与日志.md",
+      "sources": [
+        "Cargo.toml",
+        "gates.toml",
+        "invariants.toml",
+        "src/app.rs",
+        "src/config.rs",
+        "src/evidence.rs",
+        "src/health.rs",
+        "src/main.rs",
+        "src/status.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "gates.toml": "8629beb3886276d792f135e934449d8a299c680a1c83ef698bf9ea230d4bfe0f",
+        "invariants.toml": "9967276b846370d9049b7b5eea3945497906ec27a48b60b9c7fe66ce32f797e6",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/evidence.rs": "23d2c7219320de2774d04bb910b14e9d2276713246fa9983f81e119bed8d744f",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5",
+        "src/status.rs": "2756945dfd65d53eb7f42e03ef23b293ee8764189b0dc3412d0603eb76dcd2d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/部署与运维/部署与运维.md",
+      "imported_from": "zh/content/部署与运维/部署与运维.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        ".github/workflows/release.yml",
+        "Cargo.toml",
+        "Dockerfile",
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md",
+        "scripts/check-actions.sh",
+        "scripts/check-gates.sh",
+        "scripts/coverage.sh",
+        "scripts/evidence.sh",
+        "scripts/journal.sh",
+        "scripts/release-pr-check.sh",
+        "scripts/supply-chain.sh"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        ".github/workflows/release.yml": "6a77509aa3da3dc6a0bfc119cdefc1244fc19831322e6faba8114176542f6fa9",
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "Dockerfile": "35876e95eae628224e87df34ab0fd1e6ad4fe037a2b99b4481483106af8269e8",
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md": "28df671559389978681251254c57971fb3e66bd8a979cb713567bf90babb1a2a",
+        "scripts/check-actions.sh": "636512faa6df3ad72f3523917ce73cd5afa4256bc42aaf18e04c292ae3f04377",
+        "scripts/check-gates.sh": "cf87f25b18c3f5064fb1c62bd0f1f0eb5e9cb12d885426a8c2f85f22b64e602c",
+        "scripts/coverage.sh": "124d99773b64d7575adb24e2f51ebf84d500c572c13ac62774cace8ab5a9d897",
+        "scripts/evidence.sh": "ec3a6b6915e0d173b446d545b008d6bfc1cdbe44d6c783340d2259f961559485",
+        "scripts/journal.sh": "7cb803d13cdea13285806000c0c023d5043e471484915bf131c7f9314a487842",
+        "scripts/release-pr-check.sh": "29d5e7cef32fbbd73493dc8032e6fab36ce06aee5b7b882d39e857c1916150ca",
+        "scripts/supply-chain.sh": "020284c2b44553e968fd375d88460578194afd6676aa945d8ab9a794e9f55b68"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/WINDOWS_SMOKE_CHECKLIST_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/配置管理/AI 服务配置.md",
+      "imported_from": "zh/content/配置管理/AI 服务配置.md",
+      "sources": [
+        "CLAUDE.md",
+        "README_zh.md",
+        "docs/COMMANDS_ZH.md",
+        "docs/USER_GUIDE.md",
+        "src/ai.rs",
+        "src/ai_workflow.rs",
+        "src/config.rs"
+      ],
+      "source_hashes": {
+        "CLAUDE.md": "be24aea5afb371f567dce8d1da496d419383d1794db9aa556c3e0579237efd57",
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "docs/USER_GUIDE.md": "ef872f128dc078a0c3fb887e9dedf54deab5261e0f6222dc6b56d0b0b9e7c250",
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/ai_workflow.rs": "55d1f93a1cf892426a43530444bb01d410fab9f0cf1638a6c8fd321c1244f057",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md",
+        "docs/USER_GUIDE.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/配置管理/主题与品牌配置.md",
+      "imported_from": "zh/content/配置管理/主题与品牌配置.md",
+      "sources": [
+        "src/config.rs",
+        "src/cover/styles.rs",
+        "src/footer.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/cover/styles.rs": "a43df122e77d763f6accb467157e758c15d53936863c543c0b853bb8881afbcc",
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/配置管理/微信公众号认证配置.md",
+      "imported_from": "zh/content/配置管理/微信公众号认证配置.md",
+      "sources": [
+        "README_zh.md",
+        "docs/COMMANDS_ZH.md",
+        "src/config.rs",
+        "src/push_browser.rs",
+        "src/wechat.rs"
+      ],
+      "source_hashes": {
+        "README_zh.md": "82c901e971157245ba0f22216060f7d0546dd71aaf3d310851698181f767cc2c",
+        "docs/COMMANDS_ZH.md": "720c3b491f8e8134fcf2c45b2b39163e6c061c5028260778f3a730e55017ee90",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/push_browser.rs": "2c48a8b90ae14fc8615389b0050732d3abe438e5dd96ad355483edd9cd4d9d1a",
+        "src/wechat.rs": "ef713ec20cc4b0dc523c07690651453bbe1e8cc283916de0c100b770473461a6"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/COMMANDS_ZH.md"
+      ]
+    },
+    {
+      "path": "docs/wiki/配置管理/环境变量配置.md",
+      "imported_from": "zh/content/配置管理/环境变量配置.md",
+      "sources": [
+        "Dockerfile",
+        "src/ai.rs",
+        "src/app.rs",
+        "src/config.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "Dockerfile": "35876e95eae628224e87df34ab0fd1e6ad4fe037a2b99b4481483106af8269e8",
+        "src/ai.rs": "f145ad743fb4ac7d21600f73bd35b2d087de9971a905afb54e31ebbf848e24de",
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/配置管理/配置文件详解.md",
+      "imported_from": "zh/content/配置管理/配置文件详解.md",
+      "sources": [
+        "src/app.rs",
+        "src/config.rs",
+        "src/error.rs",
+        "src/footer.rs"
+      ],
+      "source_hashes": {
+        "src/app.rs": "ca234d0f7c596e6f18ec207a98ce6425aa143bb9706209af5d0c3d5711e247d2",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/error.rs": "c2dc15d6f590ac17c8ee901f866b25c1e9fcdd99c0a69c97022d78f71e1ee6c0",
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/配置管理/配置管理.md",
+      "imported_from": "zh/content/配置管理/配置管理.md",
+      "sources": [
+        ".github/workflows/build.yml",
+        "Dockerfile",
+        "src/config.rs",
+        "src/footer.rs"
+      ],
+      "source_hashes": {
+        ".github/workflows/build.yml": "c72b1bfbd874eb5065ffd27ffd3bf0f7ceb9254871084ebf67ad9d049f54401a",
+        "Dockerfile": "35876e95eae628224e87df34ab0fd1e6ad4fe037a2b99b4481483106af8269e8",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/footer.rs": "ea58599ddd954751a61461085a851758cd8de8af96082f4354b0a2d9fbf57c7a"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/配置管理/配置验证与诊断.md",
+      "imported_from": "zh/content/配置管理/配置验证与诊断.md",
+      "sources": [
+        "src/cli.rs",
+        "src/config.rs",
+        "src/health.rs",
+        "src/init.rs",
+        "src/preflight.rs",
+        "src/protocol/check.rs",
+        "src/protocol/doctor.rs",
+        "src/theme.rs"
+      ],
+      "source_hashes": {
+        "src/cli.rs": "b72102b94fc262673a72a7f5abcf30de5b211beb53cd7ce8c24a2da5be21044a",
+        "src/config.rs": "f1c7287d4f1589412f19c3e45e1e0c3f87c5a0725ccbb09883f37b7dc646d44c",
+        "src/health.rs": "c816a2e4dce44a6a040d88066c7631cf0ce27879627fcaaef485f7f383f2bf8f",
+        "src/init.rs": "4fd7788caae3bca672d2b48cb5528dc28ed65a9f6121220dd9b1f21d2f8e69e2",
+        "src/preflight.rs": "82f523029dc06775bce6d8785803d575d4ec3a98a95ea056b7a7f8826068e46b",
+        "src/protocol/check.rs": "e3eeac7b7b7ef11c5666c62eb45d3b3fc8ed6ba4835f17da0b920b84ce0e0a63",
+        "src/protocol/doctor.rs": "feb935cc6fba61f1c899e866b81a0b526ecc0f996d7d0e1f7c090bdf976b3e65",
+        "src/theme.rs": "13984b4cbcd389d3f218fc8c5f0f7eae1a2f8c63fcba86a0293fe6f4920fb0d2"
+      },
+      "missing_sources": [],
+      "docs_overlap": []
+    },
+    {
+      "path": "docs/wiki/项目概览.md",
+      "imported_from": "zh/content/项目概览.md",
+      "sources": [
+        "Cargo.toml",
+        "Dockerfile",
+        "README.md",
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md",
+        "docs/GETTING_STARTED.md",
+        "docs/KNOWN_LIMITS_ZH.md",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/USER_ONBOARDING_ZH.md",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "source_hashes": {
+        "Cargo.toml": "faf67ad8dec339e8bbf1d93f0a6ec34a2d00bbc32dcf1fcd03587788e0347976",
+        "Dockerfile": "35876e95eae628224e87df34ab0fd1e6ad4fe037a2b99b4481483106af8269e8",
+        "README.md": "2ee77705cbac4c79bc0e73aedef9b7399510443c4e10fb153259878f092d07e2",
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md": "004e74591bb99a53bb5723688238e893b5a3056c9099057aa0e5576118c49ba3",
+        "docs/GETTING_STARTED.md": "9e57861d69c0a4522b03fbd982bccb2428e195709fcd4b08ad029539b4e6d3d3",
+        "docs/KNOWN_LIMITS_ZH.md": "c7a0c02e441650afc3b8198f980bd1531dc86d3d906ad1bbc193670743537549",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md": "9ae5771ea1a43224de592bf2cb661757b973a4da3637108116c26d902f54fee1",
+        "docs/USER_ONBOARDING_ZH.md": "9e10a2f4da706d17adeb88bc71799c14c3ff0c28ea7883bb1f5e5573dbd7f1c2",
+        "src/lib.rs": "ee9b7da172514dfc21c562ee511d80f2b299c9ed022b0d8447c80d1bcf7ea2b0",
+        "src/main.rs": "0766d16bae86929b519a456d345dcfd9bddd70bacd7a1634a63e8adb58c0e0e5"
+      },
+      "missing_sources": [],
+      "docs_overlap": [
+        "docs/FIRST_RUN_WALKTHROUGH_ZH.md",
+        "docs/GETTING_STARTED.md",
+        "docs/KNOWN_LIMITS_ZH.md",
+        "docs/RECOMMENDED_WORKFLOWS_ZH.md",
+        "docs/USER_ONBOARDING_ZH.md"
+      ]
+    }
+  ]
+}
