@@ -413,6 +413,14 @@ xhs-keywords behavior notes:
   promise, so nothing here assumes it.
 - Chinese input goes through CDP `Input.insertText`: typing it key by key
   fails because the US keyboard layout has no CJK key definitions.
+- Every suggestion is also tagged locally by sentence pattern: `need` ("what
+  ... can", "where can I get ..."), `options` (comparison and recommendation
+  wording) and `decision` (confirmation and pitfall wording), plus a `what` /
+  `whether` / `how` cue. The tagger only reads the word surface — it is a local
+  heuristic, not platform data — and a word that matches no pattern stays
+  `unknown` instead of being forced into a bucket, so the unknown share is
+  usually the largest one. `--json` carries the per-stage counts and one tag per
+  unique keyword under `intent`; `nodes[].suggestions` stays a string array.
 
 Intake behavior notes:
 

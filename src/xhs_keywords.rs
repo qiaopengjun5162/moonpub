@@ -26,6 +26,10 @@
 //! 仍然保留给不同出口的用户，但失败时必须把拦截页说出来，不许把「被拦」报成
 //! 「搜索框找不到」。
 
+//! 意图分桶在 `src/xhs_intent.rs`：**纯本地句式启发式**，不联网、不调 AI、不读平台
+//! 字段，判不出就留在 `unknown`（实测词库里这是大头）。标签只加在报告级 `intent` 上，
+//! `nodes[].suggestions` 保持字符串数组不变。
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -35,6 +39,7 @@ use chromiumoxide::layout::Point;
 use serde::Serialize;
 
 use crate::cdp;
+use crate::xhs_intent;
 
 /// 联想词面板所在的页面。未登录时这里会自动弹一个登录引导弹窗。
 pub const EXPLORE_URL: &str = "https://www.xiaohongshu.com/explore";
@@ -91,6 +96,8 @@ pub struct KeywordsReport {
     pub nodes: Vec<KeywordNode>,
     /// 种子词 + 抓到的全部词去重后的数量。
     pub unique_keywords: usize,
+    /// 每个不重复词的意图标签（本地句式启发式，见 `src/xhs_intent.rs`）。
+    pub intent: xhs_intent::IntentSummary,
     pub notice: String,
 }
 
@@ -140,8 +147,11 @@ pub fn is_stable(previous: &[String], current: &[String]) -> bool {
     !current.is_empty() && previous == current
 }
 
-/// 报告里的不重复词数：种子词 + 每个节点的词 + 每条联想词。
-pub fn unique_keywords(seed: &str, nodes: &[KeywordNode]) -> usize {
+/// 报告里的词全集：种子词 + 每个节点的词 + 每条联想词，排序去重。
+///
+/// 意图分桶和报告里的 `unique_keywords` 计数必须用同一份集合，否则「标签数」和
+/// 「不重复词数」对不上，读者没法判断标签是不是覆盖了全部词。
+fn all_keywords<'a>(seed: &'a str, nodes: &'a [KeywordNode]) -> Vec<&'a str> {
     let mut all: Vec<&str> = vec![seed];
     for node in nodes {
         all.push(node.keyword.as_str());
@@ -149,11 +159,13 @@ pub fn unique_keywords(seed: &str, nodes: &[KeywordNode]) -> usize {
     }
     all.sort_unstable();
     all.dedup();
-    all.len()
+    all
 }
 
 pub fn build_report(seed: &str, depth: usize, nodes: Vec<KeywordNode>) -> KeywordsReport {
-    let unique_keywords = unique_keywords(seed, &nodes);
+    let all = all_keywords(seed, &nodes);
+    let unique_keywords = all.len();
+    let intent = xhs_intent::tag_keywords(all);
     KeywordsReport {
         mode: "keywords",
         source_url: EXPLORE_URL.to_owned(),
@@ -161,6 +173,7 @@ pub fn build_report(seed: &str, depth: usize, nodes: Vec<KeywordNode>) -> Keywor
         depth,
         unique_keywords,
         nodes,
+        intent,
         notice: READ_ONLY_NOTICE.to_owned(),
     }
 }
@@ -181,10 +194,9 @@ pub fn report_text(report: &KeywordsReport) -> String {
             out.push_str(&format!("     · {suggestion}\n"));
         }
     }
-    out.push_str(&format!(
-        "  共 {} 个不重复词\n  {}\n",
-        report.unique_keywords, report.notice
-    ));
+    out.push_str(&format!("  共 {} 个不重复词\n", report.unique_keywords));
+    out.push_str(&xhs_intent::summary_text(&report.intent));
+    out.push_str(&format!("  {}\n", report.notice));
     out.trim_end().to_owned()
 }
 
@@ -522,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn unique_keywords_counts_the_seed_and_every_suggestion_once() {
+    fn all_keywords_counts_the_seed_and_every_suggestion_once() {
         let nodes = vec![
             KeywordNode {
                 keyword: "小红书运营".to_owned(),
@@ -536,8 +548,8 @@ mod tests {
             },
         ];
         // 种子 + 2 条一级 + 1 条二级，其中「小红书运营技巧」既是节点又是联想词，只算一次。
-        assert_eq!(unique_keywords("小红书运营", &nodes), 4);
-        assert_eq!(unique_keywords("小红书运营", &[]), 1);
+        assert_eq!(all_keywords("小红书运营", &nodes).len(), 4);
+        assert_eq!(all_keywords("小红书运营", &[]).len(), 1);
     }
 
     #[test]
@@ -605,5 +617,56 @@ mod tests {
         assert!(HIDE_MODAL_JS.contains(".login-modal"));
         assert!(!HIDE_MODAL_JS.contains("parentElement"));
         assert!(!HIDE_MODAL_JS.contains("body"));
+    }
+
+    #[test]
+    fn intent_keywords_cover_exactly_the_unique_set() {
+        let nodes = vec![
+            KeywordNode {
+                keyword: "小红书运营".to_owned(),
+                depth: 1,
+                suggestions: vec!["小红书运营技巧".to_owned(), "小红书运营招聘".to_owned()],
+            },
+            KeywordNode {
+                keyword: "小红书运营技巧".to_owned(),
+                depth: 2,
+                suggestions: vec!["小红书运营技巧课程推荐".to_owned()],
+            },
+        ];
+        let report = build_report("小红书运营", 2, nodes);
+        assert_eq!(report.intent.keywords.len(), report.unique_keywords);
+        let mut tagged: Vec<&str> = report
+            .intent
+            .keywords
+            .iter()
+            .map(|tagged| tagged.keyword.as_str())
+            .collect();
+        tagged.sort_unstable();
+        assert_eq!(
+            tagged,
+            vec![
+                "小红书运营",
+                "小红书运营技巧",
+                "小红书运营技巧课程推荐",
+                "小红书运营招聘"
+            ]
+        );
+        // 真实词库里绝大多数是「种子词 + 后缀」，分不出来就是分不出来。
+        assert_eq!(report.intent.counts.unknown, 3);
+        assert_eq!(report.intent.counts.options, 1);
+    }
+
+    #[test]
+    fn suggestions_stay_a_string_array_in_the_json() {
+        let nodes = vec![KeywordNode {
+            keyword: "小红书运营".to_owned(),
+            depth: 1,
+            suggestions: vec!["小红书运营技巧".to_owned()],
+        }];
+        let json = serde_json::to_value(build_report("小红书运营", 1, nodes)).expect("serialize");
+        // 标签是只加不改：`suggestions` 仍然是字符串数组，标签在报告级 `intent`。
+        assert_eq!(json["nodes"][0]["suggestions"][0], "小红书运营技巧");
+        assert_eq!(json["intent"]["counts"]["unknown"], 2);
+        assert_eq!(json["intent"]["method"], xhs_intent::INTENT_METHOD);
     }
 }

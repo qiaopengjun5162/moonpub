@@ -570,7 +570,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Suggestions are read from the DOM (.sug-container-wrapper .sug-item) after a settle delay and two identical reads. A bare HTTP call to the suggest endpoint is rejected (measured 2026-12-13: edith returns code -1, www returns a gateway error), so the page has to issue the request itself.",
             "--depth 1 (default) reads the seed's first-level suggestions; --depth 2 also reads one level below each of them. The count per level is whatever the page returns: 10 was measured on 2026-12-13, but it is not a platform promise.",
             "Chinese input goes through CDP Input.insertText; typing it key by key fails because the US keyboard layout has no CJK key definitions.",
-            "--json returns every node with its suggestions.",
+            "Every suggestion is also tagged locally by sentence pattern (need / options / decision, plus a what / whether / how cue). The tagger only looks at the word surface: a word that matches no pattern stays `unknown` instead of being forced into a bucket, so the unknown share is usually the largest one.",
+            "--json returns every node with its suggestions, plus an intent block with the per-stage counts and one tag per unique keyword.",
         ],
     },
     CommandSpec {
