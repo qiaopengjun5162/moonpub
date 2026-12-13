@@ -2,6 +2,20 @@
 
 All notable changes to MoonPub.
 
+## [0.4.47](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.46...v0.4.47) (2026-12-13)
+
+
+### Features
+
+* **radar:** read YouTube search results from the embedded ytInitialData ([660d7b0](https://github.com/qiaopengjun5162/moonpub/commit/660d7b0d8f1f8011554f8e5498f4938d29208f1d))
+* **xhs:** read-only account diagnosis with `xhs-analyze` ([0a1195f](https://github.com/qiaopengjun5162/moonpub/commit/0a1195f2eda97567e955f31f34755e2f39a16289))
+* YouTube search in radar and read-only xhs-analyze ([ab55032](https://github.com/qiaopengjun5162/moonpub/commit/ab5503283b1ee0bb4dd991e5fef630c2e307a17f))
+
+
+### Bug Fixes
+
+* **mutants:** re-pin drifted exclude coordinates and re-record evidence ([#336](https://github.com/qiaopengjun5162/moonpub/issues/336)) ([3a0c354](https://github.com/qiaopengjun5162/moonpub/commit/3a0c354d4e91b5b25bef864995de832b05bed415))
+
 ## [0.4.46](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.45...v0.4.46) (2026-12-12)
 
 
