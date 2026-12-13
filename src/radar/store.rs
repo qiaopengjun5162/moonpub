@@ -548,6 +548,33 @@ mod tests {
         );
     }
 
+    /// 补盖的必须是**当前墙钟**，不能是任意一个 `Some(..)`。
+    ///
+    /// 变异测试在这里抓到过两个存活变异体：把 `now_epoch_secs` 换成 `Some(0)` / `Some(1)`，
+    /// 只断言 `is_some()` 的上一条测试照样绿。后果不是「时间戳不准」这么轻——`radar velocity`
+    /// 靠两次快照的时间差算每小时增量，恒定的 0 或 1 会让所有样本落进同一秒、被整批归到
+    /// 「same-instant」，增速榜永远是空的。
+    #[test]
+    fn add_trend_sample_stamps_the_current_wall_clock() {
+        let dir = unique_dir("wall-clock");
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_secs();
+        add_trend_sample(&dir, &sample()).expect("write");
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_secs();
+
+        let got = load_all_samples_raw(&trend_store_path(&dir)).expect("read");
+        let stamped = got[0].captured_at.expect("stamped");
+        assert!(
+            (before..=after).contains(&stamped),
+            "补盖的时间戳必须落在写入前后两次读钟之间：before={before} stamped={stamped} after={after}"
+        );
+    }
+
     #[test]
     fn add_trend_sample_keeps_an_explicit_captured_at() {
         let dir = unique_dir("explicit");

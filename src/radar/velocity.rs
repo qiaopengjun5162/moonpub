@@ -551,6 +551,58 @@ mod tests {
         assert!(!out.contains("falling"), "缺值不该被算成暴跌: {out}");
     }
 
+    /// 间隔是两次快照的**差**，增量是**除以**间隔。
+    ///
+    /// 变异测试在这里抓到过两个存活变异体：`t1 - t0` 改成 `t1 + t0`、`/ hours` 改成
+    /// `* hours`。其余测试的起点都是 epoch 0、间隔恰好 1 小时——`t0 == 0` 时差与和同值、
+    /// `hours == 1.0` 时除与乘同值，两个改法都能全身而退。真实的复扫既不是 0 起点、间隔
+    /// 也很少正好 1 小时，所以这条必须单独钉住。
+    #[test]
+    fn span_is_the_gap_between_the_two_snapshots() {
+        let root = temp_root("span");
+        write(
+            &root,
+            snap("跨小时", Some("https://yt/a"), Some(1_000), 3_600),
+        );
+        write(
+            &root,
+            snap("跨小时", Some("https://yt/a"), Some(9_000), 10_800),
+        );
+
+        let out = velocity_report(&root, None, None, 10).expect("report");
+        assert!(
+            out.contains("span 2.0h"),
+            "间隔是 10800 - 3600 = 2 小时，不是 4 小时: {out}"
+        );
+        assert!(
+            out.contains("+4000.0 views/h"),
+            "8000 / 2h = 每小时 4000，不是 16000: {out}"
+        );
+    }
+
+    /// 空白 url 必须退回标题键。
+    ///
+    /// 把空串当成一个真实链接（变异测试抓到过：把 `!url.is_empty()` 这个 guard 换成
+    /// `true`）有两个后果：同标题的两条因为 url 写法不同（`""` vs `"  "`）配不上对；更糟的
+    /// 是**不同标题**的两条会被塞进同一个「空链接」组，配成一条假的增速。
+    /// `moonpub radar add --url ""` 就能写出这种行（CSV 导入则会把空单元格过滤成 `None`）。
+    #[test]
+    fn blank_urls_fall_back_to_the_title_key() {
+        let root = temp_root("blank-url");
+        write(&root, snap("同名", Some(""), Some(1_000), 0));
+        write(&root, snap("同名", Some("   "), Some(9_000), 3_600));
+        write(&root, snap("另一条", Some(""), Some(10), 0));
+        write(&root, snap("另一条", Some(""), Some(20), 3_600));
+
+        let out = velocity_report(&root, None, None, 10).expect("report");
+        assert!(
+            out.contains("velocity · 2 entries compared"),
+            "四条空 url 必须按标题配成两条，不能坍成一条: {out}"
+        );
+        assert!(out.contains("+8000.0 views/h"), "同名那条按标题配上: {out}");
+        assert!(out.contains("+10.0 views/h"), "另一条按标题配上: {out}");
+    }
+
     #[test]
     fn ranks_by_views_delta_and_reports_total_rank() {
         let root = temp_root("rank");
@@ -567,8 +619,26 @@ mod tests {
         let growing = out.find("起势").expect("起势 should be listed");
         let stale = out.find("老爆款").expect("老爆款 should be listed");
         assert!(growing < stale, "增速榜应把起势排前面: {out}");
-        assert!(out.contains("total #2"), "起势的总量排名是第二: {out}");
-        assert!(out.contains("total #1"), "老爆款的总量排名是第一: {out}");
+
+        // 总量名次必须**逐行**核对：只看「输出里同时存在 #1 和 #2」是不够的——把
+        // `total_key` 整个换成常量（变异测试抓到的 6 个存活变异体）时，名次会退化成
+        // 「按增速榜顺序 1、2、3」，两行照样各带一个 #1 / #2，但对应关系已经反了。
+        let growing_line = out
+            .lines()
+            .find(|line| line.contains("起势"))
+            .expect("起势 should be listed");
+        let stale_line = out
+            .lines()
+            .find(|line| line.contains("老爆款"))
+            .expect("老爆款 should be listed");
+        assert!(
+            growing_line.contains("total #2"),
+            "起势总量 500 应排第二: {out}"
+        );
+        assert!(
+            stale_line.contains("total #1"),
+            "老爆款总量 1000 应排第一: {out}"
+        );
     }
 
     #[test]

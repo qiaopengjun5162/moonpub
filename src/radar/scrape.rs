@@ -1107,6 +1107,11 @@ mod tests {
     }
 
     /// 认不出的形状一律 None：缩写、英文 locale、畸形千分位、空值。
+    ///
+    /// `+12次观看` 这两条不是凑数：`u64::from_str` 接受前导 `+`（实测 `"+12".parse::<u64>()`
+    /// == `Ok(12)`），所以「只由数字和逗号组成」这道前置判断是唯一的闸门——把它放宽成
+    /// 「空串**且**含非法字符才拒」（变异测试抓到过这个改法），带符号的文本就会被当成
+    /// 精确播放量写进 `views`，增速随之失真。
     #[test]
     fn youtube_views_rejects_shapes_it_was_not_measured_on() {
         for text in [
@@ -1120,6 +1125,8 @@ mod tests {
             "136,次观看",
             "1,136 次观看",
             "观看",
+            "+12次观看",
+            "+1,136次观看",
         ] {
             let renderer = serde_json::json!({"viewCountText": {"simpleText": text}});
             assert_eq!(youtube_views(&renderer), None, "{text} 不该被当成精确值");
