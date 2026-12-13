@@ -138,6 +138,8 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 对 `draft-from-inbox` / `intake ... --draft` 来说，只要 JSON 里返回了 `html_path`，就必须先真实生成 HTML 预览产物，不能只凭路径推导结果对象。
 - 如果要给 `draft-from-inbox` / `intake ... --draft` 补 app 级行为测试，优先走 test-only AI 响应替换点，验证真实 Inbox/draft/html/draft.json 产物，而不是只测 JSON builder。
 - 飞书和照片既然都已经是正式输入工作流，后续新增行为测试时要尽量保持两条链路同等级，不要让一条只有 builder/unit 测试，另一条已经有 app 级回归。
+- AI 草稿提示的「动笔前判断」段（`src/ai_brief.rs::PRE_WRITE_BRIEF`）只**追加**到 `write` / `draft-from-inbox` 的 user prompt，不改既有要求，也不接进 `polish` / `expand` / `ship --ai`（那三条改的是已有文章，不该塞澄清）。它只吸收外部 skill 的**流程结构**——先判断内容类型与传播目标再选结构与 Block、给出「不建议的结构 + 理由」——不吸收图像生成、提示词风格库和任何平台数据：理由只能来自素材本身或提示里列出的约束，不许编造平台数据、阅读量、算法规则或未给定的数字（2026-12-13 那条推文里的「一个月 96 万曝光」没有可核验证据）。Block 只能用 system prompt 已列出的模板名，没列出的名字只会走 `render_generic_fence` 渲染成普通容器。它不得替用户决定 `theme` / `cover_style` / `cover`（来源补充要求已明确给出的除外），也不得要求生成任何图片（本项目不生成图像，封面由 `moonpub cover` 另行处理）。提示层是纯文本：`ai_brief` 已进 `tests/module_boundaries.rs` 的底座清单，不许依赖任何模块，不许在这里发起网络、调用 AI 或生成图像。
+- 「不建议的结构 + 理由」与未决问题只能写进 frontmatter 的单行双引号标量（`not_recommended` / `open_questions`），**不许写进正文，也不许写成 HTML 注释**：行内渲染把 `<` 转义成 `&lt;`（`src/markdown/inline.rs`），正文里的注释会以可见文字出现在读者面前；而 frontmatter 在渲染前被 `strip_frontmatter` 整块丢掉、`parse_frontmatter` 对未知 key 走 `_ => {}`，两条各有测试钉住（`body_html_comments_become_visible_text` / `unknown_frontmatter_keys_never_reach_rendered_html`）。同一条契约管飞书提示引导的主题：必须是 `theme: mist`，不能是 `letter`——2026-12-13 修的真实缺陷就是提示里写着 `theme: letter`，而 `letter` 在 `src/theme.rs::YELLOWISH_THEMES` 里、红线第 43 行要求的是 `mist`；提示里若要出现主题名，判据一律从 `YELLOWISH_THEMES` 派生，禁止硬编码第二份清单（守卫 `feishu_hint_never_guides_a_yellowish_theme` 扫提示里所有 `theme: <名>` 并要求至少命中一个，避免退化成恒真）。
 
 ## 导出、发布与浏览器自动化
 

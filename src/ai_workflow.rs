@@ -33,9 +33,7 @@ pub struct DraftOutput {
 
 pub fn write_article(articles_dir: &Path, cfg: &Config, idea: &str) -> Result<String, AppError> {
     let (provider, model, api_key) = resolve_ai_config(cfg)?;
-    let user_prompt = format!(
-        "请根据以下想法，写一篇微信公众号文章。\n\n想法：{idea}\n\n要求：800-2000字，有明确的标题和结构。"
-    );
+    let user_prompt = write_article_prompt(idea);
     let article = crate::ai::call_ai(
         provider,
         Some(&model),
@@ -45,6 +43,14 @@ pub fn write_article(articles_dir: &Path, cfg: &Config, idea: &str) -> Result<St
     )?;
     let path = write_article_file(articles_dir, idea, &article)?;
     Ok(format!("generated\n  {}", path.display()))
+}
+
+/// `write` 的 user prompt：既有要求原样保留，末尾追加「动笔前判断」段。
+fn write_article_prompt(idea: &str) -> String {
+    format!(
+        "请根据以下想法，写一篇微信公众号文章。\n\n想法：{idea}\n\n要求：800-2000字，有明确的标题和结构。\n\n{brief}",
+        brief = crate::ai_brief::PRE_WRITE_BRIEF
+    )
 }
 
 pub fn draft_from_inbox(
@@ -208,7 +214,7 @@ fn draft_from_inbox_prompt(content: &str) -> String {
             "如果这是一份照片素材稿，请优先写成生活记录或图文日记：基于照片清单、时间和文件信息整理，不要脑补照片里发生了什么。允许保留朴素、短小、留白的表达。"
         }
         _ if content.contains("source: feishu-minutes") => {
-            "如果这是一份飞书秒记或语音转写，请按 `spoken-note` 口述随记配方整理：frontmatter 里优先写 `theme: letter`；正文优先使用 `:::intro`、`:::letter-card`、`:::summary`、`:::closing-card`。保留口语感和现场感，只做必要整理，不要拔高成立意过重的文章。"
+            "如果这是一份飞书秒记或语音转写，请按 `spoken-note` 口述随记配方整理：frontmatter 里优先写 `theme: mist`；正文优先使用 `:::intro`、`:::letter-card`、`:::summary`、`:::closing-card`。保留口语感和现场感，只做必要整理，不要拔高成立意过重的文章。"
         }
         _ => "按素材真实信息整理成可编辑草稿，不要硬凑成长文。",
     };
@@ -222,7 +228,9 @@ fn draft_from_inbox_prompt(content: &str) -> String {
 5. 正文尽量自然分段，可以使用 :::intro 和 :::summary，但不要制造夸张标题党。\n\n\
 来源补充要求：\n\
 {source_hint}\n\n\
-Inbox 素材：\n\n{content}"
+{brief}\n\n\
+Inbox 素材：\n\n{content}",
+        brief = crate::ai_brief::PRE_WRITE_BRIEF
     )
 }
 
@@ -255,8 +263,8 @@ mod tests {
     use crate::test_helpers::temp_root;
 
     use super::{
-        add_photo_vision_to_inbox, draft_from_inbox_message, draft_from_inbox_prompt,
-        expanded_article_output,
+        add_photo_vision_to_inbox, draft_from_inbox, draft_from_inbox_message,
+        draft_from_inbox_prompt, expanded_article_output, write_article, write_article_prompt,
     };
 
     #[test]
@@ -301,11 +309,119 @@ mod tests {
         );
 
         assert!(prompt.contains("spoken-note"));
-        assert!(prompt.contains("theme: letter"));
+        assert!(prompt.contains("theme: mist"));
+        assert!(!prompt.contains("theme: letter"));
         assert!(prompt.contains(":::letter-card"));
         assert!(prompt.contains(":::summary"));
         assert!(prompt.contains(":::closing-card"));
         assert!(prompt.contains("保留口语感"));
+    }
+
+    /// 飞书提示引导的主题不得落在被否决的黄色系里（判据取自 `theme::YELLOWISH_THEMES`）。
+    ///
+    /// 2026-12-13 修的真实缺陷：提示里写的是 `theme: letter`，而 `letter` 在
+    /// `YELLOWISH_THEMES` 里，红线要求的是 `theme: mist`——AI 照着写就会把用户
+    /// 明确否决过的暖黄底带进草稿。
+    #[test]
+    fn feishu_hint_never_guides_a_yellowish_theme() {
+        let prompt = draft_from_inbox_prompt(
+            "---\nsource: feishu-minutes\n---\n\n# 晚间散步\n\n今天边走边想了一件事。",
+        );
+
+        let guided: Vec<&str> = prompt
+            .match_indices("theme: ")
+            .map(|(idx, _)| {
+                let rest = &prompt[idx + "theme: ".len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect();
+
+        assert!(
+            !guided.is_empty(),
+            "飞书提示必须仍然引导一个主题，否则这条守卫是恒真的"
+        );
+        for name in guided {
+            assert!(
+                !crate::theme::is_yellowish_theme(name),
+                "飞书提示引导了被否决的黄色系主题 `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn write_article_prompt_carries_the_pre_write_brief() {
+        let prompt = write_article_prompt("写一篇关于测试的文章");
+
+        assert!(prompt.contains("写一篇关于测试的文章"));
+        assert!(prompt.contains("800-2000字"));
+        assert!(prompt.contains(crate::ai_brief::PRE_WRITE_BRIEF));
+    }
+
+    #[test]
+    fn draft_from_inbox_prompt_carries_the_pre_write_brief() {
+        let prompt = draft_from_inbox_prompt("原始转写");
+
+        assert!(prompt.contains(crate::ai_brief::PRE_WRITE_BRIEF));
+        // 追加不能挤掉既有要求。
+        assert!(prompt.contains("必须基于原始素材"));
+        assert!(prompt.contains("Inbox 素材"));
+    }
+
+    fn brief_test_config() -> Config {
+        Config {
+            ai_provider: Some("openai".to_owned()),
+            ai_model: Some("gpt-4o".to_owned()),
+            ai_api_key: Some("test-key".to_owned()),
+            ..Config::default()
+        }
+    }
+
+    /// 真实命令路径必须真的把提示段交给模型，不只是纯函数返回它：
+    /// 哪天这条链路自己另拼一份 prompt，旁边的单测照样是绿的。
+    #[test]
+    fn draft_from_inbox_sends_the_pre_write_brief_to_the_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-brief")?;
+        let inbox = root.join("Inbox/Feishu/demo.md");
+        fs::create_dir_all(inbox.parent().expect("inbox parent"))?;
+        fs::write(
+            &inbox,
+            "---\nsource: feishu-minutes\n---\n\n# 晚间散步\n\n今天边走边想了一件事。",
+        )?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: 草稿\n---\n\n正文"));
+        let output = draft_from_inbox(&root, &brief_test_config(), &inbox)?;
+        let prompt = crate::ai::last_test_ai_prompt();
+        crate::ai::set_test_ai_response(None);
+
+        let prompt = prompt.expect("真实路径必须经过 call_ai");
+        assert!(prompt.contains(crate::ai_brief::PRE_WRITE_BRIEF));
+        assert!(prompt.contains("theme: mist"));
+        assert!(output.path.exists());
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn write_article_sends_the_pre_write_brief_to_the_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("write-brief")?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: 草稿\n---\n\n正文"));
+        write_article(&root, &brief_test_config(), "写一篇关于测试的文章")?;
+        let prompt = crate::ai::last_test_ai_prompt();
+        crate::ai::set_test_ai_response(None);
+
+        let prompt = prompt.expect("真实路径必须经过 call_ai");
+        assert!(prompt.contains(crate::ai_brief::PRE_WRITE_BRIEF));
+        assert!(prompt.contains("800-2000字"));
+
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

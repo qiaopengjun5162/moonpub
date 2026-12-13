@@ -242,3 +242,23 @@ id = 27
 kind = "auto"
 title = "xhs-keywords 意图分桶判不出就留在 unknown，不许硬塞进某个阶段"
 why = "分桶是本地句式启发式（标记表来自一篇公开文章，不是平台口径），而 2026-12-13 实测的词库里绝大多数是「种子词 + 后缀」的短语、一个标记都不命中。把 unknown 硬塞进某个阶段，读者就会以为词库已经分好类了，而大部分词根本没有信号——所以守卫用实测真实词断言阶段与 cue 都是 unknown、signals 为空，并要求报告显式给出四个阶段的计数。边界：本表证明不了标记表本身选得好（漏标 / 误标），那要靠真实词库迭代和变异测试。"
+
+[[invariant]]
+also = [
+  "src/ai_brief.rs::unknown_frontmatter_keys_never_reach_rendered_html",
+  "src/ai_brief.rs::body_html_comments_become_visible_text",
+]
+gate = "test"
+guard = "src/ai_brief.rs::brief_never_decides_theme_or_cover_for_the_user"
+id = 28
+kind = "auto"
+title = "AI 草稿提示只给判断与理由：不替用户定主题/封面，不要求生成图片，未决问题不落正文"
+why = "2026-12-13 用户看到一条小红书图文 skill 的推文后选了「接进 AI 草稿提示」，能吸收的只有流程结构（先判断、给不建议的理由），不能吸收它的图像生成与平台数据——提示里写「96 万曝光」这类没证据的数字，AI 就会拿它当事实写进文章。主题与封面是用户和配置的决定（且有配色红线），提示替用户选就等于绕过红线；未决问题写进正文会直接出现在读者面前，而正文里的 HTML 注释会被行内渲染转义成可见文字（`&lt;!--`），只有 frontmatter 未知 key 是真安全的落点。边界：本表证明不了模型真的照做，那靠真实调用验证与人工看草稿。"
+
+[[invariant]]
+gate = "test"
+guard = "src/ai_workflow.rs::feishu_hint_never_guides_a_yellowish_theme"
+id = 29
+kind = "auto"
+title = "AI 提示引导的主题不得落在被否决的黄色系里（判据取自 theme::YELLOWISH_THEMES）"
+why = "2026-12-13 修的真实缺陷：飞书草稿提示里写的是 `theme: letter`，而 `letter` 在 YELLOWISH_THEMES 里、红线要求的是 `theme: mist`——AI 照着写就把用户明确否决过的暖黄底带进草稿，而没有任何测试会红（提示是字符串，不是主题选择）。守卫扫提示里所有 `theme: <名>` 并要求至少命中一个（否则恒真），判据从常量取、不另抄第二份清单。边界：本表只管提示文本，管不了模型实际输出的 frontmatter 写了什么。"
