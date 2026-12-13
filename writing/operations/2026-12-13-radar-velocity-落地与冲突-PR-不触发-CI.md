@@ -185,8 +185,20 @@ git ls-remote origin 'refs/pull/<N>/*'
 - **跨小时复扫的增速数值至今没实测。** 上一轮真实二进制只连抓两次、间隔约 5 分钟，16 行里 6 条按 URL 配对成功、Δ 全为 `+0.0 views/h`。推文承诺的是「隔 2 小时复扫」，那个尺度的数值还没人验过。
 - **「已减速」做不了**：需要至少三次快照，本轮只做两点比较，不声称能判减速。
 - **推文的「缺发布时间或超 48 小时不进池」在 YouTube 搜索页做不到**：实测 `publishedTimeText` 只有月/年粒度（1 个月前 ~ 5 年前）。
-- **#355 的 lessons 条目有个小缺口**：它写了「按 `cargo mutants --list --module radar` 的真实输出重钉」，但没写清本轮用的是 `./scripts/mutants.sh --list --module radar`（脚本转发成文件范围，合法），而 `docs/ENGINEERING_LESSONS_ZH.md` 第 332 行早已警告**裸 `cargo mutants --list --module <path>` 不是合法组合、只打 Usage 并以 0 退出**。两种写法都能被读成「用了非法组合」，下一个人可能照着裸命令去验而得到无效结论。
+- **#355 的 lessons 条目有个小缺口**：它写了「按 `cargo mutants --list --module radar` 的真实输出重钉」，但没写清本轮用的是 `./scripts/mutants.sh --list --module radar`（脚本转发成文件范围，合法），而 `docs/ENGINEERING_LESSONS_ZH.md` 第 332 行早已警告**裸 `cargo mutants --list --module <path>` 不是合法组合、只打 Usage 并以 0 退出**（这句现已补正：实测自身 exit=1）。两种写法都能被读成「用了非法组合」，下一个人可能照着裸命令去验而得到无效结论。
 - **`refs/pull/N/merge` 缺失是否必然导致 `on: pull_request` 不调度**，只在本仓库 #351 / #353 这组对照上验过，没做跨仓库验证。
+
+## 收口（2026-12-13 后续）
+
+上面五条逐条核过，现状如下：
+
+- **跳小时实测**：仍没做，这一轮也做不了（要真实网络加两小时墙钟）。已把复现命令与判据写进 `docs/TEST_COVERAGE_ZH.md` 的「无法自动验证的部分」，从「只在聊天记录里」变成「文档里有入口」。
+- **「已减速」不做**：确认是**已记录的设计边界**而不是遗漏——`src/radar/velocity.rs` 的模块文档、`docs/COMMANDS_ZH.md` 与 `docs/COMMANDS.md` 的 `radar velocity` 行为说明都写了「只做两点比较、不判减速」。
+- **48 小时时效做不到**：同样是已记录边界，中英两份 `COMMANDS` 都写了 `publishedTimeText` 只有月/年粒度。
+- **#355 的 lessons 缺口**：已补正——`docs/ENGINEERING_LESSONS_ZH.md` 那条改成脚本版命令并写明脚本把 `--module` 展开成 `--file`；顺带纠正了旧条目「以 0 退出」的错误（实测自身 exit=1，危险的是接管道后 `wc -l` 拿到 0 且管道退出码为 0）。
+- **merge ref 跳仓库验证**：仍是边界，已在 lessons 那条里补一句「只在本仓库 #351 / #353 对照验过」，不再只留在这篇记录里。
+
+另外补一个本轮自查出来的口径问题：`--list` 列的是**当前工作树的源码**，同一条命令在干净树（`a426ef6`）上是 552，在主工作区那棵树上只有 418——那棵在 `codex/bili-image-post-metadata` 分支上，`src/radar` 相对 origin/main 落后很多（`velocity.rs` 整个不存在、`scrape.rs` 差 981 行），`.cargo/mutants.toml` 与 `src/radar/scrape.rs` 还带着别的会话的未提交改动。计数类证据必须写清绑定哪棵树、哪个分支、工作区是否干净。
 
 ---
 

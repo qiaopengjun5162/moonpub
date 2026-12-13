@@ -125,6 +125,16 @@ moonpub test-yulan --to <wxid>  # 预览发送
 
 另一类人工边界是「只有装了外部二进制才会走到的分支」：`radar scrape` 优先用 `playwright-cli` 取页，没装就回退 curl（`src/radar/scrape.rs::try_playwright_cli`）。本机与 CI 都没装，这个分支上的任何断言都只会测到「回退」那一侧，测不到「真的按 open → snapshot → close 用过浏览器」。要核它，在 PATH 里放一份真 `playwright-cli` 再跑 `moonpub radar scrape --platform wechat --keyword <词>`，看输出的样本是否来自 snapshot。
 
+第三类是「要等真实时间尺度」的边界：`radar velocity` 的增速数值**只在分钟级间隔上实测过**（2026-12-13，两次抓取间隔约 5 分钟，16 行里 6 条按 URL 配对成功、Δ 全为 `+0.0 views/h`）。推文承诺的「隔 2 小时复扫」那个尺度至今没有人验过——单测只能证明两点比较的算术对，证明不了跳小时后的数值可信；CI 也跑不了（要真实网络加两小时墙钟）。要核它，在同一台机器上按固定间隔抓两次再比：
+
+```bash
+moonpub radar scrape --platform youtube --keyword "rust cli tutorial" --count 8
+# 隔 2 小时（或任何跳小时间隔）再跑一次同一条命令
+moonpub radar velocity --platform youtube --keyword "rust cli tutorial"
+```
+
+判据是 `span` 列接近 `2.0h`、且 `Δviews/h` 不再全为 `+0.0`；间隔越短，单次抖动越容易把每小时增量放大。
+
 ## 门槛策略
 
 `scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.33%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
