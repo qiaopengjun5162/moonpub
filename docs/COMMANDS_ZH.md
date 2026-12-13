@@ -116,9 +116,20 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
+
+moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
+                                      只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
+                                      发布时段分布、标题长度分桶
 ```
 
 行为说明：
+
+- `xhs-analyze` 是只读命令：只打开笔记管理页、滚动列表、读后台返回的指标，
+  不点任何发布 / 编辑 / 删除控件，不发任何互动。列表接口是签名接口——页内裸
+  `fetch` 同一 URL 返回 406（2026-12-13 实测）——所以实现是让页面自己发请求、
+  用 CDP 读响应体。`--limit N` 是篇数不是页数（页面每次请求 10 篇）；读到够数
+  或连续两次滚动没等到新页就收手。单篇深度指标（曝光、封面点击率、小时曲线）
+  在另一个签名接口里，页面入口没验出来，所以本命令不提供。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完

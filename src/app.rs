@@ -764,6 +764,29 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 }
             }
         }
+        Command::XhsAnalyze {
+            limit,
+            headed,
+            temporary_profile,
+        } => {
+            let opts = crate::xhs_analyze::AnalyzeOptions {
+                limit: *limit,
+                headed: *headed,
+                temporary_profile: *temporary_profile,
+            };
+            let report = crate::xhs_analyze::run_xhs_analyze(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_analyze::report_text(&report))
+            }
+        }
         Command::Capabilities => {
             if options.json {
                 Ok(crate::plugin::capabilities_json())

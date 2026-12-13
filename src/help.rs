@@ -350,6 +350,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-analyze",
+        group: Group::Publish,
+        usage: "xhs-analyze [--limit N] [--headed] [--temporary-profile]",
+        summary: "Read-only diagnosis of your own Xiaohongshu account's note metrics",
+        notes: &[
+            "READ-ONLY: opens the creator note-manager page, scrolls the list and reads the metrics the backend returns. It never clicks publish/edit/delete and never interacts with anything.",
+            "Shares the separate Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*). If the session is missing or expired, run `xhs-publish --probe --headed` once to scan the QR.",
+            "The page's own list API is captured through CDP. A bare in-page fetch of the same URL returns 406 (the page's XHR layer signs its requests), so this command reads responses instead of calling the API itself.",
+            "--limit N caps how many notes are read (default 50, 10 per page); scrolling stops when the list runs out. The report also carries the account's total note count when the backend returns it.",
+            "Every number is deterministic arithmetic: totals, per-note average views, zero-view count, interaction rate (likes+collects+comments / views), publish-hour and title-length distributions, plus top-3 lists. No model judgement is involved.",
+            "Single-note deep metrics (impressions, cover click rate, hourly curves) sit behind another signed endpoint whose page entry could not be verified on 2026-12-13, so this command does not offer them.",
+            "--json returns the full report including every note row.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
         usage: "login [--temporary-profile]",
@@ -1011,11 +1026,14 @@ mod tests {
     #[test]
     fn overview_fits_on_one_screen() {
         // Kept as a soft ceiling, not an exact count: adding a real command
-        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. 80 is still
-        // one scrollable screen; the guard is here to catch accidental
-        // duplication or runaway prose, not to freeze the command set.
+        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
+        // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, so it
+        // is 82 now — two lines past a strict 80-row terminal. The guard is
+        // here to catch accidental duplication or runaway prose, not to freeze
+        // the command set; bump it again only for a real command, and say
+        // which one.
         let lines = overview().lines().count();
-        assert!(lines <= 80, "overview grew to {lines} lines");
+        assert!(lines <= 82, "overview grew to {lines} lines");
     }
 
     #[test]

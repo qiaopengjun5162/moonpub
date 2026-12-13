@@ -567,6 +567,12 @@ pub enum Command {
         execute: bool,
         probe: bool,
     },
+    /// 小红书账号诊断：只读自己账号的笔记列表指标，不点任何发布控件。
+    XhsAnalyze {
+        limit: usize,
+        headed: bool,
+        temporary_profile: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -620,6 +626,7 @@ impl Command {
                 | Self::CoverGallery { .. }
                 | Self::CoverSafeZone { .. }
                 | Self::XhsPublish { .. }
+                | Self::XhsAnalyze { .. }
                 | Self::XhsPackage { .. }
                 | Self::PhotoArticle { .. }
         )
@@ -1506,6 +1513,34 @@ fn parse_command(
                 probe,
             }
         }
+        "xhs-analyze" => {
+            let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
+            let mut headed = false;
+            let mut temporary_profile = false;
+            let mut extra = rest.iter().skip(1);
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--limit" => {
+                        let raw = flag_value(&mut extra, "--limit")?;
+                        limit = raw.parse::<usize>().map_err(|_| {
+                            AppError::MissingValue("--limit 必须是正整数（默认 50）")
+                        })?;
+                        if limit == 0 {
+                            return Err(AppError::MissingValue("--limit 至少为 1"));
+                        }
+                    }
+                    "--headed" => headed = true,
+                    "--temporary-profile" => temporary_profile = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::XhsAnalyze {
+                limit,
+                headed,
+                temporary_profile,
+            }
+        }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "intake" => {
@@ -1568,6 +1603,7 @@ fn supports_subcommand_json(command: &str) -> bool {
             | "photo-article"
             | "xhs-package"
             | "xhs-publish"
+            | "xhs-analyze"
     )
 }
 
@@ -1870,6 +1906,7 @@ mod tests {
         "photo-article",
         "xhs-package",
         "xhs-publish",
+        "xhs-analyze",
     ];
 
     /// Every command with a documented machine-readable payload must also strip

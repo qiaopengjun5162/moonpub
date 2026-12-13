@@ -129,9 +129,24 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger
+
+moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
+                                      Read-only diagnosis of your own account's notes: views / likes /
+                                      collects / comments / shares, publish hours, title-length buckets
 ```
 
 Behavior notes:
+
+- `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
+  and reads the metrics the backend returns. It never clicks a publish, edit or
+  delete control and never sends an interaction. The list API is signed — a bare
+  in-page `fetch` of the same URL returns 406 (measured 2026-12-13) — so the
+  command lets the page issue the request and reads the response body through
+  CDP. `--limit N` is a note count, not a page count (the page serves 10 notes
+  per request); reading stops at N notes or after two idle scroll rounds.
+  Single-note deep metrics (impressions, cover click-through, hourly curves)
+  live behind another signed endpoint whose page entry was not verified, so the
+  command does not offer them.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the
