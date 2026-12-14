@@ -348,6 +348,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-package",
+        group: Group::Publish,
+        usage: "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels upload package from an existing video (never publishes)",
+        notes: &[
+            "Offline and login-free: copies the video, writes copy.txt, compliance.json and README.md. Never uploads, never publishes; --json returns compliance.json.",
+            "Runs ffprobe for real specs and checks them against official Channels limits (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265 and low resolution are warnings). Upload and publish stay manual on channels.weixin.qq.com.",
+            "Scans the copy for off-platform steering / contact red lines (same rule family as xhs-package). Privacy and contact terms are never waivable; use --allow-terms only for contextual words, recorded in compliance.json.",
+            "Exit code 0 means only 'package ready', never 'published'. The README carries a manual upload SOP and the spec source date; review every field with your own account before publishing.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -1094,12 +1106,12 @@ mod tests {
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
-        // (2026-12-14) to 84 — four lines past a strict 80-row terminal. The
-        // guard is here to catch accidental duplication or runaway prose, not
-        // to freeze the command set; bump it again only for a real command,
-        // and say which one.
+        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85 — five
+        // lines past a strict 80-row terminal. The guard is here to catch
+        // accidental duplication or runaway prose, not to freeze the command
+        // set; bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 84, "overview grew to {lines} lines");
+        assert!(lines <= 85, "overview grew to {lines} lines");
     }
 
     #[test]

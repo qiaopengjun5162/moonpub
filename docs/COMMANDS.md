@@ -135,6 +135,11 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
                                       dates must come from caption facts, no login/upload
                                       --cards takes images from `cards --png` output (no assets/ needed)
 
+moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
+                                      Offline WeChat Channels package: ffprobe checks real specs
+                                      (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
+                                      scans copy for steering/contact red lines; never logs in or publishes.
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger

@@ -122,6 +122,11 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
                                       --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
 
+moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
+                                      本地视频号合规包：ffprobe 校验真实规格
+                                      （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
+                                      文案扫导流/联系方式红线；不登录不上传不发布。
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
