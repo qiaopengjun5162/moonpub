@@ -275,6 +275,8 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+                                      把本地图片发成公众号贴图消息；默认只建草稿并发手机预览，--publish 才群发
 moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
 moonpub ship <article.md> [--style <name>] [--ai]

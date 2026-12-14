@@ -70,6 +70,7 @@ mod theme;
 mod timefmt;
 mod url_util;
 mod wechat;
+mod wechat_image;
 mod wiki;
 mod xhs;
 mod xhs_analyze;
