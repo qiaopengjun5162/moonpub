@@ -518,3 +518,18 @@ id = 49
 kind = "auto"
 title = "出站 HTTP 的读超时必须真的置位：测试挂住要变成红，而不是被记成变异超时"
 why = "`src/http_client.rs` 是出站 HTTP 的唯一构造点（`tests/http_policy.rs` 扫源码守住「`src/` 里除本文件外不许出现 `ureq::`」），而 ureq 2.x 的默认 `timeout_read` / `timeout_write` 是 `None`——**读会无限等**：服务端一旦收下请求却不回包，`moonpub push` 就一直挂着，没有进度也没有报错。2026-12-13 变异测试第一轮 59 个变异体 → 40 抓住 / 12 存活 / 2 超时 / 5 无法变异。2 个超时不是缺口而是**测试自己会挂住**：夹具在主线程直接 `call()`、末尾 `join()` 无界，读超时被变异掉之后 `call()` 永不返回，整轮被记成 Timeout——而 Timeout 分不清「真缺口」与「测试写坏了」。修法：请求跑子线程、主线程只等 `recv_timeout(3s)`，上限到了是**断言失败**不是挂住；server 侧也设读超时，末尾 `join` 带期限轮询（`is_finished()`）。另外注入 I4 发现 `agent_direct` 整函数替换后全部测试仍绿（只有 `agent_for_with` 那条路被钉），补 `agent_direct_also_trips_the_read_timeout` 之后才红。12 个存活分三类：6 个是 `error_status_and_body` 从没被任何测试调用；1 个是 `error_text` 只钉了「不含凭据」、换成常量 `xyzzy` 照样绿；3 个是夹具取值让放宽一侧不可见（authority 边界的 `||→&&`、BOM 的 `||→&&`、`>` 换 `>=`）；2 个是 `debug_proxy` 的 `eprintln!` 在单测里抓不住。修法：`debug_proxy` 抽成纯函数 `debug_proxy_line`（调用点只负责打印）、`scrub_secret_query_values` 改用 `split_at` 推进（`&rest[pos + 1..]` 的 `+` 换成 `*` / `-` 时 tail 不比 rest 短、循环永不退出并持续吃内存，实测 9 条 scrub 测试挂到 SIGTERM）、测试 14 → 19 条。第二轮：59 个 → 54 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0；注入 J1-J8 各 1 条红且归属正确，J9（`split_at` 改回旧写法）绿 = 等价回验通过。边界：5 个无法变异是 `Default::default()` 对没有 `Default` 的 `AgentBuilder` / `Agent` **编译不过**，不是缺口——注入验证用的 `Agent::new()` 写法能编译、结论有效，但 `agent_direct_also_trips_the_read_timeout` 并**没有**把任何变异体从存活变成抓住，它补的是注入发现的盲区；`eprintln!` 那一行本身仍无测试会红（被钉住的只是判据）；`error_status_and_body` 只覆盖 400 + 业务体与关闭端口两条路径；`body_preview` / `scrub_url_userinfo` 只补了让变异体可见的那几个输入，不是穷举；本文件零 `exclude_re`；本轮没有真实微信 / B 站发布验证。"
+
+[[invariant]]
+also = [
+  "src/copy_risk.rs::a_bracket_without_a_paren_is_not_a_link_target",
+  "src/copy_risk.rs::link_target_with_nested_parens_is_fully_masked",
+  "src/copy_risk.rs::masking_does_not_glue_words_into_a_hit",
+  "src/copy_risk.rs::numeric_rules_need_digits",
+  "src/copy_risk.rs::skips_link_targets",
+]
+gate = "test"
+guard = "src/copy_risk.rs::numeric_rules_need_their_suffix"
+id = 50
+kind = "auto"
+title = "文案风险扫描的索引推进不得依赖算术表达式：手推 from 会养出永不返回的变异体"
+why = "`src/copy_risk.rs` 是 preflight 与小红书包共用的文案风险扫描（只读，不改文章），靠 `scan_line` / `scan_numeric` 在一行里反复找词。2026-12-12 首轮变异测试（65 个变异体：53 抓住 / 5 存活 / 5 超时 / 2 无法变异）之后补了两轮测试，第三轮是 64 个 → 56 抓住 / 0 存活 / **6 超时** / 2 无法变异，脚本 exit 1——那 6 个超时全在两处手写的索引推进（`let idx = from + rel; from = idx + word.len();` 与 prefix 分支的同款），`+` 换成 `*` / `-` 之后索引不再单调前进，函数永不返回。它们**既不是等价变异也不是单测不可达**：行为确实变了，只是变的方向是死循环，没有任何可断言的中间状态；当时的处理是「cargo-mutants 记 timeout 不记 missed，不阻塞门禁」——但脚本把 timeout 算进失败，门禁实际是红的。修法是改写法而不是加 exclude：两处都换成 `match_indices`（不重叠匹配、按字节位置给出，语义逐字节相同），推进量不再经过算术表达式。K1 / K2 把新写法改回旧写法后全部测试仍绿（等价回验），K3 / K4（新写法留下的 `idx + matched.len()`）各由 `numeric_rules_need_digits` 与 `numeric_rules_need_their_suffix` 抓住——它不再是推进量，改坏了只会算出错误的起始位置。`--list` 复核 64 → 58（消失 8 个死循环算子，新增 2 个值错误算子）。**重跑：58 个 → 56 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，这是该模块第一次 exit 0。边界：2 个无法变异是 `Hit` 没有 `Default`（`vec![Box::leak(Box::new(Default::default()))]` 编译不过），不是缺口；等价回验只覆盖这两处重写；本轮没有动 `mask_html_comment` 那条既有的 `exclude_re`；没有真实发布验证。"
