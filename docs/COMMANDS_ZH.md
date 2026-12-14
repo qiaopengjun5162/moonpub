@@ -94,7 +94,7 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       生成 <slug>.html 和 <slug>.draft.json
 moonpub check <article.md>            检查文章包 md / html / draft.json 三件套
-moonpub preflight <article.md> [--strict]
+moonpub preflight <article.md> [--strict] [--links]
                                       发布前本地只读质量门：三件套 + 排版审计 + 下一步
 moonpub health [<目录>] [--strict]    一次巡检全部文章；列出「推过但没记发表」的草稿
 moonpub layout-audit <html>           检查微信 HTML 的编辑器兼容风险
@@ -108,7 +108,9 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       把所有封面风格渲成一张样张总览图
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       检查封面在公众号三种裁切下是否切掉内容
-moonpub cards <article.md>            把文章拆成小红书式竖版卡片
+moonpub cards <article.md> [--png]   把文章拆成小红书式竖版卡片；
+                                      默认只出 card-plan + publish-copy，
+                                      --png 用本机 Chrome 截 1080×1440 出 <slug>.cards/
 moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       按拍摄时间分组；图注只写事实，附素材来源清单
 ```
@@ -116,8 +118,9 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
-moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
+                                      --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
@@ -136,6 +139,18 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   用 CDP 读响应体。`--limit N` 是篇数不是页数（页面每次请求 10 篇）；读到够数
   或连续两次滚动没等到新页就收手。单篇深度指标（曝光、封面点击率、小时曲线）
   在另一个签名接口里，页面入口没验出来，所以本命令不提供。
+
+- 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
+  `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
+  不让程序替人编事实：① 图源顺序以 `manifest.json` 的 `index` 为准，不再按文件名重排
+  （01 就是封面）；② 卡片没有快门时间，日期事实源改成 `--article` 指向的文章正文，
+  所以 `--cards` 必须同时给 `--article`，否则正文里出现任何日期都会被拒；③ 小标题取自
+  文章 H2，标题基底取自 manifest 的 `title`，不再叫「照片」也不写「文件时间」。
+- 禁词扫描是子串匹配，分不清「微信官方编辑器」这个产品名和「加微信」这句导流。
+  包因此变红时，命令会直接打出命中的词和 `--allow-terms <词>` 的建议，不用再去翻
+  `checks.json` 反推。豁免只对当次打包生效，会原样写进 `compliance.json.allowed_terms`
+  和每篇 `checks.json`；电话、坐标、GPS、真实地名这类不属于语境判断，给 `--allow-terms`
+  也一律拒绝。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完
@@ -179,7 +194,8 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   `theme:` 与 `[wechat].theme` 一样校验。拼错（如 `blu-print`）在 `render` 和
   `check --json` 上都会报 `invalid_theme_name`，**不会静默降级成 `default`**；
   `check --json` 也不会对无效主题谎报 `publishable: true`。
-- `preflight` 不触发微信 API、不打开 Chrome。它检查 Markdown / HTML /
+- `preflight` 不触发微信 API、不打开 Chrome，不加 `--links` 时**一个出站请求都不发**。
+  它检查 Markdown / HTML /
   `draft.json` 三件套，HTML 存在时跑排版审计，并拿 HTML 对照 `<slug>.render.json`
   记录（`render` 写出：Markdown 的 blake3、HTML 的 blake3、以及写它的 moonpub
   版本），缺 `.media_id` 只算警告（只代表还没推到微信草稿），最后返回下一步安全命令。
@@ -189,6 +205,15 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   招聘歧视和平台诱导用语，跳过 frontmatter、围栏代码块、行内代码、链接目标和
   HTML 注释。它**只警告不拦**——序数「第一步」和代码注释都不是违规，把文案风险
   做成硬门禁只会让真问题被噪音淹掉。
+- `preflight --links` 会额外探一遍渲染后 HTML 里的 `http(s)` 外链。每条链接先发
+  `HEAD`，只在服务器拒绝这个方法（`400 / 405 / 501`）时才回退 `GET`；`404` 是明确
+  答复而不是误解，不再重试。结果分成 `ok` / `dead(code)` / `timeout` / `unreachable` /
+  `excluded` 五档，而不是塌成一个布尔——「服务器说 404」和「我这边连不上」的处置动作
+  完全不同。`x.com`、`twitter.com`、`t.co` 和回环地址直接跳过且不访问：前三家对脚本请求必然返回
+  JS 挑战页，探它们等于批量造伪死链。单篇最多探 50 条，被跳过的条数会写进报告，
+  否则长文会把 `preflight` 变成一个跑不完的命令。这一格**只警告不拦**——可达性受对端
+  限流和本机出口影响，误报率不可能为零，一个喊狼来的门禁会被整体忽略。结论按文档
+  顺序输出，报告能直接对上文章。
 - `preflight` 默认**即使 `passed` 为 false 也返回退出码 0**：报告是「建议性」的，
   插件和 Agent 必须自己读 `passed`。加 `--strict` 才变成进程级门禁，供脚本 / CI
   串联（`moonpub preflight a.md --strict && moonpub push a.md`）：任一项 fail 就非零

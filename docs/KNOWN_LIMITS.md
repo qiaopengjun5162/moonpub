@@ -21,11 +21,12 @@ This document is not a disclaimer. It writes down the real boundaries so that "t
 - AI writing is not the core path: `write` / `expand` / `polish` / `ship --ai` require a DeepSeek / OpenAI API key, and the result must be reviewed by a human.
 - Photo visual analysis (`--analyze-images`) needs human verification: image analysis results are written back to Inbox with a "needs human verification" label and do not automatically advance to a WeChat draft.
 - Markdown rendering is constrained by the WeChat editor: WeChat strips some HTML tags and styles; `layout-audit` helps check but cannot cover all editor behaviors.
+- `preflight --links` is a heuristic, not an authoritative verdict: outbound reachability depends on the other side's rate limiting, its WAF and your own egress, so the same article can classify differently from run to run (the second run on this machine reported a live `https://example.com/` as `unreachable`). That is exactly why the check only ever **warns** — `--strict` never exits non-zero because of it. `x.com` / `twitter.com` / `t.co` and loopback hosts are skipped without being contacted (they answer scripted requests with challenge pages, so probing them manufactures fake dead links), at most 50 links are probed per article and the skipped count is reported — something never probed has no verdict.
 
 ## Feedback
 
 When you hit a problem:
 
-1. Run `moonpub doctor` and `moonpub preflight <article.md>` first (local, does not reach WeChat).
+1. Run `moonpub doctor` and `moonpub preflight <article.md>` first (local: it does not reach WeChat, and without `--links` it makes no outbound request at all).
 2. Check `docs/ENGINEERING_LESSONS.md` (English) / `docs/ENGINEERING_LESSONS_ZH.md` (Chinese) for a recorded similar issue.
 3. Still have questions? Open a GitHub Discussion or Issue.

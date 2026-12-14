@@ -16,6 +16,15 @@
 //!     （下游 `xhs.rs::plan_package` 只列 jpg）；
 //!   - 标题计长复用 `xhs::title_len`，不在本模块另抄一把尺子。
 //!
+//! 图源有两种：默认的 `--src <归档>/assets`（照片），和 `--cards <目录>`
+//! （`moonpub cards --png` 产出的竖版卡片）。后者没有快门时间，所以走独立的正文
+//! 模板与日期事实源（卡片只能复述文章里已有的日期，不能新造）。
+//!
+//! 禁词表是子串匹配，分不清「微信官方编辑器」这个产品名和「加微信」这句导流。
+//! 前者对本项目的内容域（公众号工具）是常态，每次误伤都要人打开 checks.json 反推，
+//! 所以给出 `--allow-terms`：豁免只对本包生效、写进 checks.json 与 compliance.json
+//! 留痕，且隐私/联系方式/坐标一类事实泄露词不许豁免（见 `NOT_WAIVABLE`）。
+//!
 //! 语义判断（看图起名、选标签、选照片、终审）仍留给人/模型；本模块只守边界。
 
 use std::collections::BTreeSet;
@@ -40,14 +49,39 @@ const FRAME_H: u32 = 1440;
 const JPEG_QUALITY: u8 = 88;
 const NAMES_PER_LINE: usize = 5;
 
-/// 正文/标签里绝不许出现的词。与 skill 脚本 `xhs_package.py::FORBIDDEN` 同表，
-/// 是平台合规与隐私的硬边界；命中即 `checks.json.passed = false`。
+/// 正文/标签里绕不过的词。最早抄自用户级 Python skill 脚本 `xhs_package.py::FORBIDDEN`，
+/// 但自 `--allow-terms` 起来 Rust 已是唯一真源（Python 脚本没有豁免层），
+/// 两边不一致时以这里为准。
+/// 命中即 `checks.json.passed = false`，除非被本包的 `--allow-terms` 豁免。
 const FORBIDDEN: &[&str] = &[
     "微信",
     "weixin",
     "vx",
     "公众号",
     "二维码",
+    "扫码",
+    "加我",
+    "私聊",
+    "http://",
+    "https://",
+    "www.",
+    "电话",
+    "手机号",
+    "+86",
+    "GPS",
+    "坐标",
+    "经纬度",
+    "陈家坡",
+    "鄠邑",
+    "西安",
+    "陕西省",
+];
+
+/// `--allow-terms` 也救不了的子集：这些命中不是「语境判断」，而是事实泄露或
+/// 明确的站外导流动作，豁免等于把红线删掉。
+/// 判据：能不能给出一个不含导流含义的合法主题名。「微信」「公众号」「二维码」
+/// 可以是文章讲的对象；「扫码」「加我」「+86」「经纬度」在任何语境里都是动作或隐私。
+const NOT_WAIVABLE: &[&str] = &[
     "扫码",
     "加我",
     "私聊",
@@ -130,7 +164,9 @@ pub struct XhsPackageOptions {
     pub out: PathBuf,
     pub article: Option<String>,
     pub titles: Option<String>,
-    pub title_base: String,
+    /// 未指定时：照片模式用「照片」，卡片模式用 manifest.json 里的文章标题
+    /// （给一篇知识卡片贴「照片」是错误的媒介名）。
+    pub title_base: Option<String>,
     /// 自定义正文文件：语义文案由人/模型撰写，但仍经过日期/禁词守卫。
     /// 未指定时用 facts-only 模板正文（默认行为不变）。
     pub copy_file: Option<String>,
@@ -138,6 +174,12 @@ pub struct XhsPackageOptions {
     pub fit: String,
     pub max_images: usize,
     pub bg: String,
+    /// `moonpub cards --png` 的卡片目录。给定时图源改从这里取，不再要求
+    /// `src/assets`；`src` 仍用来读 `--article` 的正文事实。
+    pub cards: Option<PathBuf>,
+    /// 从禁词扫描里豁免的词（`|` 分隔）。只影响本包，且命中会原样写进
+    /// `checks.json.allowed_terms` / `compliance.json.allowed_terms` 留痕。
+    pub allow_terms: Option<String>,
 }
 
 /// 从 index.md 图注里解析出的时间事实：来源标签、最早/最晚时间戳、允许日期集合。
@@ -352,18 +394,92 @@ fn parse_scene_names(md: &str) -> Vec<String> {
     names
 }
 
-fn forbidden_hits(text: &str) -> Vec<String> {
+/// 命中禁词（已按 `--allow-terms` 豁免的除外）。比较一律走 lowercase，
+/// 因为表里有 `weixin` / `GPS` 这种大小写混排的条目。
+/// 豁免只抹掉精确命中的那一条：豁免「微信扫码」不会顺手把「扫码」也抹掉，
+/// 「扫码」仍在表里独立命中，所以不存在「用一个长词盖掉多个红线」的绕过。
+fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
     let lower = text.to_lowercase();
     FORBIDDEN
         .iter()
+        .filter(|t| !is_waived(t, waived))
         .filter(|t| lower.contains(&t.to_lowercase()))
         .map(|t| (*t).to_owned())
         .collect()
 }
 
+fn is_waived(term: &str, waived: &[String]) -> bool {
+    let t = term.to_lowercase();
+    waived.iter().any(|w| w.to_lowercase() == t)
+}
+
+/// 解析并校验 `--allow-terms`。豁免是人的判断，但判断范围有限：隐私与
+/// 联系方式类禁词不许豁免（见 `NOT_WAIVABLE`），否则一次手滑就把合规红线删了。
+fn parse_allow_terms(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for term in raw.split('|').map(str::trim).filter(|t| !t.is_empty()) {
+        if NOT_WAIVABLE
+            .iter()
+            .any(|bad| term.to_lowercase() == bad.to_lowercase())
+        {
+            return Err(format!(
+                "--allow-terms 里的 {term:?} 属于隐私/联系方式类禁词，不能豁免：它不是语境判断，命中就是事实泄露或站外导流"
+            ));
+        }
+        out.push(term.to_owned());
+    }
+    if out.is_empty() {
+        return Err("--allow-terms 给了但没有有效词条".to_owned());
+    }
+    Ok(out)
+}
+
+fn dedup_reasons(items: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for it in items {
+        if !out.contains(&it) {
+            out.push(it);
+        }
+    }
+    out
+}
+
+/// 把一篇里拦住它的门禁名拼出来。字段与 `checks.json` 一一对应，只统计参与
+/// `passed` 判定的那几项（`copy_risk` 不拦，所以不进这里）。
+fn blocking_reasons(note: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if note["title_within_limit"].as_bool() == Some(false) {
+        out.push(format!("标题超 {} 字", TITLE_LIMIT));
+    }
+    if note["image_count_within_limit"].as_bool() == Some(false) {
+        out.push("单篇图片数超上限".to_owned());
+    }
+    if note["all_images_within_spec"].as_bool() == Some(false) {
+        out.push("有图不符合目标尺寸".to_owned());
+    }
+    if note["all_exif_gps_stripped"].as_bool() == Some(false) {
+        out.push("有图仍带 EXIF/GPS".to_owned());
+    }
+    if note["copy_dates_all_from_facts"].as_bool() == Some(false) {
+        out.push("正文含非事实日期".to_owned());
+    }
+    if let Some(words) = note["copy_check"]["forbidden_hits"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
+        let hits: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+        out.push(format!("禁词命中 {}", hits.join("/")));
+    }
+    out
+}
+
 /// 把 `--tags` 的 `|` 分隔串规范成标签列表并守卫：非空、无空白、无自带 `#`、
-/// 无禁词。返回 Err 表示非法，调用方必须拒绝生成包。
-fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
+/// 无禁词。返回 Err 表示非法，调用方必须拒绝生成包。`waived` 是 `--allow-terms`
+/// 解析后的豁免表，标签和正文共用同一份，否则会出现「正文能写、标签不能写」的矛盾。
+fn normalize_tags(raw: Option<&str>, waived: &[String]) -> Result<Vec<String>, String> {
     let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
         return Ok(DEFAULT_TAGS.iter().map(|t| (*t).to_owned()).collect());
     };
@@ -384,7 +500,7 @@ fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
         if tag.contains('#') {
             errors.push(format!("标签不应自带 #（输出会加）：{tag:?}"));
         }
-        for bad in forbidden_hits(tag) {
+        for bad in forbidden_hits(tag, waived) {
             errors.push(format!("标签含禁词 {bad:?}：{tag:?}"));
         }
     }
@@ -516,9 +632,119 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("写 {} 失败：{e}", path.display()))
 }
 
+/// 卡片模式的默认正文：只说「几页、第几篇」这类可核对的事实。
+///
+/// 不能复用 `safe_body`：那张模板会写「文件时间 / 拍摄时间」，而卡片是排版出来的
+/// 文字页，没有快门时刻，给它挂一个时间来源就是假事实。
+fn card_body(total: usize, idx: usize, count: usize, note_count: usize) -> String {
+    if note_count > 1 {
+        format!(
+            "共 {total} 页卡片，分成 {note_count} 篇；这是第 {idx}/{note_count} 篇，本篇 {count} 页。"
+        )
+    } else {
+        format!("共 {total} 页卡片。")
+    }
+}
+
+/// `moonpub cards --png` 目录里读出来的图源。
+#[derive(Debug, Default)]
+struct CardImages {
+    paths: Vec<PathBuf>,
+    /// 与 `paths` 同序的卡片小标题（来自 manifest.json）；没 manifest 时为空。
+    headings: Vec<String>,
+    title: Option<String>,
+}
+
+/// 读卡片目录作为图源。
+///
+/// 优先 `manifest.json`：它同时给出发布顺序（`index`）、文件名和章节小标题，
+/// 打包器就不必靠「文件名看着像 01、02」猜语义。编号不连续直接报错——
+/// 2026-12-14 那次卡片覆盖事故的根子就是两套编号靠人脑对齐。
+/// 真的没有 manifest 才退回按文件名排序的数字图，小标题留空由调用方兜底。
+fn read_card_dir(dir: &Path) -> Result<CardImages, String> {
+    let manifest = dir.join("manifest.json");
+    if !manifest.is_file() {
+        let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+            .map_err(|e| format!("读取卡片目录 {} 失败：{e}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                    && p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        IMG_EXT.contains(&format!(".{}", x.to_lowercase()).as_str())
+                    })
+            })
+            .collect();
+        paths.sort();
+        if paths.is_empty() {
+            return Err(format!(
+                "{} 里没有 manifest.json，也没有数字命名的卡片图（01.png 这种）",
+                dir.display()
+            ));
+        }
+        return Ok(CardImages {
+            paths,
+            ..CardImages::default()
+        });
+    }
+    let raw = fs::read_to_string(&manifest)
+        .map_err(|e| format!("读 {} 失败：{e}", manifest.display()))?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("{} 不是合法 JSON：{e}", manifest.display()))?;
+    let cards = value
+        .get("cards")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{} 里没有 cards 数组", manifest.display()))?;
+    let mut out = CardImages {
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned),
+        ..CardImages::default()
+    };
+    for (i, card) in cards.iter().enumerate() {
+        let expect = i + 1;
+        let index = card.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if index != expect {
+            return Err(format!(
+                "{} 的卡片编号不连续：第 {} 个条目的 index 是 {index}，应为 {expect}",
+                manifest.display(),
+                i + 1
+            ));
+        }
+        let name = card
+            .get("png")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("{} 第 {expect} 个条目没有 png", manifest.display()))?;
+        let path = dir.join(name);
+        if !path.is_file() {
+            return Err(format!("manifest 指向的卡片图不存在：{}", path.display()));
+        }
+        out.paths.push(path);
+        out.headings.push(
+            card.get("heading")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned(),
+        );
+    }
+    if out.paths.is_empty() {
+        return Err(format!("{} 里 cards 是空数组", manifest.display()));
+    }
+    Ok(out)
+}
+
 /// 生成合规包。返回 compliance.json 的内容，便于 `--json` 输出与测试断言。
 pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
-    let tags = normalize_tags(opts.tags.as_deref())?;
+    // 豁免表先解析：标签和正文走同一份，不然会出「正文放行、标签被拒」这种说不清的包。
+    let waived = parse_allow_terms(opts.allow_terms.as_deref())?;
+    let tags = normalize_tags(opts.tags.as_deref(), &waived)?;
     if opts.max_images == 0 || opts.max_images > MAX_IMAGES {
         return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
     }
@@ -527,7 +753,39 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
 
     let src = fs::canonicalize(&opts.src)
         .map_err(|e| format!("找不到来源目录 {}：{e}", opts.src.display()))?;
-    let sources = collect_sources(&src)?;
+    let card_mode = opts.cards.is_some();
+    let mut card_images = CardImages::default();
+    let mut cards_dir: Option<PathBuf> = None;
+    let sources: Vec<PathBuf> = if card_mode {
+        let raw = opts.cards.clone().unwrap_or_default();
+        // 允许 `--cards 01.cards` 这种相对写法：先按当前目录试，再按归档目录试。
+        let cand = if raw.is_dir() {
+            raw
+        } else {
+            let under_src = src.join(&raw);
+            if under_src.is_dir() { under_src } else { raw }
+        };
+        let dir = fs::canonicalize(&cand)
+            .map_err(|e| format!("找不到卡片目录 {}：{e}", cand.display()))?;
+        card_images = read_card_dir(&dir)?;
+        cards_dir = Some(dir);
+        card_images.paths.clone()
+    } else {
+        collect_sources(&src)?
+    };
+    if sources.is_empty() {
+        return Err(format!(
+            "{} 里没有可用图片（{}）",
+            if card_mode {
+                "卡片目录".to_owned()
+            } else {
+                format!("assets（{}）", src.join("assets").display())
+            },
+            IMG_EXT.join(", "),
+        ));
+    }
+    // 卡片模式下不重排：manifest 的 `index` 就是发布顺序，再按文件名排一次会把
+    // 「编号 -> 顺序」的唯一真源换掉（照片模式已在 collect_sources 里排过）。
     let input_formats: Vec<String> = {
         let mut set = BTreeSet::new();
         for p in &sources {
@@ -547,12 +805,45 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         .as_ref()
         .and_then(|name| fs::read_to_string(src.join(name)).ok())
         .unwrap_or_default();
-    let names = parse_scene_names(&md);
-    let time_facts = parse_time_facts(&md);
-    let allowed = time_facts
-        .as_ref()
-        .map(|f| f.allowed.clone())
-        .unwrap_or_default();
+    // 名字来源随图种变：照片读 index.md 的 `**场景名 HH:MM:SS**` 行，卡片读
+    // manifest.json 里每张的小标题（就是文章自己的 H2）。两者都是已存在的事实，
+    // 不是程序编出来的描述。
+    let names: Vec<String> = if card_mode && !card_images.headings.is_empty() {
+        card_images.headings.clone()
+    } else {
+        parse_scene_names(&md)
+    };
+    let label_prefix = if card_mode { "卡片" } else { "画面" };
+    let time_facts = if card_mode {
+        None
+    } else {
+        parse_time_facts(&md)
+    };
+    // 「正文日期必须来自事实」这条守卫在卡片模式不能关，但要换事实源：卡片没有
+    // 图注时间戳，能引用的只有文章正文里已写下的日期。卡片只能复述原文的日期，
+    // 不能新造一个。
+    let allowed: BTreeSet<String> = if card_mode {
+        scan_dates(&md).into_iter().map(|(_, iso)| iso).collect()
+    } else {
+        time_facts
+            .as_ref()
+            .map(|f| f.allowed.clone())
+            .unwrap_or_default()
+    };
+    let time_source: Option<String> = if card_mode {
+        (!md.trim().is_empty()).then(|| "文章正文（卡片无拍摄时间）".to_owned())
+    } else {
+        time_facts.as_ref().map(|f| f.label.clone())
+    };
+    // 标题基底：`--title-base` 缺席时，卡片用 manifest 里的文章标题，照片仍用「照片」。
+    let title_base: String = match (opts.title_base.as_deref(), card_mode) {
+        (Some(raw), _) => raw.to_owned(),
+        (None, true) => card_images
+            .title
+            .clone()
+            .unwrap_or_else(|| "卡片".to_owned()),
+        (None, false) => "照片".to_owned(),
+    };
     let titles: Vec<String> = opts
         .titles
         .as_ref()
@@ -588,10 +879,15 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             order.push(format!("images/{name}"));
         }
 
-        let title = titles
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| format!("{}（{}/{}）", opts.title_base, idx, note_count));
+        // 只有多篇才加（i/n）后缀：单篇包加个「（1/1）」既浪费 20 字标题预算，
+        // 也不是事实陈述。
+        let title = titles.get(i).cloned().unwrap_or_else(|| {
+            if note_count > 1 {
+                format!("{title_base}（{idx}/{note_count}）")
+            } else {
+                title_base.clone()
+            }
+        });
         if title_len(&title) > TITLE_LIMIT {
             eprintln!(
                 "⚠️ note-{idx:02} 标题 {} 字，超过小红书 {TITLE_LIMIT} 字上限，发布时会被截断：{title}",
@@ -605,8 +901,9 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
                 let at = offset + j - 1;
                 names
                     .get(at)
-                    .cloned()
-                    .unwrap_or_else(|| format!("画面 {:02}", at + 1))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("{label_prefix} {:02}", at + 1))
             })
             .collect();
 
@@ -621,13 +918,17 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
                 .trim()
                 .to_owned(),
             None => [
-                safe_body(
-                    sources.len(),
-                    idx,
-                    chunk.len(),
-                    note_count,
-                    time_facts.as_ref(),
-                ),
+                if card_mode {
+                    card_body(sources.len(), idx, chunk.len(), note_count)
+                } else {
+                    safe_body(
+                        sources.len(),
+                        idx,
+                        chunk.len(),
+                        note_count,
+                        time_facts.as_ref(),
+                    )
+                },
                 names_block(&labels),
                 "你最喜欢哪一张？".to_owned(),
             ]
@@ -647,9 +948,13 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         let copy = body_lines.join("\n");
         let bad_dates = verify_copy_facts(&copy, &allowed);
         if !bad_dates.is_empty() {
+            let hint = if card_mode {
+                "；卡片模式的日期事实源是 --article 指向的文章正文，要引用新日期先写进文章"
+            } else {
+                ""
+            };
             return Err(format!(
-                "note-{idx:02} 正文含非事实日期 {bad_dates:?}；允许的日期集合为 {:?}。拒绝生成。",
-                allowed
+                "note-{idx:02} 正文含非事实日期 {bad_dates:?}；允许的日期集合为 {allowed:?}{hint}。拒绝生成。"
             ));
         }
         fs::write(note_dir.join("note.md"), &copy).map_err(|e| format!("写 note.md 失败：{e}"))?;
@@ -659,7 +964,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         )
         .map_err(|e| format!("写 upload-order.txt 失败：{e}"))?;
 
-        let copy_check = forbidden_hits(&copy);
+        let copy_check = forbidden_hits(&copy, &waived);
         let title_ok = title_len(&title) <= TITLE_LIMIT;
         // 广告法极限词：只提示不拦。照片笔记里「第一次去」「最好的季节」是常态，
         // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，
@@ -675,6 +980,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "all_images_within_spec": dims_ok,
             "all_exif_gps_stripped": exif_ok,
             "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
+            "allowed_terms": waived,
             "copy_risk": {
                 "blocking": false,
                 "hits": copy_risk.hits.iter().map(|h| json!({
@@ -686,7 +992,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
                 "summary": copy_risk.summary(),
             },
             "copy_dates_all_from_facts": bad_dates.is_empty(),
-            "time_source": time_facts.as_ref().map(|f| f.label.clone()),
+            "time_source": time_source.clone(),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
                 && copy_check.is_empty() && bad_dates.is_empty() && title_ok,
         });
@@ -695,11 +1001,62 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     }
 
     let overall = notes.iter().all(|n| n["passed"].as_bool() == Some(true));
-    let fingerprint = source_fingerprint(&src, opts.article.as_deref())?;
+    // 卡片模式下没有 assets/，源指纹必须跟着真实图源走，否则打卡片包必报错。
+    let fingerprint = source_fingerprint(&src, opts.article.as_deref(), cards_dir.as_deref())?;
+    // 只给一个 `overall_passed: false` 不够：以前要人打开 checks.json 逐字段反推
+    // 哪道门禁拦了，那是纯耗时。这里把拦住的东西拼成人能直接行动的一句话。
+    let blocking = dedup_reasons(notes.iter().flat_map(blocking_reasons));
+    // 能豁免的只有语境类禁词：隐私/联系方式类命中就算想豁免也会被 parse_allow_terms 拒，
+    // 所以不能把它们写进建议里诱导用户去撞一道必定报错的门。
+    let waivable = dedup_reasons(
+        notes
+            .iter()
+            .flat_map(|n| {
+                n["copy_check"]["forbidden_hits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(Value::as_str)
+            .filter(|w| {
+                !NOT_WAIVABLE
+                    .iter()
+                    .any(|bad| w.to_lowercase() == bad.to_lowercase())
+            })
+            .map(ToOwned::to_owned),
+    );
+    let failure_hint = if overall {
+        String::new()
+    } else if !waivable.is_empty() && waived.is_empty() {
+        format!(
+            "禁词命中 {}；若这些是文章主题里的产品名而不是导流话术，加 `--allow-terms {}` 重打包（只对本包生效，会写进 compliance.json 留痕）",
+            waivable.join("/"),
+            waivable.join("|"),
+        )
+    } else {
+        blocking.join("；")
+    };
+    // 人工终审清单随图种变：照片要防的是人脸/车牌/定位，卡片要防的是文字越界
+    // 与版面裁切。照着照片清单去审卡片等于什么都没审。
+    let manual_review = if card_mode {
+        json!({
+            "status": "打包器只做确定性检查；发布前仍需用户逐页看卡片确认",
+            "checked_for": ["卡片文字里的绝对化表述", "站外导流（微信/二维码/外链）", "真实姓名与头像", "第三方截图内容", "贴边被裁的文字"],
+            "result": "程序不判断版面观感，人工终审未完成",
+        })
+    } else {
+        json!({
+            "status": "打包器只做确定性检查；发布前仍需用户逐张看图确认",
+            "checked_for": ["人脸/人物", "车牌", "门牌地址", "聊天记录/截图", "证件票据", "商标广告", "二维码水印"],
+            "result": "程序不判断画面内容，人工终审未完成",
+        })
+    };
     let compliance = json!({
         "built_at": iso_now(),
+        "source_kind": if card_mode { "cards" } else { "photos" },
         "source_archive": src.display().to_string(),
         "source_article": opts.article,
+        "source_cards": cards_dir.as_ref().map(|p| p.display().to_string()),
         "source_fingerprint": fingerprint,
         "source_image_count": sources.len(),
         "source_input_formats": input_formats,
@@ -711,27 +1068,37 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "image_spec": fit.spec(),
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
+        "allowed_terms": waived,
+        "blocking_reasons": blocking,
+        "failure_hint": failure_hint,
         "publish_action": "none",
         "notes": notes,
-        "manual_visual_review": {
-            "status": "打包器只做确定性检查；发布前仍需用户逐张看图确认",
-            "checked_for": ["人脸/人物", "车牌", "门牌地址", "聊天记录/截图", "证件票据", "商标广告", "二维码水印"],
-            "result": "程序不判断画面内容，人工终审未完成",
-        },
+        "manual_visual_review": manual_review,
         "overall_passed": overall,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
+    let unit = if card_mode { "页卡片" } else { "张" };
+    let review_step = if card_mode {
+        "1. 逐页看卡片，确认文字没被裁到边缘、没有绝对化表述。\n"
+    } else {
+        "1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n"
+    };
+    let cards_line = cards_dir
+        .as_ref()
+        .map(|d| format!("- 卡片目录：`{}`\n", d.display()))
+        .unwrap_or_default();
     let readme = format!(
         "# 小红书合规素材包（未发布）\n\n\
          - 来源归档：`{}`\n\
-         - 共 {} 张，拆成 {} 篇，每篇不超过 {} 张。\n\
+         {cards_line}\
+         - 共 {} {unit}，拆成 {} 篇，每篇不超过 {} {unit}。\n\
          - 图片处理：{}，已剥离 EXIF/GPS。\n\
          - 标题控制在 {TITLE_LIMIT} 字内（小红书编辑器上限）。\n\
          - 话题标签保留在正文末尾，小红书据此建立话题入口。\n\
          - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
          - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\n\
          发布前人工清单：\n\n\
-         1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n\
+         {review_step}\
          2. 确认文案和图片均无站外导流（微信/二维码/外链/口令/联系方式）。\n\
          3. 确认标题、话题标签符合当期平台规则；发布后按平台门禁复查。\n",
         src.display(),
@@ -774,14 +1141,25 @@ fn collect_sources(src: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(sources)
 }
 
-/// 源内容指纹：`--article` 指定的那份 md（没有就是空）+ `assets/` 里每张图的
-/// 「文件名 + 字节数 + 内容」。
+/// 源内容指纹：`--article` 指定的那份 md（没有就是空）+ 真实图源里每张图的
+/// 「文件名 + 字节数 + 内容」。图源由 `cards` 决定：给了就是 `--cards` 目录（按
+/// manifest 顺序），没给就是 `<src>/assets`。
 ///
 /// 每一段都先写长度再写内容：否则 `("ab", "c")` 与 `("a", "bc")` 会算出同一个哈希，
 /// 源改过却判成没改。`xhs-publish` 预检时重算它并与 `compliance.json` 里记的比对，
 /// 不一致说明源在打包之后变过（返工、换图、改图注），那份包只对打包那一刻的源成立。
-pub(crate) fn source_fingerprint(src: &Path, article: Option<&str>) -> Result<String, String> {
-    let sources = collect_sources(src)?;
+pub(crate) fn source_fingerprint(
+    src: &Path,
+    article: Option<&str>,
+    cards: Option<&Path>,
+) -> Result<String, String> {
+    // 必须和 build_package 用同一个图源解析器。`--cards` 刚接进来时这里还写着
+    // `collect_sources(src)`：卡片目录没有 assets/，于是打包自己在最后一步报错，
+    // 而报错信息指向一个根本不存在的目录。
+    let sources = match cards {
+        Some(dir) => read_card_dir(dir)?.paths,
+        None => collect_sources(src)?,
+    };
     let mut hasher = blake3::Hasher::new();
     let article_name = article.unwrap_or("");
     let article_bytes = match article {
@@ -835,6 +1213,42 @@ mod tests {
         assert_eq!(scan_dates("编号 2025-01-01").len(), 1);
     }
 
+    /// 卡片包没有 `assets/`：源指纹必须按卡片目录算，不能去翻一个不存在的目录。
+    ///
+    /// 这条钉的是 `--cards` 接进来时的一次真实语义冲突 —— 上游把资产扫描抽成了
+    /// `collect_sources`，指纹复用它，于是卡片模式打包在最后一步报「找不到 assets
+    /// 目录」。文本合并看不出来，只有跑卡片路径才炸。
+    #[test]
+    fn card_mode_fingerprint_reads_the_card_dir_not_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = dir.path().join("demo.cards");
+        fs::create_dir_all(&cards).unwrap();
+        for name in ["01.png", "02.png"] {
+            fs::write(cards.join(name), b"fake-png-bytes").unwrap();
+        }
+        fs::write(
+            cards.join("manifest.json"),
+            r#"{"title":"标题","cards":[{"index":1,"png":"01.png","heading":"一"},{"index":2,"png":"02.png","heading":"二"}]}"#,
+        )
+        .unwrap();
+
+        let before = source_fingerprint(dir.path(), None, Some(&cards)).unwrap();
+
+        // 换掉一张卡的字节，指纹必须动 —— 否则「源变过」根本复核不到卡片。
+        fs::write(cards.join("02.png"), b"other-png-bytes").unwrap();
+        let after = source_fingerprint(dir.path(), None, Some(&cards)).unwrap();
+        assert_ne!(before, after, "卡片字节变了，指纹不能不变");
+
+        // 顺序由 manifest 决定：条目对调但编号仍连续，字节没动，指纹也不能相同。
+        fs::write(
+            cards.join("manifest.json"),
+            r#"{"title":"标题","cards":[{"index":1,"png":"02.png","heading":"二"},{"index":2,"png":"01.png","heading":"一"}]}"#,
+        )
+        .unwrap();
+        let reordered = source_fingerprint(dir.path(), None, Some(&cards)).unwrap();
+        assert_ne!(after, reordered, "发布顺序变了，这份包就不能还算对得上源");
+    }
+
     #[test]
     fn copy_facts_guard_rejects_dates_outside_caption_facts() {
         let ok = allowed(&["2025-09-06"]);
@@ -880,9 +1294,12 @@ mod tests {
 
     #[test]
     fn default_tags_are_content_independent() {
-        assert_eq!(normalize_tags(None).unwrap(), vec!["随手拍", "生活记录"]);
         assert_eq!(
-            normalize_tags(Some("   ")).unwrap(),
+            normalize_tags(None, &[]).unwrap(),
+            vec!["随手拍", "生活记录"]
+        );
+        assert_eq!(
+            normalize_tags(Some("   "), &[]).unwrap(),
             vec!["随手拍", "生活记录"]
         );
     }
@@ -890,13 +1307,13 @@ mod tests {
     #[test]
     fn explicit_tags_are_normalized_and_guarded() {
         assert_eq!(
-            normalize_tags(Some("夜拍| 星空 |银河")).unwrap(),
+            normalize_tags(Some("夜拍| 星空 |银河"), &[]).unwrap(),
             vec!["夜拍", "星空", "银河"]
         );
-        assert!(normalize_tags(Some("星空 银河")).is_err());
-        assert!(normalize_tags(Some("#星空")).is_err());
-        assert!(normalize_tags(Some("加我")).is_err());
-        assert!(normalize_tags(Some("| |")).is_err());
+        assert!(normalize_tags(Some("星空 银河"), &[]).is_err());
+        assert!(normalize_tags(Some("#星空"), &[]).is_err());
+        assert!(normalize_tags(Some("加我"), &[]).is_err());
+        assert!(normalize_tags(Some("| |"), &[]).is_err());
     }
 
     #[test]
@@ -911,9 +1328,35 @@ mod tests {
 
     #[test]
     fn forbidden_hits_are_case_insensitive() {
-        assert!(!forbidden_hits("扫码关注").is_empty());
-        assert!(!forbidden_hits("见 HTTPS://example.com").is_empty());
-        assert!(forbidden_hits("云层缝隙透出银河").is_empty());
+        assert!(!forbidden_hits("扫码关注", &[]).is_empty());
+        assert!(!forbidden_hits("见 HTTPS://example.com", &[]).is_empty());
+        assert!(forbidden_hits("云层缝隙透出银河", &[]).is_empty());
+    }
+
+    /// 豁免只抹掉它点名的那一条：「微信」被豁免后，同一句里的「扫码」仍要拦住。
+    /// 这是 `--allow-terms` 唯一的越界风险（用一个词盖掉整张表），必须钉住。
+    #[test]
+    fn a_waiver_only_clears_the_term_it_names() {
+        let waived = vec!["微信".to_owned()];
+        assert!(forbidden_hits("微信官方编辑器", &waived).is_empty());
+        let hits = forbidden_hits("加微信扫码", &waived);
+        assert!(hits.contains(&"扫码".to_owned()), "{hits:?}");
+        assert!(!hits.contains(&"微信".to_owned()), "{hits:?}");
+        // 英文条目一样可豁免，比较不看大小写。
+        assert!(forbidden_hits("Weixin 号", &["weixin".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn privacy_terms_cannot_be_waived() {
+        assert!(parse_allow_terms(Some("微信|公众号")).is_ok());
+        for bad in ["扫码", "电话", "+86", "经纬度", "西安"] {
+            let err = parse_allow_terms(Some(bad)).unwrap_err();
+            assert!(err.contains("不能豁免"), "{bad} -> {err}");
+        }
+        assert_eq!(parse_allow_terms(None).unwrap(), Vec::<String>::new());
+        assert!(parse_allow_terms(Some("  ")).unwrap().is_empty());
+        assert_eq!(parse_allow_terms(Some("a||b")).unwrap(), vec!["a", "b"]);
+        assert!(parse_allow_terms(Some("||")).is_err());
     }
 
     #[test]
@@ -967,12 +1410,14 @@ mod tests {
             out: out.clone(),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: None,
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap();
         assert_eq!(comp["overall_passed"], true);
@@ -1002,10 +1447,10 @@ mod tests {
             "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n",
             2,
         );
-        let before = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        let before = source_fingerprint(dir.path(), Some("index.md"), None).unwrap();
         assert_eq!(
             before,
-            source_fingerprint(dir.path(), Some("index.md")).unwrap(),
+            source_fingerprint(dir.path(), Some("index.md"), None).unwrap(),
             "同一个源重算必须一致，指纹里不能有时间戳之类的噪声"
         );
 
@@ -1017,7 +1462,7 @@ mod tests {
                 ImageFormat::Png,
             )
             .unwrap();
-        let after_image = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        let after_image = source_fingerprint(dir.path(), Some("index.md"), None).unwrap();
         assert_ne!(before, after_image, "换图内容后指纹必须变");
 
         // 改图注：图注决定正文事实，同样是源的一部分。
@@ -1026,7 +1471,7 @@ mod tests {
             "![文件时间（非拍摄时间） 2025-08-08 15:19:31](0001.png)\n",
         )
         .unwrap();
-        let after_md = source_fingerprint(dir.path(), Some("index.md")).unwrap();
+        let after_md = source_fingerprint(dir.path(), Some("index.md"), None).unwrap();
         assert_ne!(after_image, after_md, "改图注后指纹必须变");
 
         // 增一张图也要变。
@@ -1038,7 +1483,7 @@ mod tests {
             .unwrap();
         assert_ne!(
             after_md,
-            source_fingerprint(dir.path(), Some("index.md")).unwrap(),
+            source_fingerprint(dir.path(), Some("index.md"), None).unwrap(),
             "增图后指纹必须变"
         );
     }
@@ -1058,12 +1503,14 @@ mod tests {
             out: out.clone(),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: None,
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap();
 
@@ -1100,12 +1547,14 @@ mod tests {
             out: out.clone(),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: None,
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap();
 
@@ -1157,12 +1606,14 @@ mod tests {
             out: out.clone(),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: Some(copy_path.to_string_lossy().to_string()),
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap();
         let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
@@ -1200,12 +1651,14 @@ mod tests {
             out: out.clone(),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: Some(copy_path.to_string_lossy().to_string()),
             tags: Some("夜拍|星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap();
 
@@ -1249,12 +1702,14 @@ mod tests {
             out: dir.path().join("out"),
             article: Some("index.md".to_owned()),
             titles: Some("云隙银河".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: Some(copy_path.to_string_lossy().to_string()),
             tags: None,
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "err={err}");
@@ -1275,12 +1730,14 @@ mod tests {
             out: dir.path().join("out"),
             article: Some("index.md".to_owned()),
             titles: Some("2025 年 10 月 1 日".to_owned()),
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: None,
             tags: None,
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "{err}");
@@ -1295,17 +1752,292 @@ mod tests {
             out: dir.path().join("out"),
             article: None,
             titles: None,
-            title_base: "测试".to_owned(),
+            title_base: Some("测试".to_owned()),
             copy_file: None,
             tags: Some("#星空".to_owned()),
             fit: "keep".to_owned(),
             max_images: 18,
             bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
         };
         assert!(build_package(&base).unwrap_err().contains("标签不应自带"));
         let mut bad_fit = base;
         bad_fit.tags = None;
         bad_fit.fit = "stretch".to_owned();
         assert!(build_package(&bad_fit).unwrap_err().contains("--fit"));
+    }
+
+    /// 造一个 `moonpub cards --png` 的产物目录：manifest.json + 数字命名的 PNG。
+    fn make_cards(dir: &Path, title: &str, headings: &[&str]) {
+        fs::create_dir_all(dir).unwrap();
+        let cards: Vec<Value> = headings
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let name = format!("{:02}.png", i + 1);
+                DynamicImage::new_rgb8(FRAME_W, FRAME_H)
+                    .write_to(
+                        &mut fs::File::create(dir.join(&name)).unwrap(),
+                        ImageFormat::Png,
+                    )
+                    .unwrap();
+                json!({
+                    "index": i + 1,
+                    "html": name.replace(".png", ".html"),
+                    "png": name,
+                    "heading": h,
+                })
+            })
+            .collect();
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "article": "demo",
+                "title": title,
+                "canvas": [FRAME_W, FRAME_H],
+                "cards": cards,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn pngs(dir: &Path, names: &[&str]) {
+        fs::create_dir_all(dir).unwrap();
+        for n in names {
+            DynamicImage::new_rgb8(40, 30)
+                .write_to(
+                    &mut fs::File::create(dir.join(n)).unwrap(),
+                    ImageFormat::Png,
+                )
+                .unwrap();
+        }
+    }
+
+    fn file_names(paths: &[PathBuf]) -> Vec<String> {
+        paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn card_source_follows_manifest_order_not_file_names() {
+        // manifest 的 `index` 是发布顺序的唯一真源：文件名与它不一致时听 manifest，
+        // 不再让下游靠文件名字典序猜顺序。
+        let dir = tempfile::tempdir().unwrap();
+        let cards = dir.path().join("demo.cards");
+        pngs(&cards, &["01.png", "02.png"]);
+        fs::write(
+            cards.join("manifest.json"),
+            json!({"cards": [
+                {"index": 1, "png": "02.png", "heading": "封面"},
+                {"index": 2, "png": "01.png", "heading": "正文"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let got = read_card_dir(&cards).unwrap();
+        assert_eq!(file_names(&got.paths), vec!["02.png", "01.png"]);
+        assert_eq!(got.headings, vec!["封面", "正文"]);
+    }
+
+    #[test]
+    fn card_source_rejects_a_gapped_or_missing_manifest_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = dir.path().join("gapped.cards");
+        pngs(&cards, &["01.png", "03.png"]);
+        fs::write(
+            cards.join("manifest.json"),
+            json!({"cards": [
+                {"index": 1, "png": "01.png", "heading": "a"},
+                {"index": 3, "png": "03.png", "heading": "b"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let err = read_card_dir(&cards).unwrap_err();
+        assert!(err.contains("编号不连续"), "{err}");
+
+        // 指向不存在的文件也必须报错，不能悄悄少发一张。
+        fs::write(
+            cards.join("manifest.json"),
+            json!({"cards": [{"index": 1, "png": "missing.png", "heading": "a"}]}).to_string(),
+        )
+        .unwrap();
+        assert!(read_card_dir(&cards).unwrap_err().contains("不存在"));
+    }
+
+    #[test]
+    fn card_mode_package_needs_no_assets_and_labels_by_card_headings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path();
+        let cards = src.join("demo.cards");
+        make_cards(&cards, "三个工具", &["封面", "第一个工具", "第二个工具"]);
+        fs::write(
+            src.join("demo.md"),
+            "---\ntitle: 三个工具\n---\n\n# 三个工具\n\n## 第一个工具\n\n2026-03-01 记下。\n\n## 第二个工具\n\n另一段。\n",
+        )
+        .unwrap();
+        let out = src.join("pkg");
+        let comp = build_package(&XhsPackageOptions {
+            src: src.to_path_buf(),
+            out: out.clone(),
+            article: Some("demo.md".to_owned()),
+            titles: None,
+            title_base: None,
+            copy_file: None,
+            tags: Some("Rust|工具".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: Some(cards.clone()),
+            allow_terms: None,
+        })
+        .unwrap();
+        assert_eq!(comp["source_kind"], "cards");
+        assert_eq!(comp["source_image_count"], 3);
+        assert_eq!(comp["overall_passed"], true);
+        let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
+        // 标题基底来自 manifest，不是「照片」；单篇也不再加（1/1）。
+        assert!(note.starts_with("# 三个工具\n"), "{note}");
+        assert!(!note.contains("（1/1）"), "{note}");
+        // 卡片正文只说页数，不挂任何拍摄/文件时间。
+        assert!(note.contains("共 3 页卡片。"), "{note}");
+        assert!(!note.contains("拍摄时间"), "{note}");
+        assert!(!note.contains("文件时间"), "{note}");
+        // 小标题来自 manifest 的 heading，不再叫「画面」。
+        assert!(note.contains("第一个工具"), "{note}");
+        assert!(!note.contains("画面"), "{note}");
+        assert_eq!(
+            fs::read_to_string(out.join("note-01/upload-order.txt")).unwrap(),
+            "images/01.jpg\nimages/02.jpg\nimages/03.jpg\n"
+        );
+        // 关键闭环：卡片包同样要过下游发布端的全部硬门禁（不联网）。
+        assert!(
+            crate::xhs::plan_package(&out, Some("note-01"), false)
+                .unwrap()
+                .passed
+        );
+    }
+
+    #[test]
+    fn card_mode_copy_may_only_restate_dates_from_the_article() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path();
+        let cards = src.join("demo.cards");
+        make_cards(&cards, "标题", &["封面"]);
+        fs::write(src.join("demo.md"), "正文里只写了 2026-03-01。\n").unwrap();
+        let copy_path = src.join("copy.txt");
+        fs::write(&copy_path, "这篇写于 2026-09-09，比原文晚。\n").unwrap();
+        let err = build_package(&XhsPackageOptions {
+            src: src.to_path_buf(),
+            out: src.join("pkg"),
+            article: Some("demo.md".to_owned()),
+            titles: None,
+            title_base: None,
+            copy_file: Some(copy_path.to_string_lossy().into_owned()),
+            tags: None,
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: Some(cards),
+            allow_terms: None,
+        })
+        .unwrap_err();
+        assert!(err.contains("非事实日期"), "{err}");
+        assert!(err.contains("卡片模式的日期事实源"), "{err}");
+    }
+
+    /// 真机 smoke 撞到的那一类：文章讲的就是公众号工具，卡片小标题里必然带「微信」，
+    /// 子串匹配把它当成导流话术拦下，整个包红掉、下游 `xhs-publish` 直接拒发。
+    /// 豁免必须显式、留痕，并且只影响它点名的那个词。
+    #[test]
+    fn card_headings_naming_wechat_block_until_waived() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path();
+        let cards = src.join("demo.cards");
+        make_cards(
+            &cards,
+            "三个查词工具",
+            &["封面", "零克查词", "微信官方编辑器"],
+        );
+        fs::write(src.join("demo.md"), "# 三个查词工具\n\n讲工具。\n").unwrap();
+
+        let opts = |allow: Option<&str>, out: PathBuf| XhsPackageOptions {
+            src: src.to_path_buf(),
+            out,
+            article: Some("demo.md".to_owned()),
+            titles: None,
+            title_base: None,
+            copy_file: None,
+            tags: Some("工具".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: Some(cards.clone()),
+            allow_terms: allow.map(str::to_owned),
+        };
+
+        let blocked = build_package(&opts(None, src.join("pkg-blocked"))).unwrap();
+        assert_eq!(blocked["overall_passed"], false);
+        assert_eq!(
+            blocked["notes"][0]["copy_check"]["forbidden_hits"][0],
+            "微信"
+        );
+        // 红必须说清拦住的是什么、下一步怎么办，不能只留一个 false。
+        let hint = blocked["failure_hint"].as_str().unwrap();
+        assert!(hint.contains("--allow-terms 微信"), "{hint}");
+
+        let waived_dir = src.join("pkg-waived");
+        let waived = build_package(&opts(Some("微信"), waived_dir.clone())).unwrap();
+        assert_eq!(waived["overall_passed"], true, "{waived}");
+        // 豁免要在包本身留下证据，事后能查是谁放行了什么。
+        assert_eq!(waived["allowed_terms"][0], "微信");
+        assert_eq!(waived["notes"][0]["allowed_terms"][0], "微信");
+        assert!(
+            crate::xhs::plan_package(&waived_dir, Some("note-01"), false)
+                .unwrap()
+                .passed
+        );
+    }
+
+    /// NOT_WAIVABLE 写错一个字，后果是那条红线既能豁免又不在扫描表里，
+    /// 静默失效。用子集关系钉住它。
+    #[test]
+    fn not_waivable_terms_are_all_in_the_forbidden_table() {
+        for bad in NOT_WAIVABLE {
+            assert!(
+                FORBIDDEN.contains(bad),
+                "NOT_WAIVABLE 里的 {bad:?} 不在 FORBIDDEN 表里，拼错了"
+            );
+        }
+    }
+
+    #[test]
+    fn single_note_package_does_not_append_a_fraction() {
+        // 「（1/1）」既白占 20 字标题预算，也不是事实陈述。
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(dir.path(), "![拍摄时间 2025-08-07 15:19:31](0001.png)\n", 1);
+        let out = dir.path().join("out");
+        build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: None,
+            title_base: Some("测试".to_owned()),
+            copy_file: None,
+            tags: None,
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
+        })
+        .unwrap();
+        let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
+        assert!(note.starts_with("# 测试\n"), "{note}");
+        assert!(!note.contains("（1/1）"), "{note}");
     }
 }

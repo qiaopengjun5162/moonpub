@@ -24,7 +24,7 @@ use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
 use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
-use crate::preflight::{PreflightReport, preflight_article};
+use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
 use crate::protocol::{
     DoctorReport, check_json, doctor_json, doctor_text, evidence_status_json, evidence_status_text,
     layout_audit_json, layout_recipes_json, layout_recipes_text, preflight_json, preflight_text,
@@ -130,8 +130,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 check_article(&options.articles, article)
             }
         }
-        Command::Preflight { article, strict } => {
-            let report = preflight_article(&options.articles, article)?;
+        Command::Preflight {
+            article,
+            strict,
+            links,
+        } => {
+            let report = preflight_article_with(
+                &options.articles,
+                article,
+                &PreflightOptions {
+                    check_links: *links,
+                },
+            )?;
             if *strict {
                 ensure_preflight_passed(&report)?;
             }
@@ -315,9 +325,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             delete_draft(media_id, &cfg)
         }
         Command::Humanize { article } => run_humanize_command(&options.articles, article),
-        Command::Cards { article } => {
+        Command::Cards { article, png } => {
             let cfg = load_config(options)?;
-            run_cards_command(&options.articles, &cfg, article, options.json)
+            run_cards_command(&options.articles, &cfg, article, *png, options.json)
         }
         Command::Fetch { url } => match crate::fetch::fetch_article(url) {
             Ok(article) => Ok(format!(
@@ -723,6 +733,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             fit,
             max_images,
             bg,
+            cards,
+            allow_terms,
         } => {
             let opts = crate::xhs_package::XhsPackageOptions {
                 src: src.clone(),
@@ -735,6 +747,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 fit: fit.clone(),
                 max_images: *max_images,
                 bg: bg.clone(),
+                cards: cards.clone(),
+                allow_terms: allow_terms.clone(),
             };
             let compliance = crate::xhs_package::build_package(&opts)
                 .map_err(|m| AppError::AutomationFailed { message: m })?;
@@ -746,8 +760,32 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     })?,
                 )
             } else {
+                // 卡片包里的图是排版页，说「张」和「逐张看图」会把人往照片流程上带。
+                let (unit, review_word) = if compliance["source_kind"] == "cards" {
+                    ("页卡片", "逐页")
+                } else {
+                    ("张", "逐张")
+                };
+                // 红的时候必须把「拦住的是什么、下一步改什么」一并打出，
+                // 只给一个 false 等于让用户自己开 checks.json 反推。
+                let why = match compliance["failure_hint"].as_str() {
+                    Some(hint) if !hint.is_empty() => format!("\n原因：{hint}"),
+                    _ => String::new(),
+                };
+                let waived = compliance["allowed_terms"]
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .map(|a| {
+                        let words: Vec<&str> =
+                            a.iter().filter_map(serde_json::Value::as_str).collect();
+                        format!(
+                            "\n已豁免禁词：{}（发布前请确认无站外导流含义）",
+                            words.join("/")
+                        )
+                    })
+                    .unwrap_or_default();
                 Ok(format!(
-                    "合规包已生成：{}\n共 {} 张，拆成 {} 篇；整体通过：{}\n\n本包不会自动发布。请在小红书 App 内人工上传、逐张确认后再发。",
+                    "合规包已生成：{}\n共 {} {unit}，拆成 {} 篇；整体通过：{}{why}{waived}\n\n本包不会自动发布。请在小红书 App 内人工上传、{review_word}确认后再发。",
                     out.display(),
                     compliance["source_image_count"],
                     compliance["note_count"],
@@ -1855,6 +1893,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1883,6 +1922,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,
@@ -1910,6 +1950,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1937,6 +1978,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,

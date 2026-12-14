@@ -40,6 +40,14 @@ This path fits you if:
 - You want to organize the photos into a draft instead of leaving them deep in the album
 - You want to confirm the recording style before deciding whether to publish to WeChat
 
+### Path D: You have a finished article and want it on several platforms
+
+This path fits you if:
+
+- The article is written and you refuse to rebuild artwork per platform
+- You accept one command per platform, as long as each one is short and copy-pasteable
+- You are willing to do a single human check right before publishing
+
 ---
 
 ## Path A: Existing article → Local preview → WeChat draft
@@ -227,6 +235,67 @@ Typical scenarios:
 - A set of photos after running, walking, or traveling
 - Want to keep "what happened this day" as a draft first
 - Don't want the photos to end up only in the album
+
+---
+
+## Path D: One article -> WeChat / Xiaohongshu / bilibili
+
+The goal of this path is narrow: **one article in, one command per platform out, no
+manual layout in between.** It differs from A/B/C only in where the images come from -
+Path D typesets the article's own text, so there is no photo shoot, no design tool and
+no image API call.
+
+```bash
+# 0) prepare the article (same as Path A)
+moonpub render article.md
+
+# 1) WeChat: one command down to a phone preview
+moonpub ship article.md --style literary
+
+# 2) vertical cards: article -> <slug>.cards/NN.png (1080x1440, 01 is the cover)
+moonpub cards article.md --png
+
+# 3) Xiaohongshu: build a compliance package from the card directory (local, no login)
+moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md --tags 'writing|tools'
+
+# 4) Xiaohongshu: actually post (preflight by default, --execute publishes)
+moonpub xhs-publish <pkg> --note note-01 --execute --headed
+
+# 5) bilibili image post: reuse the same cards (dry run by default)
+moonpub bili images --text "<body>" --image <slug>.cards/01.png --image <slug>.cards/02.png --execute
+```
+
+> Prerequisite: article paths resolve against the **Articles root** (`resolve_config` walks up from the
+> current directory looking for `moonpub.toml`). Run this from elsewhere in the repo and pin the root:
+> `moonpub --articles . cards article.md --png`. Otherwise the absolute path in the error points at a
+> different workspace - it reads like "file not found" but it is really "wrong root".
+
+### Three things still done by a human
+
+Not leftover automation - these three should not be delegated:
+
+- **Choosing and editing copy**: `publish-copy.md` offers candidate titles, body and tags;
+  pick one or rewrite it.
+- **Looking at the images**: cards are typeset text, so overflow and edge clipping are pixel
+  problems a program can only judge heuristically (same trade-off as `cover-safe-zone`).
+- **Judging forbidden words**: a red package prints the word that hit. If it is a product name
+  the article is about (an article on WeChat tooling will contain "WeChat"), rebuild with
+  `--allow-terms <word>`; if it is steering copy such as "scan the QR code" or "add me",
+  rewrite the copy instead of waiving it.
+
+### Verified and not verified (do not read the first as the second)
+
+- Measured (macOS, 2026-12-14): step 2 really produced 4 PNG files at 1080x1440 plus `manifest.json`;
+  step 3 packaged from the card directory, printed why a forbidden word blocked it, and with
+  `--allow-terms` reached `overall_passed: true` with the waiver recorded inside the package.
+- Measured (earlier, see `docs/XHS_PUBLISH_ZH.md`): a **photo** package really published to
+  Xiaohongshu and landed in the backend.
+- Not measured: a **card** package published end to end to Xiaohongshu. Only the
+  `plan_package` gate was confirmed to accept it; the note controls are shared with photo
+  packages, but whether the text inside card images trips platform review is only known
+  after one real post.
+- Not measured: `bili images` fed with `cards` output. The command itself has really posted;
+  swapping the input to card PNG output has not been run through once.
 
 ---
 

@@ -395,9 +395,13 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
     match compliance["source_fingerprint"].as_str() {
         Some(expected) => {
             let archive = compliance["source_archive"].as_str().unwrap_or_default();
+            // 卡片包记的是 source_cards：复核必须按打包时同一个图源重算，
+            // 否则卡片包永远复核算不出来（只能落到「无法复核」的警告里）。
+            let cards = compliance["source_cards"].as_str().map(PathBuf::from);
             match crate::xhs_package::source_fingerprint(
                 &PathBuf::from(archive),
                 compliance["source_article"].as_str(),
+                cards.as_deref(),
             ) {
                 Ok(actual) if actual != expected => {
                     return Err(format!(
@@ -637,14 +641,128 @@ async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     }
 }
 
-async fn restore_session(browser: &Browser, page: &Page) -> bool {
+/// 恢复登录态默认等待秒数：2026-12-13 拍脑袋写的 8 秒。
+const DEFAULT_RESTORE_WAIT_SECS: u64 = 25;
+/// 2026-12-14 实测 SPA 要 53.6 秒才稳定，退回 8 会重新引入误诊。这条放在常量旁边而不是
+/// 测试里：编译期就拦，删不掉也 `--skip` 不掉。
+const _: () = assert!(
+    DEFAULT_RESTORE_WAIT_SECS > 8,
+    "默认预算退回 8 秒会重新引入误诊"
+);
+
+/// `Page::goto` 自身的等待上限。chromiumoxide 的 `goto` 要等 `load` 事件，最长
+/// 卡死在它内置的 30 秒 `REQUEST_TIMEOUT`；这里自己掐一个更短的上限。
+const NAV_BUDGET_SECS: u64 = 10;
+
+/// 恢复登录态的等待预算，`MOONPUB_XHS_RESTORE_WAIT_SECS` 可覆盖。
+///
+/// 8 秒是 2026-12-13 拍的值，那天只验证过「页面会跳到 /new/home」；2026-12-14
+/// 实测同一个创作者中心页面，手动 headless Chrome 加 `--virtual-time-budget=15000`
+/// 仍要 53.6 秒才稳定下来。8 秒下明明还剩一年的 cookie 会被判成「登录态不可用」，
+/// 于是人开始查 cookie —— 一条完全不同的死路。
+fn restore_wait_secs() -> u64 {
+    restore_wait_secs_from(
+        std::env::var("MOONPUB_XHS_RESTORE_WAIT_SECS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// 解析等待时长。空串、非数字、0 一律回落默认值：`MOONPUB_XHS_RESTORE_WAIT_SECS=0`
+/// 若被当成「立刻超时」，表现就是每次都要求重新扫码，比不设还难查。
+fn restore_wait_secs_from(raw: Option<&str>) -> u64 {
+    raw.map(str::trim)
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(DEFAULT_RESTORE_WAIT_SECS)
+}
+
+/// 打开创作者中心，不把「`load` 事件没来」当成导航失败。
+///
+/// 小红书创作者中心是常驻轮询的 SPA，`load` 经常不来（2026-12-14 两次 `--headed`
+/// 运行都停在 `nav: Request timed out`，而手动打开同一个 URL 页面是好的）。原代码
+/// `goto(...).is_err()` 直接早退，等于把「浏览器还在加载」误报成「登录态不可用」。
+/// 导航命令发出去就已生效，所以这里忽略结局，真实状态交给后续轮询判断。
+async fn goto_creator(page: &Page) {
+    let _ =
+        tokio::time::timeout(Duration::from_secs(NAV_BUDGET_SECS), page.goto(XHS_CREATOR)).await;
+}
+
+/// 恢复登录态失败的具体原因。
+///
+/// 拆成四条而不是笼统一个 `false`：这四种情况的下一步动作完全不同，合成一句
+/// 「登录态不可用」会让人去查一个根本没坏的东西（2026-12-14 连错三次）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestoreFailure {
+    /// `xhs-session.json` 不存在：这台机器还没扫码登录过。
+    Missing,
+    /// 文件在，但读不出来或不是合法 cookie 数组：写坏了。
+    Corrupt,
+    /// cookie 注不进浏览器：浏览器侧问题，与登录态本身无关。
+    InjectFailed,
+    /// 导航后在预算内没落到已登录页：登录态过期，或预算太短。
+    NotLoggedIn,
+}
+
+impl RestoreFailure {
+    /// 短标签，用于「扫码前先说明为什么恢复不了」的一行提示。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "没有登录态文件",
+            Self::Corrupt => "登录态文件读不出来",
+            Self::InjectFailed => "cookie 注入浏览器失败",
+            Self::NotLoggedIn => "登录态未落到已登录页",
+        }
+    }
+
+    /// headless 下的完整诊断文案：原因、真实路径、下一步。
+    ///
+    /// 每条都必须自带可核对的事实（文件名、秒数、环境变量名），否则用户只能猜，
+    /// 而猜的方向往往是「cookie 过期」。
+    pub(crate) fn hint(self, session_file: &Path, wait_secs: u64) -> String {
+        let file = session_file.display();
+        match self {
+            Self::Missing => format!(
+                "小红书还没有登录态：{file} 不存在。用 --headed 跑一次扫码登录即可，\
+                 登录成功后会自动写入该文件。"
+            ),
+            Self::Corrupt => format!(
+                "小红书登录态文件不可用：{file} 读不出来或不是合法的 cookie 数组。\
+                 删掉它，再用 --headed 跑一次扫码登录。"
+            ),
+            Self::InjectFailed => format!(
+                "小红书 cookie 注入浏览器失败（{file} 已读到）。\
+                 这通常不是登录态问题：先确认没有别的 Chrome 占着该 profile，\
+                 仍不行就用 --temporary-profile 加 --headed 重试。"
+            ),
+            Self::NotLoggedIn => format!(
+                "小红书登录态在 {wait_secs}s 内没有落到已登录页（{file}）。\
+                 两种可能：登录态确实过期了（用 --headed 重新扫码），\
+                 或创作者中心加载比 {wait_secs}s 慢（调大 MOONPUB_XHS_RESTORE_WAIT_SECS \
+                 或 MOONPUB_LOGIN_TIMEOUT_SECS 再试，别先删 cookie）。"
+            ),
+        }
+    }
+}
+
+/// 恢复登录态的结局：成功时带上落点 URL，失败时带上原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RestoreOutcome {
+    LoggedIn(String),
+    Failed(RestoreFailure),
+}
+
+async fn restore_session(browser: &Browser, page: &Page) -> RestoreOutcome {
     let path = xhs_session_file();
     let Ok(json) = std::fs::read_to_string(&path) else {
-        return false;
+        return RestoreOutcome::Failed(RestoreFailure::Missing);
     };
     let Ok(saved) = serde_json::from_str::<Vec<Cookie>>(&json) else {
-        return false;
+        return RestoreOutcome::Failed(RestoreFailure::Corrupt);
     };
+    if saved.is_empty() {
+        return RestoreOutcome::Failed(RestoreFailure::Corrupt);
+    }
     let params: Vec<_> = saved
         .into_iter()
         .filter_map(|c| {
@@ -653,65 +771,114 @@ async fn restore_session(browser: &Browser, page: &Page) -> bool {
                 .and_then(|v| serde_json::from_value(v).ok())
         })
         .collect();
-    if browser.set_cookies(params).await.is_err() {
-        return false;
+    if params.is_empty() || browser.set_cookies(params).await.is_err() {
+        return RestoreOutcome::Failed(RestoreFailure::InjectFailed);
     }
-    if page.goto(XHS_CREATOR).await.is_err() {
-        return false;
-    }
+    goto_creator(page).await;
     // 必须等「已登录」这个状态，不能等「URL 含 creator.xiaohongshu.com」：
     // 2026-12-13 实测恢复登录态时页面会先落在 /login 再跳回 /new/home
     // （URL 序列 chrome://new-tab-page/ → .../login → .../new/home）。
     // 轮询抓到那一瞬间的 /login，就会把明明有效的登录态判成不可用——
     // xhs-publish --probe 与 xhs-analyze 都因此报「登录态不可用」。
-    let url = wait_logged_in(page, 8).await;
-    xhs_logged_in(&url)
+    let url = wait_logged_in(page, restore_wait_secs()).await;
+    if url.is_empty() {
+        return RestoreOutcome::Failed(RestoreFailure::NotLoggedIn);
+    }
+    RestoreOutcome::LoggedIn(url)
 }
 
-async fn save_session(browser: &Browser, temporary: bool) -> usize {
-    if temporary {
-        return 0;
+/// 把当前浏览器的 xiaohongshu cookie 写进 `xhs-session.json`。
+///
+/// 与 `cdp::SessionSave` 同一套纪律：三种结局必须可区分，调用方不能拿它当 `()` 用。
+/// 以前它无条件返回 0（临时 profile 直接早退），界面上那句「保存了 0 条 cookie」
+/// 就把「按设计没存」和「存砸了」混成一个数字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionSave {
+    /// 写入 N 条 cookie，路径见 `xhs_session_file()`。
+    Saved(usize),
+    /// 浏览器一条 xiaohongshu cookie 都没给：**不覆盖**已有文件。
+    Empty,
+    /// 读不到 cookie 或写不进盘。
+    Failed(String),
+}
+
+impl SessionSave {
+    /// 打印真实结局。临时 profile 也照写不误——`--temporary-profile` 隔离的是
+    /// Chrome 的 user-data-dir，`xhs-session.json` 是登录态本身，丢掉它等于
+    /// 让人白扫一次码（2026-12-14 实发就栽在这）。
+    pub(crate) fn report(&self) {
+        match self {
+            Self::Saved(count) => println!(
+                "  ✅ 登录完成，已保存 {count} 条小红书 cookie → {}",
+                xhs_session_file().display()
+            ),
+            Self::Empty => {
+                println!("  ⚠ 浏览器没有给出任何 xiaohongshu cookie，保留原有登录态文件不覆盖")
+            }
+            Self::Failed(reason) => {
+                println!("  ⚠ 登录态保存失败（{reason}）；本次发布可用，下次要重新扫码");
+            }
+        }
     }
+}
+
+async fn save_session(browser: &Browser) -> SessionSave {
     let cookies = match browser.get_cookies().await {
         Ok(c) => c,
-        Err(_) => return 0,
+        Err(e) => return SessionSave::Failed(format!("读取浏览器 cookie 失败: {e}")),
     };
     let xhs: Vec<&Cookie> = cookies.iter().filter(|c| is_xhs_cookie(c)).collect();
     if xhs.is_empty() {
-        return 0;
+        return SessionSave::Empty;
     }
     let Ok(json) = serde_json::to_string_pretty(&xhs) else {
-        return 0;
+        return SessionSave::Failed("序列化 cookie 失败".to_owned());
     };
-    if std::fs::write(xhs_session_file(), json).is_err() {
-        return 0;
+    let path = xhs_session_file();
+    match std::fs::write(&path, json) {
+        Ok(()) => SessionSave::Saved(xhs.len()),
+        Err(e) => SessionSave::Failed(format!("{}: {e}", path.display())),
     }
-    xhs.len()
+}
+
+/// `--temporary-profile` 扫完码后补一句，防止下次又白扫。
+///
+/// 该 flag 隔离的是 Chrome 的 user-data-dir，而登录态存在 `xhs-session.json`：
+/// 以前 temporary 下直接不落盘，2026-12-14 就因此扫了码、发布了、下次还得重扫。
+/// 现在照落，但必须把「隔离的是什么、留下了什么」说清，不然下次没人知道。
+pub(crate) fn temporary_profile_note(temporary: bool) -> Option<&'static str> {
+    temporary.then_some(
+        "  ℹ --temporary-profile 只隔离 Chrome profile；登录态已写入 xhs-session.json，\
+         下次无需再扫码",
+    )
 }
 
 pub(crate) async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), String> {
-    if !guard.temporary && restore_session(&guard.browser, &guard.page).await {
-        println!("  ✅ 小红书登录态已恢复");
-        return Ok(());
-    }
-    if !headed {
-        return Err(
-            "小红书登录态不可用：请用 --headed 打开浏览器扫码登录一次（登录态存于 ~/.config/moonpub/xhs-session.json）"
-                .to_owned(),
-        );
+    // 临时 profile 也先试恢复：登录态在 session 文件里，不在 profile 目录里。
+    match restore_session(&guard.browser, &guard.page).await {
+        RestoreOutcome::LoggedIn(url) => {
+            println!("  ✅ 小红书登录态已恢复（{url}）");
+            return Ok(());
+        }
+        RestoreOutcome::Failed(failure) => {
+            if !headed {
+                return Err(failure.hint(&xhs_session_file(), restore_wait_secs()));
+            }
+            println!("  ⚠ 登录态不可用（{}），转为扫码登录", failure.as_str());
+        }
     }
     println!("▶ 请在打开的浏览器里扫码登录小红书创作者中心…");
-    guard
-        .page
-        .goto(XHS_CREATOR)
-        .await
-        .map_err(|e| format!("nav: {e}"))?;
+    goto_creator(&guard.page).await;
     let url = wait_logged_in(&guard.page, cdp::login_wait_secs()).await;
     if url.is_empty() {
         return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
     }
-    let saved = save_session(&guard.browser, guard.temporary).await;
-    println!("  ✅ 登录完成，保存了 {saved} 条小红书 cookie（{url}）");
+    let saved = save_session(&guard.browser).await;
+    saved.report();
+    if let Some(note) = temporary_profile_note(guard.temporary) {
+        println!("{note}");
+    }
+    println!("  登录落点：{url}");
     Ok(())
 }
 
@@ -2156,20 +2323,125 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTENT_SELECTORS, EDITOR_READY_SELECTOR, EVENT_DETAIL_MAX, IMAGE_TAB_LABEL, Jitter,
-        KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS, MIN_INTERVAL_SECS,
-        MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS,
-        PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS,
-        PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS,
-        PathBuf, ProbeHit, PublishOutcome, PublishReceipt, SAVE_LABEL_MARKERS, TITLE_SELECTORS,
-        UPLOAD_SELECTORS, UploadStaging, XhsProbeReport, cdp_with_timeout, classify_publish,
-        dismiss_onboarding_js, event_line, file_inputs_js, fill_field, find_and_human_click,
-        image_tab_click_js, image_tab_probe_js, is_pause_punct, mark_image_upload_js,
-        note_plan_passes, open_browser, parse_note_md, plan_publish_clicks, probe_script,
-        probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
-        stop_after_upload_requested, title_len, upload_images, xhs_logged_in,
+        CONTENT_SELECTORS, DEFAULT_RESTORE_WAIT_SECS, EDITOR_READY_SELECTOR, EVENT_DETAIL_MAX,
+        IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS,
+        MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan,
+        ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS,
+        PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS,
+        PUNCT_PAUSE_MIN_MS, PathBuf, ProbeHit, PublishOutcome, PublishReceipt, RestoreFailure,
+        SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport,
+        cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line, file_inputs_js,
+        fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js, is_pause_punct,
+        mark_image_upload_js, note_plan_passes, open_browser, parse_note_md, plan_publish_clicks,
+        probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
+        restore_wait_secs_from, stop_after_upload_requested, temporary_profile_note, title_len,
+        upload_images, xhs_logged_in,
     };
     use crate::cdp;
+    use std::path::Path;
+
+    /// 四种恢复失败必须给出四种不同的下一步。
+    ///
+    /// 它们曾在 2026-12-14 被合写成一句「登录态不可用：请用 --headed 扫码」，
+    /// 当天真正的原因是 SPA 不在 8 秒内稳定——但文案把人推向了「cookie 过期」，
+    /// 于是连错三次。这条测试钉的是「原因不混」，不是具体措辞。
+    #[test]
+    fn every_restore_failure_names_its_own_next_step() {
+        let file = Path::new("/home/u/.config/moonpub/xhs-session.json");
+        let missing = RestoreFailure::Missing.hint(file, 25);
+        let corrupt = RestoreFailure::Corrupt.hint(file, 25);
+        let inject = RestoreFailure::InjectFailed.hint(file, 25);
+        let timeout = RestoreFailure::NotLoggedIn.hint(file, 25);
+
+        // 四条文案互不相同，且都指向真实文件（否则用户无法判断是不是自己那个）。
+        let all = [
+            missing.clone(),
+            corrupt.clone(),
+            inject.clone(),
+            timeout.clone(),
+        ];
+        for message in &all {
+            assert!(
+                message.contains("xhs-session.json"),
+                "文案没打出登录态文件路径: {message}"
+            );
+        }
+        for (i, a) in all.iter().enumerate() {
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a, b, "两种失败原因给了同一条文案");
+            }
+        }
+
+        // 没扫过码 → 指向 --headed，而不是让人去删一个不存在的文件。
+        assert!(missing.contains("--headed"));
+        assert!(!missing.contains("删掉"), "文件本来就不存在: {missing}");
+        // 文件坏了 → 删了重来。
+        assert!(corrupt.contains("删掉") && corrupt.contains("--headed"));
+        // 注入失败 → 明说这不是登录态问题，并给出 profile 被占这个真实常见原因。
+        assert!(inject.contains("profile") && inject.contains("--temporary-profile"));
+        assert!(
+            !inject.contains("重新扫码"),
+            "cookie 没坏，不该先让人重扫: {inject}"
+        );
+        // 预算不够 / 真过期 → 两条路都给，并把秒数与环境变量名写出来。
+        assert!(timeout.contains("25s"));
+        assert!(timeout.contains("MOONPUB_XHS_RESTORE_WAIT_SECS"));
+        assert!(timeout.contains("--headed"));
+    }
+
+    #[test]
+    fn restore_failure_labels_are_distinct_and_non_empty() {
+        let labels: Vec<&str> = [
+            RestoreFailure::Missing,
+            RestoreFailure::Corrupt,
+            RestoreFailure::InjectFailed,
+            RestoreFailure::NotLoggedIn,
+        ]
+        .iter()
+        .map(|f| f.as_str())
+        .collect();
+        assert!(labels.iter().all(|l| !l.is_empty()));
+        for (i, a) in labels.iter().enumerate() {
+            for b in labels.iter().skip(i + 1) {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    /// 临时 profile 不再丢弃登录态，但必须把「隔离的是什么」说清。
+    #[test]
+    fn temporary_profile_note_only_fires_for_temporary_runs() {
+        let note = temporary_profile_note(true).expect("temporary 运行要给出说明");
+        assert!(
+            note.contains("profile") && note.contains("xhs-session.json"),
+            "{note}"
+        );
+        assert!(note.contains("下次"), "要说清下次要不要重扫: {note}");
+        assert_eq!(temporary_profile_note(false), None, "正常运行不该多一句");
+    }
+
+    #[test]
+    fn restore_wait_budget_falls_back_when_env_is_unusable() {
+        // 0 / 空串 / 非数字一律回到默认值：把 `=0` 当成「立刻超时」比不设更难查。
+        assert_eq!(restore_wait_secs_from(None), DEFAULT_RESTORE_WAIT_SECS);
+        assert_eq!(restore_wait_secs_from(Some("")), DEFAULT_RESTORE_WAIT_SECS);
+        assert_eq!(
+            restore_wait_secs_from(Some("  ")),
+            DEFAULT_RESTORE_WAIT_SECS
+        );
+        assert_eq!(
+            restore_wait_secs_from(Some("abc")),
+            DEFAULT_RESTORE_WAIT_SECS
+        );
+        assert_eq!(restore_wait_secs_from(Some("0")), DEFAULT_RESTORE_WAIT_SECS);
+        assert_eq!(
+            restore_wait_secs_from(Some("-1")),
+            DEFAULT_RESTORE_WAIT_SECS
+        );
+        // 默认值 >8 那条由常量旁边的 `const _: () = assert!(..)` 在编译期守住。
+        assert_eq!(restore_wait_secs_from(Some("90")), 90);
+        assert_eq!(restore_wait_secs_from(Some(" 42 ")), 42);
+    }
 
     /// 落地顺序第 1 步的验收线：引入中立回执**不许**改动 xhs 对外的字段名与顺序。
     ///

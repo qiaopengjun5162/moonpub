@@ -80,3 +80,12 @@ docs/*.html
 # Scratch env files from local experiments; may hold real credentials.
 # .env.example stays tracked on purpose — it is the documented template.
 .env.tmp
+
+# Local smoke run of the multi-platform path (docs/RECOMMENDED_WORKFLOWS_ZH.md 路径 D).
+# `smoke/demo-cards.md` stays tracked as the fixture the commands in
+# writing/operations/ replay against; everything else under smoke/ is regenerated
+# output (card PNGs, HTML, compliance packages) and would otherwise be linted as prose.
+# Anchored with /smoke/* + re-include, because an unanchored `smoke/pkg*/` would miss
+# nested runs like smoke/timing/pkg/.
+/smoke/*
+!/smoke/demo-cards.md

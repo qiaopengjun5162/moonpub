@@ -81,6 +81,30 @@ const RULES: &[Rule] = &[
         why: "正文渲染只该认识排版与主题，不该知道封面、推送、发布长什么样",
     },
     Rule {
+        // 2026-12-14 新增：卡片模板是这一轮唯一能把「排版判据」完全单测 + 变异测试覆盖的地方，
+        // 靠的就是它只依赖 html::escape。一旦它开始认识 Chrome 截图或平台，字号与溢出判据就
+        // 只能真机验——那正是本轮要消掉的「每个平台都耗时很久」。
+        module: "card_html",
+        forbidden: &[
+            "app",
+            "bili",
+            "cards",
+            "cdp",
+            "cover",
+            "http_client",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "wechat",
+            "xhs",
+        ],
+        why: "卡片模板只做字符串到 HTML：它不许认识截图、推送或任何平台；`cards` 反过来依赖它，方向一反就是环，而且排版判据会退化成只能真机验证",
+    },
+    Rule {
         module: "cover",
         forbidden: &[
             "app",

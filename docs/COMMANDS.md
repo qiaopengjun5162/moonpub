@@ -105,7 +105,7 @@ topic and rejects any extra argument.
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       Generate <slug>.html and <slug>.draft.json
 moonpub check <article.md>            Check that a bundle has md / html / draft.json
-moonpub preflight <article.md> [--strict]
+moonpub preflight <article.md> [--strict] [--links]
                                       Read-only publish gate: bundle, layout audit, next action
 moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
                                       that were pushed but never marked published
@@ -120,7 +120,9 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       Check if the cover survives WeChat's crops
-moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
+moonpub cards <article.md> [--png]   Split an article into Xiaohongshu-style vertical cards;
+                                      by default only card-plan + publish-copy,
+                                      --png screenshots 1080x1440 cards via local Chrome
 moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       Group photos by capture time; facts-only captions + provenance
 ```
@@ -128,9 +130,10 @@ moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night]
 ### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
-moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号]
                                       Build a compliance package locally: jpeg/png/webp -> jpg,
                                       dates must come from caption facts, no login/upload
+                                      --cards takes images from `cards --png` output (no assets/ needed)
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
@@ -153,6 +156,21 @@ Behavior notes:
   Single-note deep metrics (impressions, cover click-through, hourly curves)
   live behind another signed endpoint whose page entry was not verified, so the
   command does not offer them.
+
+- Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
+  `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
+  in three places, all so the builder never invents facts: image order follows
+  `manifest.json`'s `index` (01 is the cover, nothing is re-sorted), the date fact
+  source becomes the article body passed with `--article` (cards have no shutter time,
+  so `--cards` without `--article` rejects every date), and labels come from the
+  article's H2 headings instead of "photo" / "file time".
+- The forbidden-word scan is substring matching: it cannot tell the product name
+  "WeChat" from a sentence steering readers off-platform. A package turned red by such
+  a name now prints the offending word and the `--allow-terms <word>` retry, instead of
+  making you read `checks.json`. A waiver applies to that one build, is recorded in
+  `compliance.json.allowed_terms` and every `checks.json`, and cannot cover privacy or
+  contact terms (phone numbers, coordinates, GPS, real place names) — those are never a
+  matter of context.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the
@@ -218,7 +236,8 @@ Behavior notes:
   is an `invalid_theme_name` error on both `render` and `check --json`; it never
   silently degrades to the `default` theme. `check --json` will not report
   `publishable: true` for an invalid theme.
-- `preflight` never calls the WeChat API and never opens Chrome. It checks the
+- `preflight` never calls the WeChat API and never opens Chrome, and without
+  `--links` it makes **no outbound request at all**. It checks the
   Markdown / HTML / `draft.json` bundle, runs `layout-audit` when HTML exists,
   compares the HTML against its `<slug>.render.json` record (written by `render`:
   blake3 of the Markdown, blake3 of the HTML, and the moonpub version that wrote
@@ -233,6 +252,20 @@ Behavior notes:
   and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
   comment is not a violation, so failing the gate on wording would drown real
   problems in noise.
+- `preflight --links` additionally probes the outbound `http(s)` links found in
+  the rendered HTML. Each link gets a `HEAD`, falling back to `GET` only when the
+  server rejects the method (`400 / 405 / 501`); a `404` is an answer, not a
+  misunderstanding, so it is not retried. Results are split into
+  `ok / dead(code) / timeout / unreachable / excluded` rather than one boolean,
+  because "the server said 404" and "my machine could not connect" call for
+  different fixes. `x.com`, `twitter.com`, `t.co` and loopback hosts are skipped
+  without being contacted: the first three answer scripted requests with JS
+  challenge pages, so probing them manufactures fake dead links. At most 50 links
+  are probed per article and the skipped count is reported, so a long article
+  cannot turn `preflight` into a command that never finishes. This check **only
+  ever warns** — reachability depends on the peer's rate limiting and your own
+  egress, and a gate that cries wolf gets ignored whole. Findings keep document
+  order, so the report lines up with the article.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining
