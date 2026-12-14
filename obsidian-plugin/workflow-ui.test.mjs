@@ -291,3 +291,111 @@ test("plugin-dispatched CLI commands all exist in the registry", async () => {
     assert.ok(registered.has(cmd), `插件调用的 moonpub ${cmd} 不在 CLI 注册表里`);
   }
 });
+
+// T081 safety boundary: the plugin reaches WeChat API / Chrome only through
+// push/ship. runCmdForPath shows the capability notice ONLY when a capabilityId
+// is passed, and showCapabilityNotice derives warnings from requires_network /
+// requires_browser. If any link breaks, the user hits "publish" with no warning.
+// Guard the whole chain: mutating dispatch -> capabilityId -> warning fields
+// -> notice before execFile. Parse call arguments with bracket balance (not
+// fragile whole-line regex), and resolve a variable subcmd from its nearest
+// `const <name> = ...` assignment.
+function topLevelArgs(body) {
+  const args = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === "\\") { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+    else if (ch === "," && depth === 0) {
+      args.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  args.push(body.slice(start).trim());
+  return args;
+}
+
+function methodCalls(src, name) {
+  const calls = [];
+  const openToken = `this.${name}(`;
+  let at = src.indexOf(openToken);
+  while (at !== -1) {
+    const open = at + openToken.length - 1;
+    let depth = 0;
+    let quote = null;
+    let i = open;
+    for (; i < src.length; i += 1) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) { i += 1; break; }
+      }
+    }
+    calls.push({ at, args: topLevelArgs(src.slice(open + 1, i - 1)) });
+    at = src.indexOf(openToken, i);
+  }
+  return calls;
+}
+
+const MUTATING_CMD_RE = /\b(push|ship)\b/;
+
+function subcmdIsMutating(src, arg, callAt) {
+  const t = arg.trim();
+  const literal = t.match(/^["'](.+?)["']$/);
+  if (literal) return MUTATING_CMD_RE.test(literal[1]);
+  // A bare identifier: resolve from the nearest prior `const <name> = ...;`.
+  if (/^[A-Za-z_$][\w$]*$/.test(t)) {
+    const declRe = new RegExp(`const\\s+${t}\\s*=\\s*([^;]+);`, "g");
+    const before = src.slice(0, callAt);
+    const found = [...before.matchAll(declRe)];
+    if (found.length) return MUTATING_CMD_RE.test(found[found.length - 1][1]);
+  }
+  return false;
+}
+
+test("mutating commands show the WeChat/Chrome risk notice before dispatch", async () => {
+  const src = await readFile(new URL("./main.ts", import.meta.url), "utf8");
+
+  const noticeBody = blockAfter(src, "private async showCapabilityNotice", "showCapabilityNotice");
+  assert.match(noticeBody, /if\s*\(\s*target\.requires_network\s*\)/, "必须按 requires_network 提示触达外部服务");
+  assert.match(noticeBody, /if\s*\(\s*target\.requires_browser\s*\)/, "必须按 requires_browser 提示打开 Chrome");
+
+  const dispatchBody = blockAfter(src, "private async runCmdForPath", "runCmdForPath");
+  const noticeAt = dispatchBody.indexOf("showCapabilityNotice");
+  const execAt = dispatchBody.indexOf("execFile");
+  assert.ok(noticeAt >= 0, "runCmdForPath 必须先调用 showCapabilityNotice");
+  assert.ok(execAt >= 0 && noticeAt < execAt, "风险提示必须在 execFile 之前");
+
+  const capId = '"wechat-draft"';
+  let mutating = 0;
+  for (const name of ["runCmdForPath", "runCmd"]) {
+    const capIdx = name === "runCmdForPath" ? 3 : 2;
+    for (const call of methodCalls(src, name)) {
+      const subcmd = call.args[1];
+      if (!subcmdIsMutating(src, subcmd, call.at)) continue;
+      mutating += 1;
+      assert.equal(
+        call.args[capIdx],
+        capId,
+        `mutating 命令 ${subcmd} 必须传 ${capId}，否则风险提示被静默跳过`,
+      );
+    }
+  }
+  assert.ok(mutating >= 3, `只识别到 ${mutating} 个 mutating 调用（期望 >=3；解析漂移会让守卫恒真）`);
+});
