@@ -58,8 +58,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 885
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+lines = 467
+why = "本轮已 885 → 467：重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in。剩下的长度是 49 条命令分支的 match 本体，按域切分是下一轮的事"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"

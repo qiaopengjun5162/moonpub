@@ -208,19 +208,42 @@ fn reject_stray_args_after_path(rest: &[String]) -> Result<(), AppError> {
     reject_unexpected(&rest[2..], &["--json"])
 }
 
+/// 只有一个位置路径、除尾随 `--json` 外不接受任何 token 的命令。
+///
+/// 原本每条分支都是「取路径 → 拒绝多余 token → 构造」三行，漏掉第二行就等于
+/// `moonpub check a.md b.md` 静默只读第一个路径，而这条铁律在 7 个分支里各抄
+/// 一遍。收成一个返回路径的函数后，分支只剩声明用途和构造。
+fn one_path(rest: &[String], usage: &'static str) -> Result<PathBuf, AppError> {
+    let article = path_arg(rest, 1, usage)?;
+    reject_stray_args_after_path(rest)?;
+    Ok(article)
+}
+
+/// 零位置参数的只读命令：`command` 是它唯一可能的结果。
+///
+/// `reject_extra_args(rest, 1)` 和 `reject_unexpected(&rest[1..], &["--json"])`
+/// 是同一件事的两种写法，散在 9 条分支里。收拢后「哪些命令容忍尾随 `--json`」
+/// 一处就能 grep 到答案，新增只读命令也不必再抄一遍判断。
+fn bare(rest: &[String], command: Command) -> Result<Command, AppError> {
+    reject_extra_args(rest, 1)?;
+    Ok(command)
+}
+
+/// 只读命令的单开关公共形状：先按允许集校验，再回答该开关是否出现。
+fn flag_in(rest: &[String], allowed: &[&str], name: &str) -> Result<bool, AppError> {
+    reject_unexpected(&rest[1..], allowed)?;
+    Ok(rest[1..].iter().any(|arg| arg == name))
+}
+
 /// Parses the `--headed` / `--temporary-profile` pair shared by the
 /// browser-driven subcommands.
 fn browser_flags(args: &[String]) -> Result<(bool, bool), AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
-    for arg in args {
-        match arg.as_str() {
-            "--headed" => headed = true,
-            "--temporary-profile" => temporary_profile = true,
-            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-            v => return Err(AppError::UnknownCommand(v.to_owned())),
-        }
-    }
+    Tokens::args(args)
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
     Ok((headed, temporary_profile))
 }
 
@@ -792,6 +815,234 @@ impl Options {
     }
 }
 
+/// flag 命中时的回调。三处 `Box<dyn FnMut ...>` 长得很像，但语义不同，分开命名
+/// 比让读者在字段类型里逐次数括号清楚（也让 `Tokens::free` 字段不至于撞上 clippy 的
+/// `type_complexity`，那种告警的正确解法是起名，不是 `#[allow]`）。
+type SwitchHook<'a> = Box<dyn FnMut() -> Result<(), AppError> + 'a>;
+type ValueHook<'a> = Box<dyn FnMut(String) -> Result<(), AppError> + 'a>;
+type FreeHook<'a> = Box<dyn FnMut(&str) -> Result<(), AppError> + 'a>;
+
+/// CLI 统一的未知 token 契约：带 `-` 的是未知选项，裸词是未知子命令。
+///
+/// 这条判断原本写在 49 个命令分支的 `match` 尾巴上（25 份 `UnknownOption` 加 24 份
+/// `UnknownCommand`）。新增命令最容易漏的就是「裸词也得报错」，即 AGENTS.md 里那条
+/// 「任何命令都不得静默丢掉用户给的 token」——抄二十多遍迟早有一份漏掉。
+fn unknown_token(token: &str) -> AppError {
+    if looks_like_switch(token) {
+        AppError::UnknownOption(token.to_owned())
+    } else {
+        AppError::UnknownCommand(token.to_owned())
+    }
+}
+
+/// 一个命令分支的 flag 声明式扫描器。
+///
+/// `parse_command` 里每个带 flag 的命令原本都要手写同一套骨架：
+///
+/// ```text
+/// let mut extra = tokens.into_iter();
+/// while let Some(flag) = extra.next() {
+///     match flag.as_str() {
+///         "--style" => style = Some(flag_value(&mut extra, "--style")?),
+///         "--square" => square = true,
+///         v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+///         v => return Err(AppError::UnknownCommand(v.to_owned())),
+///     }
+/// }
+/// ```
+///
+/// 二十多份抄下来，真正因命令而异的只有中间那几行。这里把「按原顺序推进 token、
+/// 带值 flag 取配对值、未知 token 按契约报错」收进 [`Tokens::run`]，分支只声明形状：
+///
+/// ```text
+/// Tokens::from_tokens(&tokens)
+///     .text("--style", &mut style)
+///     .flag("--square", &mut square)
+///     .run()?;
+/// ```
+///
+/// 语义与原来逐 token `match` 完全一致：token 仍按原顺序消费，所以「未知 flag 优先于
+/// 多余位置参数」这类现有错误优先级不变；带值 flag 缺值仍由 [`flag_value`] 报
+/// `MissingValue(label)`，`label` 保留各命令原有的描述性写法（如
+/// `test-yulan --title <title>`）。
+struct Tokens<'a> {
+    /// 待消费的 token，保持原顺序。
+    rest: Vec<&'a str>,
+    /// 下一个要读的 token 下标。
+    pos: usize,
+    rules: Vec<Rule<'a>>,
+    /// 只许出现一次的 flag；第二次在**取值之前**报 `--x (repeated)`。
+    once: Vec<&'static str>,
+    /// 已经命中的 flag 名。
+    seen: Vec<&'static str>,
+    /// 裸词的处理。不声明就走统一的 `UnknownCommand`；`configure` 靠它接住步骤名。
+    free: Option<FreeHook<'a>>,
+}
+
+/// 已声明的单条 flag 形状。
+enum Rule<'a> {
+    /// 布尔开关：出现就调用 `fire`（重复出现再调一次，等价于原来的 `x = true`）。
+    Switch {
+        name: &'static str,
+        fire: SwitchHook<'a>,
+    },
+    /// 带值 flag：`label` 是取不到值时的报错文案。
+    Value {
+        name: &'static str,
+        label: &'static str,
+        set: ValueHook<'a>,
+    },
+}
+
+impl Rule<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Rule::Switch { name, .. } | Rule::Value { name, .. } => name,
+        }
+    }
+}
+
+impl<'a> Tokens<'a> {
+    fn from_rest(rest: Vec<&'a str>) -> Self {
+        Tokens {
+            rest,
+            pos: 0,
+            rules: Vec::new(),
+            once: Vec::new(),
+            seen: Vec::new(),
+            free: None,
+        }
+    }
+
+    /// 从一段原始 argv 起建：适用于没有位置路径的命令（`configure` / `photo-article`）。
+    fn args(args: &'a [String]) -> Self {
+        Self::from_rest(args.iter().map(String::as_str).collect())
+    }
+
+    /// 从 `path_and_flags*` 已挑出的 token 序列起建（路径已被剔走，不会再撞上裸词判定）。
+    fn from_tokens(tokens: &'a [&'a String]) -> Self {
+        Self::from_rest(tokens.iter().copied().map(String::as_str).collect())
+    }
+
+    /// 声明一个只置位的布尔开关。
+    fn flag(self, name: &'static str, slot: &'a mut bool) -> Self {
+        self.on(name, move || {
+            *slot = true;
+            Ok(())
+        })
+    }
+
+    /// 声明一个开关，但置位动作本身可能报错（命令内互斥检查走这里）。
+    fn on(mut self, name: &'static str, fire: impl FnMut() -> Result<(), AppError> + 'a) -> Self {
+        self.rules.push(Rule::Switch {
+            name,
+            fire: Box::new(fire),
+        });
+        self
+    }
+
+    /// 声明一个带值 flag，值直接写进 `Option<String>` 槽。
+    fn text(self, name: &'static str, slot: &'a mut Option<String>) -> Self {
+        self.val(name, name, move |value| {
+            *slot = Some(value);
+            Ok(())
+        })
+    }
+
+    /// 声明一个带值 flag，值写进 `Option<PathBuf>` 槽。
+    fn path(self, name: &'static str, slot: &'a mut Option<PathBuf>) -> Self {
+        self.val(name, name, move |value| {
+            *slot = Some(PathBuf::from(value));
+            Ok(())
+        })
+    }
+
+    /// 声明一个带值 flag，值交给自定义处理（数字解析、范围都在这里）。
+    fn val(
+        mut self,
+        name: &'static str,
+        label: &'static str,
+        set: impl FnMut(String) -> Result<(), AppError> + 'a,
+    ) -> Self {
+        self.rules.push(Rule::Value {
+            name,
+            label,
+            set: Box::new(set),
+        });
+        self
+    }
+
+    /// 声明一个带值 flag，值覆盖一个已有默认值的 `String` 槽（`--group day` 这类）。
+    fn string(self, name: &'static str, slot: &'a mut String) -> Self {
+        self.val(name, name, move |value| {
+            *slot = value;
+            Ok(())
+        })
+    }
+
+    /// 同 [`Tokens::path`]，但同名 flag 第二次出现时在取值前报 `--x (repeated)`。
+    fn path_once(self, name: &'static str, slot: &'a mut Option<PathBuf>) -> Self {
+        self.path(name, slot).with_once(name)
+    }
+
+    /// 同 [`Tokens::text`]，但只允许出现一次。
+    fn text_once(self, name: &'static str, slot: &'a mut Option<String>) -> Self {
+        self.text(name, slot).with_once(name)
+    }
+
+    fn with_once(mut self, name: &'static str) -> Self {
+        self.once.push(name);
+        self
+    }
+
+    /// 接住裸词；不声明则裸词按契约报 `UnknownCommand`。
+    fn free(mut self, handle: impl FnMut(&str) -> Result<(), AppError> + 'a) -> Self {
+        self.free = Some(Box::new(handle));
+        self
+    }
+
+    /// 按原顺序扫完所有 token，任何一个都必须被已知形状接住。
+    fn run(self) -> Result<(), AppError> {
+        let Tokens {
+            rest,
+            mut pos,
+            mut rules,
+            once,
+            mut seen,
+            mut free,
+        } = self;
+        while pos < rest.len() {
+            let token = rest[pos];
+            pos += 1;
+            let hit = rules.iter().position(|rule| rule.name() == token);
+            let Some(index) = hit else {
+                match free {
+                    Some(ref mut handle) if !looks_like_switch(token) => handle(token)?,
+                    _ => return Err(unknown_token(token)),
+                }
+                continue;
+            };
+            let name = rules[index].name();
+            // 先查重再取值：`xhs-package --out a --out` 报的是 `(repeated)`，不是缺值。
+            if once.contains(&name) && seen.contains(&name) {
+                return Err(AppError::UnknownOption(format!("{name} (repeated)")));
+            }
+            match &mut rules[index] {
+                Rule::Switch { fire, .. } => fire()?,
+                Rule::Value { label, set, .. } => {
+                    // `flag_value` 是唯一的取值守门人：缺值或下一个 token 是开关都报
+                    // `MissingValue(label)`，不会把 `--style --headed` 当成值吞掉。
+                    let raw = flag_value(&mut rest[pos..].iter(), label)?;
+                    pos += 1;
+                    set(raw)?;
+                }
+            }
+            seen.push(name);
+        }
+        Ok(())
+    }
+}
+
 /// Parses the subcommand name and its trailing flags.
 ///
 /// `--json` has already been stripped by the caller for subcommands that
@@ -805,24 +1056,20 @@ fn parse_command(
         "init" => {
             let mut yes = false;
             let mut path_arg: Option<String> = None;
-            for item in &rest[1..] {
-                match item.as_str() {
-                    "--yes" => yes = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
+            Tokens::args(&rest[1..])
+                .flag("--yes", &mut yes)
+                .free(|token| {
+                    if path_arg.is_some() {
+                        // `init` takes at most one positional path; a second
+                        // one used to silently overwrite the first while the
+                        // command still reported success, so `init a.toml b.toml`
+                        // wrote `b.toml` and dropped `a.toml`.
+                        return Err(AppError::UnknownCommand(token.to_owned()));
                     }
-                    v => {
-                        if path_arg.is_some() {
-                            // `init` takes at most one positional path; a second
-                            // one used to silently overwrite the first while the
-                            // command still reported success, so `init a.toml b.toml`
-                            // wrote `b.toml` and dropped `a.toml`.
-                            return Err(AppError::UnknownCommand(v.to_owned()));
-                        }
-                        path_arg = Some(v.to_owned());
-                    }
-                }
-            }
+                    path_arg = Some(token.to_owned());
+                    Ok(())
+                })
+                .run()?;
             let path = path_arg
                 .map(PathBuf::from)
                 .unwrap_or_else(|| articles_dir.join(DEFAULT_CONFIG));
@@ -854,17 +1101,11 @@ fn parse_command(
             let mut enabled = false;
             let mut no_open = false;
             let mut auto_push = false;
-            for flag in &flags {
-                match flag.as_str() {
-                    "--preview" => enabled = true,
-                    "--no-open" => no_open = true,
-                    "--push" => auto_push = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&flags)
+                .flag("--preview", &mut enabled)
+                .flag("--no-open", &mut no_open)
+                .flag("--push", &mut auto_push)
+                .run()?;
             if no_open && !enabled {
                 return Err(AppError::MissingValue(
                     "draft-from-inbox --no-open requires --preview",
@@ -885,76 +1126,38 @@ fn parse_command(
                 auto_push,
             }
         }
-        "polish" => {
-            let article = path_arg(rest, 1, "polish <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Polish { article }
-        }
-        "expand" => {
-            let article = path_arg(rest, 1, "expand <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Expand { article }
-        }
-        "workspace" => {
-            reject_extra_args(rest, 1)?;
-            Command::Workspace
-        }
-        "doctor" => {
-            reject_unexpected(&rest[1..], &["--json"])?;
-            Command::Doctor
-        }
-        "workflow-registry" => {
-            reject_unexpected(&rest[1..], &["--json"])?;
-            Command::WorkflowRegistry
-        }
-        "evidence-status" => {
-            reject_unexpected(&rest[1..], &["--json", "--strict"])?;
-            Command::EvidenceStatus {
-                strict: rest[1..].iter().any(|arg| arg == "--strict"),
-            }
-        }
-        "release-check" => {
-            reject_unexpected(&rest[1..], &["--json", "--strict"])?;
-            Command::ReleaseCheck {
-                strict: rest[1..].iter().any(|arg| arg == "--strict"),
-            }
-        }
-        "wechat-checklist" => {
-            reject_unexpected(&rest[1..], &["--json"])?;
-            Command::WechatChecklist
-        }
-        "layout-recipes" => {
-            reject_extra_args(rest, 1)?;
-            Command::LayoutRecipes
-        }
-        "layout-audit" => {
-            let html = path_arg(rest, 1, "layout-audit <html>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::LayoutAudit { html }
-        }
-        "status" => {
-            reject_extra_args(rest, 1)?;
-            Command::Status
-        }
-        "check" => {
-            let article = path_arg(rest, 1, "check <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Check { article }
-        }
+        "polish" => Command::Polish {
+            article: one_path(rest, "polish <article.md>")?,
+        },
+        "expand" => Command::Expand {
+            article: one_path(rest, "expand <article.md>")?,
+        },
+        "workspace" => bare(rest, Command::Workspace)?,
+        "doctor" => bare(rest, Command::Doctor)?,
+        "workflow-registry" => bare(rest, Command::WorkflowRegistry)?,
+        "evidence-status" => Command::EvidenceStatus {
+            strict: flag_in(rest, &["--json", "--strict"], "--strict")?,
+        },
+        "release-check" => Command::ReleaseCheck {
+            strict: flag_in(rest, &["--json", "--strict"], "--strict")?,
+        },
+        "wechat-checklist" => bare(rest, Command::WechatChecklist)?,
+        "layout-recipes" => bare(rest, Command::LayoutRecipes)?,
+        "layout-audit" => Command::LayoutAudit {
+            html: one_path(rest, "layout-audit <html>")?,
+        },
+        "status" => bare(rest, Command::Status)?,
+        "check" => Command::Check {
+            article: one_path(rest, "check <article.md>")?,
+        },
         "preflight" => {
             let (article, flags) = path_and_flags(rest, "preflight <article.md>")?;
             let mut strict = false;
             let mut links = false;
-            for flag in &flags {
-                match flag.as_str() {
-                    "--strict" => strict = true,
-                    "--links" => links = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&flags)
+                .flag("--strict", &mut strict)
+                .flag("--links", &mut links)
+                .run()?;
             Command::Preflight {
                 article,
                 strict,
@@ -967,36 +1170,26 @@ fn parse_command(
         "health" => {
             let mut dir = None;
             let mut strict = false;
-            for token in &rest[1..] {
-                match token.as_str() {
-                    "--strict" => strict = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
+            Tokens::args(&rest[1..])
+                .flag("--strict", &mut strict)
+                .free(|token| {
+                    if dir.is_some() {
+                        return Err(AppError::UnknownCommand(token.to_owned()));
                     }
-                    v => {
-                        if dir.is_some() {
-                            return Err(AppError::UnknownCommand(v.to_owned()));
-                        }
-                        dir = Some(PathBuf::from(v));
-                    }
-                }
-            }
+                    dir = Some(PathBuf::from(token));
+                    Ok(())
+                })
+                .run()?;
             Command::Health { dir, strict }
         }
         "push" => {
             let (article, flags) = path_and_flags(rest, "push <article.md>")?;
             let mut auto_render = false;
             let mut temporary_profile = false;
-            for flag in &flags {
-                match flag.as_str() {
-                    "--render" => auto_render = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&flags)
+                .flag("--render", &mut auto_render)
+                .flag("--temporary-profile", &mut temporary_profile)
+                .run()?;
             Command::Push {
                 article,
                 auto_render,
@@ -1009,20 +1202,11 @@ fn parse_command(
             let mut target = None;
             let mut auto_render = false;
             let mut temporary_profile = false;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--target" => {
-                        target = Some(flag_value(&mut extra, "--target")?);
-                    }
-                    "--render" => auto_render = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--target", &mut target)
+                .flag("--render", &mut auto_render)
+                .flag("--temporary-profile", &mut temporary_profile)
+                .run()?;
             Command::Publish {
                 article,
                 target: target.ok_or(AppError::MissingValue("--target"))?,
@@ -1034,18 +1218,9 @@ fn parse_command(
             let (article, tokens) =
                 path_and_flags_with_values(rest, "update-draft <article.md>", &["--media-id"])?;
             let mut media_id = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--media-id" => {
-                        media_id = Some(flag_value(&mut extra, "--media-id")?);
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--media-id", &mut media_id)
+                .run()?;
             Command::UpdateDraft { article, media_id }
         }
         "ship" => {
@@ -1053,50 +1228,30 @@ fn parse_command(
                 path_and_flags_with_values(rest, "ship <article.md>", &["--style"])?;
             let mut style = None;
             let mut with_ai = false;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--style" => {
-                        style = Some(flag_value(&mut extra, "--style")?);
-                    }
-                    "--ai" => with_ai = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--style", &mut style)
+                .flag("--ai", &mut with_ai)
+                .run()?;
             if with_ai {
                 Command::ShipAi { article, style }
             } else {
                 Command::Ship { article, style }
             }
         }
-        "mark-ready" => {
-            let article = path_arg(rest, 1, "mark-ready <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::MarkReady { article }
-        }
+        "mark-ready" => Command::MarkReady {
+            article: one_path(rest, "mark-ready <article.md>")?,
+        },
         "cover" => {
             let (article, tokens) =
                 path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
             let mut style = None;
             let mut screenshot = false;
             let mut square = false;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--style" => {
-                        style = Some(flag_value(&mut extra, "--style")?);
-                    }
-                    "--screenshot" => screenshot = true,
-                    "--square" => square = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--style", &mut style)
+                .flag("--screenshot", &mut screenshot)
+                .flag("--square", &mut square)
+                .run()?;
             Command::Cover {
                 article,
                 style,
@@ -1113,25 +1268,17 @@ fn parse_command(
             let mut out = None;
             let mut styles = None;
             let mut cols = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--out" => out = Some(PathBuf::from(flag_value(&mut extra, "--out")?)),
-                    "--styles" => styles = Some(flag_value(&mut extra, "--styles")?),
-                    "--cols" => {
-                        let value = flag_value(&mut extra, "--cols")?;
-                        let parsed = value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
-                            flag: "--cols",
-                            value: value.clone(),
-                        })?;
-                        cols = Some(parsed);
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .path("--out", &mut out)
+                .text("--styles", &mut styles)
+                .val("--cols", "--cols", |value| {
+                    cols = Some(value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
+                        flag: "--cols",
+                        value: value.clone(),
+                    })?);
+                    Ok(())
+                })
+                .run()?;
             Command::CoverGallery {
                 article,
                 out,
@@ -1143,41 +1290,21 @@ fn parse_command(
             let (article, tokens) =
                 path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
             let mut out = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--out" => out = Some(PathBuf::from(flag_value(&mut extra, "--out")?)),
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens).path("--out", &mut out).run()?;
             Command::CoverSafeZone { article, out }
         }
-        "humanize" => {
-            let article = path_arg(rest, 1, "humanize <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Humanize { article }
-        }
+        "humanize" => Command::Humanize {
+            article: one_path(rest, "humanize <article.md>")?,
+        },
         "cards" => {
             let (article, flags) = path_and_flags(rest, "cards <article.md> [--png]")?;
             let mut png = false;
-            for flag in &flags {
-                match flag.as_str() {
-                    "--png" => png = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&flags).flag("--png", &mut png).run()?;
             Command::Cards { article, png }
         }
-        "login" => {
-            reject_unexpected(&rest[1..], &["--temporary-profile"])?;
-            Command::Login {
-                temporary_profile: rest[1..].iter().any(|arg| arg == "--temporary-profile"),
-            }
-        }
+        "login" => Command::Login {
+            temporary_profile: flag_in(rest, &["--temporary-profile"], "--temporary-profile")?,
+        },
         "wechat-health" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::WechatHealth {
@@ -1191,29 +1318,19 @@ fn parse_command(
             let mut evidence_dir = None;
             let mut title = None;
             let mut steps = Vec::new();
-            let mut extra = rest[1..].iter();
-            while let Some(arg) = extra.next() {
-                match arg.as_str() {
-                    "--headed" => headed = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    "--evidence-dir" => {
-                        evidence_dir =
-                            Some(PathBuf::from(flag_value(&mut extra, "--evidence-dir")?));
+            Tokens::args(&rest[1..])
+                .flag("--headed", &mut headed)
+                .flag("--temporary-profile", &mut temporary_profile)
+                .path("--evidence-dir", &mut evidence_dir)
+                .text("--title", &mut title)
+                .free(|step| {
+                    if !crate::publish::is_valid_configure_step(step) {
+                        return Err(AppError::UnknownCommand(format!("configure {step}")));
                     }
-                    "--title" => {
-                        title = Some(flag_value(&mut extra, "--title")?);
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    s => {
-                        if !crate::publish::is_valid_configure_step(s) {
-                            return Err(AppError::UnknownCommand(format!("configure {s}")));
-                        }
-                        steps.push(s.to_owned());
-                    }
-                }
-            }
+                    steps.push(step.to_owned());
+                    Ok(())
+                })
+                .run()?;
             Command::Configure {
                 steps,
                 headed,
@@ -1251,23 +1368,18 @@ fn parse_command(
             // `flag_value` owns the "next token looks like a flag" guard that
             // PR #171 added; a hand-rolled index loop bypassed it and silently
             // turned `--title --headed` into a title of "--headed".
-            let mut extra = rest[1..].iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--headed" => headed = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    "--title" => {
-                        title = Some(flag_value(&mut extra, "test-yulan --title <title>")?);
-                    }
-                    "--to" => {
-                        to_wxname = Some(flag_value(&mut extra, "test-yulan --to <wxid>")?);
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::args(&rest[1..])
+                .flag("--headed", &mut headed)
+                .flag("--temporary-profile", &mut temporary_profile)
+                .val("--title", "test-yulan --title <title>", |value| {
+                    title = Some(value);
+                    Ok(())
+                })
+                .val("--to", "test-yulan --to <wxid>", |value| {
+                    to_wxname = Some(value);
+                    Ok(())
+                })
+                .run()?;
             Command::TestYulan {
                 headed,
                 temporary_profile,
@@ -1275,10 +1387,7 @@ fn parse_command(
                 to_wxname,
             }
         }
-        "list-drafts" => {
-            reject_extra_args(rest, 1)?;
-            Command::ListDrafts
-        }
+        "list-drafts" => bare(rest, Command::ListDrafts)?,
         "delete-draft" => {
             let media_id = positional(rest, 1, "delete-draft <media_id>")?;
             // Destructive command with no dry-run mode: a stray `--dry-run`
@@ -1291,41 +1400,27 @@ fn parse_command(
             reject_extra_args(rest, 2)?;
             Command::Fetch { url }
         }
-        "mark-published" => {
-            let article = path_arg(rest, 1, "mark-published <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::MarkPublished { article }
-        }
+        "mark-published" => Command::MarkPublished {
+            article: one_path(rest, "mark-published <article.md>")?,
+        },
         "export" => {
             let (article, tokens) =
                 path_and_flags_with_values(rest, "export <article.md>", &["--target"])?;
             let mut target = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--target" => {
-                        target = Some(flag_value(&mut extra, "--target")?);
-                    }
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--target", &mut target)
+                .run()?;
             Command::Export { article, target }
         }
         "preview" => {
             let (article, flags) = path_and_flags(rest, "preview <article.md>")?;
             let mut open = true;
-            for flag in &flags {
-                match flag.as_str() {
-                    "--no-open" => open = false,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&flags)
+                .on("--no-open", || {
+                    open = false;
+                    Ok(())
+                })
+                .run()?;
             Command::Preview { article, open }
         }
         "render" => {
@@ -1334,22 +1429,11 @@ fn parse_command(
             let mut author = None;
             let mut thumb_media_id = None;
             let mut humanize = false;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--author" => {
-                        author = Some(flag_value(&mut extra, "--author")?);
-                    }
-                    "--thumb" => {
-                        thumb_media_id = Some(flag_value(&mut extra, "--thumb")?);
-                    }
-                    "--humanize" => humanize = true,
-                    v if v.starts_with('-') => {
-                        return Err(AppError::UnknownOption(v.to_owned()));
-                    }
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--author", &mut author)
+                .text("--thumb", &mut thumb_media_id)
+                .flag("--humanize", &mut humanize)
+                .run()?;
             Command::Render {
                 article,
                 author,
@@ -1365,273 +1449,33 @@ fn parse_command(
             )?;
             let mut name = None;
             let mut out = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--name" => name = Some(flag_value(&mut extra, "--name")?),
-                    "--out" => out = Some(PathBuf::from(flag_value(&mut extra, "--out")?)),
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+            Tokens::from_tokens(&tokens)
+                .text("--name", &mut name)
+                .path("--out", &mut out)
+                .run()?;
             let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
             Command::Memoir { dir, name, out }
         }
-        "photo-article" => {
-            const VALUE_FLAGS: &[&str] = &[
-                "--src",
-                "--out",
-                "--group",
-                "--night-cutoff",
-                "--gps-precision",
-                "--min-photos",
-                "--titles-file",
-                "--photo-notes-file",
-                "--note",
-                "--title",
-            ];
-            let mut srcs: Vec<PathBuf> = Vec::new();
-            let mut out = None;
-            let mut group = "day".to_owned();
-            let mut night_cutoff = "6".to_owned();
-            let mut gps_precision = "4".to_owned();
-            let mut min_photos = "1".to_owned();
-            let mut titles_file = None;
-            let mut photo_notes_file = None;
-            let mut note = None;
-            let mut title = None;
-            let mut name_time = false;
-            let mut no_hour_headings = false;
-            let mut compact_caption = false;
-            let mut dry_run = false;
-            let mut extra = rest[1..].iter();
-            while let Some(arg) = extra.next() {
-                if let Some(flag_name) = VALUE_FLAGS.iter().find(|f| **f == arg.as_str()) {
-                    let value = flag_value(&mut extra, flag_name)?;
-                    match *flag_name {
-                        "--src" => srcs.push(PathBuf::from(value)),
-                        "--out" => out = Some(PathBuf::from(value)),
-                        "--group" => group = value,
-                        "--night-cutoff" => night_cutoff = value,
-                        "--gps-precision" => gps_precision = value,
-                        "--min-photos" => min_photos = value,
-                        "--titles-file" => titles_file = Some(PathBuf::from(value)),
-                        "--photo-notes-file" => photo_notes_file = Some(PathBuf::from(value)),
-                        "--note" => note = Some(value),
-                        "--title" => title = Some(value),
-                        _ => unreachable!("VALUE_FLAGS 覆盖所有分支"),
-                    }
-                } else {
-                    match arg.as_str() {
-                        "--name-time" => name_time = true,
-                        "--no-hour-headings" => no_hour_headings = true,
-                        "--compact-caption" => compact_caption = true,
-                        "--dry-run" => dry_run = true,
-                        v if v.starts_with('-') => {
-                            return Err(AppError::UnknownOption(v.to_owned()));
-                        }
-                        v => return Err(AppError::UnknownCommand(v.to_owned())),
-                    }
-                }
-            }
-            if srcs.is_empty() {
-                return Err(AppError::MissingValue("photo-article 至少需要 --src <dir>"));
-            }
-            let out = out.ok_or(AppError::MissingValue("photo-article 需要 --out <dir>"))?;
-            let parse_num = |raw: &str, name: &'static str| -> Result<u32, AppError> {
-                raw.parse::<u32>().map_err(|_| AppError::MissingValue(name))
-            };
-            Command::PhotoArticle {
-                srcs,
-                out,
-                group,
-                night_cutoff: parse_num(&night_cutoff, "--night-cutoff 必须是整数")?,
-                gps_precision: parse_num(&gps_precision, "--gps-precision 必须是整数")?,
-                min_photos: parse_num(&min_photos, "--min-photos 必须是整数")? as usize,
-                titles_file,
-                photo_notes_file,
-                note,
-                title,
-                name_time,
-                no_hour_headings,
-                compact_caption,
-                dry_run,
-            }
-        }
-        "xhs-package" => {
-            let (src, tokens) = path_and_flags_with_values(
-                rest,
-                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]",
-                &[
-                    "--out",
-                    "--article",
-                    "--titles",
-                    "--title-base",
-                    "--copy-file",
-                    "--tags",
-                    "--fit",
-                    "--max-images",
-                    "--bg",
-                    "--cards",
-                    "--allow-terms",
-                ],
-            )?;
-            let mut out = None;
-            let mut article = None;
-            let mut titles = None;
-            let mut title_base = None;
-            let mut copy_file = None;
-            let mut tags = None;
-            let mut fit = "keep".to_owned();
-            let mut max_images = "18".to_owned();
-            let mut bg = "#1e4d42".to_owned();
-            let mut cards = None;
-            let mut allow_terms = None;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--out" => {
-                        if out.is_some() {
-                            return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
-                        }
-                        out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
-                    }
-                    "--article" => article = Some(flag_value(&mut extra, "--article")?),
-                    "--titles" => titles = Some(flag_value(&mut extra, "--titles")?),
-                    "--title-base" => title_base = Some(flag_value(&mut extra, "--title-base")?),
-                    "--copy-file" => copy_file = Some(flag_value(&mut extra, "--copy-file")?),
-                    "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
-                    "--fit" => fit = flag_value(&mut extra, "--fit")?,
-                    "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
-                    "--bg" => bg = flag_value(&mut extra, "--bg")?,
-                    "--cards" => {
-                        if cards.is_some() {
-                            return Err(AppError::UnknownOption("--cards (repeated)".to_owned()));
-                        }
-                        cards = Some(PathBuf::from(flag_value(&mut extra, "--cards")?));
-                    }
-                    "--allow-terms" => {
-                        if allow_terms.is_some() {
-                            return Err(AppError::UnknownOption(
-                                "--allow-terms (repeated)".to_owned(),
-                            ));
-                        }
-                        allow_terms = Some(flag_value(&mut extra, "--allow-terms")?);
-                    }
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
-            let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
-            let max_images = max_images
-                .parse::<usize>()
-                .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
-            Command::XhsPackage {
-                src,
-                out,
-                article,
-                titles,
-                title_base,
-                copy_file,
-                tags,
-                fit,
-                max_images,
-                bg,
-                cards,
-                allow_terms,
-            }
-        }
-        "xhs-publish" => {
-            let (package, tokens) = path_and_flags_with_values(
-                rest,
-                "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
-                &["--note"],
-            )?;
-            let mut note = None;
-            let mut all = false;
-            let mut headed = false;
-            let mut temporary_profile = false;
-            let mut execute = false;
-            let mut probe = false;
-            let mut extra = tokens.into_iter();
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--note" => {
-                        if note.is_some() {
-                            return Err(AppError::UnknownOption("--note (repeated)".to_owned()));
-                        }
-                        note = Some(flag_value(&mut extra, "--note")?);
-                    }
-                    "--all" => {
-                        if note.is_some() {
-                            return Err(AppError::MissingValue("--all conflicts with --note"));
-                        }
-                        all = true;
-                    }
-                    "--headed" => headed = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    "--execute" => {
-                        if probe {
-                            return Err(AppError::UnknownOption(
-                                "--execute conflicts with --probe (probe is read-only)".to_owned(),
-                            ));
-                        }
-                        execute = true;
-                    }
-                    "--probe" => {
-                        if execute {
-                            return Err(AppError::UnknownOption(
-                                "--probe conflicts with --execute".to_owned(),
-                            ));
-                        }
-                        probe = true;
-                    }
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
-            if probe && (note.is_some() || all) {
-                return Err(AppError::UnknownOption(
-                    "--probe cannot be combined with --note/--all".to_owned(),
-                ));
-            }
-            if note.is_none() && !all && !probe {
-                return Err(AppError::MissingValue(
-                    "xhs-publish 需要 --note <note-01>、--all 或 --probe",
-                ));
-            }
-            Command::XhsPublish {
-                package,
-                note,
-                all,
-                headed,
-                temporary_profile,
-                execute,
-                probe,
-            }
-        }
+        "photo-article" => parse_photo_article(rest)?,
+        "xhs-package" => parse_xhs_package(rest)?,
+        "xhs-publish" => parse_xhs_publish(rest)?,
         "xhs-analyze" => {
             let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
             let mut headed = false;
             let mut temporary_profile = false;
-            let mut extra = rest.iter().skip(1);
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--limit" => {
-                        let raw = flag_value(&mut extra, "--limit")?;
-                        limit = raw.parse::<usize>().map_err(|_| {
-                            AppError::MissingValue("--limit 必须是正整数（默认 50）")
-                        })?;
-                        if limit == 0 {
-                            return Err(AppError::MissingValue("--limit 至少为 1"));
-                        }
+            Tokens::args(&rest[1..])
+                .val("--limit", "--limit", |value| {
+                    limit = value
+                        .parse::<usize>()
+                        .map_err(|_| AppError::MissingValue("--limit 必须是正整数（默认 50）"))?;
+                    if limit == 0 {
+                        return Err(AppError::MissingValue("--limit 至少为 1"));
                     }
-                    "--headed" => headed = true,
-                    "--temporary-profile" => temporary_profile = true,
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+                    Ok(())
+                })
+                .flag("--headed", &mut headed)
+                .flag("--temporary-profile", &mut temporary_profile)
+                .run()?;
             Command::XhsAnalyze {
                 limit,
                 headed,
@@ -1642,23 +1486,18 @@ fn parse_command(
             let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
             let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
             let mut headless = false;
-            let mut extra = rest.iter().skip(2);
-            while let Some(flag) = extra.next() {
-                match flag.as_str() {
-                    "--depth" => {
-                        let raw = flag_value(&mut extra, "--depth")?;
-                        depth = raw.parse::<usize>().map_err(|_| {
-                            AppError::MissingValue("--depth 必须是 1 或 2（默认 1）")
-                        })?;
-                        if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
-                            return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
-                        }
+            Tokens::args(&rest[2..])
+                .val("--depth", "--depth", |value| {
+                    depth = value
+                        .parse::<usize>()
+                        .map_err(|_| AppError::MissingValue("--depth 必须是 1 或 2（默认 1）"))?;
+                    if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
+                        return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
                     }
-                    "--headless" => headless = true,
-                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-                    v => return Err(AppError::UnknownCommand(v.to_owned())),
-                }
-            }
+                    Ok(())
+                })
+                .flag("--headless", &mut headless)
+                .run()?;
             Command::XhsKeywords {
                 seed,
                 depth,
@@ -1679,14 +1518,8 @@ fn parse_command(
                 other => return Err(AppError::UnknownCommand(format!("intake {other}"))),
             }
         }
-        "capabilities" => {
-            reject_unexpected(&rest[1..], &["--json"])?;
-            Command::Capabilities
-        }
-        "version" => {
-            reject_extra_args(rest, 1)?;
-            Command::Version
-        }
+        "capabilities" => bare(rest, Command::Capabilities)?,
+        "version" => bare(rest, Command::Version)?,
         "help" => {
             reject_extra_args(rest, 2)?;
             Command::Help {
@@ -1696,6 +1529,212 @@ fn parse_command(
         value => return Err(AppError::UnknownCommand(value.to_owned())),
     };
     Ok(command)
+}
+
+/// `photo-article`：把若干相册目录合成一篇贴图文章。
+///
+/// 数字参数（`--night-cutoff` 等）先按字符串收下、扫完再转，是为了保留
+/// 「缺值报 `MissingValue(--flag)`、值不是数字报 `MissingValue(<中文说明>)`」这两种
+/// 已经用在文档里的报错形状；在 `val` 闭包里直接转换会把前者挤掉。
+fn parse_photo_article(rest: &[String]) -> Result<Command, AppError> {
+    let mut srcs: Vec<PathBuf> = Vec::new();
+    let mut out = None;
+    let mut group = "day".to_owned();
+    let mut night_cutoff = "6".to_owned();
+    let mut gps_precision = "4".to_owned();
+    let mut min_photos = "1".to_owned();
+    let mut titles_file = None;
+    let mut photo_notes_file = None;
+    let mut note = None;
+    let mut title = None;
+    let mut name_time = false;
+    let mut no_hour_headings = false;
+    let mut compact_caption = false;
+    let mut dry_run = false;
+    // `--src` 可重复（多个相册合成一篇），其余带值 flag 都是覆盖式，
+    // 所以这里没有 once 声明；photo-article 也没有位置路径，直接扫原始 argv。
+    Tokens::args(&rest[1..])
+        .val("--src", "--src", |value| {
+            srcs.push(PathBuf::from(value));
+            Ok(())
+        })
+        .path("--out", &mut out)
+        .string("--group", &mut group)
+        .string("--night-cutoff", &mut night_cutoff)
+        .string("--gps-precision", &mut gps_precision)
+        .string("--min-photos", &mut min_photos)
+        .path("--titles-file", &mut titles_file)
+        .path("--photo-notes-file", &mut photo_notes_file)
+        .text("--note", &mut note)
+        .text("--title", &mut title)
+        .flag("--name-time", &mut name_time)
+        .flag("--no-hour-headings", &mut no_hour_headings)
+        .flag("--compact-caption", &mut compact_caption)
+        .flag("--dry-run", &mut dry_run)
+        .run()?;
+    if srcs.is_empty() {
+        return Err(AppError::MissingValue("photo-article 至少需要 --src <dir>"));
+    }
+    let out = out.ok_or(AppError::MissingValue("photo-article 需要 --out <dir>"))?;
+    let parse_num = |raw: &str, name: &'static str| -> Result<u32, AppError> {
+        raw.parse::<u32>().map_err(|_| AppError::MissingValue(name))
+    };
+    Ok(Command::PhotoArticle {
+        srcs,
+        out,
+        group,
+        night_cutoff: parse_num(&night_cutoff, "--night-cutoff 必须是整数")?,
+        gps_precision: parse_num(&gps_precision, "--gps-precision 必须是整数")?,
+        min_photos: parse_num(&min_photos, "--min-photos 必须是整数")? as usize,
+        titles_file,
+        photo_notes_file,
+        note,
+        title,
+        name_time,
+        no_hour_headings,
+        compact_caption,
+        dry_run,
+    })
+}
+
+/// `xhs-package`：把归档目录打成小红书发布包。
+fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
+    let (src, tokens) = path_and_flags_with_values(
+        rest,
+        "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]",
+        &[
+            "--out",
+            "--article",
+            "--titles",
+            "--title-base",
+            "--copy-file",
+            "--tags",
+            "--fit",
+            "--max-images",
+            "--bg",
+            "--cards",
+            "--allow-terms",
+        ],
+    )?;
+    let mut out = None;
+    let mut article = None;
+    let mut titles = None;
+    let mut title_base = None;
+    let mut copy_file = None;
+    let mut tags = None;
+    let mut fit = "keep".to_owned();
+    let mut max_images = "18".to_owned();
+    let mut bg = "#1e4d42".to_owned();
+    let mut cards = None;
+    let mut allow_terms = None;
+    // 三个「只许给一次」的 flag 在取值前查重，与原先先 `is_some()` 再
+    // `flag_value` 的顺序一致：`--out o --out` 报的是 `(repeated)`，不是缺值。
+    Tokens::from_tokens(&tokens)
+        .path_once("--out", &mut out)
+        .text("--article", &mut article)
+        .text("--titles", &mut titles)
+        .text("--title-base", &mut title_base)
+        .text("--copy-file", &mut copy_file)
+        .text("--tags", &mut tags)
+        .string("--fit", &mut fit)
+        .string("--max-images", &mut max_images)
+        .string("--bg", &mut bg)
+        .path_once("--cards", &mut cards)
+        .text_once("--allow-terms", &mut allow_terms)
+        .run()?;
+    let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
+    let max_images = max_images
+        .parse::<usize>()
+        .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
+    Ok(Command::XhsPackage {
+        src,
+        out,
+        article,
+        titles,
+        title_base,
+        copy_file,
+        tags,
+        fit,
+        max_images,
+        bg,
+        cards,
+        allow_terms,
+    })
+}
+
+/// `xhs-publish`：把发布包推到小红书后台（默认 probe/预检，`--execute` 才真发）。
+fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
+    let (package, tokens) = path_and_flags_with_values(
+        rest,
+        "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
+        &["--note"],
+    )?;
+    let mut note = None;
+    let mut all = false;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    let mut execute = false;
+    let mut probe = false;
+    let mut extra = tokens.into_iter();
+    while let Some(flag) = extra.next() {
+        match flag.as_str() {
+            "--note" => {
+                if note.is_some() {
+                    return Err(AppError::UnknownOption("--note (repeated)".to_owned()));
+                }
+                note = Some(flag_value(&mut extra, "--note")?);
+            }
+            "--all" => {
+                if note.is_some() {
+                    return Err(AppError::MissingValue("--all conflicts with --note"));
+                }
+                all = true;
+            }
+            "--headed" => headed = true,
+            "--temporary-profile" => temporary_profile = true,
+            "--execute" => {
+                if probe {
+                    return Err(AppError::UnknownOption(
+                        "--execute conflicts with --probe (probe is read-only)".to_owned(),
+                    ));
+                }
+                execute = true;
+            }
+            "--probe" => {
+                if execute {
+                    return Err(AppError::UnknownOption(
+                        "--probe conflicts with --execute".to_owned(),
+                    ));
+                }
+                probe = true;
+            }
+            // 这里没有改用 `Tokens`：`--note`/`--all`、`--execute`/`--probe`
+            // 是两条方向不同的顺序依赖（`--note n --all` 报冲突，
+            // `--all --note n` 放行），共享同一个槽位的读写塞不进「每个闭包
+            // 只碰自己那个槽」的声明式模型。为一条命令引入跨 flag 冲突机制
+            // 属于投机通用性，不如把这 30 行写直白。
+            v => return Err(unknown_token(v)),
+        }
+    }
+    if probe && (note.is_some() || all) {
+        return Err(AppError::UnknownOption(
+            "--probe cannot be combined with --note/--all".to_owned(),
+        ));
+    }
+    if note.is_none() && !all && !probe {
+        return Err(AppError::MissingValue(
+            "xhs-publish 需要 --note <note-01>、--all 或 --probe",
+        ));
+    }
+    Ok(Command::XhsPublish {
+        package,
+        note,
+        all,
+        headed,
+        temporary_profile,
+        execute,
+        probe,
+    })
 }
 
 /// Command names whose trailing `--json` the parser must recognise.
@@ -1902,16 +1941,12 @@ fn parse_intake_feishu_flags(flags: &[String]) -> Result<(bool, PreviewOptions, 
     let mut preview_enabled = false;
     let mut no_open = false;
     let mut auto_push = false;
-    for flag in flags {
-        match flag.as_str() {
-            "--draft" => draft = true,
-            "--preview" => preview_enabled = true,
-            "--no-open" => no_open = true,
-            "--push" => auto_push = true,
-            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-            v => return Err(AppError::UnknownCommand(v.to_owned())),
-        }
-    }
+    Tokens::args(flags)
+        .flag("--draft", &mut draft)
+        .flag("--preview", &mut preview_enabled)
+        .flag("--no-open", &mut no_open)
+        .flag("--push", &mut auto_push)
+        .run()?;
     if preview_enabled && !draft {
         return Err(AppError::MissingValue(
             "intake feishu --preview requires --draft",
@@ -1957,13 +1992,918 @@ fn parse_intake_photo_flags(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use crate::cli::{
         Command, FeishuIntakeSource, INTAKE_FEISHU_USAGE, INTAKE_PHOTOS_USAGE, Options,
         PreviewOptions, parse_command, path_and_flags_with_values,
     };
     use crate::error::AppError;
+
+    /// `parse_command` 的行为基准：argv -> 当前实现的 Debug 结果。
+    ///
+    /// 锁 Debug 字符串而不是 `Command` 值，是因为要保住的是**用户可观察的全部行为**，
+    /// 其中一半是错误形状：`UnknownOption` 与 `UnknownCommand` 的分工、
+    /// `--note n --all` 报冲突而 `--all --note n` 放行这种顺序依赖、
+    /// `test-yulan --title <title>` 一类描述性 label。一张表同时钉住 Ok 和 Err 两侧。
+    ///
+    /// 期望值不是手写的，是用 `MOONPUB_CLI_GOLDEN=bless` 从当时的实现 dump 出来后粘进来的
+    /// （见 `parse_command_golden_shapes`）。所以重构时这张表一个字节都不该动：跑绿即证明
+    /// 行为不变。确实要改用户可见行为时，在 commit message 里写明为什么该变，再重 bless。
+    ///
+    /// 表里特意钉住三类容易写坏又没人测的形状：重复 flag 到底是「后值覆盖」还是
+    /// `(repeated)`、开关重复出现、以及未知 token 与多余位置参数谁先报错。
+    /// 重构时把 `cover-safe-zone` 误写成只许一次就是这个形状，补完用例才长期守住。
+    const GOLDEN: &[(&str, &str)] = &[
+        (
+            "init",
+            "Ok(Init { path: \"/tmp/articles/moonpub.toml\", yes: false })",
+        ),
+        (
+            "init --yes",
+            "Ok(Init { path: \"/tmp/articles/moonpub.toml\", yes: true })",
+        ),
+        ("init a.toml", "Ok(Init { path: \"a.toml\", yes: false })"),
+        ("init a.toml b.toml", "Err(UnknownCommand(\"b.toml\"))"),
+        (
+            "init --yes a.toml",
+            "Ok(Init { path: \"a.toml\", yes: true })",
+        ),
+        ("init --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("new", "Err(MissingValue(\"new <title>\"))"),
+        (
+            "new 我的 第一篇 文章",
+            "Ok(New { title: \"我的 第一篇 文章\" })",
+        ),
+        ("new --bogus x", "Err(UnknownOption(\"--bogus\"))"),
+        ("write", "Err(MissingValue(\"write <idea>\"))"),
+        ("write 一个点子", "Ok(Write { idea: \"一个点子\" })"),
+        (
+            "quote",
+            "Err(MissingValue(\"quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--title <标题>] [--heading <书名>] [--subheading <作者>]\"))",
+        ),
+        (
+            "quote 一句话",
+            "Ok(Quote { text: \"一句话\", title: None, source: None, photos: None, cover: None, heading: None, subheading: None })",
+        ),
+        (
+            "quote 一句话 --source 出处",
+            "Ok(Quote { text: \"一句话\", title: None, source: Some(\"出处\"), photos: None, cover: None, heading: None, subheading: None })",
+        ),
+        (
+            "quote --source 出处",
+            "Err(MissingValue(\"quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--title <标题>] [--heading <书名>] [--subheading <作者>]\"))",
+        ),
+        ("quote 一句话 --source", "Err(MissingValue(\"--source\"))"),
+        (
+            "quote 一句话 --source a --source b",
+            "Err(UnknownOption(\"--source\"))",
+        ),
+        ("quote 一句话 --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "draft-from-inbox",
+            "Err(MissingValue(\"draft-from-inbox <inbox.md>\"))",
+        ),
+        (
+            "draft-from-inbox a.md",
+            "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: false, open: false }, auto_push: false })",
+        ),
+        (
+            "draft-from-inbox a.md --preview",
+            "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: true, open: true }, auto_push: false })",
+        ),
+        (
+            "draft-from-inbox a.md --no-open",
+            "Err(MissingValue(\"draft-from-inbox --no-open requires --preview\"))",
+        ),
+        (
+            "draft-from-inbox a.md --preview --no-open",
+            "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: true, open: false }, auto_push: false })",
+        ),
+        (
+            "draft-from-inbox a.md --push",
+            "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: false, open: false }, auto_push: true })",
+        ),
+        (
+            "draft-from-inbox a.md --preview --push",
+            "Err(MissingValue(\"draft-from-inbox --push conflicts with --preview\"))",
+        ),
+        (
+            "draft-from-inbox a.md extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "draft-from-inbox a.md --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "draft-from-inbox --preview a.md",
+            "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: true, open: true }, auto_push: false })",
+        ),
+        ("polish", "Err(MissingValue(\"polish <article.md>\"))"),
+        ("polish a.md", "Ok(Polish { article: \"a.md\" })"),
+        ("polish a.md extra", "Err(UnknownCommand(\"extra\"))"),
+        ("polish --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("expand", "Err(MissingValue(\"expand <article.md>\"))"),
+        ("expand a.md", "Ok(Expand { article: \"a.md\" })"),
+        ("expand a.md --json", "Ok(Expand { article: \"a.md\" })"),
+        ("workspace", "Ok(Workspace)"),
+        ("workspace x", "Err(UnknownCommand(\"x\"))"),
+        ("doctor", "Ok(Doctor)"),
+        ("doctor x", "Err(UnknownCommand(\"x\"))"),
+        ("doctor --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("workflow-registry", "Ok(WorkflowRegistry)"),
+        ("workflow-registry x", "Err(UnknownCommand(\"x\"))"),
+        ("evidence-status", "Ok(EvidenceStatus { strict: false })"),
+        (
+            "evidence-status --strict",
+            "Ok(EvidenceStatus { strict: true })",
+        ),
+        ("evidence-status x", "Err(UnknownCommand(\"x\"))"),
+        ("release-check", "Ok(ReleaseCheck { strict: false })"),
+        (
+            "release-check --strict",
+            "Ok(ReleaseCheck { strict: true })",
+        ),
+        ("release-check --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("wechat-checklist", "Ok(WechatChecklist)"),
+        ("wechat-checklist x", "Err(UnknownCommand(\"x\"))"),
+        ("layout-recipes", "Ok(LayoutRecipes)"),
+        ("layout-recipes x", "Err(UnknownCommand(\"x\"))"),
+        ("layout-audit", "Err(MissingValue(\"layout-audit <html>\"))"),
+        (
+            "layout-audit a.html",
+            "Ok(LayoutAudit { html: \"a.html\" })",
+        ),
+        ("layout-audit a.html x", "Err(UnknownCommand(\"x\"))"),
+        ("status", "Ok(Status)"),
+        ("status x", "Err(UnknownCommand(\"x\"))"),
+        ("check", "Err(MissingValue(\"check <article.md>\"))"),
+        ("check a.md", "Ok(Check { article: \"a.md\" })"),
+        ("check a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("preflight", "Err(MissingValue(\"preflight <article.md>\"))"),
+        (
+            "preflight a.md",
+            "Ok(Preflight { article: \"a.md\", strict: false, links: false })",
+        ),
+        (
+            "preflight a.md --strict --links",
+            "Ok(Preflight { article: \"a.md\", strict: true, links: true })",
+        ),
+        ("preflight a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("preflight a.md extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "preflight --strict a.md",
+            "Ok(Preflight { article: \"a.md\", strict: true, links: false })",
+        ),
+        ("health", "Ok(Health { dir: None, strict: false })"),
+        ("health --strict", "Ok(Health { dir: None, strict: true })"),
+        (
+            "health some/dir",
+            "Ok(Health { dir: Some(\"some/dir\"), strict: false })",
+        ),
+        ("health a b", "Err(UnknownCommand(\"b\"))"),
+        ("health --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("push", "Err(MissingValue(\"push <article.md>\"))"),
+        (
+            "push a.md",
+            "Ok(Push { article: \"a.md\", auto_render: false, temporary_profile: false })",
+        ),
+        (
+            "push a.md --render --temporary-profile",
+            "Ok(Push { article: \"a.md\", auto_render: true, temporary_profile: true })",
+        ),
+        ("push a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("push a.md extra", "Err(UnknownCommand(\"extra\"))"),
+        ("publish", "Err(MissingValue(\"publish <article.md>\"))"),
+        ("publish a.md", "Err(MissingValue(\"--target\"))"),
+        ("publish a.md --target", "Err(MissingValue(\"--target\"))"),
+        (
+            "publish a.md --target wx",
+            "Ok(Publish { article: \"a.md\", target: \"wx\", auto_render: false, temporary_profile: false })",
+        ),
+        (
+            "publish a.md --target wx --render --temporary-profile",
+            "Ok(Publish { article: \"a.md\", target: \"wx\", auto_render: true, temporary_profile: true })",
+        ),
+        (
+            "publish --target wx a.md --render",
+            "Ok(Publish { article: \"a.md\", target: \"wx\", auto_render: true, temporary_profile: false })",
+        ),
+        (
+            "publish a.md --target wx --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "publish a.md --target wx extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "update-draft",
+            "Err(MissingValue(\"update-draft <article.md>\"))",
+        ),
+        (
+            "update-draft a.md",
+            "Ok(UpdateDraft { article: \"a.md\", media_id: None })",
+        ),
+        (
+            "update-draft a.md --media-id",
+            "Err(MissingValue(\"--media-id\"))",
+        ),
+        (
+            "update-draft a.md --media-id m1",
+            "Ok(UpdateDraft { article: \"a.md\", media_id: Some(\"m1\") })",
+        ),
+        (
+            "update-draft a.md --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        ("ship", "Err(MissingValue(\"ship <article.md>\"))"),
+        ("ship a.md", "Ok(Ship { article: \"a.md\", style: None })"),
+        (
+            "ship a.md --ai",
+            "Ok(ShipAi { article: \"a.md\", style: None })",
+        ),
+        (
+            "ship a.md --style warm --ai",
+            "Ok(ShipAi { article: \"a.md\", style: Some(\"warm\") })",
+        ),
+        (
+            "ship --style warm a.md",
+            "Ok(Ship { article: \"a.md\", style: Some(\"warm\") })",
+        ),
+        ("ship a.md --style", "Err(MissingValue(\"--style\"))"),
+        ("ship a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "mark-ready",
+            "Err(MissingValue(\"mark-ready <article.md>\"))",
+        ),
+        ("mark-ready a.md", "Ok(MarkReady { article: \"a.md\" })"),
+        ("mark-ready a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("cover", "Err(MissingValue(\"cover <article.md>\"))"),
+        (
+            "cover a.md",
+            "Ok(Cover { article: \"a.md\", style: None, screenshot: false, square: false })",
+        ),
+        (
+            "cover a.md --style dark",
+            "Ok(Cover { article: \"a.md\", style: Some(\"dark\"), screenshot: false, square: false })",
+        ),
+        ("cover a.md --style", "Err(MissingValue(\"--style\"))"),
+        (
+            "cover a.md --screenshot --square",
+            "Ok(Cover { article: \"a.md\", style: None, screenshot: true, square: true })",
+        ),
+        (
+            "cover --style dark --screenshot a.md",
+            "Ok(Cover { article: \"a.md\", style: Some(\"dark\"), screenshot: true, square: false })",
+        ),
+        (
+            "cover a.md --screenshot extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        ("cover a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "cover-gallery",
+            "Err(MissingValue(\"cover-gallery <article.md>\"))",
+        ),
+        (
+            "cover-gallery a.md",
+            "Ok(CoverGallery { article: \"a.md\", out: None, styles: None, cols: None })",
+        ),
+        (
+            "cover-gallery a.md --out o --styles a|b --cols 3",
+            "Ok(CoverGallery { article: \"a.md\", out: Some(\"o\"), styles: Some(\"a|b\"), cols: Some(3) })",
+        ),
+        (
+            "cover-gallery a.md --cols x",
+            "Err(InvalidNumber { flag: \"--cols\", value: \"x\" })",
+        ),
+        ("cover-gallery a.md --cols", "Err(MissingValue(\"--cols\"))"),
+        ("cover-gallery a.md --out", "Err(MissingValue(\"--out\"))"),
+        (
+            "cover-gallery a.md --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "cover-safe-zone",
+            "Err(MissingValue(\"cover-safe-zone <article.md>\"))",
+        ),
+        (
+            "cover-safe-zone a.md",
+            "Ok(CoverSafeZone { article: \"a.md\", out: None })",
+        ),
+        (
+            "cover-safe-zone a.md --out o",
+            "Ok(CoverSafeZone { article: \"a.md\", out: Some(\"o\") })",
+        ),
+        ("cover-safe-zone a.md --out", "Err(MissingValue(\"--out\"))"),
+        (
+            "cover-safe-zone a.md --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        ("humanize", "Err(MissingValue(\"humanize <article.md>\"))"),
+        ("humanize a.md", "Ok(Humanize { article: \"a.md\" })"),
+        ("humanize a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("cards", "Err(MissingValue(\"cards <article.md> [--png]\"))"),
+        ("cards a.md", "Ok(Cards { article: \"a.md\", png: false })"),
+        (
+            "cards a.md --png",
+            "Ok(Cards { article: \"a.md\", png: true })",
+        ),
+        (
+            "cards --png a.md",
+            "Ok(Cards { article: \"a.md\", png: true })",
+        ),
+        ("cards a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("cards a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("login", "Ok(Login { temporary_profile: false })"),
+        (
+            "login --temporary-profile",
+            "Ok(Login { temporary_profile: true })",
+        ),
+        ("login x", "Err(UnknownCommand(\"x\"))"),
+        ("login --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "wechat-health",
+            "Ok(WechatHealth { headed: false, temporary_profile: false })",
+        ),
+        (
+            "wechat-health --headed --temporary-profile",
+            "Ok(WechatHealth { headed: true, temporary_profile: true })",
+        ),
+        ("wechat-health x", "Err(UnknownCommand(\"x\"))"),
+        ("wechat-health --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "configure",
+            "Ok(Configure { steps: [], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+        ),
+        (
+            "configure yuanzhuang",
+            "Ok(Configure { steps: [\"yuanzhuang\"], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+        ),
+        (
+            "configure yuanzhuang zanshang liuyan",
+            "Ok(Configure { steps: [\"yuanzhuang\", \"zanshang\", \"liuyan\"], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+        ),
+        (
+            "configure bogus-step",
+            "Err(UnknownCommand(\"configure bogus-step\"))",
+        ),
+        (
+            "configure --headed --temporary-profile --evidence-dir d --title t yulan",
+            "Ok(Configure { steps: [\"yulan\"], headed: true, temporary_profile: true, evidence_dir: Some(\"d\"), title: Some(\"t\") })",
+        ),
+        (
+            "configure --evidence-dir",
+            "Err(MissingValue(\"--evidence-dir\"))",
+        ),
+        ("configure --title", "Err(MissingValue(\"--title\"))"),
+        ("configure --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "step-test",
+            "Ok(StepTest { headed: false, temporary_profile: false })",
+        ),
+        (
+            "step-test --headed",
+            "Ok(StepTest { headed: true, temporary_profile: false })",
+        ),
+        ("step-test x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "test-zanshang",
+            "Ok(TestZanshang { headed: false, temporary_profile: false })",
+        ),
+        (
+            "test-zanshang --temporary-profile",
+            "Ok(TestZanshang { headed: false, temporary_profile: true })",
+        ),
+        ("test-zanshang x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "test-chuangzuo",
+            "Ok(TestChuangzuo { headed: false, temporary_profile: false })",
+        ),
+        ("test-chuangzuo --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "test-yulan",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None })",
+        ),
+        (
+            "test-yulan --headed --temporary-profile",
+            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None })",
+        ),
+        (
+            "test-yulan --title t --to wx",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\") })",
+        ),
+        (
+            "test-yulan --title",
+            "Err(MissingValue(\"test-yulan --title <title>\"))",
+        ),
+        (
+            "test-yulan --title --headed",
+            "Err(MissingValue(\"test-yulan --title <title>\"))",
+        ),
+        (
+            "test-yulan --to",
+            "Err(MissingValue(\"test-yulan --to <wxid>\"))",
+        ),
+        (
+            "test-yulan --to --headed",
+            "Err(MissingValue(\"test-yulan --to <wxid>\"))",
+        ),
+        ("test-yulan x", "Err(UnknownCommand(\"x\"))"),
+        ("test-yulan --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("list-drafts", "Ok(ListDrafts)"),
+        ("list-drafts x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "delete-draft",
+            "Err(MissingValue(\"delete-draft <media_id>\"))",
+        ),
+        ("delete-draft mid", "Ok(DeleteDraft { media_id: \"mid\" })"),
+        (
+            "delete-draft mid --dry-run",
+            "Err(UnknownOption(\"--dry-run\"))",
+        ),
+        ("fetch", "Err(MissingValue(\"fetch <url>\"))"),
+        (
+            "fetch https://x.test",
+            "Ok(Fetch { url: \"https://x.test\" })",
+        ),
+        (
+            "fetch https://x.test extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "mark-published",
+            "Err(MissingValue(\"mark-published <article.md>\"))",
+        ),
+        (
+            "mark-published a.md",
+            "Ok(MarkPublished { article: \"a.md\" })",
+        ),
+        ("mark-published a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("export", "Err(MissingValue(\"export <article.md>\"))"),
+        (
+            "export a.md",
+            "Ok(Export { article: \"a.md\", target: None })",
+        ),
+        ("export a.md --target", "Err(MissingValue(\"--target\"))"),
+        (
+            "export a.md --target zola",
+            "Ok(Export { article: \"a.md\", target: Some(\"zola\") })",
+        ),
+        ("export a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("preview", "Err(MissingValue(\"preview <article.md>\"))"),
+        (
+            "preview a.md",
+            "Ok(Preview { article: \"a.md\", open: true })",
+        ),
+        (
+            "preview a.md --no-open",
+            "Ok(Preview { article: \"a.md\", open: false })",
+        ),
+        (
+            "preview --no-open a.md",
+            "Ok(Preview { article: \"a.md\", open: false })",
+        ),
+        ("preview a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("preview a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("render", "Err(MissingValue(\"render <article.md>\"))"),
+        (
+            "render a.md",
+            "Ok(Render { article: \"a.md\", author: None, thumb_media_id: None, humanize: false })",
+        ),
+        (
+            "render a.md --author A --thumb t1 --humanize",
+            "Ok(Render { article: \"a.md\", author: Some(\"A\"), thumb_media_id: Some(\"t1\"), humanize: true })",
+        ),
+        (
+            "render --author A a.md",
+            "Ok(Render { article: \"a.md\", author: Some(\"A\"), thumb_media_id: None, humanize: false })",
+        ),
+        ("render a.md --author", "Err(MissingValue(\"--author\"))"),
+        ("render a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("render a.md extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "memoir",
+            "Err(MissingValue(\"memoir <dir> --name <合集名> [--out <目录>]\"))",
+        ),
+        (
+            "memoir some/dir",
+            "Err(MissingValue(\"memoir --name <合集名>\"))",
+        ),
+        ("memoir some/dir --name", "Err(MissingValue(\"--name\"))"),
+        (
+            "memoir some/dir --name 合集",
+            "Ok(Memoir { dir: \"some/dir\", name: \"合集\", out: None })",
+        ),
+        (
+            "memoir some/dir --name 合集 --out o",
+            "Ok(Memoir { dir: \"some/dir\", name: \"合集\", out: Some(\"o\") })",
+        ),
+        ("memoir some/dir --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "memoir some/dir --name 合集 extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "photo-article",
+            "Err(MissingValue(\"photo-article 至少需要 --src <dir>\"))",
+        ),
+        (
+            "photo-article --src a",
+            "Err(MissingValue(\"photo-article 需要 --out <dir>\"))",
+        ),
+        (
+            "photo-article --src a --out o",
+            "Ok(PhotoArticle { srcs: [\"a\"], out: \"o\", group: \"day\", night_cutoff: 6, gps_precision: 4, min_photos: 1, titles_file: None, photo_notes_file: None, note: None, title: None, name_time: false, no_hour_headings: false, compact_caption: false, dry_run: false })",
+        ),
+        (
+            "photo-article --src a --src b --out o --group month --night-cutoff 5 --gps-precision 3 --min-photos 2 --titles-file t.json --photo-notes-file p.json --note n --title T --name-time --no-hour-headings --compact-caption --dry-run",
+            "Ok(PhotoArticle { srcs: [\"a\", \"b\"], out: \"o\", group: \"month\", night_cutoff: 5, gps_precision: 3, min_photos: 2, titles_file: Some(\"t.json\"), photo_notes_file: Some(\"p.json\"), note: Some(\"n\"), title: Some(\"T\"), name_time: true, no_hour_headings: true, compact_caption: true, dry_run: true })",
+        ),
+        (
+            "photo-article --src a --out o --night-cutoff x",
+            "Err(MissingValue(\"--night-cutoff 必须是整数\"))",
+        ),
+        (
+            "photo-article --src a --out o --min-phones 0",
+            "Err(UnknownOption(\"--min-phones\"))",
+        ),
+        (
+            "photo-article --src a --out o --night-cutoff",
+            "Err(MissingValue(\"--night-cutoff\"))",
+        ),
+        (
+            "photo-article --src a --out o --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "photo-article --src a --out o extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "xhs-package",
+            "Err(MissingValue(\"xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]\"))",
+        ),
+        (
+            "xhs-package src --out o",
+            "Ok(XhsPackage { src: \"src\", out: \"o\", article: None, titles: None, title_base: None, copy_file: None, tags: None, fit: \"keep\", max_images: 18, bg: \"#1e4d42\", cards: None, allow_terms: None })",
+        ),
+        (
+            "xhs-package src --out o --article a.md --titles t.txt --title-base 夜拍 --copy-file c.txt --tags 夜拍|星空 --fit fill --max-images 9 --bg #000000 --cards s.cards --allow-terms 微信|公众号",
+            "Ok(XhsPackage { src: \"src\", out: \"o\", article: Some(\"a.md\"), titles: Some(\"t.txt\"), title_base: Some(\"夜拍\"), copy_file: Some(\"c.txt\"), tags: Some(\"夜拍|星空\"), fit: \"fill\", max_images: 9, bg: \"#000000\", cards: Some(\"s.cards\"), allow_terms: Some(\"微信|公众号\") })",
+        ),
+        (
+            "xhs-package src --out o --out p",
+            "Err(UnknownOption(\"--out (repeated)\"))",
+        ),
+        (
+            "xhs-package src --out o --cards a --cards b",
+            "Err(UnknownOption(\"--cards (repeated)\"))",
+        ),
+        (
+            "xhs-package src --out o --allow-terms a --allow-terms b",
+            "Err(UnknownOption(\"--allow-terms (repeated)\"))",
+        ),
+        ("xhs-package src --out", "Err(MissingValue(\"--out\"))"),
+        (
+            "xhs-package src --out o --max-images x",
+            "Err(MissingValue(\"--max-images 必须是 1..=18 的整数\"))",
+        ),
+        (
+            "xhs-package src --out o --max-images",
+            "Err(MissingValue(\"--max-images\"))",
+        ),
+        (
+            "xhs-package src --out o --fit",
+            "Err(MissingValue(\"--fit\"))",
+        ),
+        (
+            "xhs-package src --out o --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "xhs-package src --out o extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "xhs-publish",
+            "Err(MissingValue(\"xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]\"))",
+        ),
+        (
+            "xhs-publish pkg --note n01",
+            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: false, headed: false, temporary_profile: false, execute: false, probe: false })",
+        ),
+        (
+            "xhs-publish pkg --all",
+            "Ok(XhsPublish { package: \"pkg\", note: None, all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
+        ),
+        (
+            "xhs-publish pkg --probe",
+            "Ok(XhsPublish { package: \"pkg\", note: None, all: false, headed: false, temporary_profile: false, execute: false, probe: true })",
+        ),
+        (
+            "xhs-publish pkg --note n01 --all",
+            "Err(MissingValue(\"--all conflicts with --note\"))",
+        ),
+        (
+            "xhs-publish pkg --all --note n01",
+            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
+        ),
+        (
+            "xhs-publish pkg --note n01 --probe",
+            "Err(UnknownOption(\"--probe cannot be combined with --note/--all\"))",
+        ),
+        (
+            "xhs-publish pkg --probe --note n01",
+            "Err(UnknownOption(\"--probe cannot be combined with --note/--all\"))",
+        ),
+        (
+            "xhs-publish pkg --all --probe",
+            "Err(UnknownOption(\"--probe cannot be combined with --note/--all\"))",
+        ),
+        (
+            "xhs-publish pkg --note a --note b",
+            "Err(UnknownOption(\"--note (repeated)\"))",
+        ),
+        ("xhs-publish pkg --note", "Err(MissingValue(\"--note\"))"),
+        (
+            "xhs-publish pkg --execute --probe",
+            "Err(UnknownOption(\"--probe conflicts with --execute\"))",
+        ),
+        (
+            "xhs-publish pkg --probe --execute",
+            "Err(UnknownOption(\"--execute conflicts with --probe (probe is read-only)\"))",
+        ),
+        (
+            "xhs-publish pkg --note n01 --execute --headed --temporary-profile",
+            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: false, headed: true, temporary_profile: true, execute: true, probe: false })",
+        ),
+        ("xhs-publish pkg --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("xhs-publish pkg extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "xhs-analyze",
+            "Ok(XhsAnalyze { limit: 50, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-analyze --limit 10",
+            "Ok(XhsAnalyze { limit: 10, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-analyze --limit 0",
+            "Err(MissingValue(\"--limit 至少为 1\"))",
+        ),
+        (
+            "xhs-analyze --limit x",
+            "Err(MissingValue(\"--limit 必须是正整数（默认 50）\"))",
+        ),
+        ("xhs-analyze --limit", "Err(MissingValue(\"--limit\"))"),
+        (
+            "xhs-analyze --headed --temporary-profile",
+            "Ok(XhsAnalyze { limit: 50, headed: true, temporary_profile: true })",
+        ),
+        ("xhs-analyze extra", "Err(UnknownCommand(\"extra\"))"),
+        ("xhs-analyze --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "xhs-keywords",
+            "Err(MissingValue(\"xhs-keywords <种子词> [--depth 1|2] [--headless]\"))",
+        ),
+        (
+            "xhs-keywords 种子",
+            "Ok(XhsKeywords { seed: \"种子\", depth: 1, headless: false })",
+        ),
+        (
+            "xhs-keywords 种子 --depth 2 --headless",
+            "Ok(XhsKeywords { seed: \"种子\", depth: 2, headless: true })",
+        ),
+        (
+            "xhs-keywords 种子 --depth 0",
+            "Err(MissingValue(\"--depth 只能是 1 或 2\"))",
+        ),
+        (
+            "xhs-keywords 种子 --depth 3",
+            "Err(MissingValue(\"--depth 只能是 1 或 2\"))",
+        ),
+        (
+            "xhs-keywords 种子 --depth x",
+            "Err(MissingValue(\"--depth 必须是 1 或 2（默认 1）\"))",
+        ),
+        (
+            "xhs-keywords 种子 --depth",
+            "Err(MissingValue(\"--depth\"))",
+        ),
+        ("xhs-keywords 种子 extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "xhs-keywords 种子 --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "radar",
+            "Err(MissingValue(\"radar <add|list|import|analyze|suggest|scrape|velocity>\"))",
+        ),
+        ("radar bogus", "Err(UnknownCommand(\"radar bogus\"))"),
+        ("wiki", "Err(MissingValue(\"wiki <import>\"))"),
+        ("wiki bogus", "Err(UnknownCommand(\"wiki bogus\"))"),
+        (
+            "bili",
+            "Err(MissingValue(\"bili <login|search|popular|view|subtitle|whoami|stat|submit|images>\"))",
+        ),
+        ("bili bogus", "Err(UnknownCommand(\"bili bogus\"))"),
+        ("intake", "Err(MissingValue(\"intake <source> <file>\"))"),
+        ("intake bogus", "Err(UnknownCommand(\"intake bogus\"))"),
+        (
+            "intake video",
+            "Err(MissingValue(\"intake video <url> [--vault <dir>] [--draft]\"))",
+        ),
+        (
+            "intake photos",
+            "Err(MissingValue(\"intake photos <file-or-dir> [more files or dirs]\"))",
+        ),
+        (
+            "intake feishu",
+            "Err(MissingValue(\"intake feishu <file> | --latest | --query <kw> | --minute-token <t>\"))",
+        ),
+        ("capabilities", "Ok(Capabilities)"),
+        ("capabilities x", "Err(UnknownCommand(\"x\"))"),
+        ("version", "Ok(Version)"),
+        ("version x", "Err(UnknownCommand(\"x\"))"),
+        ("help", "Ok(Help { topic: None })"),
+        ("help cover", "Ok(Help { topic: Some(\"cover\") })"),
+        ("help cover extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "cover a.md --style a --style b",
+            "Ok(Cover { article: \"a.md\", style: Some(\"b\"), screenshot: false, square: false })",
+        ),
+        (
+            "cover-gallery a.md --out o1 --out o2",
+            "Ok(CoverGallery { article: \"a.md\", out: Some(\"o2\"), styles: None, cols: None })",
+        ),
+        (
+            "cover-safe-zone a.md --out o1 --out o2",
+            "Ok(CoverSafeZone { article: \"a.md\", out: Some(\"o2\") })",
+        ),
+        (
+            "render a.md --author A --author B",
+            "Ok(Render { article: \"a.md\", author: Some(\"B\"), thumb_media_id: None, humanize: false })",
+        ),
+        (
+            "publish a.md --target x --target y",
+            "Ok(Publish { article: \"a.md\", target: \"y\", auto_render: false, temporary_profile: false })",
+        ),
+        (
+            "publish --target wx",
+            "Err(MissingValue(\"publish <article.md>\"))",
+        ),
+        (
+            "memoir dir --name a --name b",
+            "Ok(Memoir { dir: \"dir\", name: \"b\", out: None })",
+        ),
+        (
+            "update-draft a.md --media-id m1 --media-id m2",
+            "Ok(UpdateDraft { article: \"a.md\", media_id: Some(\"m2\") })",
+        ),
+        (
+            "export a.md --target a --target b",
+            "Ok(Export { article: \"a.md\", target: Some(\"b\") })",
+        ),
+        (
+            "ship a.md --style a --style b",
+            "Ok(Ship { article: \"a.md\", style: Some(\"b\") })",
+        ),
+        (
+            "configure --title a --title b",
+            "Ok(Configure { steps: [], headed: false, temporary_profile: false, evidence_dir: None, title: Some(\"b\") })",
+        ),
+        (
+            "test-yulan --title a --title b",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None })",
+        ),
+        (
+            "preflight a.md --strict --strict",
+            "Ok(Preflight { article: \"a.md\", strict: true, links: false })",
+        ),
+        (
+            "cards a.md --png --png",
+            "Ok(Cards { article: \"a.md\", png: true })",
+        ),
+        ("cover extra --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("cover extra1 extra2", "Err(UnknownCommand(\"extra2\"))"),
+        ("health --strict a b", "Err(UnknownCommand(\"b\"))"),
+        (
+            "configure yuanzhuang --bogus yuanzhuang",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "xhs-package src --out o --out",
+            "Err(MissingValue(\"--out\"))",
+        ),
+        (
+            "xhs-package src --cards a --cards",
+            "Err(MissingValue(\"--cards\"))",
+        ),
+        (
+            "xhs-package src --out o --allow-terms a --allow-terms",
+            "Err(MissingValue(\"--allow-terms\"))",
+        ),
+        (
+            "intake feishu doc.md --draft --preview --push",
+            "Err(MissingValue(\"intake feishu --push conflicts with --preview\"))",
+        ),
+        (
+            "intake feishu --latest --draft",
+            "Ok(IntakeFeishu { source: Latest, draft: true, preview: PreviewOptions { enabled: false, open: false }, auto_push: false })",
+        ),
+        (
+            "intake feishu doc.md --preview",
+            "Err(MissingValue(\"intake feishu --preview requires --draft\"))",
+        ),
+        (
+            "intake feishu doc.md --draft --no-open",
+            "Err(MissingValue(\"intake feishu --no-open requires --preview\"))",
+        ),
+        (
+            "intake feishu doc.md --draft --preview --no-open --push",
+            "Err(MissingValue(\"intake feishu --push conflicts with --preview\"))",
+        ),
+        (
+            "intake feishu doc.md --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "intake feishu doc.md extra",
+            "Err(MissingValue(\"intake feishu <file> | --latest | --query <kw> | --minute-token <t>\"))",
+        ),
+        (
+            "intake photos a.jpg --analyze-images --draft",
+            "Ok(IntakePhotos { inputs: [\"a.jpg\"], analyze_images: true, draft: true, preview: PreviewOptions { enabled: false, open: false }, auto_push: false })",
+        ),
+        (
+            "intake photos a.jpg --draft --preview",
+            "Ok(IntakePhotos { inputs: [\"a.jpg\"], analyze_images: false, draft: true, preview: PreviewOptions { enabled: true, open: true }, auto_push: false })",
+        ),
+        (
+            "intake photos a.jpg --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "intake video https://x.test --draft --vault /tmp/v",
+            "Ok(IntakeVideo { url: \"https://x.test\", vault: Some(\"/tmp/v\"), draft: true })",
+        ),
+        (
+            "xhs-publish pkg --note n01 --note n01 --all",
+            "Err(UnknownOption(\"--note (repeated)\"))",
+        ),
+        ("bogus", "Err(UnknownCommand(\"bogus\"))"),
+    ];
+
+    /// 把一行 argv 交给 `parse_command`，连错误一起返回成可比较的字符串。
+    ///
+    /// 直接调 `parse_command` 而不是 `Options::parse`：后者会去解析配置文件和环境变量，
+    /// 结果依赖当前工作目录，基准表就成了本机快照。
+    fn golden_line(line: &str) -> String {
+        let owned: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        match parse_command(&owned[0], &owned, Path::new("/tmp/articles")) {
+            Ok(command) => format!("Ok({command:?})"),
+            Err(err) => format!("Err({err:?})"),
+        }
+    }
+
+    #[test]
+    fn parse_command_golden_shapes() {
+        // 基准条数和重复 argv 一起钉住：前者防止有人靠删行让门禁变绿，
+        // 后者防止同一条 argv 出现两次却各自期望不同的结果（那等于没钉）。
+        assert!(
+            GOLDEN.len() >= 300,
+            "基准表只剩 {} 条，低于 300 的下限：要缩小这张表必须先说明理由",
+            GOLDEN.len()
+        );
+        let mut seen = std::collections::HashSet::new();
+        for (line, _) in GOLDEN {
+            assert!(seen.insert(line), "基准表里 argv 重复：{line}");
+        }
+        let bless = std::env::var("MOONPUB_CLI_GOLDEN").is_ok();
+        let mut drift = Vec::new();
+        for (line, want) in GOLDEN {
+            let got = golden_line(line);
+            if bless {
+                println!("            ({line:?}, {got:?}),");
+                continue;
+            }
+            if got != *want {
+                drift.push(format!("{line}\n  期望: {want}\n  实际: {got}"));
+            }
+        }
+        if bless {
+            return;
+        }
+        assert!(
+            drift.is_empty(),
+            "{} 条 argv 的行为发生漂移：\n{}",
+            drift.len(),
+            drift.join("\n")
+        );
+    }
 
     #[test]
     fn parses_status_with_articles() -> Result<(), Box<dyn std::error::Error>> {
