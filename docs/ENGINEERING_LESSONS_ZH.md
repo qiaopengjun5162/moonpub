@@ -2920,6 +2920,26 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **可迁移的部分：** 一句「不阻塞门禁」可以把一条红灯写成绿灯，代价是它会在下一次有人跑这个模块时原样回来。手推的循环不会自己变好，但换一种写法，那族噪音就再也不会长出来。
 
+## 2026-12-14 squash 把改动送进了 main，却把提交留在了图外：`git status` 于是永远说「还没合」
+
+**现象：** #372 以 squash 合进 main（`36e15df`），`git diff origin/main codex/land-bili-http-gates` 为空——内容逐字节等价，这一点当场验过。紧接着 `git merge-base --is-ancestor 2e3f6f4 origin/main` 返回非 0：源分支 `codex/bili-image-post-metadata` 显示「领先 7 个提交」，而那 7 个提交的内容全部随 `36e15df` 在 main 里。同一条命令扫下去不是孤例：`codex/land-bili-http-gates` 领先 11、`fix/evidence-commit-bound` 领先 9、`docs/release-0451-smoke` 领先 1，只有已经快进过的 `codex/syndicate-cards-png` 是 0。`git cherry origin/main HEAD` 又把错觉放大一层：它给出 `- 5ba58fc` 和 6 个 `+`，读起来像「6 个提交没合」。
+
+**根因：** squash 把 N 个提交压成 1 个新提交，父提交是 base，所以**祖先链**不进入 main，只有**内容**进入。而 git 判断「是否已合并」用的两个工具都只看提交：`merge-base --is-ancestor` 看可达性，对 squash 恒为假；`git cherry` 比的是单个提交的 patch-id 与上游**每个**提交的 patch-id，squash 那份合并 patch 对不上任何一条，于是也报 `+`。它们在如实回答一个错误的问题——「这些提交在 main 里吗」。正确答案是「这些改动在 main 里，这些提交不在」。
+
+**修复（本轮据此定的落地方式）：** 后续要落 `src/render.rs` 那轮变异收口（工作树里 +310/−48）时，**从 main 切新分支**只搬增量，不继续从 `codex/bili-image-post-metadata@2e3f6f4` 开 PR。后者一旦以 merge 方式落地，那 7 个提交就真成了 main 的祖先，release-please 扫「自上一个 tag 以来的提交」时会把已经发过的内容再列一遍——正是 0.4.52 段里 `radar velocity` 带着 `3de37c7` / `fc670ea` 两个 sha 列了两遍的那个形状。
+
+**防复发：**
+
+- 判「一个分支的东西进没进 main」不能用提交数（squash 工作流里它恒不为 0）。三条可用判据：内容 `git diff --stat origin/main <branch>` 为空、`gh pr view <n> --json state,mergeCommit` 为 MERGED、或 `git branch --contains <该分支上某个已知落地的改动>`。选哪条取决于想知道「内容」还是「图」，但要先说清问的是哪个。
+- 不要为了让计数好看而 `git merge --no-ff origin/main` 去「对齐」旧分支：那只会把这批提交真正带进 main 的图，把形状问题变成事实问题。
+- 本仓库有一道闸确实抓重列：`scripts/release-pr-check.sh` 的 C4 判据（报「段里有 N 条提交在 `<prev_ref>` 之前就发过，changelog 在重列历史」）。但它只在**发版 PR** 上跑，离真正的错误决定（从旧分支开 PR）隔了一整轮，触发时 changelog 已经写坏了。闸门是兜底，不是替代切分支时的判断。
+
+**证据：** 2026-12-14 实测：`git merge-base --is-ancestor 2e3f6f4 origin/main` 退出码非 0；`git rev-list --count origin/main..codex/bili-image-post-metadata` = 7；`git diff --stat origin/main codex/land-bili-http-gates` 为空（0 行）；`git cherry origin/main HEAD` = `- 5ba58fc` + 6 个 `+`；CHANGELOG 0.4.52 段内 `radar velocity` 两次（`3de37c7` / `fc670ea`）；`scripts/release-pr-check.sh`（main 版 695 行）第 87 行注释与第 173 行输出即 C4。
+
+**边界：** 这条描述的是 squash 工作流的固有形状，不是缺陷报告，也不构成「应改用 merge commit」的建议——本仓库选 squash 正是为了压掉重列，两者是同一枚硬币的两面。它也没有覆盖「内容真的没进 main」的情况：本轮主工作区里确实另有一批 main 装不下的东西（`src/render.rs` 296 行本地独有），那要靠上面的内容判据去分，不能靠提交数。
+
+**可迁移的部分：** 工具不会问错问题，是人把它的回答搬到了另一个问题上。「有多少提交没合并」和「有多少改动没生效」在快进合并里是同一个数，在 squash 工作流里从此再也没有关系。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
