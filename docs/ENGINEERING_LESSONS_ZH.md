@@ -3190,6 +3190,41 @@ M2 之后 `missing_outcomes_json` 与 `zero_conclusions` 仍然红，说明「�
 
 **可迁移的部分：** 和同日「证据只能录在合并树上」是同族缺陷：把一个**依赖上下文的快照**当成**可以随身携带的事实**。合格证换一棵树就失效，计时数字换一个负载就变味——凡是这类数字，写进文档时必须把它的测量前提一起写进去，否则下一次它只是在等着被推翻。
 
+## 2026-12-14 「补跑上一轮的变异范围」在 squash 工作流里不成立：差量档测的是提交之间的差，合并后它归零
+
+**现象：** todo 写着「机器空出来后补跑完整 7 个变异体」。回到那条分支上跑，得到两种没用的答复：合并 `origin/main` 之前报 `ERROR Diff content doesn't match source file: src/app.rs line 27`（exit 5），合并之后变成「相对 `10d2e24` 没有 src 代码改动」（exit 4）。上一轮 `--list` 明明给出过 7 个变异体，这一轮既跑不动、也说没东西可跑，而那份 7 条的名单没有存档。
+
+**根因：** 都在 `--in-diff` 的定义里——它是**基点与 HEAD 之间的差量**，不是「我关心哪几行」。两条独立的错位：
+
+- **(a) 差量基准会自己漂。** `BASE` 硬编码 `origin/main`，并行会话一推进，两点写法 `git diff $BASE HEAD` 就把**别人改动的反向**当成我的改动：实测在落后两个 PR 的分支上给出 180 个改动块、src `+168/-3702`，`--list` 据此列出 32 个不属于本分支的变异体并**以 0 退出**。这一条比报错坏得多——一轮看起来完全正常的变异报告，测的却是别人的行。同一棵树按 merge-base 算是 `+0/-0`（那条分支对 src 一字未改）。
+- **(b) 差量来自提交，匹配对象却是工作树。** cargo-mutants 拿 diff 里的行内容去核对源文件；未完成的合并让两边不一致（工作树里 `src/app.rs:27` 已是 `use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};`，diff 说的却是提交里那版），于是 `Diff content doesn't match source file`。
+
+squash 又叠了一层：改动进 main、提交留在图外（见本文同日「squash 把改动送进了 main」那条），所以「分支相对 main 的差量」在合并后必然归零。**上一轮的范围是随合并消失的，不是随代码消失的。**
+
+**修复：** ① `scripts/mutants.sh` 的 changed 档改成先 `merge_base="$(git merge-base "$BASE" HEAD)"` 再算差量，`$BASE` 不是祖先时打一行提示（祖先成立时 merge-base == `$BASE`，行为一字不变）。② 补跑历史范围的正确姿势是**连基线一起重现**：`git checkout <那次的 squash 提交> && ./scripts/mutants.sh --base <它的父提交>`——本轮据此在 `f2e63a2` / `--base 7a4c5c4` 上复现出与上一轮逐条一致的 7 个变异体并跑完整轮。③ 收口口径换成整模块（`--module receipt`）：契约类代码要回答的是「这个模块现在有没有人守」，不是「这次改动有没有人守」，而后者随合并失效。
+
+**防复发：**
+
+- **差量型门禁的结论是历史快照，过期要连快照一起重建。** 挂「以后补跑 diff 档」的 todo 时，必须把当时的 `--list` 输出（或那两个 SHA）一起写进 todo——脚本、代码、测试都还在，缺的只是那个差量。
+- **判断差量档还能不能测到目标，看净差量而不是两点差**：`git diff --numstat "$(git merge-base B H)" H -- 'src/**/*.rs'` 的 `+N/-M`。两点差在基准被推进后给出的「大量删除」是别人的改动反着显示。
+- **「没东西可测」的文案必须打出用的哪个基点**（现在提示、exit 4、模式行三处都带短 SHA），否则「通过」和「测错了东西」在输出上长得一样。
+
+**证据：** 三组口径差量 + 一轮完整变异，全部 2026-12-14 本机实测。
+
+| 场景 | 旧口径（两点差） | 新口径（merge-base） |
+| --- | --- | --- |
+| 干净树、`HEAD=7393f3e` 落后 `origin/main` | 「180 个改动块」、列出 32 个变异体、**rc=0** | 提示非祖先 + 「相对 `f2e63a2` 没有 src 代码改动」、rc=4 |
+| 未解决的合并态（4 个文档冲突、src 14 个文件与 HEAD 不同） | `ERROR Diff content doesn't match source file`、rc=5 | rc=4（差量不再指向工作树里不存在的行） |
+| `HEAD == origin/main`（祖先成立） | rc=4 | rc=4，无新文案，行为不变 |
+
+净差量对照：`git diff --numstat origin/main HEAD -- 'src/**/*.rs'` = `+168/-3702`，`git diff --numstat "$(git merge-base origin/main HEAD)" HEAD -- ...` = `+0/-0`。
+
+变异轮：`git checkout f2e63a2 && ./scripts/mutants.sh --base 7a4c5c4` → 7 个变异体 / 10 个改动块 / 基线 128s build + 15s test / **9 分钟：抓住 5、存活 0、超时 0、无法变异 2**，脚本 exit 0；账目 `5+0+0+2 = 7` == `mutants.out/mutants.json` 计划数 7；8 份日志全部含 `Compiling moonpub`（共享 target 目录下的假存活防线）。归属：`src/app.rs:1156` 的两条整函数替换 + `src/receipt.rs:82` 的两条 bool 替换都由 `app::tests::xhs_report_text_renders_every_state_the_contract_distinguishes` 抓住（每条日志只执行它，`1968 filtered out`），`src/xhs.rs:223` 的 `delete !` 由 `xhs::tests::xhs_receipt_neutral_mapping_never_inflates_published` 抓住；`unviable.txt` 两条都是 `Default::default()` 形状（返回类型没实现 `Default`，变异体编译不过），**不能记成抓住**。接线侧回归：`mutants.sh --selftest` 9 场景绿、`bash -n` 与 `/bin/bash` 3.2.57 `-n` 均过、`shell_portability` 不被新文案触发；`.github/workflows/mutants.yml` 的每周基点是 `git rev-list -1 --before='7 days ago' HEAD`（真祖先），merge-base 与两点差相等，故 CI 行为不变。
+
+**边界：** merge-base 只修 (a)，不修 (b)——「工作树有未提交的 src 改动且差量非空」仍会让 cargo-mutants 报 rc=5；本轮没有为此加守卫，因为造不出「既有真差量又有脏树」的低成本复现，宁可写明边界（它至少会红）。`--lib` 档只跑 lib 单测，只有集成测试能抓住的变异体会存活。历史提交上跑出的结论只回答「那批改动行当时有没有人守」。全部为 macOS 本地单台机器，Windows 未跑。
+
+**可迁移的部分：** 任何以「相对基线的差量」为范围的检查（`--in-diff`、增量覆盖率、按 diff 触发的 lint、按 `origin/main..HEAD` 取改动行的脚本审计），在 squash + 并行合并的工作流里都有一份**有效期**。要么在有效期内跑完，要么把基线 SHA 当成结论的一部分一起存档。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

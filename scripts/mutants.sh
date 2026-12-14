@@ -16,7 +16,7 @@
 #   全量用 --all，那是季度盘点级别的投入，绝不要放进日常流程。
 #
 # 用法：
-#   ./scripts/mutants.sh                     # 只测相对 origin/main 改动的行
+#   ./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（差量按 merge-base 取）
 #   ./scripts/mutants.sh --base HEAD~3       # 指定比较基点
 #   ./scripts/mutants.sh --module cover      # 只测某个模块（src/cover*）
 #   ./scripts/mutants.sh --list --module theme   # 只列出变异体，不跑
@@ -373,21 +373,37 @@ case "$MODE" in
       echo "模式：模块"
     else
       if ! git rev-parse --verify --quiet "$BASE" >/dev/null; then
-        echo "基点 \`$BASE\` 不存在；先 git fetch，或用 --base <ref> 指定。" >&2
+        echo "基点 \`${BASE}\` 不存在；先 git fetch，或用 --base <ref> 指定。" >&2
         exit 2
+      fi
+      # 差量从 merge-base 取，不直接从 ${BASE} 取。两点写法（`git diff $BASE HEAD`）
+      # 在 $BASE 被并行会话推进过之后，会把**别人改动的反向**当成我的改动：实测在
+      # 落后两个 PR 的分支上 `git diff --numstat origin/main HEAD -- 'src/**/*.rs'`
+      # 报 +168/-3702，而那条分支对 src 一行未改（同一 HEAD 按 merge-base 算是
+      # +0/-0）。反向块描述的是 HEAD 工作树里根本不存在的行，cargo-mutants 解析
+      # --in-diff 时会当场 `ERROR Diff content doesn't match source file`——看起来像
+      # 脚本坏了，其实是喂进去的差量无效。$BASE 本来就是祖先时 merge-base 就等于
+      # $BASE，行为一字不变。
+      merge_base="$(git merge-base "$BASE" HEAD 2>/dev/null || true)"
+      if [ -z "$merge_base" ]; then
+        echo "\`${BASE}\` 与 HEAD 没有共同祖先，取不出差量；用 --base 指定真正的分支基点。" >&2
+        exit 2
+      fi
+      if ! git merge-base --is-ancestor "$BASE" HEAD; then
+        echo "提示：\`${BASE}\` 不是 HEAD 的祖先（分支落后，或本分支已被 squash 合并）；差量按共同祖先 $(git rev-parse --short "$merge_base") 取。"
       fi
       # 不用 `mktemp -t name`：GNU coreutils 的 -t 要求模板里至少有 3 个 X，
       # 写成 `-t moonpub-mutants-diff` 在 ubuntu runner 上直接报
       # 「too few X's in template」——macOS 的 BSD 版则照常工作，本地测不出来。
       diff_file="$(mktemp "${TMPDIR:-/tmp}/moonpub-mutants-diff.XXXXXX")"
       trap 'rm -f "$diff_file"' EXIT
-      git diff --no-color --unified=0 "$BASE" HEAD -- 'src/*.rs' 'src/**/*.rs' >"$diff_file"
+      git diff --no-color --unified=0 "$merge_base" HEAD -- 'src/*.rs' 'src/**/*.rs' >"$diff_file"
       if [ ! -s "$diff_file" ]; then
-        echo "相对 $BASE 没有 src 代码改动，没有可测的变异体。" >&2
+        echo "相对 $(git rev-parse --short "$merge_base") 没有 src 代码改动，没有可测的变异体。" >&2
         exit 4
       fi
       changed_lines="$(grep -c '^@@' "$diff_file" || true)"
-      echo "模式：改动行（$BASE..HEAD，$changed_lines 个改动块）"
+      echo "模式：改动行（$(git rev-parse --short "$merge_base")..HEAD，$changed_lines 个改动块）"
       args+=(--in-diff "$diff_file")
     fi
     ;;
