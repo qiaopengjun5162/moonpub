@@ -678,6 +678,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、语境类禁词可用 `--allow-terms` 豁免并留痕，不登录不上传） |
 | `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视频号合规包（规格 + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验），不登录不上传不发布 |
+| `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 

@@ -1,0 +1,561 @@
+//! 快手合规包打包器（纯 Rust，本地操作，零网络）。
+//!
+//! **不登录、不上传、不发布、不发任何网络请求。** 它把一个素材目录变成人可以直接
+//! 拿去快手 App 手动发布的一组文件：
+//!
+//! ```text
+//! <out>/manifest.json    publish_action 恒为 "none"；素材清单 + SHA-256
+//! <out>/caption.txt      可直接复制进发布框的文案（标题 + 正文 + 话题）
+//! <out>/checks.json      逐项检查，passed=false 时人必须终审
+//! <out>/README.md        人工终审清单 + 发布步骤（含 AI 声明提醒）
+//! <out>/assets/NN.jpg    清洗后的图片（重编码，EXIF/GPS 已剥）
+//! <out>/assets/NN.mp4    视频只复制并登记哈希，绝不转码、绝不改动原片
+//! ```
+//!
+//! 为什么做成包而不是自动化：快手官方发布接口需要企业主体，且 `user_video_publish`
+//! scope 要联系运营线下人工开通；个人创作者走不通。同时中央网信办 2026-09「清朗·整治
+//! AI 应用乱象」明确打击「AI 托管模拟真人运营、批量低质同质文案」。因此本模块只守
+//! 确定性边界，语义判断（选图、起名、写文案、选话题、最后点发布）全部留给人。
+//!
+//! 程序守的边界：
+//!   - 外链 / 联系方式 / 坐标类禁词命中即 `passed=false`（不可豁免）；
+//!   - 图片统一重编码为 jpg，EXIF/GPS 被剥掉；
+//!   - 素材数量、文案长度用本地保守阈值（不是平台一手口径，只提示不冒充事实）；
+//!   - 文案里的日期只标「需人工核实」——没有事实源可比，绝不假装能判定真假；
+//!   - `publish_action` 恒为 `none`，本模块没有任何网络代码。
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use image::GenericImageView;
+use image::codecs::jpeg::JpegEncoder;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// 单包图片数上限。这是**本地保守阈值**，不是快手一手平台口径（平台数字会漂），
+/// 取与 xhs-package 相同的 18，让终审清单保持可读。真正发布前由人按平台页面核对。
+pub const MAX_IMAGES: usize = 18;
+/// 图片重编码目标画布（竖版 3:4）。同样是本地口径，不冒充平台要求。
+const FRAME_W: u32 = 1080;
+const FRAME_H: u32 = 1440;
+const JPEG_QUALITY: u8 = 88;
+/// 文案长度本地保护阈值，超了只标 `needs_review` 并提示，不冒充平台硬限制。
+const CAPTION_LOCAL_LIMIT: usize = 2000;
+/// 话题数量本地上限。
+const MAX_TAGS: usize = 10;
+
+const IMG_EXT: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
+const VIDEO_EXT: &[&str] = &[".mp4", ".mov"];
+
+/// 不可豁免的硬禁词：外链引流、联系方式、隐私坐标。
+/// 与小红书包的 FORBIDDEN 同思路，但**不抄它的具体地名**——那是别人归档的特定事实，
+/// 不是通用合规规则。这里只留跨平台都成立的类别。
+const FORBIDDEN: &[&str] = &[
+    "二维码",
+    "扫码",
+    "加我",
+    "私聊",
+    "http://",
+    "https://",
+    "www.",
+    "电话",
+    "手机号",
+    "联系电话",
+    "+86",
+    "GPS",
+    "坐标",
+    "经纬度",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KuaishouPackageOptions {
+    pub src: PathBuf,
+    pub out: PathBuf,
+    /// 标题；不填时 caption 首行写「请在此填写标题」，不替人编。
+    pub title: Option<String>,
+    /// 人/模型写好的正文文件。不填时不生成假正文，只留占位行。
+    pub caption_file: Option<String>,
+    /// `a|b|c` 形式的话题。缺省为空——话题是语义判断，不预设通用词。
+    pub tags: Option<String>,
+    pub max_images: usize,
+    /// 内容是否含 AI 生成成分：为真时 README 强制提示发布时做 AI 声明。
+    pub ai_generated: bool,
+}
+
+/// 话题规范化：去 `#`、去空、去重、限长限量。返回 Err 时整个包不生成。
+pub fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut seen = BTreeSet::new();
+    let mut tags = Vec::new();
+    for part in raw.split('|') {
+        let tag = part.trim().trim_start_matches('#').trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().any(char::is_whitespace) {
+            return Err(format!("话题不能含空格：{tag}"));
+        }
+        if tag.chars().count() > 20 {
+            return Err(format!("话题超过 20 字：{tag}"));
+        }
+        if seen.insert(tag.to_owned()) {
+            tags.push(tag.to_owned());
+        }
+    }
+    if tags.len() > MAX_TAGS {
+        return Err(format!("话题最多 {MAX_TAGS} 个，收到 {} 个", tags.len()));
+    }
+    Ok(tags)
+}
+
+/// 大小写不敏感的子串命中；返回命中的词（原文常量）。
+pub fn forbidden_hits(text: &str) -> Vec<&'static str> {
+    let lower = text.to_lowercase();
+    FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|word| lower.contains(&word.to_lowercase()))
+        .collect()
+}
+
+/// 只认两种写法的日期：`2026-12-14` / `2026年12月14日`。
+/// 命中不拦包，只在 checks 里标「需人工核实」——本模块没有事实源，判定真假是越权。
+pub fn dates_in_copy(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len().saturating_sub(9) {
+        if bytes[i..i + 4].iter().all(u8::is_ascii_digit)
+            && bytes[i + 4] == b'-'
+            && bytes[i + 5..i + 7].iter().all(u8::is_ascii_digit)
+            && bytes[i + 7] == b'-'
+            && bytes[i + 8..i + 10].iter().all(u8::is_ascii_digit)
+        {
+            out.push(text[i..i + 10].to_owned());
+        }
+    }
+    let digit_run =
+        |s: &str| !s.is_empty() && s.len() <= 4 && s.chars().all(|c| c.is_ascii_digit());
+    let mut rest = text;
+    while let Some(pos) = rest.find('年') {
+        let year = rest[..pos]
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        let after_year = &rest[pos + '年'.len_utf8()..];
+        if digit_run(year)
+            && let Some(mpos) = after_year.find('月')
+            && digit_run(&after_year[..mpos])
+        {
+            let after_month = &after_year[mpos + '月'.len_utf8()..];
+            if let Some(dpos) = after_month.find('日')
+                && digit_run(&after_month[..dpos])
+            {
+                out.push(format!(
+                    "{year}年{}月{}日",
+                    &after_year[..mpos],
+                    &after_month[..dpos]
+                ));
+            }
+        }
+        rest = &rest[pos + '年'.len_utf8()..];
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn ext_of(path: &Path) -> String {
+    format!(
+        ".{}",
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+    )
+}
+
+/// 只扫顶层，按文件名排序——确定性是包能被复算的前提。
+fn collect_assets(src: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("读素材目录 {} 失败：{e}", src.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let p = entry.map_err(|e| format!("遍历素材目录失败：{e}"))?.path();
+        if p.is_file() {
+            paths.push(p);
+        }
+    }
+    paths.sort();
+    let images = paths
+        .iter()
+        .filter(|p| IMG_EXT.contains(&ext_of(p).as_str()))
+        .cloned()
+        .collect();
+    let videos = paths
+        .iter()
+        .filter(|p| VIDEO_EXT.contains(&ext_of(p).as_str()))
+        .cloned()
+        .collect();
+    Ok((images, videos))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+/// 重编码为 jpg：EXIF/GPS 不是「删字段」而是整段不写入，输出天然无元数据。
+fn transcode_image(src: &Path, dst: &Path) -> Result<(u32, u32), String> {
+    let img = image::open(src).map_err(|e| format!("解码 {} 失败：{e}", src.display()))?;
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err(format!("{} 尺寸为零", src.display()));
+    }
+    let scaled = img.thumbnail(FRAME_W, FRAME_H);
+    let (out_w, out_h) = scaled.dimensions();
+    let rgb = image::DynamicImage::ImageRgb8(scaled.to_rgb8());
+    let file = fs::File::create(dst).map_err(|e| format!("创建 {} 失败：{e}", dst.display()))?;
+    let mut encoder = JpegEncoder::new_with_quality(file, JPEG_QUALITY);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|e| format!("编码 {} 失败：{e}", dst.display()))?;
+    Ok((out_w, out_h))
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| format!("序列化失败：{e}"))?;
+    fs::write(path, format!("{text}\n")).map_err(|e| format!("写 {} 失败：{e}", path.display()))
+}
+
+fn read_caption(opts: &KuaishouPackageOptions) -> Result<String, String> {
+    match &opts.caption_file {
+        Some(path) => fs::read_to_string(path)
+            .map(|s| s.trim().to_owned())
+            .map_err(|e| format!("读取 --caption-file {path} 失败：{e}")),
+        None => Ok("（请在此填写正文；本包不代写内容）".to_owned()),
+    }
+}
+
+fn build_caption(title: &str, body: &str, tags: &[String]) -> String {
+    let mut lines = vec![title.to_owned(), String::new(), body.to_owned()];
+    if !tags.is_empty() {
+        lines.push(String::new());
+        lines.push(
+            tags.iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    lines.join("\n")
+}
+
+fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
+    let mut out = String::from(
+        "## 人工终审清单（发布前逐项打勾）\n\n\
+         - [ ] 素材是我本人拍摄，或已取得授权\n\
+         - [ ] 文案无二维码、外链、电话、坐标等引流/隐私信息\n",
+    );
+    if has_dates {
+        out.push_str("- [ ] 文案里的日期我已逐条核实（程序无法判定真假）\n");
+    }
+    if ai_generated {
+        out.push_str("- [ ] 内容含 AI 生成成分，发布时已勾选平台的 AI 声明\n");
+    }
+    out.push_str(
+        "- [ ] 话题与内容相符，没有蹭不相关热点\n\
+         - [ ] 最后一下「发布」是我本人点的，不是脚本代点\n",
+    );
+    out
+}
+
+pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
+    if opts.max_images == 0 || opts.max_images > MAX_IMAGES {
+        return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
+    }
+    let tags = normalize_tags(opts.tags.as_deref())?;
+    let src = fs::canonicalize(&opts.src)
+        .map_err(|e| format!("找不到素材目录 {}：{e}", opts.src.display()))?;
+    let (images, videos) = collect_assets(&src)?;
+    if images.is_empty() && videos.is_empty() {
+        return Err(format!(
+            "{} 里没有 jpg/jpeg/png/webp 图片或 mp4/mov 视频",
+            src.display()
+        ));
+    }
+    if images.len() > opts.max_images {
+        return Err(format!(
+            "图片 {} 张，超过 --max-images={}；请拆包或调大上限",
+            images.len(),
+            opts.max_images
+        ));
+    }
+
+    let title = opts
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or("请在此填写标题")
+        .to_owned();
+    let body = read_caption(opts)?;
+    let copy = build_caption(&title, &body, &tags);
+    let hits = forbidden_hits(&copy);
+    let dates = dates_in_copy(&copy);
+    let caption_chars = copy.chars().count();
+    let passed = hits.is_empty();
+
+    let out = &opts.out;
+    let assets = out.join("assets");
+    fs::create_dir_all(&assets).map_err(|e| format!("创建 {} 失败：{e}", assets.display()))?;
+
+    let mut manifest_assets = Vec::new();
+    let mut dims_ok = true;
+    for (i, src_img) in images.iter().enumerate() {
+        let name = format!("{:02}.jpg", i + 1);
+        let dst = assets.join(&name);
+        let (w, h) = transcode_image(src_img, &dst)?;
+        dims_ok &= w > 0 && h > 0 && w <= FRAME_W && h <= FRAME_H;
+        manifest_assets.push(json!({
+            "path": format!("assets/{name}"),
+            "source": src_img.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "kind": "image",
+            "width": w,
+            "height": h,
+            "sha256": sha256_file(&dst)?,
+        }));
+    }
+    for (i, src_video) in videos.iter().enumerate() {
+        let ext = ext_of(src_video);
+        let name = format!("v{:02}{ext}", i + 1);
+        let dst = assets.join(&name);
+        fs::copy(src_video, &dst).map_err(|e| format!("复制 {} 失败：{e}", src_video.display()))?;
+        manifest_assets.push(json!({
+            "path": format!("assets/{name}"),
+            "source": src_video.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "kind": "video",
+            "sha256": sha256_file(&dst)?,
+        }));
+    }
+
+    fs::write(out.join("caption.txt"), format!("{copy}\n"))
+        .map_err(|e| format!("写 caption.txt 失败：{e}"))?;
+
+    let checks = json!({
+        "passed": passed,
+        "forbidden_hits": hits,
+        "forbidden_is_hard_gate": true,
+        "caption_chars": caption_chars,
+        "caption_within_local_limit": caption_chars <= CAPTION_LOCAL_LIMIT,
+        "caption_local_limit_is_not_platform_spec": true,
+        "dates_need_human_review": dates,
+        "images_within_local_frame": dims_ok,
+        "image_count": images.len(),
+        "video_count": videos.len(),
+        "ai_declaration_required": opts.ai_generated,
+    });
+    write_json(&out.join("checks.json"), &checks)?;
+
+    let manifest = json!({
+        "schema": "kuaishou-package/v1",
+        "platform": "kuaishou",
+        "publish_action": "none",
+        "generated_by": "moonpub kuaishou-package",
+        "source_dir": src.to_string_lossy(),
+        "asset_count": manifest_assets.len(),
+        "assets": manifest_assets,
+        "title": title,
+        "tags": tags,
+        "checks": "checks.json",
+        "caption": "caption.txt",
+    });
+    write_json(&out.join("manifest.json"), &manifest)?;
+
+    let readme = format!(
+        "# 快手合规包\n\n\
+         本包由 `moonpub kuaishou-package` 生成。**程序没有登录、没有上传、没有发布，也不会替你点发布。**\n\n\
+         ## 怎么用\n\n\
+         1. 在快手 App 里新建作品，从 `assets/` 选素材（顺序按文件名 `01.jpg`、`02.jpg`…）。\n\
+         2. 把 `caption.txt` 的内容复制进描述框。\n\
+         3. 按下面清单逐项确认，最后一下由你自己点。\n\n\
+         {}\
+         \n## 为什么只出包不代发\n\n\
+         快手官方发布接口需要企业主体，且发布权限要联系运营线下开通；个人创作者走不通。\
+         同时「AI 托管模拟真人运营、批量低质同质文案」是明确治理对象。\
+         所以本工具只做确定性的检查与整理，发布决定和最后一步都留给人。\n",
+        review_checklist(opts.ai_generated, !dates.is_empty())
+    );
+    fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
+
+    Ok(json!({
+        "schema": "kuaishou-package/v1",
+        "output": out.to_string_lossy(),
+        "asset_count": manifest_assets.len(),
+        "image_count": images.len(),
+        "video_count": videos.len(),
+        "forbidden_hits": hits,
+        "dates_need_human_review": dates,
+        "ai_declaration_required": opts.ai_generated,
+        "overall_passed": passed,
+        "publish_action": "none",
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::temp_root;
+
+    fn opts(src: &Path, out: &Path) -> KuaishouPackageOptions {
+        KuaishouPackageOptions {
+            src: src.to_owned(),
+            out: out.to_owned(),
+            title: Some("测试标题".to_owned()),
+            caption_file: None,
+            tags: None,
+            max_images: MAX_IMAGES,
+            ai_generated: false,
+        }
+    }
+
+    #[test]
+    fn normalize_tags_strips_hash_dedups_and_rejects_junk() {
+        assert_eq!(
+            normalize_tags(Some("  #夜拍 | 星空|夜拍 |  ")).unwrap(),
+            vec!["夜拍".to_owned(), "星空".to_owned()]
+        );
+        assert!(normalize_tags(Some("有 空格")).is_err());
+        assert!(normalize_tags(Some(&"长".repeat(21))).is_err());
+        let many = (1..=MAX_TAGS + 1)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(normalize_tags(Some(&many)).is_err());
+    }
+
+    #[test]
+    fn forbidden_hits_are_case_insensitive_and_never_waived() {
+        let hits = forbidden_hits("看主页 HTTPS://example.com 或扫二维码，电话 13800000000");
+        assert!(hits.contains(&"https://"));
+        assert!(hits.contains(&"二维码"));
+        assert!(hits.contains(&"电话"));
+        assert!(forbidden_hits("今天天气不错").is_empty());
+    }
+
+    #[test]
+    fn dates_are_flagged_not_judged() {
+        let found = dates_in_copy("2026-12-14 和 2025年3月2日 都出现了");
+        assert!(found.contains(&"2026-12-14".to_owned()));
+        assert!(found.iter().any(|d| d.contains("2025年3月2日")));
+        assert!(dates_in_copy("没有日期").is_empty());
+    }
+
+    #[test]
+    fn package_is_offline_and_never_claims_published() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-pkg")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        // 2x2 的 PNG，重编码后必须是合法 jpg。
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([10, 20, 30]),
+        ));
+        img.save(src.join("01.png"))?;
+        fs::write(src.join("note.txt"), "随便写点东西")?;
+
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(src.join("note.txt").to_string_lossy().into_owned());
+        o.tags = Some("生活记录|随手拍".to_owned());
+        o.ai_generated = true;
+        let result = build_package(&o)?;
+
+        assert_eq!(result["publish_action"], "none");
+        assert_eq!(result["overall_passed"], true);
+        assert_eq!(result["asset_count"], 1);
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json"))?)?;
+        assert_eq!(manifest["publish_action"], "none");
+        assert_eq!(manifest["assets"][0]["kind"], "image");
+        assert!(out.join("assets/01.jpg").exists());
+        let readme = fs::read_to_string(out.join("README.md"))?;
+        assert!(readme.contains("AI 声明"));
+        assert!(readme.contains("最后一下"));
+        // caption 由程序拼，话题只能来自已过守卫的 tags。
+        let caption = fs::read_to_string(out.join("caption.txt"))?;
+        assert!(caption.contains("#生活记录"));
+        assert!(caption.contains("#随手拍"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn forbidden_copy_fails_checks_but_still_writes_reviewable_package()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-forbidden")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([1, 2, 3]),
+        ));
+        img.save(src.join("01.png"))?;
+        let copy = root.join("copy.txt");
+        fs::write(&copy, "扫码加我")?;
+
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(copy.to_string_lossy().into_owned());
+        let result = build_package(&o)?;
+        assert_eq!(result["overall_passed"], false);
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks["passed"], false);
+        assert!(checks["forbidden_is_hard_gate"] == true);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_empty_and_oversized_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-limits")?;
+        let src = root.join("src");
+        fs::create_dir_all(&src)?;
+        let out = root.join("out");
+        let mut o = opts(&src, &out);
+        assert!(build_package(&o).is_err(), "空目录必须拒绝");
+        o.max_images = 0;
+        assert!(build_package(&o).is_err());
+        o.max_images = MAX_IMAGES + 1;
+        assert!(build_package(&o).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_action_constant_is_not_accidentally_flipped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 反恒真：真跑一次包，从落盘的 manifest 读回。把常量改成任何
+        // 「已发布」措辞，这条和上面那条都会红——不能靠自造 json 假装证明。
+        let root = temp_root("kuaishou-action")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([0, 0, 0]),
+        ));
+        img.save(src.join("01.png"))?;
+        let result = build_package(&opts(&src, &out))?;
+        assert_eq!(result["publish_action"], "none");
+        let manifest = fs::read_to_string(out.join("manifest.json"))?;
+        assert!(manifest.contains(r#""publish_action": "none""#));
+        assert!(!manifest.contains("published"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
