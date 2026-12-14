@@ -470,6 +470,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-publish",
+        group: Group::Publish,
+        usage: "channels-publish --probe [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels publish-page DOM probe; fills/clicks/publishes nothing",
+        notes: &[
+            "STEP 1 of the channels publish workflow: scans the post/create page for real upload/title/description/cover/button selectors.",
+            "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
+            "--probe only; auto-fill and publish are NOT implemented. Run --headed once to scan the QR, then rerun.",
+            "Video accounts have no public write API; any auto-publish breaches Terms 4.3 and risks the whole WeChat account.",
+        ],
+    },
+    CommandSpec {
         name: "push",
         group: Group::Publish,
         usage: "push <article.md> [--render] [--temporary-profile]",
@@ -1160,14 +1172,14 @@ mod tests {
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
         // (2026-12-14) to 84, `channels-package` (2026-12-14) to 85,
         // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
-        // (2026-12-14) to 87, `douyin-package` (2026-12-14) to 88, and
-        // `douyin-publish` (2026-12-14) to 89 — nine lines past a strict
-        // 80-row terminal.
+        // (2026-12-14) to 87, `channels-publish` (2026-12-14) to 88,
+        // `douyin-package` (2026-12-14) to 89, and `douyin-publish`
+        // (2026-12-14) to 90 — ten lines past a strict 80-row terminal.
         // The guard is here to catch accidental duplication or runaway prose,
         // not to freeze the command set; bump it again only for a real
         // command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 89, "overview grew to {lines} lines");
+        assert!(lines <= 90, "overview grew to {lines} lines");
     }
 
     #[test]
