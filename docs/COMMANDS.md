@@ -423,6 +423,11 @@ Behavior notes:
 - `configure [<step>..]` accepts only these step names: `yuanzhuang`,
   `zanshang`, `liuyan`, `chuangzuo`, `moban`, `yulan`. No step means all steps.
   An unknown step name exits non-zero instead of being silently skipped.
+- Every `configure` step soft-fails and the exit code stays 0, but a step that was
+  skipped or left unconfirmed is named in the closing line with its reason code and
+  one copy-pasteable follow-up command; such a run no longer ends in `✓ done`. Retry
+  commands only ever name the six selectable steps above — `baocun` / `fucha` rerun
+  the whole pipeline instead.
 - Final WeChat publication stays manual by design.
 
 ## Import & research
@@ -786,7 +791,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`, `schema_version: "draft-from-inbox/v1"`, `input_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
 - `moonpub intake feishu ... --draft --json` → `command`, `schema_version: "intake-feishu/v1"`, `inbox_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
 - `moonpub intake photos ... --draft --json` → `command: "intake-photos"`, `schema_version: "intake-photos/v1"`, `inbox_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
-- `moonpub capabilities` (always structured) → top-level `schema_version` / `moonpub_version` plus each target's risk metadata, prerequisites and argv-style `command` template. Callers should check the schema, show missing `required_env` / `required_config`, replace the `"{article}"` placeholder and pass the array directly to the process runner instead of building a shell string.
+- `moonpub capabilities` (always structured) → top-level `schema_version` / `moonpub_version` plus each target's risk metadata, prerequisites and argv-style `command` template. Callers should check the schema, show missing `required_env` / `required_config`, replace the `"{article}"` placeholder and pass the array directly to the process runner instead of building a shell string. Each target also carries `credential` (one sentence; `required_env` cannot express "either of two" or "scan once, cached on disk") and `content_limits[]` with `name` / `max` / `unit` / `source` / `note`. `max` is a JSON number and is read from the same constant the executing code compares against; `source` is one of `platform` (platform docs or our own device evidence), `platform_unverified` (implemented from a known platform rule, not checked with this account) or `local` (our own protective threshold, not a platform rule) — do not collapse those three into "hard platform limit". Advertised templates are dry-run by construction: publish-style commands never include `--execute`, so copying a template cannot cause an external side effect. Five targets ship today: `wechat-draft`, `zola`, `xiaohongshu-package`, `xiaohongshu-publish`, `bilibili-image-post`.
 
 ## Debugging
 

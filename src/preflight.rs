@@ -276,20 +276,26 @@ pub fn preflight_article_with(
                     message: "title missing; WeChat requires a title (set frontmatter `title` or `wechat_title`)"
                         .to_owned(),
                 });
-        } else if title_chars > 64 {
+        } else if title_chars > crate::wechat::TITLE_MAX_CHARS {
             checks.push(PreflightCheck {
                 id: "title_limit",
                 status: "fail",
                 message: format!(
-                    "title exceeds WeChat 64-char limit ({} chars): {}",
-                    title_chars, effective_title
+                    "title exceeds WeChat {}-char limit ({} chars): {}",
+                    crate::wechat::TITLE_MAX_CHARS,
+                    title_chars,
+                    effective_title
                 ),
             });
         } else {
             checks.push(PreflightCheck {
                 id: "title_limit",
                 status: "pass",
-                message: format!("title within 64-char limit ({} chars)", title_chars),
+                message: format!(
+                    "title within {}-char limit ({} chars)",
+                    crate::wechat::TITLE_MAX_CHARS,
+                    title_chars
+                ),
             });
         }
 
@@ -649,7 +655,10 @@ fn next_step_for_failure(id: &str) -> &'static str {
         }
         "title_required" => "add a frontmatter title (WeChat requires one), then re-run preflight",
         "title_limit" => {
-            "shorten the title to 64 chars (or set frontmatter `wechat_title`), then re-run preflight"
+            // 不把上限数字抄进这句：`next_step_for_failure` 返 `&'static str`，插值要改整个
+            // `PreflightReport.next_step` 的类型；而真正的数字已经在同一条 `fail` 消息里
+            // 由 `TITLE_MAX_CHARS` 插值出来了。这里复述一个 literal 只会在常量变动时说谎。
+            "shorten the title below the limit shown above (or set frontmatter `wechat_title`), then re-run preflight"
         }
         "image_links" => "fix the broken image paths in the markdown, then re-run preflight",
         "cover_style" => {
@@ -1216,6 +1225,11 @@ mod tests {
             ),
         )?;
 
+        // 补上 render 产物，否则 `next_step` 会停在「先去 render」那个分支，
+        // `title_limit` 对应的补救文案根本不会被读到。
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
         let report = preflight_article(&root, &article)?;
 
         assert!(
@@ -1223,9 +1237,55 @@ mod tests {
                 .checks
                 .iter()
                 .any(|c| c.id == "title_limit" && c.status == "fail"),
-            "overlong title should fail the WeChat 64-char limit"
+            "overlong title should fail the WeChat {}-char limit",
+            crate::wechat::TITLE_MAX_CHARS
         );
         assert!(!report.passed);
+        // 门禁报错必须指向「怎么修」。删掉 `title_limit` 那个 match 分支不会炸测试
+        // ——它会落进 `_` 兜底文案，看起来仍然「有下一步」，但用户拿到的是
+        // 「fix the failing checks above」这种同义反复。所以这里钉住具体文案。
+        assert!(
+            report.next_step.contains("shorten the title"),
+            "title_limit 的 next_step 应指向缩短标题，实际：{}",
+            report.next_step
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 这条测试钉的是比较符，不是那个数字：标题正好 `TITLE_MAX_CHARS` 字必须过，
+    /// 多一字必须不过。这里刻意用常量而不是 literal —— 要抓的变异是 `>` 改成 `>=`；
+    /// 「对外文档里的数字必须是独立字面量」那条规矩管的是给人抄的文案（见
+    /// `tests/platform_limits_contract.rs`），管到专测运算符的边界上就只会在常量
+    /// 变动时红成另一件事。
+    #[test]
+    fn preflight_title_limit_boundary_sits_on_the_constant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-title-boundary")?;
+        let article = root.join("Articles/drafts/demo.md");
+
+        for (chars, expected) in [
+            (crate::wechat::TITLE_MAX_CHARS, "pass"),
+            (crate::wechat::TITLE_MAX_CHARS + 1, "fail"),
+        ] {
+            let title = "测".repeat(chars);
+            create_file(
+                &article,
+                &format!("---\ntitle: \"{title}\"\ndigest: 摘要\n---\n\n正文\n"),
+            )?;
+            let report = preflight_article(&root, &article)?;
+            let check = report
+                .checks
+                .iter()
+                .find(|c| c.id == "title_limit")
+                .expect("title_limit check must exist");
+            assert_eq!(
+                check.status, expected,
+                "{} 字的标题应该是 {expected}: {}",
+                chars, check.message
+            );
+        }
 
         std::fs::remove_dir_all(root)?;
         Ok(())

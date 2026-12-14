@@ -30,6 +30,12 @@ const STEP_LIUYAN: &str = "liuyan";
 const STEP_CHUANGZUO: &str = "chuangzuo";
 const STEP_MOBAN: &str = "moban";
 const STEP_YULAN: &str = "yulan";
+/// `baocun` 与 `fucha` 每次都无条件跑，不在 `configure [<step>..]` 的可选项里
+/// （见 `is_valid_configure_step`）。给它们名字只是为了让收尾报告能点名是哪一步，
+/// 不是为了让人重跑它们——照这个名字跑 `moonpub configure baocun` 会被 CLI 判成
+/// unknown step，所以重试命令的生成必须走 `is_valid_configure_step` 而不是直接拼。
+const STEP_BAOCUN: &str = "baocun";
+const STEP_FUCHA: &str = "fucha";
 
 /// Whether a token is a `configure <step>..` name that `run_step` will match.
 ///
@@ -276,20 +282,34 @@ pub fn auto_configure(
     })
 }
 
-/// 一次后台配置的结果。`fucha` 是复核那一步的结局，`None` 表示这次没跑复核。
+/// 一次后台配置的结果。`fucha` 是复核那一步的结局，`None` 表示这次没跑复核；
+/// `steps` 按执行顺序记下**每一步**的结局（含复核）。
 ///
 /// 为什么要把结论传出来：`configure` 只负责执行，`push` / `ship` 打印的最后一行
 /// 是「✓ done」。2026-11-25 实测 `push` 的复核四项全部报「⚠ 未保存到后台」，
 /// 紧跟着依然打「✓ done」——同一个终端里自相矛盾，用户只会记住最后一个 ✅。
 /// 复核失败的分两种：真没保存（要去后台补），或复核页没读到（跑一次
 /// `moonpub configure` 就能确认）。两种都不该被一句 `✓ done` 盖掉。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `steps` 是同一条教训的下半段（2026-12-14 补）。上面那次只把复核一步的结局
+/// 收了出来，其余七步的 `StepOutcome` 在 `run_configure_plan` 里被直接丢弃，于是
+/// 另一条同样会打对勾的路径留着没管：`yulan` 因找不到接收人返回
+/// `Skipped("yulan-no-recipient")`，收尾照样是 `✓ done`——终端给了对勾，用户手机
+/// 一部都没收到。步骤函数自己在日志中段打过 ⚠，但那正是 2026-11-25 已经证明过的
+/// 失效位置：中段的警告会被最后一行抵消。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigureReport {
     pub fucha: Option<crate::publish_steps::StepOutcome>,
+    /// 执行顺序上的 `(步骤名, 结局)`。收齐全步不是为了重新判定成功，而是为了让
+    /// 「这一步没落地」在收尾那一行还看得见。
+    pub steps: Vec<(&'static str, crate::publish_steps::StepOutcome)>,
 }
 
 impl ConfigureReport {
     /// 复核跑过且没有「未验证」结局，才算真的确认落库。
+    ///
+    /// 语义保持不变：它只回答「四项设置确认了吗」，不代表整轮都跑成了。
+    /// 后者是 `is_clean()`。
     pub fn is_verified(&self) -> bool {
         !matches!(
             self.fucha,
@@ -297,11 +317,72 @@ impl ConfigureReport {
         )
     }
 
-    /// 收尾那一行该说的话。已验证就只是 `done`；未验证要说清两种可能和下一步。
+    /// 跑过但没落地的步骤。只挑 `Skipped`（没找到入口，什么都没改）和
+    /// `Unverified`（点了但自检没过）；`AlreadyDone` / `Applied` 都是目标状态成立。
+    ///
+    /// 两类不在此列，都是有意为之：
+    /// - `fucha` 自己：它的结局由 `is_verified()` 和 `summary()` 的开头那句单独承载，
+    ///   再列一遍会把同一个故障报两次。
+    /// - `configure_plan` 里的设计性跳过（合集、未配置 `[template].name`）：它们压根
+    ///   没调步骤函数，也就没有结局可记。把「用户没请求过的步骤」算成未完成，会让
+    ///   每个没配模板的人都收到一条自己没要过的警告。
+    pub fn unconfirmed_steps(&self) -> Vec<(&'static str, crate::publish_steps::StepOutcome)> {
+        use crate::publish_steps::StepOutcome;
+        self.steps
+            .iter()
+            .filter(|(name, _)| *name != STEP_FUCHA)
+            .filter(|(_, outcome)| {
+                matches!(
+                    outcome,
+                    StepOutcome::Skipped(_) | StepOutcome::Unverified(_)
+                )
+            })
+            .copied()
+            .collect()
+    }
+
+    /// 收尾那个 `✓` 的真实门槛：复核通过，**且**没有任何一步被跳过或没验过。
+    ///
+    /// 不直接把 `is_verified()` 改严，是因为两者回答的是不同问题——一个问「后台四项
+    /// 确认落库了吗」，一个问「这一轮能不能被打成成功」。合成一个就等于把复核以外的
+    /// 步骤重新变回不可见，而 `skipped_fucha_counts_as_verified_because_nothing_was_claimed`
+    /// 那条既有判断也会跟着被改掉。
+    pub fn is_clean(&self) -> bool {
+        self.is_verified() && self.unconfirmed_steps().is_empty()
+    }
+
+    /// 记下某一步的结局。`fucha` 额外填到专用字段，好让「复核」这个唯一能证明后台
+    /// 落库的环节继续被单独问一遍（`is_verified`）。
+    ///
+    /// 整个流水线只有一处写 `steps`，是为了让「忘记收集某一步」变成不可能：以前每个
+    /// arm 各自调一次步骤函数把返回值丢掉，七个步骤的结局就在七个地方被丢。
+    fn record(&mut self, name: &'static str, outcome: crate::publish_steps::StepOutcome) {
+        if name == STEP_FUCHA {
+            self.fucha = Some(outcome);
+        }
+        self.steps.push((name, outcome));
+    }
+
+    /// 收尾那一行该说的话。全绿就只是 `done`；否则要说清是哪一种、下一步跑什么。
     pub fn summary(&self) -> String {
-        if self.is_verified() {
+        let unconfirmed = self.unconfirmed_steps();
+        if !self.is_verified() {
+            // 复核没过是主因，开头那句仍以它为准；其余未落地的步骤追在下面。
+            let mut out = self.review_gap_summary();
+            out.push_str(&unconfirmed_lines(&unconfirmed));
+            return out;
+        }
+        if unconfirmed.is_empty() {
             return "done".to_owned();
         }
+        format!(
+            "done, but some steps did not land{}",
+            unconfirmed_lines(&unconfirmed)
+        )
+    }
+
+    /// 复核未通过那三种情况的原有文案（真没保存 / 重载跑错篇 / 设置区没渲染）。
+    fn review_gap_summary(&self) -> String {
         let reason = match self.fucha {
             Some(crate::publish_steps::StepOutcome::Unverified(code)) => code,
             _ => "fucha-some-missing",
@@ -337,12 +418,84 @@ impl ConfigureReport {
 /// 把这段从两条浏览器推送路径里抽出来，是因为它本身是纯逻辑（只吃
 /// `auto_configure` 的返回值），却一度只能靠真 Chrome 才测得到：变异测试
 /// 把 `report.is_verified()` 的 match guard 翻成 true/false，两条路径都没红。
-/// 抽出来后一处测试同时锁住两条路径的收尾语义——✓ 只在复核真的通过时打。
+/// 抽出来后一处测试同时锁住两条路径的收尾语义——✓ 只在真的没有遗留时才打。
 pub fn configure_closing_line(result: Result<ConfigureReport, String>) -> String {
     match result {
-        Ok(report) if report.is_verified() => "\n  ✓ done".to_owned(),
+        Ok(report) if report.is_clean() => "\n  ✓ done".to_owned(),
         Ok(report) => format!("\n  ⚠ {}", report.summary()),
         Err(e) => format!("\n  ⚠ automation: {e}"),
+    }
+}
+
+/// 一条「这步没落地」的人话 + 下一步。
+///
+/// 状态那句话只按 `StepOutcome` 的两种未落地结局说（定义见 `publish_steps.rs`）：
+/// `Skipped` = 没发起任何写操作，`Unverified` = 发起了但自检没过。具体原因码原样
+/// 附在括号里，不逐个翻译成中文——逐个编文案会写出没在真机上验证过的断言，而这两
+/// 句只是把变体已有的语义复述一遍。
+fn unconfirmed_lines(unconfirmed: &[(&'static str, crate::publish_steps::StepOutcome)]) -> String {
+    use crate::publish_steps::StepOutcome;
+    let mut out = String::new();
+    for (name, outcome) in unconfirmed {
+        let (state, code) = match outcome {
+            StepOutcome::Skipped(code) => ("没找到入口或条件不满足，这一步什么都没改", *code),
+            StepOutcome::Unverified(code) => ("点了，但没能确认是否生效，也可能只是没读到", *code),
+            StepOutcome::AlreadyDone(_) | StepOutcome::Applied(_) => continue,
+        };
+        out.push_str(&format!(
+            "\n  ⚠ {name}：{state} ({code})\n    next: {}",
+            unconfirmed_next_command(name, code)
+        ));
+    }
+    out
+}
+
+/// 未落地步骤的下一步命令。
+///
+/// 三条要求：能直接粘贴就跑；只点名 `configure [<step>..]` 真接受的步骤名；
+/// 对已知有专用补救入口的码走那条，而不是让人重跑一遍同样会跳过的步骤。
+fn unconfirmed_next_command(name: &str, code: &str) -> String {
+    match code {
+        // 预览只缺接收人，重跑 `configure yulan` 还是会跳过；配一次就长期记住。
+        "yulan-no-recipient" => {
+            "moonpub test-yulan --to <你的微信号>   # 成功后自动记住，之后不再需要 --to".to_owned()
+        }
+        // 赞赏依赖原创先生效，单独重跑赞赏必然还是 `zanshang-needs-original`。
+        "zanshang-needs-original" => {
+            "moonpub configure yuanzhuang zanshang   # 先声明原创，再开赞赏".to_owned()
+        }
+        // 模板名在后台列表里找不到，重跑不会变；要改的是配置。
+        "moban-not-found" => {
+            "moonpub configure moban   # 先确认 [template].name 在后台模板列表里存在".to_owned()
+        }
+        _ if is_valid_configure_step(name) => {
+            format!("moonpub configure {name}   # 单独重跑这一步")
+        }
+        // baocun / fucha 不是可选步骤名，写进命令里会被 CLI 判成 unknown step。
+        _ => "moonpub configure   # 重跑整条流水线并复核".to_owned(),
+    }
+}
+
+/// 这一步会不会产生结局，产生时该记什么名字。
+///
+/// 名字不在 `run_configure_plan` 的各个 arm 里手抄，是为了让「默认流水线到底收了哪几步」
+/// 变成一个不需要真 Chrome 就能钉住的事实：新增一个 `ConfigureAction` 变体而忘了给名字，
+/// 这里的穷尽 match 编译不过；给了名字但和实际收集对不齐，
+/// `the_default_plan_names_every_step_that_reports_back` 会红。
+fn recorded_step(action: &ConfigureAction<'_>) -> Option<&'static str> {
+    match action {
+        ConfigureAction::Yuanzhuang => Some(STEP_YUANZHUANG),
+        ConfigureAction::Zanshang => Some(STEP_ZANSHANG),
+        ConfigureAction::Liuyan => Some(STEP_LIUYAN),
+        ConfigureAction::Chuangzuo => Some(STEP_CHUANGZUO),
+        ConfigureAction::Moban(_) => Some(STEP_MOBAN),
+        ConfigureAction::Baocun => Some(STEP_BAOCUN),
+        ConfigureAction::Fucha => Some(STEP_FUCHA),
+        ConfigureAction::Yulan => Some(STEP_YULAN),
+        // 两类设计性跳过压根没调步骤函数，也就没有结局可记（理由见 `ConfigureReport::
+        // unconfirmed_steps` 的注释：把没请求过的步骤算成未完成，会让每个没配模板的人
+        // 每次都被警告一遍）。
+        ConfigureAction::CollectionSkipped | ConfigureAction::MobanSkippedNoTemplate => None,
     }
 }
 
@@ -352,8 +505,13 @@ pub fn configure_closing_line(result: Result<ConfigureReport, String>) -> String
 /// 证据截图：`configure-headed.png` 在保存+复查之后，`preview-sent.png` 在
 /// 预览之后——截图位置跟以前一致，便于和旧日志逐张对照。
 ///
-/// 返回值只关心**复核**那一步：它是唯一能证明「后台真的落库了」的环节，
-/// 其余步骤的结局不改变调用方的收尾文案。
+/// 每一步的结局都进 `ConfigureReport::steps`：调用方的收尾文案要能说出「哪一步其实
+/// 没落地」，而不只是「复核有没有过」。步骤本身仍然是软失败——这里只收集结局，
+/// 不改控制流，也不改退出码（微信 API 草稿已经推上去了，不能因为自动化没跑完就把
+/// 整条命令报成失败）。
+///
+/// 每个 arm 只负责「做什么 + 在哪张图」，名字交给 `recorded_step`、写入交给循环末尾
+/// 唯一一处 `record`：收集这一步不再需要每个分支各自记得。
 async fn run_configure_plan(
     page: &Page,
     evidence_dir: Option<&Path>,
@@ -361,36 +519,29 @@ async fn run_configure_plan(
     template_name: Option<&str>,
     draft_title: Option<&str>,
 ) -> ConfigureReport {
-    let mut report = ConfigureReport { fucha: None };
+    let mut report = ConfigureReport::default();
     for action in configure_plan(steps, template_name) {
-        match action {
-            ConfigureAction::Yuanzhuang => {
-                step_yuanzhuang(page).await;
+        let landed = match action {
+            ConfigureAction::Yuanzhuang => step_yuanzhuang(page).await,
+            ConfigureAction::Zanshang => step_zanshang(page).await,
+            ConfigureAction::CollectionSkipped => {
+                println!("▶ 合集... (skipped)");
+                continue;
             }
-            ConfigureAction::Zanshang => {
-                step_zanshang(page).await;
-            }
-            ConfigureAction::CollectionSkipped => println!("▶ 合集... (skipped)"),
-            ConfigureAction::Liuyan => {
-                step_liuyan(page).await;
-            }
-            ConfigureAction::Chuangzuo => {
-                step_chuangzuo(page).await;
-            }
-            ConfigureAction::Moban(name) => {
-                step_moban(page, name).await;
-            }
+            ConfigureAction::Liuyan => step_liuyan(page).await,
+            ConfigureAction::Chuangzuo => step_chuangzuo(page).await,
+            ConfigureAction::Moban(name) => step_moban(page, name).await,
             ConfigureAction::MobanSkippedNoTemplate => {
                 println!("▶ 模板插入... (skipped: [template].name not set)");
+                continue;
             }
-            ConfigureAction::Baocun => {
-                step_baocun(page).await;
-            }
+            ConfigureAction::Baocun => step_baocun(page).await,
             ConfigureAction::Fucha => {
-                report.fucha = Some(step_fucha(page, draft_title).await);
+                let outcome = step_fucha(page, draft_title).await;
                 if let Some(dir) = evidence_dir {
                     shot(page, &dir.join("configure-headed.png")).await;
                 }
+                outcome
             }
             ConfigureAction::Yulan => {
                 // Preview-send is part of the default configure flow. The WeChat backend
@@ -398,11 +549,18 @@ async fn run_configure_plan(
                 // recipient as --to > WECHAT_PREVIEW_TO > .moonpub/preview_to > page
                 // auto-detect. If nothing resolves, it prints a one-time setup hint
                 // and returns without failing the whole run.
-                step_yulan(page, None).await;
+                // 「不失败」不等于「成功」：结局要进报告，否则手机一部都没收到时
+                // 收尾还是会打 ✓ done。
+                let outcome = step_yulan(page, None).await;
                 if let Some(dir) = evidence_dir {
                     shot(page, &dir.join("preview-sent.png")).await;
                 }
+                outcome
             }
+        };
+        // 走到这里的一定是会产生结局的步骤，名字从同一个变体取，不在 arm 里各抄一遍。
+        if let Some(name) = recorded_step(&action) {
+            report.record(name, landed);
         }
     }
     report
@@ -742,10 +900,12 @@ pub fn test_yulan_for_title(
 mod tests {
     use crate::cdp::BrowserProfileMode;
 
+    use crate::publish_steps::StepOutcome;
+
     use super::{
         ConfigureAction, ConfigureReport, browser_profile_mode, configure_closing_line,
-        configure_plan, is_valid_configure_step, log_url_preview, step_enabled,
-        token_from_home_url, xpath_literal,
+        configure_plan, is_valid_configure_step, log_url_preview, recorded_step, step_enabled,
+        token_from_home_url, unconfirmed_next_command, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -970,18 +1130,18 @@ mod tests {
         // `report.is_verified()` 的 match guard 翻成 true / false 都没红，
         // 因为那段逻辑埋在要真 Chrome 的函数里。抽出来后这里一次锁住三条分支。
         let verified = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Applied("fucha-ok")),
+            fucha: Some(StepOutcome::Applied("fucha-ok")),
+            ..Default::default()
         };
         assert_eq!(
             configure_closing_line(Ok(verified)),
             "\n  ✓ done",
-            "复核通过才打对勾"
+            "复核通过且没有其余遗留才打对勾"
         );
 
         let unverified = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Unverified(
-                "fucha-some-missing",
-            )),
+            fucha: Some(StepOutcome::Unverified("fucha-some-missing")),
+            ..Default::default()
         };
         let line = configure_closing_line(Ok(unverified));
         assert!(!line.contains("✓"), "复核没过绝不能打对勾: {line}");
@@ -997,14 +1157,13 @@ mod tests {
     fn verified_configure_report_says_plain_done() {
         for fucha in [
             None,
-            Some(crate::publish_steps::StepOutcome::Applied(
-                "fucha-all-persisted",
-            )),
-            Some(crate::publish_steps::StepOutcome::AlreadyDone(
-                "fucha-all-persisted",
-            )),
+            Some(StepOutcome::Applied("fucha-all-persisted")),
+            Some(StepOutcome::AlreadyDone("fucha-all-persisted")),
         ] {
-            let report = ConfigureReport { fucha };
+            let report = ConfigureReport {
+                fucha,
+                ..Default::default()
+            };
             assert!(report.is_verified(), "{fucha:?}");
             assert_eq!(report.summary(), "done");
         }
@@ -1016,9 +1175,8 @@ mod tests {
     #[test]
     fn unverified_configure_report_never_reads_as_plain_success() {
         let report = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Unverified(
-                "fucha-some-missing",
-            )),
+            fucha: Some(StepOutcome::Unverified("fucha-some-missing")),
+            ..Default::default()
         };
         assert!(!report.is_verified());
 
@@ -1041,9 +1199,8 @@ mod tests {
     #[test]
     fn unrendered_settings_panel_is_not_reported_as_unpersisted() {
         let report = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Unverified(
-                "fucha-settings-not-rendered",
-            )),
+            fucha: Some(StepOutcome::Unverified("fucha-settings-not-rendered")),
+            ..Default::default()
         };
         let summary = report.summary();
         assert!(summary.starts_with("done, but"), "{summary}");
@@ -1059,9 +1216,8 @@ mod tests {
     #[test]
     fn wrong_draft_diagnosis_points_at_configure_not_at_redoing_the_settings() {
         let report = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Unverified(
-                "fucha-reloaded-different-draft",
-            )),
+            fucha: Some(StepOutcome::Unverified("fucha-reloaded-different-draft")),
+            ..Default::default()
         };
         assert!(!report.is_verified());
         let summary = report.summary();
@@ -1077,9 +1233,12 @@ mod tests {
         // 没跑复核（`fucha: None`）等于没有「未验证」的断言，不该报警。
         // 但 Skipped / 其它结局也不该被当成 Unverified——那是另一类语义。
         let report = ConfigureReport {
-            fucha: Some(crate::publish_steps::StepOutcome::Skipped("fucha-skipped")),
+            fucha: Some(StepOutcome::Skipped("fucha-skipped")),
+            steps: vec![("fucha", StepOutcome::Skipped("fucha-skipped"))],
         };
         assert!(report.is_verified());
+        // `fucha` 被排除在「未落地步骤」之外，所以这条既有判断不会被新门槛顺手改掉。
+        assert!(report.is_clean());
     }
 
     #[test]
@@ -1088,5 +1247,237 @@ mod tests {
         assert_eq!(log_url_preview(short), short);
         let chinese = "https://example.com/搜索?q=微信公众号标题";
         assert_eq!(log_url_preview(chinese), chinese);
+    }
+
+    // ── 未落地步骤的可见性（2026-12-14）──────────────────────────────────────
+
+    /// `run_configure_plan` 以前只把复核一步的结局收进报告，`yulan` 因没有接收人
+    /// 返回 `Skipped` 时，收尾照样打 `✓ done`——手机一部都没收到。
+    /// 复核语义不动（`is_verified` 仍为真），要修的是「跳过在最后一行还看不见」。
+    #[test]
+    fn a_skipped_preview_send_is_not_reported_as_a_clean_run() {
+        let report = ConfigureReport {
+            fucha: Some(StepOutcome::Applied("fucha-all-persisted")),
+            steps: vec![
+                (
+                    "yuanzhuang",
+                    StepOutcome::AlreadyDone("yuanzhuang-already-declared"),
+                ),
+                ("baocun", StepOutcome::Applied("baocun-saved")),
+                ("fucha", StepOutcome::Applied("fucha-all-persisted")),
+                ("yulan", StepOutcome::Skipped("yulan-no-recipient")),
+            ],
+        };
+        assert!(report.is_verified(), "四项确认落库了，这条语义不该被改动");
+        assert!(!report.is_clean(), "预览没发出去，整轮不能算成干净");
+
+        let line = configure_closing_line(Ok(report));
+        assert!(!line.contains("✓"), "任何一步没落地都绝不能打对勾: {line}");
+        assert!(line.contains("yulan"), "{line}");
+        assert!(
+            line.contains("yulan-no-recipient"),
+            "原因码要原样可见: {line}"
+        );
+        // 必须给一条能直接跑、且真的能补救的命令，而不是「请人工核对」。
+        assert!(line.contains("moonpub test-yulan --to"), "{line}");
+        assert!(
+            !line.contains("moonpub configure yulan"),
+            "重跑这一步照样会跳过，是假动作: {line}"
+        );
+    }
+
+    /// `AlreadyDone` 是「目标状态本来就成立」，不是没做成。把它算成未落地，会让每个
+    /// 后台已经设好的用户每次都被警告一遍。
+    #[test]
+    fn already_done_steps_are_not_unlanded() {
+        let report = ConfigureReport {
+            fucha: Some(StepOutcome::AlreadyDone("fucha-all-persisted")),
+            steps: vec![
+                (
+                    "yuanzhuang",
+                    StepOutcome::AlreadyDone("yuanzhuang-already-declared"),
+                ),
+                ("zanshang", StepOutcome::AlreadyDone("zanshang-already-on")),
+                ("liuyan", StepOutcome::AlreadyDone("liuyan-already-on")),
+                ("yulan", StepOutcome::Applied("yulan-sent")),
+            ],
+        };
+        assert!(report.is_clean(), "{:?}", report.unconfirmed_steps());
+        assert_eq!(configure_closing_line(Ok(report)), "\n  ✓ done");
+    }
+
+    /// 复核自己的结局由 `is_verified()` 和开头那句承载，不该在下面再列一遍。
+    #[test]
+    fn the_review_step_is_not_listed_twice() {
+        let report = ConfigureReport {
+            fucha: Some(StepOutcome::Unverified("fucha-some-missing")),
+            steps: vec![("fucha", StepOutcome::Unverified("fucha-some-missing"))],
+        };
+        assert!(
+            report.unconfirmed_steps().is_empty(),
+            "{:?}",
+            report.unconfirmed_steps()
+        );
+        let summary = report.summary();
+        assert_eq!(
+            summary.matches("fucha-some-missing").count(),
+            1,
+            "{summary}"
+        );
+        assert!(summary.contains("moonpub configure"), "{summary}");
+    }
+
+    /// `moonpub configure baocun` 会被 CLI 判成 unknown step（`is_valid_configure_step`
+    /// 只认六个名）。给人一条跑不通的命令，比不给命令更糟。
+    #[test]
+    fn the_retry_command_never_names_an_unselectable_step() {
+        for name in ["baocun", "fucha"] {
+            let cmd = unconfirmed_next_command(name, "whatever");
+            assert!(cmd.contains("moonpub configure"), "{cmd}");
+            assert!(!cmd.contains(name), "{name} 不是可选步骤名: {cmd}");
+        }
+        // 可选步骤则要点名到具体那一步，别让人重跑整条流水线。
+        assert!(
+            unconfirmed_next_command("liuyan", "liuyan-still-off").contains("configure liuyan")
+        );
+    }
+
+    /// Skipped 与 Unverified 是两种不同的事：前者什么都没改（重跑就行），后者改了但不
+    /// 确定生效（也可能只是没读到）。文案不许把两者混成一句，否则用户不知道该不该返工。
+    #[test]
+    fn a_skip_and_an_unverified_step_get_different_words() {
+        let skipped = ConfigureReport {
+            steps: vec![(
+                "yuanzhuang",
+                StepOutcome::Skipped("yuanzhuang-entry-not-found"),
+            )],
+            ..Default::default()
+        };
+        let s = skipped.summary();
+        assert!(s.contains("什么都没改"), "{s}");
+        assert!(
+            !s.contains("可能只是没读到"),
+            "没发起写操作，谈不上读不到: {s}"
+        );
+        assert!(s.contains("configure yuanzhuang"), "{s}");
+
+        let unverified = ConfigureReport {
+            steps: vec![("liuyan", StepOutcome::Unverified("liuyan-still-off"))],
+            ..Default::default()
+        };
+        let u = unverified.summary();
+        assert!(u.contains("没能确认是否生效"), "{u}");
+        assert!(u.contains("configure liuyan"), "{u}");
+        assert!(u.contains("liuyan-still-off"), "原因码要原样带上: {u}");
+    }
+
+    /// 多个步骤同时没落地时要一条条列出来，各自给各自的下一步——只报第一条会把
+    /// 「赞赏要先生效原创」这条最关键的补救藏掉。
+    #[test]
+    fn every_unlanded_step_gets_its_own_line_and_its_own_fix() {
+        let report = ConfigureReport {
+            steps: vec![
+                ("zanshang", StepOutcome::Skipped("zanshang-needs-original")),
+                ("baocun", StepOutcome::Unverified("baocun-no-confirmation")),
+                ("yulan", StepOutcome::Skipped("yulan-no-recipient")),
+            ],
+            ..Default::default()
+        };
+        let line = configure_closing_line(Ok(report));
+        assert!(!line.contains("✓"), "{line}");
+        for name in ["zanshang", "baocun", "yulan"] {
+            assert!(line.contains(name), "少了 {name}: {line}");
+        }
+        assert!(
+            line.contains("moonpub configure yuanzhuang zanshang"),
+            "{line}"
+        );
+        // baocun 不是可选步骤名，只能退回整条流水线。
+        assert!(line.contains("moonpub configure   #"), "{line}");
+        assert_eq!(line.matches("next:").count(), 3, "{line}");
+    }
+
+    /// `record` 是 `steps` 唯一的写入点，也是编排里 `fucha` 字段的唯一来源。
+    /// 两者必须一致：`is_verified()` 读 `fucha`，`is_clean()` 读 `steps`，一旦分叉，
+    /// 「复核没过但收尾说没有遗留」就是新一句假 ✓。
+    #[test]
+    fn recording_the_review_keeps_the_dedicated_field_and_the_log_in_sync() {
+        let mut report = ConfigureReport::default();
+        report.record("fucha", StepOutcome::Unverified("fucha-some-missing"));
+        assert_eq!(
+            report.fucha,
+            Some(StepOutcome::Unverified("fucha-some-missing"))
+        );
+        assert_eq!(report.steps.len(), 1);
+        assert!(!report.is_verified());
+        assert!(!report.is_clean());
+
+        let mut other = ConfigureReport::default();
+        other.record("liuyan", StepOutcome::Skipped("liuyan-switch-not-found"));
+        assert_eq!(other.fucha, None, "非复核步骤不该冒充复核结论");
+        assert!(other.is_verified());
+        assert!(!other.is_clean());
+    }
+
+    /// 「七步结局都收进报告」以前只能靠真 Chrome 才看得到。把命名抽成纯函数后，至少
+    /// 「默认流水线该收哪几步、按什么顺序」不需要浏览器就能钉住：漏收任何一步、把设计性
+    /// 跳过也算成一步，这条都会红。
+    #[test]
+    fn the_default_plan_names_every_step_that_reports_back() {
+        let named: Vec<&str> = configure_plan(&[], Some("模板A"))
+            .iter()
+            .filter_map(recorded_step)
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                "yuanzhuang",
+                "zanshang",
+                "liuyan",
+                "chuangzuo",
+                "moban",
+                "baocun",
+                "fucha",
+                "yulan",
+            ],
+            "收尾名单与实际执行序列分叉: {named:?}"
+        );
+
+        // 没配模板时那一步压根没跑，不该出现在名单里——否则每个没配 `[template].name`
+        // 的人都会被告知一个自己没请求过的步骤「未落地」。
+        let no_tpl: Vec<&str> = configure_plan(&[], None)
+            .iter()
+            .filter_map(recorded_step)
+            .collect();
+        assert!(!no_tpl.contains(&"moban"), "{no_tpl:?}");
+        assert_eq!(no_tpl.len(), 7, "{no_tpl:?}");
+
+        assert_eq!(
+            recorded_step(&ConfigureAction::CollectionSkipped),
+            None,
+            "合集没跑，没有结局可记"
+        );
+        assert_eq!(
+            recorded_step(&ConfigureAction::MobanSkippedNoTemplate),
+            None,
+            "模板名没配，不能冒充跑过"
+        );
+    }
+
+    /// 模板名在后台列表里找不到时，重跑 `configure moban` 本身不会变——要改的是配置。
+    /// 这条专用补救以前只有 yulan / zanshang 各配了一条断言，变异测试把 `moban-not-found`
+    /// 整个 match arm 删掉后没有一条测试变红（2026-12-14）。
+    #[test]
+    fn a_missing_template_points_at_the_config_not_at_a_rerun() {
+        let cmd = unconfirmed_next_command("moban", "moban-not-found");
+        assert!(cmd.contains("[template].name"), "{cmd}");
+
+        let line = configure_closing_line(Ok(ConfigureReport {
+            steps: vec![("moban", StepOutcome::Skipped("moban-not-found"))],
+            ..Default::default()
+        }));
+        assert!(!line.contains("✓"), "{line}");
+        assert!(line.contains("moban-not-found"), "{line}");
+        assert!(line.contains("[template].name"), "{line}");
     }
 }

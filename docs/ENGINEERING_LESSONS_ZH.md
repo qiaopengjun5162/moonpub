@@ -747,6 +747,22 @@ next: moonpub render /private/tmp/pathtest/Articles/drafts/测试文章.md
 
 **文章角度：** 「检查」不接在输出上，就只是一段会打印的日志。真正的信号是最后一行——所以最后一行必须由检查结果决定。
 
+**追加（2026-12-14：同一条教训只修了七分之一）：** 2026-11-25 那次把「复核结论被丢弃」改成了 `ConfigureReport { fucha }`，但 `run_configure_plan` 里其余七个步骤的返回值**仍然原地丢掉**——`step_yuanzhuang(page).await;` 这类丢弃返回值的语句一共七处（`yuanzhuang` / `zanshang` / `liuyan` / `chuangzuo` / `moban` / `baocun` / `yulan`）。上面那条防复发写的是「任何检查的结论必须出现在最后一个用户会读到的位置」——规则是普遍的，落地却是局部的，只覆盖了当天撞上那一个。
+
+**现象：** `moonpub push` / `ship` 走默认 configure 流水线（含 `yulan`）。当 `.moonpub/preview_to` 尚未配置、`WECHAT_PREVIEW_TO` 未设、页面也自动探测不到接收人时，`step_yulan` 返回 `Skipped("yulan-no-recipient")`，而 `configure_closing_line` 只看 `is_verified()`（复核有没有过）→ 收尾照样打 `✓ done`。终端给了对勾，用户手机一部都没收到。`step_yulan` 自己在日志中段打了完整的三行「解决方法」——那正是本条上文已经写明会失效的位置。
+
+**根因：** 不是判定写错，是**结论压根没传进判定的输入**。`ConfigureReport` 只有 `fucha` 一个字段，`is_verified()` 无从知道别的步骤发生了什么。同一条流水线上有七个同类实例（D19 家族），第一次修复只覆盖了一个。
+
+**修复：** `ConfigureReport` 加 `steps: Vec<(&'static str, StepOutcome)>`；`run_configure_plan` 每个分支只负责「做什么 + 在哪张图」并把结局交给循环末尾**唯一一处** `record()`——把「记得收集」从七个分支压成一个点；步骤名也不写在分支里，而由纯函数 `recorded_step(&ConfigureAction) -> Option<&'static str>` 从同一个变体取，于是「默认流水线到底收哪八步」不需要真 Chrome 就能被测试钉住（新增一个 action 忘了命名会直接编译不过）；新增 `unconfirmed_steps()`（只挑 `Skipped` / `Unverified`；排除 `fucha`，否则同一个故障会被开头那句和下面的清单报两遍）、`is_clean()`；`configure_closing_line` 的门槛由 `is_verified()` 换成 `is_clean()`。未落地的每一步逐条列出，各带原因码和一条能直接粘贴的下一步（`yulan-no-recipient` 指 `moonpub test-yulan --to`，`zanshang-needs-original` 指 `moonpub configure yuanzhuang zanshang`，`moban-not-found` 指向 `[template].name`）。重试命令里的步骤名一律过 `is_valid_configure_step` 再拼，否则会给出 `moonpub configure baocun` 这种被 CLI 判 unknown step 的假命令。
+
+**边界（这条不能省）：** 仍然是**软失败**——不改控制流、不改退出码。微信 API 草稿已经建好，不能因为自动化少发一条预览就把整条命令报成失败（AGENTS.md 发布红线：自动化步骤应优先软失败，不能影响 API 草稿推送主流程）。要修的是「看不见」，不是「没拦住」。同理 `configure_plan` 里两类设计性跳过（合集、未配置 `[template].name`）不计入未落地：它们没调步骤函数、没有结局可记，把用户没请求过的步骤算成未完成，会让每个没配模板的人每次都被警告一遍。
+
+**防复发：** ① 修一类缺陷时必须把同类**全数**扫一遍再收工——本条的七个丢弃点在同一次改动里就能数出来，「已修」指的是家族被清空，不是当天那个用例；② 让「记录结论」只有一个写入点（`record()`），比在每个分支各写一次更难被后续改动漏掉；③ 新旧两个问题分成两个命名不同的谓词（`is_verified` 回答「四项确认落库了吗」，`is_clean` 回答「这轮能不能打对勾」），不要就地放宽旧谓词——它还牵着别的判断（`skipped_fucha_counts_as_verified_because_nothing_was_claimed`）；④ 能把「哪些步骤该被收集」从编排分支里抽成穷尽 match 的纯函数就抽出去——它把一条只能靠真浏览器的约定，变成一条改了就红的名单断言。
+
+**证据：** `src/publish.rs` 的 `ConfigureReport::{unconfirmed_steps, is_clean, record}` 与 `recorded_step` / `unconfirmed_lines` / `unconfirmed_next_command`；九条测试 `a_skipped_preview_send_is_not_reported_as_a_clean_run` / `already_done_steps_are_not_unlanded` / `the_review_step_is_not_listed_twice` / `the_retry_command_never_names_an_unselectable_step` / `a_skip_and_an_unverified_step_get_different_words` / `every_unlanded_step_gets_its_own_line_and_its_own_fix` / `recording_the_review_keeps_the_dedicated_field_and_the_log_in_sync` / `the_default_plan_names_every_step_that_reports_back` / `a_missing_template_points_at_the_config_not_at_a_rerun`；`src/help.rs` 的 `configure` notes 补了一条对外承诺。全量 1841 passed / 1 skipped（本轮新增 9 条；这是**含其它并行会话未提交改动**的混合工作树数字，不是干净 main 叠加本批改动的数字）。变异测试（`--in-diff` 只打相对 HEAD 的改动行）：28 个变异体 → 26 caught / 0 missed / 2 unviable（`StepOutcome` 没有 `Default`，那两个替换编译不过）/ 0 timeout，11 分钟。第一轮跑出过 2 个 MISSED：`delete match arm "moban-not-found"`（我为 yulan / zanshang 两条专用补救各写了断言，唯独漏了 moban）与 `replace run_configure_plan -> ConfigureReport with Default::default()`，本轮由新增的两条测试与一条带理由的排除各自关掉。
+
+**未验证边界：** 本轮没有真 Chrome + 真草稿。「默认流水线该收哪八步」现在是纯函数并有测试，但「循环里确实调了一次 `record`」这三行胶水仍然只有真机能证明——注入验证过：把那行换成 `let _ = (name, landed);` 后 `publish::` 过滤命中的 48 条测试（其中 `src/publish.rs` 35 条）全绿。按仓库纪律不给编排层造假 Page 假装覆盖，改为在 `.cargo/mutants.toml` 登记排除并写明理由与代价（`cargo mutants --list --no-config --file src/publish.rs` 里该函数名下只有这 1 个变异体，加排除后 97 → 96）；把它改成假 `StepIo` 驱动本来可行，但要给 `StepIo` 的异步方法套 `Send` 盒子，代价不成比例。真机核对项：`moonpub push` 一篇未配预览接收人的草稿，收尾应从 `✓ done` 变成带 `moonpub test-yulan --to` 的 `⚠`；配过一次接收人后应回到 `✓ done`。
+
 ### Cookie 模式封面必须显式上传并传给建草稿接口
 
 **现象：** Cookie 模式下 `moonpub ship` 推送的微信草稿封面为空；带远程 `cover:` frontmatter 的书评文章上传封面时报 `ret=200002`。
@@ -3224,6 +3240,29 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 **边界：** merge-base 只修 (a)，不修 (b)——「工作树有未提交的 src 改动且差量非空」仍会让 cargo-mutants 报 rc=5；本轮没有为此加守卫，因为造不出「既有真差量又有脏树」的低成本复现，宁可写明边界（它至少会红）。`--lib` 档只跑 lib 单测，只有集成测试能抓住的变异体会存活。历史提交上跑出的结论只回答「那批改动行当时有没有人守」。全部为 macOS 本地单台机器，Windows 未跑。
 
 **可迁移的部分：** 任何以「相对基线的差量」为范围的检查（`--in-diff`、增量覆盖率、按 diff 触发的 lint、按 `origin/main..HEAD` 取改动行的脚本审计），在 squash + 并行合并的工作流里都有一份**有效期**。要么在有效期内跑完，要么把基线 SHA 当成结论的一部分一起存档。
+
+## 2026-12-14 15 个存活里有一族是「判据抄两遍 + 夹具只喂两种形状」，而删掉一行 `provenance::write` 只有注入才现形
+
+**现象：** `src/render.rs` 第一次跑变异测试（`./scripts/mutants.sh --lib --module render`）：48 个变异体 → 31 抓住 / **15 存活** / 1 超时 / 1 无法变异（49 份日志全部含 `Compiling moonpub`，即每条都真跑了测试）。存活分三簇：① footer 资源路径判据的 6 枚 `||`→`&&`（qrcode 与 follow_image 各三份）；② 二维码缺失提醒的 7 枚（3 枚 `&&`→`||` + 4 枚 `delete !`）；③ mtime 判据的 1 枚 `>`→`>=`。超时那枚是 copy_risk 已记过的第三类（变异后永不返回）。但真正值得记的在下一段：补完测试、变异测试收敛到 **49 个 → 48 抓住 / 0 存活 / 0 超时 / 1 无法变异**（脚本 exit 0）之后，手动注入四处「少做一件事」的改动，**全量测试依旧一片绿**。
+
+**根因：** 三簇存活各有各的来历，四处注入缺口则完全在变异测试的射程之外。
+
+- **抄两遍 + 夹具只喂两种形状，会养出一整族存活。** 路径解析那段判据（`raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with('/')`）原先在 `render_article` 里写着两份，qrcode 一份、follow_image 一份。夹具只喂「空值」和「相对路径」两种输入，`is_empty()` 一短路，后面三个操作数从未被真正求值——`||` 放宽成 `&&` 之后，两种夹具上的结果一个字节都没变。六枚变异体不是六个 bug，是同一个「没人看过这条 `||` 链的另外三个操作数」复制了两遍。
+- **只写 stderr 的判据在单测里全盲。** 二维码路径不存在时只往 stderr 打一行 `⚠ …群二维码将不会显示`，渲染本身照旧。没有任何断言看得见 stderr，所以那一族的 7 枚变异体必活：把判据放宽成恒真（每次都警告）或恒假（永远不警告），测试都无感。这条提醒是用户唯一的线索——路径写错的人只会发现线上少一张图。
+- **边界没人站过。** mtime 那条 `md_time > html_time`，两条现成用例把时间各拨了 ±60 秒，「恰好相等」这个输入从来没出现过，于是 `>`→`>=` 存活：改完之后「同一秒渲染、同一秒改正文」就从硬拦变成放行。
+- **四处注入缺口不属于变异测试能生成的形状。** cargo-mutants 的算子是**替换**（`+`→`-`、`&&`→`||`、`>`→`>=`、整函数替换成默认值），它不会「删掉一整条语句」或「删掉一条方法调用链上的一个环节」。删掉 `crate::provenance::write(...)` 那一行、删掉冒号前的 `.trim_start()`、把 title 的 `escape_json(&title)` 换成裸 `&title`、删掉远程封面下载后的 `remove_file` 清理——四种都是「少做一件事」，没有任何变异体会因此变红。后果最重的是第一处：render 不再写 provenance 记录，`ensure_render_is_fresh` 就查不到指纹，**静默退回 mtime 推断**，而 `git checkout` / `cp` 恰好都会把 mtime 拨新——那道专门为了「改了正文没重渲就推上去」而设的 push 前硬闸形同不存在，全量测试还是绿的。
+
+**修复：** 写法与测试一起改，但重心放在「让判据可被直接观测」。
+
+- 两处路径解析收拢成 `resolve_footer_asset(articles_dir, raw) -> Cow<str>`（本文件里这条判据的唯一真源），二维码缺失判据抽成纯函数 `footer_asset_unreadable(resolved) -> bool`，调用点只负责打印。`Cow` 是为了让「原样保留」和「join 出新路径」共用一个返回类型，不强制复制。
+- `declares_pre_wrapping` 的手推 `from = at + PROP.len()` 换成 `for (at, _) in lower.match_indices(PROP)`：推进量不再经过算术表达式，那族死循环变异体与等价变异一起消失；留下的 `at + PROP.len()` 只决定「从哪开始看后缀」，改坏了要么越界 panic 要么看到错误字符，当场红而不是挂住。
+- 新增 7 条测试 + 1 条断言（该文件 35 → 42 条）：`resolve_footer_asset` 直接喂五种输入形状（空 / `http://` / `https://` / `/` 开头 / 相对）；`footer_asset_unreadable` 五向（存在的本地文件、缺失的本地路径、空值、两种远程地址）；三个 footer frontmatter 字段各自单独启用 footer；mtime 恰好相等必须放行；provenance 记录端到端（渲染后文件在、三字段齐、改正文并拨回 mtime 仍硬拦）；`build_draft_json` 用手拼 JSON 最怕的字符（`"` / `\`）喂五个字段再用 `serde_json::from_str` 回读；`resolve_cover_thumb` 走两条 mock 应答后断言目录里没有 `_cover_download*` 残留。另外给「冒号前有空格也算同一个声明」这条宽容补了一条断言——不是发明需求，是让将来的改动必须显式选边，而不是在无声中把它改掉。
+
+**防复发：** 六条。①**同一段判据在同一个文件里出现两遍，先收拢再跑变异测试**——否则一轮下来你会看到六枚存活变异体，而它们只需要一次修复。②**夹具要按判据的操作数个数配齐输入形状**，`is_empty()` / `starts_with()` 这类会短路的链尤其要逐个操作数单独站一次；只看「测试覆盖了这个函数」不算覆盖。③**只往 stderr 写东西的判据一律抽成纯函数**，别指望单测捕获 stderr。④**边界值要有人站「恰好相等」**：`>` / `>=` 的差别只在相等那一刻显现，夹具只拨 ±1 秒就永远看不出。⑤**变异测试 exit 0 之后必须再做一轮删除型注入**：四类盲区（删一条语句 / 删一整条方法调用链 / 改常量字面量 / 改数组或查找表判定）逐条来，每条注入后立即恢复、并配至少一枚正向对照证明注入工具有效——没有正向对照，全绿可能只是工具没跑起来。⑥**引用变异测试数字前先确认它绑的是手上这棵树**：本轮记下的 sha256 与事后核实的文件差了两枚注释错字（`敷`→`喂`），靠 IDE 的 Local History 取出被测那一版逐字节比对、再用 `--list` 的 49 个位置与跑前完全一致，才敢判定该差量惰性（注释不进变异体）。别把「跑的时候没报错」当成「这个数字还属于当前工作区」。同一次外部保存还把 `invariants.toml` 里 76 行数组元素的缩进从 2 空格改回 4 空格，`taplo fmt --option reorder_keys=true --check`（pre-commit 钩子与 `just check` 的同一口径）当场红——修之前先用 `diff -w` 证明差量是纯空白、修之后复核 `--check` 与 `check-invariants`，因为仓库里没有 `taplo.toml` 兜住口径，任何工具按自己的默认值保存都会再翻回去。
+
+**证据：** 2026-12-14 实测。首轮：`48 mutants tested: 31 caught, 15 missed, 1 timeouts, 1 unviable`（超时那条的日志显示 `SIGTERM [116.334s]`、目标测试一条没跑完、连带 392 个测试没跑完；无法变异那条的日志是 `error:`||`operators are not supported in let chain conditions`）。重构后第二轮：49 个 → 48 抓住 / 0 存活 / 0 超时 / 1 无法变异。首轮注入：J1（删 `provenance::write`）/ J2（删冒号前 `trim_start`）/ J5（去掉 title 的 `escape_json`）/ J6（删远程封面 `remove_file`）四条 `exit=Some(0) fail_count=0`，即**一片绿**；正向对照 J3（`const PROP` 改成不匹配的串）由 `preview::tests::preview_refuses_an_artifact_written_by_an_old_renderer` 抓住、J4（`COVER_EXTENSIONS.contains` 放宽成恒真）由两条 `property_tests` 抓住，`restored: true`。补测试后回注：六条全部 `exit=Some(100)` 且各自归属到对应的新测试（J1 → `render_writes_the_provenance_record_the_staleness_gate_reads`，J2 → `prose_that_mentions_pre_wrapping_is_not_a_stale_artifact`，J5 → `build_draft_json_escapes_every_field_the_author_controls`，J6 → `resolve_cover_thumb_removes_the_temporary_download`），`restored: true`。最终重跑：`49 mutants tested in 12m: 48 caught, 1 unviable`，脚本 exit 0（`missed.txt` / `timeout.txt` 均 0 行、`caught.txt` 48 行、`unviable.txt` 1 行、`mutants.out/log/` 50 份日志全部含 `Compiling moonpub`）。门禁：fmt / typos / clippy `-D warnings` 干净，全量 `cargo nextest run --all-features` **1832 passed / 1 skipped**，`check-invariants` **51 条**（auto 50 / manual 1，新增 id 51），`check-gates` 9 道一致。**诚实边界**：那 1 枚无法变异是 let 链里的 `&&`→`||` 被编译器直接拒收（`||` 在 let 链条件里不受支持），属语言限制不是缺口；注入只覆盖列出的六处，不是穷举；本轮零新增 `exclude_re`；跑的是 `--lib` 快速档（不跑集成测试）；没有真实微信发布验证；未提交、未 push。
+
+**可迁移的部分：** 变异测试回答的是「这行要是改错了，有没有人发现」，而它的算子只会**改**、不会**删**。一个模块里最贵的那类缺口往往长得像「少做了一件事」——少写一条记录、少转义一个字段、少删一个临时文件——它不会让任何变异体变红，只有你真的把它删掉一次才知道。绿灯不是结论，是一次提问的机会。
 
 ## 相关记录
 

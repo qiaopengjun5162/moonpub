@@ -348,6 +348,9 @@ moonpub export <article.md> [--target zola]
 - `configure [<step>..]` 只接受这些步骤名：`yuanzhuang`、`zanshang`、`liuyan`、
   `chuangzuo`、`moban`、`yulan`。不传步骤表示执行全部；拼错的步骤名会非零退出，
   不会被静默跳过。
+- `configure` 的每一步都是软失败，退出码仍为 0；但被跳过或未能确认的步骤会在收尾
+  那一行逐条点名（带原因码和一条可直接粘贴的下一步），这一轮就不会再打 `✓ done`。
+  重跑命令只点名上面那六个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
 - 最终发布始终由人工在微信后台确认，这是设计边界。
 
 ## 导入与研究
@@ -644,7 +647,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`、`schema_version: "draft-from-inbox/v1"`、`input_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
 - `moonpub intake feishu ... --draft --json` → `command`、`schema_version: "intake-feishu/v1"`、`inbox_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
 - `moonpub intake photos ... --draft --json` → `command: "intake-photos"`、`schema_version: "intake-photos/v1"`、`inbox_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
-- `moonpub capabilities`（始终结构化）→ 顶层 `schema_version` / `moonpub_version` 加每个 target 的风险元数据、前置条件和 argv 风格 `command` 模板。调用方应先检查 schema，展示缺失的 `required_env` / `required_config`，替换 `"{article}"` 占位符后用进程参数数组调用，不要拼 shell 字符串、不要存真实 secret。
+- `moonpub capabilities`（始终结构化）→ 顶层 `schema_version` / `moonpub_version` 加每个 target 的风险元数据、前置条件和 argv 风格 `command` 模板。调用方应先检查 schema，展示缺失的 `required_env` / `required_config`，替换 `"{article}"` 占位符后用进程参数数组调用，不要拼 shell 字符串、不要存真实 secret。每条 target 还带 `credential`（一句话说明凭据从哪来——`required_env` 表达不了「二选一」与「扫一次码落盘」这两种形态）与 `content_limits[]`（`name` / `max` / `unit` / `source` / `note`）。`max` 是 JSON 数字，且取自执行侧真正拿来比较的那一个常量；`source` 只有三档：`platform`（平台文档或本仓真机证据）、`platform_unverified`（按已知平台规则实现、未用本账号核对）、`local`（本仓自设的保护阈值，不是平台规则），别把三档并成一档「平台硬限制」。对外广告的模板一律是 dry-run 形态：发布类命令不带 `--execute`，照那个模板跑不会造成外部副作用。当前五条 target：`wechat-draft`、`zola`、`xiaohongshu-package`、`xiaohongshu-publish`、`bilibili-image-post`。
 
 ## 排障
 

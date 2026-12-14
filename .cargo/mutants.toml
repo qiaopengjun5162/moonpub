@@ -248,6 +248,31 @@ exclude_re = [
   # 下一个属性，两个变异体都被测抓住了。
   "linkcheck.rs:169:44: replace [+] with [-] in extract_http_links",
   "linkcheck.rs:169:44: replace [+] with [*] in extract_http_links",
+
+  # 2026-12-14：`src/publish.rs` 的 `run_configure_plan` 是 `configure` 的编排层——八个
+  # 步骤函数全是 `io: &impl StepIo`，线上实现就是真的 chromiumoxide `Page`，单测里没有一个
+  # 能把它跑起来（AGENTS.md：「浏览器自动化那部分不要用单测假装覆盖」）。
+  #
+  # **不是等价变异**：换成 `Default::default()` 后收尾就再也说不出「哪一步其实没落地」，
+  # 行为确实变了，只是单测不可达。
+  #
+  # 本来可以改成假 `StepIo` 驱动整条流水线来杀掉它，但没有做：`impl StepIo` 的异步方法在
+  # 泛型上下文里返回的 opaque future 无法被证明是 `Send`，要让 `cdp::run` 接受它就得给
+  # `StepIo` 的方法套上 `Send` 盒子——为了杀一个编排层的整函数替换去改八个生产函数的签名与
+  # 分配形状，代价不划算，且会让「步骤决策」那批已有的 FakeIo 测试变成唯一的实际调用方。
+  #
+  # 真正被管住的是它内部的判据，本轮已抽成纯函数并各配了测试：`recorded_step`（默认流水线
+  # 到底该收哪八步、两类设计性跳过不进门）、`configure_plan`（保存/复查无条件）、
+  # `unconfirmed_next_command`（补救命令不许点名不可选步骤）、`ConfigureReport::{is_clean,
+  # unconfirmed_steps, record, summary}`。没被管住的只剩「循环里确实调了一次 `record`」
+  # 这三行胶水（实测把它删掉不会有任何测试变红，这正是本条排除承认的缺口边界）。
+  #
+  # 按函数名而非行:列匹配（行号每改一次 publish.rs 就会漂移，失配只会静默失效）。放宽的
+  # 有效性已反向核验：`cargo mutants --list --no-config --file src/publish.rs` 里
+  # `run_configure_plan` 名下只有这 1 个变异体（全文件 97 个），不会连带排掉别的算子。
+  # 代价同 bili 那几条：**将来 `run_configure_plan` 变成不依赖真 Page 的函数时，会被这条
+  # 静默盖住**，届时必须重跑上面那条 `--no-config` 复核并删掉本条。
+  'publish\.rs:[0-9]+:5: replace run_configure_plan -> ConfigureReport with Default::default\(\)',
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

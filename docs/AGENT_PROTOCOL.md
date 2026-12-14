@@ -514,7 +514,14 @@ This command does not tell you "how the current workspace is", but tells you:
 - Whether each target uses the network
 - Whether it may open a browser
 - Which env / config it depends on
+- Where the credential actually comes from (`credential`, one sentence; env vars are only one of the shapes — some targets take "either of two" or "scan once, cached on disk")
+- What the platform's content limits are (`content_limits[]`: `name` / `max` / `unit` / `source` / `note`)
 - What risks and follow-up manual steps it has
+
+`content_limits` exists so an agent asks **before** generating content ("can this go out today, and how long may the title be") instead of hardcoding a guessed parameter set. Two rules when reading it:
+
+- `max` is a JSON number taken from the same constant the executing code compares against, so it is the number that will actually refuse — but it is **not** a claim about who set it. That is what `source` is for: `platform` (platform docs or our own device evidence), `platform_unverified` (implemented from a known rule, not checked with this account), `local` (our own protective threshold). Treating a `local` limit as a platform rule makes you explain to the user why the platform "refused" something the platform never checked; treating a `platform` limit as `local` makes you suggest shrinking our own constant to get past it.
+- `command` templates are dry-run by construction (publish-style ones never carry `--execute`). Copying a template is side-effect free; an actual publish requires you to add that flag yourself.
 
 Suitable for:
 
