@@ -21,11 +21,12 @@
 - AI 写作不是核心路径：write / expand / polish / ship --ai 需要 DeepSeek / OpenAI API key，且结果需要人工审查。
 - 照片视觉分析（--analyze-images）需要人工核对：图像分析结果会写回 Inbox 并标注“需人工核对”，不会自动推进到微信草稿。
 - Markdown 渲染受微信编辑器限制：微信会剥离部分 HTML 标签和样式，layout-audit 可以帮助检查但无法覆盖所有编辑器行为。
+- `preflight --links` 的结论是启发式，不是权威判定：外链可达性受对端限流、WAF 和本机出口影响，同一篇文章两次跑可能给出不同分档（本机实测第二次把一条 `https://example.com/` 报成 `unreachable`），所以这一格**只警告不拦**，`--strict` 也不会因为它非零退出。`x.com` / `twitter.com` / `t.co` 与回环地址默认不访（它们对脚本请求必然返回挑战页，探它等于批量制造伪死链），单篇最多探 50 条，被跳过的条数会写进报告——没探过就没有结论。
 
 ### 反馈入口
 
 遇到问题时：
 
-1. 先跑 moonpub doctor 和 moonpub preflight <article.md>（本地不触达微信）。
+1. 先跑 moonpub doctor 和 moonpub preflight <article.md>（本地不触达微信；不加 `--links` 时也不发任何出站请求）。
 2. 查看 `docs/ENGINEERING_LESSONS_ZH.md` 中文 / `docs/ENGINEERING_LESSONS.md` English 是否已记录类似现象。
 3. 仍有疑问，到 GitHub Discussions 提问或开 Issue。

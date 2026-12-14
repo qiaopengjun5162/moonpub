@@ -26,7 +26,22 @@ pub struct PreflightReport {
     pub next_step: &'static str,
 }
 
+/// `preflight` 的可选行为。默认全关：这个命令其余检查都是本地纯函数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PreflightOptions {
+    /// 探一次文中外链的可达性。要联网，只由 `--links` 打开。
+    pub check_links: bool,
+}
+
 pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<PreflightReport, AppError> {
+    preflight_article_with(articles_dir, article, &PreflightOptions::default())
+}
+
+pub fn preflight_article_with(
+    articles_dir: &Path,
+    article: &Path,
+    options: &PreflightOptions,
+) -> Result<PreflightReport, AppError> {
     let article = resolve_article_path(articles_dir, article);
     let bundle = ArticleBundle::from_markdown(&article)?;
     let mut checks = Vec::new();
@@ -486,6 +501,10 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
         }
     }
 
+    if options.check_links {
+        push_link_checks(&mut checks, &bundle, crate::linkcheck::default_options());
+    }
+
     let passed = checks.iter().all(|check| check.status != "fail");
     let (next_command, next_step) = if !bundle.has_html() || !bundle.has_draft_json() {
         (
@@ -534,6 +553,77 @@ pub fn preflight_article(articles_dir: &Path, article: &Path) -> Result<Prefligh
         next_command,
         next_step,
     })
+}
+
+/// 外链探测那一格。只在 `--links` 下执行，且永远不产 `fail`。
+///
+/// 为什么不硬拦：探测结果受对端限流、JS 挑战、本机出口影响，误报率不可能为零；
+/// 把一个不确定的信号接进发布门禁，用户很快会开始忽略整个 `preflight`。这与
+/// `copy_risk` / `cover_safe_zone` 的既有定案同判据。
+///
+/// 探测参数由调用方传入而不是在函数里写死：报告文本要引用实际生效的 cap，写死就会
+/// 在参数变化时说谎。生产路径只传 [`crate::linkcheck::default_options`]。
+fn push_link_checks(
+    checks: &mut Vec<PreflightCheck>,
+    bundle: &ArticleBundle,
+    link_options: crate::linkcheck::LinkCheckOptions,
+) {
+    let Ok(html) = std::fs::read_to_string(bundle.html_path()) else {
+        checks.push(PreflightCheck {
+            id: "links",
+            status: "warn",
+            message: format!(
+                "link check skipped: rendered HTML unreadable at {}",
+                bundle.html_path().display()
+            ),
+        });
+        return;
+    };
+
+    let report = crate::linkcheck::check_links(&html, &link_options);
+    let problems = report.problems();
+    // 「probed」只能是真发过请求的那几条。把 excluded 也算进 probed，报告就会在同一
+    // 行里自相矛盾（「3 条已探 …… 1 条未访问」），而这一行是唯一会被用户读到的东西。
+    let excluded = report.count(|status| status == crate::linkcheck::LinkStatus::Excluded);
+    let mut message = format!(
+        "{} link(s) probed, {} excluded: {} ok, {} dead, {} timeout, {} unreachable; {} non-web skipped",
+        report.findings.len() - excluded,
+        excluded,
+        report.count(|status| status == crate::linkcheck::LinkStatus::Ok),
+        report.count(|status| matches!(status, crate::linkcheck::LinkStatus::Dead(_))),
+        report.count(|status| status == crate::linkcheck::LinkStatus::Timeout),
+        report.count(|status| status == crate::linkcheck::LinkStatus::Unreachable),
+        report.non_web,
+    );
+    if report.capped > 0 {
+        message.push_str(&format!(
+            "; {} more not probed (cap {})",
+            report.capped, link_options.max_links
+        ));
+    }
+    if !problems.is_empty() {
+        let listed = problems
+            .iter()
+            .take(5)
+            .map(|finding| match &finding.note {
+                Some(note) => format!("{} [{}] ({note})", finding.url, finding.status.as_str()),
+                None => format!("{} [{}]", finding.url, finding.status.as_str()),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let tail = if problems.len() > 5 {
+            format!("; +{} more", problems.len() - 5)
+        } else {
+            String::new()
+        };
+        message.push_str(&format!(" | suspect: {listed}{tail}"));
+    }
+
+    checks.push(PreflightCheck {
+        id: "links",
+        status: if problems.is_empty() { "pass" } else { "warn" },
+        message,
+    });
 }
 
 fn push_check(
@@ -688,8 +778,12 @@ fn find_orphan_images(
 
 #[cfg(test)]
 mod tests {
-    use crate::preflight::preflight_article;
-    use crate::test_helpers::{create_file, temp_root};
+    use crate::bundle::ArticleBundle;
+    use crate::preflight::{
+        PreflightOptions, preflight_article, preflight_article_with, push_link_checks,
+    };
+    use crate::test_helpers::{HttpFixture, HttpReply, create_file, temp_root};
+    use std::time::Duration;
 
     #[test]
     fn preflight_reports_missing_render_outputs() -> Result<(), Box<dyn std::error::Error>> {
@@ -1345,6 +1439,301 @@ mod tests {
         assert_eq!(check.status, "skip", "{:?}", check);
 
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_without_links_stays_offline() -> Result<(), Box<dyn std::error::Error>> {
+        // help.rs 对外承诺了「Without --links it stays offline: no outbound request」。
+        // 承诺要有会红的测试守着：不加 --links 时既不能出现 links 检查，也不能发出
+        // 任何请求（夹具真的在听）。
+        let root = temp_root("preflight-links-off")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "# demo")?;
+        let mut fixture = HttpFixture::start(|_method, _path| HttpReply::code(200))?;
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            &format!(
+                r#"<section style="margin:0;"><p><a href="{}/doc">doc</a></p></section>"#,
+                fixture.base()
+            ),
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article_with(&root, &article, &PreflightOptions::default())?;
+
+        assert!(
+            !report.checks.iter().any(|check| check.id == "links"),
+            "默认路径不该出现 links 检查：{:?}",
+            report
+                .checks
+                .iter()
+                .map(|check| &check.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            fixture.hits().is_empty(),
+            "默认路径一次出站请求都不该发：{:?}",
+            fixture.hits()
+        );
+
+        fixture.shutdown();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_links_check_needs_the_flag_and_never_blocks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 开了开关才会多出这一格；回环被生产默认排除，所以即便文章里有本地链接，
+        // 结论也只能是 pass（没探过就没结论）而且 passed 不被翻转。
+        let root = temp_root("preflight-links-on")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "# demo")?;
+        let mut fixture = HttpFixture::start(|_method, _path| HttpReply::code(200))?;
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            &format!(
+                r#"<section style="margin:0;"><p><a href="{}/doc">doc</a></p></section>"#,
+                fixture.base()
+            ),
+        )?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report =
+            preflight_article_with(&root, &article, &PreflightOptions { check_links: true })?;
+
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "links")
+            .expect("--links 必须多出 links 这一格");
+        assert_eq!(check.status, "pass", "{check:?}");
+        assert!(
+            check.message.contains("1 excluded"),
+            "回环要被算成排除而不是隐没：{check:?}"
+        );
+        assert!(
+            check.message.starts_with("0 link(s) probed, 1 excluded"),
+            "一条都没探就不能自称 probed：{check:?}"
+        );
+        assert!(
+            report.passed,
+            "外链探测不能翻转 passed：{:?}",
+            report.checks
+        );
+        assert!(
+            fixture.hits().is_empty(),
+            "生产默认排除回环，不该真的去拨本机端口：{:?}",
+            fixture.hits()
+        );
+
+        fixture.shutdown();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn link_checks_warn_but_never_fail_the_gate() -> Result<(), Box<dyn std::error::Error>> {
+        // 真发请求的三种失败形状：明确 404、连上不回包、端口没人听。它们都只能
+        // warn——passed 的算法是「没有任何 fail」，一次误报就能拦掉发布的话，用户
+        // 很快会开始忽略整个 preflight。
+        let root = temp_root("preflight-links-warn")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "# demo")?;
+        let mut fixture = HttpFixture::start(|_method, path| {
+            if path.ends_with("dead") {
+                HttpReply::code(404)
+            } else if path.ends_with("hang") {
+                HttpReply::hang()
+            } else {
+                HttpReply::code(200)
+            }
+        })?;
+        // 占一个端口再立刻放开，得到「本机无人监听」。
+        let refused = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.local_addr()?.port()
+        };
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            &format!(
+                concat!(
+                    r#"<section style="margin:0;"><p>"#,
+                    r#"<a href="{base}/dead">d</a> "#,
+                    r#"<a href="{base}/hang">h</a> "#,
+                    r#"<a href="http://127.0.0.1:{refused}/">r</a> "#,
+                    r#"<a href="{base}/ok">o</a>"#,
+                    r#"</p></section>"#,
+                ),
+                base = fixture.base(),
+                refused = refused
+            ),
+        )?;
+
+        let bundle = ArticleBundle::from_markdown(&article)?;
+        let mut checks = Vec::new();
+        push_link_checks(
+            &mut checks,
+            &bundle,
+            crate::linkcheck::LinkCheckOptions {
+                connect: Duration::from_millis(1500),
+                read: Duration::from_millis(700),
+                max_links: 10,
+                workers: 4,
+                // 夹具在回环上，不关掉默认排除就一条也探不到。
+                exclude_loopback: false,
+            },
+        );
+
+        assert_eq!(checks.len(), 1, "只该多出一格：{:?}", checks);
+        let check = &checks[0];
+        assert_eq!(check.id, "links");
+        assert_eq!(check.status, "warn", "{check:?}");
+        // 报的「probed」必须等于真发出去的请求数，不然这一行只是自称。
+        assert!(
+            check.message.starts_with("4 link(s) probed, 0 excluded"),
+            "{check:?}"
+        );
+        assert_eq!(
+            fixture.hits().len(),
+            3,
+            "只有夹具上的三条真被访问（另一条打在无人监听的端口上）：{check:?}"
+        );
+        assert!(check.message.contains("1 dead"), "{check:?}");
+        assert!(check.message.contains("1 timeout"), "{check:?}");
+        assert!(check.message.contains("1 unreachable"), "{check:?}");
+        assert!(check.message.contains("1 ok"), "{check:?}");
+        assert!(
+            check.message.contains("/dead [dead]"),
+            "要报出具体哪条链接：{check:?}"
+        );
+        // 没被上限挡过就不能在报告里出现「还有没探的」——`report.capped > 0` 改成
+        // `>= 0` 只会多出这一句垃圾，上面的 starts_with 拓不到它。
+        assert!(
+            !check.message.contains("more"),
+            "capped 为 0 时不该出现余量句：{check:?}"
+        );
+        // 与 passed 算法对齐：这一格永不进入 fail 集合。
+        assert!(checks.iter().all(|check| check.status != "fail"));
+
+        fixture.shutdown();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cap_notice_names_the_unprobed_remainder() -> Result<(), Box<dyn std::error::Error>> {
+        // 四条链接只许探两条：另两条必须被点名「没探」，而不是悄悄消失，也不能被写成
+        // unreachable（那会长得像「这链接死了」）。`capped > 0` 改成 `< 0` 就是让它永不出现。
+        let root = temp_root("preflight-links-cap")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(&article, "# demo")?;
+        let mut fixture = HttpFixture::start(|_method, _path| HttpReply::code(404))?;
+        create_file(
+            &root.join("Articles/drafts/demo.html"),
+            &format!(
+                concat!(
+                    r#"<section style="margin:0;"><p>"#,
+                    r#"<a href="{base}/d1">1</a> <a href="{base}/d2">2</a> "#,
+                    r#"<a href="{base}/d3">3</a> <a href="{base}/d4">4</a>"#,
+                    r#"</p></section>"#,
+                ),
+                base = fixture.base()
+            ),
+        )?;
+
+        let bundle = ArticleBundle::from_markdown(&article)?;
+        let mut checks = Vec::new();
+        push_link_checks(
+            &mut checks,
+            &bundle,
+            crate::linkcheck::LinkCheckOptions {
+                connect: Duration::from_millis(1500),
+                read: Duration::from_millis(700),
+                max_links: 2,
+                workers: 2,
+                exclude_loopback: false,
+            },
+        );
+
+        let check = &checks[0];
+        assert!(
+            check.message.contains("2 more not probed (cap 2)"),
+            "被上限挡掉的条数要写明：{check:?}"
+        );
+        assert!(
+            check.message.starts_with("2 link(s) probed, 0 excluded"),
+            "上限之外的一条都没探，probed 就只能算 2：{check:?}"
+        );
+        assert_eq!(
+            fixture.hits().len(),
+            2,
+            "max_links 限的是网络往返次数，不是链接条数：{:?}",
+            fixture.hits()
+        );
+
+        fixture.shutdown();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn suspect_list_keeps_five_and_says_the_remainder() -> Result<(), Box<dyn std::error::Error>> {
+        // 阈值两侧都要有断言：`problems.len() > 5` 改成 `>= 5` 只在「恰好 5 条」时露馅
+        // （多出一句 `+0 more`），改成 `== 5` 只在「6 条以上」时露馅（该报余量却不报）。
+        // 只测一个形状的门禁等于没有门禁。
+        for count in [5usize, 7] {
+            let root = temp_root(&format!("preflight-links-suspect-{count}"))?;
+            let article = root.join("Articles/drafts/demo.md");
+            create_file(&article, "# demo")?;
+            let mut fixture = HttpFixture::start(|_method, _path| HttpReply::code(404))?;
+            let anchors = (1..=count)
+                .map(|i| format!(r#"<a href="{}/d{}">{}</a>"#, fixture.base(), i, i))
+                .collect::<Vec<_>>()
+                .join(" ");
+            create_file(
+                &root.join("Articles/drafts/demo.html"),
+                &format!(r#"<section style="margin:0;"><p>{anchors}</p></section>"#),
+            )?;
+
+            let bundle = ArticleBundle::from_markdown(&article)?;
+            let mut checks = Vec::new();
+            push_link_checks(
+                &mut checks,
+                &bundle,
+                crate::linkcheck::LinkCheckOptions {
+                    connect: Duration::from_millis(1500),
+                    read: Duration::from_millis(700),
+                    max_links: 20,
+                    workers: 4,
+                    exclude_loopback: false,
+                },
+            );
+
+            let check = &checks[0];
+            assert_eq!(check.status, "warn", "{check:?}");
+            assert_eq!(
+                check.message.matches("[dead]").count(),
+                5.min(count),
+                "suspect 最多列 5 条，剩下的折算成余量：{check:?}"
+            );
+            if count > 5 {
+                assert!(
+                    check.message.contains(&format!("; +{} more", count - 5)),
+                    "{count} 条问题要报出未列出的余量：{check:?}"
+                );
+            } else {
+                // capped 为 0、条数不超上限，整行不该出现任何「more」。
+                assert!(
+                    !check.message.contains("more"),
+                    "恰好 5 条时不该凭空多出余量句：{check:?}"
+                );
+            }
+
+            fixture.shutdown();
+            std::fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 }

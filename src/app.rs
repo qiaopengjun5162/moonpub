@@ -24,7 +24,7 @@ use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
 use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
-use crate::preflight::{PreflightReport, preflight_article};
+use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
 use crate::protocol::{
     DoctorReport, check_json, doctor_json, doctor_text, evidence_status_json, evidence_status_text,
     layout_audit_json, layout_recipes_json, layout_recipes_text, preflight_json, preflight_text,
@@ -130,8 +130,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 check_article(&options.articles, article)
             }
         }
-        Command::Preflight { article, strict } => {
-            let report = preflight_article(&options.articles, article)?;
+        Command::Preflight {
+            article,
+            strict,
+            links,
+        } => {
+            let report = preflight_article_with(
+                &options.articles,
+                article,
+                &PreflightOptions {
+                    check_links: *links,
+                },
+            )?;
             if *strict {
                 ensure_preflight_passed(&report)?;
             }
@@ -1883,6 +1893,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1911,6 +1922,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,
@@ -1938,6 +1950,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1965,6 +1978,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,

@@ -105,7 +105,7 @@ topic and rejects any extra argument.
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       Generate <slug>.html and <slug>.draft.json
 moonpub check <article.md>            Check that a bundle has md / html / draft.json
-moonpub preflight <article.md> [--strict]
+moonpub preflight <article.md> [--strict] [--links]
                                       Read-only publish gate: bundle, layout audit, next action
 moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
                                       that were pushed but never marked published
@@ -236,7 +236,8 @@ Behavior notes:
   is an `invalid_theme_name` error on both `render` and `check --json`; it never
   silently degrades to the `default` theme. `check --json` will not report
   `publishable: true` for an invalid theme.
-- `preflight` never calls the WeChat API and never opens Chrome. It checks the
+- `preflight` never calls the WeChat API and never opens Chrome, and without
+  `--links` it makes **no outbound request at all**. It checks the
   Markdown / HTML / `draft.json` bundle, runs `layout-audit` when HTML exists,
   compares the HTML against its `<slug>.render.json` record (written by `render`:
   blake3 of the Markdown, blake3 of the HTML, and the moonpub version that wrote
@@ -251,6 +252,20 @@ Behavior notes:
   and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
   comment is not a violation, so failing the gate on wording would drown real
   problems in noise.
+- `preflight --links` additionally probes the outbound `http(s)` links found in
+  the rendered HTML. Each link gets a `HEAD`, falling back to `GET` only when the
+  server rejects the method (`400 / 405 / 501`); a `404` is an answer, not a
+  misunderstanding, so it is not retried. Results are split into
+  `ok / dead(code) / timeout / unreachable / excluded` rather than one boolean,
+  because "the server said 404" and "my machine could not connect" call for
+  different fixes. `x.com`, `twitter.com`, `t.co` and loopback hosts are skipped
+  without being contacted: the first three answer scripted requests with JS
+  challenge pages, so probing them manufactures fake dead links. At most 50 links
+  are probed per article and the skipped count is reported, so a long article
+  cannot turn `preflight` into a command that never finishes. This check **only
+  ever warns** — reachability depends on the peer's rate limiting and your own
+  egress, and a gate that cries wolf gets ignored whole. Findings keep document
+  order, so the report lines up with the article.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining

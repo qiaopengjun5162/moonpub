@@ -218,13 +218,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "preflight",
         group: Group::Render,
-        usage: "preflight <article.md> [--strict]",
+        usage: "preflight <article.md> [--strict] [--links]",
         summary: "Read-only publish gate: bundle, layout audit, next action",
         notes: &[
-            "Does not call the WeChat API and does not open a browser.",
+            "Without --links it stays offline: no WeChat API, no browser, no outbound request.",
             "By default the report always exits 0; read `passed` from the output.",
             "--strict exits non-zero when any check fails, for shell/CI chaining.",
             "copy_risk scans title, digest and body for ad-law and platform wording risks; it only warns.",
+            "--links probes outbound http(s) links from the rendered HTML (HEAD, GET fallback); warn only, never fails the gate.",
+            "--links skips x.com / twitter.com / t.co and loopback hosts, which answer scripted requests with challenge pages.",
         ],
     },
     CommandSpec {
