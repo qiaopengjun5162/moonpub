@@ -48,6 +48,14 @@ moonpub wechat-checklist
 - 想先把照片整理成草稿，而不是直接丢到相册深处
 - 想先确认记录方式，再决定是否继续推进到公众号
 
+### 路径 D：你有一篇写好的文章，想同时到几个平台
+
+适合你，如果你：
+
+- 文章已经写完，不想为每个平台重做一遍图
+- 接受「一条命令一个平台」，但要求每条都短、可复制
+- 愿意只在最后一步（发布前）做一次人工确认
+
 ---
 
 ## 路径 A：已有文章 → 本地预览 → 微信草稿
@@ -267,6 +275,56 @@ moonpub --articles "<Obsidian 路径>" intake photos photos/day1 --analyze-image
 
 ---
 
+## 路径 D：一篇文章 → 公众号 / 小红书 / B 站
+
+这条路径的目标只有一个：**输入是同一篇文章，每个平台各一条命令，中间不出现手工排版**。
+它和 A/B/C 的区别不在渲染，而在「图从哪来」——路径 D 的图是文章自己的文字排出来的，
+不需要拍照、不需要设计工具、不需要调 API 生图。
+
+```bash
+# 0）先把文章本身准备好（和路径 A 一样）
+moonpub render article.md
+
+# 1）公众号：一条命令到手机预览
+moonpub ship article.md --style literary
+
+# 2）竖版卡片：文章 -> <slug>.cards/NN.png（1080×1440，01 是封面）
+moonpub cards article.md --png
+
+# 3）小红书：卡片目录当图源，产出合规包（本地，不登录不上传）
+moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md --tags '写作|工具'
+
+# 4）小红书：真发（默认只预检，加 --execute 才发）
+moonpub xhs-publish <pkg> --note note-01 --execute --headed
+
+# 5）B 站图文动态：复用同一批卡片（默认 dry-run，--execute 才真发）
+moonpub bili images --text "<正文>" --image <slug>.cards/01.png --image <slug>.cards/02.png --execute
+```
+
+> 前提：文章路径按 **Articles 根目录**解析（`resolve_config` 从当前目录向上找 `moonpub.toml`）。
+> 在仓库的其他目录里跑，就把根目录显式指出来：`moonpub --articles . cards article.md --png`，
+> 否则报错里的绝对路径会指向另一个工作区，看着像「文件不存在」，其实是「找错了根」。
+
+### 这条路上仍然要人做的三件事
+
+不是流程没自动化好，是这三件本来就不该交给程序：
+
+- **选与改文案**：`cards` 出的 `publish-copy.md` 是候选标题、正文和标签，需要你挑一个或改掉。
+- **看图**：卡片是文字排版，越界和贴边是像素问题，程序只能启发式判断（`cover-safe-zone` 同理）。
+- **禁词判断**：包变红时命令会打出命中的词。如果那是文章主题里的产品名（比如讲公众号工具必然出现「微信」），
+  加 `--allow-terms <词>` 重打包；如果是「扫码」「加我」这类导流话术，就改掉文案，不要豁免。
+
+### 已验证与未验证（别把前者当后者）
+
+- 已实测（macOS，2026-12-14）：第 2 步真出 4 张 1080×1440 PNG 与 `manifest.json`；
+  第 3 步从卡片目录打包，禁词命中会打印原因，加 `--allow-terms` 后 `overall_passed: true` 且豁免写进包内留痕。
+- 已实测（更早，见 `docs/XHS_PUBLISH_ZH.md`）：**照片**合规包真发到小红书并落库。
+- 未实测：**卡片**合规包端到端真发到小红书。目前只验到 `plan_package` 门禁放行；
+  发布端的图文控件与照片包共用，但卡片图里的文字是否触发平台审核，只能真发一次才知道。
+- 未实测：B 站图文动态吃 `cards` 产出的 PNG。`bili images` 本身真发过，输入换成卡片图没跑过完整一轮。
+
+---
+
 ## 当前最推荐的第一次体验顺序
 
 如果你是第一次接触 MoonPub，建议按这个顺序：
@@ -276,6 +334,7 @@ moonpub --articles "<Obsidian 路径>" intake photos photos/day1 --analyze-image
 3. 再试一次飞书路径，确认你接受“素材 → 草稿 → 预览 → 推送”这个节奏
 4. 如果你有生活照片素材，再试一次照片路径
 5. 最后再进入真实公众号发布
+6. 同一条文章想再铺一个平台时走路径 D，别重做图
 
 原因很简单：
 

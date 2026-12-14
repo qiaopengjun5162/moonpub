@@ -460,6 +460,7 @@ pub enum Command {
     },
     Cards {
         article: PathBuf,
+        png: bool,
     },
     Fetch {
         url: String,
@@ -582,17 +583,22 @@ pub enum Command {
     },
     /// 把照片文章归档打成小红书合规包：本地操作，不登录不发布。
     /// 输出格式与 xhs-publish 配套；日期事实/标签/格式守卫在打包期强制。
+    /// `--cards <目录>` 把图源换成 `moonpub cards --png` 的卡片目录。
     XhsPackage {
         src: PathBuf,
         out: PathBuf,
         article: Option<String>,
         titles: Option<String>,
-        title_base: String,
+        title_base: Option<String>,
         copy_file: Option<String>,
         tags: Option<String>,
         fit: String,
         max_images: usize,
         bg: String,
+        cards: Option<PathBuf>,
+        /// 语境类禁词的豁免表（`|` 分隔）。只影响本包，命中会写进
+        /// `compliance.json.allowed_terms`；隐私/联系方式类词会被打包器直接拒。
+        allow_terms: Option<String>,
     },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
@@ -1144,9 +1150,18 @@ fn parse_command(
             Command::Humanize { article }
         }
         "cards" => {
-            let article = path_arg(rest, 1, "cards <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Cards { article }
+            let (article, flags) = path_and_flags(rest, "cards <article.md> [--png]")?;
+            let mut png = false;
+            for flag in &flags {
+                match flag.as_str() {
+                    "--png" => png = true,
+                    v if v.starts_with('-') => {
+                        return Err(AppError::UnknownOption(v.to_owned()));
+                    }
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::Cards { article, png }
         }
         "login" => {
             reject_unexpected(&rest[1..], &["--temporary-profile"])?;
@@ -1437,7 +1452,7 @@ fn parse_command(
         "xhs-package" => {
             let (src, tokens) = path_and_flags_with_values(
                 rest,
-                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb]",
+                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]",
                 &[
                     "--out",
                     "--article",
@@ -1448,17 +1463,21 @@ fn parse_command(
                     "--fit",
                     "--max-images",
                     "--bg",
+                    "--cards",
+                    "--allow-terms",
                 ],
             )?;
             let mut out = None;
             let mut article = None;
             let mut titles = None;
-            let mut title_base = "照片".to_owned();
+            let mut title_base = None;
             let mut copy_file = None;
             let mut tags = None;
             let mut fit = "keep".to_owned();
             let mut max_images = "18".to_owned();
             let mut bg = "#1e4d42".to_owned();
+            let mut cards = None;
+            let mut allow_terms = None;
             let mut extra = tokens.into_iter();
             while let Some(flag) = extra.next() {
                 match flag.as_str() {
@@ -1470,12 +1489,26 @@ fn parse_command(
                     }
                     "--article" => article = Some(flag_value(&mut extra, "--article")?),
                     "--titles" => titles = Some(flag_value(&mut extra, "--titles")?),
-                    "--title-base" => title_base = flag_value(&mut extra, "--title-base")?,
+                    "--title-base" => title_base = Some(flag_value(&mut extra, "--title-base")?),
                     "--copy-file" => copy_file = Some(flag_value(&mut extra, "--copy-file")?),
                     "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
                     "--fit" => fit = flag_value(&mut extra, "--fit")?,
                     "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
                     "--bg" => bg = flag_value(&mut extra, "--bg")?,
+                    "--cards" => {
+                        if cards.is_some() {
+                            return Err(AppError::UnknownOption("--cards (repeated)".to_owned()));
+                        }
+                        cards = Some(PathBuf::from(flag_value(&mut extra, "--cards")?));
+                    }
+                    "--allow-terms" => {
+                        if allow_terms.is_some() {
+                            return Err(AppError::UnknownOption(
+                                "--allow-terms (repeated)".to_owned(),
+                            ));
+                        }
+                        allow_terms = Some(flag_value(&mut extra, "--allow-terms")?);
+                    }
                     v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
                     v => return Err(AppError::UnknownCommand(v.to_owned())),
                 }
@@ -1495,6 +1528,8 @@ fn parse_command(
                 fit,
                 max_images,
                 bg,
+                cards,
+                allow_terms,
             }
         }
         "xhs-publish" => {
@@ -2485,12 +2520,14 @@ mod tests {
                 out: PathBuf::from("pkg"),
                 article: None,
                 titles: None,
-                title_base: "照片".to_owned(),
+                title_base: None,
                 copy_file: None,
                 tags: None,
                 fit: "keep".to_owned(),
                 max_images: 18,
                 bg: "#1e4d42".to_owned(),
+                cards: None,
+                allow_terms: None,
             }
         );
         Ok(())
@@ -2517,12 +2554,18 @@ mod tests {
             "9".to_owned(),
             "--bg".to_owned(),
             "#ffffff".to_owned(),
+            "--cards".to_owned(),
+            "demo.cards".to_owned(),
+            "--allow-terms".to_owned(),
+            "微信|公众号".to_owned(),
         ])?;
         let Command::XhsPackage {
             fit,
             max_images,
             tags,
             titles,
+            cards,
+            allow_terms,
             ..
         } = opts.command
         else {
@@ -2532,7 +2575,54 @@ mod tests {
         assert_eq!(max_images, 9);
         assert_eq!(tags.as_deref(), Some("夜拍|星空"));
         assert_eq!(titles.as_deref(), Some("云隙银河|第二篇"));
+        assert_eq!(cards, Some(PathBuf::from("demo.cards")));
+        assert_eq!(allow_terms.as_deref(), Some("微信|公众号"));
         Ok(())
+    }
+
+    #[test]
+    fn xhs_package_cards_flag_works_before_and_after_the_path() {
+        // `--cards` 是带值 flag：位置参数前后都必须能读，而且不能吃掉文章路径。
+        for (argv, want_cards) in [
+            (
+                vec![
+                    "xhs-package".to_owned(),
+                    "ready".to_owned(),
+                    "--out".to_owned(),
+                    "pkg".to_owned(),
+                    "--cards".to_owned(),
+                    "ready/demo.cards".to_owned(),
+                ],
+                "ready/demo.cards",
+            ),
+            (
+                vec![
+                    "xhs-package".to_owned(),
+                    "--cards".to_owned(),
+                    "demo.cards".to_owned(),
+                    "--out".to_owned(),
+                    "pkg".to_owned(),
+                    "ready".to_owned(),
+                ],
+                "demo.cards",
+            ),
+        ] {
+            let opts = Options::parse(argv.clone()).unwrap();
+            let Command::XhsPackage { src, cards, .. } = opts.command else {
+                panic!("expected XhsPackage");
+            };
+            assert_eq!(src, PathBuf::from("ready"), "{argv:?}");
+            assert_eq!(cards, Some(PathBuf::from(want_cards)), "{argv:?}");
+        }
+        let err = Options::parse([
+            "xhs-package".to_owned(),
+            "ready".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--cards".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("cards"), "{err:?}");
     }
 
     #[test]
@@ -2731,9 +2821,58 @@ mod tests {
         "check",
         "mark-ready",
         "humanize",
-        "cards",
         "mark-published",
     ];
+
+    /// `cards` 带一个 `--png`，不再属于上面的零 flag 名单，但它必须守住同一条底线：
+    /// 前导开关绝不能被当成文章路径（`mark-ready --bogus` 曾经退 0 并写脏 status.jsonl）。
+    #[test]
+    fn cards_keeps_a_leading_switch_from_becoming_the_article_path() {
+        let err = Options::parse(["cards".to_owned(), "--bogus".to_owned()])
+            .expect_err("a leading switch must not become the article path");
+        // 没有位置参数时先报用法缺失，usage 串里带着 `[--png]`，比 unknown option 更可行动。
+        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+
+        let err = Options::parse([
+            "cards".to_owned(),
+            "--bogus".to_owned(),
+            "demo.md".to_owned(),
+        ])
+        .expect_err("stray flag must not be silently ignored");
+        assert!(
+            matches!(err, AppError::UnknownOption(ref flag) if flag == "--bogus"),
+            "{err:?}"
+        );
+
+        let err = Options::parse([
+            "cards".to_owned(),
+            "demo.md".to_owned(),
+            "extra.md".to_owned(),
+        ])
+        .expect_err("a second positional must not be silently ignored");
+        assert!(
+            matches!(err, AppError::UnknownCommand(ref v) if v == "extra.md"),
+            "{err:?}"
+        );
+
+        // --png 前后放置都要等价。
+        for argv in [
+            vec!["cards".to_owned(), "demo.md".to_owned(), "--png".to_owned()],
+            vec!["cards".to_owned(), "--png".to_owned(), "demo.md".to_owned()],
+        ] {
+            let opts = Options::parse(argv.clone()).unwrap();
+            let Command::Cards { article, png } = opts.command else {
+                panic!("expected Cards");
+            };
+            assert_eq!(article, PathBuf::from("demo.md"), "{argv:?}");
+            assert!(png, "{argv:?}");
+        }
+        let opts = Options::parse(["cards".to_owned(), "demo.md".to_owned()]).unwrap();
+        let Command::Cards { png, .. } = opts.command else {
+            panic!("expected Cards");
+        };
+        assert!(!png, "--png must default off");
+    }
 
     #[test]
     fn zero_flag_positional_commands_reject_stray_flags() {
@@ -4840,11 +4979,50 @@ mod tests {
     #[test]
     fn parses_cards_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["cards".to_owned(), "ready/post.md".to_owned()])?;
-        let Command::Cards { article } = options.command else {
+        let Command::Cards { article, png } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
+        assert!(!png, "默认只出计划，不截图");
         Ok(())
+    }
+
+    /// `--png` 在路径前还是后都必须生效：项目已统一允许 flag 前置，
+    /// 只认后缀位置的写法会让 `cards --png a.md` 报「unknown command」。
+    #[test]
+    fn cards_png_flag_works_before_and_after_the_path() -> Result<(), Box<dyn std::error::Error>> {
+        for argv in [
+            [
+                "cards".to_owned(),
+                "ready/post.md".to_owned(),
+                "--png".to_owned(),
+            ],
+            [
+                "cards".to_owned(),
+                "--png".to_owned(),
+                "ready/post.md".to_owned(),
+            ],
+        ] {
+            let options = Options::parse(argv.clone())?;
+            let Command::Cards { article, png } = options.command else {
+                panic!("expected Cards: {argv:?}");
+            };
+            assert_eq!(article, PathBuf::from("ready/post.md"), "{argv:?}");
+            assert!(png, "--png 必须被认出来: {argv:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cards_rejects_an_unknown_flag() {
+        // 拼错的 flag 不能当路径吞掉。
+        let err = Options::parse([
+            "cards".to_owned(),
+            "ready/post.md".to_owned(),
+            "--pngg".to_owned(),
+        ])
+        .expect_err("--pngg 应该报错");
+        assert!(format!("{err}").contains("--pngg"), "{err}");
     }
 
     #[test]
@@ -4854,10 +5032,11 @@ mod tests {
             "ready/post.md".to_owned(),
             "--json".to_owned(),
         ])?;
-        let Command::Cards { article } = options.command else {
+        let Command::Cards { article, png } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
+        assert!(!png);
         assert!(options.json);
         Ok(())
     }

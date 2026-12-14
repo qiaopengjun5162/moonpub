@@ -432,13 +432,16 @@ pub(crate) fn render_posted(data: &Value) -> String {
     match dyn_id {
         Some(id) => {
             out.push_str(&format!("dynamic id: {id}\n"));
-            // 形状实测过（2026-12-13）：带浏览器 UA 请求 `t.bilibili.com/<id>` 回 200、
-            // 标题「动态-哔哩哔哩」；不带 UA 会被判 404，而 `www.bilibili.com/opus/<id>`
-            // 对同一个 id 回「出错啦」——所以不要按搜索结果换形状。
-            //
-            // 但这条路径回的是前端壳页面、**不校验 id 是否存在**，因此它证明不了动态
-            // 真的建出来了；那只能在 App / 网页里拿 dynamic id 打开看。
+            // 这条链接只能当入口，不能当验证（2026-12-14 对照矩阵，见
+            // `writing/assets/2026-12-14-bili-link-01-probe-matrix.sh`）：带浏览器 UA 时真实 dyn_id 与一个编造的
+            // 19 位 id 都回 `200 / 3523B / 「动态-哔哩哔哩」`，逐字节相同——它是前端
+            // 壳页面，不校验 id 存不存在。不带 UA 则回 `200 / 「验证码_哔哩哔哩」`
+            // 的风控页，**状态码在这条路径上完全不携带信息**。
             out.push_str(&format!("url: https://t.bilibili.com/{id}\n"));
+            // 唯一区分得开的是 opus + 浏览器 UA：真实 dyn_id 回 200 且标题带作者名
+            // （「寻月隐君的动态 - 哔哩哔哩」），编造 id 回 404「出错啦」。所以判定要
+            // 看标题，别只看状态码；也只在带 UA 时成立（不带 UA 两种 id 都回 200 风控页）。
+            out.push_str(&format!("verify: https://www.bilibili.com/opus/{id}\n"));
         }
         None => out.push_str("dynamic id: (not returned)\n"),
     }
@@ -869,6 +872,7 @@ mod tests {
         let text = render_posted(&serde_json::json!({ "dyn_type": 2 }));
         assert!(text.contains("(not returned)"), "{text}");
         assert!(!text.contains("t.bilibili.com"), "{text}");
+        assert!(!text.contains("/opus/"), "{text}");
     }
 
     /// 扩展名骗人必须拦：声明 `.jpg` 却塞 PNG 字节，B 站要么拒、要么存下一张坏图。
@@ -1031,5 +1035,25 @@ mod tests {
 
         assert!(text.contains("(not returned)"), "{text}");
         assert!(!text.contains("t.bilibili.com"), "{text}");
+        assert!(!text.contains("/opus/"), "{text}");
+    }
+
+    /// 真发之后要能核实，而 `t.bilibili.com` 那行核实不了——壳页面对编造 id 也回 200。
+    ///
+    /// 2026-12-14 对照矩阵（`writing/assets/2026-12-14-bili-link-01-probe-matrix.sh`）：带浏览器 UA 时真实 dyn_id 在
+    /// `www.bilibili.com/opus/<id>` 回 200 且标题带作者名，编造 id 回 404「出错啦」；
+    /// 同一天 `t.bilibili.com` 对两种 id 回逐字节相同的壳页面。只有 opus 区分得开。
+    #[test]
+    fn posted_output_adds_the_discriminating_opus_link() {
+        let text = render_posted(&serde_json::json!({ "dyn_id_str": "1281542344802304017" }));
+        assert!(text.contains("dynamic id: 1281542344802304017"), "{text}");
+        assert!(
+            text.contains("url: https://t.bilibili.com/1281542344802304017"),
+            "壳页面链接仍可作为入口保留: {text}"
+        );
+        assert!(
+            text.contains("verify: https://www.bilibili.com/opus/1281542344802304017"),
+            "必须给出能区分真实与编造的 opus 链接: {text}"
+        );
     }
 }

@@ -43,6 +43,7 @@ pub mod system;
 
 mod ai_flavor;
 mod bili;
+mod card_html;
 mod cards;
 mod cdp;
 mod copy_risk;

@@ -108,7 +108,9 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       把所有封面风格渲成一张样张总览图
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       检查封面在公众号三种裁切下是否切掉内容
-moonpub cards <article.md>            把文章拆成小红书式竖版卡片
+moonpub cards <article.md> [--png]   把文章拆成小红书式竖版卡片；
+                                      默认只出 card-plan + publish-copy，
+                                      --png 用本机 Chrome 截 1080×1440 出 <slug>.cards/
 moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       按拍摄时间分组；图注只写事实，附素材来源清单
 ```
@@ -116,8 +118,9 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
-moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
+                                      --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
@@ -136,6 +139,18 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   用 CDP 读响应体。`--limit N` 是篇数不是页数（页面每次请求 10 篇）；读到够数
   或连续两次滚动没等到新页就收手。单篇深度指标（曝光、封面点击率、小时曲线）
   在另一个签名接口里，页面入口没验出来，所以本命令不提供。
+
+- 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
+  `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
+  不让程序替人编事实：① 图源顺序以 `manifest.json` 的 `index` 为准，不再按文件名重排
+  （01 就是封面）；② 卡片没有快门时间，日期事实源改成 `--article` 指向的文章正文，
+  所以 `--cards` 必须同时给 `--article`，否则正文里出现任何日期都会被拒；③ 小标题取自
+  文章 H2，标题基底取自 manifest 的 `title`，不再叫「照片」也不写「文件时间」。
+- 禁词扫描是子串匹配，分不清「微信官方编辑器」这个产品名和「加微信」这句导流。
+  包因此变红时，命令会直接打出命中的词和 `--allow-terms <词>` 的建议，不用再去翻
+  `checks.json` 反推。豁免只对当次打包生效，会原样写进 `compliance.json.allowed_terms`
+  和每篇 `checks.json`；电话、坐标、GPS、真实地名这类不属于语境判断，给 `--allow-terms`
+  也一律拒绝。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完

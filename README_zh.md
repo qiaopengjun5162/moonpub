@@ -673,9 +673,9 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub layout-recipes` | 列出排版配方和推荐主题 |
 | `moonpub preview` | 浏览器打开本地 HTML 预览 |
 | `moonpub cover` | 从 frontmatter 生成封面 |
-| `moonpub cards` | 拆成小红书式竖版卡片 |
+| `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
-| `moonpub xhs-package` | 本地把照片归档打成小红书合规包（图片统一转 jpg、日期/标签硬守卫，不登录不上传） |
+| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、语境类禁词可用 `--allow-terms` 豁免并留痕，不登录不上传） |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 
