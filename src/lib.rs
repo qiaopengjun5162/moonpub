@@ -52,6 +52,7 @@ mod cdp;
 mod channels;
 mod channels_image_post;
 mod channels_package;
+mod channels_publish;
 mod copy_risk;
 mod cover;
 mod fetch;

@@ -443,6 +443,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-publish",
+        group: Group::Publish,
+        usage: "channels-publish --probe [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels publish-page DOM probe; fills/clicks/publishes nothing",
+        notes: &[
+            "STEP 1 of the channels publish workflow: scans the post/create page for real upload/title/description/cover/button selectors.",
+            "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
+            "--probe only; auto-fill and publish are NOT implemented. Run --headed once to scan the QR, then rerun.",
+            "Video accounts have no public write API; any auto-publish breaches Terms 4.3 and risks the whole WeChat account.",
+        ],
+    },
+    CommandSpec {
         name: "push",
         group: Group::Publish,
         usage: "push <article.md> [--render] [--temporary-profile]",
@@ -1132,13 +1144,14 @@ mod tests {
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
         // (2026-12-14) to 84, `channels-package` (2026-12-14) to 85,
-        // `channels-image-post` (2026-12-14) to 86, and `kuaishou-package`
-        // (2026-12-14) to 87 — seven lines past a strict 80-row terminal.
+        // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
+        // (2026-12-14) to 87, and `channels-publish` (2026-12-14) to 88 —
+        // eight lines past a strict 80-row terminal.
         // The guard is here to catch accidental duplication or runaway prose,
         // not to freeze the command set; bump it again only for a real
         // command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 87, "overview grew to {lines} lines");
+        assert!(lines <= 88, "overview grew to {lines} lines");
     }
 
     #[test]

@@ -480,6 +480,11 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 视频号发表页只读探测：量出上传框/标题/描述/封面/按钮的 DOM 命中，不填不点不发。
+    ChannelsPublishProbe {
+        headed: bool,
+        temporary_profile: bool,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -698,6 +703,7 @@ impl Command {
                 | Self::LayoutAudit { .. }
                 | Self::WechatHealth { .. }
                 | Self::ChannelsHealth { .. }
+                | Self::ChannelsPublishProbe { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -1222,6 +1228,33 @@ fn parse_command(
         "channels-doctor" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::ChannelsHealth {
+                headed,
+                temporary_profile,
+            }
+        }
+        "channels-publish" => {
+            // 第一步只支持 --probe（只读探测）。任何自动填写/点击尚未实现，
+            // 不接受 --execute 等参数，避免误以为能真发。
+            let mut headed = false;
+            let mut temporary_profile = false;
+            let mut probe = false;
+            for flag in &rest[1..] {
+                match flag.as_str() {
+                    "--headed" => headed = true,
+                    "--temporary-profile" => temporary_profile = true,
+                    "--probe" => probe = true,
+                    v if v.starts_with('-') => {
+                        return Err(AppError::UnknownOption(v.to_owned()));
+                    }
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            if !probe {
+                return Err(AppError::MissingValue(
+                    "channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现",
+                ));
+            }
+            Command::ChannelsPublishProbe {
                 headed,
                 temporary_profile,
             }
@@ -1894,6 +1927,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "layout-audit",
     "wechat-health",
     "channels-doctor",
+    "channels-publish",
     "channels-package",
     "channels-image-post",
     "capabilities",
@@ -5471,6 +5505,33 @@ mod tests {
                 temporary_profile: true,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn channels_publish_requires_probe_flag() {
+        // 自动发布尚未实现，缺 --probe 必须拒绝，避免误以为能真发。
+        assert!(Options::parse(["channels-publish".to_owned()]).is_err());
+        assert!(Options::parse(["channels-publish".to_owned(), "--execute".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parses_channels_publish_probe_with_browser_flags() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "--probe".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublishProbe {
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        assert!(options.command.has_structured_json_output());
         Ok(())
     }
 
