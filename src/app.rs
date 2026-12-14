@@ -802,6 +802,31 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ))
             }
         }
+        Command::ChannelsPackage {
+            video,
+            out,
+            copy_file,
+            allow_terms,
+        } => {
+            let opts = crate::channels_package::ChannelsPackageOptions {
+                video: video.clone(),
+                out: out.clone(),
+                copy_file: copy_file.clone(),
+                allow_terms: allow_terms.clone(),
+            };
+            let compliance = crate::channels_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::channels_package::render_text(&compliance, out))
+            }
+        }
         Command::XhsPublish {
             package,
             note,
