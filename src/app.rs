@@ -854,6 +854,42 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(crate::channels_image_post::render_text(&compliance, out))
             }
         }
+        Command::KuaishouPackage {
+            src,
+            out,
+            title,
+            caption_file,
+            tags,
+            max_images,
+            ai_generated,
+        } => {
+            let opts = crate::kuaishou_package::KuaishouPackageOptions {
+                src: src.clone(),
+                out: out.clone(),
+                title: title.clone(),
+                caption_file: caption_file.clone(),
+                tags: tags.clone(),
+                max_images: *max_images,
+                ai_generated: *ai_generated,
+            };
+            let compliance = crate::kuaishou_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                    path: out.clone(),
+                    source: std::io::Error::other(e),
+                })
+            } else {
+                Ok(format!(
+                    "快手合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在快手 App 内人工上传，逐项终审后由你自己点发布。",
+                    out.display(),
+                    compliance["asset_count"],
+                    compliance["image_count"],
+                    compliance["video_count"],
+                    compliance["overall_passed"],
+                ))
+            }
+        }
         Command::XhsPublish {
             package,
             note,

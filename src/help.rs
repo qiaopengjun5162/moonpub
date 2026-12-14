@@ -372,6 +372,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "kuaishou-package",
+        group: Group::Publish,
+        usage: "kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        summary: "Build a Kuaishou compliance package from local assets (offline, human publishes)",
+        notes: &[
+            "Offline only: no login, no upload, no publish request of any kind. Writes manifest.json (publish_action is always \"none\"), caption.txt, checks.json, README.md and cleaned assets/.",
+            "Images are re-encoded to jpg with EXIF/GPS stripped; videos are copied byte-for-byte with SHA-256 recorded, never transcoded. Accepts jpg/jpeg/png/webp images and mp4/mov videos.",
+            "Hard gate: off-platform links, contact details and coordinate terms in the copy fail checks.json. Dates are only flagged for human review — this builder has no fact source and never judges them.",
+            "--title / --caption-file / --tags carry human or model written copy; the builder never invents dates, places or stories. --ai forces an AI-declaration reminder in the checklist, which Kuaishou requires.",
+            "The final publish stays with a human. Kuaishou's official publish API needs an enterprise entity plus offline permission from platform operations, so this package path is the compliant default.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -778,7 +791,7 @@ pub fn for_command_json(name: &str) -> Option<String> {
 }
 
 /// `moonpub --json help errors`: the same `error_codes[]` slice as the
-/// overview, without repeating all 50+ commands.
+/// overview, without repeating all 60+ commands.
 pub fn error_codes_json() -> String {
     let payload = ErrorCodesPage {
         schema_version: HELP_SCHEMA_VERSION,
@@ -1118,13 +1131,14 @@ mod tests {
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
-        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85, and
-        // `channels-image-post` (2026-12-14) to 86 — six lines past a strict
-        // 80-row terminal. The guard is here to catch accidental duplication
-        // or runaway prose, not to freeze the command set; bump it again only
-        // for a real command, and say which one.
+        // (2026-12-14) to 84, `channels-package` (2026-12-14) to 85,
+        // `channels-image-post` (2026-12-14) to 86, and `kuaishou-package`
+        // (2026-12-14) to 87 — seven lines past a strict 80-row terminal.
+        // The guard is here to catch accidental duplication or runaway prose,
+        // not to freeze the command set; bump it again only for a real
+        // command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 86, "overview grew to {lines} lines");
+        assert!(lines <= 87, "overview grew to {lines} lines");
     }
 
     #[test]

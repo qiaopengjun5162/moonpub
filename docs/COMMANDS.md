@@ -156,6 +156,19 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       collects / comments / shares, publish hours, title-length buckets
 ```
 
+### Kuaishou compliance package (offline)
+
+```
+moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]
+                                      Build a local Kuaishou package: manifest.json with
+                                      publish_action=none, caption.txt, checks.json, README.md
+                                      and cleaned assets/. No login, no upload, no publish.
+                                      Images -> jpg with EXIF/GPS stripped; videos copied with
+                                      SHA-256, never transcoded. --ai adds an AI-declaration
+                                      reminder. Off-platform links / contacts / coordinates
+                                      fail checks; dates are flagged for human review only.
+```
+
 Behavior notes:
 
 - `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
