@@ -170,18 +170,25 @@ const RULES: &[Rule] = &[
             "xhs_ledger",
             "xhs_package",
         ],
-        why: "B 站是独立平台适配层：登录态、wbi 签名和端点只该认识 http_client / error / 自己的子模块；一旦它看见微信或小红书的发布链，两条互不相干的链路就会一起漂",
+        why: "B 站是独立平台适配层：登录态、wbi 签名和端点只该认识 http_client / error / media_meta / 自己的子模块；一旦它看见微信或小红书的发布链，两条互不相干的链路就会一起漂",
     },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
 ///
 /// `theme` 是色卡、`html` 是标签片段、`json_util` 是字段读取、`url_util`
-/// 是 host 解析、`ai_brief` 是提示文本常量——五者都是「纯数据到纯数据」，
-/// 一旦开始 import 业务模块，就说明抽象位置放错了。`ai_brief` 进这张清单
-/// 是为了把「提示层不许发起网络、不许调 AI、不许生成图像」写成结构约束，
-/// 而不是只靠模块顶部那句注释。
-const LEAVES: &[&str] = &["theme", "html", "json_util", "url_util", "ai_brief"];
+/// 是 host 解析、`media_meta` 是图片字节的格式与元数据判据、`ai_brief` 是提示文本
+/// 常量——六者都是「纯数据到纯数据」，一旦开始 import 业务模块，就说明抽象位置放错了。
+/// `ai_brief` 进这张清单是为了把「提示层不许发起网络、不许调 AI、不许生成图像」写成
+/// 结构约束，而不是只靠模块顶部那句注释。
+const LEAVES: &[&str] = &[
+    "theme",
+    "html",
+    "json_util",
+    "url_util",
+    "media_meta",
+    "ai_brief",
+];
 
 /// 命令层：只许被同类依赖。
 const APP_LAYER: &[&str] = &[
@@ -443,6 +450,7 @@ fn the_scanner_actually_sees_dependencies() {
         "app->status",
         "protocol->theme",
         "bili->http_client",
+        "bili->media_meta",
     ] {
         assert!(
             edges.contains_key(known),

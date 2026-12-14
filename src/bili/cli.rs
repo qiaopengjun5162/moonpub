@@ -19,7 +19,9 @@ use crate::error::AppError;
 use super::auth::{BiliAccount, COOKIE_ENV};
 use super::client::BiliClient;
 use super::image_post::{self, PostImagesPlan};
+use super::login;
 use super::publish::{self, SubmitPlan};
+use super::subtitle;
 use super::{Risk, upload};
 
 /// 热门榜单页条数上限。
@@ -27,13 +29,43 @@ use super::{Risk, upload};
 /// B 站没有公开文档写死这个值；设上限是为了别让一条命令把分页当扫描用。
 const POPULAR_MAX_SIZE: u32 = 50;
 
+/// bvid 长度上限。B 站 bvid 目前恒为 12 位（`BV` + 10 位）。
+///
+/// 前缀检查拦得住 aid 和完整 URL（它们不以 `BV` 开头），拦不住的是「BV 号后面
+/// 还粘着东西」：`BV1mNkBzrEKM?spm_id_from=...`、`BV1mNkBzrEKM 标题` 都会一路发到
+/// 上游，再换回一句读不懂的接口错误。cobalt 的 `service-patterns.js` 给每个服务
+/// 都在模式匹配之外再卡一次长度上限（bilibili 那条是 `comId.length <= 12`），
+/// 就是同一个道理：形状对不对和长度对不对是两件事。
+///
+/// 留到 16 而不是钉死 12：B 站若加长 bvid，本地不该先于平台把用户拦下。
+const BVID_MAX_LEN: usize = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BiliCommand {
-    Search { keyword: String, page: u32 },
-    Popular { page: u32, size: u32 },
-    View { bvid: String },
+    Search {
+        keyword: String,
+        page: u32,
+    },
+    Popular {
+        page: u32,
+        size: u32,
+    },
+    View {
+        bvid: String,
+    },
+    /// 把平台已有的字幕变成带时间戳的 Markdown 文稿。
+    ///
+    /// 落在 [`Risk::PrivateRead`]：AI 字幕要登录后才会生成，不带登录态时绝大多数
+    /// 知识类视频会回一个空字幕轨。
+    Subtitle {
+        bvid: String,
+        page: u32,
+    },
     Whoami,
-    Stat { what: StatWhat },
+    Stat {
+        what: StatWhat,
+    },
+    Login,
     Submit(SubmitPlan),
     PostImages(PostImagesPlan),
 }
@@ -72,7 +104,8 @@ impl BiliCommand {
     pub(crate) fn risk(&self) -> Risk {
         match self {
             Self::Search { .. } | Self::Popular { .. } | Self::View { .. } => Risk::PublicRead,
-            Self::Whoami | Self::Stat { .. } => Risk::PrivateRead,
+            Self::Whoami | Self::Stat { .. } | Self::Subtitle { .. } => Risk::PrivateRead,
+            Self::Login => Risk::Session,
             Self::Submit(_) | Self::PostImages(_) => Risk::Mutating,
         }
     }
@@ -81,14 +114,16 @@ impl BiliCommand {
 pub(crate) fn parse_bili_command(args: &[String]) -> Result<BiliCommand, AppError> {
     let Some(sub) = args.first() else {
         return Err(AppError::MissingValue(
-            "bili <search|popular|view|whoami|stat|submit|images>",
+            "bili <login|search|popular|view|subtitle|whoami|stat|submit|images>",
         ));
     };
 
     match sub.as_str() {
+        "login" => parse_login(&args[1..]),
         "search" => parse_search(&args[1..]),
         "popular" => parse_popular(&args[1..]),
         "view" => parse_view(&args[1..]),
+        "subtitle" => parse_subtitle(&args[1..]),
         "whoami" => parse_whoami(&args[1..]),
         "stat" => parse_stat(&args[1..]),
         "submit" => parse_submit(&args[1..]),
@@ -229,19 +264,63 @@ fn parse_popular(args: &[String]) -> Result<BiliCommand, AppError> {
 
 fn parse_view(args: &[String]) -> Result<BiliCommand, AppError> {
     let tokens = split(args, &[], &[], &[])?;
-    let bvid = tokens.single_positional("bili view <bvid>")?;
+    Ok(BiliCommand::View {
+        bvid: require_bvid(&tokens, "bili view <bvid>")?,
+    })
+}
+
+/// 位置参数必须是一个形状合格的 bvid。
+///
+/// `view` 与 `subtitle` 共用：前缀检查拦得住 aid 和完整 URL，拦不住「BV 号后面还
+/// 粘着东西」，所以再卡一次长度上限（理由见 [`BVID_MAX_LEN`]）。抽出来是为了让两条
+/// 命令的拒绝文案永远一字不差——两处各写一份，迟早只有一处跟着 bvid 形状一起改。
+fn require_bvid(tokens: &Tokens, usage: &'static str) -> Result<String, AppError> {
+    let bvid = tokens.single_positional(usage)?;
     if !bvid.starts_with("BV") {
         return Err(AppError::UnknownCommand(format!(
             "{bvid} (expected a bvid like BV1xx411c7mD; aid lookup is not supported)"
         )));
     }
-    Ok(BiliCommand::View { bvid })
+    if bvid.len() > BVID_MAX_LEN {
+        return Err(AppError::UnknownCommand(format!(
+            "{bvid} (a bvid is 12 characters today, got {} — something is glued onto the id, e.g. a query string or a title)",
+            bvid.len()
+        )));
+    }
+    Ok(bvid)
+}
+
+fn parse_subtitle(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &["--page"], &[], &[])?;
+    // 数字开关先验，理由同 `parse_search`：`subtitle --page BV1x` 里 `BV1x` 是被
+    // `--page` 吃掉的 bvid，先验数字才会指向真正的原因。
+    let page = tokens.number("--page")?.unwrap_or(1);
+    if page == 0 {
+        return Err(AppError::InvalidNumber {
+            flag: "--page",
+            value: "0".to_owned(),
+        });
+    }
+    Ok(BiliCommand::Subtitle {
+        bvid: require_bvid(&tokens, "bili subtitle <bvid>")?,
+        page,
+    })
 }
 
 fn parse_whoami(args: &[String]) -> Result<BiliCommand, AppError> {
     let tokens = split(args, &[], &[], &[])?;
     tokens.no_positionals()?;
     Ok(BiliCommand::Whoami)
+}
+
+/// `bili login` 不吃任何参数：它开一个浏览器等人扫码，没东西可配。
+///
+/// 位置参数一律报错而不是忽略——`bili login 扫码` 里那个词不会被当成账号或路径，
+/// 但静默丢弃会让人以为它生效了。
+fn parse_login(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(args, &[], &[], &[])?;
+    tokens.no_positionals()?;
+    Ok(BiliCommand::Login)
 }
 
 fn parse_stat(args: &[String]) -> Result<BiliCommand, AppError> {
@@ -338,6 +417,35 @@ pub(crate) fn account_for(risk: Risk) -> Result<Option<BiliAccount>, AppError> {
     Ok(Some(BiliAccount::from_env()?))
 }
 
+/// 会改状态的能力必须显式 `--execute`：不带就是预演。
+///
+/// `run_submit` 与 `run_post_images` 共用这一条判据。写成 `risk.mutates() && !execute`
+/// 而不是直接 `!execute`：`mutates()` 是单一真源，将来多一个「不改状态但也该预演」的
+/// 命令时，这里不会悄悄把它变成必须 `--execute`。两处各写一份的话，迟早只有一处跟着改。
+///
+/// 变异测试实测这行的两个算子都存活过（`&&`→`||` 让 `--execute` 静默失效、永远预演；
+/// `!execute`→`execute` 让不带开关的预演变成真上传）——两条命令的解析测试只断言
+/// `plan.execute` 的值，没有一条断言护栏自己怎么判。
+fn is_dry_run(risk: Risk, execute: bool) -> bool {
+    risk.mutates() && !execute
+}
+
+/// `BILI_COOKIE` 有值且不是空白，才算环境里配了凭据。
+///
+/// 空白串不算：`export BILI_COOKIE=' '` 之后 `whoami` 该说「没配置」，而不是拿一个空
+/// cookie 去请求上游、再换回一句读不懂的接口错误。
+fn env_cookie_is_usable(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty())
+}
+
+/// 两个来源都没有时 `whoami` 一个请求都不发。
+///
+/// 没有凭据可发，发出去的只会是一次必然失败的调用，而那句失败原因（「账号未登录」）
+/// 会被读成「这个账号有问题」——其实是没配。
+fn has_no_credentials(from_env: bool, from_session: bool) -> bool {
+    !from_env && !from_session
+}
+
 pub(crate) fn run_bili(command: &BiliCommand) -> Result<String, AppError> {
     match command {
         BiliCommand::Search { keyword, page } => {
@@ -355,33 +463,55 @@ pub(crate) fn run_bili(command: &BiliCommand) -> Result<String, AppError> {
             let data = client.video_view(bvid)?;
             Ok(render_view(bvid, &data))
         }
+        BiliCommand::Subtitle { bvid, page } => run_subtitle(bvid, *page),
         BiliCommand::Whoami => run_whoami(),
         BiliCommand::Stat { what } => run_stat(*what),
+        BiliCommand::Login => run_login(),
         BiliCommand::Submit(plan) => run_submit(plan),
         BiliCommand::PostImages(plan) => run_post_images(plan),
     }
 }
 
+/// 字幕文稿本身就是产物：stdout 上不插任何诊断行。
+///
+/// 其余 bili 命令都以 `risk: ...` 开头，这条**故意不印**——文稿会被复制进笔记、
+/// 喂给别的命令或直接重定向成文件，第一行变成一句不相干的诊断，等于把「素材」和
+/// 「诊断」搅在一起。风险级别仍然由 [`BiliCommand::risk`] 决定要不要读凭据，输出里
+/// 没有那行不影响分级。
+fn run_subtitle(bvid: &str, page: u32) -> Result<String, AppError> {
+    let account = account_for(Risk::PrivateRead)?;
+    let mut client = BiliClient::new(account);
+    subtitle::fetch_markdown(&mut client, bvid, page)
+}
+
+fn run_login() -> Result<String, AppError> {
+    // 登录失败的原因（没 Chrome、超时、扫码没完成）都是浏览器自动化层面的，
+    // 不是 B 站接口返回的错误码，所以不走 `BiliApi`——后者会把 `code 0` 印给人看。
+    let message = login::login().map_err(|message| AppError::AutomationFailed { message })?;
+    Ok(format!("risk: {}\n{message}\n", Risk::Session.label()))
+}
+
 fn run_whoami() -> Result<String, AppError> {
-    let configured = std::env::var(COOKIE_ENV)
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty());
-    if !configured {
+    let from_env = env_cookie_is_usable(std::env::var(COOKIE_ENV).ok().as_deref());
+    let from_session = login::saved_session_header().is_some();
+    if has_no_credentials(from_env, from_session) {
         return Ok(format!(
-            "risk: {}\nnot configured: {COOKIE_ENV} is not set, so nothing was sent\n  export {COOKIE_ENV}='<the whole Cookie header from a logged-in bilibili.com tab>'\n",
+            "risk: {}\nnot configured: no {COOKIE_ENV} and no saved session, so nothing was sent\n  run `moonpub bili login` to scan a QR code in a dedicated Chrome profile\n  or export {COOKIE_ENV}='<the whole Cookie header from a logged-in bilibili.com tab>'\n",
             Risk::PrivateRead.label()
         ));
     }
 
-    // 凭据存在但坏了（缺 SESSDATA / bili_jct）必须报错，不能装没事。
-    let account = BiliAccount::from_env()?;
+    // 凭据存在但坏了（缺 SESSDATA / bili_jct）必须报错，不能装没事；
+    // `resolve` 也不会因为「另有一份好的登录态」就静默换账号。
+    let (account, source) = BiliAccount::resolve()?;
     let redacted = account.redacted();
     let mut client = BiliClient::new(Some(account));
     let logged_in = client.is_logged_in()?;
 
     Ok(format!(
-        "risk: {}\naccount: {redacted}\nlogged in: {logged_in}\n",
-        Risk::PrivateRead.label()
+        "risk: {}\naccount: {redacted}\nsource: {}\nlogged in: {logged_in}\n",
+        Risk::PrivateRead.label(),
+        source.label()
     ))
 }
 
@@ -405,8 +535,8 @@ fn run_stat(what: StatWhat) -> Result<String, AppError> {
 fn run_submit(plan: &SubmitPlan) -> Result<String, AppError> {
     // 校验在预演与执行之前：预演报同样的错，才不会让人先上传再回头改参数。
     publish::validate(plan)?;
-    // 会改状态的能力必须显式 --execute；`mutates()` 是这条护栏的单一真源。
-    if Risk::Mutating.mutates() && !plan.execute {
+    // 会改状态的能力必须显式 --execute；判据见 [`is_dry_run`]。
+    if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(publish::render_plan(plan));
     }
 
@@ -443,8 +573,8 @@ fn run_submit(plan: &SubmitPlan) -> Result<String, AppError> {
 fn run_post_images(plan: &PostImagesPlan) -> Result<String, AppError> {
     // 校验在预演与执行之前：预演报同样的错，才不会让人先传图再回头改参数。
     image_post::validate(plan)?;
-    // 会改状态的能力必须显式 --execute；`mutates()` 是这条护栏的单一真源。
-    if Risk::Mutating.mutates() && !plan.execute {
+    // 会改状态的能力必须显式 --execute；判据见 [`is_dry_run`]。
+    if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(image_post::render_plan(plan));
     }
 
@@ -626,10 +756,42 @@ mod tests {
             panic!("expected MissingValue, got {err:?}");
         };
         for sub in [
-            "search", "popular", "view", "whoami", "stat", "submit", "images",
+            "login", "search", "popular", "view", "subtitle", "whoami", "stat", "submit", "images",
         ] {
             assert!(hint.contains(sub), "hint omits {sub}: {hint}");
         }
+    }
+
+    /// `subtitle` 的 `--page` 与位置参数顺序无关，且页码必须是正整数。
+    #[test]
+    fn subtitle_parses_its_page_flag_in_any_position() {
+        for argv in [
+            vec!["subtitle", "BV1xx411c7mD", "--page", "3"],
+            vec!["subtitle", "--page", "3", "BV1xx411c7mD"],
+        ] {
+            assert_eq!(
+                parse_bili_command(&args(&argv)).expect("subtitle"),
+                BiliCommand::Subtitle {
+                    bvid: "BV1xx411c7mD".to_owned(),
+                    page: 3,
+                },
+                "argv={argv:?}"
+            );
+        }
+        assert_eq!(
+            parse_bili_command(&args(&["subtitle", "BV1xx411c7mD"])).expect("默认第 1 P"),
+            BiliCommand::Subtitle {
+                bvid: "BV1xx411c7mD".to_owned(),
+                page: 1,
+            }
+        );
+
+        let zero = parse_bili_command(&args(&["subtitle", "BV1xx411c7mD", "--page", "0"]))
+            .expect_err("第 0 P 不存在");
+        assert!(
+            matches!(&zero, AppError::InvalidNumber { flag, .. } if *flag == "--page"),
+            "got {zero:?}"
+        );
     }
 
     #[test]
@@ -723,6 +885,14 @@ mod tests {
             ]))
             .is_err()
         );
+
+        // 上限本身必须可用：卡的是「超过」而不是「达到」。
+        assert!(
+            parse_bili_command(&args(&["popular", "--size", &POPULAR_MAX_SIZE.to_string()]))
+                .is_ok(),
+            "size 恰为上限 {} 必须通过",
+            POPULAR_MAX_SIZE
+        );
     }
 
     /// 只收 bvid：aid 查不到就是查不到，别让人以为拼个数字也能用。
@@ -735,6 +905,38 @@ mod tests {
                 bvid: "BV1xx411c7mD".to_owned()
             }
         );
+    }
+
+    /// 以 `BV` 开头但超长的输入是「BV 号后面粘了东西」，不是 id。
+    ///
+    /// 前缀检查拦不住这一类：粘 `BV1mNkBzrEKM?spm_id_from=...` 或 `BV1mNkBzrEKM 标题`
+    /// 以前会一路发到上游，再换回一句读不懂的接口错误。上限留到 16 而不是钉死 12，
+    /// 所以今天的 12 位 bvid 不会被误伤。
+    #[test]
+    fn view_rejects_a_bvid_with_trailing_junk() {
+        for glued in [
+            "BV1mNkBzrEKM?spm_id_from=333.1007",
+            "BV1mNkBzrEKM 标题",
+            "BV1mNkBzrEKM/BV1mNkBzrEKM",
+        ] {
+            let err = parse_bili_command(&args(&["view", glued])).expect_err("glued id");
+            assert!(
+                matches!(&err, AppError::UnknownCommand(v) if v.contains("glued onto the id")),
+                "{glued} should be rejected, got {err:?}"
+            );
+        }
+        assert!(parse_bili_command(&args(&["view", "BV1mNkBzrEKM"])).is_ok());
+
+        // 恰好等于上限的 bvid 必须可用：上限留到 16 而不是钉死 12，就是为了不误伤将来
+        // 更长的 bvid 形状。两条命令共用 `require_bvid`，所以两处都要过。
+        let at_limit = format!("BV{}", "1".repeat(BVID_MAX_LEN - 2));
+        assert_eq!(at_limit.len(), BVID_MAX_LEN);
+        for sub in ["view", "subtitle"] {
+            assert!(
+                parse_bili_command(&args(&[sub, &at_limit])).is_ok(),
+                "{sub} {at_limit} 恰为上限，必须通过"
+            );
+        }
     }
 
     #[test]
@@ -827,6 +1029,14 @@ mod tests {
                 .risk(),
             Risk::PrivateRead
         );
+        let subtitle = parse_bili_command(&args(&["subtitle", "BV1xx411c7mD"]))
+            .expect("subtitle")
+            .risk();
+        assert_eq!(subtitle, Risk::PrivateRead);
+        assert!(
+            subtitle.requires_login(),
+            "AI 字幕要登录才生成，不带登录态多半拿到空字幕轨"
+        );
         assert_eq!(
             parse_bili_command(&args(&["submit", "--title", "t", "--file", "a.mp4"]))
                 .expect("submit")
@@ -839,6 +1049,21 @@ mod tests {
                 .risk(),
             Risk::Mutating
         );
+    }
+
+    /// `bili login` 必须落在 `Session` 档：不要求已有登录态（那正是它要造的），
+    /// 也不改平台状态。判错成 `PrivateRead` 的话，`account_for` 会先要一份
+    /// `BILI_COOKIE`，而没凭据正是要跑这条命令的原因——死锁在第一步。
+    #[test]
+    fn login_is_a_session_risk_and_takes_no_arguments() {
+        let command = parse_bili_command(&args(&["login"])).expect("login");
+        assert_eq!(command, BiliCommand::Login);
+        assert_eq!(command.risk(), Risk::Session);
+        assert!(!command.risk().requires_login());
+        assert!(!command.risk().mutates());
+
+        assert!(parse_bili_command(&args(&["login", "扫码"])).is_err());
+        assert!(parse_bili_command(&args(&["login", "--execute"])).is_err());
     }
 
     /// `--image` 可以重复，`--page` 不行：两者的区别必须在解析器里，
@@ -919,6 +1144,10 @@ mod tests {
         assert!(text.contains("BV1x"));
         assert!(text.contains("播放 42"));
         assert!(text.contains("public-read"), "{text}");
+        assert!(
+            !text.contains("not videos"),
+            "全是视频时不该有那句说明：{text}"
+        );
     }
 
     /// 「没搜到」和「接口形状变了」是两回事，不能都印成一句空结果。
@@ -988,5 +1217,74 @@ mod tests {
         assert!(text.contains("https://www.bilibili.com/video/BV1z"));
         assert!(text.contains("review queue"), "{text}");
         assert!(!text.contains("published successfully"), "{text}");
+    }
+
+    /// `--execute` 护栏的四个组合：预演与执行只差这一个布尔。
+    ///
+    /// 两个方向都危险：`&&`→`||` 让 `--execute` 静默失效（永远预演，人以为发出去了其实
+    /// 没有），`!execute`→`execute` 让不带开关的预演变成真上传。
+    #[test]
+    fn the_execute_guard_only_runs_when_both_halves_agree() {
+        assert!(is_dry_run(Risk::Mutating, false), "会改状态且没开关 → 预演");
+        assert!(
+            !is_dry_run(Risk::Mutating, true),
+            "会改状态且有开关 → 真执行"
+        );
+        assert!(
+            !is_dry_run(Risk::PublicRead, false),
+            "只读命令没有预演这回事"
+        );
+        assert!(!is_dry_run(Risk::Session, true));
+    }
+
+    /// 空白 `BILI_COOKIE` 不算配了凭据；两个来源都没有时 `whoami` 不发请求。
+    #[test]
+    fn a_blank_cookie_is_not_a_configured_credential() {
+        assert!(env_cookie_is_usable(Some("SESSDATA=x")));
+        assert!(!env_cookie_is_usable(None));
+        assert!(!env_cookie_is_usable(Some("")));
+        assert!(!env_cookie_is_usable(Some("   ")), "空白串不是凭据");
+
+        assert!(
+            has_no_credentials(false, false),
+            "两个来源都没有 → 不发请求"
+        );
+        assert!(!has_no_credentials(true, false));
+        assert!(!has_no_credentials(false, true));
+        assert!(!has_no_credentials(true, true));
+    }
+
+    /// `name()` 与 `parse()` 必须互为逆：输出里的 `what:` 行和用户输入的 `--what` 是同一个词。
+    #[test]
+    fn stat_names_round_trip_through_the_parser() {
+        for what in [
+            StatWhat::Up,
+            StatWhat::Trend,
+            StatWhat::Source,
+            StatWhat::Article,
+        ] {
+            let name = what.name();
+            assert_eq!(
+                StatWhat::parse(name).expect("name must parse"),
+                what,
+                "{name}"
+            );
+        }
+        assert_eq!(StatWhat::Up.name(), "up");
+        assert_eq!(StatWhat::Trend.name(), "trend");
+        assert_eq!(StatWhat::Source.name(), "source");
+        assert_eq!(StatWhat::Article.name(), "article");
+    }
+
+    /// 形状变了时必须把原始 JSON 印出来：只说「形状变了」等于让人重新抓一次包。
+    #[test]
+    fn a_changed_shape_prints_the_raw_payload() {
+        let raw = serde_json::json!({ "code": -400, "result": null });
+        let text = render_search("kw", 1, &raw);
+
+        assert!(text.contains("shape changed"), "{text}");
+        assert!(text.contains("\"code\""), "原始字段必须在输出里：{text}");
+        assert!(text.contains("-400"), "原始值必须在输出里：{text}");
+        assert!(pretty(&raw).contains("\"code\""));
     }
 }

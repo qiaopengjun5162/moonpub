@@ -28,7 +28,7 @@ use serde_json::Value;
 use crate::error::AppError;
 use crate::http_client::Timeouts;
 
-use super::client::BiliClient;
+use super::client::{BiliClient, not_json_response};
 use super::wbi::encode_component;
 
 /// 上传线路：B 站自建 DSA（biliup 的默认线路）。
@@ -232,11 +232,8 @@ pub(crate) fn preupload(
         encode_component(file_name)
     );
     let body = client.get_url(&url)?;
-    let value: Value = serde_json::from_str(&body).map_err(|source| AppError::BiliApi {
-        code: 0,
-        message: format!("preupload response is not JSON: {source}"),
-        voucher: false,
-    })?;
+    let value: Value = serde_json::from_str(&body)
+        .map_err(|source| not_json_response("preupload response", &body, &source))?;
     Bucket::from_json(&value)
 }
 
@@ -355,6 +352,13 @@ pub(crate) fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Instant;
 
     fn bucket() -> Bucket {
         Bucket::from_json(&serde_json::json!({
@@ -520,5 +524,245 @@ mod tests {
         ] {
             assert!(url.contains(expected), "{expected} 不在 {url}");
         }
+    }
+
+    /// `chunk_size()` 是分片数的唯一来源。
+    ///
+    /// 2026-12-13 变异测试实测它的两个「整个函数体换成常量返回」（返回 1 与返回 0）
+    /// 都存活：唯一调用方是 `upload()` 里的 `chunk_plan` 与 `vec![0_u8; …]`，而那条
+    /// 路径此前**一个测试都没有**。期望值写死字面量，不能写 `bucket()` 里那个数字的
+    /// 同一来源。
+    #[test]
+    fn chunk_size_is_the_value_preupload_returned() {
+        assert_eq!(bucket().chunk_size(), 10 * 1024 * 1024);
+    }
+
+    // ── 端到端（本地 mock）──────────────────────────────────────────────────
+    //
+    // `upload()` 是本模块唯一真正发请求的函数，而它的两条纪律都发生在请求之间：
+    // 分片必须覆盖整个文件、收尾必须 `OK == 1`。所以它不能靠「抽纯函数」绕过——
+    // `object_url()` 对 `http://` 开头的 endpoint **原样保留协议**，把 endpoint 指向
+    // 本地 mock 就能跑通整条链路。
+
+    const UPLOAD_ID_BODY: &str = r#"{"upload_id":"up-1"}"#;
+    const PART_BODY: &str = "{}";
+    const FINISH_OK_BODY: &str = r#"{"OK":1}"#;
+    const FINISH_BAD_BODY: &str = r#"{"OK":0}"#;
+
+    static TEMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// 建一个真实文件，测试结束自动删。
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, bytes: &[u8]) -> Self {
+            let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "moonpub-upload-{}-{seq}-{name}",
+                std::process::id()
+            ));
+            std::fs::write(&path, bytes).expect("写临时文件");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn bucket_at(endpoint: &str, chunk_size: usize) -> Bucket {
+        Bucket::from_json(&serde_json::json!({
+            "chunk_size": chunk_size,
+            "auth": "secret-auth",
+            "endpoint": endpoint,
+            "biz_id": 123456,
+            "upos_uri": "upos://bucket/6f0a/8b2c.mp4",
+        }))
+        .expect("bucket")
+    }
+
+    /// 起一个本地 mock：按到达顺序回 body，并把每个请求的原始报文记下来。
+    ///
+    /// 回完 `bodies` 之后还会再收最多 `EXTRA` 个连接并**立刻关掉**：变异测试把
+    /// `chunk_size()` 换成 1 时，被测代码会多发几十个 PUT，那些请求要能**立刻**
+    /// 失败而不是卡在 240 秒的写超时上——卡住会被记成 Timeout，等于把真缺口藏进
+    /// 超时里。所以这个线程不会自然结束，调用方**不要 `join`**。
+    fn mock(bodies: Vec<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
+        const EXTRA: usize = 64;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+
+        thread::spawn(move || {
+            for index in 0..bodies.len() + EXTRA {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut raw = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                // 读到 header 结束，再按 Content-Length 把 body 收完。
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&raw).into_owned();
+                            let Some(headers_end) = text.find("\r\n\r\n") else {
+                                continue;
+                            };
+                            let length = text
+                                .split("\r\n")
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= headers_end + 4 + length {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                sink.lock()
+                    .expect("lock")
+                    .push(String::from_utf8_lossy(&raw).into_owned());
+
+                let Some(body) = bodies.get(index) else {
+                    // 多余的请求：记一笔就关掉，让客户端马上拿到连接错误。
+                    sink.lock().expect("lock").push("<extra>".to_owned());
+                    drop(stream);
+                    continue;
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        (base, log)
+    }
+
+    /// 等到 mock 收到 `n` 个请求再返回。
+    ///
+    /// 不能 `join`（见 [`mock`]）：被测代码「一个请求都不发」时线程卡在 `accept`，
+    /// 这里先断言失败，测试进程退出即可。
+    fn wait_for_requests(log: &Arc<Mutex<Vec<String>>>, n: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = log.lock().expect("lock").clone();
+            if got.len() >= n {
+                return got;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "等 {n} 个请求超时，只到了 {} 个：{:?}",
+                got.len(),
+                got
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 整条链路：申请 upload_id → 逐片 PUT → 收尾，返回的是**对象 key**。
+    ///
+    /// 2026-12-13 变异测试实测 `upload` 的两个「整个函数体换成常量返回」
+    /// （`Ok("xyzzy")` / `Ok("")`）与 `if ok != 1` 的 `==` 都存活。返回值断言抓前者，
+    /// 「分片数恰好 3」抓 `chunk_size()` 被换掉的情况。
+    #[test]
+    fn upload_sends_every_chunk_and_returns_the_object_key() {
+        let video = TempFile::new("video.mp4", &[b'x'; 25]);
+        let (base, log) = mock(vec![
+            UPLOAD_ID_BODY,
+            PART_BODY,
+            PART_BODY,
+            PART_BODY,
+            FINISH_OK_BODY,
+        ]);
+        let bucket = bucket_at(&base, 10);
+        let client = BiliClient::with_base(&base, None);
+
+        let key = upload(&client, &bucket, video.path()).expect("上传必须成功");
+
+        assert_eq!(key, "8b2c", "返回值是对象 key，不是文件名");
+        let requests = wait_for_requests(&log, 5);
+
+        let puts: Vec<&String> = requests
+            .iter()
+            .filter(|request| request.starts_with("PUT "))
+            .collect();
+        assert_eq!(puts.len(), 3, "25 字节 / 10 字节一片 = 3 片：{requests:?}");
+        assert!(
+            puts[0].contains("uploadId=up-1")
+                && puts[0].contains("chunks=3")
+                && puts[0].contains("total=25")
+                && puts[0].contains("chunk=0")
+                && puts[0].contains("size=10")
+                && puts[0].contains("partNumber=1")
+                && puts[0].contains("start=0")
+                && puts[0].contains("end=10"),
+            "首片 query 不对：{}",
+            puts[0]
+        );
+        assert!(
+            puts[2].contains("partNumber=3")
+                && puts[2].contains("start=20")
+                && puts[2].contains("end=25")
+                && puts[2].contains("size=5"),
+            "末片必须是剩下的 5 字节：{}",
+            puts[2]
+        );
+
+        let finish = requests.last().expect("收尾请求");
+        assert!(finish.starts_with("POST "), "{finish}");
+        assert!(finish.contains("biz_id=123456"), "{finish}");
+        assert!(
+            finish.contains("\"partNumber\":1")
+                && finish.contains("\"partNumber\":2")
+                && finish.contains("\"partNumber\":3"),
+            "收尾必须回传全部 parts：{finish}"
+        );
+
+        // 模块纪律：Cookie 不发给 upos——那是 CDN，不是创作中心。
+        for request in &requests {
+            assert!(
+                !request.to_lowercase().contains("cookie"),
+                "upos 不该收到 Cookie：{request}"
+            );
+        }
+    }
+
+    /// 收尾没确认就是没传完：不能当成功。
+    ///
+    /// 2026-12-13 变异测试实测 `if ok != 1` 换成 `==` 存活——那条变异会让
+    /// `OK == 1` 报错、`OK != 1` 放行，两头都反了。
+    #[test]
+    fn a_finish_that_does_not_confirm_is_refused() {
+        let video = TempFile::new("video-bad.mp4", &[b'x'; 25]);
+        let (base, log) = mock(vec![
+            UPLOAD_ID_BODY,
+            PART_BODY,
+            PART_BODY,
+            PART_BODY,
+            FINISH_BAD_BODY,
+        ]);
+        let bucket = bucket_at(&base, 10);
+        let client = BiliClient::with_base(&base, None);
+
+        let err = upload(&client, &bucket, video.path()).expect_err("OK != 1 必须拒绝");
+
+        assert!(err.to_string().contains("OK != 1"), "{err}");
+        wait_for_requests(&log, 5);
     }
 }

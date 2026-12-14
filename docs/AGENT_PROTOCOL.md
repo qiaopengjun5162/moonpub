@@ -54,15 +54,17 @@ A version bump means the payload shape may have changed; treat an unknown
 ## Failure contract (`error/v1`)
 
 Every command keeps two invariants on failure: a non-zero exit code and a
-human-readable message on stderr. What stdout carries depends on how the
-command was called:
+human-readable message on stderr. The exit code is not just "non-zero": it
+follows sysexits semantics per failure class (see `error.exit_code` below), and
+text mode and `--json` mode exit with the same number. What stdout carries
+depends on how the command was called:
 
 - Without `--json`: stdout stays empty (unchanged text-mode behavior).
 - With `--json` (leading or trailing): stdout carries exactly one `error/v1`
   object, so an agent can branch on a stable code instead of parsing stderr.
 
 ```json
-{"schema_version":"error/v1","ok":false,"command":"preflight","error":{"code":"preflight_gate_failed","message":"preflight gate failed: 1 check(s) failed","first_check":"先读门禁报告里失败的具体项，按 next_step 补证据/产物，不要跳过门禁。","lesson":{"doc":"docs/ENGINEERING_LESSONS_ZH.md","heading":"微信摘要 120 字上限被当成 120 字节：preflight 报 pass，draft.json 只剩 40 字"}},"cause_chain":[],"next_step":"moonpub render a.md"}
+{"schema_version":"error/v1","ok":false,"command":"preflight","error":{"code":"preflight_gate_failed","message":"preflight gate failed: 1 check(s) failed","exit_code":1,"first_check":"先读门禁报告里失败的具体项，按 next_step 补证据/产物，不要跳过门禁。","lesson":{"doc":"docs/ENGINEERING_LESSONS_ZH.md","heading":"微信摘要 120 字上限被当成 120 字节：preflight 报 pass，draft.json 只剩 40 字"}},"cause_chain":[],"next_step":"moonpub render a.md"}
 ```
 
 - `error.code` is the stable discriminator (`unknown_command`, `missing_value`,
@@ -72,6 +74,18 @@ command was called:
   `moonpub --json help errors` (and as `error_codes[]` in Layer 0 `help --json`),
   so a new code never requires guessing or re-reading prose docs.
 - `error.message` is the same human text printed to stderr.
+- `error.exit_code` is the number the process actually exits with, from the same
+  source as `$?` (`ErrorCode::exit_code()`). Semantics follow sysexits: `2` usage
+  error (fix the command line or the flag value), `65` data error (fix the file
+  contents), `66` no input (produce the missing artifact first), `69` service or
+  environment unavailable (local Chrome missing, and so on), `77` permission /
+  login state (log in again), `78` configuration (fix `.env` / `moonpub.toml`);
+  everything else is `1`. **A specific code is only assigned when the class is
+  unambiguous**: `io_error` / `push_failed` / `bili_api` each cover several causes
+  (missing file vs permission denied, IP allow-list vs rate limit vs rejected
+  signature) and stay at `1` — a specific code there would tell callers to retry
+  or to change configuration when neither is the right move. Adding a field does
+  not bump the schema version; renaming or removing one does.
 - `error.first_check` is **mandatory**: what to rule out before touching code,
   always in the order "measurement method → environment/config → the system
   itself". It complements `next_step` rather than duplicating it — `next_step`
@@ -117,7 +131,7 @@ Key fields:
 - `global_options[]`: `flag` / `value` / `summary`
 - `groups[]`: `id` / `title` (`id` is stable, `title` may be reworded)
 - `commands[]`: `name` / `group` / `usage` / `summary` / `notes`
-- `error_codes[]`: `code` / `summary` / `example_next_step` / `first_check` / `lesson` (optional)
+- `error_codes[]`: `code` / `summary` / `example_next_step` / `exit_code` / `first_check` / `lesson` (optional)
 
 ### `moonpub --json help <command>`
 

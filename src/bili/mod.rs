@@ -22,8 +22,10 @@ mod auth;
 mod cli;
 mod client;
 mod image_post;
+mod login;
 mod md5;
 mod publish;
+mod subtitle;
 mod upload;
 mod wbi;
 
@@ -34,7 +36,7 @@ pub(crate) use cli::{BiliCommand, parse_bili_command, run_bili};
 /// 分级不是文档装饰：它决定「默认能不能跑」与「要不要读凭据」。`Mutating`
 /// 永远默认 dry-run，必须显式 `--execute` 才真的发出请求。
 ///
-/// 只有三级：能花钱的能力（充电、购买）本模块**不实现**，所以没有 `Spending`
+/// 只有四级：能花钱的能力（充电、购买）本模块**不实现**，所以没有 `Spending`
 /// 档——留一个永远不会被构造的变体，只会变成一条没人用的死代码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Risk {
@@ -42,6 +44,12 @@ pub(crate) enum Risk {
     PublicRead,
     /// 需要登录态、只读：自己账号的稿件统计、播放来源。
     PrivateRead,
+    /// 换取登录态本身：拉起独立 Chrome profile 让人扫码，把 cookie 存到本地。
+    ///
+    /// 它不需要已有登录态（那正是它要造的东西），也不改平台上的任何内容——
+    /// 所以既不 `requires_login` 也不 `mutates`。单独一档是因为文案必须说清
+    /// 「这条命令会开一个浏览器」，把它塞进 `PublicRead` 会让 `risk:` 行骗人。
+    Session,
     /// 会改平台状态：投稿、删稿。
     Mutating,
 }
@@ -62,6 +70,9 @@ impl Risk {
         match self {
             Self::PublicRead => "public-read: no login, no state change",
             Self::PrivateRead => "private-read: reads your own account, no state change",
+            Self::Session => {
+                "session: opens a browser so you can sign in; no platform state change"
+            }
             Self::Mutating => "mutating: changes platform state (dry-run by default)",
         }
     }
@@ -81,16 +92,86 @@ mod tests {
         assert!(!Risk::PrivateRead.mutates());
         assert!(Risk::PrivateRead.requires_login());
 
+        // 登录这条命令的存在前提就是「还没有登录态」：它一旦被判成需要登录，
+        // `account_for` 就会先去要一份 BILI_COOKIE，于是永远走不到扫码那一步。
+        assert!(!Risk::Session.mutates());
+        assert!(!Risk::Session.requires_login());
+
         assert!(Risk::Mutating.mutates());
         assert!(Risk::Mutating.requires_login());
     }
 
-    /// 凡是会改状态的能力，文案里必须出现 dry-run 字样——
-    /// 这是操作者在 `--execute` 之前唯一能看到的提示。
+    /// 文案必须**双向**诚实：会改状态的说 dry-run，不改状态的别说；会开浏览器的说
+    /// browser，不开浏览器的别说。
+    ///
+    /// 只测一半时另一半全绿：2026-12-13 实测「给 `Session` 文案加上 dry-run」与
+    /// 「给 `PublicRead` 文案加上 opens a browser」两条注入都逃过了全部测试。`risk:` 行是
+    /// 操作者在 `--execute` 之前唯一能看到的提示——声称「默认不执行」会让本该小心的命令
+    /// 变得随意，声称「什么都不碰」会让人以为它真的什么都不碰。
     #[test]
     fn write_risks_advertise_dry_run() {
-        assert!(Risk::Mutating.label().contains("dry-run"));
-        assert!(!Risk::PublicRead.label().contains("dry-run"));
-        assert!(!Risk::PrivateRead.label().contains("dry-run"));
+        // (变体, 必须含, 不得含)。期望值写死字面量，不用 `mutates()` 推（那会自指）。
+        let cases: [(Risk, &[&str], &[&str]); 4] = [
+            (Risk::PublicRead, &[], &["dry-run", "browser"]),
+            (Risk::PrivateRead, &[], &["dry-run", "browser"]),
+            (Risk::Session, &["browser"], &["dry-run"]),
+            (Risk::Mutating, &["dry-run"], &["browser"]),
+        ];
+        for (risk, must, must_not) in cases {
+            let label = risk.label();
+            for word in must {
+                assert!(
+                    label.contains(word),
+                    "{risk:?} 的文案必须含 {word}：{label}"
+                );
+            }
+            for word in must_not {
+                assert!(
+                    !label.contains(word),
+                    "{risk:?} 的文案不该含 {word}：{label}"
+                );
+            }
+        }
+    }
+
+    /// risk 文案只有一份：任何子模块都不许手抄 [`Risk::label`] 的字面量。
+    ///
+    /// 手抄的副本不会跟着 `label()` 变——2026-12-13 实测 `publish.rs` 的预演输出里就有
+    /// 一份，去掉它的 `(dry-run by default)` 之后全部测试仍然绿，而那一行恰恰是操作者
+    /// 加 `--execute` 之前唯一能看到的提示之一。
+    ///
+    /// 想在测试里断言 `risk:` 行内容时，断言 `Risk::X.label()` 而不是把文案抄一遍。
+    #[test]
+    fn risk_labels_are_never_copied_into_the_submodules() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bili");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).expect("读 src/bili") {
+            let path = entry.expect("目录项").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            if path.file_name().and_then(|name| name.to_str()) == Some("mod.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("读源文件");
+            for risk in [
+                Risk::PublicRead,
+                Risk::PrivateRead,
+                Risk::Session,
+                Risk::Mutating,
+            ] {
+                let label = risk.label();
+                assert!(
+                    !text.contains(label),
+                    "{} 手抄了 risk 文案 `{label}`，应改用 Risk::label()",
+                    path.display()
+                );
+            }
+            checked += 1;
+        }
+        assert!(
+            checked >= 10,
+            "src/bili 下应至少 10 个子模块源文件，实际 {checked}（目录读空了就等于没守卫）"
+        );
     }
 }

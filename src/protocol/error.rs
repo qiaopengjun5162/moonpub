@@ -4,6 +4,10 @@
 //! process exits non-zero, and stdout stays empty. When the caller explicitly
 //! asked for `--json`, stdout additionally carries this object so an agent can
 //! branch on a stable `code` instead of parsing prose from stderr.
+//!
+//! The process exit code is derived from the same [`ErrorCode`] (see
+//! [`ErrorCode::exit_code`]) and is mirrored in `error.exit_code`, so a caller
+//! that reads the envelope and a caller that only reads `$?` branch identically.
 
 use serde::Serialize;
 
@@ -314,6 +318,57 @@ impl ErrorCode {
             _ => None,
         }
     }
+
+    /// 进程退出码。语义借 sysexits（`2` 用法错 / `65` 数据错 / `66` 缺输入 /
+    /// `69` 环境不可用 / `77` 权限·登录态 / `78` 配置），让调用方只看 `$?` 就能
+    /// 决定下一步该改参数、补产物、重新登录还是等一等，不必先解析 JSON。
+    ///
+    /// 只在**分类无歧义**时给专属码，剩下的留在 `1`（通用失败）：
+    ///
+    /// - `io_error` 下面同时压着「文件不存在」（该是 66）和「权限不足」（该是 77）；
+    /// - `push_failed` / `bili_api` 下面压着 IP 白名单、限流、签名被拒好几种成因；
+    /// - `automation_failed` / `image_generation_failed` / 两个 gate 失败同理。
+    ///
+    /// 这一层只看得到 `ErrorCode`，看不到成因，给专属码等于骗调用方去重试或改
+    /// 配置。已知的不精确：`invalid_article_path` 同时承载「路径参数不是 .md」
+    /// （用法错）与 frontmatter 的 date 写错（数据错），因为 `classify()` 有意
+    /// 不为后者单开一个码；两者都是「改输入、别重试」，处置方向一致。
+    ///
+    /// 借鉴 OpenCLI（Apache-2.0）`src/errors.ts` 的 `EXIT_CODES` 表；`75`
+    /// （临时失败）与 `130`（被 Ctrl-C 打断）本项目没有能无歧义归类的失败，不启用。
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::MissingCommand
+            | Self::MissingValue
+            | Self::UnknownOption
+            | Self::UnknownCommand
+            | Self::InvalidNumber
+            | Self::InvalidThemeName
+            | Self::InvalidCoverStyle
+            | Self::InvalidArticlePath => 2,
+            Self::InvalidCsv
+            | Self::InvalidMediaId
+            | Self::PhotoVisionInputInvalid
+            | Self::ImagePrepFailed
+            | Self::StaleRender => 65,
+            Self::NoDraftJson | Self::NoHtml | Self::EvidenceMissing => 66,
+            Self::CoverGalleryFailed => 69,
+            Self::CookieSessionRequired => 77,
+            Self::MissingEnvVar
+            | Self::ConfigExists
+            | Self::CookieAuthUnsupported
+            | Self::PhotoVisionProviderUnsupported
+            | Self::ImageGenerationProviderUnsupported => 78,
+            Self::IoError
+            | Self::PushFailed
+            | Self::AutomationFailed
+            | Self::ReleaseGateIncomplete
+            | Self::PreflightGateFailed
+            | Self::ImageGenerationFailed
+            | Self::BiliApi
+            | Self::InternalError => 1,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -330,6 +385,11 @@ struct ErrorPayload<'a> {
 struct ErrorDetail {
     code: &'static str,
     message: String,
+    /// 进程退出码，与 `src/main.rs` 实际 `exit` 的那个数同源（`ErrorCode::exit_code`）。
+    ///
+    /// 放在失败对象里，是为了让只读 stdout 的调用方不必再 fork 一次去问 `$?`。
+    /// 新增字段不升 schema 版本；重命名或删除才升。
+    exit_code: u8,
     /// 诊断首查：拿到失败后先核什么，按「评估方法 → 环境/配置 → 系统本身」的顺序。
     ///
     /// 和 `next_step` 的分工：`next_step` 是"下一步该跑哪条命令"，
@@ -356,6 +416,7 @@ pub fn error_json(argv: &[String], error: &anyhow::Error) -> String {
         error: ErrorDetail {
             code: code.as_str(),
             message: error.to_string(),
+            exit_code: code.exit_code(),
             first_check: code.first_check(),
             lesson: code.lesson(),
         },
@@ -367,6 +428,15 @@ pub fn error_json(argv: &[String], error: &anyhow::Error) -> String {
         next_step: executable_next_step(code, next_step),
     };
     super::serialize_json(&payload)
+}
+
+/// The exit code `src/main.rs` uses for this failure.
+///
+/// Deliberately routed through [`classify`] so the process and the `error/v1`
+/// envelope cannot drift: `error.exit_code` and `$?` are the same number by
+/// construction, not by two parallel tables.
+pub fn error_exit_code(error: &anyhow::Error) -> u8 {
+    classify(error, None).0.exit_code()
 }
 
 /// `error/v1.next_step` is a command the caller is expected to run. Some
@@ -847,6 +917,53 @@ mod tests {
             assert!(
                 step.starts_with("moonpub "),
                 "{} produced a non-executable next_step: {step:?}",
+                value["error"]["code"]
+            );
+        }
+    }
+
+    /// 退出码必须落在文档化的白名单里，且不能是 0——`0` 在 Unix 语义里是成功。
+    #[test]
+    fn every_registered_code_maps_to_a_known_non_zero_exit_code() {
+        const ALLOWED: [u8; 7] = [1, 2, 65, 66, 69, 77, 78];
+        for code in ErrorCode::ALL {
+            let exit = code.exit_code();
+            assert!(
+                ALLOWED.contains(&exit),
+                "{} maps to exit code {exit}, which is not in the documented table",
+                code.as_str()
+            );
+        }
+    }
+
+    /// 四类「处置方向不同」的失败必须真的分开：把它们合并回 1，调用方就失去了
+    /// 「改参数 / 补产物 / 改配置 / 重新登录」的分支能力，只看 `$?` 的人白拿。
+    #[test]
+    fn the_actionable_classes_keep_distinct_exit_codes() {
+        assert_eq!(ErrorCode::UnknownCommand.exit_code(), 2);
+        assert_eq!(ErrorCode::NoDraftJson.exit_code(), 66);
+        assert_eq!(ErrorCode::MissingEnvVar.exit_code(), 78);
+        assert_eq!(ErrorCode::CookieSessionRequired.exit_code(), 77);
+        // 分不清成因的必须留在通用码，不能乱给。
+        assert_eq!(ErrorCode::PushFailed.exit_code(), 1);
+        assert_eq!(ErrorCode::IoError.exit_code(), 1);
+    }
+
+    /// 失败对象里的 `exit_code` 必须与进程实际退出的那个数同源（同一个
+    /// `classify()`），否则读 stdout 的人与读 `$?` 的人会做出不同分支。
+    #[test]
+    fn envelope_exit_code_is_the_same_number_the_process_exits_with() {
+        let argv = vec!["--json".to_owned(), "doctor".to_owned()];
+        for error in all_failures() {
+            let value: serde_json::Value =
+                serde_json::from_str(&error_json(&argv, &error)).unwrap();
+            let reported = value["error"]["exit_code"]
+                .as_u64()
+                .expect("failure must carry error.exit_code") as u8;
+            assert_eq!(
+                reported,
+                error_exit_code(&error),
+                "{} reported a different exit code than the process uses",
                 value["error"]["code"]
             );
         }

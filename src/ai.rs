@@ -216,8 +216,13 @@ impl std::str::FromStr for AiProvider {
         match s.to_ascii_lowercase().as_str() {
             "deepseek" => Ok(AiProvider::DeepSeek),
             "openai" => Ok(AiProvider::OpenAi),
+            // 报错时把合法值和改哪儿一起列出来：只说「Unknown」等于让人去猜或者
+            // 去翻文档。cobalt 的 `validateEnvs` 也是这么做的（`Supported clients
+            // are: ...`）。provider 只来自 `[ai] provider`，没有对应的环境变量。
             _ => Err(AppError::PushFailed {
-                message: format!("Unknown AI provider: {s}"),
+                message: format!(
+                    "Unknown AI provider: {s} (supported: deepseek, openai; set [ai] provider in moonpub.toml)"
+                ),
                 ip_hint: None,
             }),
         }
@@ -245,7 +250,7 @@ pub fn call_ai(
     #[cfg(test)]
     if let Some(mock) = test_ai_response() {
         record_test_ai_prompt(user);
-        return Ok(mock);
+        return Ok(clean_model_output(&mock, user));
     }
 
     let model = model.unwrap_or_else(|| provider.default_model());
@@ -259,7 +264,7 @@ pub fn call_ai(
         "max_tokens": 4096
     });
 
-    send_ai_request(provider, body, api_key)
+    send_ai_request(provider, body, api_key).map(|content| clean_model_output(&content, user))
 }
 
 pub fn call_ai_with_images(
@@ -276,7 +281,7 @@ pub fn call_ai_with_images(
 
     #[cfg(test)]
     if let Some(mock) = test_ai_response() {
-        return Ok(mock);
+        return Ok(clean_model_output(&mock, user));
     }
 
     const MAX_IMAGES: usize = 5;
@@ -335,7 +340,7 @@ pub fn call_ai_with_images(
         "max_tokens": 2048
     });
 
-    send_ai_request(provider, body, api_key)
+    send_ai_request(provider, body, api_key).map(|content| clean_model_output(&content, user))
 }
 
 fn send_ai_request(
@@ -349,7 +354,13 @@ fn send_ai_request(
         .set("Authorization", &format!("Bearer {api_key}"))
         .send_json(body)
         .map_err(|e| AppError::PushFailed {
-            message: format!("AI API request failed: {e}"),
+            // API key 在 `Authorization` 头里、不在 URL 里，但 ureq 的 `Display` 会把
+            // 完整 URL 写进错误串——统一走 `error_text`，别让任何一条通道自己决定
+            // 「这条 URL 应该没事」。
+            message: format!(
+                "AI API request failed: {}",
+                crate::http_client::error_text(&e)
+            ),
             ip_hint: None,
         })?;
 
@@ -366,6 +377,180 @@ fn send_ai_request(
         })?;
 
     Ok(content.to_owned())
+}
+
+const REASONING_TAG_NAMES: [&str; 4] = ["think", "thinking", "reasoning", "thought"];
+
+/// 只剥这些 info string 的外层围栏：整篇文章被 ```markdown 包住是模型的常见毛病，
+/// 但整篇就是一个 ```rust 代码块是合法输出，不能误伤。
+const OUTER_FENCE_INFO: [&str; 5] = ["", "markdown", "md", "text", "plaintext"];
+
+/// 清洗模型返回的正文。Y2A-Auto 的 `strip_reasoning_thoughts` / `strip_code_fences`
+/// （GPL-3.0，https://github.com/fqscfqj/Y2A-Auto）处理的是同一类问题：模型把
+/// 思考过程或外层围栏一起吐出来，而 moonpub 的 `write` / `draft` / `polish` /
+/// `expand` / `ship --ai` 会把这个返回值原样写进文章文件。这里按同样的思路用 Rust
+/// 独立实现，没有搬运代码，也没有为此引入 regex 依赖。
+///
+/// `source` 是喂给模型的用户原文（`polish` / `expand` / `ship --ai` 会把整篇文章塞
+/// 进去）。原文里本来就出现思考标签时，说明这篇文章在讨论这些标签，成对删除会把
+/// 正文吃掉，这时只剥外层围栏。
+///
+/// 与 Y2A-Auto 有两处有意差异：未闭合的开标签不当「输出被截断」删到末尾，清洗
+/// 结果为空时返回原文。两者都是为了同一件事——`polish` / `expand` / `ship --ai`
+/// 拿到空串会直接覆盖用户已有文章，宁可留下看得见的思考文本，也不要写空文件。
+fn clean_model_output(text: &str, source: &str) -> String {
+    let cleaned = if next_reasoning_tag(source, 0).is_some() {
+        strip_outer_code_fence(text.trim())
+    } else {
+        let without_blocks = strip_reasoning_code_fences(text);
+        let without_tags = strip_reasoning_tags(&without_blocks);
+        strip_outer_code_fence(&without_tags)
+    };
+    let cleaned = cleaned.trim().to_owned();
+    if cleaned.is_empty() && !text.trim().is_empty() {
+        return text.trim().to_owned();
+    }
+    cleaned
+}
+
+fn is_reasoning_name(name: &str) -> bool {
+    REASONING_TAG_NAMES
+        .iter()
+        .any(|tag| name.eq_ignore_ascii_case(tag))
+}
+
+/// 下一个思考标签：`(标签起始字节, 标签结束字节, 是否开标签)`。标签名必须整名匹配
+/// 且后面只跟空白或 `>`，否则 `<think>` 会吃掉 `<thinking`，`<thinker>` 也会被误判。
+fn next_reasoning_tag(text: &str, from: usize) -> Option<(usize, usize, bool)> {
+    let bytes = text.as_bytes();
+    let mut i = from.min(bytes.len());
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i + 1;
+        let is_open = if bytes.get(cursor) == Some(&b'/') {
+            cursor += 1;
+            false
+        } else {
+            true
+        };
+        let name_start = cursor;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_alphanumeric() {
+            cursor += 1;
+        }
+        if !is_reasoning_name(&text[name_start..cursor]) {
+            i += 1;
+            continue;
+        }
+        let mut after = cursor;
+        while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+            after += 1;
+        }
+        if bytes.get(after) == Some(&b'>') {
+            return Some((i, after + 1, is_open));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 往后找第一个闭合标签，中间的开标签跳过（嵌套写法按最外层配对处理）。
+fn next_reasoning_close_tag(text: &str, from: usize) -> Option<(usize, usize)> {
+    let mut pos = from;
+    loop {
+        let (start, end, is_open) = next_reasoning_tag(text, pos)?;
+        if is_open {
+            pos = end;
+        } else {
+            return Some((start, end));
+        }
+    }
+}
+
+fn strip_reasoning_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while let Some((start, end, is_open)) = next_reasoning_tag(text, pos) {
+        if !is_open {
+            // 孤立的闭合标签：只删标签本身。
+            out.push_str(&text[pos..start]);
+            pos = end;
+            continue;
+        }
+        match next_reasoning_close_tag(text, end) {
+            // 成对：开标签之前的正文要留，标签连同中间的思考内容整块删掉。
+            Some((_, close_end)) => {
+                out.push_str(&text[pos..start]);
+                pos = close_end;
+            }
+            // 未闭合：原样保留，理由见 `clean_model_output`。
+            None => {
+                out.push_str(&text[pos..end]);
+                pos = end;
+            }
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// ```think 这类把思考过程包成代码块的输出：找到配对围栏才整块删，没有配对围栏
+/// 就原样保留（理由同未闭合标签）。
+fn strip_reasoning_code_fences(text: &str) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < lines.len() {
+        let is_reasoning_fence = lines[index]
+            .trim_start()
+            .strip_prefix("```")
+            .is_some_and(|info| is_reasoning_name(info.trim()));
+        if !is_reasoning_fence {
+            out.push_str(lines[index]);
+            index += 1;
+            continue;
+        }
+        match lines[index + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with("```"))
+        {
+            Some(offset) => index += offset + 2,
+            None => {
+                out.push_str(lines[index]);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 整篇被 ```markdown 之类围栏包住时剥掉外层。判据故意保守：opener 的 info 必须
+/// 在白名单里，且最后一个非空行就是闭合围栏。
+fn strip_outer_code_fence(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut lines = trimmed.lines();
+    let Some(info) = lines
+        .next()
+        .and_then(|opener| opener.trim_start().strip_prefix("```"))
+    else {
+        return trimmed.to_owned();
+    };
+    if !OUTER_FENCE_INFO
+        .iter()
+        .any(|allowed| info.trim().eq_ignore_ascii_case(allowed))
+    {
+        return trimmed.to_owned();
+    }
+    let rest: Vec<&str> = lines.collect();
+    let Some(last_content) = rest.iter().rposition(|line| !line.trim().is_empty()) else {
+        return trimmed.to_owned();
+    };
+    if rest[last_content].trim() != "```" {
+        return trimmed.to_owned();
+    }
+    rest[..last_content].join("\n")
 }
 
 fn image_mime_type(path: &Path) -> Result<&'static str, AppError> {
@@ -449,7 +634,10 @@ pub fn generate_image(
         .set("Content-Type", "application/json")
         .send_json(&body)
         .map_err(|e| {
-            AppError::ImageGenerationFailed(format!("AI image generation request failed: {e}"))
+            AppError::ImageGenerationFailed(format!(
+                "AI image generation request failed: {}",
+                crate::http_client::error_text(&e)
+            ))
         })?;
     let json: serde_json::Value = response.into_json().map_err(|e| {
         AppError::ImageGenerationFailed(format!("AI image generation response parse failed: {e}"))
@@ -463,8 +651,11 @@ pub fn generate_image(
             });
     }
     let img_url = json["data"][0]["url"].as_str().ok_or_else(|| {
+        // 响应体是不可信文本：`data[0].url` 本身就是一个带 SAS 签名的预签名地址，
+        // 把整份 `{json}` 印进报错等于把签名交出去。
         AppError::ImageGenerationFailed(format!(
-            "AI image generation response missing url or b64_json: {json}"
+            "AI image generation response missing url or b64_json: {}",
+            crate::http_client::scrub_url_credentials(&json.to_string())
         ))
     })?;
     let download_agent = crate::http_client::builder(img_url, AI_TIMEOUTS)?
@@ -474,7 +665,11 @@ pub fn generate_image(
         .get(img_url)
         .call()
         .map_err(|e| {
-            AppError::ImageGenerationFailed(format!("download generated image failed: {e}"))
+            // `img_url` 来自服务端，是一个带签名 query 的预签名地址。
+            AppError::ImageGenerationFailed(format!(
+                "download generated image failed: {}",
+                crate::http_client::error_text(&e)
+            ))
         })?
         .into_reader();
     use std::io::Read;
@@ -571,6 +766,10 @@ mod tests {
         match err {
             AppError::PushFailed { message, .. } => {
                 assert!(message.contains("Unknown AI provider"));
+                // 合法值与改哪儿都得在错误里：只说「Unknown」等于让人去猜。
+                assert!(message.contains("deepseek"), "{message}");
+                assert!(message.contains("openai"), "{message}");
+                assert!(message.contains("[ai] provider"), "{message}");
             }
             _ => panic!("Expected PushFailed error, got {err:?}"),
         }
@@ -618,5 +817,111 @@ mod tests {
             .expect_err("DeepSeek 不支持文生图，应直接拒绝");
 
         assert!(matches!(err, AppError::ImageGenerationProviderUnsupported));
+    }
+
+    #[test]
+    fn model_output_drops_paired_reasoning_blocks() {
+        assert_eq!(
+            clean_model_output("<think>先想标题</think>\n# 标题\n\n正文", ""),
+            "# 标题\n\n正文"
+        );
+        assert_eq!(
+            clean_model_output("<THINKING>\n思路\n</THINKING>\n正文", ""),
+            "正文"
+        );
+        assert_eq!(clean_model_output("<reasoning>a</reasoning>b", ""), "b");
+        assert_eq!(clean_model_output("<thought>a</thought>\nb", ""), "b");
+        // 开标签之前的正文必须留下：只删标签和它包住的思考内容。
+        assert_eq!(
+            clean_model_output("开头正文\n<think>思考</think>\n结尾", ""),
+            "开头正文\n\n结尾"
+        );
+    }
+
+    #[test]
+    fn model_output_keeps_tags_that_only_look_like_reasoning() {
+        // 整名匹配：`<think>` 不能吃掉 `<thinking`，`<thinker>` 不是思考标签。
+        assert_eq!(
+            clean_model_output("正文 <thinker> 提及", ""),
+            "正文 <thinker> 提及"
+        );
+        assert_eq!(
+            clean_model_output("正文 <think 提及", ""),
+            "正文 <think 提及"
+        );
+    }
+
+    #[test]
+    fn model_output_drops_stray_closing_tags_only() {
+        assert_eq!(clean_model_output("正文 </think> 尾巴", ""), "正文  尾巴");
+    }
+
+    #[test]
+    fn model_output_keeps_unclosed_reasoning_tags() {
+        // 未闭合的开标签不当截断：删到末尾会把结果清空，而 polish / expand /
+        // ship --ai 会拿空串覆盖用户已有文章。
+        let at_start = "<think>还没想完";
+        assert_eq!(clean_model_output(at_start, ""), at_start);
+        let in_body = "正文\n<think>半截思考";
+        assert_eq!(clean_model_output(in_body, ""), in_body);
+    }
+
+    #[test]
+    fn model_output_drops_reasoning_code_fences() {
+        assert_eq!(
+            clean_model_output("```think\n先想一下\n```\n# 标题", ""),
+            "# 标题"
+        );
+        // 没有配对围栏就整段保留，理由同未闭合标签。
+        let unclosed = "```think\n只有开头";
+        assert_eq!(clean_model_output(unclosed, ""), unclosed);
+    }
+
+    #[test]
+    fn model_output_strips_only_outer_markdown_fences() {
+        let raw = "```markdown\n---\ntitle: t\n---\n\n## h2\n\n```rust\nfn main() {}\n```\n```";
+        assert_eq!(
+            clean_model_output(raw, ""),
+            "---\ntitle: t\n---\n\n## h2\n\n```rust\nfn main() {}\n```"
+        );
+    }
+
+    #[test]
+    fn model_output_keeps_articles_that_are_one_code_block() {
+        let raw = "```rust\nfn main() {}\n```";
+        assert_eq!(clean_model_output(raw, ""), raw);
+    }
+
+    #[test]
+    fn model_output_keeps_reasoning_tags_the_source_article_mentions() {
+        let raw = "正文里引用了 <think>示例</think> 这个写法";
+        // 原文本来就在讨论这些标签：成对删除会把用户的正文吃掉。
+        assert_eq!(clean_model_output(raw, raw), raw);
+        assert_eq!(clean_model_output(raw, ""), "正文里引用了  这个写法");
+    }
+
+    #[test]
+    fn model_output_never_empties_a_non_empty_response() {
+        let only_thinking = "<think>只有思考，没有正文</think>";
+        assert_eq!(clean_model_output(only_thinking, ""), only_thinking);
+        let empty_fence = "```markdown\n```";
+        assert_eq!(clean_model_output(empty_fence, ""), empty_fence);
+    }
+
+    #[test]
+    fn model_output_leaves_a_normal_article_untouched() {
+        let raw = "---\ntitle: t\n---\n\n## h2\n\n正文\n\n```rust\nlet x = 1;\n```\n";
+        assert_eq!(clean_model_output(raw, ""), raw.trim());
+    }
+
+    #[test]
+    fn call_ai_cleans_the_model_output() {
+        set_test_ai_response(Some("<think>先想标题</think>\n# 标题"));
+
+        let output = call_ai(AiProvider::DeepSeek, None, "system", "user", "fake-key")
+            .expect("test override should bypass network");
+
+        assert_eq!(output, "# 标题");
+        set_test_ai_response(None);
     }
 }

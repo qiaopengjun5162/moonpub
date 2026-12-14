@@ -61,6 +61,15 @@ const FINGERPRINT_FAILURE_TTL_SECS: u64 = 60;
 /// 免费的。
 const RISK_CODES: [i64; 2] = [-352, -403];
 
+/// 这次失败是不是风控码。
+///
+/// 抽成函数不是为了少写几个字：判据写在 [`BiliClient::signed_get_referring`] 里的时候，
+/// 它只能靠「真的发一轮请求」来测，而变异测试实测 `RISK_CODES` 少一个元素、或者把负号
+/// 删掉之后，没有一条测试会红（2026-12-13：`-403` 那条存活）。两个码都必须在表里。
+fn is_risk_code(code: i64) -> bool {
+    RISK_CODES.contains(&code)
+}
+
 /// 风控指纹（buvid3 / buvid4）。
 ///
 /// **不是登录凭据**：不登录也能拿、不代表任何身份，只是让请求更像一次真实
@@ -142,7 +151,7 @@ impl BiliClient {
         } else {
             FINGERPRINT_FAILURE_TTL_SECS
         };
-        if now.saturating_sub(slot.attempted_at) < ttl {
+        if within_ttl(now, slot.attempted_at, ttl) {
             return slot.value.as_ref().map(Fingerprint::cookie_header);
         }
         slot.attempted_at = now;
@@ -171,7 +180,10 @@ impl BiliClient {
             .call()
             .map_err(|source| AppError::BiliApi {
                 code: 0,
-                message: format!("fingerprint request failed: {source}"),
+                message: format!(
+                    "fingerprint request failed: {}",
+                    http_client::error_text(&source)
+                ),
                 voucher: false,
             })?;
         let body = response.into_string().map_err(|source| AppError::BiliApi {
@@ -180,29 +192,11 @@ impl BiliClient {
             voucher: false,
         })?;
 
-        let value: Value = serde_json::from_str(&body).map_err(|source| AppError::BiliApi {
-            code: 0,
-            message: format!("fingerprint response is not JSON: {source}"),
-            voucher: false,
-        })?;
+        let value: Value = serde_json::from_str(&body)
+            .map_err(|source| not_json_response("fingerprint response", &body, &source))?;
         let buvid3 = value.pointer("/data/b_3").and_then(Value::as_str);
         let buvid4 = value.pointer("/data/b_4").and_then(Value::as_str);
-        match (buvid3, buvid4) {
-            (Some(buvid3), Some(buvid4)) if !buvid3.is_empty() && !buvid4.is_empty() => {
-                Ok(Fingerprint {
-                    buvid3: buvid3.to_owned(),
-                    buvid4: buvid4.to_owned(),
-                })
-            }
-            _ => Err(AppError::BiliApi {
-                code: 0,
-                message: format!(
-                    "fingerprint response has no data.b_3 / data.b_4: {}",
-                    clip(&body, 200)
-                ),
-                voucher: false,
-            }),
-        }
+        fingerprint_from(buvid3, buvid4, &body)
     }
 
     /// 拉 `nav` 刷新 wbi 口令。
@@ -212,11 +206,8 @@ impl BiliClient {
     /// 公开搜索都用不了。
     pub(crate) fn refresh_keys(&mut self) -> Result<(), AppError> {
         let body = self.get_raw("/x/web-interface/nav", None)?;
-        let value: Value = serde_json::from_str(&body).map_err(|source| AppError::BiliApi {
-            code: 0,
-            message: format!("nav response is not JSON: {source}"),
-            voucher: false,
-        })?;
+        let value: Value = serde_json::from_str(&body)
+            .map_err(|source| not_json_response("nav response", &body, &source))?;
 
         let wbi = value
             .pointer("/data/wbi_img")
@@ -287,7 +278,7 @@ impl BiliClient {
                 self.refresh_keys()?;
                 self.signed_get_once(base, path, params, referer)
             }
-            Err(AppError::BiliApi { code, .. }) if RISK_CODES.contains(&code) => {
+            Err(AppError::BiliApi { code, .. }) if is_risk_code(code) => {
                 self.invalidate_fingerprint();
                 self.keys = None;
                 self.refresh_keys()?;
@@ -329,10 +320,7 @@ impl BiliClient {
         query: Option<&str>,
         referer: Option<&str>,
     ) -> Result<String, AppError> {
-        let url = match query {
-            Some(query) if !query.is_empty() => format!("{base}{path}?{query}"),
-            _ => format!("{base}{path}"),
-        };
+        let url = url_with_query(base, path, query);
 
         let agent = http_client::agent_for(&url)?;
         let mut request = agent
@@ -353,7 +341,10 @@ impl BiliClient {
 
         let response = request.call().map_err(|source| AppError::BiliApi {
             code: 0,
-            message: format!("request to {path} failed: {source}"),
+            message: format!(
+                "request to {path} failed: {}",
+                http_client::error_text(&source)
+            ),
             voucher: false,
         })?;
         response.into_string().map_err(|source| AppError::BiliApi {
@@ -403,15 +394,36 @@ impl BiliClient {
         )
     }
 
+    /// 播放器信息（含字幕轨列表）。
+    ///
+    /// 端点与参数形状来自 `qishuai6/bilibili-summarizer`（MIT，2026-10 的纯前端
+    /// Chrome 扩展实现）：`/x/player/wbi/v2` 必须带 wbi 签名，不签名常返回空字幕
+    /// 或 `-352`。**依据等级**：一手来源是一个第三方实现，**不是官方文档**，也没有
+    /// 在真实账号上验证过。
+    ///
+    /// Referer 用视频页：参考实现在视频页里发这个请求，浏览器自然带的就是视频页。
+    /// 这是按真实浏览器行为推的，**没有一手依据**——和 [`Self::video_view`] 同一条
+    /// 纪律，别把它当结论。
+    pub(crate) fn player_subtitles(&mut self, bvid: &str, cid: i64) -> Result<Value, AppError> {
+        let referer = format!("{REFERER_HOME}video/{bvid}");
+        let base = self.base.clone();
+        self.signed_get_referring(
+            &base,
+            "/x/player/wbi/v2",
+            &[
+                ("bvid".to_owned(), bvid.to_owned()),
+                ("cid".to_owned(), cid.to_string()),
+            ],
+            Some(&referer),
+        )
+    }
+
     /// 账号是否已登录（`nav` 的 `isLogin`）。未登录返回 `Ok(false)` 而不是错误：
     /// 「没登录」是一个可继续的状态，不是一次失败。
     pub(crate) fn is_logged_in(&mut self) -> Result<bool, AppError> {
         let body = self.get_raw("/x/web-interface/nav", None)?;
-        let value: Value = serde_json::from_str(&body).map_err(|source| AppError::BiliApi {
-            code: 0,
-            message: format!("nav response is not JSON: {source}"),
-            voucher: false,
-        })?;
+        let value: Value = serde_json::from_str(&body)
+            .map_err(|source| not_json_response("nav response", &body, &source))?;
         Ok(value
             .pointer("/data/isLogin")
             .and_then(Value::as_bool)
@@ -483,6 +495,33 @@ impl BiliClient {
             let (status, body) = http_client::error_status_and_body(error);
             http_failure("GET", url, status, &body)
         })?;
+        response.into_string().map_err(|source| AppError::BiliApi {
+            code: 0,
+            message: format!("cannot read response body from {}: {source}", redact(url)),
+            voucher: false,
+        })
+    }
+
+    /// **不带任何 Cookie** 的裸 GET。
+    ///
+    /// 给字幕文件用：它躺在 B 站的 CDN 上、不需要登录态。把 `SESSDATA` 发给一个
+    /// 只需要公开内容的域，等于把凭据交给一个不该拿到它的域——和 upos 那条纪律
+    /// 同一个道理，只是方向相反（upos 是只带 `X-Upos-Auth`，这里是啥都不带）。
+    ///
+    /// 也不带风控指纹：指纹是给 `api.bilibili.com` 的只读请求加固用的，CDN 上的
+    /// 一个静态 JSON 不需要它，混进去只是多发一次 `spi`。
+    pub(crate) fn get_url_anonymous(&self, url: &str) -> Result<String, AppError> {
+        let agent = http_client::agent_for(url)?;
+        let response = agent
+            .get(url)
+            .set("User-Agent", USER_AGENT)
+            .set("Referer", REFERER_HOME)
+            .set("Accept", "application/json")
+            .call()
+            .map_err(|error| {
+                let (status, body) = http_client::error_status_and_body(error);
+                http_failure("GET", url, status, &body)
+            })?;
         response.into_string().map_err(|source| AppError::BiliApi {
             code: 0,
             message: format!("cannot read response body from {}: {source}", redact(url)),
@@ -675,6 +714,10 @@ fn referer_for(url: &str) -> &'static str {
 }
 
 /// 错误信息里不能出现 query：投稿 URL 带 `csrf=`，upos URL 带 `auth`。
+///
+/// 只管**本模块自己拼进报错的那个 URL**。ureq 的 `Display` 另有一条通道——它会把
+/// 完整 URL（含 query）写进错误串，所以那里走 [`http_client::error_text`]；服务端回
+/// 的文本走 [`http_client::scrub_url_credentials`]。
 fn redact(url: &str) -> &str {
     url.split('?').next().unwrap_or(url)
 }
@@ -685,6 +728,30 @@ pub(crate) fn clip(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// 本该是 JSON 的响应体解析失败时造 `BiliApi`。
+///
+/// 两种成因的处置完全不同：JSON 本身坏了是接口形状变了（该改代码），服务端回了
+/// 一页 HTML 是登录墙 / 限流页 / WAF 挑战页（该重新登录或等一等）。serde 对后者
+/// 只会说「expected value at line 1 column 1」，操作者看不出该做哪一件事。
+///
+/// 只报形态，不猜成因，也不给处置建议——`error/v1` 的 `first_check` / `next_step`
+/// 才是指路的地方。预览走 [`http_client::body_preview`]：折叠空白后按字符截断。
+pub(crate) fn not_json_response(what: &str, body: &str, source: &serde_json::Error) -> AppError {
+    let message = if http_client::response_body_is_markup(body) {
+        format!(
+            "{what} is not JSON: got an HTML/XML page (login wall, rate limit or WAF challenge): {}",
+            http_client::scrub_url_credentials(&http_client::body_preview(body, 200))
+        )
+    } else {
+        format!("{what} is not JSON: {source}")
+    };
+    AppError::BiliApi {
+        code: 0,
+        message,
+        voucher: false,
+    }
 }
 
 /// 把一次 HTTP 失败变成 `BiliApi`。
@@ -706,7 +773,11 @@ fn http_failure(method: &str, url: &str, status: Option<u16>, body: &str) -> App
     match parsed {
         Some((code, message)) => AppError::BiliApi {
             code,
-            message: format!("{method} {}: {message}", redact(url)),
+            message: format!(
+                "{method} {}: {}",
+                redact(url),
+                http_client::scrub_url_credentials(&message)
+            ),
             voucher: false,
         },
         None => AppError::BiliApi {
@@ -715,7 +786,7 @@ fn http_failure(method: &str, url: &str, status: Option<u16>, body: &str) -> App
                 "{method} {} failed{}: {}",
                 redact(url),
                 status.map(|s| format!(" (HTTP {s})")).unwrap_or_default(),
-                clip(body, 400)
+                clip(&http_client::scrub_url_credentials(body), 400)
             ),
             voucher: false,
         },
@@ -750,6 +821,61 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// 缓存还在有效期内吗？**恰好到期就算过期**。
+///
+/// 判据原本写在 [`BiliClient::fingerprint_cookie`] 里，而那个函数要发网络请求才能跑
+/// 到——变异测试实测 `<` 改成 `<=` 存活（2026-12-13）：恰好到期时继续用旧指纹，
+/// 而「恰好到期」这件事在真实运行里几乎撞不上，没有测试会红。
+///
+/// `saturating_sub` 是有意的：时钟往回拨（NTP 校正）时差值归零，而不是回绕成一个
+/// 天文数字把缓存永久作废。
+fn within_ttl(now: u64, attempted_at: u64, ttl: u64) -> bool {
+    now.saturating_sub(attempted_at) < ttl
+}
+
+/// 从 spi 响应里取出的两个 buvid 拼出指纹；缺字段或空串都算「没取到」。
+///
+/// 空串必须挡住：空 buvid 拼进 Cookie 头之后请求照样发得出去，上游把它当成一次
+/// **没有**指纹的请求——于是「指纹没取到」被伪装成「指纹没用上」，而这两件事的处置
+/// 完全不同（前者等一等，后者该去查为什么被风控）。
+///
+/// `body` 只用来在报错里给一段预览。抽成纯函数是因为原判据藏在一个必须发 HTTP 的
+/// 函数里：变异测试实测「守卫改成 `true`」与「`&&` 改成 `||`」都存活。
+fn fingerprint_from(
+    buvid3: Option<&str>,
+    buvid4: Option<&str>,
+    body: &str,
+) -> Result<Fingerprint, AppError> {
+    match (buvid3, buvid4) {
+        (Some(buvid3), Some(buvid4)) if !buvid3.is_empty() && !buvid4.is_empty() => {
+            Ok(Fingerprint {
+                buvid3: buvid3.to_owned(),
+                buvid4: buvid4.to_owned(),
+            })
+        }
+        _ => Err(AppError::BiliApi {
+            code: 0,
+            message: format!(
+                "fingerprint response has no data.b_3 / data.b_4: {}",
+                clip(body, 200)
+            ),
+            voucher: false,
+        }),
+    }
+}
+
+/// 拼请求 URL：空 query 等于没有 query。
+///
+/// 空 query 留下一个光秃秃的 `?` 会让请求行变成 `GET /path? HTTP/1.1`——多数服务端
+/// 无感，但签名校验是按整条 URL 算的，多一个字符就是另一个签名。抽出来是因为
+/// 判据原本藏在 [`BiliClient::get_raw_on`] 里（变异测试实测三个算子全存活）。
+fn url_with_query(base: &str, path: &str, query: Option<&str>) -> String {
+    match query {
+        Some(query) if !query.is_empty() => format!("{base}{path}?{query}"),
+        _ => format!("{base}{path}"),
+    }
+}
+
 /// 剥掉 `{"code":..,"message":..,"data":{..}}` 外壳。
 ///
 /// 三件事必须在这里做完，漏一件上层就会把失败当成「没数据」：
@@ -758,11 +884,8 @@ fn now_secs() -> u64 {
 /// 3. `code == 0` 但 `data` 里只有 `v_voucher` → **也是错误**。这是 wbi 签名被
 ///    拒的形态，HTTP 200、业务码 0，看起来完全成功。
 pub(crate) fn unwrap_envelope(body: &str) -> Result<Value, AppError> {
-    let value: Value = serde_json::from_str(body).map_err(|source| AppError::BiliApi {
-        code: 0,
-        message: format!("response is not JSON: {source}"),
-        voucher: false,
-    })?;
+    let value: Value = serde_json::from_str(body)
+        .map_err(|source| not_json_response("response", body, &source))?;
 
     let code = value.get("code").and_then(Value::as_i64).unwrap_or(0);
     let message = value
@@ -798,11 +921,114 @@ pub(crate) fn unwrap_envelope(body: &str) -> Result<Value, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{Shutdown, TcpListener};
     use std::sync::Arc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    /// `http_failure` 的「解析不了」分支会把 `body` 原样截断后拼进报错，而传输层
+    /// 失败时那个 `body` 位装的是 ureq 的错误文本——它带完整 URL（含 `csrf=`）。
+    /// 自己拼的那个 URL 早就用 `redact` 去了 query，这条通道之前漏了。
+    #[test]
+    fn http_failure_never_echoes_credentials_from_the_error_body() {
+        let url = "https://member.bilibili.com/x/vu/web/add/v3?t=1&csrf=BILI_JCT";
+        let body = "https://member.bilibili.com/x/vu/web/add/v3?t=1&csrf=BILI_JCT: Network Error";
+
+        let err = http_failure("POST", url, None, body);
+
+        let message = err.to_string();
+        assert!(!message.contains("BILI_JCT"), "{message}");
+        assert!(message.contains("csrf=***"), "{message}");
+        assert!(message.contains("/x/vu/web/add/v3"), "{message}");
+    }
+
+    /// 业务码分支的 `message` 同样来自服务端，不能原样存。
+    ///
+    /// 边界：脱敏只认 URL 上下文（`?` / `&` / `#` 之后的键值对），裸的
+    /// `csrf=xxx` 写在句子里不动——见 `http_client::scrub_url_credentials` 的说明。
+    #[test]
+    fn http_failure_scrubs_the_business_message_too() {
+        let err = http_failure(
+            "POST",
+            "https://member.bilibili.com/x/vu/web/add/v3",
+            Some(400),
+            r#"{"code":-400,"message":"rejected https://member.bilibili.com/x?csrf=LEAKED"}"#,
+        );
+
+        let message = err.to_string();
+        assert!(message.contains("-400"), "{message}");
+        assert!(!message.contains("LEAKED"), "{message}");
+        assert!(message.contains("csrf=***"), "{message}");
+    }
+
+    /// 登录墙页面的预览里若带凭据 URL，同样不能原样进报错。
+    #[test]
+    fn not_json_response_scrubs_the_page_preview() {
+        let body =
+            "<html><body>请重新登录 https://api.bilibili.com/x?access_token=TOKEN</body></html>";
+        let source = serde_json::from_str::<Value>(body).expect_err("HTML 不是 JSON");
+
+        let message = not_json_response("nav response", body, &source).to_string();
+
+        assert!(message.contains("HTML/XML page"), "{message}");
+        assert!(!message.contains("TOKEN"), "{message}");
+    }
+
+    /// 写完响应后把接收缓冲区读干净再关连接。
+    ///
+    /// 不读就关是一个随机 flake：服务端 close 时接收队列里还堆着客户端发来的未读
+    /// 字节（单次 `read` 常常只拿到请求头），内核会直接发 RST，客户端随后的读就失败
+    /// （macOS 上是 `EINVAL` / code 22），表现为「同一个测试十次里挂一次」。
+    /// 所以：写完 → 关写半边 → 读到 EOF 或超时为止，保证 close 时没有未读数据。
+    fn respond(stream: &mut std::net::TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let mut sink = [0_u8; 4096];
+        while let Ok(read) = stream.read(&mut sink) {
+            if read == 0 {
+                break;
+            }
+        }
+    }
+
+    /// 等一条请求最多等这么久。
+    ///
+    /// 挂住比红更糟：红会告诉你哪一步错了，挂住只告诉你「有什么东西不对劲」，还会
+    /// 把变异测试里**已经被抓住的**变异体误记成 Timeout。2026-12-13 实测 13 个：
+    /// 日志里全都已经有 FAIL，只是 mock 线程卡在 `accept()` 上把整轮拖到 120 秒上限。
+    const ACCEPT_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// 等一个连接，最多 [`ACCEPT_TIMEOUT`]；等不到就 panic。
+    ///
+    /// `accept()` 本身没有超时：被测代码少发一个请求（变异测试里几乎必然出现）时，
+    /// mock 线程会永久阻塞，测试于是挂到工具的超时上限，而不是红在「少发了请求」上。
+    fn accept_within(listener: &TcpListener, path: &str, within: Duration) -> std::net::TcpStream {
+        listener.set_nonblocking(true).expect("nonblocking");
+        let deadline = Instant::now() + within;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).expect("blocking");
+                    return stream;
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "等了 {within:?} 也没等到请求 {path}：被测代码少发了请求，或打到了别处"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accept 失败（等 {path}）：{err}"),
+            }
+        }
+    }
 
     /// 把一个 HTTP 请求**收完整**再交回文本：header 到齐、且 `Content-Length`
     /// 承诺的 body 也到齐，或者读超时 / 对端断开。
@@ -866,18 +1092,12 @@ mod tests {
         let handle = thread::spawn(move || {
             // 每个路由服务一次；顺序与调用顺序一致。
             for (path, body) in routes {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
+                let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
                 let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
         });
         (format!("http://{addr}"), handle)
@@ -898,19 +1118,13 @@ mod tests {
         let log = Arc::clone(&seen);
         let handle = thread::spawn(move || {
             for (path, body) in routes {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
+                let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
                 let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
                 log.lock().expect("log").push(request);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
         });
         (format!("http://{addr}"), handle, seen)
@@ -927,18 +1141,12 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let handle = thread::spawn(move || {
             for (path, body) in routes {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return 0;
-                };
+                let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
                 let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                respond(&mut stream, body);
             }
             // 服务完了：等一下（重试会紧跟着发），再非阻塞地数排队中的连接。
             listener.set_nonblocking(true).expect("nonblocking");
@@ -946,12 +1154,10 @@ mod tests {
             let mut extra = 0_usize;
             while let Ok((mut stream, _)) = listener.accept() {
                 extra += 1;
-                let body = r#"{"code":-352,"message":"unexpected extra request"}"#;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                respond(
+                    &mut stream,
+                    r#"{"code":-352,"message":"unexpected extra request"}"#,
                 );
-                let _ = stream.write_all(response.as_bytes());
             }
             extra
         });
@@ -1120,6 +1326,42 @@ mod tests {
     fn non_json_response_is_an_error() {
         let err = unwrap_envelope("<html>429</html>").expect_err("必须报错");
         assert!(matches!(err, AppError::BiliApi { .. }));
+    }
+
+    /// 限流页 / 登录墙必须被说成「页面」，不能停在 serde 的 cryptic 文本上：
+    /// 两种成因的处置完全不同（改代码 vs 重新登录 / 等一等）。
+    #[test]
+    fn an_html_body_is_reported_as_a_page_not_as_a_syntax_error() {
+        let err = unwrap_envelope("<!DOCTYPE html>\n<html><body>429</body></html>")
+            .expect_err("必须报错");
+
+        match err {
+            AppError::BiliApi { message, .. } => {
+                assert!(
+                    message.contains("HTML/XML page"),
+                    "必须点明是页面：{message}"
+                );
+                assert!(
+                    message.contains("<!DOCTYPE html> <html><body>429</body></html>"),
+                    "预览必须折叠成一行：{message}"
+                );
+            }
+            other => panic!("应是 BiliApi，实际 {other:?}"),
+        }
+    }
+
+    /// 真的只是 JSON 坏了（不是页面）时，报错不能被改成「登录墙」。
+    #[test]
+    fn a_broken_json_body_keeps_the_parser_message() {
+        let err = unwrap_envelope("{\"code\":0,").expect_err("必须报错");
+
+        match err {
+            AppError::BiliApi { message, .. } => {
+                assert!(!message.contains("HTML/XML page"), "{message}");
+                assert!(message.starts_with("response is not JSON:"), "{message}");
+            }
+            other => panic!("应是 BiliApi，实际 {other:?}"),
+        }
     }
 
     /// 空的 `v_voucher` 字符串不算签名被拒——只认非空值。
@@ -1400,5 +1642,152 @@ mod tests {
         assert!(body.contains("-352"), "业务码应原样交给调用方：{body}");
         let extra = handle.join().expect("mock");
         assert_eq!(extra, 0, "写请求重试了 {extra} 次——多投一篇稿的风险");
+    }
+
+    /// 报错里的 URL 不能带 query：投稿 URL 带 `csrf=`，upos URL 带 `auth`。
+    #[test]
+    fn redact_drops_the_query_and_keeps_a_bare_url() {
+        assert_eq!(
+            redact("https://member.bilibili.com/x/vu/web/add/v3?t=1&csrf=BILI_JCT"),
+            "https://member.bilibili.com/x/vu/web/add/v3"
+        );
+        assert_eq!(
+            redact("https://upos-sz-1.bilivideo.com/upgcxcode"),
+            "https://upos-sz-1.bilivideo.com/upgcxcode"
+        );
+        assert_eq!(redact(""), "");
+    }
+
+    /// 截断只在真的砍掉了字符时加省略号；**恰好等于上限不算砍**。
+    ///
+    /// 边界就是这条函数唯一值得测的东西：`>` 改成 `>=` 之后，一段刚好到上限的文本
+    /// 会被标成「还有下文」，读的人会去找一段不存在的后半句。
+    #[test]
+    fn clip_marks_only_what_it_actually_cut() {
+        assert_eq!(clip("abc", 3), "abc", "恰好等于上限：不加省略号");
+        assert_eq!(clip("abcd", 3), "abc…", "多一个字符才算被截断");
+        assert_eq!(clip("ab", 3), "ab", "没到上限：原样返回");
+        assert_eq!(clip("中文测试", 2), "中文…", "按字符算，不是按字节");
+        assert_eq!(clip("", 0), "");
+        assert_eq!(clip("a", 0), "…");
+    }
+
+    /// multipart 边界串必须来自真实时钟。
+    ///
+    /// 写成常量返回的话，同一毫秒里发出的两个请求会共用一个 boundary，第二个的 body
+    /// 会被当成第一个的续写——而这在测试里永远复现不了（时钟总在走），只能靠「它读的
+    /// 是墙钟」这条断言守住。
+    #[test]
+    fn the_multipart_boundary_comes_from_the_wall_clock() {
+        let nanos = now_nanos();
+        // 2023-11-14 之后的纳秒数。用固定下界而不是「比上一次大」，是因为墙钟可能被
+        // NTP 往回拨；这条断言只需要证明它不是常量。
+        assert!(
+            nanos > 1_700_000_000_000_000_000,
+            "now_nanos 必须读真实时钟：{nanos}"
+        );
+    }
+
+    /// 风控码是白名单：只有 `-352` / `-403` 触发换指纹重试。
+    ///
+    /// 两个码都要测到——`RISK_CODES` 是数组，少一个元素（或者把负号删掉）之后另一个码
+    /// 还在，行为看起来一切正常，只有真正撞上那个码的用户会被静默拒绝。
+    #[test]
+    fn only_the_two_known_risk_codes_trigger_a_retry() {
+        for code in [-352, -403] {
+            assert!(is_risk_code(code), "{code} 必须触发重试");
+        }
+        for code in [352, 403, -412, -101, 0, 1] {
+            assert!(!is_risk_code(code), "{code} 不该触发重试");
+        }
+    }
+
+    /// 缓存有效期卡的是「超过」而不是「达到」。
+    #[test]
+    fn a_cache_entry_expires_exactly_at_its_ttl() {
+        for (now, attempted_at, ttl, expected) in [
+            (100, 0, 3600, true),   // 还没到期
+            (3600, 0, 3600, false), // 恰好到期：必须重新取
+            (3601, 0, 3600, false), // 已经过期
+            (0, 100, 60, true),     // 时钟往回拨：saturating_sub 归零，仍在期内
+            (0, 100, 0, false),     // ttl 为 0：任何时刻都过期
+        ] {
+            assert_eq!(
+                within_ttl(now, attempted_at, ttl),
+                expected,
+                "now={now} attempted_at={attempted_at} ttl={ttl}"
+            );
+        }
+    }
+
+    /// 指纹两个字段都必须有值：空串不算「拿到了」。
+    #[test]
+    fn a_fingerprint_needs_both_buvids_and_neither_may_be_empty() {
+        let ok = fingerprint_from(Some("b3"), Some("b4"), "{}").expect("两个字段都有值");
+        assert_eq!((ok.buvid3.as_str(), ok.buvid4.as_str()), ("b3", "b4"));
+
+        for (buvid3, buvid4) in [
+            (Some(""), Some("b4")),
+            (Some("b3"), Some("")),
+            (Some(""), Some("")),
+            (None, Some("b4")),
+            (Some("b3"), None),
+            (None, None),
+        ] {
+            // `Fingerprint` 没有实现 `Debug`，而 `expect_err` 要求 Ok 类型可 Debug。
+            let Err(err) = fingerprint_from(buvid3, buvid4, r#"{"code":0}"#) else {
+                panic!("缺字段或空串都必须报错：{buvid3:?} / {buvid4:?}");
+            };
+            match err {
+                AppError::BiliApi {
+                    code,
+                    message,
+                    voucher,
+                } => {
+                    assert_eq!(code, 0);
+                    assert!(!voucher);
+                    assert!(message.contains("no data.b_3 / data.b_4"), "{message}");
+                }
+                other => panic!("应是 BiliApi，实际 {other:?}"),
+            }
+        }
+    }
+
+    /// 空 query 不能留下一个光秃秃的 `?`。
+    #[test]
+    fn an_empty_query_never_leaves_a_dangling_question_mark() {
+        assert_eq!(url_with_query("http://h", "/p", None), "http://h/p");
+        assert_eq!(url_with_query("http://h", "/p", Some("")), "http://h/p");
+        assert_eq!(
+            url_with_query("http://h", "/p", Some("a=1")),
+            "http://h/p?a=1"
+        );
+    }
+
+    /// 没登录就发写请求，平台回一个和原因无关的码；这里必须先把「你没登录」说清楚。
+    ///
+    /// `-101` 是操作者唯一的分类依据：把它写成正数之后，报错仍然是「报错」，但脚本
+    /// 再也分不出「该去登录」和「该去查接口」。
+    #[test]
+    fn requiring_an_account_keeps_the_login_code_and_names_the_env_var() {
+        let client = BiliClient::new(None);
+        let Err(err) = client.require_account() else {
+            panic!("没有账号必须报错");
+        };
+        match err {
+            AppError::BiliApi {
+                code,
+                message,
+                voucher,
+            } => {
+                assert_eq!(code, -101, "code 是操作者唯一的分类依据");
+                assert!(!voucher);
+                assert!(
+                    message.contains(super::super::auth::COOKIE_ENV),
+                    "{message}"
+                );
+            }
+            other => panic!("应是 BiliApi，实际 {other:?}"),
+        }
     }
 }

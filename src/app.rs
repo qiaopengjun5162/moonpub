@@ -1194,6 +1194,14 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
             ));
         }
     }
+    // 源指纹复核不了（旧包没记指纹、源目录已删）时 plan_package 只警告不拦，
+    // 但警告不能只躺在 --json 里：人看的是这段文本，静默等于守卫悄悄失效。
+    if !report.warnings.is_empty() {
+        lines.push(String::new());
+        for w in &report.warnings {
+            lines.push(format!("  ⚠ {w}"));
+        }
+    }
     lines.push(String::new());
     lines.push(format!("⚠ {}", report.risk_notice));
     lines.join("\n")

@@ -11,9 +11,18 @@ exclude_globs = ["src/property_tests.rs"]
 
 # 等价变异（改法不改变行为）才写在这里，一条一行理由。
 #
-# 允许的第二类只有一种：变异的差异只在「装了某个外部二进制」的机器上才可观测，
-# 本机与 CI 都造不出那个环境（见下面 try_playwright_cli 两条）。这种不是等价变异，
-# 是真实的覆盖边界，必须同时写进 docs/TEST_COVERAGE_ZH.md 的人工验证清单。
+# 行号会漂移：改 src/ 下对应文件（哪怕只是加一行注释）都会让下面的 `文件:行:列`
+# 失配，而失配的 exclude **不会报错**，只会静默失效——那个变异体重新变回「存活」。
+# 所以改完 src/media_meta.rs 或 src/copy_risk.rs 后，先跑
+# `cargo mutants --list --file src/<文件>` 复核行号再重跑（--list 会应用这里的
+# 排除：列表里看不到某条，就说明它确实被排掉了）。
+# 第二类曾经是「环境门控」：变异的差异只在装了某个外部二进制的机器上才可观测，
+# 本机与 CI 都造不出那个环境（原来是下面 try_playwright_cli 两条）。2026-12-14 合并
+# origin/main 后那两条已删：本分支把 `try_playwright_cli` 重构成可注入 runner 的
+# `try_playwright_cli_with(url, runner) -> PlaywrightAttempt`，open / snapshot 的失败分支
+# 都由注入的假 runner 覆盖，「造不出环境」这个前提不复存在。所以第二类现在没有成员；
+# 若将来再引入，它不是等价变异而是真实的覆盖边界，必须同时写进
+# docs/TEST_COVERAGE_ZH.md 的人工验证清单。
 #
 # 坐标（行:列）是故意钉死的：写法放宽成「按函数名匹配」更耐用，但行号一动就会
 # 悄悄盖住同位置另一个不同的变异体。钉死的话，代码一改这条就不再匹配，那个等价
@@ -25,6 +34,11 @@ exclude_globs = ["src/property_tests.rs"]
 # copy_risk.rs 那条还命中——因为 #345 没碰那个文件。# 本 PR（radar velocity）在 scrape.rs 的 extract_from_html 之前插入约 35 行（youtube_views 与它的新测试），
 # 下面 9 条 scrape.rs 坐标里 6 条再失配（`72:9` / `145:5` / `152:8` 在插入点之前，仍命中），
 # 已按 `cargo mutants --list --file src/radar/scrape.rs` 的真实输出重钉：位移一律 +35。
+# 第四次漂移是 2026-12-14 合并 origin/main：main 那侧在 extract_from_html 之前加了
+# youtube_views 一批，本分支又在 fetch 链路前面加了 PlaywrightAttempt / CommandRunner，
+# 两段叠加后 find_open_tag / extract_from_feed / extract_from_html 一律 +213，
+# default_search_url +22（`72:9` → `94:9`）。7 条照此重钉，剩下 2 条 try_playwright_cli
+# 直接删除——目标函数已不存在，排除项早就是恒不匹配的死条目，重写也重写不出前提。
 # 重钉一律以
 # `cargo mutants --list --file <f>` 的真实输出为准（`--list` 会应用 exclude_re，所以
 # 重钉后条数会正好掉对应数量），不要照着 diff 的行数推：位移量随位置从 −1 变到 +121，
@@ -40,54 +54,188 @@ exclude_re = [
   # 时直接切片失败），那两个变异体是被测试抓住的，不能一起排掉。
   "copy_risk.rs:455:47: replace [+] with [*] in mask_html_comment",
 
+  # jpeg_segment_label 里 APP0 / APP2 两个 arm 显式写成 `=> None`，是为了把「为什么
+  # 保留」写在代码旁边（JFIF 结构、ICC 色彩配置）。0xE0 与 0xE2 都在 `0xE3..=0xEF`
+  # 范围之外，删掉这两行（单独看）后会落到 `_ => None`，返回值同样是 None，行为完全
+  # 相同。
+  #
+  # 只排除这两处：APP14（0xEE）**不能**一起排——它落在 `0xE3..=0xEF` 范围里，删掉
+  # 那个 arm 会变成 `Some("APPn")` 并把 Adobe 标记剥掉，那是 `comments_are_removed_but_
+  # colour_critical_segments_stay` 抓住的真缺口（实测 caught）。
+  "media_meta.rs:228:9: delete match arm 0xE0 in jpeg_segment_label",
+  "media_meta.rs:230:9: delete match arm 0xE2 in jpeg_segment_label",
+
+  # 2026-12-13：原先还有一条 scan_png 的 `<`→`<=` 等价变异，而它一直静默失效——
+  # `[<=]` 在正则里是字符类（匹配 `<` 或 `=`），永远匹配不上 `replace < with <=`
+  # 这个名字，变异体照样被跑出来。与其修好行号再接着养它，不如在源码里把判断写成
+  # `i != bytes.len()`（i 恒 ≤ len，两者完全等价）：算子只会生成 `!=`→`==`，而那个
+  # 会被 `bytes_after_iend_are_kept_untouched` 抓住。这条 exclude 就没了。
+
+  # format_timestamp 的 `secs > 0.0` 改成 `>= 0.0` 是等价变异：secs 恰为 0.0 时走
+  # if 分支得到 `0.0.floor() as u64` = 0，与 else 分支的 0 完全相同，渲染出来都是
+  # `00:00`。同一行的另外两个算子（`>`→`==` 与 `>`→`<`）会让 61.7 秒渲染成 `00:00`，
+  # 被 timestamps_drop_the_hour_until_there_is_one 抓住，不能一起排掉。
+  "subtitle.rs:325:45: replace > with >= in format_timestamp",
+
+  # 2026-12-13：`src/bili/cli.rs` 的 `run_*` 与 `account_for` 是执行层——它们发网络请求、
+  # 读真实凭据、开浏览器，没有一个能在单测里跑（AGENTS.md：「浏览器自动化那部分不要用单测
+  # 假装覆盖」）。cargo-mutants 给每个函数生成两个「整个函数体换成常量返回」的变异体
+  # （`Ok(String::new())` 与 `Ok("xyzzy".into())`），它们必然存活，这是工具的算子决定的，
+  # 不是测试的缺口。
+  #
+  # **不是等价变异**：换成常量后行为确实变了（`--execute` 不会真上传、字幕不会真去取）。
+  # 只是单测不可达。真正被管住的是它们里面的判据——本轮已把三处抽成纯函数并各配了表驱动
+  # 测试：`is_dry_run`（`--execute` 护栏）、`env_cookie_is_usable`（空白 cookie 不算配置）、
+  # `has_no_credentials`（两个来源都没有时不发请求）。
+  #
+  # 按函数名而非行:列匹配：行号每改一次 cli.rs 就会漂移，8 条坐标全部静默失效。代价是
+  # **将来某个 `run_*` 变成不需要外部副作用的纯函数时，会被这条排除静默盖住**——所以
+  # 给任何 `run_*` 补上单测之后，必须跑 `cargo mutants --list --file src/bili/cli.rs` 复核
+  # 这条是否还应该留着。正则只匹配 `with Ok(` 这一个算子，函数体内部的其它变异不受影响。
+  'cli\.rs:[0-9]+:5: replace run_(bili|subtitle|login|whoami|stat|submit|post_images) -> Result<String, AppError> with Ok\(',
+  'cli\.rs:[0-9]+:5: replace account_for -> Result<Option<BiliAccount>, AppError> with Ok\(None\)',
+
+  # 2026-12-13：`src/bili/client.rs` 的 13 个「整个函数体换成常量返回」，同样是单测不可达
+  # 而不是等价变异——换成 `Ok(Default::default())` 之后它们确实不再发请求，行为变了。
+  #
+  # 不可达的理由分两种，都不是「补测试太麻烦」：
+  # - `search_video` / `up_stat` / `video_trend` / `play_source` / `article_stat` 只被
+  #   `src/bili/cli.rs` 的 `run_search` / `run_stat` 调用，而那两条执行路径要真实账号；
+  # - `get_url` / `upos_post` / `upos_put`（`upload.rs`）与 `post_form`（`publish.rs`）的
+  #   调用方单测只覆盖纯函数部分（`chunk_plan` / `chunk_query` / `studio_json` /
+  #   `cover_mime`），一个 HTTP 都不发。
+  #
+  # **同族的写通道函数不在此列**：`post_json` / `post_multipart` 被 `image_post.rs` 的
+  # 端到端 mock 测试抓住，`get_url_anonymous` 被 `subtitle.rs` 的测试抓住（三者实测都是
+  # caught）。所以这条排除不能写成「写通道都排掉」——能测到的那三个必须留着。
+  #
+  # 真正被管住的是它们里面的判据，本轮已抽成纯函数并各配了表驱动测试：`is_risk_code`
+  # （两个风控码都要在表里）、`within_ttl`（恰好到期算过期）、`fingerprint_from`（空 buvid
+  # 不算取到）、`url_with_query`（空 query 不留 `?`）。
+  #
+  # 按函数名而非行:列匹配，行号每改一次 client.rs 就会漂移。代价同 cli.rs 那条：**将来
+  # 某个函数变成不需要外部副作用的纯函数时，会被这条排除静默盖住**——给它补上单测之后，
+  # 必须跑 `cargo mutants --list --file src/bili/client.rs` 复核。正则只匹配 `with Ok(`
+  # 这一个算子，函数体内部的其它变异不受影响。
+  'client\.rs:[0-9]+:[0-9]+: replace BiliClient::(search_video|up_stat|video_trend|play_source|article_stat|get_url|post_form|upos_post|upos_put) -> Result<(Value|String), AppError> with Ok\(',
+
+  # 2026-12-13：`src/bili/publish.rs` 的 3 个「整个函数体换成常量返回」，同样是单测不可达
+  # 而不是等价变异：`upload_cover` 走 `client.post_form` 上传封面、`submit` 走 `client.post_json`
+  # 提交稿件，两个都要真实凭据与网络。
+  #
+  # 真正被管住的是它们里面的判据：`cover_mime` 已经是纯函数并由
+  # `cover_mime_reads_the_magic_bytes` 钉住（只认 JPEG / PNG 魔数，且 PNG 签名要 8 字节齐全）；
+  # `validate` / `check_readable` / `render_plan` / `studio_json` 全部可测，本轮已把 12 个真缺口
+  # 补上（封面大小上限的常量与判据、标题恰好等于上限、目录不是文件、空文件、空 tag / desc 不留行）。
+  #
+  # 复核办法：`cargo mutants --list --file src/bili/publish.rs`。给这两个函数补上打本地 mock 的
+  # 端到端测试之后，这条排除必须重新审视。
+  'publish\.rs:[0-9]+:[0-9]+: replace (upload_cover|submit) -> Result<(String|Value), AppError> with Ok\(',
+
+  # 2026-12-13：`src/bili/md5.rs` 第 118 / 119 行两处 `|→^` 是**等价变异**，不是测试缺口。
+  #
+  # 第 118 行 `F = (b & c) | (!b & d)`：`(b & c)` 只在 b=1 的位上为 1，`(!b & d)` 只在 b=0 的位上
+  # 为 1，两个操作数**按位不相交**。对不相交的两段位，OR 与 XOR 恒等——每一位最多只有一个操作数
+  # 为 1，此时 OR 得 1、XOR 也得 1；都为 0 时两者都得 0。第 119 行 `G = (d & b) | (!d & c)` 同理
+  # （分界位从 b 换成 d）。
+  #
+  # 证明方式：AND / OR / XOR / NOT 都是按位的，32 位相等 ⟺ 每一位相等，所以**穷举 1 位（8 种输入
+  # 组合）就是完整证明**；另用 32 位随机 20 万组做旁证，差异 0 组。
+  #
+  # 对照第 121 行的 `H = c ^ (b | !d)`：那里的 `|→^` **不是**等价变异（b=1 且 d=0 的位上两个操作数
+  # 同时为 1，OR 得 1 而 XOR 得 0），实测 199973/200000 组不同，而且**被测试抓住**（caught）。
+  # 所以不能写成「md5 的 `|` 都排掉」——能抓住的那条必须留着。
+  #
+  # 复核办法：`cargo mutants --list --file src/bili/md5.rs`，这两条应从列表消失（57 → 54）。
+  'md5\.rs:118:31: replace [|] with \^ in md5$',
+  'md5\.rs:119:31: replace [|] with \^ in md5$',
+
+  # 2026-12-13：同文件第 104 行 `%→+` **既不是等价变异，也不是单测不可达**，是第三种情况：
+  # 变异后 `while message.len() + 64 != 56` 恒真，填充循环永不退出并持续 `push(0)` 吃内存，
+  # 函数**永不返回**——没有任何可断言的中间状态，任何测试都只会挂到超时。
+  #
+  # 实测证据：md5 的 3 条测试在 121 秒被 SIGTERM（一条都没跑完），并连累 12 个无关测试失败
+  # （含 `client.rs` 那条「等了 5s 也没等到请求」的期限断言），因为内存被吃满。
+  #
+  # **不要**把它记成「等价变异」：行为确实变了，只是变的方向是死循环。
+  #
+  # 已考虑但本轮**没有**做的替代方案：把填充从无界循环改成算术
+  # `(56 + 64 - message.len() % 64) % 64` + `resize`，既消除无界循环，也让这个变异体变成可抓住的
+  # （数字算错会立刻让摘要错）。那是改 crypto 实现本身，属于另一轮改动，不该混进「补测试」这一轮，
+  # 留给操作者决定。
+  #
+  # 复核办法：同上一条 `--list`；改完填充逻辑之后这条必须重新审视。
+  'md5\.rs:104:25: replace % with \+ in md5$',
+
+  # 2026-12-13：`src/bili/login.rs` 里读进程环境变量的四个转发层（`login_wait_secs` /
+  # `bili_dir` / `bili_session_file` / `saved_session_header`）的「整个函数体换成常量返回」是
+  # 单测不可达，**不是等价变异**：换成 0 / 空 `PathBuf` / `None` 之后行为确实变了（不等扫码就
+  # 超时、session 读不到）。
+  #
+  # 不可达的理由只有一个：它们读 `HOME` / `MOONPUB_BILI_LOGIN_TIMEOUT_SECS`。在测试里改进程
+  # 环境变量会污染同一进程里的其它测试（`cargo test` 并行时尤甚，而 edition 2024 下
+  # `env::set_var` 还是 `unsafe`），所以本轮把判据全部抽成纯函数——`parse_wait_secs` /
+  # `profile_dir_under` / `session_file_under` / `session_header_from_path`——并各配了表驱动或
+  # 临时文件测试；那四个纯函数的变异体**不在排除之列**（正则只点名了上面四个）。
+  #
+  # 复核办法：`cargo mutants --list --file src/bili/login.rs`。给这四个转发层补上不靠改环境变量
+  # 的测试（例如把环境读取做成可注入的接口）之后，这条排除必须重新审视。
+  'login\.rs:[0-9]+:5: replace (login_wait_secs -> u64|bili_dir -> PathBuf|bili_session_file -> PathBuf|saved_session_header -> Option<String>) with ',
+
+  # 2026-12-13：同文件 `login` / `login_async` 的 4 个整函数替换与 2 个内部算子，同样是单测
+  # 不可达而不是等价变异：它们要真拉起一个 Chrome（`Browser::launch` + 独立 profile）、打开
+  # `https://www.bilibili.com/`、轮询 CDP cookie 直到人扫码。AGENTS.md 写明「浏览器自动化那部分
+  # 不要用单测假装覆盖」。
+  #
+  # 真正被管住的是它们里面的判据，本轮全部抽出来测了：`cookie_header_from_cookies`（别的域的
+  # cookie 一个都不能进 Cookie 头——整条域过滤被删掉会红）、`write_private`（权限必须 0600——
+  # 删掉 chmod 会红）、`parse_wait_secs`（0 必须回落到 120）、`session_header_from_path`（文件
+  # 不在 / 读不懂都算没有）。
+  #
+  # 两条内部算子单独钉死坐标：`221:35` 的 `+→-`（`Instant - Duration` 会 panic）与 `244:27` 的
+  # `>=→<`（超时判定反过来）。同位置的 `+→*`（`Instant * Duration` 不存在）与 `224:13` 的
+  # `&&→||`（let chain 只支持 `&&`）编译不过、记成 unviable，不需要排除。
+  'login\.rs:[0-9]+:5: replace login(_async)? -> Result<String, String> with Ok\(',
+  "login.rs:221:35: replace [+] with [-] in login_async",
+  "login.rs:244:27: replace >= with < in login_async",
   # find_open_tag 的扫描循环 `while pos < haystack.len()` 改成 `<=` 只多走一轮：
   # 进入时 pos == len，`haystack[len..]` 是合法的串，needle 非空所以 find 必返回
   # None，`?` 直接上抛——与「跳出循环后 return None」的语义完全一致。
-  "scrape.rs:835:15: replace < with <= in find_open_tag",
+  "scrape.rs:1048:15: replace < with <= in find_open_tag",
 
-  # 819:55 是 extract_from_feed 的前进守卫 `(block_end + close.len()).max(from + 1)`。
+  # 1032:55 是 extract_from_feed 的前进守卫 `(block_end + close.len()).max(from + 1)`。
   # 真实输入下 block_end >= start >= from，所以 block_end + close.len() 恒大于 from + 1，
   # max 永远选前者；把 `from + 1` 乘成 `from * 1` 不改变任何输出（写这个守卫是为了
   # 让「find_open_tag 不再尊重 from」这类改动变成错结果而不是死循环）。只排除这一列，
-  # 同列 819:31 的 `block_end + close.len()` 改成乘法会跳过条目，是被测试抓住的。
-  "scrape.rs:819:55: replace [+] with [*] in extract_from_feed",
+  # 同列 1032:31 的 `block_end + close.len()` 改成乘法会跳过条目，是被测试抓住的。
+  "scrape.rs:1032:55: replace [+] with [*] in extract_from_feed",
 
   # default_search_url 的 `"wechat" | "微信"` 这条 arm 与 `_` 兜底逐字节同值（都是搜狗
   # 微信搜索），删掉它只是让同样的输入换一条 arm 落地。前提（两边同 URL）由上面那条
   # 测试钉着；一旦两边分叉，排除就失效，那条测试先红。
-  'scrape.rs:72:9: delete match arm "wechat" \| "微信" in default_search_url',
+  'scrape.rs:94:9: delete match arm "wechat" \| "微信" in default_search_url',
 
   # extract_from_html 剔 <script> 时的 `a < b`：`<script` 与 `</script>` 的第 2 个字节
   # 不同（`s` vs `/`），同一个下标不可能同时候选两者，`a == b` 不可达 → 改成 `<=`
   # 只改一个走不到的分支。同列的 `==` / `>` 是可达的，都被现有测试抓住，不能一起排。
-  "scrape.rs:620:18: replace < with <= in extract_from_html",
+  "scrape.rs:833:18: replace < with <= in extract_from_html",
 
   # `content_start = abs_start + gt + 1` 的 `+ 1` 乘回 `gt * 1` 只让内容窗口多一个前导
   # '>'，strip_html_tags 的 '>' 分支会吃掉它且不改变 in_tag；窗口整体左移一位也不影响
   # `find(close_tag)`（'</h2>' 以 '<' 开头，不是 '>'）。同列 `+ 1` 改成 `- 1` 会多一个
   # '2' 前缀，是被测试抓住的。`+` / `*` 写成字符类 `[+]` / `[*]`：裸写的 `+` 会被正则
   # 当成「前一个字符重复一次以上」，`*` 会当成「零次以上」，两条都永远匹配不上。
-  "scrape.rs:640:48: replace [+] with [*] in extract_from_html",
+  "scrape.rs:853:48: replace [+] with [*] in extract_from_html",
 
   # 兜底窗口宽度 `text.len() - content_start` 改成加法只会让入参变大，`200.min(..)`
   # 仍取 200，而 floor_char_boundary 第一行 `end.min(text.len())` 又把越界端点收回 →
   # 逐字节同值。改成除法会真的把窗口缩到 `len / content_start` 字节，那条是被新测试
   # 抓住的（见同文件里对截断结果的精确断言）。
-  "scrape.rs:654:60: replace - with [+] in extract_from_html",
+  "scrape.rs:867:60: replace - with [+] in extract_from_html",
 
   # `if content_end > content_start` 放宽成 `>=` 只多进一个空内容分支：inner 是空串，
   # normalize / strip 后仍空，is_good_title 不收空标题 → 输出不变。
-  "scrape.rs:658:28: replace > with >= in extract_from_html",
-
-  # 下面两条不是等价变异，而是「环境门控」：try_playwright_cli 要走到真分支，PATH 里
-  # 必须有真的 playwright-cli 可执行文件。本机与 CI（ubuntu test / coverage、windows-smoke）
-  # 都没装，`open` 那次 spawn 固定报 NotFound → `open_ok` 恒为 false。于是「整函数返回
-  # None」就是可观测行为本身，「删掉 ! 让判断反向」也会落到下一个 spawn 失败 → `.ok()?`
-  # → None，与真代码同值。要钉住它得往 PATH 里植入假可执行文件，那依赖临时目录的 exec
-  # 位（Windows 又完全不适用），属于用单测假装覆盖浏览器自动化链路——按 AGENTS.md 不做。
-  # 该分支的正确性仍是人工边界，已记进 docs/TEST_COVERAGE_ZH.md。
-  "scrape.rs:145:5: replace try_playwright_cli -> Option<String> with None",
-  "scrape.rs:152:8: delete ! in try_playwright_cli",
+  "scrape.rs:871:28: replace > with >= in extract_from_html",
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

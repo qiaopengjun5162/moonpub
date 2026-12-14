@@ -422,7 +422,9 @@ fn post_form_with_cookies(
         .set("X-Requested-With", "XMLHttpRequest")
         .send_string(&body)
         .map_err(|e| AppError::PushFailed {
-            message: format!("http_post: {e}"),
+            // cookie 通道的 URL 带 `token=<微信后台 token>`，而 ureq 的 `Display` 会把
+            // 完整 URL 写进错误串——`{e}` 就是把 token 印进 stderr 和 `--json` 输出。
+            message: format!("http_post: {}", crate::http_client::error_text(&e)),
             ip_hint: None,
         })?
         .into_string()
@@ -430,9 +432,24 @@ fn post_form_with_cookies(
             message: format!("http_read: {e}"),
             ip_hint: None,
         })?;
-    serde_json::from_str(&resp).map_err(|e| AppError::PushFailed {
-        message: format!("json parse failed: {e}\n  raw: {resp}"),
-        ip_hint: None,
+    serde_json::from_str(&resp).map_err(|e| {
+        // 会话过期时微信后台回的是登录页 HTML，不是 JSON。serde 只会说
+        // 「expected value at line 1 column 1」，那句话读不出「该重新登录」。
+        let message = if crate::http_client::response_body_is_markup(&resp) {
+            format!(
+                "json parse failed: expected JSON but got an HTML/XML page (login wall, rate limit or WAF challenge): {}",
+                crate::http_client::body_preview(&resp, 200)
+            )
+        } else {
+            format!(
+                "json parse failed: {e}\n  raw: {}",
+                crate::http_client::scrub_url_credentials(&resp)
+            )
+        };
+        AppError::PushFailed {
+            message,
+            ip_hint: None,
+        }
     })
 }
 
@@ -540,7 +557,7 @@ fn upload_image_to_endpoint(
         .set("X-Requested-With", "XMLHttpRequest")
         .send_bytes(&form)
         .map_err(|e| AppError::PushFailed {
-            message: format!("upload_image: {e}"),
+            message: format!("upload_image: {}", crate::http_client::error_text(&e)),
             ip_hint: None,
         })?
         .into_string()
@@ -553,7 +570,10 @@ fn upload_image_to_endpoint(
 
 fn parse_material_response(resp: &str) -> Result<UploadOutcome, AppError> {
     let v: Value = serde_json::from_str(resp).map_err(|e| AppError::PushFailed {
-        message: format!("upload_image json: {e}\n  raw: {resp}"),
+        message: format!(
+            "upload_image json: {e}\n  raw: {}",
+            crate::http_client::scrub_url_credentials(resp)
+        ),
         ip_hint: None,
     })?;
     let ret = v["base_resp"]["ret"].as_i64().unwrap_or(-1);
@@ -583,7 +603,10 @@ fn parse_material_response(resp: &str) -> Result<UploadOutcome, AppError> {
         });
     if url.is_none() && fileid.is_none() {
         return Err(AppError::PushFailed {
-            message: format!("upload_image: 响应缺少可用 url/fileid\n  raw: {resp}"),
+            message: format!(
+                "upload_image: 响应缺少可用 url/fileid\n  raw: {}",
+                crate::http_client::scrub_url_credentials(resp)
+            ),
             ip_hint: None,
         });
     }
@@ -944,8 +967,8 @@ mod tests {
     use super::{
         build_create_draft_form, cookie_header_from_json, cookie_is_expired,
         delete_draft_cookie_session, draft_orphan_message, first_image_url, form_escape,
-        parse_material_response, persist_media_id, push_article_cookie, push_wechat_draft_cookie,
-        read_image_for_upload,
+        parse_material_response, persist_media_id, post_form_with_cookies, push_article_cookie,
+        push_wechat_draft_cookie, read_image_for_upload,
     };
 
     /// session.json 里同时有微信域、别的域、空名和已过期项时，只有「微信域 +
@@ -1320,5 +1343,37 @@ mod tests {
         assert!(message.contains("1234567"), "{message}");
         assert!(message.contains("回滚"), "{message}");
         Ok(())
+    }
+
+    /// cookie 通道的每个 URL 都带 `token=<微信后台 token>`，而 ureq 2.x 的
+    /// `Display` 会把完整 URL 写进错误串——`format!("http_post: {e}")` 就是把
+    /// 后台 token 印进 stderr 和 `--json` 输出。
+    ///
+    /// 前提（Display 确实带 URL）由 `src/http_client.rs::
+    /// error_text_never_carries_the_request_url` 钉住，这里钉的是「这条通道真的
+    /// 走了安全出口」：打一个关着的端口，消息里不许出现 token。
+    #[test]
+    fn a_failed_cookie_request_never_prints_the_console_token() {
+        let url = "http://127.0.0.1:1/cgi-bin/operate_appmsg?token=CONSOLE_TOKEN&lang=zh_CN";
+        let err = post_form_with_cookies(url, &[("k", "v".to_owned())], "bizuin=1")
+            .expect_err("关着的端口必须失败");
+        let message = err.to_string();
+        assert!(!message.contains("CONSOLE_TOKEN"), "{message}");
+        assert!(!message.contains("token="), "{message}");
+        assert!(message.contains("http_post"), "操作名要留下来：{message}");
+    }
+
+    /// 响应体是不可信文本：`upload_image json:` / `响应缺少可用 url/fileid` 印
+    /// 出来的 `raw:` 必须先过脱敏，否则一个带 token 的错误页会把凭据交出去。
+    #[test]
+    fn a_broken_material_response_never_prints_a_token_from_the_body() {
+        let body = "not json, see https://mp.weixin.qq.com/x?token=LEAKED";
+        let err = parse_material_response(body)
+            .err()
+            .expect("不是 JSON 就该报错");
+        let message = err.to_string();
+        assert!(!message.contains("LEAKED"), "{message}");
+        assert!(message.contains("token=***"), "{message}");
+        assert!(message.contains("not json"), "原始体要留下来：{message}");
     }
 }

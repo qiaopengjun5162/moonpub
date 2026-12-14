@@ -123,7 +123,7 @@ moonpub test-yulan --to <wxid>  # 预览发送
 判定标准见 `docs/BROWSER_AUTOMATION.md` 与 `docs/RELEASE_GATE_v*.md`。
 **发版前这些必须人工过一遍，覆盖率数字不能替代它。**
 
-另一类人工边界是「只有装了外部二进制才会走到的分支」：`radar scrape` 优先用 `playwright-cli` 取页，没装就回退 curl（`src/radar/scrape.rs::try_playwright_cli`）。本机与 CI 都没装，这个分支上的任何断言都只会测到「回退」那一侧，测不到「真的按 open → snapshot → close 用过浏览器」。要核它，在 PATH 里放一份真 `playwright-cli` 再跑 `moonpub radar scrape --platform wechat --keyword <词>`，看输出的样本是否来自 snapshot。
+另一类人工边界是「只有装了外部二进制才会走到的分支」：`radar scrape` 优先用 `playwright-cli` 取页，没装就回退 curl（`src/radar/scrape.rs::try_playwright_cli_with`）。本机与 CI 都没装真二进制。注：注入 `CommandRunner` 的单测已经覆盖了这个分支的**接线**（open 失败就不 close、snapshot 失败仍要 close、「没装」与「真失败」报不同话、成功时取 snapshot 内容），`.cargo/mutants.toml` 里原来那两条「环境门控」排除已于 2026-12-14 随该重构删除；但注入测的是假 runner 的返回值，证不了真 `playwright-cli` 的命令行形状（`open <url> --headless` / `snapshot` / `close`）与 snapshot 行格式是否和假设一致——同文件里「载荷不是 HTML 的平台必须强制走 curl」那两条判断也是按 snapshot 形状推出来的，同样未实测。要核它，在 PATH 里放一份真 `playwright-cli` 再跑 `moonpub radar scrape --platform wechat --keyword <词>`，看输出的样本是否来自 snapshot。
 
 第三类是「要等真实时间尺度」的边界：`radar velocity` 的增速数值**只在分钟级间隔上实测过**（2026-12-13，两次抓取间隔约 5 分钟，16 行里 6 条按 URL 配对成功、Δ 全为 `+0.0 views/h`）。推文承诺的「隔 2 小时复扫」那个尺度至今没有人验过——单测只能证明两点比较的算术对，证明不了跳小时后的数值可信；CI 也跑不了（要真实网络加两小时墙钟）。要核它，在同一台机器上按固定间隔抓两次再比：
 
@@ -213,6 +213,12 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 ### 一个实测坑：并行度会把「抓住」误报成「超时」
 
 第一版配置 `timeout_multiplier = 2.0` + 8 路并行，结果 74 个变异体里 7 个记成 `Timeout`——实际是属性测试当场抓住了它们，但整套测试在跑完前被 SIGTERM 打断（`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 一条在 8 路并行下从 6 秒涨到 22 秒）。现在 `jobs ≤ 4`，且 `timeout_multiplier = 3.0` **配合** `minimum_test_timeout = 120`：倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定得太紧」。
+
+**同族但不同成因：测试夹具自己会挂。** 2026-12-13 实测 `src/bili/subtitle.rs` 的 73 个变异体里有 7 个记成 `Timeout`，而它们其实都会被断言抓住——只是本地 mock server 的 `listener.accept()` 没有超时，被测代码**少发一个请求**时 mock 线程永久阻塞，测试挂到 120 秒上限。修法不是放宽阈值，而是给等待外部事件的那一侧加超时（`accept_within()`，5 秒后 panic 说明少发了哪个请求）。判读纪律：**读到 `Timeout` 先打开那条自己的日志**，看里面有没有 `FAILED`——有就是「抓住」被误记，不是缺口。另一条边界：变异测试管不到模式 arm（`Err(_) =>` 不生成变异体），全绿不等于每个分支都有人管。
+
+**第二类存活：判据藏在副作用后面。** 同日实测 `src/bili/cli.rs` 的 105 个变异体里有 30 个存活，其中 8 个是**执行层的判据**：`run_submit` / `run_post_images` 的 `--execute` 护栏（`Risk::Mutating.mutates() && !plan.execute`）与 `run_whoami` 的 `!from_env && !from_session`。这两条命令都有测试、名字里还带着 dry run，但断言的是**解析出来的** `plan.execute` 值——「开关有没有被解析到」，不是「护栏自己怎么判」。判据写在要真凭据才能跑到的函数里，就等于没有测试：实测 `&&`→`||` 之后 `--execute` **静默失效**（永远预演，人以为发出去了其实没有），`delete !` 之后不带开关也真上传。修法不是给执行函数写一条打网络的测试，而是**把判据抽成不需要凭据的纯函数**（`is_dry_run` / `env_cookie_is_usable` / `has_no_credentials`），两条命令共用，再用一个四组合的表驱动测试钉住。判读纪律：**看到「整个函数体被替换成常量返回」的存活（`with Ok(String::new())`）先别急着 exclude**——那通常只说明「这个函数要网络 / 凭据 / 浏览器」，函数**里面**的判据往往可以抽出来测；先抽判据，剩下真正不可达的再排除，并且注释里要写明它是「单测不可达」而不是「等价变异」，还要写明复核办法（本轮那两条按函数名而非行号匹配，代价是将来某个 `run_*` 变成纯函数时会被静默盖住）。
+
+**同一个夹具缺陷会在隔壁文件里再长一遍。** 同日实测 `src/bili/client.rs` 的 79 个变异体里有 13 个记成 `Timeout`，成因与 `subtitle.rs` 完全一样——三个 mock helper（`mock` / `mock_recording` / `mock_counting`）的 `listener.accept()` 都没有超时。上一轮只修了 `subtitle.rs` 那一个文件，于是同一个缺陷在隔壁原样长着。修法同样是给等待外部事件的那一侧加超时（三个 helper 一起改），而不是放宽阈值。判读纪律加一条：**读 `Timeout` 的日志要按 `mutants.out/outcomes.json` 里那条的 `log_path` 打开，不要自己按「行:列」拼文件名**——同一位置有多个变异体时，第二个日志带 `_001` 后缀，拼错就会读到另一个变异体的日志（本轮就是这么把「13 份日志全都有 FAIL」误判成「无 FAILED、真挂住」）。另有一条：**已经有间接覆盖的纯函数仍可能整条没测**——`http_failure_never_echoes_credentials_from_the_error_body` 拦不住 `redact` 的两个常量返回，因为它的 `body` 位里恰好也带着同一个路径，断言靠 body 也能成立。
 
 ### 另一个实测坑：外部 `CARGO_TARGET_DIR` 会把「没重编译」报成「存活」
 

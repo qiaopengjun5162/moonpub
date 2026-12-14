@@ -61,7 +61,7 @@ cargo nextest run --all-features
 
 `gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 8 场景按预期。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
 
-`./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动，并包含当前未提交工作区中的 Markdown 改动；本地改完文档后可以直接用它复查。
+`./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动、当前未提交工作区中的 Markdown 改动，以及**未跟踪的新 Markdown**（隐藏目录除外，`.qoder/` 这类工具缓存天然出局）；本地改完文档后可以直接用它复查。不带参数的全量模式只 lint「已跟踪 + 未跟踪且未被 `.gitignore` 忽略」的 Markdown —— markdownlint 自带的 `**/*.md` glob 不认 `.gitignore`，会把 `output/` / `ready/` / `.workbuddy/memory/` 这些生成物与本机缓存一起扫进来（2026-12-13 实测 964 个错误里没有一个来自仓库文档）。
 
 修改 `obsidian-plugin/` 或 CI 工作流时，额外运行：
 
@@ -73,9 +73,9 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 **按模块分节的完整红线段落已移到 [`docs/ARCHITECTURE_BOUNDARIES_ZH.md`](docs/ARCHITECTURE_BOUNDARIES_ZH.md)，改规则改那份，别在这里加副本。**
 
-共 151 条、97013 字节（`wc -c`），按下面的标题定位：
+共 161 条、110899 字节（`wc -c`），按下面的标题定位：
 
-- 入口、路由与 HTTP 铁律（3 条）
+- 入口、路由与 HTTP 铁律（4 条）
 - 字符串、编码与字符口径（6 条）
 - 模块职责与分层（11 条）
 - 素材摄入链路：飞书与照片（8 条）
@@ -83,10 +83,10 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - 产品定位与首次使用文档（7 条）
 - Obsidian 插件（17 条）
 - 渲染、封面与发布模块（21 条）
-- 结构化输出与错误契约（12 条）
+- 结构化输出与错误契约（15 条）
 - 排版审计与草稿链路（6 条）
 - 导出、发布与浏览器自动化（15 条）
-- B 站对接（bili）（15 条）
+- B 站对接（bili）（21 条）
 - 小红书账号诊断（xhs-analyze）（6 条）
 - 小红书搜索下拉词（xhs-keywords）（12 条）
 
@@ -125,10 +125,11 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 ## 文档同步点
 
-- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 151 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
+- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 161 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
 - 封面风格当前为 22 种：`dark` / `geek-black` / `blueprint` / `ai-lab` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest` / `workflow` / `editorial` / `ai-art` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus`（以 `moonpub layout-recipes` 与 `src/cover/mod.rs` 的 `STYLE_NAMES` 为准）。`geek-black` / `blueprint` / `ai-lab` 分别用于极客黑终端感、系统设计图纸感和 AI 实验室工程笔记；`workflow` 用于产品介绍和自动化流程文章，固定表达 Markdown / 飞书秒记 / 照片素材进入 MoonPub 后到达手机预览，不要退化成只有标题和背景的文字海报。`editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是内容驱动、少文字的封面（分类小标 + 大标题 + 小作者，配色构图由标题与摘要确定性推导）。修改封面时不能只看 900×500 原图，还要检查中央 900×383 横版裁切、500×500 方形裁切和约 360px 缩略图；标题、产品核心和主要结果必须留在裁切安全区内。跑 `moonpub cover-safe-zone <article.md>` 可自动把三种裁切框叠到现有封面上、写出 `<slug>.cover-safe-zone.png` 并逐个视图报越界比例（`--json` 给结构化结论）；判定是像素启发式、不是文字识别，`preflight` 只把它当 warn 不硬拦发布，渐变背景封面必须肉眼核对预览图。
 - 渲染主题当前为 31 种：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
 - **配色红线（禁用黄色系）只有一份判据**：正文在 `src/theme.rs::YELLOWISH_THEMES`，封面在 `src/cover/mod.rs::YELLOWISH_STYLES`（`warm` / `serif` / `editorial` 是米黄·暖褐底；`literary` 是近黑底 + 金色细线，不在内）。四个消费者都从它取：安装向导的「偏黄」标注、`moonpub layout-recipes` 的推荐位（含单独的「⚠ 偏黄（不推荐）」行）、`cover` / `ship` 的隐式回退提示，以及 AI 草稿提示的守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`，扫提示里引导的主题名）。改清单时对应的闸门是 `no_recipe_recommends_a_disabled_yellow_theme`（配方数据）、`layout_recipes_doc_never_suggests_a_disabled_theme`（文档可抄示例）、`yellow_hint_only_fires_when_the_user_did_not_pick_a_style`（提示边界），以及上面那两条 AI 提示守卫。别在文档或 SKILL 里另抄一份新清单。
+
 - Block 模板当前为 20 种：`book-info` / `intro` / `callout` / `steps` / `summary` / `figure` / `checklist` / `key-points` / `pull-quote` / `cover` / `letter-card` / `scene-card` / `closing-card` / `compact-links` / `photo-grid` / `meta-strip` / `quote-card` / `divider` / `concept-card` / `emotion-card`。`compact-links` 用于渲染资料索引小字号链接行，适合 QunMind 日报的“参考来源 / 完整素材链接”区，也可用于“日更贴图”这类轻量图文贴片的原始素材 / 下一步索引；标题不再额外做链接，唯一链接入口应保留在完整原文 URL。
 - `PROGRESS.md` 记录真实完成度；不要把本地单元测试通过写成真实微信端验证通过。
 - 对外文章、项目复盘和"这个功能是怎么做出来的"类内容统一放 `writing/`，不要散落到聊天记录或新建零碎文档：阶段总览进 `writing/chronicle/INDEX.md`，单次操作进 `writing/operations/`（用 `./scripts/journal.sh \"标题\"` 起骨架），成稿进 `writing/articles/`，截图进 `writing/assets/`。记录必须带可复算的证据（提交号 / CI run / 命令 / 截图），没有证据的结论不写进文章。通用工程教训仍记 `docs/ENGINEERING_LESSONS_ZH.md`，两者分工是"以后不重犯"与"以后写文章"。

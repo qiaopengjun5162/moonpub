@@ -28,6 +28,54 @@
 
 **证据：** 2026-12-13 本机实测（`~/.config/moonpub/` 下真实登录态；排查时 `ps` 无进程占用 profile，只有一个失效的残留 `SingletonLock`）。定位用的临时探针（完全模拟 `open_browser`：复用首个已有页面 + stealth）抓到上述三段 URL 序列后即删除，未留在仓库里——所以「URL 序列」这条证据只存在于当时的输出，可复现的方式是同一台机器再跑一次 `moonpub xhs-publish --probe --headed`；修复前后两次真实二进制输出如上。
 
+### 本地 mock 服务端「写完就关」是随机 flake：close 时接收队列里还有未读字节
+
+**现象：** `bili::client::tests::write_requests_are_never_retried_on_a_risk_code` 在同一棵树、同一 shell 里十次挂一次，报错两种：`ureq` 侧 `failed to read exact buffer length from stream: Os { code: 22, kind: InvalidInput }`，或 `expect("HTTP 200 就该回 body")` 直接失败。这条测试是登记在册的守卫（`invariants.toml` id=23），十次挂一次就等于 CI 随机红。
+
+**根因：** 三个 mock 辅助（`mock` / `mock_recording` / `mock_counting`）都是「单次 `read` 4096 字节 → `write_all` 响应 → 丢句柄关连接」。单次 `read` 往往只拿到请求头，正文还堆在服务端接收队列里；带着未读数据 `close` 会让内核发 RST，客户端随后的读直接失败（macOS 上是 `EINVAL`）。与被测代码无关——它是测试自己的 TCP 行为。
+
+**修复：** 抽一个 `respond(stream, body)`：写完响应 → `flush` → `shutdown(Write)` → 设 500ms 读超时后**读到 EOF 或超时为止**，保证 `close` 时接收队列是空的；三个 mock 全部改用它。
+
+**防复发：** 本地 mock HTTP 服务端不能「写完就关」。判据很简单：关连接前把对方发来的字节读完（或者干脆不关、等到客户端先关）。凡是「同一个测试偶尔挂、报错在 ureq / 客户端读流里」的，先怀疑 mock 的连接生命周期，而不是去给被测逻辑加 `sleep`。
+
+**证据：** 2026-12-13：修前混合工作区树 9/10 通过、在 `git worktree add --detach target/_wt-head HEAD`（提交 `db005fe`）的干净树上同样 9/10——证明与本轮改动无关；修后单测 20/20，全量 `cargo nextest run --all-features` 连跑两遍均 1715 passed / 1 skipped。
+
+### B 站图文动态明明发出去了，默认明细接口却让我以为「正文丢了」
+
+**现象：** `moonpub bili images --execute` 首次真发成功（`dynamic id: 1281149926547390466`），我拿 `x/polymer/web-dynamic/v1/detail?id=...` 回读核对，看到 `modules.module_dynamic.desc` 是 `null`、`major.opus` 也是 `null`，整份响应里搜不到我们发的那句文案——看上去「只建了图、文字被 B 站静默丢弃」，差点去改 `create/dyn` 的 `contents[]` 形状（而那个形状和一手文档示例逐字一致）。
+
+**根因：** 回读用的默认 feature 集不包含 `itemOpusStyle`。不带它时，带图的动态在明细接口里 `desc` 恒为 `null`、文字整个不返回；带上 `features=itemOpusStyle` 后同一条动态变成 `MAJOR_TYPE_OPUS`，文案在 `major.opus.summary.text` 里逐字可读。同一账号空间里另外 11 条图文动态用默认接口回读**也全是 `desc: null`**，说明这不是这条动态的问题，而是读法的问题。写入是对的，错的是我选的验证口径。
+
+**修复：** 代码没改（发出去的本来就是对的）。验证口径改成两条同时成立才算「发出去了」：带 `features=itemOpusStyle` 的明细接口回读（核 `visible` / 作者 mid / `opus.summary.text` 原文 / 图片张数与尺寸），或 `www.bilibili.com/opus/<id>` 页面 HTML 里能搜到那句文案。默认明细接口的 `desc: null` **不能**当正文丢失的证据。
+
+**防复发：** 核验「写进去了没有」时，读接口必须和写接口同代——很多平台把新旧两套返回形状放在同一个端点的 feature 开关后面。回读要核到**内容原文**（文案、张数、尺寸、作者 mid），只核 `code: 0` 或 `id` 存在都证明不了内容对；而「字段是 null」在没排除 feature 开关之前，同样证明不了内容错。
+
+**证据：** 2026-12-13 真机：默认 `.../v1/detail?id=1281149926547390466` → `code: 0`、`desc: null`、全文无文案；同 id 加 `&features=itemOpusStyle,opusBigVideo,decorationCard` → `MAJOR_TYPE_OPUS`、`opus.summary.text` = 「MoonPub 第一次在 B 站发图文动态（试水）」、`visible: true`、作者 寻月隐君 `mid=408226866`、`opus.pics` 1 张 900×500 / 203.553 KB / `i0.hdslb.com`；`https://www.bilibili.com/opus/<id>`（带登录 Cookie + 浏览器 UA）页面含同一句文案、title「寻月隐君的动态 - 哔哩哔哩」；`feed/space?host_mid=408226866` 的 12 条图文动态默认接口全为 `desc: null`。
+
+### 凭据不该让人手工抠：`bili login` 落地，以及「坏的环境变量绝不静默换账号」
+
+**现象：** B 站链路只认 `BILI_COOKIE`，于是取凭据变成了「打开 DevTools → 复制整条 Cookie 头 → 贴进 `.env`」。我一度把它当成方案，用户直接否决：「不对 不应该人工的」。同一段时间 `.env` 里的 `BILI_COOKIE` 先后是模板占位符、缺 `SESSDATA` 的 55 字符垃圾值，命令每次都诚实地失败在解析层。
+
+**根因：** 微信（`moonpub login`）和小红书（独立 profile）都是扫码登录，B 站却只有环境变量一条路——这是能力缺口，不是配置问题。补 `bili login` 时又撞上两个判据缺陷：① cookie 域判据写成 `domain.contains("bilibili.com")`，`bilibili.com.evil.example` 会被当成 B 站域（测试当场抓红）；② 环境变量优先于登录态的直觉写法，在「环境变量设了但解析不了」时会把刚扫码存下的好登录态堵死，或者更糟——静默换用另一个账号。
+
+**修复：** 新增 `src/bili/login.rs`：CDP 拉起**独立** profile（`~/.config/moonpub/bili-chrome-profile`）让人扫码，拿到能拼出 `SESSDATA` + `bili_jct` + `DedeUserID` 的 cookie 才算成功（不看 URL、不看页面文案），存 `~/.config/moonpub/bili-session.json` 并 `chmod 600`；域判据改成域边界匹配（`== "bilibili.com"` 或 `ends_with(".bilibili.com")`）。凭据来源选择抽成纯函数 `auth::pick(env_raw, session_header)`：环境变量优先、没设或空白才回落登录态、**设了但解析不了就报错并同时说清「有一份登录态但不会自动换用」**。`Risk` 加第四档 `Session`（不要求已有登录态、不改平台状态、文案必须写明会开浏览器）。`whoami` 多印一行 `source:`。
+
+**防复发：** ① 取凭据是产品能力，不是文档里的一句「请自行获取」；能扫码就不要人抠 DevTools。② cookie / token 的域判据一律按域边界匹配，`contains` 迟早会漏一个 `xxx.com.evil.example`。③ 多个凭据来源并存时，「坏的那个」不能被静默跳过——写命令会把内容发到平台上，用一个操作者没选的账号发出去，比直接失败坏得多。④ 凭据落盘必须收紧权限（0600），`set_permissions` 失败也算失败。
+
+**证据：** 2026-12-13：`moonpub bili login` → `logged in as mid=408226866; saved 27 B 站 cookies to ~/.config/moonpub/bili-session.json`（实测 `mode=600 size=9105`）；`moonpub bili whoami` → `source: saved session …` + `logged in: true`；紧接着 `bili images --execute` 首次真发成功。测试：`bili::login::tests::only_bilibili_domains_are_bilibili` 在 `contains` 版本下红、改域边界后绿；`bili::auth::tests::a_broken_env_var_never_silently_switches_accounts` / `env_var_wins_over_the_saved_session` / `the_saved_session_is_used_when_the_env_var_is_absent_or_blank` / `no_credential_anywhere_names_the_env_var` 覆盖四条分支；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 干净；`cargo nextest run --all-features` → 1715 passed / 1 skipped（含其他会话未提交改动的混合工作区树；本轮新增 10 条测试）。
+
+### 不带 UA 的状态码会骗人：我差点把 B 站动态链接改错
+
+**现象：** `image_post::render_posted` 拼的是 `https://t.bilibili.com/{dyn_id}`，注释写着「未在真机验证过」。想用公开只读消掉这个未知，就拿文档示例里的真实 id 直接 `curl -I`，结果 `t.bilibili.com` 回 404、`www.bilibili.com/opus/<id>` 回 200——看上去该把 URL 换成 opus。
+
+**根因：** B 站按 User-Agent 反爬，curl 默认 UA 会被当脚本，两个路径的状态码一起翻面。带上浏览器 UA 重测，结论正好反过来：`t.bilibili.com/<id>` 回 200、标题「动态-哔哩哔哩」；`www.bilibili.com/opus/<id>` 回 404、标题「出错啦! - bilibili.com」。第一轮那个「该换形状」的结论，完全是 UA 造出来的。
+
+**修复：** 没改 URL——它本来就是对的。只把注释改准：形状已实测（带 UA 回 200），并写清实测暴露的局限：这条路径回的是前端壳页面（3873 字节）、**不校验 id 是否存在**，因此它证明不了动态真的建出来了；判断发没发出去只能拿 dynamic id 去 App / 网页打开。
+
+**防复发：** 判断外部站点可用性时，退出码和状态码都不够——必须带浏览器 UA，并看一眼响应内容（title / 正文），两条都满足才算结论。已有那条「子进程 curl 退出码为零不代表请求成功」要往上再补一层：连状态码也会因 UA 翻转。
+
+**证据：** 2026-12-13：无 UA 的 `curl -I https://t.bilibili.com/755402172521250838` → 404、`.../opus/...` → 200；带 Chrome UA 的 `curl -L -o file -w '%{http_code}'` → `t` 200 / 3873 字节 / title「动态-哔哩哔哩」，`opus` 404 / 5671 字节 / title「出错啦! - bilibili.com」。测试用的 id 取自 `pskdje/bilibili-API-collect` 的 `docs/dynamic/publish.md` 响应示例。
+
 ### 草稿 JSON 的 `articles[0]` 会 panic：越界索引必须先校验
 
 **现象：** `moonpub update-draft` 在 `<slug>.draft.json` 被手改、被截断或来自旧版本（`{"articles":[]}` / 缺 `articles` / `articles` 不是数组）时直接 panic（`cannot access index 0 of JSON array of length 0`），而且是在换完 access_token 之后才崩；cookie 通道的建草稿在 `build_create_draft_form` 里同样崩。测试 `push::tests::pipeline::update_draft_allows_fresh_html_past_the_gate` 也因此在导出过 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里全量红——它原本靠「没有凭据 → 早退」结束，有凭据就真去换 token 再撞空数组。
@@ -39,6 +87,54 @@
 **防复发：** 任何从磁盘 / 网络读来的 JSON 取下标前先确认它是数组且非空；命令的凭据解析与网络调用要能在测试里被替换掉，不允许单测读进程环境里的真实凭据（换 token 会让用户正在用的 token 失效）。跑全量测试的结论要写明 shell 环境。
 
 **证据：** 2026-12-13：`cargo nextest run --all-features` 在导出 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里 **1549 passed / 1 skipped**（本提交；修复前父提交 `ad41538` 在同一 shell 里因上述 panic 全量红；含另一会话未提交代码的主工作区为 1653 passed / 1 skipped）；`RUST_BACKTRACE=1` 的栈把 panic 定位到 `src/wechat.rs` 的 `update_draft`；新增 `wechat::tests::update_draft_rejects_draft_json_without_articles` 与 `push_browser::tests::create_draft_form_rejects_draft_json_without_articles` 覆盖空数组 / 缺字段 / 非数组三种输入。
+
+### 二手摘要会换掉因果链：一手 README 才是依据
+
+**现象：** 为 B 站写链路找风控依据时，检索到聚合站（glama.ai / lobehub）的摘要写着「B 站 2026-11 起，**未签名**的纯表单请求即使返回 `state=0`，评论也会被标记为仅自己可见（`state=17`，匿名读取 12006）；签名后恢复公开」。如果采信，会直接推出「写请求必须带 wbi 签名」这条红线。
+
+**根因：** 摘要不是压缩，是改写。去读一手 README（`nuko777/bilibili-mcp`）原文，写的是「视频评论的 `Referer` 必须是视频页 URL；用默认首页会被判为低信任请求并进入 `state=17`」——成因是 Referer，不是签名。两条结论方向完全不同：一条要你加签名，一条要你改 Referer，共同点只是都提到了 `state=17`。把摘要当依据，等于给自己造了一条不存在的要求。
+
+**修复：** 聚合站摘要只用来找线索，结论必须回到一手源码 / 文档。据此实现的 Referer 推导在注释里写明依据等级：视频页 Referer 有一手依据（但只覆盖评论，详情接口无证据）；member 域 Referer 是按真实浏览器行为推的、**无一手依据且写链路未验证**；upos 沿用现状，因为 biliup 在 upos 上根本不设 Referer——没有依据就不发明一个值。
+
+**防复发：** 写进红线的一条：依据等级必须写在注释里，别把推理当结论。判断口径是「这句话的出处能不能打开看到原句」——打不开的摘要只能当检索线索，不能当设计依据。
+
+**证据：** 2026-12-12：聚合站摘要 vs `raw.githubusercontent.com/nuko777/bilibili-mcp/main/README.md` 原文逐句对照；另读 biliup 的 `client.rs` / `uploader/bilibili.rs` / `uploader/line/upos.rs` 一手核实「整条 web 投稿链路不设 Referer、buvid 是本地随机生成的假值」。
+
+### 可选加固不能变成新故障点：软失败还得带静默期
+
+**现象：** 给公开只读加上风控指纹（`buvid3` / `buvid4`，取自 `x/frontend/finger/spi`）之后，新写的「指纹拿不到也该成功」测试红了：少给一个 `spi` 路由时，每个后续请求都会再打一次 `spi`。
+
+**根因：** 第一版只缓存成功、失败直接返回 `None`。而指纹是**加固不是必需品**（不带指纹的只读请求实测能跑通，biliup 甚至本地随机生成假 buvid 就能投稿），所以拿不到时选了软失败——但「软失败」只解决了「不会挂」，没解决「每个请求都多发一次注定失败的请求」。一个可选优化就此变成请求量翻倍，还多了一个新的失败点。
+
+**修复：** 缓存位连失败时间一起记：成功静默 1 小时、失败静默 60 秒；`-352` / `-403` 作废缓存（连同失败静默期）后重试一次。测试断言「`spi` 只被调用一次」而不是断言成功——后者在请求量翻倍时照样绿，是个假绿。
+
+**防复发：** 任何「拿不到就用默认值」的软失败都要问一句：下一个请求会不会再试一次？同类场景：可选元数据、可选配置、可选重试。另有一条独立红线：只读 GET 才可以重试，**写通道一个重试都不许**——重发 `add/v3` 可能多投一篇稿。
+
+**证据：** 2026-12-12 `src/bili/client.rs`：`fingerprint_failure_is_soft_and_not_retried_on_every_request`（断言 `spi` 调用次数 == 1）与 `write_requests_are_never_retried_on_a_risk_code`（计数 mock 断言额外请求 == 0）；真实接口复验 `bili popular` / `bili view` 正常，每次运行 `spi` 只取一次。
+
+### 「字段没有」有两种写法：空串和缺失不是一回事
+
+**现象：** `moonpub bili search 读书` 在真实接口上跑通后，20 条结果里有 3 条的 bvid 那一列是空白，看起来像渲染坏了。同一页其它 17 条都正常，代码里也明明写了「没有 bvid 就打 `(no bvid)`」的兜底。
+
+**根因：** B 站把课堂结果（`type: "ketang"`）混进了 `search_type=video`：这些条目有标题、作者、播放数，但 `bvid` 是**空串**而不是字段缺失。读取函数只判「字段在不在」，于是拿到 `Some("")`，`unwrap_or_else` 的兜底根本不触发，输出里就是一段空白。也就是说，「外部接口说没有」至少有三种写法——字段缺失、`null`、空串——而兜底只盖住了前两种。
+
+**修复：** `text()` 一次性把空串 / 纯空白当缺失；搜索渲染对没有 bvid 的条目打出类型标记（如 `[ketang]`），并在末尾写明「N 条不是视频、`bili view` 打不开」——空白列会被读成渲染坏了，而它们确实也打不开。
+
+**防复发：** 单测 `non_video_results_are_labelled_instead_of_left_blank`（一条视频 + 一条课堂，断言类型标记与说明行都在）。通用口径：字段读取层统一收口「缺失 / null / 空串」，不要在每个渲染点各判一遍。
+
+**证据：** 2026-12-12 真实接口 `moonpub bili search 读书 --page 1`：20 条里 3 条 `type=ketang`、`bvid=""`（同一页的 `popular` / `view` 均正常）。同一次取证还确认：未签名的直连请求被 HTTP 412 拦截，签名客户端正常返回——wbi 签名是必需的，不是可选优化。
+
+### 新增错误码必须同时补一条能产生它的失败样本
+
+**现象：** `src/bili/` 加了 `ErrorCode::BiliApi` 之后，全量测试红：`ErrorCode::ALL lists codes no failure can produce: ["bili_api"]`。并行会话的变异测试也因此在未变异的树上就失败、拒绝开跑。
+
+**根因：** 注册表对账 `every_classified_code_is_in_the_registry_and_vice_versa` 是**双向**的：`classify()` 能产生的码必须在 `ALL` 里，`ALL` 里的码也必须真的能被某条失败路径产生。新增错误码时只改了 `ALL` 和 `classify()` 的 match，没往 `all_failures()` 样本里加一条，于是这条码在测试眼里是「永远不会被产生的注册项」。
+
+**修复：** 往 `all_failures()` 补两条 `AppError::BiliApi`（业务码失败 + `v_voucher` 假成功），把两种形态都盖住。
+
+**防复发：** 改 `ErrorCode` 时三处一起改：`ALL`（含数组长度）、`classify()` 的 match、`all_failures()` 的样本。这条测试本身就是防复发机制——漏一处会当场红，而且会连带挡住同一工作区里别人的门禁。
+
+**证据：** `src/protocol/error.rs`；修复后全量 `cargo nextest run --all-features` 1627 passed / 1 skipped。
 
 ### 发布是不可撤销的外部副作用：没有台账就一定会重复发
 
@@ -2126,6 +2222,20 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「找不到就返回 None」和「找不到就报错」是两种失败形态，混用时外部只能看到下游的报错，而报错文本指向的是一个完全正确的字段（media_id）。排查这类问题时先问一句：这个调用有没有可能静默返回空？再看报错本身。
 
+## 2026-12-13 两份 JSON 清单漂移复发：help notes 承诺的后置 `--json` 被解析器拒绝
+
+**现象：** `moonpub cover-safe-zone <article.md> --json` 报 `unknown option: --json`，而 `moonpub help cover-safe-zone` 的 notes 明写 `--json gives a structured verdict for agents`，`Command::CoverSafeZone` 也在 `has_structured_json_output()` 里声明了结构化输出。声明、文档、行为三方都说「支持」，只有解析器不认。同一个缺陷的另一个实例是 `cover-gallery`：同样声明结构化输出、同样不在解析清单里，只是它的 notes 没提 `--json`，所以更隐蔽。
+
+**根因：** 「是否输出结构化 JSON」（`Command::has_structured_json_output()`）与「解析器是否剥掉后置 `--json`」（`cli::supports_subcommand_json()`）是两份互不相干的清单。2026-11-17 那条记录已经点名过这四份清单，当时把自指测试改成读测试模块里手抄的 `JSON_CAPABLE` —— 修的是「测试别再自证」，没修「清单本身有两份」。`cover-gallery` / `cover-safe-zone` 是后加的命令，加的时候只补了行为清单；手抄副本与实现一起漏掉同一个新条目时，桥接测试永远绿。
+
+**修复：** `supports_subcommand_json` 改为读一份 `pub(crate) const SUBCOMMAND_JSON_COMMANDS`，解析器与测试共用同一份数据；补进 `cover-gallery` / `cover-safe-zone`；删掉测试模块里手抄的 `JSON_CAPABLE`。
+
+**防复发：** 三条守卫从三个方向夹住同一个不变量：`notes_that_advertise_json_accept_the_trailing_spelling`（notes 里出现 `--json` 的命令必须在解析清单里，来源是 `help::COMMANDS` 这个独立真源）、`cover_commands_accept_the_trailing_json_spelling`（notes 没提 `--json` 的那两个由显式断言钉住）、`trailing_json_is_stripped_for_every_machine_readable_command`（改为真跑 `Options::parse([name, "--json"])`，只把 `UnknownOption("--json")` 判为失败，缺位置参数的 `MissingValue` 不算）。`docs/ARCHITECTURE_BOUNDARIES_ZH.md` 里点名 `JSON_CAPABLE` 的那句红线同步改成新结构 —— 红线指向一个已不存在的常量，就是本文件 2026-12-12 那条「文档声称了一个不存在的守卫」。
+
+**证据：** 2026-12-13 复现：修复前 `cover-safe-zone <article> --json` → `unknown option: --json`；修复后同一条命令返回结构化 JSON、exit 0。受控变异（从清单删掉 `"cover-safe-zone"`）→ 两条新守卫同时变红，还原后全绿。`cargo nextest run --all-features` → **1674 passed / 1 skipped**（被测树含另一会话未提交的 `src/property_tests.rs` / `src/radar/scrape.rs` 改动）；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清。
+
+**可迁移的部分：** 同一件事存两份清单时，「把测试改成读共享常量」只消除了自证，消除不了两份清单本身 —— 两份一起漏掉同一个新条目，桥接测试照样绿。判据必须挂到第三个独立来源上（这里是 help notes 与命令的行为声明）。另外这类缺陷的报错很轻（一个 `unknown option`），代价却不是「少一个功能」：notes 承诺落空之后，人会以为这个命令本来就没有结构化输出，于是退回人工读文本。
+
 ## 2026-12-13 pre-commit 的 typos 钩子自动改坏接口参数名：`pn` 变成 `on`
 
 **现象：** 提交 `src/bili/` 时 pre-commit 的 `typos` 钩子 Failed，并打印 `files were modified by this hook` —— 工作区里 `src/bili/client.rs` 的 `popular` 接口 query 参数 `pn`（page number）已被改成 `on`，`src/bili/cli.rs` 里一条测试故意写错的子命令 `serch` 被改成 `search`。提交被中止，改动已经落盘。
@@ -2162,7 +2272,7 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **修复：** 提示改成 `theme: mist`，并新增守卫 `feishu_hint_never_guides_a_yellowish_theme`：扫提示里所有 `theme: <名>`，判据从 `theme::YELLOWISH_THEMES` 取（不另抄第二份清单），并断言至少命中一个主题名，避免守卫退化成恒真。同一轮把「动笔前判断」提示段（`src/ai_brief.rs::PRE_WRITE_BRIEF`）接进 `write` / `draft-from-inbox`，那段提示显式写着「不要替用户决定 theme / cover_style / cover」。
 
-**防复发：** 红线加一条：提示里若要出现主题名，判据一律从 `YELLOWISH_THEMES` 派生；`AGENTS.md` 的配色红线段从「三个消费者」改成四个，把两条 AI 提示守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`）列进去；`invariants.toml` 登记 id=29。
+**防复发：** 红线加一条：提示里若要出现主题名，判据一律从 `YELLOWISH_THEMES` 派生；`AGENTS.md` 的配色红线段从「三个消费者」改成四个，把两条 AI 提示守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`）列进去；`invariants.toml` 登记 id=54。
 
 **证据：** 2026-12-13 在 worktree `target/wt-brief`（分支 `feat/ai-style-brief`，基于 `origin/main` `008725c`）实测：全仓 `grep -rn "theme: letter"` 只命中 `src/ai_workflow.rs` 那一处及其测试断言（改后只剩断言里的负向检查与注释），其余 `docs/USER_GUIDE.md:217` / `README_zh.md:586` / `src/quote.rs` / `src/memoir.rs` / `src/photo_article.rs` 都是 `mist`；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` exit 0。
 
@@ -2272,6 +2382,10 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 **边界：** `--list` 只能证明“排除规则命中了它想命中的那一个变异体、且没误伤同坐标的兄弟”，**不证明覆盖充分**——被排除的变异体是否真是等价变异，仍然要靠人读代码判断。本轮没有新增任何 `exclude_re`，13 条存活变异体全部按真实覆盖缺口补了测试。
 
 **证据：** 在干净 worktree（`a426ef6`）上 `./scripts/mutants.sh --list --module radar 2>/dev/null | grep -c '^src/'` = 552（`wc -l` = 555，差 3 是脚本头部）；6 条完整排除项各 0 次、9 条兄弟变体仍在（`835:15` 的 `==` / `>`、`819:55` 的 `-`、`620:18` 的 `==` / `>`、`640:48` 的 `-`、`654:60` 的 `/`、`658:28` 的 `==` / `<`）；`./scripts/mutants.sh` 抓住 97 / 存活 0 / 超时 0 / 无法变异 12（`mutants_exit=0`），测试数 1769 → 1773 passed / 1 skipped。**552 绑定这棵树**：`--list` 列的是当前工作树的源码，同一条命令在另一棵树上得到 418——那棵在 `codex/bili-image-post-metadata` 分支上，`src/radar` 相对 origin/main 落后很多（`velocity.rs` 整个不存在、`scrape.rs` 差 981 行），`.cargo/mutants.toml` 与 `src/radar/scrape.rs` 还带着别的会话的未提交改动。复核计数前先确认分支与工作区。
+
+**复现（2026-12-14，同一批坐标第四次漂）：** 合并 `origin/main`（落后 56 个提交）后，main 那 9 条 `scrape.rs` 排除**一条都没命中**。7 条是纯位移（main 自己加了 `youtube_views` 一批，本分支又在 fetch 链路前面加了 `PlaywrightAttempt` / `CommandRunner`，叠加后 `find_open_tag` / `extract_from_feed` / `extract_from_html` 一律 `+213`、`default_search_url` `+22`），按上面的口径重钉就行：`cargo mutants --list --file src/radar/scrape.rs` 从 260 → 253，7 条完整排除项各 0 命中，同坐标兄弟仍在（`1048:15` 的 `==` / `>`、`871:28` 的 `==` / `<`）。**另外 2 条不是「该重钉」而是「该删」**：它们排除的是 `try_playwright_cli` 的「环境门控」分支，而本分支把这个函数重构成了可注入 runner 的 `try_playwright_cli_with(url, runner) -> PlaywrightAttempt`，函数名与返回类型都不存在了，那两条早已是恒不匹配的死条目。删之前要证明新的 3 个变异体不需要排除：`271:5` 整函数替换成 `Default::default()` 因 `PlaywrightAttempt` 未实现 `Default` 而编译不过（unviable）；`285:8` / `299:8` 两条 `delete !` 用手工注入复现（改源码 → `cargo nextest run --all-features 'radar::scrape'` → 还原），两条都 FAILED，而抓住它们的**不是**那三条 `playwright_*` 命名的测试，是 `a_successful_attempt_names_the_backend_that_served_the_page`——功劳别记错对象。
+
+**这条的新形状是：漂移有两种，在 `--list` 里却长得一模一样。** 坐标漂（改坐标就行）与前提漂（必须删排除并重新实证），都只表现为「凭空多出一条」，只看条数分不开；所以重钉前第一个问题不是「它现在在第几行」，而是「这条排除描述的还是同一件事吗」。附带一条：`excluded_equivalent_mutants_keep_their_premises` 只钉了那 5 个等价事实，不含被删的两条，所以删排除不会让它变红——**「有前提测试」不等于「所有排除项都在测试覆盖内」**，前提变了还是得人去看。
 
 ## 2026-12-13 发版闸自己制造了一个死锁：「落后」判据不看提交类型，而清场所需的重录恰好是 hidden 型
 
@@ -2400,7 +2514,7 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **修复：** `source_hash()` 改走 `git ls-tree -r <ref> -- src`，取 blob 行排序后 `shasum -a 256`（blob oid 已是 git 的内容指纹，再取一次哈希只是为了让同一提交在任何机器上复算出同一个值）；不在 git 仓库、ref 解不开、`src` 树里无 `.rs` 一律 exit 3 失败关闭。新增 `check --at <ref>`，两侧同 ref：`evidence.json` 用 `git show <ref>:evidence.json` 落到 `mktemp`（`trap` 清理）。保守方向补回来——不带 `--at` 时用 `git diff --quiet HEAD -- src` 判脏，未提交的**被跟踪** src 改动仍判 STALE（未跟踪文件不再计入）；`record` 的脏树拒绝挪到跑测试之前，工具环加 `git`。`release-pr-check.sh` 1b 先 `git cat-file -e "${head_sha}^{commit}"`（取不到 exit 3，注释写明「不许退回看本地工作区」），再 `evidence.sh check --at "$head_sha"`。
 
-**防复发：** ① `tests/evidence_contract.rs` 的 sandbox 从裸目录改成**真 git 仓库**，并用 `HOME=<tmp>` + `GIT_CONFIG_GLOBAL=/dev/null` + `GIT_CONFIG_NOSYSTEM=1` 中性化全局 `core.hooksPath` 与 `commit.gpgsign`（否则临时目录里 `commit -a` 会被仓库外的钩子和签名配置搅得产不出提交）；测试里另用 Rust 独立复刻一份 `source_hash_at`，作为「另一台机器重算」的第二算分。② 删掉那条自指断言：它原本要求脚本文本里必须出现 `find src -name '*.rs' -type f -print0`，改算法的人同步改掉字面量就永远绿——换成行为断言（只提交版本元数据后 check 仍须 FRESH）。③ 登记 `invariants.toml` id=30（1 guard + 4 also），并实测「把 guard 函数改名 → `#30 守卫符号不在 …` 红，还原 → 绿」。④ 已知缺陷入档必须三选一（机器门禁 / 显式接受 + 理由 / 待办 + 触发条件）：本轮正是上一条纪律的兑付——同一件事在文档里躺了几天靠人自觉，直到配上「本地树新鲜而 PR head 过期」那条红场景才算被挡住。⑤ rebase 会改写分支内提交，所以文档里的 sha 只能指 main 上的稳定提交或本轮最终树上的提交：本轮先写下 radar 修复那条提交（当时叫 `9df370d`，rebase 后变成 `2ad5497`，旧 sha 立刻成了只有本地 reflog 才解得开的悬空引用；**这条纪律写下之后不到一小时又被兑现了一次**——PR #366 rebase 到 `df90d7e` 之后，那两个 sha 自己也死了，所以本轮最终把文档里的分支内 sha 全换成「PR 号 + 提交标题」）——同一条纪律也适用于 `--amend`，`7e228ef` 就是这样被自己 amend 掉的。判据：`git merge-base --is-ancestor <sha> origin/main || git merge-base --is-ancestor <sha> HEAD`，两条都不成立就是死引用。按这条判据扫本轮新增的行：**当作证据锚点的死引用已经清零**（原先那处 `a042da1` 换成「PR 里那条提交的标题」），本段为了说明规则而点名的 `9df370d` / `7e228ef` / `a042da1` 是反例本身，不是可复算的引用；另外 PROGRESS、本文与 RELEASE_CHECKLIST 里还留着 7 个更早轮次写下的死引用（`652923a` `7439bdc` `9539021` `db4d47e` `ec0f2d4` `4aa3445` `7518cf6`），它们出现在被改写的历史语境里，改不改是另一个决定，本轮没有悄悄扩大范围。 ⑥**「相对 main 的改动行」在分支落后时是反向 diff**：本轮 main 前进了三次（#364 / #367 / #368 / #370 / #371），第二次 rebase 之后我没重新 fetch 就跑 `./scripts/mutants.sh`，它把「我的分支还没有 main 新代码」算成删除行——`git diff -U0 origin/main..HEAD -- src` 一下变成 67 个 hunk、45 个不在 `mod tests {` 里，于是报出 `抓住 26 / 存活 0 / rc=0` 的**假绿灯**：它测的根本不是本轮改动，而是别人的新代码在缺少我这边的版本时会不会被改坏。判据两条：跑这类工具前先 `git fetch`，再确认 `git merge-base origin/main HEAD` 等于 `origin/main`；不相等就说明分支落后，diff 形状不可信，先 rebase 再测。
+**防复发：** ① `tests/evidence_contract.rs` 的 sandbox 从裸目录改成**真 git 仓库**，并用 `HOME=<tmp>` + `GIT_CONFIG_GLOBAL=/dev/null` + `GIT_CONFIG_NOSYSTEM=1` 中性化全局 `core.hooksPath` 与 `commit.gpgsign`（否则临时目录里 `commit -a` 会被仓库外的钩子和签名配置搅得产不出提交）；测试里另用 Rust 独立复刻一份 `source_hash_at`，作为「另一台机器重算」的第二算分。② 删掉那条自指断言：它原本要求脚本文本里必须出现 `find src -name '*.rs' -type f -print0`，改算法的人同步改掉字面量就永远绿——换成行为断言（只提交版本元数据后 check 仍须 FRESH）。③ 登记 `invariants.toml` id=55（1 guard + 4 also），并实测「把 guard 函数改名 → `#55 守卫符号不在 …` 红，还原 → 绿」。④ 已知缺陷入档必须三选一（机器门禁 / 显式接受 + 理由 / 待办 + 触发条件）：本轮正是上一条纪律的兑付——同一件事在文档里躺了几天靠人自觉，直到配上「本地树新鲜而 PR head 过期」那条红场景才算被挡住。⑤ rebase 会改写分支内提交，所以文档里的 sha 只能指 main 上的稳定提交或本轮最终树上的提交：本轮先写下 radar 修复那条提交（当时叫 `9df370d`，rebase 后变成 `2ad5497`，旧 sha 立刻成了只有本地 reflog 才解得开的悬空引用；**这条纪律写下之后不到一小时又被兑现了一次**——PR #366 rebase 到 `df90d7e` 之后，那两个 sha 自己也死了，所以本轮最终把文档里的分支内 sha 全换成「PR 号 + 提交标题」）——同一条纪律也适用于 `--amend`，`7e228ef` 就是这样被自己 amend 掉的。判据：`git merge-base --is-ancestor <sha> origin/main || git merge-base --is-ancestor <sha> HEAD`，两条都不成立就是死引用。按这条判据扫本轮新增的行：**当作证据锚点的死引用已经清零**（原先那处 `a042da1` 换成「PR 里那条提交的标题」），本段为了说明规则而点名的 `9df370d` / `7e228ef` / `a042da1` 是反例本身，不是可复算的引用；另外 PROGRESS、本文与 RELEASE_CHECKLIST 里还留着 7 个更早轮次写下的死引用（`652923a` `7439bdc` `9539021` `db4d47e` `ec0f2d4` `4aa3445` `7518cf6`），它们出现在被改写的历史语境里，改不改是另一个决定，本轮没有悄悄扩大范围。 ⑥**「相对 main 的改动行」在分支落后时是反向 diff**：本轮 main 前进了三次（#364 / #367 / #368 / #370 / #371），第二次 rebase 之后我没重新 fetch 就跑 `./scripts/mutants.sh`，它把「我的分支还没有 main 新代码」算成删除行——`git diff -U0 origin/main..HEAD -- src` 一下变成 67 个 hunk、45 个不在 `mod tests {` 里，于是报出 `抓住 26 / 存活 0 / rc=0` 的**假绿灯**：它测的根本不是本轮改动，而是别人的新代码在缺少我这边的版本时会不会被改坏。判据两条：跑这类工具前先 `git fetch`，再确认 `git merge-base origin/main HEAD` 等于 `origin/main`；不相等就说明分支落后，diff 形状不可信，先 rebase 再测。
 
 **证据：** 本机实测（工作树 `fix/evidence-commit-bound`，base `7f59e4d`）。清单一致性：`find src -name '*.rs' -type f` 得 110 个，`git ls-tree -r HEAD -- src` 的 blob 行也是 110 个（rebase 到 v0.4.53 之后同一实验是 113 == 113，差的 3 个是 main 新增的模块），`comm` 两个方向差集皆空——换算法没有悄悄改变覆盖范围。提交的纯函数性：新哈希 `c3f530679431e69745da96bc656d96d9827b8f77b61f8be038127d540fa159aa`（当时分支基点 `7f59e4d` 的 src 树——第一批改动只落在 `scripts/` 与 `tests/`，src 没动，所以基点与它算同一个值；那批改动在 PR 里的标题是 `fix(gates): bind verification evidence to the commit, not the checkout`（分支内 sha 不写死，理由见防复发 ⑤）。第二批 radar 测试改动后是 `bc95aeeea5bd578e…`，rebase 之后是 `9d9054fbd88a0a79…`，最终含 mock 修复的重录是 `deaccdf4eb7a12f8…`）在同一条判据下各跑过一次四状态实验，三次都是四状态全等。原文记录的那次实验在「干净树 / 加未跟踪 `.rs` / 只 `git add` 不 commit / 还原」四种磁盘状态下四次读数全等；改一个被跟踪的 `src/help.rs` 不提交 → `rc=1` 且消息点名 STALE。门禁：`bash -n` 通过；`release-pr-check.sh --selftest` 仍 10 场景全绿；`nextest --test evidence_contract` 13/13；全量 `cargo nextest run --all-features --no-fail-fast` → 1780 passed / 1 skipped / rc=0（以上是第一批那棵树的数字；补上 flake 修复与 `record` 两条守卫后是 15/15 与 1783 passed / 1 skipped，rebase 到 v0.4.53 后最终是 15/15 与 1840 passed / 1 skipped，见下一条）；clippy `--all-targets --all-features --tests --benches -- -D warnings` 干净；`taplo fmt --check` 通过且 `git diff --numstat invariants.toml` 是 `14 / 0`（纯追加，HEAD 的 264 行逐字仍在且顺序不变）。真实 PR：`./scripts/release-pr-check.sh --pr 359` → `STALE: 8196f5781779… 的源码已变` + `FAIL: PR head 8196f578… 的源码没有对应的验证证据`，rc=1（换算法导致全仓证据需重录，是预期中间态；重录已在 rebase 后的同一棵干净树上做完——`record` rc=0，`9d9054fbd88a0a79…` / 1840 测试 / 行覆盖 82.74%，`check` 转 FRESH；顺带量出换算法的代价：`check --at origin/main` 报 STALE，main 那份 `78145309…` 是旧算法算的工作区哈希，而 `a63f891` 的 src 树在新算法下是 `191f5b9e…`）。**四条变异 + 一条暴露的真实空洞**：M1（空清单守卫改恒假）只红 `a_source_tree_without_rust_fails_closed`；M2（`src_dirty` 改恒不脏）只红 `stale_source_makes_the_evidence_fail` 与 `record_refuses_a_dirty_source_tree_before_running_tests`；M3（把 `EV="$TMP_EV"` 换成 `:`）**在旧测试集上全绿**——这不是假存活而是测试空洞，因为 `git show "$AT:evidence.json"` 失败会先命中「ref 里没有证据」那道守卫，于是「读的是哪一份 evidence.json」从来没被钉住；补 `check_at_reads_that_refs_own_evidence_file`（让 good ref 自带对得上的证据、本地 HEAD 的证据写成 64 个 `0`，只有两侧同 ref 才可能 FRESH）之后 M3 精确红这 1 条；M4（哈希退回扫工作区、但用 `git hash-object` 保持 oid 口径一致）红 3 条，而我首轮预测 2 条，漏的是 `check_at_reads_that_refs_own_evidence_file`——预测不全原样记在变异脚本注释里，不事后改写成「本来就该这样」。变异脚本自己也有两个先失败后修好的坑：测试名解析没剥掉 `( 8/12)` 前缀，导致隔离正确的 M1/M2 被误报 BAD；M4 第一版用 `shasum -a 256 "$1" | cut -c1-40` 造假 oid，等于同时换掉哈希公式，结果 8 个测试全红，改用 `git hash-object` 才只留下「来源是工作区」这一个变量。同轮还查出一个**与本轮改动无关**的全量测试 flake（`add_trend_sample_stamps_the_current_wall_clock`，四次全量红了两次）：起初我按「未复现、根因未定」记了一句就放过了，继续往下查才发现根因是测试临时目录名只到 pid + 序号、而 macOS 会重用 pid——完整取证与修复见同日「临时目录名只到 pid + 序号」那条。教训是：**「没复现到」不等于「根因未定」是可以交差的结论**，它挡住的是 record，值得当场查到底。
 
@@ -2416,7 +2530,7 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **防复发：** 任何用 `pid` 参与命名的测试临时目录，都必须**先清后建**，或者干脆交给真正唯一的 token（nanos + 原子计数、`tempfile` 之类）。判据是一句话：这个目录名有没有可能在**下一次运行**里再次出现？只要答案是「可能」，而写入是 append，就已经埋好一个只在特定日子复现的 flake。同理，断言 `got[0]` 之前要先断言 `got.len()`，否则读到的是谁的样本都不知道。
 
-**证据：** 2026-12-13 本机实测。残留目录计数：`tempfile.gettempdir()` 下 `moonpub-radar-*` 共 2760 个；逐行统计 `trends.jsonl` 后命中 `moonpub-radar-wall-clock-10398-0` 有 2 行，两行 `captured_at` = 1797144249 / 1797161860（差 17611 秒 ≈ 4.9 小时），文件 mtime 19:37:40 与那次失败的 nextest 运行对得上。修复后 `cargo nextest run --all-features --test evidence_contract` 15/15 绿、新测试单独跑绿。顺带在同一个坑上补了 `evidence.sh record` 的两处可诊断性修复（见同日上一条与其守卫 id=31）：这次调查之所以绕，一半原因是 record 失败时什么都不打。
+**证据：** 2026-12-13 本机实测。残留目录计数：`tempfile.gettempdir()` 下 `moonpub-radar-*` 共 2760 个；逐行统计 `trends.jsonl` 后命中 `moonpub-radar-wall-clock-10398-0` 有 2 行，两行 `captured_at` = 1797144249 / 1797161860（差 17611 秒 ≈ 4.9 小时），文件 mtime 19:37:40 与那次失败的 nextest 运行对得上。修复后 `cargo nextest run --all-features --test evidence_contract` 15/15 绿、新测试单独跑绿。顺带在同一个坑上补了 `evidence.sh record` 的两处可诊断性修复（见同日上一条与其守卫 id=56）：这次调查之所以绕，一半原因是 record 失败时什么都不打。
 
 **可迁移的部分：** 一个「偶尔红」的测试，先问它读的东西有没有可能来自上一轮运行，再怀疑机器负载或时钟。诊断动作很便宜：把临时目录当成日志读——`ls $TMPDIR` 数一数残留、`wc -l` 看看本该只有一行的文件有几行，比给断言加 `sleep` 或重试有用得多。凡是「名字里只有 pid」+「写入是 append」+「运行完不删目录」三者同时成立的测试，都已经是这个缺陷，只是还没等到 pid 转回来。
 
@@ -2433,6 +2547,378 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 **证据：** 2026-12-13 本机实测。新测试 `mock_answers_a_request_that_arrives_in_two_segments`（手工分两段写 header / body，中间 sleep 120ms 让 mock 先读到 header，写完 body 再 sleep 150ms 给 RST 一个来回）：修复前 **5/5 红**，报 `分段到达的请求该有的响应: Os { code: 54, kind: ConnectionReset }`；`content_length` 写错那一版仍 **5/5 红**；改对后 **5/5 绿**。原先偶发的那条 `write_requests_are_never_retried_on_a_risk_code` 连跑 **15/15 绿**，`cargo nextest run --all-features -E 'test(bili::)'` **108/108**，`cargo fmt` / clippy（`--all-targets --all-features --tests --benches -D warnings`）干净。顺带记一个 macOS 细节：连接已被 RST 之后，`set_read_timeout` 自己就会返回 `os error 22`——所以那句 `Cannot read response body … Invalid argument` 未必来自 `read`。测试第一版把 `set_read_timeout` 写在两次 sleep 之后，红的是「设超时失败」而不是「读不到响应」，等于给自己造了个假信号；挪到 `connect` 之后立刻调用，报错才落回真正的读取路径。
 
 **可迁移的部分：** 「本地 mock + 客户端」这类测试里出现 `Connection reset by peer` / `os error 22`，先怀疑服务端在客户端发完之前就关了连接，而不是怀疑网络、负载或超时。便宜的诊断动作：把 mock 的读改成「读到 header 结束 + 收满 Content-Length」，再写一条手工分段的测试——它能稳定复现，就不必再等高负载那天。这一条和同日「临时目录名只到 pid + 序号」是同族缺陷的两种形态：**测试脚手架的隐含前提（目录名跨运行唯一 / 一次 read 等于一个完整请求）不成立时，红的位置和真正的原因隔着一整个协议栈**。
+
+## 2026-12-13 合规包不记源内容：源改过之后旧包照样能发
+
+**现象：** 返工时换了一张图、改了一句图注，`moonpub xhs-publish <旧包>` 的预检依旧全绿、依旧能发。`compliance.json` 里的 `overall_passed=true` 看上去像「这份内容合规」，实际它只对打包那一刻的源成立，而包里没有任何东西记录「源是什么」。
+
+**根因：** 打包只把 `source_archive`（路径）和 `source_image_count`（张数）写进 `compliance.json`，不记内容；预检读的是包内 `note-*/images/*.jpg`（已转码），与源目录完全解耦。路径没变、张数没变而内容变了（重新压缩、换图、改图注）时，两条线索都看不出来 —— 记路径不等于记内容。
+
+**修复：** 新增 `xhs_package::source_fingerprint`（长度前缀 + blake3，覆盖 `--article` 指定的 md 与 `assets/` 每张图的文件名 / 字节数 / 内容；长度前缀是为了避免 `("ab","c")` 与 `("a","bc")` 算出同一个哈希）。打包与复核共用同一份 `collect_sources`，不在两处各写一套过滤规则。`compliance.json` 加 `source_article` / `source_fingerprint`；`plan_package` 开头发起复核：指纹不符硬拦并打印新旧指纹，复核不了（源目录已删、旧包没记指纹）只警告放行，警告进 `XhsReport.warnings` 并在文本报告里逐条打印 —— 只放在 `--json` 里等于静默。
+
+**防复发：** 三条测试：`source_fingerprint_changes_only_when_the_source_changes`、`plan_package_rejects_a_package_whose_source_changed_after_packaging`、`plan_package_warns_when_the_source_cannot_be_rechecked`（删 assets / 删 `source_fingerprint` 两种复核不了的情形都必须留下警告）。受控变异（把指纹比较改成永假）→ 拒绝测试变红，还原后全绿。
+
+**证据：** 2026-12-13 真机 dry run 四条路径：源未变 → 预检通过无警告；源图追加 1 字节 → `源内容在打包之后变过（…）：指纹 a1f134e4… → 931d850a…`；源目录删掉 → `⚠ 无法复核源指纹（找不到 assets 目录…），按原包继续发布`；旧包 `output/20220131-chuxi/xhs-final`（无 `source_fingerprint`）→ `⚠ compliance.json 没有 source_fingerprint（旧版本打的包）`。`cargo nextest run --all-features` → **1676 passed / 1 skipped**（本分支提交树的干净 worktree；含另一会话未提交改动的混合树为 1677 passed / 1 skipped）；fmt / 严格 Clippy 全清。
+
+**可迁移的部分：** 「校验通过」与「被校验的对象没变过」是两件事。硬拦与软警告的分界是能不能复核：能复核就必须拦，复核不了只能警告 —— 但警告必须出现在人看得见的地方，否则守卫等于悄悄失效。
+
+## 2026-12-13 全量 lint 恒红 964 个错误，而 CI 只跑 --changed
+
+**现象：** `./scripts/lint-docs.sh`（全量）在本机恒红，报 964 个错误；`./scripts/lint-docs.sh --changed` 是绿的。CI 里只有后者（`.github/workflows/build.yml:78`），所以全量这条门禁从来没被真正执行过，红了很久也没人知道。
+
+**根因：** 两处覆盖缺口。其一，markdownlint-cli2 的 `globs: **/*.md` 不认 `.gitignore`，把 `output/`（83）、`ready/`（33）、`.workbuddy/memory/`（848）一起扫进来 —— 全是生成物与本机缓存，没有一个来自仓库文档。其二，`--changed` 只用 `git diff --diff-filter=AM`，未跟踪的新 Markdown 完全不在列表里：刚写完还没 `git add` 的 operations 记录一次 lint 都没跑过，而那正是最容易带着格式问题进提交的一批文档。
+
+**修复：** `--changed` 增列未跟踪文件，并排除隐藏目录（`.qoder/` 等工具缓存天然出局，已跟踪的 `.github/PULL_REQUEST_TEMPLATE.md` 不受影响）。全量模式改为「已跟踪 + 未跟踪且未被 `.gitignore` 忽略」再喂给 `--no-globs` —— 跟随 `.gitignore` 而不是再维护一份忽略清单。`.markdownlint-cli2.yaml` 只补两条真正的生成物：`.qoder` 与 `writing/photos-2026-select`（它的 `#夜拍 #星空` 是小红书话题行、不是标题，按手写文档规则卡只会得到假阳性）。
+
+**防复发：** 全量 → 154 文件 0 issues；`--changed` → 5 文件 0 issues，其中包含本轮新写、当时还未跟踪的 operations 记录。脚本注释写明为什么不能用 markdownlint 自带 glob，避免下次有人「简化」回去。
+
+**证据：** 2026-12-13 实测：修复前全量 964 个错误（`.workbuddy` 848 / `output` 83 / `ready` 33），修复后 0；`--changed` 修复前不含未跟踪文件、修复后包含。
+
+**可迁移的部分：** 「门禁在 CI 里跑」不等于「门禁会红」。修门禁前先问两句：它现在报的错误该不该由它管？它没报的那部分是不是本来就该报？—— 一个恒红到没人看的门禁，比没有门禁更糟。
+
+**复现（2026-12-14）：** `typos` 是同一族的另一种形态，而且更安静：`.github/workflows/**` 里一个 `typos` 都没出现（实测 grep 零命中），它只挂在 `just check` 与 pre-commit 上。main 合进 `docs/wiki/`（102 个 `moonpub wiki import` 的生成物）之后，任何人本地跑 `just check` 都会撞上 11 处红（mermaid 节点 id `THM` / `STRAT` / `OT`），而 CI 一路绿——「本地门禁红、CI 绿」这个组合本身就是「两边判据不一致」的证据，而不是「我机器的问题」。修法不是把 `typos` 摘出 check 链，也不是手改生成物（下次 `moonpub wiki import` 整体覆盖），而是把 `.markdownlint-cli2.yaml` 已有的「`docs/wiki/**` 是生成物」这条边界抄进 `_typos.toml` 的 `[files] extend-exclude`：两道文档门禁对「什么是生成物」必须给同一个答案。
+
+## 2026-12-13 B 站图文动态原样上传字节，把拍摄地点一起交给了平台
+
+**现象：** `moonpub bili images --execute` 把 `std::fs::read` 拿到的字节原样塞进 multipart 上传，不检查也不剥离 EXIF/GPS。实测除夕那批华为原图（`output/20220131-chuxi/src/*.jpg` 与 `src-crop/`）的 EXIF 里有 GPS 纬度、经度、海拔和 GPS 时间戳，机型 HUAWEI CDY-AN90。同一批照片走小红书是安全的（重新编码天然剥离，`compliance.json` 里 `all_exif_gps_stripped = true`），走 B 站原图则会把「那顿饭拍在哪」一起传上 B 站 CDN。
+
+**根因：** 图文动态的 `check_image` 只校验「metadata 可读 + 是文件 + 扩展名在白名单」，格式判据跟扩展名走，上传路径没有任何元数据处理。而同一模块的 `publish.rs::cover_mime` 按魔数判格式，注释里明写「声明成 image/jpeg 却塞 PNG 字节，B 站要么拒、要么存下一张坏图」—— 同一条链路里两套判据，谁都没觉得该统一。另一层原因是小红书那条链路把「剥离」做成了重编码的副产品，B 站这条走接口直传，根本没有那一步。
+
+**修复：** 新增 `src/media_meta.rs`（底座，登记进 `tests/module_boundaries.rs` 的 `LEAVES`）：`sniff_format` 按魔数认格式，`scan` 一次扫描同时给出「有哪些元数据段」和「剥离后的字节」，`has_metadata` 在结构读不懂时返回 true（故障关闭）。图文动态改为 `inspect_image`：字节与扩展名不一致就报错，结构读不懂就硬拦；`upload_image` 上传剥离后的字节、MIME 跟字节走；`render_plan` 逐张报出 `carries APP1/Exif …` 或 `no EXIF/GPS`。`cover_mime` 与 `xhs_package::jpeg_has_exif` 都改为委托 `media_meta`，三处判据收成一份。
+
+**防复发：** 剥离是段级的而不是重编码：只丢 COM 与 APP1–APP15 里除 APP2（ICC，丢了会偏色）/ APP14（Adobe，影响 YCbCr / CMYK 解释）之外的段，图像数据一个字节不动，所以画质不变；华为原图在 APP7–APP10 藏的私有段也一并丢。检测与剥离来自同一次扫描，不会出现「检测说干净、剥离却没处理」。红线写进 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的 B 站小节，`bili->media_meta` 登记为 `module_boundaries` 的已知依赖边。
+
+**证据：** 2026-12-13 实测：真机预演（默认 DRY RUN，未发任何请求）输出 `1. …/IMG_20220131_172540.jpg — JPEG, carries APP1/Exif / APPn / APPn / APPn / APPn (3899030 → 3678071 bytes once stripped; stripping happens before upload)`；临时单测（跑完即删）对同一张真实原图验证剥离后仍可解码，3456×4608，像素逐字节一致；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清，`cargo nextest run --all-features` 全绿。
+
+**可迁移的部分：** 「这批图能不能原样传上去」要在**上传前**问，而不是等出事再问。隐私剥离和格式判据都应该是底座能力，不该由每条发布链各自实现 —— 各自实现就会长出两套判据，而两套判据迟早分叉。
+
+## 2026-12-13 对没查过的格式说「干净」，等于替一张没看过的图做担保
+
+**现象：** `media_meta` 落地后，预演输出里 GIF 会打 `no EXIF/GPS`。而 GIF 压根没被扫描：`scan` 对它只做 `stripped.extend_from_slice(bytes)`，不解析任何块结构。`markers` 为空在这里的意思是「没查」，不是「查过且干净」；`upload_image` 里的剥离后复验 `has_metadata(&scan.stripped)` 也照样对 GIF 下结论。
+
+**根因：** 把「没发现」当成了「不存在」。`markers` 是一个空集合，两种语义塞进了同一个值里，调用方只能看见集合空不空，于是必然把两种情况说成同一句话。
+
+**修复：** `Scan` 加 `inspected: bool`（JPEG / PNG 为真，GIF 为假）—— 凭据放进数据里，而不是留在注释里靠人记。`render_plan` 改三分支：没查过的说 `metadata not inspected (GIF carries no standard EXIF/GPS segment; uploaded unchanged)`，查过且干净才说 `no EXIF/GPS`，带元数据说 `carries …`。`upload_image` 的复验加 `scan.inspected &&` 前置：对没看过的图复验，等于对没看的东西下结论。负向边界测试 `a_gif_is_reported_as_not_inspected_rather_than_clean` 钉住这条，登记为 `invariants.toml` id 28（同批还有 id 26「预演必须报出 EXIF 且上传前剥离」、id 27「结构读不懂必须硬拦」）。
+
+**防复发：** 三条守卫都在 `just check` 的 test 依赖链上。以后再加「不解析结构」的格式，`inspected` 必须为假，否则这条测试会红。`xhs_package` 侧不受影响：打包产物恒为 JPEG（`transcode` 用 `JpegEncoder` 重编码），不会碰到没查过的格式。
+
+**证据：** 2026-12-13 实测：`./scripts/check-invariants.sh` → `不变量守卫对齐：28 条（auto 27 / manual 1，上限 2）`；`./scripts/lint-docs.sh --changed` → 0 issues；`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1704 passed / 1 skipped（其中 `media_meta` 22 条）。未做真实发布：`--execute` 从未运行，B 站侧仍需 `BILI_COOKIE` 才能真发。
+
+**可迁移的部分：** 「没发现」和「不存在」是两个结论，代码里必须有一个字段把它们分开。只靠注释提醒，迟早有人只看集合空不空就开口。
+
+## 2026-12-13 变异测试里的三类噪音：假等价变异、死循环变异、静默失效的 exclude
+
+**现象：** 给 `media_meta` 跑变异测试（`./scripts/mutants.sh --lib --module media_meta --jobs 1`）连跑三轮，每轮的「存活」都不是同一类东西：
+
+1. 第一轮 97 个变异体：24 存活 / 70 抓住 / 2 无法变异 / 1 超时（27 分钟）。24 个全在 `scan_jpeg` / `scan_png` 的未覆盖分支上——真缺口。
+2. 补完 11 条测试后重跑，冒出新的超时与存活，其中两条让扫描原地打转，被迫中断。
+3. 修完写法跑完 84 个变异体：81 抓住 / 1 存活 / 2 无法变异。剩下那条 `bytes[i + 1]` → `bytes[i * 1]` 看着也是等价变异。
+4. 补一条 70 KB 块的测试后再跑 84 个：82 抓住 / 0 存活 / 0 超时 / 2 无法变异（17 分钟）。
+
+**根因：** 三类噪音各有出处。
+
+- **等价变异是写法养出来的。** 手推的填充循环 `while bytes[j] == 0xFF { j += 1 }`：`+`→`*` 在 `bytes[i] == 0xFF` 已被断言拦过之后行为完全相同（等价），`+=`→`*=` 则原地打转（死循环）。同一行同时养出两类噪音。
+- **exclude 会静默失效。** `"media_meta.rs:270:18: replace [<] with [<=] in scan_png"` 从写下那天起就没生效过：`[<=]` 在正则里是字符类，匹配 `<` 或 `=`，永远匹配不上 `replace < with <=` 这个名字。失配不报错，变异体照样被跑出来。
+- **行号会漂。** 给 `Scan` 临时加一行 `#[derive(Debug)]`，`164:23` 就变成 `165:23`，exclude 当场失效。
+- **「等价」可能只是夹具等价。** 那条存活的 `bytes[i + 1]` → `bytes[i * 1]` 在所有夹具上都等价：PNG 块长度全都小于 256，长度字段前两个字节都是 0。而真实照片的 IDAT 动辄几十万字节。
+
+**修复：**
+
+- 手推循环改成声明式的 `find`：`(i..bytes.len()).find(|&k| bytes[k] != 0xFF)`。没有可漂移的推进量，等价变异和死循环变异一起消失。
+- 推进量可能被写错的地方，给循环一个与输入长度挂钩的上限：`for _ in 0..=bytes.len()`。每轮至少前进 1，所以上限对合法图永远够用；推进量算错也只会多转几圈然后报错，而不是把整个 nextest 挂到 120s 超时——**超时救不回被别的测试挂住的进程**，`scanning_always_terminates` 那条「线程 + 10 秒超时」的测试拦不住它。
+- `scan_png` 里 `if i < bytes.len()` 改写成 `if i != bytes.len()`（i 恒 ≤ len，两者等价）：算子只生成 `!=`→`==`，而那个会被 `bytes_after_iend_are_kept_untouched` 抓住，那条 exclude 直接删掉。
+- 补 `a_chunk_longer_than_64k_is_measured_by_its_real_length`：插一个 70 KB 的 `tEXt` 块，断言剥掉后正好回到原图。
+- `.cargo/mutants.toml` 顶部写清：改完 src 对应文件后先跑 `cargo mutants --list --file <文件>` 复核行号（`--list` 会应用 exclude，列表里看不到某条才算排掉）。
+
+**防复发：** 三轮下来 `media_meta` 从 24 存活收敛到 0；`.cargo/mutants.toml` 现在只剩 3 条 exclude（`copy_risk` 1 条 + `jpeg_segment_label` 2 条），每条都带行号和「为什么不能连着排掉别的」。变异测试本身不在 `just check` 里（太慢），改了核心逻辑按 AGENTS.md 手动跑一次。
+
+**证据：** 2026-12-13 实测：`cargo mutants --list --file src/media_meta.rs` → 84 个（exclude 生效后）；三轮 `scripts/mutants.sh --lib --module media_meta --jobs 1` 分别为 `97 tested in 27m: 24 missed, 70 caught, 2 unviable, 1 timeouts`、`84 tested: 81 caught, 1 missed, 2 unviable`、`84 mutants tested in 17m: 82 caught, 2 unviable`（脚本退出码 0）；`cargo nextest run --all-features` → 1704 passed / 1 skipped；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 零警告。脚本按 80 秒/个估出 112 分钟、实际 17 分钟——估错不影响结论，但会让人不敢跑。同一轮 `./scripts/mutants.sh --lib --module bili/image_post --jobs 1` → `25 mutants tested in 4m: 23 caught, 2 unviable`（0 存活 / 0 超时，脚本退出码 0）。
+
+**可迁移的部分：** 看到「等价变异」先问一句：它是对**代码**等价，还是只对**夹具**等价？夹具太小会让一堆真缺口伪装成等价变异。exclude 写完要验证一次（`--list` 里少一条才算生效），因为失配不报错。死循环变异别靠「加个超时测试」兜，要靠写法让循环有界。
+
+## 2026-12-13 标题里的斜杠是路径分隔符：`new "../x"` 写到 drafts 之外还报 `created`
+
+**现象：** 两个都能用真实二进制复现的失败，入口都是最普通的那条命令。`moonpub --articles <tmp> new "a/b"` 直接报错 `.../Articles/drafts/a/b.md: No such file or directory (os error 2)`——它试图写进一个没人创建过的子目录。更糟的是 `moonpub --articles <tmp> new "../escaped"` **退出码 0，打印 `created`**，而文件实际落在 `Articles/escaped.md`（drafts 之外），`next:` 那行给的还是 `Articles/drafts/../escaped.md`。标题是 `join_free_text` 收的任意文本，所以这不是恶意输入才会碰到：随手写个 `new 3/4 法则`、`write 聊聊 a/b 的区别` 就中。`quote` 早就知道这件事——它宁可用 `slugify_shared` 绕开，也不敢复用这条路径，注释里写着「reusing `draft_article_path` here would let punctuation in the quote become part of a path」；知道的人绕开了，不知道的人照样踩。
+
+**根因：** `draft_article_output_path` 只做「空白→连字符」一件事，`/` `\` `:` `*` `?` `"` `<` `>` `|` 与控制字符全部原样留在文件名里。分隔符一旦留在里面，`Path::join` 就把它当目录层级：往上是穿越，往下是写进不存在的目录。同一层还有三个问题：`:` `?` `*` `"` `<` `>` `|` 在 Windows 上会让 `fs::write` 直接失败；控制字符会在 shell 里断行；只由控制字符组成的标题清洗完是空的，会拼出隐藏文件 `drafts/.md`。
+
+**修复：** 新增 `sanitize_title_char`：路径分隔符与 Windows 保留字符逐个换成全角（`/`→`／`、`\`→`＼`、`:`→`：`、`*`→`＊`、`?`→`？`、`"`→`＂`、`<`→`＜`、`>`→`＞`、`|`→`｜`），控制字符直接丢，清洗完为空则兜底成 `untitled`。全角斜杠不是路径分隔符，所以「穿越出去」和「写到不存在的子目录」一并消失。**换成全角而不是删掉**：`3/4` 变成 `3／4` 仍然读得出来，删掉会变成 `34`。做法借自 cobalt `api/src/processing/create-filename.js` 的 `sanitizeString`（AGPL-3.0，只借鉴思路、本仓库独立实现，未搬运任何代码）。保留大小写与中文——`new <title>` 保留大小写是 release smoke 钉住的契约，改成 `slugify_shared` 会让 Windows / Linux / macOS 三边对不上同一篇文章。
+
+**防复发：** 三条测试各钉一面：`title_separators_stay_inside_the_filename`（`a/b` 与 `../x` 都必须落在 drafts 内，且 `Articles/x.md` 不存在）、`reserved_and_control_characters_never_reach_the_filename`（逐个断言九个保留字符没漏进文件名，控制字符被丢，空标题不拼出 `.md`）、`sanitising_keeps_case_chinese_and_hyphenation`（清洗不能伤到已有命名契约）。`write` / `expand` / `polish` 走的是同一个函数，一处修全链路受益。
+
+**证据：** 2026-12-13 实测，真实二进制前后对照：修复前 `new "../escaped"` → `created` + 文件在 `Articles/escaped.md`；修复后 → `created` + 文件在 `Articles/drafts/..／escaped.md`。`new "a/b"` 修复前 `No such file or directory` 退出码 1，修复后退出码 0 且文件为 `Articles/drafts/a／b.md`。`new 'Q&A: "x" <y> |z| ?*'` → `Articles/drafts/Q&A：-＂x＂-＜y＞-｜z｜-？＊.md`。`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1719 passed / 1 skipped（基线 1715 + 本批 4 条）；`./scripts/check-invariants.sh` → `不变量守卫对齐：31 条（auto 30 / manual 1，上限 2）`；`typos -c _typos.toml src/draft.rs src/bili/cli.rs src/ai.rs` 干净。
+
+**可迁移的部分：** 自由文本一旦要拼进文件名，它就不再是文本而是路径的一部分——必须在拼之前问一句「这个字符在目标平台的文件名里合不合法」。已经知道有坑的人绕开不修，等于把坑留给不知道的人；绕开处留下的注释就是这个坑的说明书。
+
+## 2026-12-13 模型返回的思考过程和外层围栏被原样写进文章文件
+
+**现象：** `src/ai.rs` 的 `send_ai_request` 拿到 `choices[0].message.content` 之后直接 `Ok(content.to_owned())`，`src/ai_workflow.rs` 的 `write_article` / `draft_from_inbox` / `polish_article` / `expand_article` / `ship_ai_article` 全部把这个返回值原样写进文章文件——后三条还是**覆盖**用户已有文章。同一份代码里 `ARTICLE_SYSTEM_PROMPT`（37-58 行）用 ``` 围栏展示 block 模板示例，却没有任何一句「不要把整篇包进围栏 / 不要输出思考标签」。也就是说模型只要多吐一层包装，产物就是「整篇文章在 ```markdown 里」或「前半篇是 `<think>`」，moonpub 会照单全收。默认的 `deepseek-chat` / `gpt-4o` 不吐 `<think>`，所以平时不出事；`[ai] model` 配成 `deepseek-reasoner` 或第三方 OpenAI 兼容网关就会吐。**这一条我没有实测真实模型**（没有 API key，也不该拿真 key 做实验），能钉住的只是清洗行为本身。
+
+**根因：** 缺一层「模型输出 ≠ 文章正文」的边界。Y2A-Auto 在 `modules/utils.py` 里用 `strip_reasoning_thoughts`（138-183 行）+ `strip_code_fences`（186-196 行）处理同一类问题，它面对的是同一个事实：思考模型和兼容网关会把推理过程一起返回。
+
+**修复：** `src/ai.rs` 新增 `clean_model_output(text, source)`，在 `call_ai` / `call_ai_with_images` 的返回值上统一清洗——放在这两处而不是 `send_ai_request` 里，`#[cfg(test)]` 的 mock 早退分支也能端到端验证。手写字节扫描，没有为此引入 regex（`Cargo.toml` 至今没这个依赖）。规则：成对的 `<think>` / `<thinking>` / `<reasoning>` / `<thought>`（大小写不敏感、跨行）整块删除；孤立闭合标签只删标签；`` ```think `` 代码块整块删除；整篇被 ```markdown / md / text / plaintext / 空 info 围栏包住时剥掉外层。做法借自 Y2A-Auto（**GPL-3.0**，只借鉴思路、Rust 独立实现、未搬运任何代码）。
+
+与 Y2A-Auto 有两处有意差异，外加一条 moonpub 独有的保护，理由都是 `polish` / `expand` / `ship --ai` 会**用返回值覆盖用户已有文章**：未闭合的开标签不当作「输出被截断」删到末尾（那会把结果清空，用户文章被空文件盖掉）；清洗结果为空时返回原文，绝不把非空输出变成空文件；`source`（喂给模型的用户原文）里本来就出现思考标签时不做成对删除，只剥外层围栏——一篇讲 LLM 推理标签的文章会把自己的示例当思考过程删掉。外层围栏的白名单判据也比 Y2A-Auto 的「以 ``` 开头就剥」保守：整篇就是一个 ```rust 代码块是合法输出，不能误伤。
+
+**防复发：** 11 条测试。`model_output_keeps_reasoning_tags_the_source_article_mentions` 与 `model_output_never_empties_a_non_empty_response` 钉住上面三处差异；`model_output_keeps_tags_that_only_look_like_reasoning` 钉住整名匹配（`<think>` 不能吃掉 `<thinking`，`<thinker>` 不是思考标签）；`model_output_leaves_a_normal_article_untouched` 钉住正常文章（含内部代码块）零改动。这批测试当场抓到一个真 bug：成对删除时漏了 `out.push_str(&text[pos..start])`，把开标签**之前**的正文一起丢了——只有「标签前有正文」的用例能抓住，标签在开头的用例全绿。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1730 passed / 1 skipped（基线 1719 + 本批 11 条）；`cargo nextest run --all-features ai::` → 19 passed；`./scripts/check-invariants.sh` → `不变量守卫对齐：32 条（auto 31 / manual 1，上限 2）`（新增 id 32）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`./scripts/lint-docs.sh --changed` → `Summary: 0 issues in 0 files`；`typos -c _typos.toml src/ai.rs invariants.toml docs/ENGINEERING_LESSONS.md docs/ENGINEERING_LESSONS_ZH.md` 干净。参考仓库 `target/y2a-ref`（commit `802f7cd`，tag 4.12.3）。
+
+**可迁移的部分：** 模型的返回值是**不可信输入**，和用户输入、HTTP 响应体同级：能直接落盘、能覆盖用户文件的东西，必须先过一层「这是不是我要的正文」的判据。判据要往保守一侧偏——宁可留下一段看得见的思考文本，也不要写出一个空文件。借鉴 GPL 仓库时只取思路不取代码，并且把「为什么和原实现不一样」写进注释，否则下一个人会以为差异是漏抄。
+
+## 2026-12-13 失败退出码只有一个 1：脚本分不出「改参数」和「先跑上一步」
+
+**现象：** 任何失败 moonpub 都以同一个退出码 1 结束，`tests/json_error_contract.rs` 里所有断言只写 `!output.status.success()`——「非零」是唯一契约。真实后果是脚本拿不到任何可分支的信息：`moonpub badcmd`（用法错，改命令行就行）和 `moonpub push nope.md`（缺 `draft.json`，得先跑 `render`）在 `$?` 上完全一样，调用方只能去解析 stderr 的散文。`error/v1` 里也没有对应字段，读 stdout 的 Agent 与读 `$?` 的脚本拿的是两份互不相干的信息。**这不是一次线上事故**，是借鉴时对照出来的缺口：moonpub 从没把退出码当成接口。
+
+**根因：** `fn main() -> anyhow::Result<()>` 用的是 std 给 `Result<(), E: Debug>` 的终止实现，退出码恒为 1；`classify()` 只把失败映射到 `ErrorCode`，从没往下再走一步到进程退出码。OpenCLI 在 `src/errors.ts` 里有一张 `EXIT_CODES` 表（0/1/2/66/69/75/77/78/130，sysexits 语义），`CliError` 带 `exitCode`，`ErrorEnvelope` 里也带 `error.exitCode`——它面对的是同一个事实：CLI 的退出码是给脚本看的接口，不是「有没有失败」的布尔。
+
+**修复：** `ErrorCode::exit_code()` 穷尽 match（无通配臂，新增码漏分类会编译不过）：`2` 用法错（MissingCommand / MissingValue / UnknownOption / UnknownCommand / InvalidNumber / InvalidThemeName / InvalidCoverStyle / InvalidArticlePath）、`65` 数据错（InvalidCsv / InvalidMediaId / PhotoVisionInputInvalid / ImagePrepFailed / StaleRender）、`66` 缺输入（NoDraftJson / NoHtml / EvidenceMissing）、`69` 环境不可用（CoverGalleryFailed）、`77` 权限 / 登录态（CookieSessionRequired）、`78` 配置（MissingEnvVar / ConfigExists / CookieAuthUnsupported / PhotoVisionProviderUnsupported / ImageGenerationProviderUnsupported），其余 `1`。`main` 改成 `fn main() -> ExitCode`，自己写 `Error: {error:?}` 到 stderr（与 std 的终止实现逐字一致，纯文本模式的 stderr 与 stdout 行为不变）并返回 `error_exit_code(&error)`；`error_exit_code` 走同一个 `classify()`，所以 `error.exit_code` 与 `$?` 不可能分叉。`help/v1` 的 `error_codes[]` 同步加 `exit_code`，`moonpub help errors` 的文本页多一行 `exit code: N`。新增字段不升 schema 版本（重命名或删除才升）。
+
+**只在分类无歧义时给专属码：** `io_error` / `push_failed` / `bili_api` 留在 1，因为这一层分不出成因（文件不存在 vs 权限不足；IP 白名单 vs 限流 vs 签名被拒）——给专属码等于骗调用方去重试或改配置，比不给坏。`75`（临时失败，等一下重试）和 `130`（SIGINT）有意不启用：moonpub 没有「重试会好」的失败类，Ctrl-C 也不是 moonpub 自己发的码。已知不精确：`invalid_article_path` 同时承载 frontmatter date 写错（`classify()` 有意不单开码）。
+
+**防复发：** 三条单测 + 两条端到端。`every_registered_code_maps_to_a_known_non_zero_exit_code` 把已注册码钉在白名单 `[1,2,65,66,69,77,78]` 里（新增码给了陌生退出码会红）；`the_actionable_classes_keep_distinct_exit_codes` 钉住各类确实互不相同；`envelope_exit_code_is_the_same_number_the_process_exits_with` 遍历 `all_failures()` 断言信封里的数与 `exit_code()` 相同。`tests/json_error_contract.rs` 的 `process_exit_code_is_the_one_reported_in_the_envelope` 用真实二进制跑四组 argv 断言 `output.status.code() == error.exit_code`，`usage_and_missing_input_failures_keep_distinct_exit_codes` 断言纯文本与 `--json` 两种调用方式给同一个码、且成功路径不受影响。登记进 `invariants.toml` id 33。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1742 passed / 1 skipped（基线 1730 + 本批 12 条）；`./scripts/check-invariants.sh` → `不变量守卫对齐：34 条（auto 33 / manual 1，上限 2）`（新增 id 33 / 34）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`./scripts/lint-docs.sh --changed` → `Summary: 0 issues in 0 files`；`typos -c _typos.toml …` 干净。真实二进制逐条对照（文本模式 stdout 为空、stderr 仍是 `Error: …`）：`badcmd` → 2、`push nope.md` → 66、`preflight --strict` → 1、`release-check --strict` → 1、`help` → 0；`--json badcmd` 同样是 2。参考仓库 `target/opencli-ref`（commit `249b403e`，Apache-2.0）。
+
+**可迁移的部分：** 退出码是给脚本的接口，不是「有没有失败」的布尔；一旦决定按类别给码，就必须让「进程退出的数」和「信封里报的数」出自同一个函数，否则两份会分叉，而且两边都以为自己拿的是权威答案。分类不确定时留在通用码——一个骗人去重试的专属码比没有码更坏。
+
+## 2026-12-13 JSON 端点回页面时只报语法错：登录墙、限流页和坏 JSON 长得一样
+
+**现象：** 微信 / B 站 / cookie 通道的 JSON 端点一旦回了 HTML（登录墙、限流页、WAF 挑战页），moonpub 报的是 `create_draft: expected value at line 1 column 1` 这类 serde_json 原文。操作者看不出该重新登录、该等一等、还是该去改代码——三种成因在报错里长得一模一样。15 个解析点（`src/wechat.rs` 9 处、`src/bili/client.rs` 4 处、`src/bili/upload.rs` 1 处、`src/push_browser.rs` 1 处）各写各的 `serde_json::from_str(...).map_err(...)`，消息前缀还不统一。**这一条我没有用真实凭据触发过登录墙或限流页**（没有也不该拿真凭据做实验），能钉住的只是判据与报错形态。
+
+**根因：** 缺的是判据，不是信息量。JSON 的第一个非空白字符只能是 `{`、`[`、`"`、数字或 `t`/`f`/`n`——**不可能是 `<`**；所以「解析失败 + 开头是 `<`」就足以判定服务端回的是页面。OpenCLI 的 `LoginWallError`（`src/errors.ts`）存在的理由写在它的 docstring 里：naive `JSON.parse` 对 HTML 体只会给出 cryptic 的 `SyntaxError: Unexpected token '<'`，调用方无从判断该重新登录还是等一等。
+
+**修复：** `src/http_client.rs` 新增两个 `pub(crate)` 助手：`response_body_is_markup(body)`（去空白与 BOM 后看第一个字符是不是 `<`）与 `body_preview(body, max_chars)`（折叠空白、按**字符**截断、超长补 `…`，与 `bili::client::clip` 同一套口径）。助手落在 `http_client` 而不是各自的模块，是因为 `tests/module_boundaries.rs` 只允许 `bili` 看见 `http_client / error / media_meta / 自己的子模块`——共享判据只能放在这一层。`src/wechat.rs` 新增 `parse_response(op, body)` 替掉 9 处响应解析点；`src/bili/client.rs` 新增 `not_json_response(what, body, source)` 替掉 5 处；`src/push_browser.rs` 的 cookie 通道解析错误加同一个分支。**判据只判形态、不猜成因**：报错里写 `got an HTML/XML page (login wall, rate limit or WAF challenge)` 加一段 200 字符预览，是登录态过期还是被限流由操作者看着预览自己判断。`src/wechat.rs` 里读本地 `draft.json` 的那一处**刻意不改**——那不是 HTTP 响应体，报「页面」是错的。
+
+**防复发：** 双向断言，缺一个方向就会退化成「一律报页面」。`markup_detection_only_looks_at_the_first_non_blank_character`（含 `{"code":0,"html":"<html>"}`、`["<html>"]` 这种正文里带标签的合法 JSON 不误判）、`body_preview_collapses_whitespace_and_truncates_by_characters`（`body_preview("登录墙页面请重新登录", 4) == "登录墙页…"`，按字符不按字节）；`an_html_response_is_reported_as_a_page_not_as_a_syntax_error` 与 `a_broken_json_response_keeps_the_parser_message` 在微信、B 站两边各钉一次「页面报页面、坏 JSON 保留解析器原话」。登记进 `invariants.toml` id 34。**已知边界**：判据只认开头是 `<` 的形态，纯文本限流页（如 `429 Too Many Requests`）抓不到——测试里正是把它钉成「不是 markup」，避免下一个人以为它是漏网的。
+
+**证据：** 2026-12-13 实测：门禁同上（fmt / clippy 全清、`cargo nextest run --all-features` → 1742 passed / 1 skipped、`check-invariants.sh` 34 条、`check-gates.sh` 9 道、`typos` 干净）。B 站侧的断言把预览钉成折叠后的单行：`<!DOCTYPE html> <html><body>429</body></html>`。参考仓库 `target/opencli-ref`（commit `249b403e`，Apache-2.0，`@jackwener/opencli` v2.1.0）。
+
+**可迁移的部分：** 「解析失败」不是一种失败，是一类失败的共同外观——在报错之前先问一句「它本来该是什么」。判据要挑**不可能撞车**的那个特征（JSON 首字符不可能是 `<`），而不是去匹配「登录」「限流」这些会变的文案。反方向必须一起钉：把判据放宽成「解析失败就报页面」，会把格式问题伪装成登录墙。
+
+## 2026-12-13 报错里带着 AppSecret：ureq 的 `Display` 会把完整 URL 写进错误串
+
+**现象：** 微信 token 端点（`?grant_type=client_credential&appid=…&secret=…`）一旦连接失败，moonpub 打到 stderr 的那一行就是 `network error: get_access_token: http://…/cgi-bin/token?grant_type=client_credential&appid=wx…&secret=<AppSecret>: …`——AppSecret 原样进了终端、`--json` 的 `error.message`、以及用户复制贴进 issue 的那段文字。同一类还有四条：其余微信端点的 `access_token`、cookie 通道每个 URL 的 `token=<微信后台 token>`、B 站投稿的 `csrf=<bili_jct>`、远程封面与 AI 图片下载用的预签名地址（`?sig=` / `?token=`）。**这不是用户报障**，是借鉴 Agent-Reach 时对照 `utils/text.py::scrub_url_credentials` 查出来的；更难看的是我自己第一轮只接了微信与 B 站，cookie 通道、封面下载、AI 图片下载三条通道的 `{e}` 原样留着——第一次修复只覆盖了「我想到的那几条」，直到把全仓的请求调用点扫了一遍才补上。
+
+**根因：** ureq 2.12.1 的 `Display` 把 URL 当成错误上下文的一部分：`impl Display for Error` 的 `Error::Status` 分支写 `write!(f, "{}: status code {}", response.get_url(), status)`，`impl Display for Transport` 写 `if let Some(url) = &self.url { write!(f, "{}: ", url)?; }`，而 `src/request.rs` 给**每一个**连接错误挂上 URL（`unit::connect(unit, true, reader).map_err(|e| e.url(url))`）。所以只要把 `e.to_string()` 或 `{e}` 拼进报错，query 就跟着走了。`Response::into_string` / `into_json` / `into_reader` 返回的是 `io::Error`、不带 URL——泄漏通道只有 `.call()` / `.send_*()` 的 `ureq::Error` 这一条，`Proxy::new` 的错误也不带。
+
+**修复：** 两层。①`src/http_client.rs::error_text(&ureq::Error)` 根本不产出 URL：Status 只报 `HTTP status {code}`，Transport 报种类 + 消息 + 底层 `source`（末尾再过一遍 scrub）；调用点自己已经标了操作名（`get_access_token` / `http_post` / `upload_image` / `GET <path>` / `下载封面失败`），丢掉 URL 不损失可诊断性。全仓 15 个发起请求的调用点（微信 3、B 站 9、cookie 通道 2、AI 3、封面下载 2）一律走它或 `error_status_and_body()`。②`scrub_url_credentials()` 兜住**不可信文本**：服务端 `errmsg`、响应体预览、cookie 通道印出来的 `raw:`、AI 图片响应里那份 `{json}`（`data[0].url` 本身就是一个带 SAS 签名的预签名地址）。脱敏只抹**值**、保留键名与 path，只认 URL 上下文（`?` / `&` / `#` 之后的键值对）；敏感键清单 `SECRET_QUERY_KEYS` 前 15 个来自 Agent-Reach（MIT），`csrf` 与 `auth` 是 moonpub 自己的。手写实现、不引正则。
+
+**防复发：** 三层守卫。①`tests/http_policy.rs::ureq_errors_never_reach_a_message_unscrubbed` 扫源码：发起请求的行（`.call()` / `.send_string(` / `.send_json(` / `.send_bytes(` / `.send_form(`，不收裸 `.send(`）往后 10 行内必须出现 `error_text(` 或 `error_status_and_body(`，否则红。它自带自检 `the_error_scanner_catches_an_unscrubbed_call_site`：喂一条故意违规的样本证明它会红、喂一条接了 `error_text` 的样本证明它不误报，并断言全仓至少有 15 个请求调用点（`REQUEST_CALLS` 过时了会红）。**这条守卫第一次跑就抓出我上一轮漏掉的 7 个调用点**。②`src/http_client.rs::error_text_never_carries_the_request_url` 先断言 `error.to_string()` 里确实有 `secret=APPSECRET`（证明泄漏前提成立）再断言 `error_text` 不含它——不先钉前提，这条测试在 ureq 哪天改了 `Display` 之后会变成恒绿。③微信 / B 站 / cookie 通道各有一条端到端泄漏回归。登记进 `invariants.toml` id 35。**已知边界**：源码扫描是启发式，只看窗口里有没有安全出口，抓不到「调了 `error_text` 却把结果丢掉」；脱敏只认 URL 上下文，裸写在句子里的 `csrf=xxx` 不动（放宽到任意 `key=value` 会把 `errcode=40164` 这类诊断文本抹掉）；也不实现 Agent-Reach 的裸 userinfo 规则（会把 `mailto:` 打掉）。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清（clippy exit=0）；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features` → 1765 passed / 1 skipped（上一轮 1761 + 本批 4 条：2 条 push_browser 泄漏回归 + 2 条 http_policy 源码扫描）；`./scripts/check-invariants.sh` → `不变量守卫对齐：36 条（auto 35 / manual 1，上限 2）`（id 35 的 also 从 5 条加到 9 条）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`taplo fmt --option reorder_keys=true invariants.toml` exit=0。参考仓库 `target/agent-reach-ref`（commit `3bf3f00`，MIT，v1.6.2）。**数字的边界**：`1765` 是**混合工作区**数字——基线里已经含另一会话未提交的 `src/property_tests.rs` 一条，不是某个提交的证据；全量是在剔除 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里跑的（那个 shell 导出了真实凭据，带着跑会让微信相关测试红）。
+
+**可迁移的部分：** 「错误消息里有没有凭据」不能靠记忆判断，得先把**谁会产出带 URL 的错误**查清（这里是读 ureq 的 `Display` 实现，不是猜），再把全仓的调用点一次性扫完——只修想到的那几条，下一轮就会发现自己漏了三条。另外两层防御要分工：一层让凭据**根本产不出来**（`error_text` 不带 URL），一层兜住已经不可信的文本（服务端响应体）；只做后者，就得信任每一个调用点都记得调用它，而「每一个调用点都记得」正是最容易失真的假设。
+
+## 2026-12-13 playwright 会话泄漏与看不见的回退：失败一次就多一个开着的浏览器
+
+**现象：** `moonpub radar scrape` 的首选后端是 playwright-cli、备选是 curl。两个缺陷：①`open` 成功、`snapshot` 启动失败时，旧代码用 `?` 早退，`close` 那一行**根本执行不到**——而 `playwright-cli` 用的是持久会话、不靠进程退出回收，于是每次失败泄漏一个开着的 headless 浏览器。②playwright 的三个调用（`open` / `snapshot` / `close`）**一个超时都没有**（curl 一直有 `--max-time 15`），卡住时整条命令永久停住。③回退不可审计：playwright 的失败被整个塌成 `None`，用户只看得到 curl 的结果，无从知道页面来自哪个后端、另一个为什么没用上。
+
+**根因：** 三个都是「首选 + 备选」这种结构的常见写法。`?` 早退把「已经开了一个会话」这个**副作用**忘在身后；`output()` 是阻塞的、没有时限，而输出大于管道缓冲时不读会让子进程卡在写上、我们却以为它超时；失败原因被塌成 `None` 是因为「回退路径只要知道成没成」，但操作者需要知道的是「为什么没成」。
+
+**修复：** ①**只要 `open` 成功就无条件 `close`**，无论 `snapshot` 成败；反向也钉住：`open` 没成功就不许发 `close`。②自己实现执行器 `run_command`：spawn + 两个读管道线程（边跑边读，避免管道满死锁）+ 轮询 `try_wait` + 到点 `kill` + `wait`，超时后**不 join** 读线程（孙进程可能还持着管道）；`PLAYWRIGHT_TIMEOUT` 30s、`POLL_INTERVAL` 50ms。执行器是 `fn` 指针类型的 `CommandRunner` seam，测试注入假执行器，不需要真的装 playwright。③`Fetched` 带 `backend` 与 `attempts`，输出里说明页面来自哪个后端；两个后端都失败时把**每一个**原因都摆出来。curl 自身失败（`AppError::Io`，如 curl 不在 PATH）时**保持原错误变体**——对外错误码与 `next_step` 是协议，`Io` 指的是 `moonpub doctor`，换成 `PushFailed` 会把用户指向 `moonpub wechat-health`。借鉴 Agent-Reach（MIT）`runtime/dispatch.py` 的 `attempts`（「so the fallback is auditable」）与 `_pick_error`（「a real error beats 'not installed'」）。
+
+**防复发：** 8 条测试。`playwright_session_is_closed_even_when_the_snapshot_fails` / `playwright_is_not_closed_when_open_never_succeeded`（两个方向都钉，缺一个就会退化成「一律 close」或「一律不 close」）；`a_missing_binary_and_a_real_failure_read_differently` / `a_missing_binary_is_reported_as_missing`（「没装」与「装了但失败」必须读起来不一样）；`a_hung_command_is_killed_at_the_deadline` / `a_chatty_command_does_not_deadlock_on_a_full_pipe`（都是 `#[cfg(unix)]`）；`a_total_failure_reports_every_backend_it_tried`（跑真 curl 打 `http://127.0.0.1:1/`）；`a_successful_attempt_names_the_backend_that_served_the_page`。登记进 `invariants.toml` id 36。**已知边界**：超时与管道死锁那两条是 `#[cfg(unix)]`，按登记表规则（`also` 与 `guard` 都拒绝条件编译符号）**不能登记**，已在 id 36 的 `why` 里写明；playwright 回退在真实环境下本轮**未实测**（需要 `playwright-cli` 在 PATH 里），守卫用的是注入的假执行器。
+
+**证据：** 2026-12-13 实测：门禁同上（fmt / clippy 全清、`cargo nextest run --all-features` → 1765 passed / 1 skipped、`check-invariants.sh` 36 条、`check-gates.sh` 9 道）。`cargo nextest run --all-features radar::scrape` → 28 条全绿（原 20 + 新 8）。参考仓库 `target/agent-reach-ref`（commit `3bf3f00`，MIT）。
+
+**可迁移的部分：** 「首选 + 备选」的结构里，三个东西最容易丢：**已产生的副作用**（开了就得关，不靠早退后的进程回收）、**时限**（子进程的每一个调用都要有，不能只给备选后端加）、**失败轨迹**（每个后端为什么没用上，要能逐条摆出来）。还有一个容易忽略的反向约束：回退失败时**不要顺手统一错误变体**——错误码与 `next_step` 是对外协议，把「curl 不在 PATH」包成「推送失败」会把用户送到一个不相干的诊断命令。
+
+## 2026-12-13 我以为的缺口一半已经存在：先读「本模块不做什么」再动手
+
+**现象：** 推文推荐一个「把 B 站视频变成 AI 学习笔记」的 Chrome 扩展，我读完 README 就准备造「视频 → 逐字稿」。全仓 `grep 字幕` 零命中，看起来是整块空白。真正动手前读 `src/intake_video.rs` 才发现 moonpub 已经有 `intake video <url> [--vault <dir>] [--draft]`：它调外部 `vkh` 的 `vkh check <url> --json`，只在 vault 已处理过时复用逐字稿；新来源返回 `AppError::VideoSource`（退出码 1），而文件头的契约明写「这里不会凭空生成素材，也不会为了生成草稿重新转写一遍」。也就是说「视频 → 逐字稿」不是缺口，而是**有意不做**的事。
+
+**根因：** 我用「有没有同名功能」判断缺口，而正确的判据是「现有契约把什么划在门外」。`intake video` 的门外是「新来源」——vkh 说没归档时 moonpub 什么都做不了；而此时平台字幕可能已经存在、根本不需要转写。真正的缺口在门外那一侧，不在门里。
+
+**修复：** 新增 `moonpub bili subtitle <bvid> [--page <n>]`（`src/bili/subtitle.rs`）：把平台**已有**的字幕变成带时间戳的 Markdown 文稿，不下载视频、不转写音频、不调大模型。落在 `Risk::PrivateRead`（AI 字幕要登录后才生成），字幕**文件**走不带任何 Cookie 的 `BiliClient::get_url_anonymous`，stdout 不印 `risk:` 行。参考实现里的 AI 总结（三档长度、流式、prompt）不移植：moonpub 已有 `write` / `expand` / `polish`，把不可验证的生成内容塞进一条只读命令会模糊「素材 / 成品」的边界。
+
+**防复发：** 开工前先读目标模块文件头与契约里「不做什么」那几句，再决定缺口在哪；`grep` 只能证明「没有这个词」，证明不了「没有这件事」。另外两条这次也各钉了一次：分段判据在**追加之后**才检查，所以越界那一行算进前一段——我按「越界就切」写断言，第一次跑就红在断言上而不是代码上，改正后的断言反过来钉住「任何一段的文本都不能为空」（空段会渲染成一行光秃秃的 `[mm:ss]`，人读到会以为字幕缺了一句）。
+
+**证据：** 2026-12-13：新增 `src/bili/subtitle.rs`（15 条测试，其中 3 条打本地 mock 的端到端）、`src/bili/client.rs` 新增 `player_subtitles` / `get_url_anonymous`、`src/bili/cli.rs` 新增 `Subtitle` 变体与 1 条解析测试（本批共 16 条）。门禁：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features` → **1781 passed / 1 skipped**；`./scripts/check-invariants.sh` → `不变量守卫对齐：37 条（auto 36 / manual 1，上限 2）`。**边界**：端点链路的一手来源是 `qishuai6/bilibili-summarizer`（MIT，第三方 Chrome 扩展），**不是官方文档**，也没有在真实账号上验证过——守卫打的是本地 mock，任何文档、进度或输出都不得把它写成「已验证」。
+
+**可迁移的部分：** 「有没有这个功能」和「这件事该不该由这个模块做」是两个问题。契约里「不做什么」的那几句，往往正是缺口的说明书：门外那一侧才是新功能的落点。
+
+## 2026-12-13 本地 mock 的 accept 没有超时：变异测试把「抓住」记成了「超时」
+
+**现象：** 给 `src/bili/subtitle.rs` 跑变异测试（`./scripts/mutants.sh --module bili/subtitle --lib`，73 个变异体），结果不干净：**抓住 53 / 存活 7 / 超时 7 / 无法变异 6**。7 个超时里没有一个是真超时——`fetch_markdown` 被换成 `Ok(String::new())`、`page_target` 提前返回错误、`normalize_subtitle_url` 把地址换成空串，这些变异体都会让被测代码**少发一个请求**，而 mock 线程正阻塞在 `listener.accept()` 上等那条永远不会来的连接，测试于是挂到工具的 120 秒上限。
+
+**根因：** `accept()` 本身没有超时。测试里 `fetch_markdown(...).expect(...)` 先执行、`handle.join()` 后执行，所以「主线程已经知道结果不对」和「mock 线程还卡着」之间没有因果关系——主线程断言通过（或 panic）之后，进程被一个永不返回的线程拖着。`mutants.toml` 里早有一条同族教训（「并行度会把抓住误报成超时」），但那一条讲的是**并行把慢测试拖过阈值**；这一条是**测试自己会挂**，两者成因不同、修复也不同。
+
+**修复：** `accept_within()`：listener 设成 nonblocking，循环 `accept()`，`WouldBlock` 就睡 10ms，超过 `ACCEPT_TIMEOUT`（5 秒）就 panic 并说明「被测代码少发了请求，或打到了别处」。7 个超时全部变成「抓住」。同一次运行里另外 7 个存活是真缺口，补了三条测试：`segments_split_on_the_exact_boundary_and_never_on_the_sum`（上限整不算越界；时长差不能写成「起点 + 终点」，否则一段从第 100 秒开始的字幕每行都会被判越界）、`the_source_url_only_carries_a_page_number_when_it_is_not_the_first`、`a_script_without_dropped_lines_says_nothing_about_them`（`dropped` 为 0 时不能输出「0 行字幕缺少起始时间」）。`format_timestamp` 的 `secs > 0.0` → `>= 0.0` 是等价变异（0.0 的 floor 是 0，与 else 分支的 0 相同），写进 `.cargo/mutants.toml` 并用 `--list` 计数复核：73 → 72，同处另两个算子（`==` / `<`）仍在。
+
+**防复发：** 三条。①**任何起线程的测试夹具，等待外部事件的那一侧必须有超时**——`accept()` / `recv()` / `join()` 都不会自己醒来，「红」和「挂」只差一个超时。②变异测试的 `Timeout` 先读那条自己的日志再下结论：这一次 7 条全是「已经有断言会红、只是被挂住拖成超时」。③**变异测试管不到模式 arm**：`no_subtitle` 的 `Err(_) =>` 分支不生成变异体，整个函数只有一个 `Default::default()` 替换（`AppError` 没有 `Default`，编译不过，记成 unviable），所以「登录态查不到时两句都不下结论」这条红线只能靠 `an_unknown_login_state_claims_neither_reason` 看着——变异测试全绿**不等于**每个分支都有人管。
+
+**证据：** 2026-12-13 实测：修复前 73 个变异体 → 抓住 53 / 存活 7 / 超时 7 / 无法变异 6；修复后 72 个（等价变异进 `exclude_re`）→ **抓住 66 / 存活 0 / 超时 0 / 无法变异 6**，脚本 exit 0（`全部被抓住`）。`mutants.out/log/` 73 份日志**全部**含 `Compiling moonpub`，排除了「变异没进二进制、测试跑的是旧产物」这种假阴性（并行 + 共享 `CARGO_TARGET_DIR` 时会出现）。`src/bili/subtitle.rs` 测试从 15 条加到 19 条。登记进 `invariants.toml` id 38。
+
+**可迁移的部分：** 「挂住」和「红」在测试里的差别，往往就是等待外部事件的那一侧有没有超时。变异测试是发现这类夹具缺陷最有效的工具——它会系统性地让被测代码**少做、多做、做错**一件事，而手工写测试只会覆盖自己想到的那几种。另外记住一条边界：变异测试全绿只说明「它生成的变异体都有人管」，模式 arm、超时路径、编译期才能发现的错误它都生成不出来。
+
+## 2026-12-13 测试名叫 dry run，护栏却没人管：判据藏在副作用后面等于没有测试
+
+**现象：** 对 `src/bili/cli.rs` 跑变异测试（`./scripts/mutants.sh --module bili/cli --lib`，105 个变异体），结果不干净：**抓住 62 / 存活 30 / 超时 0 / 无法变异 13**。30 个存活里最刺眼的是这一组：`run_submit` / `run_post_images` 里那行 `if Risk::Mutating.mutates() && !plan.execute` 的两个算子（`&&`→`||`、`delete !`）都活着，`run_whoami` 里 `!from_env && !from_session` 的四个算子也全活着。
+
+**根因：** 这两条命令**都有**测试，名字里还带着 dry run：`submit_is_dry_run_unless_execute_is_passed`、`post_images_collects_every_image_and_stays_dry_run_by_default`。但它们断言的是**解析出来的** `plan.execute` 是 true 还是 false——那是「开关有没有被解析到」，不是「护栏自己怎么判」。判据写在执行函数里，而执行函数要真凭据才跑得到，于是判据那一行没有任何测试经过。`&&`→`||` 之后 `mutates()` 恒为 true，`true || !execute` 恒真，`--execute` 就**静默失效**：命令照常跑、照常打印预演，人以为稿子发出去了，其实没有。`delete !` 反过来，不带开关也真上传。
+
+**修复：** 不是给 `run_submit` 写一条打网络的测试，而是把判据**抽成纯函数** `is_dry_run(risk, execute)`，两条命令共用，再用一个四组合的表驱动测试钉住；同一轮把 `run_whoami` 的两段判据抽成 `env_cookie_is_usable`（空白 `BILI_COOKIE` 不算配置）和 `has_no_credentials`（两个来源都没有时不发请求）。抽出之后变异体从「藏在要凭据的函数里」变成「纯函数里的四个算子」，全部被抓住。剩下 15 个「整个函数体换成常量返回」的存活（`run_*` × 14 + `account_for`）是单测不可达（网络 / 凭据 / 浏览器），写进 `.cargo/mutants.toml` 并在注释里写明它们**不是等价变异**、只是不可达，以及复核办法。另外 7 个真缺口一并补掉：`--size` 与 bvid 长度的上限都是「超过」而不是「达到」（恰好等于上限必须通过）、`render_search` 在 `not_videos == 0` 时不能印那句说明、`StatWhat::name` 与 `parse` 必须互为逆、形状变了时原始 JSON 必须真的印出来。
+
+**防复发：** 三条。①**「参数解析与执行分离」的 CLI，解析层的测试全绿不代表执行层的判据有人管**——判据只要写在需要外部副作用的函数里，就等于没有测试；抽成不需要凭据的纯函数，是唯一能测的办法。②读到「整个函数体被替换成常量返回」的存活变异体（`with Ok(String::new())`）先别急着 exclude：那只是说「这个函数要网络 / 凭据 / 浏览器」，函数**里面**的判据往往可以抽出来测；先抽判据，剩下真正不可达的再排除。③排除要写清它是「单测不可达」而不是「等价变异」，并写明复核办法——本轮那两条按函数名而非行号匹配（行号每改一次文件就漂移），代价是将来某个 `run_*` 变成纯函数时会被静默盖住，所以注释里写死了「给任何 `run_*` 补上单测后必须跑 `--list` 复核」。
+
+**证据：** 2026-12-13，实测：第一轮 105 个变异体 → 62 抓住 / 30 存活 / 0 超时 / 13 无法变异（脚本 exit 1）。30 个存活的构成：**15 个整函数替换 + 8 个执行层判据 + 7 个纯函数真缺口**。修完（抽三个纯函数 + 补 4 条测试 + `exclude_re` 排除 15 个）后变异体变成 109 个，`--list` 计数核实 109 → 94、三个新函数的 12 个变异体未被误伤；重跑 **94 个 → 81 抓住 / 0 存活 / 0 超时 / 13 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 95 份日志全部含 `Compiling moonpub`（排除「变异没进二进制、跑的是旧产物」这个假阴性）。`src/bili/cli.rs` 的测试从 25 条涨到 29 条。`invariants.toml` id 19 补 `also = the_execute_guard_only_runs_when_both_halves_agree`，新增 id 39 登记 whoami 的两条判据（39 条，auto 38 / manual 1）。
+
+**可迁移的部分：** 「测试名字里有那个词」和「测试真的管住了那个词」是两件事。变异测试最狠的地方就在这里：它不看你的测试叫什么，它把判据改错，看有没有人红。判据藏在副作用后面，是这一类假绿最常见的成因。
+
+## 2026-12-13 同一个夹具缺陷在隔壁又长了一遍；我按行:列拼日志名读错了日志
+
+**现象：** 给 `src/bili/client.rs` 跑变异测试（`./scripts/mutants.sh --module bili/client --lib`，79 个变异体），结果不干净：**抓住 34 / 存活 28 / 超时 13 / 无法变异 4**。我第一眼把 13 个超时判成「真挂住」，理由是 `mutants.out/timeout.txt` 里没有 FAILED 字样。
+
+**根因：** 两条，各错一次。① `src/bili/client.rs` 的三个 mock helper（`mock` / `mock_recording` / `mock_counting`）的 `listener.accept()` 都没有超时——和上一轮 `subtitle.rs` **是同一个缺陷，只是换了个文件又长了一遍**：被测代码少发一个请求时 mock 线程永久阻塞，主线程 `handle.join()` 跟着阻塞，整轮被工具的 120 秒上限 SIGTERM 打断。② 我读日志的方式是错的：按「行:列」自己拼 `src__bili__client.rs_line_287_col_52.log`，而同位置的第二个变异体带 `_001` 后缀，我打开的是**另一个变异体**的日志（那份里确实有 `FAIL`），于是「日志里没有 FAILED」这个前提本身就是假的。改用 `mutants.out/outcomes.json` 里每条的 `log_path` 逐个打开后，13 份日志**全部**含 `FAILED` 与 `Summary [`，全部是 `Test phase duration = 120.0s` + `SIGTERM [118s]` + `*** result: Timeout`：变异体早被抓住，只是被挂住拖成了超时。
+
+**修复：** `ACCEPT_TIMEOUT`（5 秒）+ `accept_within()`，三个 helper 的 `accept()` 全部换掉（与 `subtitle.rs` 那份同款实现）。28 个存活分三类：**8 个判据 + 13 个整函数替换 + 7 个纯函数缺口**。判据与缺口靠**抽纯函数 + 表驱动测试**修掉——`is_risk_code`（`RISK_CODES` 少一个元素、或把负号删掉，之前没有任何测试会红）、`within_ttl`（恰好到期算过期）、`fingerprint_from`（空 buvid 不算取到）、`url_with_query`（空 query 不留 `?`），另补 `redact` / `clip` / `now_nanos` 的直接测试。13 个「整个函数体换成常量返回」是单测不可达（要真实账号或网络），按函数名写进 `.cargo/mutants.toml`，注释里写明**不是等价变异**、不可达的理由分哪两种、以及复核办法。
+
+**防复发：** 四条。①判读 `Timeout` 必须按 `outcomes.json` 的 `log_path` 打开那份自己的日志，不要自己拼文件名——同位置第二个变异体带 `_001` 后缀。②**同一个夹具缺陷会在隔壁文件里再长一遍**：修完一处要横向 grep 同款写法（`grep -n 'listener.accept()' src/`），别等下一次变异测试再发现一遍。③**间接覆盖不等于直接覆盖**：`redact` 的两个常量返回此前存活，不是因为没人测，而是 `http_failure_never_echoes_credentials_from_the_error_body` 的 `body` 位恰好也带着同一条路径，断言靠 body 也能成立——那条测试存在，但它守的不是 `redact` 本身。④排除「整函数替换」时要写清是「单测不可达」还是「等价变异」，并写明复核办法；按函数名匹配更耐用，代价是将来同名函数变成纯函数时会被静默盖住。
+
+**证据：** 2026-12-13 实测：第一轮 79 个变异体 → 34 抓住 / 28 存活 / 13 超时 / 4 无法变异（脚本 exit 1）。修完（抽四个纯函数 + 补 8 条测试 + `exclude_re` 排除 13 个）后变异体变成 86 个，`--list` 计数核实 86 → 73（正好少 13，同族可测的 `post_json` / `post_multipart` / `get_url_anonymous` 六条仍在）；重跑 **73 个 → 68 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0（全部被抓住）**。`src/bili/client.rs` 的测试从 23 条涨到 31 条。`invariants.toml` 变成 40 条（auto 39 / manual 1）：id 22 补 `also = a_fingerprint_needs_both_buvids_and_neither_may_be_empty`，id 35 补 `also = redact_drops_the_query_and_keeps_a_bare_url`，新增 id 40 登记风控码白名单。`docs/TEST_COVERAGE_ZH.md` 补了判读纪律。
+
+**可迁移的部分：** 一个缺陷第一次出现在某个文件里，是意外；第二次出现在隔壁文件里，是流程问题——修完要横向 grep 同款写法。而「我读的那份日志」和「这条变异体自己的日志」不是一回事：工具已经给了 `log_path`，自己拼文件名省下的那几秒，换来的是一次方向完全错的诊断。
+
+## 2026-12-13 测试断言了枚举相等，却没人断言枚举被渲染成什么
+
+**现象：** 对 `src/bili/auth.rs` 跑变异测试（`./scripts/mutants.sh --module bili/auth --lib`，27 个变异体），结果不干净：**抓住 19 / 存活 2 / 超时 0 / 无法变异 6**。两个存活是同一个函数：`CredentialSource::label` 的两个「整个函数体换成常量返回」（空串与 `xyzzy`）。这个文件没有假超时——它没有 mock 夹具。
+
+**根因：** `label()` 本身是纯函数，不读网络也不读凭据，但它的**唯一调用方**是 `cli.rs::run_whoami`，而那条路径要真实凭据才跑得到，所以没有任何单测经过它。而 `pick` 的四条测试断言的是 `source == CredentialSource::Env`——断言的是**枚举值**。`label()` 恰好是从枚举到「给人看的那行字」的一步，正好落在断言的盲区里：`whoami` 的 `source:` 后面变成空白，操作者无从确认「换个账号试一次」到底换没换成，而写路径（`bili images --execute`）会把内容发到平台上。
+
+**修复：** 补一条 `the_source_label_names_where_the_credential_came_from`：Env 的文案必须等于 `COOKIE_ENV`、Session 的文案必须含 `saved session` 与 `bili-session.json`、两者必须互不相同。两个存活全部变成抓住。auth.rs 不需要写 `exclude_re`：`from_env` / `resolve` / `from_cookie` / `pick` / `broken_env_with_session` / `missing` 的常量返回都因为 `BiliAccount` / `AppError` 没有 `Default` 而编译不过（6 个 unviable），本来就不该算作缺口。
+
+**防复发：** 三条。①**断言要落在「给人看」的那一层**：凡是 label / name / as_str / Display 这类映射，只断言枚举相等不够——枚举对了、印出去的字没了，一样是信息丢失；这与上一轮「判据藏在副作用后面」不同，那条是判据跑不到，这条是断言停在上游。②横向 grep `listener.accept()` 之后还有三处，要逐个判读而不是一律照抄修法：`image_post.rs` 已经用「`wait_for_requests` 的断言在 `handle.join()` 之前 panic」规避（等不到请求就红，不会挂）；`mock_wechat.rs` 用 nonblocking + 20 秒 deadline + 不返回 handle 规避；**`src/http_client.rs:407` 仍未修**（阻塞 `accept()` + 末尾 `join`，read timeout 被变异成 `None` 时会挂住），本轮只记录、没动它。③同一个「等待外部事件没有超时」的问题在四个文件里有三种不同的规避方式，所以修法得先看清那个夹具到底会不会 `join`。
+
+**证据：** 2026-12-13 实测：第一轮 27 个 → 19 抓住 / 2 存活 / 0 超时 / 6 无法变异（脚本 exit 1）；补一条测试后重跑 **27 个 → 21 抓住 / 0 存活 / 0 超时 / 6 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。`src/bili/auth.rs` 测试 16 → 17 条。`invariants.toml` 新增 id 41（41 条，auto 40 / manual 1）。
+
+**可迁移的部分：** 一条断言管的是它写下来的那个东西。`assert_eq!(source, CredentialSource::Env)` 管的是「解析选了谁」，不管「人看到什么」；从数据到文案的那一步如果没有自己的断言，就是这条链路上的暗区。
+
+## 2026-12-13 拿被测常量去构造输入：补了测试之后，那三个变异体照样活着
+
+**现象：** 对 `src/bili/publish.rs` 跑变异测试（`./scripts/mutants.sh --module bili/publish --lib`，30 个变异体），第一轮 **抓住 15 / 存活 15 / 超时 0 / 无法变异 0**。15 个存活的形状很清楚：4 个是常量 `COVER_MAX_BYTES = 10 * 1024 * 1024` 的 `*` 换成 `+` / `/`、3 个是 `size > COVER_MAX_BYTES` 的 `==` / `<` / `>=`、1 个是 `chars > TITLE_MAX_CHARS` 的 `>=`、2 个在 `check_readable`（`delete !` 与 `==`→`!=`）、2 个在 `render_plan` 的 `delete !`、3 个是 `upload_cover` / `submit` 的整函数替换。我补了 5 条测试（含真实文件夹具）并把 3 个整函数替换登记进 `exclude_re`，`--list` 从 30 降到 27。重跑：**24 抓住 / 3 存活**，exit 1——而这 3 个存活，恰好就是我刚「补好」的那个常量。
+
+**根因：** 我写的断言是 `vec![0xFF; COVER_MAX_BYTES as usize]` 与 `COVER_MAX_BYTES as usize + 1`，也就是**拿被测常量去构造输入**。常量被变异之后输入跟着一起变：`10 * 1024 + 1024` = 11264，测试就写一个 11264 字节的封面，于是「恰好等于上限必须通过」与「多一个字节必须拒」两头都还成立，测试照绿。这不是判据没跑到，而是断言自己绑在了被测对象上——**自指的测试等于没写**。三条里 `36:40` 的 `+`（11264）与 `/`（10）会被「恰好 10 MiB 必须通过」抓住，`36:33` 的 `+`（1048586，比真值大 10）则要靠「多一个字节必须拒」那一头；还有一个 `36:33` 的 `/`（`10 / 1024 * 1024` 整数除法下是 0）**侥幸被抓住**，因为 0 字节先撞上了 `check_readable` 的「空文件」判据，跟本条要测的上限毫无关系——这种「被别的断言顺手抓住」不能当成本条测试的功劳。
+
+**修复：** 输入全部改成字面量（`const TEN_MIB: usize = 10 * 1024 * 1024`，并加一条 `assert_eq!(COVER_MAX_BYTES, TEN_MIB as u64)` 直接钉住数值）。标题那条同理改成字面量 80，并加 `assert_eq!(TITLE_MAX_CHARS, 80)`——常量改成 40 不会生成变异体（`const X: usize = 80` 里没有运算符可换），那是变异测试查不到的盲区，只能靠字面量断言。**重跑：27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**写测试前先问「这个期望值是从哪来的」**：只要输入或期望值引用了被测常量 / 被测函数，变异体就永远跑不到断言——这类测试会给出一个比没写测试更危险的绿。②**上限类判据必须两头夹**：只测「超了被拒」时 `>`→`>=`、`>`→`==`、`>`→`<` 会全活，因为三者都没改变「超了」那一侧的结果。③**夹具的默认取值会一次性放过一整族**：默认 plan 的 `tag` / `desc` 都有值，所以 `if !plan.tag.trim().is_empty()` 的 `delete !` 活了——反向断言（有值时必须印出来）同样必要，否则「永远不印」也能把那条测绿。④排除整函数替换时必须写清是「单测不可达」还是「等价变异」，并写死复核办法；本轮那 3 条（`upload_cover` 走 `post_form`、`submit` 走 `post_json`，都要真实凭据与网络）属于前者。
+
+**证据：** 2026-12-13 实测：第一轮 30 个 → 15 抓住 / 15 存活（exit 1）；补 5 条测试 + 排除 3 个整函数替换后 `--list` 30 → 27（`upload_cover` / `submit` 变异体清零，同族 `*` / `>` / `!` / `==` 算子仍有 16 条未被误伤）；第二轮 27 个 → 24 抓住 / 3 存活（exit 1，三个存活全是 `10 * 1024 * 1024` 的 `*`，即上文那个自指测试）；改成字面量后第三轮 **27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，exit 0**。`src/bili/publish.rs` 测试 8 → 13 条，10 MiB 写盘约 30ms。`invariants.toml` 新增 id 42（42 条，auto 41 / manual 1）。
+
+**可迁移的部分：** 变异体比你更清楚一个测试到底钉住了什么。补完测试还活着的变异体，指向的往往不是「测得不够多」，而是「这个测试的输入和被测对象是同一来源」。
+
+## 2026-12-13 执行层不一定要排除：判据发生在请求之间时，打本地 mock 的端到端测试比抽纯函数更诚实
+
+**现象：** 对 `src/bili/upload.rs` 跑变异测试（`./scripts/mutants.sh --module bili/upload --lib`，28 个变异体），第一轮不干净：**抓住 20 / 存活 5 / 超时 0 / 无法变异 3**。**我读代码时预判的 5 处缺口（`object_url` 的第三分支、`trim_end_matches('/')`、空 stem 过滤、`parts_json` 的排序、`chunk_query` 的 `encode_component`）实测全部被抓住**——预判一处都没中。真正存活的 5 个是：`Bucket::chunk_size` 的两个「整个函数体换成常量返回」（返回 1 与返回 0）、`upload` 的两个整函数替换（`Ok("xyzzy")` / `Ok("")`）、以及 `if ok != 1` 换成 `==`。
+
+**根因：** 两类。①`chunk_size()` 是纯访问器，但它的**唯一调用方在 `upload()` 里**（`chunk_plan` 与 `vec![0_u8; …]`），而那条路径此前一个测试都没有——与前几轮「判据藏在副作用后面」同族。②`upload()` 的两条纪律（分片必须覆盖整个文件、收尾必须 `OK == 1`）都发生在**请求之间**：抽成纯函数最多管住「一片的边界怎么算」，管不了「一共发了几片、什么顺序、收尾有没有回传全部 parts」。前几轮的做法是把它按「单测不可达」写进 `exclude_re`，但这里它是可测的——`object_url()` 对 `http://` 开头的 endpoint **原样保留协议**，把 endpoint 指向本地 mock 就能跑通整条链路。
+
+**修复：** 三条测试，**零 `exclude_re`**。一条 `chunk_size_is_the_value_preupload_returned`（期望值写死字面量）直接钉住访问器；两条打本地 mock 的端到端：成功路径断言返回值是对象 key、PUT 恰好 3 片、首片与末片的 query 参数、收尾回传全部 parts、以及**每个请求都不带 Cookie**（模块纪律），失败路径让收尾回 `{"OK":0}` 断言必须报错。mock 有一个关键设计：回完预期的 body 之后**再收最多 64 个连接并立刻关掉**，因为变异把 `chunk_size()` 换成 1 时被测代码会多发几十个 PUT，那些请求必须**立刻**失败而不是卡在 240 秒的写超时上——卡住会被记成 Timeout，等于把真缺口藏进超时里；同理这个线程不会自然结束，所以调用方**不能 `join`**，「少发请求」靠 `wait_for_requests` 的 5 秒 deadline 断言兜住。**重跑：28 个 → 25 抓住 / 0 存活 / 0 超时 / 3 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 29 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**先判断判据在哪里**：判据只在一个表达式里 → 抽纯函数；判据横跨多个请求（顺序、次数、跨请求的状态）→ 打本地 mock 的端到端测试。能把整函数从 `exclude_re` 里救出来，比多一条排除诚实得多。②**读代码预判存活点不可靠**：本轮五处预判全错，正确做法是直接看 `missed.txt` 的实测行号。③**端到端夹具要同时防住两头**：多发请求必须立刻失败（否则写超时把真缺口变成 Timeout），少发请求必须在 `join` 之前断言失败（否则阻塞 `accept` 把真缺口变成 Timeout）。④注入变异验证一遍：写完测试先手动把源码改成变异后的样子、确认测试真的红、再改回——上一轮就是在这一步才发现自己写的是自指测试。
+
+**证据：** 2026-12-13 实测：第一轮 28 个 → 20 抓住 / 5 存活 / 0 超时 / 3 无法变异（exit 1）；补 3 条测试后手动注入三个目标变异验证——`chunk_size()` 返回 1 → 3 条测试红、`ok != 1` 改 `ok == 1` → 2 条红、`upload` 返回 `Ok("xyzzy")` → 1 条红，验证后已恢复（`diff` 确认与备份一致）；**重跑 28 个 → 25 抓住 / 0 存活 / 0 超时 / 3 无法变异，exit 0**，`--list` 复核仍 28（本轮**没有新增任何 `exclude_re`**）。3 个无法变异都是 `Ok(Default::default())`（`Bucket` / `Chunk` 没有 `Default`，编译不过），不算缺口。`src/bili/upload.rs` 测试 10 → 13 条。`invariants.toml` 新增 id 43（43 条，auto 42 / manual 1）。
+
+**可迁移的部分：** 「单测不可达」很多时候只是「还没人搭那个本地 mock」。排除一条变异体很便宜，但它把一条真缺口永久写进了配置；而一个端到端夹具能同时看住顺序、次数与跨请求的状态——那些恰好是纯函数永远看不见的东西。
+
+## 2026-12-13 两个字段都取最坏值的夹具，会把「只放宽一侧」的变异体整个放过去
+
+**现象：** 对 `src/bili/wbi.rs` 跑变异测试（`./scripts/mutants.sh --module bili/wbi --lib`，27 个变异体），第一轮不干净：**抓住 25 / 存活 1 / 超时 0 / 无法变异 1**。唯一存活是 `src/bili/wbi.rs:54:37: replace || with && in WbiKeys::mixin_key`，也就是 `if !self.img_key.is_ascii() || !self.sub_key.is_ascii()` 的 `||` 换成了 `&&`。**我读代码时预判了 3 处缺口（`MIXIN_KEY_ENC_TAB` 的后 32 项、`raw.len() < MIXIN_KEY_ENC_TAB.len()` 的 `<`→`<=`、这个 `||`），实测只中 1 处**：前一处根本没生成变异体（cargo-mutants 不对数组元素生成变异），`<`→`<=` 则被抓住——`sample_keys()` 拼出来的 `raw` 恰好就是 64 字节，`64 <= 64` 直接拒绝，官方向量测试就红了。`mixin_key` 一共 10 个变异体，只有 `||`→`&&` 活着。
+
+**根因：** 既有测试 `non_ascii_keys_refuse_to_sign` 给的夹具是**两个口令都非 ASCII**。`||` 换成 `&&` 之后，这个夹具照样被拒绝，断言照绿——只有「一个坏了、另一个还是好的」这一侧没人测。这与上一轮那条「夹具的默认取值会一次性放过一整族」是同一个形状，只是方向相反：上一轮是默认值都有值、放宽了看不出来，这一轮是**两个字段都取最坏值、任一侧被放宽都看不出来**。签错口令的后果恰好是 wbi 最难查的那种：请求返回 `v_voucher`，调用方看到的是「成功但没有数据」。
+
+**修复：** 补一条 `one_non_ascii_key_is_enough_to_refuse`，两个组合各跑一次（img 非 ASCII + sub 是 ASCII，以及反过来），断言 `mixin_key()` 与 `signed_query()` 都返回 `None`。长度是刻意凑的：非 ASCII 的 32 个汉字是 96 字节，加上 32 个 ASCII 共 128 字节 ≥ 64，所以拦住它们的**只可能是 ASCII 判据**，长度判据帮不上忙——否则这条测试可能是在测别的东西。写完先**手动注入变异验证**（把 `||` 改成 `&&`，确认这条测试真的红：15 条里 1 failed / 14 passed），再改回并用 `diff` 确认与备份一致。**重跑：27 个 → 26 抓住 / 0 存活 / 0 超时 / 1 无法变异，脚本 exit 0（全部被抓住）**；`mutants.out/missed.txt` 与 `timeout.txt` 都是 0 行，`caught.txt` 26 行，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 三条。①**两个字段的合取判据，夹具必须把「只坏一个」的两种组合都测到**：只测「两个都坏」时 `||`→`&&` 必然存活，只测「一个都不坏」时 `delete !` 必然存活。②**补测试前先证明「拦它的只可能是这条判据」**：这条测试把长度凑到 128 字节就是为了排除长度判据的干扰，否则一个变异体红了也说不清是被谁拦下的。③**读代码预判存活点不可靠**（本轮 3 处只中 1 处），正确做法是直接看 `missed.txt` 的实测行号，再回头核对预判为什么落空。
+
+**证据：** 2026-12-13 实测：第一轮 27 个 → 25 抓住 / 1 存活 / 0 超时 / 1 无法变异（exit 1）；补 1 条测试后手动注入 `||`→`&&` 验证该测试红（15 tests run: 14 passed, 1 failed），验证后已恢复（`diff -q` 确认与备份一致）；**重跑 27 个 → 26 抓住 / 0 存活 / 0 超时 / 1 无法变异，exit 0**。那 1 个无法变异是 `42:9 replace WbiKeys::from_nav_urls -> Option<Self> with Some(Default::default())`——`WbiKeys` 没有 `Default`，编译不过，不算缺口。本轮**零 `exclude_re`**（`.cargo/mutants.toml` 里一条 `wbi` 都没有，27 个变异体是完整清单）。`src/bili/wbi.rs` 测试 14 → 15 条。`invariants.toml` 新增 id 44（44 条，auto 43 / manual 1）。
+
+**可迁移的部分：** 一个夹具把每个字段都取成最坏值，看起来最严格，其实是最盲的——它让「放宽任意一侧」都变成不可见。真正要防的不是「有没有坏」，而是「坏一个和坏两个，是不是同一条路」。
+
+## 2026-12-13 变异测试一次就全绿时，最该做的不是收工，而是把「生成不出变异体的判据」逐条注入一遍
+
+**现象：** 对 `src/bili/image_post.rs` 跑变异测试（`./scripts/mutants.sh --module bili/image_post --lib`，25 个变异体），**第一轮就是干净的**：抓住 23 / 存活 0 / 超时 0 / 无法变异 2，exit 0。这是这个排批里头一回「不用修」，但我没有把它当成可以收工的信号。读了源码之后我列出六处判据，25 个变异体里**一个都没有对应它们**，逐条手动注入后，**六条全部没被任何测试拦住**（21 条测试全绿）。
+
+**根因：** cargo-mutants 的算子只覆盖它认识的那几种形状：运算符、`!`、`&&` / `||`、整函数体换成常量返回、删 match arm。**它不生成「删掉一条语句」「删掉一整条方法调用链」「改常量字面量」「改数组元素」的变异体**，而这个文件里最重要的几条判据恰好都长成那些形状：①`run` 里那句 `validate(plan)?;`（注释写明「谁调用 `run` 不该决定有没有校验」）；②`render_posted` 里 `dyn_id_str` 缺失时回退到数字 `dyn_id` 的 `or_else`；③`upload_image` 里空 `image_url` 的 `.filter(|url| !url.is_empty())`；④`render_posted` 里空 id 的 `.filter(|id| !id.is_empty())`；⑤`TEXT_MAX_CHARS = 2000`（无运算符可换）；⑥`IMAGE_EXTENSIONS` 里的 `jpeg`。另外 ③ ④ 的变异体只有 `delete !`（变成「只留空的」），那个方向被正常路径抓住了，**而真正危险的方向是整条过滤器被删掉**。
+
+**修复：** 补 5 条测试、改 2 条，测试 21 → 26 条，然后**把六个变异逐个回注一遍**，确认每一条都是被**对应的那条**测试抓住的：`run_refuses_an_invalid_plan_before_sending_anything`（校验没过之前一个请求都不能发；夹具用「正文空白 + 一张真图」而不是「0 张图」，因为 0 张图时无论如何都传不了图，测不出「先传图再发现参数不对」）、`an_empty_image_url_is_refused_before_posting`、`posted_output_falls_back_to_the_numeric_id`、`posted_output_omits_the_url_when_the_id_is_empty`、`validate_accepts_the_jpeg_spelling`，以及把两条正文上限测试的输入从 `TEXT_MAX_CHARS` 改成字面量并加 `assert_eq!(TEXT_MAX_CHARS, 2000)` 与 `contains("caps it at 2000")`。回注结果：A / B / C / D / F 各 1 条红，E 两条红。**重跑变异测试仍是 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**，`mutants.out/log/` 的 26 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**「一次就全绿」比「有存活」更需要解释**：存活变异体至少指出了位置，全绿只说明「算子覆盖到的地方都有人管」，而算子覆盖不到的地方是静默的。②**变异测试的盲区是固定的四类**，拿到全绿之后应当对照源码逐条列：删语句、删方法调用链、常量字面量、数组元素 / 表元素。③**注入时必须写「删除」而不是「改错」**：改错往往会被同一行的另一个断言顺手抓住，删除才能证明「没有任何测试依赖它」。④**注入后要确认测试真的跑到了**：本轮我第一次注入 `render_posted` 的空 id 过滤时把结尾分号一起删了，编译不过——那一次等于没测到；改成保留分号之后才是真结论。
+
+**证据：** 2026-12-13 实测：第一轮 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异（exit 0）；六次注入（删 `validate(plan)?;`、删 `or_else` 数字回退、删 `.filter(|url| !url.is_empty())`、删 `.filter(|id| !id.is_empty())`、`TEXT_MAX_CHARS` 2000→1999、`IMAGE_EXTENSIONS` 去 `jpeg`）在 21 条测试下**全部全绿**；补 5 条、改 2 条之后回注，A / B / C / D / F 各 1 条红、E 2 条红，且每条都是被为它写的那条测试抓住的；重跑仍为 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0。两个无法变异是 `inspect_image` / `upload_image` 的 `Ok(Default::default())`（`ImageInfo` / `UploadedPic` 没有 `Default`）。本轮**零 `exclude_re`**（`.cargo/mutants.toml` 里唯一一处 `image_post` 是注释）。`invariants.toml` 新增 id 45（45 条，auto 44 / manual 1）。
+
+**可迁移的部分：** 变异测试的绿，是「它认识的那几种改法都有人管」的绿——而一个判据能不能被改坏，不取决于它有多重要，取决于它长成算子认不认识的样子。删掉一条语句比改错一个运算符危险得多，因为没有人会为前者多写一行代码。
+
+## 2026-12-13 变异体超时不一定是被测代码太慢：它也可能根本不会返回，而「等价变异」这个抽屉装不下它
+
+**现象：** 对 `src/bili/md5.rs` 跑变异测试（`./scripts/mutants.sh --module bili/md5`，57 个变异体），第一轮不干净：**抓住 54 / 存活 2 / 超时 1 / 无法变异 0**。两个存活是 `118:31 replace | with ^ in md5` 与 `119:31 replace | with ^ in md5`；超时是 `104:25 replace % with + in md5`。按纪律打开 `outcomes.json` 里的 `log_path`（那条日志叫 `src__bili__md5.rs_line_104_col_25_001.log`——同一位置有两个变异体，自己按行列拼名字会读到 `%→/` 那条的日志），看到的是：md5 的 3 条测试在 121 秒被 SIGTERM、一条都没跑完，另外 12 个无关测试失败，其中包括 `client.rs` 那条「等了 5s 也没等到请求」的期限断言。
+
+**根因：** 三条各是各的。①两个存活是**等价变异**：`F = (b & c) | (!b & d)` 里 `(b & c)` 只在 b=1 的位上为 1、`(!b & d)` 只在 b=0 的位上为 1，两个操作数按位不相交；对不相交的两段位 OR 与 XOR 恒等（每一位最多只有一个操作数为 1，此时两者都得 1；都为 0 时两者都得 0）。`G = (d & b) | (!d & c)` 同理，只是分界位从 b 换成了 d。②超时既不是等价变异也不是「单测不可达」，是第三种情况：`while message.len() % 64 != 56` 换成 `message.len() + 64 != 56` 之后恒真，填充循环永不退出并持续 `push(0)`，函数**永不返回**——没有任何可断言的中间状态，任何测试都只会挂到超时；内存被吃满还连累了 12 个无关测试。③顺手还验出一个更隐蔽的缺口：注入一个只影响长度 ≡ 55 (mod 64) 的填充错误（恰好已经 ≡ 56 时多补一个 0），**4 条测试全绿**。因为 `padding_boundaries_do_not_shift_the_digest` 原先只断言「32 个十六进制字符」，而 RFC 向量的输入长度是 0 / 1 / 3 / 14 / 26 / 62 / 80，没有一个 ≡ 55 (mod 64)——偏偏 55 与 119 正是这条测试要守的边界。
+
+**修复：** ③改成钉摘要值：55 / 56 / 63 / 64 / 65 / 119 / 120 七个长度各钉一个期望摘要，`utf8_input_is_hashed_bytewise` 也从「长度为 32 且不等于 514」改成钉 `6662beb70caf55e76156f338703c1f1d`。**期望值不是从被测实现抄回来的**：先用 macOS `md5 -q` 与 `openssl md5` 两个独立实现算同一批输入，八条逐条互相比对一致之后才写进测试。回注那个填充错误，`padding_boundaries_do_not_shift_the_digest` 在 `len 55` 处立刻红（`6a48c1db…` ≠ `04364420…`），恢复后 `diff -q` 确认与备份一致。①②写进 `.cargo/mutants.toml`：两条等价变异附证明方式，一条死循环附实测证据并**明确写「不是等价变异」**；`--list` 复核 57 → 54，同坐标的兄弟变异体（`%→/`、两处 `|→&`）都还在。**重跑：54 个 → 54 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0**，`mutants.out/log/` 的 55 份日志全部含 `Compiling moonpub`（54 个变异体 + 1 条基线）。
+
+**防复发：** 四条。①**「等价变异」这个抽屉装不下所有非缺口**：至少还有「单测不可达」（前几轮）与「变异后永不返回」两类；后者必须单独记，写成等价变异等于把一条真实的失败模式说成不存在。②**判超时先看日志里测试有没有跑完**：一条都没跑完、还连累无关测试一起失败，是变异体把机器拖死了，不是这条测试太慢。③**哈希 / 编码类的测试必须钉值，不能只钉格式**：「32 个十六进制字符」这种断言在摘要算错时照样绿；钉值时用独立实现取答案，两个实现互相比对一致再写。④**填充 / 分块类逻辑要按余数挑边界**：只按「长度接近边界」选用例会漏掉特定余数类，本轮漏掉的正是 ≡ 55 (mod 64)。
+
+**证据：** 2026-12-13 实测：第一轮 57 个 → 54 抓住 / 2 存活 / 1 超时 / 0 无法变异（exit 1）。等价变异的证明是 1 位穷举（8 种组合，完整——按位运算下 32 位相等等价于每一位相等）加 32 位随机 20 万组 0 差异；对照第 121 行 `H = c ^ (b | !d)` 的 `|→^` 有 199973/200000 组不同，且实测被抓住，所以不能把三个 `|` 一起排掉。注入长度 ≡ 55 (mod 64) 的填充错误后 4 条测试全绿（缺口成立），改成钉摘要值后回注该错误 1 条红；`--list` 57 → 54；**重跑 54 个 → 54 抓住 / 0 存活 / 0 超时 / 0 无法变异，exit 0**。`src/bili/md5.rs` 测试仍是 4 条（改 2 条）。`invariants.toml` 新增 id 46（46 条，auto 45 / manual 1）。**诚实边界**：`distinct_lengths_give_distinct_digests` 仍是弱断言（只断言互不相等），注入时照样绿——它现在由 `padding_boundaries_do_not_shift_the_digest` 间接覆盖（55 / 56 / 64 都在那七个钉了值的长度里），本轮没再动它。
+
+**可迁移的部分：** 一个变异体不红，有四种完全不同的理由：它不改变行为、它测不到、它改完就停不下来、以及没有人为那个形状写过断言。前三种可以写进配置，第四种不能——而只有把第四种认出来，这一块才算真的收口。
+
+## 2026-12-13 存活 25 个里有 19 个只是没人写测试：判据藏在读环境变量与写文件的胶水里
+
+**现象：** 对 `src/bili/login.rs` 跑变异测试（`./scripts/mutants.sh --module bili/login`，34 个变异体），第一轮很不干净：**抓住 7 / 存活 25 / 超时 0 / 无法变异 2**。25 个存活里 19 个落在可测的函数上：`login_wait_secs`（5）、`bili_dir`（1）、`bili_session_file`（1）、`is_bili_cookie`（2）、`cookie_header_from_cookies`（3）、`session_header_from_json`（3）、`saved_session_header`（3）、`write_private`（1）；另 6 个在浏览器层（`login` ×2、`login_async` ×2、`login_async` 内部算子 ×2）。2 个无法变异是 `221:35 +→*`（`Instant * Duration` 不存在）与 `224:13 &&→||`（let chain 只支持 `&&`）。
+
+**根因：** 这个模块的判据**全部**是对的，但它们都写在读环境变量、读文件、写文件、建浏览器的胶水函数里，而测试只 import 了 `header_from_pairs` 与 `is_bili_domain` 两个纯函数——其余 8 个函数零调用。最典型的两个：`cookie_header_from_cookies` 的域过滤（`bilibili.com.evil.example` 的 cookie 混进来就是拿别人的账号发内容）完全没有测试；`write_private` 的 `chmod 600` 也没有（session 文件里是整条登录态，0644 等于交给同机其它用户）。另外三条是 cargo-mutants **生成不出变异体**的地方，我逐条注入后 **5 条测试全绿**：`trim_matches('.')` 换成 `trim_start_matches('.')`（域尾点 `bilibili.com.` 不认了）、删掉 `to_ascii_lowercase()`（大写域不认了）、删掉 `set_permissions` 那一整条（权限停在 umask 的 0644）。三者都是「看起来登录了、其实没有」或「凭据交给了别人」这种最难查的形状。
+
+**修复：** 先把判据从胶水里抽出来（+31/-10）：`parse_wait_secs(Option<&str>)`、`profile_dir_under(&str)`、`session_file_under(&str)`、`session_header_from_path(&Path)`，环境层与浏览器层只留转发。抽的理由不是「好看」：在测试里改 `HOME` / `MOONPUB_BILI_LOGIN_TIMEOUT_SECS` 会污染同一进程里的其它测试（`cargo test` 并行时尤甚，而 edition 2024 下 `env::set_var` 还是 `unsafe`）。再补 7 条测试（5 → 12）：CDP `Cookie` 用它自带的 builder 造（必填字段逐个给齐），临时文件测 `session_header_from_path` 与 `write_private`。写完**回注四个变异**：A / B / C / D 各 1 条红，且都是被为它写的那条抓住的（C 的失败信息是「权限必须是 0600，实际 644」）。最后加 4 条 `exclude_re` 覆盖 13 个变异体（环境层 1 条正则、浏览器层 1 条正则、2 条钉死坐标），`--list` 复核 **41 → 28**。**重跑：28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，`mutants.out/log/` 的 29 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 五条。①**「函数没人调用」比「断言不够强」更常见**：先看 `use super::{...}` 里 import 了几个函数，剩下的就是零覆盖区；本轮 25 个存活里 19 个属于这一类。②**抽纯函数时把理由写成约束而不是偏好**：「测试里改进程环境变量会污染同进程其它测试」是可以被反驳的，改成可注入接口之后这 7 条排除就该删。③**写入凭据的函数必须断言权限，不能只断言内容**：内容对而权限是 0644，测试照样绿。④**变异测试管不到的方法调用（`trim_*` / `to_*_case` / `filter` / `set_permissions`）要单独注入一遍**：这三条本轮全绿，说明「有测试覆盖这一行」不等于「这一行写错了会红」。⑤**守卫不能整个被条件编译掉**：`#[cfg(unix)]` 写在 `fn` 上方时，`check-invariants` 会把它判成「永不运行」（符号还在、断言一次都不跑）——条件编译只该包住真正平台相关的那一条断言，测试本身要在每个平台都跑。
+
+**证据：** 2026-12-13 实测：第一轮 34 个 → 7 抓住 / 25 存活 / 0 超时 / 2 无法变异（exit 1）；三条盲区注入后 5 条测试全绿（缺口成立）；抽纯函数 + 补 7 条测试后回注 A（`trim_start_matches`）/ B（删 `to_ascii_lowercase`）/ C（删 `set_permissions`）/ D（整条域过滤删掉），各 1 条红，分别被 `domains_tolerate_both_dots_and_any_case`（A、B）、`write_private_keeps_the_file_owner_only`（C）、`cookies_from_other_domains_never_reach_the_header`（D）抓住，验证后已恢复（`diff -q` 确认与备份一致）；`--list` 41 → 28；**重跑 28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**。`src/bili/login.rs` 测试 5 → 12 条。`invariants.toml` 新增 id 47（47 条，auto 46 / manual 1）——登记时 `check-invariants` 先红了一次：守卫 `write_private_keeps_the_file_owner_only` 整个被 `#[cfg(unix)]` 注解成「永不运行」，于是把 `#[cfg(unix)]` 从 `fn` 上方移进函数体、只包住权限那一条断言（内容与「写失败必须报错」两条在哪个平台都该有人管）。改完重新回注 C 仍红（同一句「权限必须是 0600，实际 644」），恢复后 `diff -q` 确认一致，并**为此重跑了一遍变异测试复核：仍是 28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**（`missed.txt` / `timeout.txt` 0 行、`caught.txt` 26 行、29 份日志全部含 `Compiling moonpub`）。**诚实边界**：13 条 `exclude_re` 是「单测不可达」**不是**等价变异；其中环境层那 7 个是**选择**而非物理不可达（把环境读取做成可注入接口后就能测），浏览器层那 6 个要真拉 Chrome，AGENTS.md 写明不要用单测假装覆盖。`login_async` 里的超时判定、轮询间隔、`mid` 报出都没有单测，只有抽出来的判据有；`header_from_pairs` 同名取最后一个的语义既没文档化也没测试钉住，本轮未动；没有真实 B 站登录验证；`write_private` 的 0600 那一条断言仍只在 unix 下跑（测试本身现在各平台都跑）。
+
+**可迁移的部分：** 判据写得对不对，和它能不能被测，是两件事。胶水函数里的正确判据，在测试眼里就是一行没人调用的代码——而一行没人调用的代码，跟一行写错的代码，在变异测试里长得一模一样。
+
+## 2026-12-13 第一轮全绿的 6 个变异体之外，有一份手抄的护栏文案：改坏它没有任何测试会红
+
+**现象：** 对 `src/bili/mod.rs` 跑变异测试（`./scripts/mutants.sh --module bili/mod`，6 个变异体），**第一轮就是干净的**：抓住 6 / 存活 0 / 超时 0 / 无法变异 0，exit 0。但这个文件只有 115 行、6 个变异体全是「整个函数体换成常量返回」——`matches!` 里的 `|` 与 `label()` 的四个字面量都不生成变异体，所以「全绿」只说明算子能改到的地方有人管。我把变异测试管不到的判据逐条注入（8 条），**三条逃过全部 200 条 bili 测试**。
+
+**根因：** 三条盲区是三种形状。①**文案只测了一半**：`write_risks_advertise_dry_run` 断言「`Mutating` 必须含 dry-run、`PublicRead` / `PrivateRead` 不得含」，却没断言 `Session` 不得含 dry-run——给它的文案加上 `(dry-run by default)` 全绿；同理「`Session` 必须含 browser」的反面（`PublicRead` 声称 opens a browser）也没人管。`risk:` 行是操作者在 `--execute` 之前唯一能看到的提示，声称「默认不执行」会让本该小心的命令变得随意，声称「什么都不碰」会让人以为它真的什么都不碰。②**同一份文案有两份**：`src/bili/mod.rs` 的 `label()` 注释写明「写进每条输出的 `risk:` 行，**别另抄一份**」，而 `src/bili/publish.rs:165` 的 `render_plan` 里手抄了 `mutating: changes platform state (dry-run by default)`——去掉它的 `(dry-run by default)` 之后全部测试仍然绿，因为没有任何测试断言那一行的内容。③**跨文件才是真缺口**：这份手抄不在 mod.rs 里，mod.rs 的守卫天然看不到它；只有把「文案只有一份」写成扫源码的守卫才抓得住。
+
+**修复：** `publish.rs` 改用 `out.push_str(&format!("risk: {}\n", Risk::Mutating.label()))`（并补 `use super::Risk;`），输出逐字节不变；`write_risks_advertise_dry_run` 改成双向对称的表驱动断言（每个变体一行：必须含哪些词、不得含哪些词；期望值写死字面量，不用 `mutates()` 推，否则自指）；新增 `risk_labels_are_never_copied_into_the_submodules`——扫 `src/bili/*.rs`（除 `mod.rs`），断言任何子模块里都不出现四条 label 的字面量，并断言至少扫到 10 个文件（目录读空了就等于没守卫）。写完**回注 I6 / I7 / I8**：各 1 条红，分别被 `write_risks_advertise_dry_run`（I6、I7）与 `risk_labels_are_never_copied_into_the_submodules`（I8）抓住，恢复后 `diff -q` 确认与备份一致。
+
+**防复发：** 四条。①**「变异测试全绿」只覆盖算子能改到的地方**：文件小、变异体少时，先读码列出「生成不出变异体的判据」再逐条注入，本轮 8 条里 3 条逃过。②**判据要双向钉**：只断言「必须说什么」不钉「不得说什么」，反方向的变异体全活；文案尤其如此。③**「别另抄一份」要写成机器守卫**：注释拦不住手抄，扫源码的测试才能；守卫要自带「至少扫到 N 个文件」的断言，否则目录读空就静默通过。④**跨文件的护栏要跨文件看**：本轮三条盲区里最严重的一条根本不在被测文件里。
+
+**证据：** 2026-12-13 实测：mod.rs 第一轮 6 个 → 6 抓住 / 0 存活 / 0 超时 / 0 无法变异（exit 0）；8 条注入里 I1（`requires_login` 删 `PrivateRead`）被 `cli.rs` 的 `risk_levels_match_the_subcommands` 抓住、I2（加 `Session`）被 `login_is_a_session_risk_and_takes_no_arguments` 抓住、I3（`mutates` 加 `PrivateRead`）被 `only_write_risks_mutate_and_require_login` 抓住、I4 / I5 被 `write_risks_advertise_dry_run` 抓住，**I6 / I7 / I8 全绿**；修复后回注这三条各 1 条红且归属正确。**重跑：mod.rs 6 个 → 6 抓住；publish.rs 27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0**（`missed.txt` / `timeout.txt` / `unviable.txt` 均 0 行，`caught.txt` 27 行，`mutants.out/log/` 28 份日志全部含 `Compiling moonpub`）。mod.rs 测试 2 → 3 条，`invariants.toml` 新增 id 48（48 条，auto 47 / manual 1）。**诚实边界**：扫描守卫只抓「字面量全文手抄」，改写过的副本（如只抄一半）它看不到；`label()` 的具体措辞没人钉，只有 `dry-run` / `browser` 两个关键词被钉；mod.rs 的 6 个变异体全是整函数替换（这个文件除了 `matches!` 与字面量几乎没有运算符），`matches!` 里的 `|` 不生成变异体；`Risk` 分级与 `cli.rs` 的 `risk_of` 映射是两份数据，mod.rs 只管枚举语义，不保证每条子命令都映射到了正确的 Risk（那靠 `risk_levels_match_the_subcommands`，I1 / I2 实测由它抓住）；`publish.rs` 的 3 个整函数替换仍在 `exclude_re`（单测不可达），本轮未动；没有真实 B 站发布验证。**未提交、未 push**。
+
+**可迁移的部分：** 护栏最脆弱的地方往往不在它自己的文件里。一份手抄的副本，和它本该一模一样的原文，会在没人注意的那天各走各的路。
+
+## 2026-12-13 两个超时不是缺口：测试自己会挂住时，「超时」这一栏永远分不清真缺口和写坏的夹具
+
+**现象：** 对 `src/http_client.rs` 跑变异测试（`./scripts/mutants.sh --module http_client`，59 个变异体），第一轮不干净：**抓住 40 / 存活 12 / 超时 2 / 无法变异 5**。2 个超时是 `214:30` 的 `+→-` 与 `+→*`；按 `outcomes.json` 的 `log_path` 打开那两条自己的日志，看到的是 9 条 scrub 测试被 SIGTERM、一条都没跑完——不是「测试太慢」，是**函数永不返回**。
+
+**根因：** 三类。①**超时可能是测试自己写坏的**：`scrub_secret_query_values` 用 `&rest[pos + 1..]` 推进循环，`+` 换成 `*` / `-` 时 tail 不比 rest 短，循环永不退出并持续吃内存；而夹具那边，读超时被变异掉之后 `call()` 同样永不返回，末尾的 `join()` 又是无界的——两条死路叠在一起，工具只能记 Timeout。Timeout 是变异测试里最没有信息量的一栏：它分不清「真缺口」「变异体停不下来」和「测试自己会挂住」。②**6 个存活只是没人调用**：`error_status_and_body`（把 ureq 错误拆成状态码 + 响应体；调用点要的是体里的业务码，B 站限流 `code: 601` 只出现在体里）**从没被任何测试调用**，6 个整函数替换全活。③**判据只钉了一半**：`error_text` 的测试只断言「不含凭据」，换成常量 `xyzzy` 照样绿；`scrub_url_userinfo` 的 authority 边界 `||→&&` 之后现有用例输出逐字节相同（`find('@')` 取第一个、`@` 之后原样保留），`body_preview` 的 BOM `||→&&` 与 `>` 换 `>=`（恰好等于上限）同理——夹具取值让「放宽的那一侧」根本不可见；`debug_proxy` 的 `eprintln!` 则在单测里抓不住。
+
+**修复：** 四条。①夹具改成「请求跑子线程、主线程只等 `recv_timeout(3s)`」：上限到了是**断言失败**（`panic!("read timeout did not fire: 3s 内既没有响应也没有错误")`）而不是挂住；server 线程也设 5 秒读超时，末尾的 `join` 改成带期限轮询（`is_finished()`），超时放弃——线程随进程退出被带走。②`scrub_secret_query_values` 改用 `split_at` 推进（`let (head, from_sep) = rest.split_at(pos); let (sep, tail) = from_sep.split_at(1);`），推进长度不再依赖算术表达式，两个死循环变异体随之消失。③`debug_proxy` 抽成纯函数 `debug_proxy_line(url, proxy_url) -> Option<String>`（调用点只负责 `eprintln!`），并把 `MOONPUB_DEBUG_PROXY` 加进 `PROXY_ENV_KEYS` 一起串行化 + 恢复。④测试 14 → 19 条：新增 `error_status_and_body_keeps_the_status_and_the_body`（本地 server 回 400 + `{"code":601,...}`，再打关闭端口）、`debug_proxy_line_only_fires_when_asked_and_never_leaks_the_query`、`debug_proxy_line_stays_quiet_unless_the_switch_is_exactly_one`、`agent_direct_ignores_the_proxy_environment`，并给 `error_text` 补正向断言（种类 + 底层原因）、给 `scrub_url_userinfo` 补 `path@host` 用例、给 `body_preview` 补 BOM 与 `count == max` 两条。另外注入 I4（`agent_direct` 整函数替换）发现它**全绿**——只有 `agent_for_with` 那条路被钉，于是把夹具抽成 `assert_stalled_server_trips(build)` helper，两条测试各走一条路。
+
+**防复发：** 四条。①**测试不能有「等不到就挂住」的路径**：凡是要等外部世界的夹具，都要有一个上限，并且上限到了必须是断言失败——挂住会把真缺口记成 Timeout，等于把结论藏起来。②**循环的步长别写成算术表达式**：`&rest[pos + 1..]` 看着无害，换成 `pos` / `pos - 1` 就是死循环；`split_at` 这类「按位置切两段」的写法让推进长度不经过运算。③**判据要双向钉**：只断言「不得说什么」，换成任意非空常量照样绿。④**`eprintln!` 抓不住就抽纯函数**：日志那一行是操作者排查「请求到底走没走代理」的唯一线索，判据必须可测。
+
+**证据：** 2026-12-13 实测：第一轮 59 个 → 40 抓住 / 12 存活 / 2 超时 / 5 无法变异（exit 1）；修复后把 12 个目标变异逐条回注，**J1-J8 各 1 条红且归属正确，J9（`split_at` 改回 `&rest[pos + 1..]`）绿 = 等价回验通过**，`src/http_client.rs restored: true`；`--list` 复核仍 59（消失 `scrub_secret_query_values` 的两个死循环与 `debug_proxy` 整函数替换，新增 `debug_proxy_line` 整函数替换 ×3）；**重跑 59 个 → 54 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0**（`missed.txt` / `timeout.txt` 0 行、`caught.txt` 54 行、`mutants.out/log/` 60 份日志全部含 `Compiling moonpub`）。`src/http_client.rs` 测试 14 → 19 条。`invariants.toml` 新增 id 49（49 条，auto 48 / manual 1）。**诚实边界**：5 个无法变异是 `Default::default()` 对没有 `Default` 的 `AgentBuilder` / `Agent` **编译不过**，不是缺口——注入验证用的 `Agent::new()` 写法能编译、结论有效，但 `agent_direct_also_trips_the_read_timeout` 并**没有**把任何变异体从存活变成抓住，它补的是注入发现的盲区；`eprintln!` 那一行本身仍无测试会红（被钉住的只是判据）；`error_status_and_body` 只覆盖 400 + 业务体与关闭端口两条路径；`body_preview` / `scrub_url_userinfo` 只补了让变异体可见的那几个输入，不是穷举；本文件零 `exclude_re`；没有真实微信 / B 站发布验证。
+
+**可迁移的部分：** 「超时」在变异测试里不是结论，是一团雾——里面可能藏着一条真缺口、一个停不下来的变异体，或者一个自己会挂住的夹具。只有把夹具改成「到点必红」，这团雾才会散成三行可以分别处理的记录。
+
+## 2026-12-14 六个超时不是「测试太慢」：手推索引的循环会养出永不返回的变异体，改写法比加 exclude 诚实
+
+**现象：** `src/copy_risk.rs` 的变异测试跑过三轮：首轮 65 个变异体 → 53 抓住 / 5 存活 / 5 超时 / 2 无法变异；补完测试后的第三轮是 64 个 → 56 抓住 / **0 存活** / **6 超时** / 2 无法变异，脚本仍然 exit 1。存活已经是 0 了，超时却一个不少——那 6 条全在两处手写的索引推进上（`scan_line` 的 `let idx = from + rel; from = idx + word.len();` 与 `scan_numeric` prefix 分支的同款）。
+
+**根因：** `+` 换成 `*` / `-` 之后索引不再单调前进，循环永不退出、函数永不返回：这是「变异后永不返回」那一类——既不是等价变异（行为确实变了），也不是单测不可达（它本来就在单测的射程里），只是没有任何可断言的中间状态。当时的结论写成「cargo-mutants 记 timeout 不记 missed，不阻塞门禁」，但脚本把 timeout 算进失败，所以这个模块的门禁一直是红的，只是没人再跑。与 md5 的填充循环、`http_client` 的 `&rest[pos + 1..]` 是同一族：**手推的推进量一旦写成算术表达式，就同时养出死循环变异体**。
+
+**修复：** 改写法而不是加 exclude。两处都换成 `match_indices`（不重叠匹配、按字节位置给出，与原来的 `from = idx + word.len()` 逐字节等价），推进量不再经过任何算术表达式；`scan_numeric` 里留下的 `idx + matched.len()` 算的是**起始位置**而不是推进量，改坏了只会算出错误的偏移（可被测试抓住），不会挂住。注入验证：K1 / K2 把新写法改回旧写法后全部测试仍绿（等价回验，证明重写没有改变行为）；K3 / K4（`idx - matched.len()` / `idx * matched.len()`）各由 `numeric_rules_need_digits` 与 `numeric_rules_need_their_suffix` 抓住，`src/copy_risk.rs restored: true`。`--list` 复核 64 → 58（消失 8 个死循环算子、新增 2 个值错误算子）。
+
+**防复发：** 四条。①**超时先问「它是不是根本不返回」**：打开那条自己的日志，目标测试一条都没跑完、还连累无关测试失败，就是被拖死，不是这条测试太慢。②**「不阻塞门禁」是假结论**：脚本把 timeout 算进失败，写下这句话等于把一条红灯记成绿灯——要么改实现让变异体可抓，要么写 exclude 并注明它属于第三类。③**手推索引推进是变异测试的噪音源**：能用 `match_indices` / `char_indices` / `split_at` 这类声明式写法就别手推 `from`，死循环与等价变异会一起消失。④**改写法之后要做等价回验**：把新写法改回旧写法确认全部测试仍绿，否则「更干净的写法」可能悄悄改了行为。
+
+**证据：** 2026-12-14 实测：改写前 64 个变异体 → 56 抓住 / 0 存活 / 6 超时 / 2 无法变异（exit 1）；改写后 `--list` 为 58 个，**重跑 58 个 → 56 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，这是该模块第一次 exit 0（`missed.txt` / `timeout.txt` 均 0 行、`caught.txt` 56 行、`mutants.out/log/` 59 份日志全部含 `Compiling moonpub`）。`src/copy_risk.rs` 测试条数不变（22 条）。`invariants.toml` 新增 id 50（50 条，auto 49 / manual 1）。**诚实边界**：2 个无法变异是 `Hit` 没有 `Default`（`vec![Box::leak(Box::new(Default::default()))]` 编译不过），不算缺口；等价回验只覆盖这两处重写；本轮没有动 `mask_html_comment` 那条既有的 `exclude_re`；跑的是 `--lib` 快速档（不跑集成测试）；没有真实发布验证。
+
+**可迁移的部分：** 一句「不阻塞门禁」可以把一条红灯写成绿灯，代价是它会在下一次有人跑这个模块时原样回来。手推的循环不会自己变好，但换一种写法，那族噪音就再也不会长出来。
 
 ## 相关记录
 

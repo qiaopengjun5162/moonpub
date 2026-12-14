@@ -218,6 +218,9 @@ pub struct XhsReport {
     /// 台账拦下的篇目（重复内容 / 24 小时额度用尽）。空表示没有被拦。
     #[serde(default)]
     pub skipped: Vec<SkippedNote>,
+    /// 预检阶段的不阻断警告（源指纹无法复核等）。空表示没有。
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -347,6 +350,34 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
     }
 
+    // 源指纹：compliance.json 记的是打包那一刻的源内容。返工、换图、改图注之后源变了，
+    // 旧包必须作废 —— 它的 overall_passed 只对打包那一刻的源成立。
+    // 复核不了（源目录没了、老包没记指纹）只警告：那种情况下硬拦会把一个本来能发的包
+    // 拦死，但静默跳过等于守卫悄悄失效，所以必须留下 warnings。
+    let mut warnings = Vec::new();
+    match compliance["source_fingerprint"].as_str() {
+        Some(expected) => {
+            let archive = compliance["source_archive"].as_str().unwrap_or_default();
+            match crate::xhs_package::source_fingerprint(
+                &PathBuf::from(archive),
+                compliance["source_article"].as_str(),
+            ) {
+                Ok(actual) if actual != expected => {
+                    return Err(format!(
+                        "源内容在打包之后变过（{archive}）：指纹 {expected} → {actual}。\
+                         这份合规包只对打包那一刻的源成立，请重新 xhs-package"
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => warnings.push(format!("无法复核源指纹（{e}），按原包继续发布")),
+            }
+        }
+        None => warnings.push(
+            "compliance.json 没有 source_fingerprint（旧版本打的包），无法复核源是否变过"
+                .to_owned(),
+        ),
+    }
+
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
         .map_err(|e| format!("读取包目录失败：{e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -425,6 +456,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         notes: plans,
         receipts: Vec::new(),
         skipped: Vec::new(),
+        warnings,
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
     })

@@ -387,7 +387,12 @@ pub fn resolve_cover_thumb(
                 .get(src)
                 .call()
                 .map_err(|e| AppError::PushFailed {
-                    message: format!("failed to download cover image: {e}"),
+                    // 走 error_text：ureq 的 `Display` 会把完整 URL 写进错误串，
+                    // 封面 URL 带签名参数时就等于把凭据抄进报错（见 http_policy 的扫描）。
+                    message: format!(
+                        "failed to download cover image: {}",
+                        crate::http_client::error_text(&e)
+                    ),
                     ip_hint: None,
                 })?;
             let mut buf = Vec::new();
