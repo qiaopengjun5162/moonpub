@@ -124,19 +124,26 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
 1. 往 `main` 推 conventional 提交（`feat:`/`fix:` 会进 changelog，`style:`/`docs:` 默认不进）。
 2. release-please 自动开/更新发版 PR。
-3. **合并前过两道闸**，用脚本一次做完（只读，不批准任何东西；`--pr <num>` 可查指定 PR）：
+3. **合并前过闸**，用脚本一次做完（只读，不批准任何东西；`--pr <num>` 可查指定 PR）：
 
    ```bash
    ./scripts/release-pr-check.sh            # 只检查
    ./scripts/release-pr-check.sh --approve  # 批准被扣住的 run，并等到全绿
+   ./scripts/release-pr-check.sh --selftest # 只依赖 git：证明内容判据真的会变红
    ```
 
    - **只改版本元数据**：允许清单内置在脚本的 `ALLOWED_FILES` 里（`.release-please-manifest.json` / `CHANGELOG.md` / `Cargo.toml` / `Cargo.lock` / `ROADMAP.md`），本文不再抄第二份，免得两处漂移。出现 `src/` 说明它不是纯 release PR，脚本 exit 2，停下。
+   - **这个版本真的有内容**（2026-12-13 补，同日收窄过一次，又加了一条）：四条只看 git 的判据——上一个 tag 之后 main 上没有会进 changelog 的提交（幻影发版）、PR head 落后 main **且差集里漏了会进 changelog 的提交**、新版本段里引用了上一个版本已发布的 commit（changelog 重列历史）、新版本段里同一条工作被列了两遍（merge 合并让 PR 标题那条 bullet 与分支提交重复）。任一命中 exit 4；引用的 sha、PR head 在本地取不到，或 head 的 CHANGELOG 里根本没有 manifest 宣称的那一段，都 exit 3，不猜。前三条共用脚本里的一份 `RELEASE_VISIBLE_TYPES`（= `.release-please-config.json` 里非 `hidden` 的 type：`feat` / `fix` / `perf` / `refactor` / `revert`，外加 `git revert` 写的 `Revert "…"`），并由 `--selftest` 拿 config 反向对账——白名单与 config 漂移本身就是红。
+   - **为什么「落后」不能一律判红**（2026-12-13 实测的死锁）：release-please 只在有 user-facing 提交时才移动发版 PR 的 head，`docs` / `chore` 会让它锚点找对却打印 `No user facing commits found … - skipping`。所以「head 必须包含最新 main」这条判据一旦不看差集类型，就会被 main 上任何一条 docs 提交永久卡住，而唯一能清掉其它闸门的提交（`chore(evidence)` 重录）恰好是 hidden 型、只会让 head 更落后。#353 在 `ffea9c7` 上就是这么 exit 4 的。差集全是 hidden 时判据只打一行说明不阻塞：那种落后不丢任何会进 changelog 的工作，而且发版 PR 只改版本元数据（上面第一道闸已核过文件清单），合进更新的 main 不会覆盖别人的文件。
+   - 反向的代价也要守住：只看类型不看内容，就会放过「tag 后只多了 docs」的空版本——旧幻影口径把这类提交算成新工作，段里一条 bullet 都没有也能全绿。所以幻影判据同样改成只数 user-facing，`--selftest` 场景 7 专门隔离它（那条场景里落后判据已收窄、重列判据因段空而抓不到，只有幻影判据会红）。`./scripts/release-pr-check.sh --selftest` 现有 10 个场景（`4/4/4/0/3/0/4/4/3/0`）。
+   - **重复 bullet 这条判据为什么留放行口子**（2026-12-13）：`0.4.49` / `0.4.50` / `0.4.52` 三个版本的 Features 段里，同一条 `feat` 都被列了两遍（取证：`8aad46a` / `340c9e3` / `3de37c7` 都是两父的 merge commit，各自还带着分支里那条同 subject 的提交）。成因是 release-please 会拿 **PR 标题**给 merge 提交也写一条 bullet，标题等于分支某条提交的 subject 时两行文字一模一样。它和「重列历史」不同：两个 sha 都比上一个 tag 新，所以前三条判据全绿。处置口径是**单提交 PR 用 squash 合并**（重复必然消失），**多提交 PR 保留 merge**——`#324` 实测 11 条分支提交在 `0.4.46` 段里产出 7 条 bullet，squash 会压成一行，粒度是真实代价。已经躺在 main 上的 merge 提交改不掉，release-please 每次重算都会把同样的重复再生成一遍，所以判红之外必须留一条**显式、会打印出来**的放行：`RELEASE_ALLOW_DUP_BULLETS=1` 复跑，并把理由写进 PR。不许改判据，也不许手改发版 PR 的 CHANGELOG。
+   - 判据不读 PR 的 diff，也不要求新版本段非空——`docs` / `chore` / `test` / `ci` 是 `hidden`，一个只含这类提交的版本段本来就没有 bullet，拿「段里有没有条目」当判据会误伤。真撞到幻影发版时的正确处置仍是**往 main 合一个 user-facing 提交让 release-please 重算**（#342 这样变成干净的 0.4.49，#349 同理）：`docs` / `chore` 推上去 PR 原样不动（run `49078338749` 实测，当时我按「推个提交就会自愈」等过一轮，没等到）。不要手改发版 PR 的 CHANGELOG。
+   - **证据对应 PR head 自己的 tree（2026-12-13 把这句从「文档提醒」升级成机械判定）**：这一行跑的是 `$ROOT/scripts/evidence.sh check --at "$head_sha"`——源码哈希取自 `git ls-tree -r <ref> -- src` 的 blob 行，`evidence.json` 也从**同一个 ref** 读（`git show <ref>:evidence.json`）。于是它是提交的纯函数：同一个提交在任何机器、任何工作区状态下都复算出同一个值。旧写法有两处当天实测失真：① `source_hash()` 是 `find src -name '*.rs'` 扫工作区，一棵干净且 FRESH 的树只加一个未跟踪 `.rs` 就翻成 STALE，证据自称绑定 `commit` 却把没落库的文件算了进去；② 不带 `--at` 时读本地 HEAD，回答的是「我这个 checkout 有没有证据」，本地落后 main 时会对源码毫无证据的 PR head 打 FRESH（站在 `de9c35c` 跑 `--pr 353` 得 `FRESH: 1747 测试 / 82.12%`，同一分支 rebase 到 `3de37c7` 后变 STALE，差的是 #351 的 `src/radar/**`）。两处现在都由 `tests/evidence_contract.rs` 钉住，其中 `check_at_judges_that_commit_not_the_local_tree` 就是本节原先点名要求的那条「本地树新鲜而 PR head 过期」红场景。保守方向没丢：不带 `--at` 时，工作区里有未提交的**被跟踪** src 改动仍判 STALE（未跟踪文件不再计入）。失败关闭：不在 git 仓库、ref 解不开、`src` 树里一个 `.rs` 都没有，`evidence.sh` 一律 exit 3——旧实现在最后那种情况下两侧都哈希空输入（`e3b0c442…`）仍然相等，照样打 FRESH。PR head 在本地取不到时脚本直接 exit 3 并让你先 `git fetch origin`，**不许退回看本地工作区**；`evidence.sh` 自己的退出码和原话会先打出来，脚本再统一收敛成 exit 1。
    - **CI 真的跑过**：这是最容易漏的一条。release-please 用 `GITHUB_TOKEN` 开 PR，GitHub 在人工批准之前**根本不启动**它的 workflow run——run 记录存在，但 **job 数是 0**。v0.4.15 到 v0.4.23 九个发版 PR 全是这样合掉的：`gh pr checks` 只给一行 `no checks reported`（退出码 1），而当时合并这条路根本不看 CI，绿「Merge」按钮不校验（当时仓库没设 required checks）、`gh pr merge` 也不校验。所以那时「没红」和「没跑」在操作上没有区别。被扣住时先 `--approve`。
 
    2026-12-12 起 `main` 已设必绿检查（见上节「分支保护」），「job 数 0 也能合」这条路已经堵死。但脚本仍不可省：它额外负责识别「run 被扣住」和「这不是纯版本 PR」两件事，前者会让 PR 永远 blocked，后者合进去就是事故。
 
-   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、或一个检查都没有）。
+   退出码：`0` 可合并 / `1` 检查失败 / `2` 不是纯版本 PR / `3` 需要人工（run 被扣住、还在跑、一个检查都没有、内容判据缺本地数据、或 head 里没有 manifest 宣称的版本段、或本地解不开 PR head 因而判不了证据）/ `4` 这个版本没有新东西、在重列历史、或把同一条工作列了两遍。
 
    合并（`gh pr merge <num> --squash`）。release-please 通过 API 建 release + tag，配置里 `"draft": true`，所以此刻它是**草稿**——草稿不计入 `latest`，`releases/latest/download/...` 仍指向上一版，安装链接不会因为正在构建而 404。
 
@@ -199,19 +206,31 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
 这次末尾 `release` job **没有复现** `Resource not accessible by integration`（v0.4.23 曾两次撞上），但**根因未确证**——不要据此认为该问题已消失，撞上时仍按上面「场景 B」手工补资产。
 
-只验证过一次，所以**默认流程仍按上面 3–6 步走**，推 tag 作为备选。
+验证过四次（v0.4.24、v0.4.47、v0.4.48、v0.4.49），但**默认流程仍按上面 3–6 步走**，推 tag 作为备选。选路时多一条实测判据：`release.yml` 的 `release` job 现在写死 `draft: false`（见 workflow 里的注释），所以 tag 路线是「资产上传完才发布」，`latest` 不会经历「先发布一个 0 资产空壳」的窗口；而默认第 4 步会把空壳先推成 `latest`，且同时点火 `release` + `push` 两个 run（v0.4.46 两个都跑完了，没按第 4 步取消）。反面代价没变：tag 一旦推出去，构建失败只能重跑而不能换 tag，所以推 tag 之前必须已经看到 `--approve` 把 5 个检查跑绿。
+
+**tag 落点是 release commit，不是当时的 `origin/main` HEAD。** 2026-12-13 v0.4.48：过闸到合并之间并行会话把 main 推到了 `008725c`（PR #340），而发版提交是 `b64f11b`。tag 若打在 HEAD，发出去的二进制就含有一条不在 0.4.48 changelog 里的 feat。取法：`git log --format=%H -1 --grep="release X.Y.Z" origin/main`。
+
+**tag 路线下「draft + 0 资产」是中间态，不是事故。** 2026-12-13 v0.4.49：merge 完 `gh release list` 立刻多出一行 `v0.4.49 Draft`（release-please 建的那个），`isDraft=true`、资产 0 个，而 `latest` 仍指 v0.4.48——`draft: false` 的 `release` job 要等五个平台的资产全传上去才把它翻成已发布。所以中途查到 0 资产不要慌着按「场景 B」手工补，先看 `gh run view` 里 `release` job 是不是还没跑；终检标准始终是 `isDraft=false` **且** 11 个资产。
 
 ### 陷阱：合并发版 PR 后立刻冒出一个「下一版」PR
 
 症状：合并 `0.4.18` 的 release PR 后，release-please 又开了 `chore(main): release 0.4.19`，且它的 `CHANGELOG.md` diff 有上百行，把 `#150`、`#164`、`#207` 这些旧 PR 全部重新列了一遍（正常应该只有本次合并的那几条，例如 0.4.18 段只有 7 行）。
 
-根因：那一跑发生在 `vX.Y.Z` tag **建好之前**，release-please 找不到「上次发布锚点」，于是回溯到一个很早的提交；仓库用 squash-merge，release PR 的 head SHA 与合并后 main 上的提交 SHA 不同，也无法用作锚点。
+根因：那一跑发生在 `vX.Y.Z` tag **建好之前**，release-please 找不到「上次发布锚点」，于是回溯到一个很早的提交；发版 PR 用 squash-merge，release PR 的 head SHA 与合并后 main 上的提交 SHA 不同，也无法用作锚点（功能 PR 由并行会话合并，squash 与 merge 都有，见本节末那条重复条目）。
 
-处置：**关掉，不要合并**。那个分支上只比 main 多一个 release commit，没有代码；一旦合并就会发布一份大量重复的 changelog。tag 已经存在且是 main 的祖先，下一次 push 到 main 时 release-please 会以它为起点重算。
+处置：**先重测，再决定关不关**。那个分支上只比 main 多一个 release commit，没有代码；一旦合并就会发布一份大量重复的 changelog。tag 已经存在且是 main 的祖先，下一次 push 到 main 时 release-please 会以它为起点重算。
+
+2026-12-13 实测这个「重算」会真的发生，而且**会把假 PR 变成真 PR**：v0.4.48 合并后开出的 #342 diff 是 **262 行**（含 `3d73291`→已在 0.4.13/0.4.15、`2b8086f`→0.4.46、`64090c9`→0.4.33 这些历史重列），随后一次 push 到 main 让它重算，同一 PR 的 diff 掉到 **68 行**（head `8d34a858` → `880353b9`），只剩本次该发的三条。所以「关掉不要合」这条处置只在**你打算在那之前不再往 main 推东西**时无条件正确；如果本轮还要往 main 推（例如先合一个 evidence 重录 PR），推完之后必须重新量一次再判。
+
+反过来，把 tag 压在合并之后**数秒内**推出去可以直接消掉这个窗口：v0.4.49 那次 `gh pr merge 342 --squash` 与 `git push origin v0.4.49` 在同一条命令里完成（04:36 前后），之后 `gh pr list --state open` 为空，假 PR 一次都没出现。默认流程第 4 步那种「等 draft 出现再人工 publish」的分钟级间隔，才是这个陷阱的来源。
 
 **这是人工发 draft 的固有产物，无法在 workflow 里跳过**：`.github/workflows/release-please.yml` 曾经加过 `if:` 想跳过「合并发版 PR、tag 还没建」那次 push，结果 release-please 在同一次 run 里既建 draft 又算下一个 PR，整个 job 被跳过后 **draft 根本不生成，发版卡死**（v0.4.23 实际踩到，已 revert）。别再加这类 `if:`。同样的现象已连续复现五次（`#226` / `#232` / `#234` / `#236` / `#238`）。每轮按下面的判据关掉即可——宁可手动关一个空 PR，也不能让发版卡死。
 
-判据：看到 release PR 的版本号跳变、但 main 上并没有新的 `feat`/`fix` 时，第一件事是看 CHANGELOG diff 有多长——几行是正常增量，上百行就是锚点丢了。
+判据：看到 release PR 的版本号跳变、但 main 上并没有新的 `feat`/`fix` 时，第一件事是看 CHANGELOG diff 有多长——几行是正常增量，上百行就是锚点丢了。别只靠行数：从新段落里抽两三个 commit 短 SHA，`git show origin/main:CHANGELOG.md | awk -v c=<sha> '/^## \[/ {ver=$2} $0 ~ c {print ver}'`，打出来的是早已发布的版本号才算钉死（2026-12-13 就是这样确认 #342 当时是假的）。参照系必须写 `origin/main`：发版提交只存在于远端，本地 `main` 落后一个提交时查本版新加的条目会直接得空结果（2026-12-13 拿本地 `main` 跑这条，`1629505` 就查不出来，差点误判成「这提交不在 changelog 里」）。
+
+**另一种噪声，别误判成锚点丢失：功能 PR 用 merge（非 squash）合并时，同一条变更会在 CHANGELOG 里出现两次。** 2026-12-13 v0.4.49 实测：`**ai:** 草稿提示先判断再动笔，未决问题落 frontmatter` 有两行，分别指向 `8aad46a`（merge commit，两个父）与 `1629505`（分支内那条真实提交）；同段的 `**xhs:**` 只出现一次，说明去重不可依赖。它只多一行，撼不动「上百行 = 锚点丢了」这个阈值，但抽 SHA 做交叉验证时要避开这种重复对，否则会得出「同一个 commit 发过两次」的错误结论。
+
+当时把它定性成「抽 SHA 时的噪声」，没当缺陷——于是 `0.4.50`（`340c9e3` / `1f749b6`）和 `0.4.52`（`3de37c7` / `fc670ea`）又各中一次，2026-12-13 统共三个版本段。**记成噪声而不配门禁，等价于没人知道**：后来的人（本轮的我）会重新推导一遍当成新发现。现已升级成 `release-pr-check.sh` 的第四条判据（C4，exit 4），口径、放行开关与取舍全部写在上面第 3 步，不在这里复述。
 
 ## 对外材料
 
@@ -236,11 +255,22 @@ BASE="https://github.com/qiaopengjun5162/moonpub/releases/download/$TAG"
 curl -fsSL "$BASE/moonpub-macos-arm64.tar.gz.sha256" -o sha
 curl -fsSL "$BASE/moonpub-macos-arm64.tar.gz" -o bin.tar.gz
 [ "$(awk '{print $1}' sha)" = "$(shasum -a 256 bin.tar.gz | awk '{print $1}')" ] && echo CHECKSUM_OK
+# 想用 `shasum -a 256 -c sha` 一步完成，就必须按 .sha256 里写的文件名保存（
+# -o moonpub-macos-arm64.tar.gz）；存成 bin.tar.gz 会报 FAILED open or read。
 
 # 2. 用这个二进制（不是 cargo install 的那个）跑一次真实渲染
 ./moonpub --version
 ./moonpub --articles <ws> render <article.md>
 ```
+
+**隔离工作区必须带 `--articles` / `--config`。** 在仓库内部（如 `target/smoke-XXXX/`）跑 `init .` 会被
+祖先目录的 `moonpub.toml` 命中，`new` 于是写进仓库自己的 `Articles/drafts/`（2026-12-13 踩过，报
+`config already exists: .`）。正确写法：`./moonpub init ./moonpub.toml --yes` 后，每条命令都带
+`--articles . --config ./moonpub.toml`。
+
+「每条」包括看起来只读的那类：同日另一轮 smoke 给 `radar scrape` 省了这两个 flag，它照旧向上找到仓库
+根的配置，把样本写进 `.moonpub/trends.jsonl`（已在 `.gitignore` 补了规则兜底，但 smoke 本身应当落在
+隔离目录里，别靠 ignore 遮掉）。
 
 CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个二进制**可用（v0.4.14 的 0 资产、旧版仍带 `white-space:pre-wrap` 都属于这一类）。本轮安全修复的验证方式可作为模板：用 release 二进制跑 `export`，再把生成的 frontmatter 交给 TOML 解析器，断言注入载荷没有变成独立字段。
 
@@ -256,6 +286,16 @@ CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个
 - [x] v0.4.1 tag 初次触发 release workflow，但 macOS ARM64 build 因 `ring` + `target-cpu=native` 失败，未产出 release 资产。
 - [x] 如果更新了 README 中的版本号，确认链接可下载。
 - [x] 记录真实验证结果到 `PROGRESS.md`，不要把本地测试说成真实微信验证。
+- [x] 2026-12-13 v0.4.47 走第 196 行的 tag 路线：`git tag -a v0.4.47 c528dcb && git push origin v0.4.47`，只点火一个 `event=push` run（`49059452287`），终检 11 个资产、`draft=false`、`prerelease=false`，tag 对象 peel 到发版合并提交；`latest` 全程没指向过 0 资产版本。
+- [x] 2026-12-13 下载 v0.4.47 的 `moonpub-macos-arm64.tar.gz`，`shasum -a 256 -c` 通过；用这个 release 二进制（不是本地 `cargo build --release` 那个）跑通 `--version` → `--help` → `init` → `new` → `render` → `check`（走到 `publishable: yes`），每步 `</dev/null` 断开 stdin 以复现 CI 的非交互条件。
+- [x] 2026-12-13 v0.4.48 / v0.4.49 连续两轮走 tag 路线：v0.4.48 打在发版提交 `b64f11b`（不是当时已前进到 `008725c` 的 main HEAD），run `49063502938` 含 `release` 共 8 个 job 全 `success`，终检 11 个资产、`draft=false`；v0.4.49 的 merge 与 tag push 在同一条命令里完成，**之后 `gh pr list --state open` 为空**（上一轮同位置产生过 262 行的假 #342）。
+- [x] 2026-12-13 下载 v0.4.48 的 `moonpub-macos-arm64.tar.gz`，`shasum -a 256 -c` 通过（先按资产原名保存）；`moonpub --version` → `moonpub 0.4.48`，它的 `xhs-keywords --help` 里 `intent` 出现 0 次（分桶说明是 0.4.49 才加的），与 0.4.48 的 changelog 一致；隔离目录里 `init --yes` → `new` → `render` → `check --json` 得 `publishable: true`。
+- [x] 2026-12-13 v0.4.49 终检：run `49067459956` 含 `release` 共 8 个 job 全 `success`（`macos-15-intel` 那个最慢，单独多等了约 3 分钟），`isDraft=false` / `isPrerelease=false` / 11 个资产，`v0.4.49^{commit}` peel 到 `39384c1`，`releases/latest` 已指向 v0.4.49。中途（构建未结束时）查到的确实是 `isDraft=true` + 0 资产、`latest` 仍指 v0.4.48，即上面那条「中间态」说明的来源。
+- [x] 2026-12-13 v0.4.49 发布后 smoke：下载 `moonpub-macos-arm64.tar.gz` 按原名保存后 `shasum -a 256 -c` 得 `OK`；`moonpub --version` → `moonpub 0.4.49`；隔离目录 `init ./moonpub.toml --yes` → `new` → `render` → `check --json` 得 `publishable: true`（`effective_theme: default`），产物全部落在 `target/smoke-0449/Articles/drafts/` 而非仓库自己的 `Articles/`。**两条本版 feat 都做了正向比对**（而不是只看「命令能跑」）：`xhs-keywords --help` 在 0.4.48 只有 `--json returns every node with its suggestions.`，在 0.4.49 多了分桶说明与 `intent` 块描述（`grep -ci intent` 从 0 变 1）；`open_questions` / `not_recommended` 两个提示串用 `strings` 在 0.4.48 二进制里各 0 次、在 0.4.49 里各 1 次。**边界**：顶层 `--help` 与 `write --help` 在两版逐字节相同（只差版本号），所以上面两条只证明代码进了发布产物，不证明行为——提示的实际效果仍未用真实模型验证（见 `PROGRESS.md` 对应条目）。
+- [x] 2026-12-13 v0.4.51 走默认流程（release-please 先建 draft，人工翻发布）：#349 合并成 `de9c35c`，run `49087790101` 建 `v0.4.51` draft（当时 tag 还不存在，`gh api .../git/ref/tags/v0.4.51` 返回 404），`gh release edit v0.4.51 --draft=false` 才让 GitHub 建 tag，两个 `event=release` run（`49088166399` / `49088166213`）均 rc=0，终检 `isDraft=false` / 11 个资产 / `releases/latest` → v0.4.51。**tag 形状与 v0.4.50 不同**：v0.4.50 是 release-please 自建的带注释 tag 对象（`3f2c7b41` peel 到 `2d0f068`），v0.4.51 是 GitHub 在 publish 时建的轻量 tag（`git for-each-ref --format='%(objecttype)'` 直接给 `commit`）；两者都 peel 到发版提交，但「tag 是不是带注释」可以反推这个 tag 是谁建的。
+- [x] 2026-12-13 用 v0.4.51 的 release 资产做 smoke：`gh release download v0.4.51 -p 'moonpub-macos-arm64.tar.gz*' --clobber` 按资产原名保存后 `shasum -a 256 -c` 得 `OK`，`moonpub --version` → `moonpub 0.4.51`，隔离目录里 `init ./moonpub.toml --yes` → `new` → `render` → `cover` → `check --json` 全部退出码 0 且 `publishable: true`。`cover` 打了「封面配色偏黄：没有指定风格，用的是默认 `editorial`」——这是用户未选风格时的预期提示，不是错误。
+- [x] 2026-12-13 发版后 release-please 立刻重开 #353（`chore(main): release 0.4.52`，08:36:03Z）：GitHub 侧 `mergeable=MERGEABLE`、`gh pr checks` 只给 `no checks reported`（run `49087947163` 被扣在 `action_required`），而 `./scripts/release-pr-check.sh --pr 353` 在「只改版本元数据 ✓」和「FRESH: 1747 测试 / 82.12%」之后 exit 4：`refs/tags/v0.4.51 之后 main 上只有 release-please 自己的提交——这个版本没有新东西`。这是内容闸第一次在真实 PR 上拦住「形式上可合、净新增 0」的发版。同一轮里它自己转绿了：09:02 `feat(radar)` velocity（#351）经 `3de37c7` 落进 main，release-please 把 head 从 `db4d47e` 换成 `652923a`，重跑同一条命令得 `content: 3 个新提交，段内无重列 ✓`——没动一行 CHANGELOG。这两次输出就是「自愈只能靠 user-facing 提交」的正/反两个样本。
+- [x] 2026-12-13 隔离 smoke 同时验证了两条纪律：带 `--articles . --config ./moonpub.toml` 的 `radar scrape` 把样本写进隔离目录的 `.moonpub/trends.jsonl`、不碰仓库根（主工作区文件 mtime 逐个复查未变）；但任何追 status 的命令都会在仓库根留下 `.moonpub/status.jsonl.lock`（0 字节 flock 文件），它当时既没被跟踪也没被忽略，`git status` 因此变脏，本轮补进 `.gitignore`；`status.jsonl` 本体仍是跟踪着的运行日志，删除跟踪需要和并行会话协调，另开一次操作。
 
 备注：当前开发机是 Apple Silicon。v0.4.0 macOS 资产只有 `macos-amd64`，已验证可下载、sha256 通过、`--help` 可运行，但 `--version` 不存在，且非交互 `init` 写入 `/path/to/ObsidianMain` 导致本地首跑失败；v0.4.1 已重新触发 release workflow 并成功产出 macOS ARM64/AMD64、Linux ARM64/AMD64、Windows AMD64 资产。macOS ARM64 资产已完成本地 smoke test，Windows 侧同时有源码构建 PR smoke 和打包 zip release smoke——这组证据是 **v0.4.1 当时**的对外主推依据，当前版本以 GitHub `releases/latest` 为准。
 

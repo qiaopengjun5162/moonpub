@@ -204,7 +204,7 @@
 ### Agent-Reach
 
 - **地址**: <https://github.com/Panniantong/Agent-Reach>
-- **Stars**: 26.2k
+- **Stars**: 119,897（2026-12-13 用 `gh api repos/Panniantong/Agent-Reach` 实测；旧值 26.2k 已过期）
 - **语言**: Python
 - **说明**: AI Agent 跨平台互联网读写脚手架。封装 twitter-cli、yt-dlp、rdt-cli、gh CLI、Jina Reader 等工具，让 Agent 免费搜索和阅读 Twitter/Reddit/YouTube/GitHub/B站/小红书/LinkedIn/RSS
 - **对我们启发**: `moonpub fetch` 和 `radar scrape` 的数据源接入方案 — 用成熟 CLI 工具替代 API 付费，零配置可插拔架构

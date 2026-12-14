@@ -28,6 +28,15 @@ fn is_snapshot_doc(rel: &str) -> bool {
     rel == "docs/LAUNCH_ARTICLE_ZH.md"
 }
 
+/// `docs/wiki/` 是 `moonpub wiki import` 从 `.qoder/repowiki` 逐字导入的生成物。
+/// `.qoder` 本来就在 `SKIP_DIRS` 里，理由完全相同：导出内容会摘录项目文档，合法地
+/// 引用旧版本链接（实测 `docs/wiki/开发者指南/测试策略/契约测试.md` 引用的是
+/// `releases/download/vX.Y.Z` 这个占位写法）。它不是活文档，重跑导入会覆盖任何
+/// 手改，所以在生成物上打补丁是假的修法——要修就修导出方。
+fn is_generated_doc(rel: &str) -> bool {
+    rel.starts_with("docs/wiki/")
+}
+
 fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -86,7 +95,7 @@ fn live_docs_never_hardcode_a_release_version_in_install_links() {
             .expect("scanned file lives under the crate root")
             .to_string_lossy()
             .replace('\\', "/");
-        if is_snapshot_doc(&rel) {
+        if is_snapshot_doc(&rel) || is_generated_doc(&rel) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap_or_default();

@@ -61,8 +61,14 @@ moonpub version                       显示版本号
 ```
 moonpub new <title>                   创建带 frontmatter 模板的新文章
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
+                    [--cover <图片>] [--heading <书名>] [--subheading <作者>]
                                       把一句话做成短文（逐字保留，不编造出处）；
-                                      --photos 在引文后附一个只写事实的照片合集
+                                      --cover 用你给的那一张图同时派生 1175×500 封面
+                                      缩略图和 480×480 文内题头图；
+                                      --heading / --subheading 是文内书名行和作者行，
+                                      原样写入，绝不由标题推导；
+                                      --photos 在引文后附一个只写事实的照片合集；
+                                      纯文字引文自动带 `layout: quote`（固定书摘版式）
 moonpub memoir <dir> --name <合集名> [--out <目录>]
                                       把文件夹里的照片做成回忆录文章（读拍摄时间，只写事实）
 moonpub write <idea>                  从想法生成文章（AI）
@@ -116,9 +122,20 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
+
+moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
+                                      只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
+                                      发布时段分布、标题长度分桶
 ```
 
 行为说明：
+
+- `xhs-analyze` 是只读命令：只打开笔记管理页、滚动列表、读后台返回的指标，
+  不点任何发布 / 编辑 / 删除控件，不发任何互动。列表接口是签名接口——页内裸
+  `fetch` 同一 URL 返回 406（2026-12-13 实测）——所以实现是让页面自己发请求、
+  用 CDP 读响应体。`--limit N` 是篇数不是页数（页面每次请求 10 篇）；读到够数
+  或连续两次滚动没等到新页就收手。单篇深度指标（曝光、封面点击率、小时曲线）
+  在另一个签名接口里，页面入口没验出来，所以本命令不提供。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完
@@ -305,11 +322,38 @@ moonpub intake photos <文件或目录>... [--analyze-images] [--draft] [--previ
                                       导入一组真实照片到 Inbox/Photos
 moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
-moonpub radar <add|list|import|analyze|suggest|scrape> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
                                       读取 B 站；只有 --execute 才真的投稿
+moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
+                                      读小红书搜索下拉词；只读、不登录
+moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
+                                      把 IDE 的 repowiki 导出导入 docs/wiki
 ```
+
+xhs-keywords 行为说明：
+
+- `xhs-keywords` 只读且**不登录**：只打开公开的 explore 页、在搜索框里键入种子词、
+  读联想面板文本。不点搜索、不回车提交、不打开任何笔记、不发任何互动。它恒定跑在
+  一次性 Chrome profile 上，既不读也不写 `~/.config/moonpub/xhs-session.json`——
+  登录后的联想词带个性化，词库就不可复现了。
+- 默认开真实浏览器窗口。2026-12-13 实测同一出口下 `--headless` 会被风控拦成
+  「当前网络存在风险」拦截页（错误码 300012），而有头窗口读到了 10 条真实联想词。
+  命令会把这张拦截页直接报出来，而不是报「搜索框找不到」——两种失败要修的地方
+  完全不一样。
+- 联想词是从 DOM（`.sug-container-wrapper .sug-item`）读的：先等防抖，再连续两次读到
+  完全一致才算稳定。裸调联想接口会被拒（2026-12-13 实测：`edith` 返回 `code:-1`，
+  `www` 返回网关错误），所以只能让页面自己发请求、我们读 DOM。
+- `--depth 1`（默认）只读种子词的一级联想词；`--depth 2` 再对每个一级词读一层。
+  每层多少条以页面实际返回为准——2026-12-13 实测是 10 条，但那不是平台承诺，
+  实现里不假设这个数。
+- 中文走 CDP `Input.insertText`：逐字敲会失败，因为 US 键盘布局里没有 CJK 键位定义。
+- 每个词还会按句式打一个**本地意图标签**：找需求（「什么…可以」「哪里有」）、找选项（比较 /
+  推荐类）、做决策（确认 / 避坑类），外加一条疑问词线索（「什么」兴趣、「有没有」探索、
+  「怎么 / 如何」执行）。分桶只看词面、是本地启发式而不是平台数据；一个标记都没命中的词
+  留在 `unknown`，**不会**被硬塞进某个阶段——实测词库里这一类通常是大头。`--json` 在
+  `intent` 里给出四个阶段的计数和每个不重复词的标签，`nodes[].suggestions` 仍是字符串数组。
 
 intake 行为说明：
 
@@ -347,6 +391,7 @@ moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
+moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`import` / `analyze` /
@@ -365,9 +410,12 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 | --- | --- | --- | --- |
 | `wechat` / `微信` | 搜狗微信搜索 | 关键词搜索 | `--keyword` 拼进查询串 |
 | `xiaohongshu` / `xhs` / `小红书` | 小红书搜索页 | 关键词搜索 | `--keyword` 拼进查询串 |
+| `youtube` / `yt` / `油管` | YouTube 搜索结果页 | 关键词搜索 | 客户端渲染，走页面内嵌 `ytInitialData` 专用解析；播放量进结构化 `views`（只认实测形状），显示原文仍写进 `source`，两者都不进 `likes` |
 | `aihot` | `https://aihot.news/` | 榜单 | URL 固定 |
 | `github-trending` / `github` | `https://github.com/trending` | 榜单 | 标题形如 `owner / repo` |
 | `google-trends` / `gtrends` | 每日热搜 RSS | RSS | 默认 `geo=US`；`geo=CN` 返回 400，换地区用 `--url` |
+| `v2ex` | `https://www.v2ex.com/index.xml` | Atom feed | 走现有 feed 解析，零专用代码；标题带 `[节点]` 前缀，源站标题里的空格原样保留 |
+| `github-search` / `gh-search` | GitHub 仓库搜索 API | 关键词搜索 | JSON 专用解析；标题是 `owner/repo`，星标与语言进 `source` 不进 `likes`；`per_page=30` 单页上限 |
 
 榜单型平台没有关键词搜索页，URL 固定：`--keyword` 仍是必填参数，但只作为样本标签写进
 `trends.jsonl`（`radar analyze` / `suggest` 按它分组）。未登记的平台名会落到搜狗兜底 URL，
@@ -375,7 +423,46 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 
 `aihot` / `github-trending` / `google-trends` 三个平台都用真实二进制验过：各抓 8 条，全部是
 真实标题（`aihot` 是热点标题、`github-trending` 是 `owner / repo`、`google-trends` 是每日
-热搜词）。实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
+热搜词）。`youtube` 用真实二进制验过（2026-12-13）：`rust cli` 抓 5 条、`小红书运营` 抓 3 条，
+全部是真实搜索结果标题，每条带 `videoId` 链接、频道名与播放量。`v2ex` 与 `github-search` 也在
+2026-12-13 用真实二进制验过（curl 后端）：各抓 8 条，全部是真实条目——`v2ex` 是带 `[节点]` 前缀的
+帖子标题，`github-search` 是 `owner/repo` 加仓库链接、作者与 `source` 里的星标和语言
+（`likes` / `collects` / `comments` 全为 null）。
+
+需要专用解析的已登记平台有两个：`youtube`（搜索结果页是客户端渲染的，通用标签启发式只会抽到
+页脚文案，实测抽到「YouTube 的运作方式」）与 `github-search`（响应是 JSON，标签启发式读不了；
+解析失败一律回空，**不**回落通用启发式，否则限流错误体里的文案会被当成标题写进
+`trends.jsonl`）。`v2ex` 不需要新解析器：Atom 条目在 `<entry>` 里，现有 feed 解析直接可用。
+
+`v2ex` 与 `github-search` 的载荷不是 HTML（Atom / JSON），固定走 curl 拿原始响应体，不走
+`playwright-cli`：snapshot 是无障碍树，JSON 解析会直接失败、feed 标记（`<feed` / `<entry>`）
+也不会出现在里面，于是静默抽到 0 条，而且 snapshot 没有 HTTP 状态码，用户连「被拦住了」都看不到。
+这条判断是按 snapshot 的形状推出来的，本机没有 `playwright-cli`，「装了却不强制 curl」的后果未实测。
+
+`github-search` 未认证限流 10 次/分钟，403 多半是限流（错误体是 JSON，解析失败回空，0 样本消息会
+带出 HTTP 状态）；`per_page=30` 是单页上限，`--count` 更大时拿不到更多，需要更多用 `--url`。
+
+`radar velocity` 行为说明：
+
+- 它比的是**增量**不是总量：把 `trends.jsonl` 里同一条热点的最早与最新两次带时间戳的快照
+  配成一对，算 `Δviews/h`（没有播放量就退回互动分增量并标 `views n/a`），按增速降序输出，
+  每行同时给**总量排名**（`total #N`）做对照——总量第一、增速垫底的那条才是早就停涨的老爆款。
+- 配对键优先 `url`，没有链接才退回 `(platform, title)`。搜索结果会漂移：2026-12-13 实测同一
+  关键词两次抓取各 8 条，只有 6 条再次出现，剩下 4 行只有一次快照、被如实计入 `skipped`，
+  不会当成零增长混进榜里。
+- 只用带 `captured_at` 的快照。2026-12 之前写入的旧行没有这个字段，整组归入 `undated`
+  （无法计算），绝不当 0 参与计算；两次快照落在同一秒（`same-instant`）同样不计。
+- **只做两点比较**：只标 `growing` / `flat` / `falling`，不判「已减速」——那需要至少三次快照。
+- `span` 列是两次快照的真实间隔。间隔越短，每小时增量越容易被单次抖动放大，跨小时复扫才稳。
+- 真实二进制实测（2026-12-13，`youtube` / `rust cli tutorial`，两次抓取间隔约 5 分钟）：
+  16 行里 6 条按 URL 配对成功，Δ 全为 `+0.0 views/h`（5 分钟内播放量确实没动），4 行只有
+  一次快照，被报成 `skipped 4: 4 single snapshot`。
+- 做不到的一条：「缺发布时间或超 48 小时不进池」这种时效硬红线，在 YouTube 搜索页**做不到**——
+  实测 `publishedTimeText` 的粒度只有「1个月前 / 3年前」这种月和年，没有天和小时。
+- `views` 不参与 `engagement_score`：它是累计曝光不是单条互动，混进加权会让老爆款永远压过
+  正在起势的新内容。`radar analyze` / `suggest` 的排序口径因此不变。
+
+实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：
 
 - 今日热榜 tophub.today：200，3137 个 `<a>`，前几十个全是站点自家产品导航
@@ -386,6 +473,11 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 - SoPilot：200，`script`=65，榜单数据客户端渲染，只抽到榜单标题
 - XHunt：200，`script`=224，抽出的是「排名 + 昵称 + handle + 正文 + 分数」拼接串
 - TikTok Creative Center：200，抽到的是导航与广告主名
+- Reddit（`/r/<sub>/hot.json`）：200 但是「You've been blocked by network security」拦截页，带浏览器 UA 变 403。这是**出口 IP 被拦**，换出口结论可能不同。真实浏览器同样过不去（2026-12-13 实测，Chrome 158 headless + 一次性 profile）：`www.reddit.com` 给的是「Reddit - Prove your humanity」人机验证页，`old.reddit.com` 与 `.json` 端点仍是同一份 `theme-beta` network security 拦截页，三者真实条目都是 0
+- X 搜索页：200 但只有约 31.9 KB 的前端渲染空壳，零推文；需要登录态 + 真实浏览器
+- V2EX 热门页（`?tab=hot`）：200，页内有 31 个 `item_title` 与 31 个 `topic-link`，但通用 `<a>` 启发式抽 30 条会混进节点名与用户名（实测 `Python` / `iPhone` / `全球工单系统` / `创建一个新节点` / `程沛权 - 养了三只猫`）——要接得先写专用选择器，所以只登记了首页 Atom
+- GitHub 搜索页（`github.com/search?q=…&type=repositories`）：200，抽到 `Filter by` / `45.7k results` / `Sponsor open source projects you depend on` / `Languages` / `Advanced` 混 3 个真 repo；搜索改走 API（`github-search`）
+- 雪球：首页 200 但抽出的 3 条全是 UI 文案；热帖接口 `stock.xueqiu.com/v5/stock/hot_stock/list.json` 返回 400
 
 注意：`scrape` 遇到 403 或反爬挑战页**不会报错**（curl 退出码仍是 0），但 0 样本时会把 HTTP 状态码
 带出来：`scraped 0 samples from <url> (HTTP 403)` + `note: HTTP 403 通常是被反爬或挑战页拦住，不等于
@@ -440,6 +532,22 @@ bili 行为说明：
   上传失败会直接停，不会带着残缺图片去发动态。
 - `images` 成功只代表动态建出来了，不等于已发布。输出里的
   `https://t.bilibili.com/<id>` 是按返回的 id 拼的，**未在真实账号上验证过**。
+
+wiki import 行为说明：
+
+- 读 IDE 仓库 wiki 的 Markdown 那半（`<from>/zh/content`，默认 `.qoder/repowiki`），
+  按导出页逐篇写到 `<out>`（默认 `docs/wiki`）。只搬正文：导出里的托管索引和
+  `last_commit_id` 恰恰是最容易过期的部分，不导入。
+- 命令写下的内容全部夹在 `<!-- wiki:begin -->` 与 `<!-- wiki:end -->` 之间；
+  结束标记之后是人写的内容，每次重导入都原样保留。所以重复导入安全且幂等。
+- 每篇都记下它引用的每个文件的 blake3 哈希，以及已经不存在了的引用路径
+  （`missing_sources`）。过期与否按**内容**判，不按 mtime——新 clone 出来的
+  mtime 没有意义。
+- `](file://路径)` 会被改写成仓库相对链接，页面离开 IDE 也能用。引用了
+  `docs/*.md` 的页面会在报告里列为 `docs overlap`：那几篇最容易和手写文档分叉，
+  而手写文档才是真源。
+- 必须在仓库根目录跑：引用路径和相对链接都按当前工作目录解析。`--dry-run`
+  输出同一份报告但一个文件都不写。
 
 ## 集成与发布门禁
 

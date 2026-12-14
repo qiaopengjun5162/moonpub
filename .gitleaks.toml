@@ -32,3 +32,23 @@ keywords = ["ghs_"]
 # 官方建议的形状：前缀后允许 `.`、`-`、`_`，长度不设上限（只要求 >= 36）。
 # 不写成 `{36}`（漏新格式）或 `{36,520}`（给未来留一个会过期的天花板）。
 regex = '''ghs_[A-Za-z0-9._-]{36,}'''
+
+# ── allowlist：blake3 源文件指纹 ─────────────────────────────────────────
+# `moonpub wiki import` 写进 `docs/wiki/_manifest.json` 的 `source_hashes`，以及
+# 导出页自带的 `source_hashes:` 块，都是 64 位小写 hex 的 blake3 指纹。默认的
+# `generic-api-key` 规则会在「关键字 + 高熵值」形态上命中：CI（PR #369）实测报了两处，
+# 指向的都是 `src/bili/auth.rs` 这一条——路径里的 `auth` 被当成关键字，后面的 64 位
+# hex 被当成密钥值（entropy 3.78）。同一份 manifest 里 `cli.rs` / `client.rs` 没有
+# `auth` 字样、一条都没报，佐证触发条件是「auth + hex」而不是「任何 hex」。
+#
+# 只豁免「64 位小写 hex」这一种形态，不豁免整个 docs/wiki 目录：gitleaks 的 allowlist
+# 条件之间是 OR（paths / regexes / stopwords 任一命中即放行），写
+# `paths = ["^docs/wiki/"]` 等于让生成物里的真实凭据全部漏检。
+#
+# 代价与边界：全仓库任何 64 位小写 hex 都会被豁免，不只是 docs/wiki。摘要与凭据在
+# 形态上无法区分，只能靠语义；本仓库的 64 位 hex 目前全部是源码指纹。若将来引入
+# 64 位 hex 形态的真实密钥，这条豁免会漏掉它——那时该换成「导入时把指纹写成不会
+# 被判为值的形式」，而不是扩大豁免范围。
+[allowlist]
+description = "blake3 源文件指纹（64 位小写 hex），不是凭据"
+regexes = ['''\b[0-9a-f]{64}\b''']

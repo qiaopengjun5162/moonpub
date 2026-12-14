@@ -18,4 +18,21 @@ extend-ignore-re = [
   # misspelling of "on". `src/media_meta.rs` emits it as a marker label and the mutants
   # excludes name it, so an auto-fix would silently change what the code prints.
   "\\bAPPn\\b",
+  # 2026-12-14：这三个是 `docs/wiki/` 生成物里的 mermaid 节点 id。它们本身已被
+  # 下面的 [files] extend-exclude 排除，但**记录这件事的那段文档**也要写出这三个
+  # token，于是 pre-commit 的 typos 钩子把 PROGRESS 与 ENGINEERING_LESSONS_ZH 里的
+  # `THM` 自动改成了 `THEM`——一份说「生成物里写的是 THM」的证据被改成了错的那个。
+  # 与上面 pn / serch / APPn 同一类：字典把标识符当成拼错的散文。这三个只出现在
+  # 大写形式，普通散文里不会靠它们表意。
+  "\\bTHM\\b",
+  "\\bSTRAT\\b",
+  "\\bOT\\b",
 ]
+
+[files]
+# `docs/wiki/` 是 `moonpub wiki import` 逐字复制 IDE repowiki 导出的生成物，不是本仓库
+# 手写交付物：命中的 11 处全是 mermaid 节点 id（`THM` / `STRAT` / `OT`），手改它会在
+# 下一次导入时被整体覆盖。同一个边界已经写在 `.markdownlint-cli2.yaml` 的 ignores 里
+# （`docs/wiki/**`，理由同上），这里照抄，免得两道文档门禁对「什么是生成物」给出不同答案。
+# 要真修得改导出方，不是改这份输出。
+extend-exclude = ["docs/wiki/"]

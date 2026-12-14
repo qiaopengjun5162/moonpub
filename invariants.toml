@@ -533,3 +533,74 @@ id = 50
 kind = "auto"
 title = "文案风险扫描的索引推进不得依赖算术表达式：手推 from 会养出永不返回的变异体"
 why = "`src/copy_risk.rs` 是 preflight 与小红书包共用的文案风险扫描（只读，不改文章），靠 `scan_line` / `scan_numeric` 在一行里反复找词。2026-12-12 首轮变异测试（65 个变异体：53 抓住 / 5 存活 / 5 超时 / 2 无法变异）之后补了两轮测试，第三轮是 64 个 → 56 抓住 / 0 存活 / **6 超时** / 2 无法变异，脚本 exit 1——那 6 个超时全在两处手写的索引推进（`let idx = from + rel; from = idx + word.len();` 与 prefix 分支的同款），`+` 换成 `*` / `-` 之后索引不再单调前进，函数永不返回。它们**既不是等价变异也不是单测不可达**：行为确实变了，只是变的方向是死循环，没有任何可断言的中间状态；当时的处理是「cargo-mutants 记 timeout 不记 missed，不阻塞门禁」——但脚本把 timeout 算进失败，门禁实际是红的。修法是改写法而不是加 exclude：两处都换成 `match_indices`（不重叠匹配、按字节位置给出，语义逐字节相同），推进量不再经过算术表达式。K1 / K2 把新写法改回旧写法后全部测试仍绿（等价回验），K3 / K4（新写法留下的 `idx + matched.len()`）各由 `numeric_rules_need_digits` 与 `numeric_rules_need_their_suffix` 抓住——它不再是推进量，改坏了只会算出错误的起始位置。`--list` 复核 64 → 58（消失 8 个死循环算子，新增 2 个值错误算子）。**重跑：58 个 → 56 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，这是该模块第一次 exit 0。边界：2 个无法变异是 `Hit` 没有 `Default`（`vec![Box::leak(Box::new(Default::default()))]` 编译不过），不是缺口；等价回验只覆盖这两处重写；本轮没有动 `mask_html_comment` 那条既有的 `exclude_re`；没有真实发布验证。"
+
+# 2026-12-14 合并 origin/main 时的编号取舍（只动 id，两侧内容逐字未改）：
+# main 上原 id 26-31（xhs_keywords / xhs_intent / ai_brief / ai_workflow /
+# evidence_contract 两条）挪到表尾 51-56，本分支的 26-50 原位不动。理由是引用
+# 成本不对称：本分支那 25 条的 id 散落在 PROGRESS 与两份 ENGINEERING_LESSONS 的
+# 70 处「证据」引用里，main 那 6 条只有 9 处，改后者便宜得多；而 `check-invariants.sh`
+# 校验的是 id 连续、不是书写顺序，把新条目追加到表尾不违反任何约定。
+[[invariant]]
+also = ["src/xhs_keywords.rs::hide_modal_touches_the_modal_itself_only"]
+gate = "test"
+guard = "src/xhs_keywords.rs::close_candidate_never_reaches_for_a_login_button"
+id = 51
+kind = "auto"
+title = "xhs-keywords 关登录弹窗只许点「只可能是关闭」的控件，绝不点登录入口"
+why = "未登录的 explore 页会自动弹登录引导弹窗挡住搜索框，关掉它是必需的；但候选控件一旦放宽（不限弹窗内 / 不限 class 含 close / 不限文字长度）就可能点到「登录」——那等于替用户去登录，而这条命令的硬约束是不登录。守卫钉死三道限定，以及兜底只隐藏弹窗自身（动 parentElement / body 可能把整页一起藏掉）。边界：本表证明不了「真实页面上那个 close 控件确实是关闭」，那靠每步之后用 elementFromPoint 复核搜索框是否真的可点、不可点就报错拒绝盲点。"
+
+[[invariant]]
+also = [
+  "src/xhs_intent.rs::every_matched_marker_is_recorded_not_just_the_winner",
+]
+gate = "test"
+guard = "src/xhs_intent.rs::unknown_is_never_forced_into_a_bucket"
+id = 52
+kind = "auto"
+title = "xhs-keywords 意图分桶判不出就留在 unknown，不许硬塞进某个阶段"
+why = "分桶是本地句式启发式（标记表来自一篇公开文章，不是平台口径），而 2026-12-13 实测的词库里绝大多数是「种子词 + 后缀」的短语、一个标记都不命中。把 unknown 硬塞进某个阶段，读者就会以为词库已经分好类了，而大部分词根本没有信号——所以守卫用实测真实词断言阶段与 cue 都是 unknown、signals 为空，并要求报告显式给出四个阶段的计数。边界：本表证明不了标记表本身选得好（漏标 / 误标），那要靠真实词库迭代和变异测试。"
+
+[[invariant]]
+also = [
+  "src/ai_brief.rs::unknown_frontmatter_keys_never_reach_rendered_html",
+  "src/ai_brief.rs::body_html_comments_become_visible_text",
+]
+gate = "test"
+guard = "src/ai_brief.rs::brief_never_decides_theme_or_cover_for_the_user"
+id = 53
+kind = "auto"
+title = "AI 草稿提示只给判断与理由：不替用户定主题/封面，不要求生成图片，未决问题不落正文"
+why = "2026-12-13 用户看到一条小红书图文 skill 的推文后选了「接进 AI 草稿提示」，能吸收的只有流程结构（先判断、给不建议的理由），不能吸收它的图像生成与平台数据——提示里写「96 万曝光」这类没证据的数字，AI 就会拿它当事实写进文章。主题与封面是用户和配置的决定（且有配色红线），提示替用户选就等于绕过红线；未决问题写进正文会直接出现在读者面前，而正文里的 HTML 注释会被行内渲染转义成可见文字（`&lt;!--`），只有 frontmatter 未知 key 是真安全的落点。边界：本表证明不了模型真的照做，那靠真实调用验证与人工看草稿。"
+
+[[invariant]]
+gate = "test"
+guard = "src/ai_workflow.rs::feishu_hint_never_guides_a_yellowish_theme"
+id = 54
+kind = "auto"
+title = "AI 提示引导的主题不得落在被否决的黄色系里（判据取自 theme::YELLOWISH_THEMES）"
+why = "2026-12-13 修的真实缺陷：飞书草稿提示里写的是 `theme: letter`，而 `letter` 在 YELLOWISH_THEMES 里、红线要求的是 `theme: mist`——AI 照着写就把用户明确否决过的暖黄底带进草稿，而没有任何测试会红（提示是字符串，不是主题选择）。守卫扫提示里所有 `theme: <名>` 并要求至少命中一个（否则恒真），判据从常量取、不另抄第二份清单。边界：本表只管提示文本，管不了模型实际输出的 frontmatter 写了什么。"
+
+[[invariant]]
+also = [
+  "tests/evidence_contract.rs::a_committed_source_change_invalidates_it_with_a_clean_tree",
+  "tests/evidence_contract.rs::a_source_tree_without_rust_fails_closed",
+  "tests/evidence_contract.rs::check_at_reads_that_refs_own_evidence_file",
+  "tests/evidence_contract.rs::untracked_source_files_do_not_invalidate_evidence",
+]
+gate = "test"
+guard = "tests/evidence_contract.rs::check_at_judges_that_commit_not_the_local_tree"
+id = 55
+kind = "auto"
+title = "验证证据只能绑定提交：source_hash 取自 ref 的 src 树，--at 两侧同 ref，未提交的 src 一律判 stale"
+why = "旧 `source_hash()` 用 `find src -name '*.rs'` 扫工作区，2026-12-13 实测两处失真：① 在一棵干净且 FRESH 的树上只加一个不属于任何提交的 `src/zz_untracked_probe.rs`，check 当场变 STALE——证据自称绑定 `commit`，却把没落库的文件算进哈希，那个 (hash, commit) 对从提交里重算不出来；② `release-pr-check.sh` 不带 `--at` 时读本地 HEAD，回答的是「我这个 checkout 有没有证据」而不是「这个 PR head 有没有」，本地落后于 main 时会给一个源码毫无证据的 PR head 打 FRESH。原口径只写在 docs/RELEASE_CHECKLIST.md 第 3 步让人自己小心，本轮升级成机械判定：哈希取自 ref 的 src 树、`--at` 两侧同 ref、未提交的 src 一律 stale。`check_at_reads_that_refs_own_evidence_file` 是变异验证逗出来的——只测「ref 里没有证据会红」并不证明读的是哪一份 evidence.json（把路径换回本地文件后旧测试集全绿，那是真实空洞不是假存活）。失败关闭那条守的是同一类恒真分支：扫不到 .rs 时两侧都哈希空输入（e3b0c442…）仍然相等，照样打 FRESH。边界：本表只证明哈希算自提交且两侧同 ref，证明不了 `record` 跑的那套测试真对应那批源码（那是 nextest 与 coverage.sh 自己的事）。"
+
+[[invariant]]
+also = [
+  "tests/evidence_contract.rs::record_surfaces_a_broken_coverage_run_instead_of_exiting_silently",
+]
+gate = "test"
+guard = "tests/evidence_contract.rs::record_surfaces_a_failing_test_run_instead_of_exiting_silently"
+id = 56
+kind = "auto"
+title = "证据脚本的失败路径必须把原因打到屏幕上，不许 set -e 静默退出"
+why = "2026-12-13 真实事故：`record` 里 `test_out=\"$(cargo nextest run ...)\"` 在 `set -euo pipefail` 下把非零退出码直接变成脚本退出，而命令替换的输出一个字都留不下来——日志只剩一行 `== 1/3 全量测试 ==` 和 rc=100，没人知道是哪个测试红了，只能重跑一遍去猜。同一条脚本里还有第二个位置：`./scripts/coverage.sh >/dev/null 2>&1` 不在命令替换里，非零退出时连后面那句「无法解析 Total 行」都到不了。两道守卫用 PATH 接缝塞一个假 `cargo`（一个 exit 100 带 sentinel、一个报成功但仓库里没有 `scripts/coverage.sh`），100 毫秒内确定性地重演这两个位置，不必真跑几分钟的 nextest。边界：它只证明「这两步失败时会打原因」，证明不了打出来的原因足够定位问题——那是 nextest / llvm-cov 自己的输出质量。"

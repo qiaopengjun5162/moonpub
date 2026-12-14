@@ -184,6 +184,8 @@ moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run 
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package locally (no login)
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
+moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
+moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
 ```
 
 ### v0.4.1 Demo Output
@@ -355,6 +357,33 @@ moonpub export article.md --target zola                   # Blog export
 ```
 
 Discovery commands (`doctor`, `workspace`, `workflow-registry`, `capabilities`, `layout-recipes`, `layout-audit`, `evidence-status`, `release-check`, `wechat-checklist`) all support `--json` for plugins and agents. Full list: [docs/COMMANDS.md](docs/COMMANDS.md).
+
+### Quote Layout (`layout: quote`)
+
+A one-sentence quote or a book excerpt is content you must not rewrite — you only want it laid out. Pure-text articles from `moonpub quote` carry `layout: quote` automatically. The layout lives in the renderer instead of the theme: 20px body at 1.8 line-height, dark grey `rgb(62,62,62)`, justified; 24px blue book line centred, 20px subtitle beneath it; a 23%-wide ink-branch ornament above the body; 16px grey source line. It **ignores the `theme` palette and appends no footer** — that is what these reading accounts look like.
+
+Frontmatter fields (only meaningful in this layout):
+
+```yaml
+layout: quote                           # enable it; the value must be exactly quote
+heading: 人生智慧录                      # large line (usually the book title); empty = omitted
+subheading: ［德］叔本华　著　胡百华　译      # second line (author/translator); empty = omitted
+header_image: head-book.png             # header image (path relative to the article); push uploads it automatically
+ornament: my-branch.png                 # ornament override; empty = built-in branch (written out as quote-ornament.png)
+```
+
+Three boundaries: `heading` / `subheading` are never back-filled from `title` (the book name comes from you, it is not derived); a body containing images **falls back to the normal theme with a printed warning** (this layout has no place for photo sections); and only the exact value `quote` enables it — a typo renders with the normal theme instead of silently changing the layout.
+
+The everyday path needs two things only — the text and one cover picture:
+
+```bash
+moonpub quote '<verbatim text>' --source '<source>' --cover book.jpg \
+  --heading '<book>' --subheading '<author/translator>'
+moonpub render Articles/drafts/<slug>.md
+moonpub push   Articles/drafts/<slug>.md
+```
+
+`--cover` derives two artifacts from that one picture: `<slug>.cover.png` (1175×500, used by `push` as the draft thumbnail) and `<slug>.头图.png` (480×480, the header image above the book line, written into `header_image:` automatically). The derivation does the one deterministic thing — scale to cover the target box, then crop from the centre. Which part of the frame that keeps is decided by the picture you hand in; swap the picture, or re-run `moonpub cover`, if you want a different crop.
 
 ### Feishu Publishing Flow
 
@@ -707,6 +736,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package from a photo archive locally (jpeg/png/webp → jpg, date/tag guards, no login) |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
+| `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
 ### Publish & WeChat backend
 
@@ -737,6 +767,17 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video or post an image dynamic (dry-run by default) |
+| `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
+| `moonpub wiki import` | Import the IDE repowiki export into `docs/wiki/` as committable Markdown |
+
+`moonpub wiki import` reads the Markdown half of the IDE's repository wiki
+(`.qoder/repowiki/zh/content`, gitignored because the export carries a managed
+index and a `last_commit_id` that goes stale) and writes one page per export
+page under `docs/wiki/`. Every page records the blake3 hash of each file it
+cites, `file://` links are rewritten to repo-relative links, and anything you
+write after the `<!-- wiki:end -->` marker survives the next import. Pass
+`--from <dir>` / `--out <dir>` to move either side, `--dry-run` to print the
+report without writing.
 
 `moonpub bili` talks to bilibili's **web** endpoints, not the official open
 platform: the official submission API needs a company account, and a third-party

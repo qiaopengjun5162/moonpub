@@ -1030,6 +1030,59 @@ mod tests {
         }
     }
 
+    /// 把一个 HTTP 请求**收完整**再交回文本：header 到齐、且 `Content-Length`
+    /// 承诺的 body 也到齐，或者读超时 / 对端断开。
+    ///
+    /// 为什么不能只 `read` 一次：loopback 上 header 与 body 通常合在一个 segment
+    /// 里，但高负载下会分开。旧写法读完第一段就写响应并关连接，随后到达的 body 落
+    /// 在一个已关闭的 socket 上，内核用 RST 代替 FIN，连带丢掉客户端尚未读走的响应
+    /// ——报出来就是 `Invalid argument (os error 22)` / `Connection reset by peer`。
+    /// 不等 EOF 是因为 keep-alive 客户端根本不会关写入方向，那会死等；超时是兜底，
+    /// 真超时了就返回已收到的部分，让上层那句路径断言去报可懂的错。
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        loop {
+            if let Some(end) = find_sub(&buf, b"\r\n\r\n") {
+                let need = content_length(&buf[..end]).unwrap_or(0);
+                if buf.len() >= end + 4 + need {
+                    break;
+                }
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    /// 只在 header 区里找，返回字节数。拿不到就当作 0（GET 请求本来就没 body）。
+    /// 冒号后的空格必须跳过去：`Content-Length: 7` 不从第一个非空白字符开始，
+    /// 就会把长度读成 0，于是「收完整」退化成「拿到 header 就走」——坑就在这。
+    fn content_length(headers: &[u8]) -> Option<usize> {
+        let lowered = headers.to_ascii_lowercase();
+        let key = b"content-length:";
+        let mut at = find_sub(&lowered, key)? + key.len();
+        while matches!(lowered.get(at), Some(b' ') | Some(b'\t')) {
+            at += 1;
+        }
+        let start = at;
+        let mut end = start;
+        while matches!(lowered.get(end), Some(c) if c.is_ascii_digit()) {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        std::str::from_utf8(&lowered[start..end]).ok()?.parse().ok()
+    }
+
     /// 起一个本地 mock：按请求行里的路径返回固定 body。
     ///
     /// 返回 `(base_url, handle)`，handle 必须 join，否则线程泄漏。
@@ -1040,9 +1093,7 @@ mod tests {
             // 每个路由服务一次；顺序与调用顺序一致。
             for (path, body) in routes {
                 let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
-                let mut sink = [0_u8; 4096];
-                let _ = stream.read(&mut sink);
-                let request = String::from_utf8_lossy(&sink);
+                let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
@@ -1068,9 +1119,7 @@ mod tests {
         let handle = thread::spawn(move || {
             for (path, body) in routes {
                 let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
-                let mut sink = [0_u8; 4096];
-                let _ = stream.read(&mut sink);
-                let request = String::from_utf8_lossy(&sink).into_owned();
+                let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
@@ -1093,9 +1142,7 @@ mod tests {
         let handle = thread::spawn(move || {
             for (path, body) in routes {
                 let mut stream = accept_within(&listener, path, ACCEPT_TIMEOUT);
-                let mut sink = [0_u8; 4096];
-                let _ = stream.read(&mut sink);
-                let request = String::from_utf8_lossy(&sink);
+                let request = read_request(&mut stream);
                 if !request.contains(path) {
                     panic!("期望请求 {path}，实际收到：{request}");
                 }
@@ -1502,6 +1549,74 @@ mod tests {
             view.contains("https://www.bilibili.com/video/BV1x"),
             "详情请求应带视频页 Referer：{view}"
         );
+    }
+
+    /// `content_length` 是个纯函数，单独钉住：下面那条分段测试只能证明
+    /// 「mock 没拆 RST」，证不了「长度读对了」；而第一版实现就是把冒号后的
+    /// 空格当数字开头，把 7 读成 None，分段测试依旧全红。
+    #[test]
+    fn content_length_skips_whitespace_and_survives_absence() {
+        assert_eq!(
+            content_length(b"POST /x HTTP/1.1\r\nContent-Length: 7"),
+            Some(7),
+            "冒号后的空格必须跳过"
+        );
+        assert_eq!(
+            content_length(b"POST /x HTTP/1.1\r\ncontent-length:\t123"),
+            Some(123),
+            "大小写与制表符都不能拒收"
+        );
+        assert_eq!(content_length(b"GET /x HTTP/1.1\r\nHost: a"), None);
+        assert_eq!(
+            content_length(b"POST /x HTTP/1.1\r\nContent-Length: abc"),
+            None
+        );
+    }
+
+    /// mock 必须把请求**收干净**再回话，否则它自己会吃掉刚写进去的响应。
+    ///
+    /// 机制：服务端只 `read` 一次就拿头一段（header 到了、body 还在路上），写完
+    /// 响应就关连接；随后到达的 body 落在一个已关闭的 socket 上，内核用 RST 代替
+    /// FIN，而 RST 会丢弃客户端**尚未被读走**的接收队列——客户端于是看到
+    /// `cannot read response body … Invalid argument (os error 22)`。loopback 上
+    /// 请求通常一个 segment 就到，所以只有高负载时才偶发。
+    #[test]
+    fn mock_answers_a_request_that_arrives_in_two_segments() {
+        const BODY: &str = r#"{"code":-352,"message":"风控校验失败","ttl":1}"#;
+        let (base, handle) = mock_counting(vec![("/x/vu/web/add/v3", BODY)]);
+        let addr = base
+            .strip_prefix("http://")
+            .expect("base url")
+            .parse::<std::net::SocketAddr>()
+            .expect("addr");
+        let mut sock = std::net::TcpStream::connect(addr).expect("connect");
+        sock.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        let body = r#"{"a":1}"#;
+        sock.write_all(
+            format!(
+                "POST /x/vu/web/add/v3?csrf=secret HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .expect("write headers");
+        sock.flush().expect("flush headers");
+        // 先只给 header，等 mock 读完那一段再补 body——复现真实客户端在负载下的时序。
+        thread::sleep(Duration::from_millis(120));
+        sock.write_all(body.as_bytes()).expect("write body");
+        // 留出 RST 一个来回：不睡这一下，客户端读响应的速度会赢过 RST，这条测试
+        // 就退化成「偶尔红」，证不了任何事。
+        thread::sleep(Duration::from_millis(150));
+
+        let mut got = String::new();
+        sock.read_to_string(&mut got)
+            .expect("分段到达的请求也该拿到响应");
+        let extra = handle.join().expect("mock");
+
+        assert!(got.contains("HTTP/1.1 200 OK"), "状态行没回来：{got}");
+        assert!(got.contains("-352"), "响应体被 RST 吃掉了：{got}");
+        assert_eq!(extra, 0, "mock 不该把这当成第二次请求");
     }
 
     /// 写请求撞风控码**一个重试都不许**。

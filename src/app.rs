@@ -37,6 +37,7 @@ use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
+use crate::wiki::run_wiki;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -522,17 +523,34 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::New { title } => new_article(&options.articles, title),
         Command::Quote {
             text,
+            title,
             source,
             photos,
+            cover,
+            heading,
+            subheading,
         } => {
+            let meta = crate::quote::QuoteMeta {
+                title: title.clone(),
+                heading: heading.clone(),
+                subheading: subheading.clone(),
+                header_image: None,
+            };
             let output = match photos {
-                Some(dir) => crate::quote::generate_quote_with_photos(
+                Some(dir) => crate::quote::generate_quote_with_photos_and_cover(
                     &options.articles,
                     text,
                     source.as_deref(),
                     dir,
+                    cover.as_deref(),
                 )?,
-                None => crate::quote::generate_quote(&options.articles, text, source.as_deref())?,
+                None => crate::quote::generate_quote_with_cover(
+                    &options.articles,
+                    text,
+                    source.as_deref(),
+                    cover.as_deref(),
+                    &meta,
+                )?,
             };
             let shown = crate::human_path::display_path(&options.articles, &output.path);
             let mut message = format!(
@@ -549,6 +567,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 message.push_str(&format!(
                     "\n  {} 张照片，按年月分组，只记录可确认的事实",
                     output.photos
+                ));
+            }
+            if let Some(path) = &output.cover {
+                message.push_str(&format!(
+                    "\n  封面：{}（1175×500，push 会自动当草稿缩略图）",
+                    crate::human_path::display_path(&options.articles, path)
+                ));
+            }
+            if let Some(path) = &output.header_image {
+                message.push_str(&format!(
+                    "\n  题头图：{}（480×480，排在书名上方）",
+                    crate::human_path::display_path(&options.articles, path)
                 ));
             }
             if !output.skipped.is_empty() {
@@ -612,6 +642,13 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Wiki(command) => {
+            let repo_root = std::env::current_dir().map_err(|source| AppError::Io {
+                path: std::path::PathBuf::from("."),
+                source,
+            })?;
+            run_wiki(command, &repo_root)
+        }
         Command::Bili(command) => run_bili(command),
         Command::PhotoArticle {
             srcs,
@@ -762,6 +799,54 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 } else {
                     Ok(xhs_report_text(&report))
                 }
+            }
+        }
+        Command::XhsAnalyze {
+            limit,
+            headed,
+            temporary_profile,
+        } => {
+            let opts = crate::xhs_analyze::AnalyzeOptions {
+                limit: *limit,
+                headed: *headed,
+                temporary_profile: *temporary_profile,
+            };
+            let report = crate::xhs_analyze::run_xhs_analyze(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_analyze::report_text(&report))
+            }
+        }
+        Command::XhsKeywords {
+            seed,
+            depth,
+            headless,
+        } => {
+            let opts = crate::xhs_keywords::KeywordsOptions {
+                seed: seed.clone(),
+                depth: *depth,
+                headless: *headless,
+                // --json 时不往 stdout 打进度，否则结构化输出会被污染。
+                quiet: options.json,
+            };
+            let report = crate::xhs_keywords::run_xhs_keywords(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_keywords::report_text(&report))
             }
         }
         Command::Capabilities => {

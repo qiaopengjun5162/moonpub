@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 恢复登录态时把瞬时 `/login` 判成「未登录」：等状态，不等域名
+
+**现象：** 2026-12-13 真实账号上，`moonpub xhs-publish /tmp --probe` 与新加的 `moonpub xhs-analyze` 都报「小红书登录态不可用」，而 `~/.config/moonpub/xhs-session.json` 里的 16 条 cookie 明明没过期（`web_session` 有效到 2027）。用户视角是「昨天还能发，今天什么都没改就说我没登录」——照提示重新扫码，扫完还是同一份 cookie，等于白扫。
+
+**根因：** `src/xhs.rs::restore_session` 恢复 cookie 后用 `cdp::wait_url_with(page, "creator.xiaohongshu.com", 8)` 等页面就绪，判据是「URL 含这个域名」。而真实 profile 下恢复登录态的 URL 序列是 `chrome://new-tab-page/` → `https://creator.xiaohongshu.com/login` → `https://creator.xiaohongshu.com/new/home`：`/login` 也含这个域名，轮询刚好抓到那一瞬间就返回，「URL 命中」被当成了「已登录」，实际判反。**根因不是 cookie 失效，是把「URL 匹配」当成了「状态匹配」**——登录态是一个状态（URL 不含 `/login`），不是一个域名前缀。
+
+**修复：** `restore_session` 改用同一模块里已有的 `wait_logged_in(page, 8)`（轮询到 `xhs_logged_in(&url)` 为真，即 URL 不含 `/login`；超时返回空串再判），并在函数里写下 URL 序列与后果的注释。修完同一台机器、同一份 cookie：`xhs-analyze --limit 20` 读到 20 篇真实笔记（跨 2 页，账号笔记总数 1057），`xhs-publish /tmp --probe --json` 回到 `logged_in: true`（`ready:false` 是已知现象：发布页默认停在视频 tab，缺标题/正文）。
+
+**防复发：** 判定登录态只能等「已登录」这个状态，不许用「URL 含某域名 / 某路径」的轮询——中间态永远可能经过目标域名。已写进 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的「小红书账号诊断」节与 `src/xhs.rs` 的行内注释。**本条无机器守卫**：`restore_session` 需要真实浏览器与真实 profile，单测覆盖不到，只能靠 review 加真实二进制复验；任何改动 `ensure_login` / `restore_session` / `wait_logged_in` 的提交都必须附一次真实账号的 `--probe` 结果。
+
+**证据：** 2026-12-13 本机实测（`~/.config/moonpub/` 下真实登录态；排查时 `ps` 无进程占用 profile，只有一个失效的残留 `SingletonLock`）。定位用的临时探针（完全模拟 `open_browser`：复用首个已有页面 + stealth）抓到上述三段 URL 序列后即删除，未留在仓库里——所以「URL 序列」这条证据只存在于当时的输出，可复现的方式是同一台机器再跑一次 `moonpub xhs-publish --probe --headed`；修复前后两次真实二进制输出如上。
+
 ### 本地 mock 服务端「写完就关」是随机 flake：close 时接收队列里还有未读字节
 
 **现象：** `bili::client::tests::write_requests_are_never_retried_on_a_risk_code` 在同一棵树、同一 shell 里十次挂一次，报错两种：`ureq` 侧 `failed to read exact buffer length from stream: Os { code: 22, kind: InvalidInput }`，或 `expect("HTTP 200 就该回 body")` 直接失败。这条测试是登记在册的守卫（`invariants.toml` id=23），十次挂一次就等于 CI 随机红。
@@ -402,6 +414,22 @@ fn classify_url(url: &str) -> SourceKind { WeChat | Twitter | Unsupported }
 **验证：** 全量 `cargo nextest run --all-features` 1221 passed；`cargo fmt --check` / `cargo clippy -D warnings` 干净。受控变异：把 cookie 入口的 `.md` 校验 guard 改成恒假，失败路径测试当场红（报 `NoDraftJson` 而非 `InvalidArticlePath`），恢复即绿——证明测试不是恒真。
 
 **证据：** `src/provenance.rs`、`src/publish.rs`（`configure_closing_line`）、`src/push.rs`、`src/push_browser.rs`；CI mutants run 46411396423（16 存活的完整清单）。
+
+### 变异测试报的「存活」可能是门禁自己的假阴性：没重编译的 job 拿旧二进制跑测试
+
+**现象：** 2026-12-13 给 radar 抓取补门禁时，同一份源码两次跑出互相矛盾的结论。第一轮（`cargo mutants` 默认 copy 模式 + `--jobs 4`，外面导出了共享 `CARGO_TARGET_DIR`）把 `default_search_url` 的整函数替换记成存活，可它的单测 `default_search_url_maps_list_platforms` 断言的正是三个精确 URL；同一轮还报 `delete match arm "quot"` 存活，而 `decode_entities_handles_numeric_refs_without_double_decoding` 里的 `&quot;a&quot;` 断言恰好钉住它。改成 `--jobs 1` 重跑，这两条都变成抓住。**结论错了的不是测试，是门禁自己。**
+
+**根因：** 变异根本没被编进二进制，测试跑的是别的 job 留下的旧产物。copy 模式给每个变异体 reflink 一份源码树（`mutants.out/debug.log`：`Copied source tree ... reflink_used=true temp_dir=...cargo-mutants-*.tmp`），但若外面设了 `CARGO_TARGET_DIR`，所有 job 的产物写进同一个目录：4 路并行时 job A 刚产出的 `moonpub` 产物比 job B 刚被改写的源文件更新，cargo 按 mtime 判 fresh，直接跳过重编译。判据在每个变异体自己的日志里，肉眼可查：被误记的那条 `mutants.out/log/src__radar__scrape.rs_line_47_col_5.log` 构建段里**没有 `Compiling moonpub`**，只重放了上一轮的旧警告（指向 `src/radar/scrape.rs:62:19` 的 `Fetched is never constructed`，而当时那份源码里该结构体在 87 行且真的被构造）；同一轮被正确抓住的那条（379:9）第 29 行就是 `Compiling moonpub v0.4.46 (/private/.../cargo-mutants-wt-mutants-YGc91U.tmp)`。那一轮 54 个日志只有 15 个真的重编译，剩下 39 个结论（含 12 条「存活」里的 8 条）是拿旧二进制测出来的。
+
+第二个独立根因是**孤儿进程**：上一轮 `nohup cargo mutants --in-place` 在宿主终端被回收后没死（`ps -o ppid` 显示 PPID=1，又自己跑了 25 分钟），它持续把「HEAD + 变异」写回工作树。表现是：我把新测试 `cp` 进那棵树、`cargo nextest run radar::scrape` 29 条全绿，一分钟后 `cargo clippy` 却在同一文件上报 `find_open_tag` 三个参数未使用——文件已被换成 `fn find_open_tag(...) { Some(1) /* ~ changed by cargo-mutants ~ */ }`。`--in-place` 跑着的时候，那棵树不属于你，期间的任何编辑与验证结论都不成立。
+
+**修复：** 孤儿用 `kill -TERM` 停掉（cargo-mutants 收到信号本会还原工作树，但这次没还原干净，仍以 `git checkout -- src/radar/scrape.rs` 收口），换一棵干净的树重跑。跑法定成：独立 worktree + 独立 `CARGO_TARGET_DIR` + `--jobs 1`。`scripts/mutants.sh` 现在在检测到外部 `CARGO_TARGET_DIR` 时把 `JOBS` 强制降到 1 并打印原因——假阴性不该依赖使用者记得这条。
+
+**防复发：** 八条机械动作。①看到 MISSED 先判可信度再补测试：`mutants.out/log/<那个变异体>.log` 里必须出现 `Compiling <crate>`，没有就说明变异没编进去，这条 MISSED 不作数。②开跑前 `pgrep -fl cargo-mutants` 确认没有上一轮遗留（`pkill -f "cargo mutants"` 打不中，真实进程名是 `cargo-mutants`，中间是连字符）。③长任务要么用自己的进程组启动并记下 pid，要么每轮结束确认没有遗留：托管终端复用会打断上一个后台任务（cargo-mutants 报 `ERROR interrupted phase=Test`），`nohup` 起的又可能变成 PPID=1 的孤儿继续改树。另外 `--in-place` 与 `--jobs` 互斥（`error: the argument '--jobs <JOBS>' cannot be used with '--in-place'`），「串行 + 隔离」只能二选一：`--in-place` 独占工作树，或 copy 模式 + `--jobs 1` + 独占 target dir。④Timeout 要分清是「机器慢」还是「变异造成死循环」：串行重跑仍然超时，且日志里是 `has been running for over 60 seconds` + SIGTERM，那就是死循环——扫描循环必须自己保证前进（这里给 `extract_from_feed` 加了 `from = (block_end + close.len()).max(from + 1).min(raw.len())`），否则「整函数替换」型变异体只会红在超时里，断言永远抓不到它。守卫自身会带来一条等价变异（`from + 1` → `from * 1`，真实输入下 `block_end + close.len()` 恒大于 `from + 1`，`max` 永远选不到守卫那一侧），按 2026-11-30 那条的口径写进 `exclude_re` 并写明为什么等价，别顺手把整条排除掉。⑤ 但 `Timeout` 不等于「没抓住」：`src/radar/scrape.rs:331:29: replace + with - in extract_from_html` 那一轮的日志里已经有 6 条 `FAIL [`（短输入当场 `attempt to subtract with overflow`），只因还有一条测试振荡到 SIGTERM，整条就被记成 Timeout。先读那条自己的日志再动手：有 FAILED 就说明断言已经在工作，要修的是「为什么会有测试能挂死」，不是「再补一条测试」。⑥ 加「前进守卫」要先问它会不会把已经能抓住的变异变成等价。同样是扫描循环，`extract_from_feed` 加守卫是净收益（前进量算错会连带把内容切片算错，断言看得见）；而 `extract_from_html` 的 `pos = abs_start + 1` 加 `.max(pos + 1)` 恰好相反：振荡被修好后每轮算出的 `abs_start` 仍然正确，重复标题又被 dedup 吞掉，变异体从「6 条测试红」退化成「只是慢一点」，本来能报的信号反而没了。这种地方该消灭的是「手算游标」本身：`for (abs_start, _) in text.match_indices(tag)` 把前进保证交给标准库（三个 needle 都是 3 字节，同一个 needle 不可能在上一次命中的 +1 / +2 处重新开始，所以「跳过整个 needle」与「只进 1 字节」取到的下标集合完全相同）；同理 `floor_char_boundary` 从 `while` 改成 `for _ in 0..3`（UTF-8 一个码点最多 4 字节，往回最多退 3 步），「不前进的改法」就从死循环变成返回错值。⑦ 写 `exclude_re` 有两条必做的核对：一是它**是正则**——`replace [<] with [<=]` 里的 `[<=]` 是字符类（只匹配一个字符），裸写的 `replace + with *` 里 `+` / `*` 是量词，两条都永远匹配不上且不报错，所以写完要用 `cargo mutants --list` 数条数确认真的变少（本轮 153 → 144，九条全中才算），含 `|` 的用 TOML 单引号字串再转义；二是「等价」的理由靠的是**别的代码事实**（wechat arm 与 `_` 兜底同 URL、`<script` 与 `</script>` 第 2 个字节不同、strip 会吃掉前导 `>`、`is_good_title("")` 为假、`floor_char_boundary` 先把端点 clamp 回 `len`），这些事实一变，排除就从「合理」变成静默漏洞，所以要有一条测试专门钉住它们本身，现例是 `radar::scrape::tests::excluded_equivalent_mutants_keep_their_premises`——它不断言任何变异体，只断言「为什么这两处等价」的那五个事实还成立。 ⑧ 坐标漂移是**静默**的，而且「人工读源码行号」也会读错：`exclude_re` 按 `file:line:col` 匹配，上方插行后规则不再命中，而 cargo-mutants 不报「某条 exclude 谁都没匹配上」，于是等价变异体重新变成存活项，看起来像「测试退化了」。更阴的是 `delete match arm` 记的是 **pattern 所在行**，不是 arm body 那行——2026-12-13 我逐行读源码判定「`73:9` 那条没漂」，实际漂成了 `72:9`（同一个 arm，body 在 73 行），把失配数从 9 报成 7。判据只有一个：改过 `src/**` 的 PR 合并后，重钉前后各跑一次 `cargo mutants --list --file <f>`，两份列表的 `diff` 应当**只少掉重钉那几条、不多不少**（本轮 232 → 223，正好 9 条），少一条都不算过。别用裸 `--module`：`cargo mutants --list --module radar/scrape` 不是合法组合，它只打 Usage 错误（2026-12-13 实测 cargo-mutants 27.1.0：报 `error: unexpected argument '--module' found`、自身 exit=1、stdout 为空；真正危险的是接管道之后——`… 2>/dev/null | wc -l` 拿到 0 且**管道退出码是 0**，`… | grep -c '^src/'` 拿到 0，于是「0 条」看起来像「全部已排除」），据此得到的「无漂移」结论无效。要按模块列必须走 `./scripts/mutants.sh --list --module <m>`（脚本把 `--module` 展开成 `--file`）。
+
+**边界：** 这条只说明「并行 + 共享 target 的 MISSED 不可信」，不说明串行就绝对正确——串行时若工作树被别的进程改写，结论同样作废，所以判据始终是「日志里有没有 `Compiling`」加「跑之前有没有遗留进程」。它不负责解释 2026-11-30 那批「16 个存活」到底有多少是真的——那一轮的 job 配置没有留档，所以它的结论只能当成「当时那台机器上看到的结果」，不能当成跨轮可比的基线（要可比，就得把 `--jobs` 与 target dir 一起记进报告）。
+
+**证据：** `mutants.out/log/src__radar__scrape.rs_line_47_col_5.log` 与 `..._line_379_col_9.log` 的对照（同一轮、同一种 job 配置，只差一个 `Compiling` 行）；`grep -l "Compiling moonpub" log/*.log | wc -l` = 15 / 54；`scripts/mutants.sh` 的 `CARGO_TARGET_DIR` 检测；新增测试见 `src/radar/scrape.rs` 的 `scrape_radar_*` / `decode_entities_resolves_every_named_entity` / `decode_entities_leaves_malformed_numeric_refs_literal` / `split_curl_status_needs_a_bare_three_digit_tail` / `looks_like_feed_accepts_each_marker_on_its_own`。串行重跑那一轮报的 6 个存活 + 2 个超时对应 `extract_from_feed_survives_an_item_without_a_title` / `extract_from_feed_skips_a_tag_prefix_that_is_not_an_item` / `looks_like_date_stops_at_twelve_chars` 三条测试与 `extract_from_feed` 的前进守卫，两条等价变异记在 `.cargo/mutants.toml` 的 `exclude_re`。紧接着的第二轮（同一跑法，改动行撑到 159 个变异体）报 **16 存活 + 4 超时**，而 `grep -l "Compiling moonpub" log/*.log | wc -l` = **160 / 160** —— 这一轮的存活是真结论。逐条处置后：`exclude_re` 从 2 条涨到 9 条，`radar::scrape` 的测试从 32 涨到 37（新增 `default_search_url_pins_every_registered_platform` / `is_good_title_counts_visible_chars_on_both_sides_of_the_minimum` / `strip_html_tags_drops_tags_and_keeps_the_text_between_them` / `floor_char_boundary_walks_back_without_overshooting_start` / `excluded_equivalent_mutants_keep_their_premises`），`extract_from_html` 改 `match_indices`、`floor_char_boundary` 改有界循环。第三轮定向复跑：144 个变异体 / 37 分钟 = **139 抓住 / 0 存活 / 0 超时 / 5 无法变异**，145 份日志全含 `Compiling moonpub`，`./scripts/mutants.sh` 退出码 0。三轮的逐条对位表见 `writing/operations/2026-12-13-12个热点站实测与radar接入.md`。
 
 ### 「我这能跑」不等于「部署机能跑」：SVG 里的文字在 Linux 上是整段消失的
 
@@ -966,6 +994,16 @@ next: moonpub render /private/tmp/pathtest/Articles/drafts/测试文章.md
 **防复发：** 判据是「CHANGELOG 增量几十上百行」，不是「版本号跳了」——后者在正常发版时也会发生。更重要的通用教训：**给 CI job 加 `if:` 之前，先确认这个 job 里所有步骤是不是同一件事的两半**。release-please / release-drafter 这类 action 把「建 release」和「算下一个 PR」打包在一起，按 commit message 跳过整个 job 会一起跳掉。验证不能只看「下一次普通提交仍触发」，必须**完整走一遍发版流程**——跳过分支恰恰只在发版那次生效。
 
 **证据：** `#238` 的 CHANGELOG diff `+102`（正常 +7）；加 `if:` 后合并 `#239`（v0.4.23）那次 run `44551734102` 结论是 `skipped`，`v0.4.23` draft 始终未出现；revert 后恢复。
+
+**第二层（2026-12-13 补）：这个假 PR 会自愈，而且能自愈成一条必须被合的真 PR。** v0.4.48 合并发版 PR 后开出的 #342 就是本节的典型：CHANGELOG diff **262 行**，抽出的 `3d73291` / `2b8086f` / `64090c9` 经 CHANGELOG 交叉验证分别已在 0.4.13/0.4.15、0.4.46、0.4.33 发过——按原判据应当「关掉不合」。但本轮之后还往 main 推了一个 evidence 重录 PR，release-please 以已存在的 `v0.4.48` tag 为锚点重算了**同一个 PR**：head `8d34a858` → `880353b9`，diff 掉到 **68 行**，只剩本次该发的三条，变成一个合法发版 PR（已合并为 v0.4.49）。后果不是「多关一个空 PR」而是**少发一个版本**——把「关掉不合」当无条件处置就会撞上。
+
+**修正后的处置：先重测，再决定关不关。** 如果你本轮不再往 main 推任何东西，「关掉」仍然正确；只要后面还要合 PR（evidence 重录、文档归档都算），推完之后必须重新量一次 diff 行数和 SHA 归属再判。
+
+**第三层（2026-12-13 补）：窗口可以被压成 0，不是只能忍。** 根因是「tag 比下一次 push 晚到」，而默认流程里 tag 要等人工 publish 草稿才生成，天然有分钟级间隔。改用本地推 tag 的发版路线后，v0.4.49 把 `gh pr merge 342 --squash` 与 `git push origin v0.4.49` 写进了同一条命令，之后 `gh pr list --state open` 为空——假 PR 一次都没出现。这只是把窗口压掉，**没有换发版模型**，所以不算上面「修复」段说的根治；一旦合并与推 tag 被拆开（比如中间先去做别的），这个陷阱会回来。
+
+**防复发（补）：** ① 判据本身会过期：得手的「假 PR」结论只在那一刻成立，本轮还会往 main 推东西就必须重测；② 做 SHA 交叉验证时参照系写 `origin/main`，本地 `main` 落后一个发版提交时，查本版新加的条目会得空结果，差点误判成「这提交不在 changelog 里」；③ 功能 PR 用 merge 而非 squash 合并时，release-please 会把同一条变更列两次（v0.4.49 的 `**ai:**` 同时指向 merge commit `8aad46a` 与分支内提交 `1629505`），抽 SHA 时要避开这种重复对；④ 合并发版 PR 后，推 tag 与合并尽量放在同一条命令里。
+
+**证据（补）：** #342 diff 262 → 68 行（head `8d34a858` → `880353b9`），合并为 main `39384c1`；`v0.4.49` tag 与 merge 在同一条命令内推送，`gh pr list --state open` 结果为空；`v0.4.49` 的 CHANGELOG 里 `**ai:** 草稿提示先判断再动笔` 出现两行（`8aad46a` 两个父 / `1629505` 一个父）。逐轮命令与 run 号见 `docs/RELEASE_CHECKLIST.md`「陷阱」节与「发布后回归」历史记录。
 
 **证据：** `.release-please-config.json`；PR #139 / #140 / #141（均已关闭或合并）；release-please run `40867017954` conclusion=success 且 `gh pr list --state open` 为空；v0.4.6 release：`https://github.com/qiaopengjun5162/moonpub/releases/tag/v0.4.6`。
 
@@ -2212,6 +2250,304 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 钩子报「文件被改过」时，先看它改了什么再决定还原还是接受 —— 自动改写可能把一个真实接口的参数名改成错值，而这种错误不会有任何测试变红（`on` 一样能发出请求，只是参数名错了）。两三个字母的短标识符与故意拼错的测试输入是这类钩子的高危区。
 
+## 2026-12-13 忽略规则只认原名，改名备份全漏：面板上 549 个「未提交」其实是机器产物
+
+**现象：** IDE 源代码管理面板显示 549 个变更，看着像一大批活没提交。同一片工作区 `git status --porcelain` 只有 25 条（16 改 + 9 未跟踪）——两个数差了 20 倍。
+
+**根因：** 三层叠在一起。① **口径不同**：面板按展开后的文件计数（等价 `git status --porcelain -uall`），未跟踪目录会被摊平成每个文件；`git status --porcelain` 一行只算一个目录。② **规则只认原名**：`.gitignore` 写的是 `/mutants.out/`，而排查变异测试时会把它改名留档（`mutants.out.old/`、`mutants.out.copy_risk-backup/`），改名那份完全逃过规则，实测 202 个产物文件全被当成待办。③ **IDE 缓存从未登记**：`.qoder/repowiki/` 266 个生成文件不在任何规则里。顺带还有个隐私边界：`.env.tmp` 对 `git add .` 是可见的（只写了 `.env`）。
+
+**修复：** PR #333（`11678b9`）补三条：`/mutants.out/` → `/mutants.out*/`、`/.qoder/*` 加 `!/.qoder/rules/` 与 `!/.qoder/commands/`、新增 `.env.tmp`。`.qoder` 那条不能偷懒写成 `/.qoder/`：git 不会进入被忽略的目录，父目录一封，将来提交的项目级 rules / commands 会被静默吞掉——所以用 `/*` 再逐条 re-include。
+
+**防复发：** 写忽略规则时先问一句「这个名字下面会不会有改名变体」，有就写通配前缀而不是字面目录名。改完必须在一次性 `git init` 仓库里对**每种形状各摆一个文件**，用 `git check-ignore -q <path>` 逐条判「该拦的拦住、不该拦的还看得见」——只看 `git status` 数字变小不算验证，反向用例（`rules/`、`commands/`、`.env.example` 仍可见）才是那条 `/*` 写法的唯一证据。
+
+**证据：** 2026-12-13 实测归类：`.qoder` 266 + `mutants.out.copy_risk-backup` 137 + `mutants.out.old` 65 + `writing` 60 + 其余 20 = 548。自测表：`repowiki/zh/a.md` IGNORED、`mutants.out.old/log/1.log` IGNORED、`mutants.out.copy_risk-backup/diff/2.txt` IGNORED、`.env.tmp` IGNORED，而 `.qoder/rules/project.md` / `.qoder/commands/x.md` / `.env.example` 保持 VISIBLE。**自测第一次是错的**：`cp ../../.gitignore .` 从测试树相对取到了主工作区的旧规则，于是 `mutants.out.old/` 报 VISIBLE——那轮测的是 bug 本身而不是修复，换成改后的文件重跑才得到上表。**另有一条必须说清的边界**：规则落在 main，主工作区仍显示 548，因为它在 `codex/bili-image-post-metadata` 分支上、那份 `.gitignore` 还是旧的；忽略规则只对取到它的树生效。
+
+**可迁移的部分：** 「有多少个未提交变更」不是一个可比较的数字，先问它是按路径还是按展开文件；面板把机器产物算成待办时，先按顶层目录 `| cut -d/ -f1 | uniq -c` 归一遍类，再判断有没有真活——这一步花 10 秒，能省掉一次「以为欠了几百个提交」的返工。同理，改名留档是排查现场的自然动作，忽略规则要按前缀写，不然每留一份档就多冒出一批幽灵文件。适用边界：任何有「改名备份」习惯且 IDE 会往工作区写缓存的仓库。
+
+## 2026-12-13 提示里写着 `theme: letter`：AI 草稿会把用户否决过的暖黄底带进文章
+
+**现象：** 读 AI 草稿链路时发现 `src/ai_workflow.rs` 的飞书秒记分支让 AI 在 frontmatter 里优先写 `theme: letter`，而 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 第 43 行写的是 `theme: mist`（`letter` 属禁用黄色系），`docs/USER_GUIDE.md:217` 与 `README_zh.md:586` 也都是 `mist`。代码与红线、文档三方不一致，且没有任何测试会红——提示是字符串，不经过任何主题校验。
+
+**根因：** 2026-11-29 那轮把「禁用黄色」从散文收拢成一份判据（`src/theme.rs::YELLOWISH_THEMES`）时，数的是数得出来的消费者：安装向导、`layout-recipes` 的推荐位与文档可抄示例、`cover` / `ship` 的隐式回退提示，并把 `README_zh` / `USER_GUIDE` / `AGENTS` 里教用户用被禁主题的活文档一并改掉——**漏了代码里的 AI 提示字符串**。那句 `theme: letter` 是 2026-07-06 接入口述随记配方时写进去的（`PROGRESS.md` 当天的条目有记），它既不经过 `Theme::is_known_name`，也不经过任何配色判断，AI 照抄就落进草稿，用户拿到的是一篇暖黄底的文章，而工具全程不报错。
+
+**修复：** 提示改成 `theme: mist`，并新增守卫 `feishu_hint_never_guides_a_yellowish_theme`：扫提示里所有 `theme: <名>`，判据从 `theme::YELLOWISH_THEMES` 取（不另抄第二份清单），并断言至少命中一个主题名，避免守卫退化成恒真。同一轮把「动笔前判断」提示段（`src/ai_brief.rs::PRE_WRITE_BRIEF`）接进 `write` / `draft-from-inbox`，那段提示显式写着「不要替用户决定 theme / cover_style / cover」。
+
+**防复发：** 红线加一条：提示里若要出现主题名，判据一律从 `YELLOWISH_THEMES` 派生；`AGENTS.md` 的配色红线段从「三个消费者」改成四个，把两条 AI 提示守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`）列进去；`invariants.toml` 登记 id=54。
+
+**证据：** 2026-12-13 在 worktree `target/wt-brief`（分支 `feat/ai-style-brief`，基于 `origin/main` `008725c`）实测：全仓 `grep -rn "theme: letter"` 只命中 `src/ai_workflow.rs` 那一处及其测试断言（改后只剩断言里的负向检查与注释），其余 `docs/USER_GUIDE.md:217` / `README_zh.md:586` / `src/quote.rs` / `src/memoir.rs` / `src/photo_article.rs` 都是 `mist`；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` exit 0。
+
+**可迁移的部分：** 「判据收拢成一份常量」只收拢了当时数得出来的消费者；第四个消费者（这里是 AI 提示文本）如果没被一起登记，就会安静地绕过整条红线——因为它根本不经过那个常量的判断。给字符串型配置 / 提示做清理时，先问「这份清单还有谁在读」，别只数已经改过的那几处；同理，只改文档不改代码里的同款字符串，等于把同一条红线留了一个不报错的洞。
+
+## 2026-12-13 发版闸只问「合不合规」，不问「有没有内容」：净新增 0 的幻影发版 PR
+
+**现象：** v0.4.50 发完 98 秒，release-please 又开了一个 `chore(main): release 0.4.51`（#349）。它只改 5 个版本元数据文件、CI 全绿、`scripts/release-pr-check.sh` 当时四道判定（纯版本 PR / 证据新鲜 / CI 真跑过 / 必绿检查齐）全部放行——但它的 CHANGELOG 新增段有 189 条 bullet、184 个去重 commit，逐个 `git merge-base --is-ancestor <sha> v0.4.50` 全部为真：**这个版本净新增 0 条内容**，合下去就是发一个空版本外加把已发布历史重列一遍。同一形状 2026-12-11 在 #342 上出现过一次，当时靠人工识别 + 等它自愈过去，没留下任何机器判据，于是两次发版之内原样复现。
+
+**根因：** 两层，都有 run 日志原文。
+
+① **release-please 自己的锚点在同一次 run 里丢了**。run `49075689389`（06:15:12Z 起，由 #346 的合并提交点火）先建 release/tag（`created_at=06:15:23Z`，当时仍是 draft，06:26:51Z 才 publish），84 秒后接着算下一个发版 PR，日志里两个锚点来源同时落空：
+
+```
+✔ No latest release found for path: ., component: , but a previous version (0.4.50) was specified in the manifest.
+⚠ No latest release pull request found.
+✔ Considering: 446 commits
+```
+
+manifest 明明写着 0.4.50，但它查的是「latest release」——刚建的那条还是草稿、不算 latest；「latest release pull request」也没有（上一版是 squash 合并，PR 已关）。两条都落空后它退回配置里的 `bootstrap-sha`（`88007ace`，2026-10-29 之前）整部重算。实测对照：`git log --no-merges 88007ace..v0.4.50` 里 user-facing 类型（`feat|fix|perf|refactor|revert`）共 179 条，**全部**是 #349 那 184 个 sha 的子集（差集 0），段里最早一条是 2026-10-29 的 `fix(push):`——「回退到 bootstrap」不是推测，是集合算出来的。
+
+② **我们的闸只看形式，不看内容**。一个空 PR 在「只改元数据吗 / CI 绿吗 / 必绿齐吗 / 证据新鲜吗」四条上都是满分——**形式判据对「这个版本到底有没有新东西」是恒真的**。这是本轮真正的失误：#342 那次已经知道 release-please 会犯这个毛病，处置却是「人工盯一次」，没把它变成判据。
+
+还有一条本轮顺带纠正的**错误结论**：上一条记录写着「往 main 推提交后 release-please 会以 tag 为锚点重算同一个 PR（#342 即此路径）」。run `49078338749`（06:46:25Z，head=833bf7c，即 #350 那个 `docs(progress):` 提交落地后）证明这个自愈**不会自动来**：
+
+```
+✔ Considering: 1 commits
+⚠ No user facing commits found since 2d0f068c369e710805f40b125fa181fb01d26f0a - skipping
+```
+
+它锚点找对了（`2d0f068` = v0.4.50），但因为 `.release-please-config.json` 把 `docs` / `chore` / `test` / `ci` / `style` / `build` 全设成 `hidden`，这类提交不算 user-facing，于是直接 skip，#349 的 head 一直停在旧基线。要触发重算，必须往 main 上落一个 `feat`/`fix`/`perf`/`refactor`/`revert` 类型的提交——所以本轮这个门禁修复本身就以 `fix(gates):` 提交，既是修复也是重算的点火。
+
+**修复：** `scripts/release-pr-check.sh` 加 1c，三条纯 git 判据，任一命中 exit 4、缺本地数据 exit 3 而不是跳过：
+
+- **幻影**：上一个 tag 之后 main 上只有 release-please 自己的 `chore(...): release` 提交；
+- **落后**：live base tip 不是 PR head 的祖先（合进去会漏掉刚合入的工作，这正是 #349 今天的状态）；
+- **重列**：新版本段里引用的 sha 是上一个 tag 的祖先（changelog 在把旧活当新活卖）。
+
+判据读 `git show <head>:CHANGELOG.md` 里新版本那一段，不读 PR 的 diff（`gh` 报的 `.base.sha` 在 PR 创建后就冻结了，实测 #349 在 main 已推进到 833bf7c 之后仍返回 2d0f068），也**不要求段非空**——隐藏类型的新版本段本来就可以一条 bullet 都没有，拿「段里有没有条目」当判据会误伤。同时补 `.gitignore` 一条 `/.moonpub/trends.jsonl`，并把 smoke 的 `--config` 纪律在 `docs/RELEASE_CHECKLIST.md` 里写清「只读命令也算」。
+
+**防复发：**
+
+- 闸自带负向证明：`./scripts/release-pr-check.sh --selftest` 用一次性合成仓库跑 5 个场景（幻影→4、落后→4、重列→4、正常→0、sha 取不到→3），和 `check-gates.sh` / `check-invariants.sh` 同一个规矩——**没见过自己变红的门禁只是一个猜测**。合成仓库里发版提交必须建在 detached HEAD 上，否则它落在 main 上，测的就不是「PR head 分叉」这个形状了。
+- `docs/RELEASE_CHECKLIST.md` 同步退出码（新增 `4`）与处置口径：**往 main 落一个 user-facing 提交让 release-please 重算**，不要手改发版 PR 的 CHANGELOG（改了下一轮 run 照样覆盖，还会掩盖锚点问题）。
+- 泛化一条：**凡是「形式全绿但内容可能为空」的自动化产物，判据里必须有一条直接问内容**。CI 绿、只改元数据、按钮可点，三者叠加能骗过一道又一道闸，因为它们问的都是包装而不是货。
+
+**证据：** 2026-12-13 实测。合成仓库：`--selftest` 五条全过且**原因行各不相同**（临时去掉 `expect` 的输出重定向逐条核对，确认不是同一个 fallback 在假装成功）；真实 PR：`./scripts/release-pr-check.sh --pr 349` 在「只改版本元数据 ✓」「FRESH: 1747 测试 / 82.12%」之后报 `content: 发版 PR 落后于 main（833bf7c 不是 7439bdc 的祖先）`、exit 4，并且是在批准任何 CI run 之前就拦下。锚点集合：`88007ace..v0.4.50` 的 179 条 user-facing 提交 ⊆ #349 的 184 个 sha。tag 完整性复核：远程 `v0.4.50` 是带注释 tag 对象 `3f2c7b41`，`v0.4.50^{commit}` = `2d0f068`（release 提交），release `published_at=06:26:51Z`。
+
+**可迁移的部分：** 「它上次也这样，等等就好」不是一个处置方案——那是一句关于某个第三方系统行为的假设，而假设可以用一行 run 日志证伪（本轮就证伪了自己写的自愈结论）。凡是依赖外部自动化的自愈路径，要么找到它的判定日志确认触发条件，要么在本地把它需要的那个条件做成门禁。同理，一个「已经人工确认过两次」的问题如果第三次还在，那缺的不是注意力，是判据。
+
+## 2026-12-13 冲突的 PR 不会触发 `on: pull_request`：查了一整圈 CI 配置，最后发现它只是 dirty
+
+**现象：** PR #351 创建于 08:13:05Z，到 08:29:50Z force-push 为止**一个 run 都没有**。`gh pr checks 351` → `no checks reported`；`actions/runs?branch=feat/radar-velocity` → `total_count: 0`；`?head_sha=7518cf6` → 0；`commits/7518cf6/check-runs` → 0；PR 的 `statusCheckRollup` 是空数组。同一时段 `fix/release-pr-content-gate`（08:23:55）、`release-please--branches--main--components--moonpub`（08:27:19 / 08:36:07）的 `pull_request` run 都正常跑完——**触发机制本身没坏**。
+
+**走过的弯路（全是排除法，没有一条是正判据）：** `.github/workflows/` 与 main 逐字节一致（`git diff origin/main -- .github/workflows/` 为空）；`actions/permissions` → `{"enabled":true,"allowed_actions":"all"}`；6 个 workflow 全部 `active`；`git ls-remote origin refs/heads/feat/radar-velocity` 的 SHA 与 PR `headRefOid` 一致；PR 不含任何 workflow 文件改动（`gh pr diff 351 --name-only` 12 个文件）；不是 fork（`isCrossRepository: false`，作者是仓库 owner）。这些每一条都“正常”，于是排查在原地打转。
+
+**根因：** `build.yml` 是裸 `on: pull_request`，GitHub 为该事件准备的是 PR 的 **merge ref**（`refs/pull/N/merge`）。#351 自创建起就是 `mergeable: false / dirty`，GitHub 生成不出 merge commit，于是**没有 merge ref，workflow 无从调度**。判据只有这一个，其余都是噪音。
+
+**判据是一组可证伪的对照，不是一句解释：**
+
+| PR | mergeable | `refs/pull/N/merge` | run |
+| --- | --- | --- | --- |
+| #353 | `true` / blocked | `822d6709` 存在 | 创建后 4 秒（08:36:03 → 08:36:07） |
+| #351（修前） | `false` / dirty | **不存在**，只有 head | 零 |
+| #351（rebase 后） | `true` / blocked | `4044edeb` 出现 | 0 → 1 |
+
+最后一行是**预测被证实**：rebase 消掉冲突后 merge ref 立刻生成、run 数从 0 变 1，因果链闭合。
+
+**修复：** rebase 到 `origin/main`（`de9c35c` v0.4.51 + `015e8be` #352）。冲突只有 `PROGRESS.md`，两个提交各撞一次。第二个冲突的解法有据：两 stage 末行逐字节相同（2657 字符），差异只在 ours 多出的 2 行正是 main 新条目，所以取 `ours`——0 冲突标记残留、main 条目在、我的条目在、相对 main 恰好 +2 行。
+
+**防复发：**
+
+- `gh pr checks` 报 `no checks reported` 时，**第一步看 `mergeable` 和 `refs/pull/N/merge` 在不在**，不要先查 workflow 文件 / Actions 权限 / 分支 SHA——本轮这三项全部正常，它们只提供“排除”不提供“定位”。
+- “这个 PR 到底跑没跑”的可靠判据是 `git ls-remote origin 'refs/pull/<N>/*'` 有没有 `merge` 这一行，加上拉最近一页 run 在**客户端**按 `head_branch` 筛。后者不是多余的：本文 2026-11-30 那条补正实测过 `?head_sha=` 对 `pull_request` 事件比对的是**合并提交**而非 run 自己的 `head_sha`（#279 的 run `46356770692` 存在，`?head_sha=` 却返回 0）。本轮若只信 `?head_sha=`，拿到的 0 无法区分“真没有”和“过滤器语义不对”；我是拉了 100 条 `pull_request` run 逐条看 `head_branch` 确认 `feat/radar-velocity` 从未出现，所以这次的 0 是真 0。
+- 那条补正的诊断文案写过“必要时重新 push 一次”。**冲突状态下重新 push 只会得到同一个 dirty 状态、同样不触发**——本轮真正的解是 rebase。推而广之：给“没跑”开的处方要对着根因开，不要对着症状开。
+- 与本文 2026-11-22「CI 全绿，锁文件里却躺着一个已知漏洞」那条是同一类误判的两个方向：那条是“CI 跑过了但结论已过期”，这条是“CI 根本没跑”。两者都说明**“绿”和“跑过”是两个独立事实**，缺一不可。
+
+**证据：** run `49089780849`（head `97ea705`）5 道 checks 全绿——coverage 1m11s / test 1m17s / windows-smoke 2m11s / msrv 22s / secret-scan 9s；`mergeable: true` / `mergeStateStatus: CLEAN`；merge commit `3de37c77`，`merged_at=2026-12-13T09:02:34Z`。rebase 后 `git diff 7518cf6 HEAD -- src/` 为空（src 逐字节未变），所以上一轮的变异测试结论可迁移、不必重跑 39 分钟。
+
+**边界：** 「冲突 PR 没有 merge ref ⇒ `on: pull_request` 不调度」只在本仓库 #351 / #353 这一组对照上验过（外加 rebase 后 0→1 的那次预测），没有做跨仓库验证；别的仓库若给 workflow 加了 `pull_request` 之外的触发条件、或用 merge queue，结论可能不同。
+
+**可迁移的部分：** 排查自动化系统时，“每一项都检查过了、每一项都正常”是最容易骗到自己的状态——排除法能证明“不是它”，永远证明不了“是它”。真正的判据是找一个**同类的、行为不同的对照样本**，用它把假设变成可证伪的预测（“如果根因是缺 merge ref，那么消掉冲突后 merge ref 就会出现、run 数会从 0 变 1”），然后去验。本轮前面查的六项都只是排除，只有 `#351 vs #353` 的 merge ref 对照和最后那次 0→1 是证据。
+
+## 2026-12-13 自己插入的代码会静默打漂别人刚重钉的 `exclude_re` 坐标；顺带纠正一个计数口径
+
+**现象：** 本分支在 `src/radar/scrape.rs` 插入 `youtube_views`（约 +35 行），而 main 上 #348 刚重钉过 9 条 `exclude_re` 坐标，其中 6 条因此失配。**cargo-mutants 对失配不报任何错**——`exclude_re` 不命中只是让本该被排除的变异体重新出现在 `--list` 里，进而在跑测试时被报成“存活”。如果不去核对，会被当成“又有 6 条等价变异体要写进排除表”，方向完全反了。
+
+**根因：** `exclude_re` 钉的是 `file:line:col` 绝对坐标，任何在目标函数之前插入或删除行都会让坐标整体位移；而排除规则是纯正则、不带“这条规则有没有命中过”的反馈。这是一个**静默失效的守卫**：它看起来还在，作用已经没了。
+
+**修复：** 按 `./scripts/mutants.sh --list --module radar` 的真实输出重钉 6 条（`800:15`→`835:15`、`784:55`→`819:55`、`585:18`→`620:18`、`605:48`→`640:48`、`619:60`→`654:60`、`623:28`→`658:28`），注释里引用的 `784:55` / `784:31` 同步改成 `819:55` / `819:31`，头部补一段说明。`taplo fmt --option reorder_keys=true --check` 通过。**这里必须是脚本版**：脚本把 `--module radar` 展开成 `--file src/radar.rs` + `--file src/radar/**/*.rs`（`scripts/mutants.sh` 第 129-138 行），裸 `cargo mutants --list --module …` 根本不是合法组合（见下面补正）。
+
+**两个方向都要验，只验一个方向不够：**
+
+- **排除生效**：6 条**完整排除项**（含变异描述，不只是坐标）在 `--list` 里各出现 0 次。
+- **没有排宽**：同坐标的**兄弟变体**仍在列表里共 9 条（`835:15` 的 `==` / `>`、`819:55` 的 `-`、`620:18` 的 `==` / `>`、`640:48` 的 `-`、`654:60` 的 `/`、`658:28` 的 `==` / `<`）。
+
+只看坐标会误判：重钉后这 6 个坐标在 `--list` 里仍出现 9 次，若把这当成“没排上”就会去改一份本来正确的配置。
+
+**防复发：**
+
+- 任何改动 `src/` 的分支，push 前跑一次 `./scripts/mutants.sh --list --module <m>`，把条数与 base 对比——**凭空多出来的条数就是失配的坐标数**。本轮第二次 rebase 后又核了一次（main 那两个提交没碰 `scrape.rs`，条数不变），这条纪律在本轮救了两次。
+- **计数口径要跟脚本同口径**：`mutants.sh --list` 的输出带 3 行头部（`cargo-mutants 27.1.0` / `范围：src/radar` / `模式：模块`），用 `wc -l` 会多数 3。脚本自己用的是 `grep -c '^src/'`（见 `scripts/mutants.sh` 第 191 行），复核时必须用同一个口径。本轮我一度报过 555 与 561 两个数，差值 6 是对的（头部队数相同），但绝对值各偏大 3——真实是 **552** 与 558。
+- 空结果先证明查询跑通了再采信：本次 `--list` 的非零总量（552 行 `^src/`）就是“查询跑通”的前置断言；如果这个数是 0，那说明参数拼错或范围给错，而不是“全部已被排除”。
+
+**顺带补正本文另一条（并行 + 共享 target 那条的第 ⑧ 点）：** 它写的是「裸 `--module` 只打 Usage 并以 0 退出」。cargo-mutants 27.1.0 实测：报 `error: unexpected argument '--module' found`、**自身 exit=1**、stdout 为空（stderr 共 7 行）。所以「以 0 退出」这句是错的，真正危险的机制在管道后面：`cargo mutants --list --module radar 2>/dev/null | wc -l` 拿到 0 且**管道退出码是 0**，`… | grep -c '^src/'` 拿到 0（管道退出码 1）——两种写法都会让「0 命中」看起来像「全部已排除」。判据因此不能是计数本身，必须先证明查询跑通：同一棵树、同一口径下脚本版给出 552 行 `^src/`。
+
+**边界：** `--list` 只能证明“排除规则命中了它想命中的那一个变异体、且没误伤同坐标的兄弟”，**不证明覆盖充分**——被排除的变异体是否真是等价变异，仍然要靠人读代码判断。本轮没有新增任何 `exclude_re`，13 条存活变异体全部按真实覆盖缺口补了测试。
+
+**证据：** 在干净 worktree（`a426ef6`）上 `./scripts/mutants.sh --list --module radar 2>/dev/null | grep -c '^src/'` = 552（`wc -l` = 555，差 3 是脚本头部）；6 条完整排除项各 0 次、9 条兄弟变体仍在（`835:15` 的 `==` / `>`、`819:55` 的 `-`、`620:18` 的 `==` / `>`、`640:48` 的 `-`、`654:60` 的 `/`、`658:28` 的 `==` / `<`）；`./scripts/mutants.sh` 抓住 97 / 存活 0 / 超时 0 / 无法变异 12（`mutants_exit=0`），测试数 1769 → 1773 passed / 1 skipped。**552 绑定这棵树**：`--list` 列的是当前工作树的源码，同一条命令在另一棵树上得到 418——那棵在 `codex/bili-image-post-metadata` 分支上，`src/radar` 相对 origin/main 落后很多（`velocity.rs` 整个不存在、`scrape.rs` 差 981 行），`.cargo/mutants.toml` 与 `src/radar/scrape.rs` 还带着别的会话的未提交改动。复核计数前先确认分支与工作区。
+
+**复现（2026-12-14，同一批坐标第四次漂）：** 合并 `origin/main`（落后 56 个提交）后，main 那 9 条 `scrape.rs` 排除**一条都没命中**。7 条是纯位移（main 自己加了 `youtube_views` 一批，本分支又在 fetch 链路前面加了 `PlaywrightAttempt` / `CommandRunner`，叠加后 `find_open_tag` / `extract_from_feed` / `extract_from_html` 一律 `+213`、`default_search_url` `+22`），按上面的口径重钉就行：`cargo mutants --list --file src/radar/scrape.rs` 从 260 → 253，7 条完整排除项各 0 命中，同坐标兄弟仍在（`1048:15` 的 `==` / `>`、`871:28` 的 `==` / `<`）。**另外 2 条不是「该重钉」而是「该删」**：它们排除的是 `try_playwright_cli` 的「环境门控」分支，而本分支把这个函数重构成了可注入 runner 的 `try_playwright_cli_with(url, runner) -> PlaywrightAttempt`，函数名与返回类型都不存在了，那两条早已是恒不匹配的死条目。删之前要证明新的 3 个变异体不需要排除：`271:5` 整函数替换成 `Default::default()` 因 `PlaywrightAttempt` 未实现 `Default` 而编译不过（unviable）；`285:8` / `299:8` 两条 `delete !` 用手工注入复现（改源码 → `cargo nextest run --all-features 'radar::scrape'` → 还原），两条都 FAILED，而抓住它们的**不是**那三条 `playwright_*` 命名的测试，是 `a_successful_attempt_names_the_backend_that_served_the_page`——功劳别记错对象。
+
+**这条的新形状是：漂移有两种，在 `--list` 里却长得一模一样。** 坐标漂（改坐标就行）与前提漂（必须删排除并重新实证），都只表现为「凭空多出一条」，只看条数分不开；所以重钉前第一个问题不是「它现在在第几行」，而是「这条排除描述的还是同一件事吗」。附带一条：`excluded_equivalent_mutants_keep_their_premises` 只钉了那 5 个等价事实，不含被删的两条，所以删排除不会让它变红——**「有前提测试」不等于「所有排除项都在测试覆盖内」**，前提变了还是得人去看。
+
+## 2026-12-13 发版闸自己制造了一个死锁：「落后」判据不看提交类型，而清场所需的重录恰好是 hidden 型
+
+**现象：** 同一条命令 `./scripts/release-pr-check.sh --pr 353` 在一小时内给了三种答案。站在 `de9c35c` 上它是 `content: refs/tags/v0.4.51 之后 main 上只有 release-please 自己的提交` + exit 4（幻影，真拦截）；`feat(radar)` 经 `3de37c7` 落 main 后它变 `content: 3 个新提交，段内无重列 ✓` + exit 3（只剩一个被 `action_required` 扣住的 run）；等 #354 / #355 两条 docs PR 合进去，我在 `ffea9c7` 上重跑，它又退回 exit 4，原因行换成 `发版 PR 落后于 main（ffea9c7… 不是 652923a… 的祖先）`。而 #353 当时唯一的其它阻塞是 `evidence.json` STALE（#351 合了 `src/radar/**` 没重录），清除它的唯一手段是一个 `chore(evidence)` 提交——恰好也是 hidden 型，只会把 main 推得更远。
+
+**根因：** 三条判据用了三套不同的「什么叫新东西」。
+
+- 幻影判据数的是 `grep -cvE '^chore\([^)]*\): release '`，即除 release-please 自己的提交外全算，`docs` / `test` / `chore(mutants)` 都算「新工作」；
+- 落后判据完全不看类型，`merge-base --is-ancestor` 失败就红；
+- release-please 的真实语义是第三套：只有 `.release-please-config.json` 的 `changelog-sections` 里**非 `hidden`** 的 type 才会让它重算并移动 PR head，其余类型它锚点找对也只打印 `No user facing commits found … - skipping`。
+
+用一份与上游触发条件不一致的口径去要求上游的产物，得到的就是不可满足条件：只要 main 还在接 docs 提交（这个仓库每天如此），发版 PR 永远落后。上一轮我把「推个提交就会自愈」的错结论改成「必须是 user-facing」，却没发现同一脚本里的落后判据在反着要求它——修了文案没修判据，等于把一个错口径换了个地方放。
+
+**修复：** 三条判据收敛到一份常量，而不是各自内联正则。
+
+- 新增 `RELEASE_VISIBLE_TYPES='feat|fix|perf|refactor|revert'` 与派生的 `RELEASE_VISIBLE_SUBJECT`，额外匹配 `^Revert "`（`git revert` 写的是 `Revert "feat: …"` 而不是 `revert: …`）；方向上宁可多红不可漏放。
+- 落后判据只在 `head..base` 差集里存在 user-facing 提交时才 exit 4，否则打一行「差集全是不进 changelog 的 hidden 提交，不阻塞」继续；因为发版 PR 只改版本元数据（`ALLOWED_FILES` 那道闸已核），合进更新的 main 不会覆盖他人文件。补上 `git cat-file -e "$head_sha^{commit}"` 前置，取不到 head 时 exit 3，避免差集算成空集而把判据变成恒真。
+- 幻影判据改成同一份白名单计数，顺手删掉 `grep -vE '^chore…release '` 这条特例（发版提交本身就是 chore 型）。
+- exit 4 提示语里的类型列表改为从常量渲染，文案与判据不再各写一份。
+
+**防复发：**
+
+- `--selftest` 从 5 场景变 7 个（`4/4/4/0/3/0/4`）：场景 6 守收窄（落后但只差 docs 时必须绿），场景 7 守收窄的代价——它是唯一能隔离幻影判据的形状（PR head 建在 docs 提交之前、新版本段零 bullet），因为那里落后判据已收窄、重列判据因段空而抓不到。两个方向各自做过单点变异验证：去掉收窄只打红场景 6，把幻影计数条件改成恒假只打红场景 7。
+- 白名单与 config 同源由 selftest 反向对账兜住：awk 抽 `changelog-sections` 里非 `hidden` 的 type 与常量比，不等就计 failure。第一版就抓到一次误报——`extra-files` 里的 `{ "type": "generic" }` 被当成 changelog 条目，改成只认同行含 `"section"` 的行；若将来 config 改成每键一行的排版，解析会得空集从而报红，失败方向是保守的。
+- 泛化一条：**凡是与外部自动化对账的门禁，判据必须建立在那个自动化真实的触发条件上**，而这个条件要去它的运行日志里读，不能从「看起来合理」的集合推。本轮两处误报（自愈文案、落后判据）根子是同一个：拿我以为的 release-please 行为当事实，而不是拿它打印的那行 `skipping` 当事实。
+
+**证据：** 2026-12-13 实测。`--selftest` 7 场景全绿 + `bash -n` 通过；三个变异分别只打红对应场景（含一个失败变异：第一次 sed 同时命中 `new_work` 和 `missed` 两处，导致红的是场景 6 而不是场景 7，改用行号唯一定位重跑才算隔离成功）。真实 PR：改后在 `a426ef6` 上 `--pr 353` 得 `content: PR head 落后 main，但差集全是不进 changelog 的 hidden 提交，不阻塞` + `content: 1 个新提交，段内无重列 ✓` + exit 3，其中那个 1 逐条核对过：`git log --no-merges --format='%s' v0.4.51..origin/main` 共 6 条（`feat(radar)` × 1、`docs` × 3、`chore(mutants)` × 1、`test(radar)` × 1），白名单只给 1 条。
+
+**可迁移的部分：** 一段自动化流水线的多个判据，如果各自内联「什么算有效变更」的判定，它们会在不同日子以不同方向坏掉，而且互相看起来矛盾（同一个 PR 上午绿下午红）。把这类判定收拢成一份常量并让测试反向对账它到真正驱动系统的那个配置，是唯一能阻止「修了文案没修判据」的做法。另一个可复用的诊断动作：同一条只读命令在同一份产物上跑三次拿到的三个答案，比任何一次单点结论都值钱。
+
+## 2026-12-13 把已知缺陷记成「噪声」而不配门禁，它就在三个版本里各复发一次；顺带记两个让变异验证假绿的写法
+
+**现象：** v0.4.52 发布完核对对外 CHANGELOG，发现 Features 段里 `**radar:** 新增 radar velocity 增速榜…` 出现了两行，分别指向 `3de37c7` 与 `fc670ea`。第一反应是「新登记的真实缺口」，并把它归因于「#351 用了 merge 合并而不是项目惯例的 squash」。两句话都是错的：① 同一件事 2026-12-13 已经写过两次（本文 v0.4.49 那条的防复发 ③、`docs/RELEASE_CHECKLIST.md` 的「另一种噪声」段），当时定性为「抽 SHA 时要避开」；② 扫全部 54 个版本段后，段内重复命中 `0.4.49` / `0.4.50` / `0.4.52` 三个（`0.4.5` 是另一成因：两条不同提交恰好同 subject），而 `v0.4.45..origin/main` 的第一父链上 merge 提交占 10/38——merge 才是实际常态，squash 反而是偶选。「惯例」是我推出来的，不是仓库里发生过的事。
+
+**根因：** 两层。机制层——release-please 会拿 **PR 标题**给 merge 提交也写一条 bullet，标题等于分支里某条提交的 subject 时两行文字一模一样、sha 不同；两个 sha 都比上一个 tag 新，所以当时三条判据（幻影 / 落后 / 重列）全绿。反例佐证了机制：`#324`（11 条分支提交）不重复，因为它的 PR 标题是 `chore: land 11 pending main commits`，hidden 型那条根本不列出。流程层——**一条已知缺陷被记成「谁谁要注意避开」，而没有在「配门禁 / 显式接受 / 待办」三者里选一个，它就等于没记录**：不仅会复发（这里复发了三次），还会让下一个人重新推导一遍当成新发现，而仓库里同时存在两份说法。本轮我自己就是那个「下一个人」，而且没按 `AGENTS.md` 的要求先检索 `docs/ENGINEERING_LESSONS_ZH.md` 就宣布了新发现。
+
+**修复：** 新增第四条判据 C4：`release-pr-check.sh` 把新版本段里每条 bullet 剔掉尾部 `([ref](url))` 链接后 `sort | uniq -d`，命中即 exit 4。顺手堵掉一个恒真分支：以前 `CHANGELOG.md` 里抽不到 manifest 宣称的那一段时，重列判据会因为无 sha 可环而静默打「段内无重列 ✓」，现在 exit 3。另留一条**显式、会打印出来**的放行 `RELEASE_ALLOW_DUP_BULLETS=1`：main 上已有的 merge 提交改不掉，release-please 每次重算都会把同样的重复再生成一遍，不留口子就是复刻 #357 刚拆掉的那类死锁。合并口径定成：**单提交 PR 用 squash，多提交 PR 保留 merge**（不是「一律 squash」），因为逐提交粒度是真实代价：`#324` 的 11 条分支提交在 `0.4.46` 段里产出了 7 条 bullet，squash 会压成一行。
+
+**防复发：** ① 记录已知缺陷时必须三选一并写明（门禁 / 显式接受 / 待办 + 触发条件），只写「注意避开」不算记录；② 宣布「新发现」前先 grep 关键词（本轮欠的那道动作）；③ 闸的放行口子必须配一条 selftest 场景验证它**真能放行**，否则它是死代码，下一次改动删掉也没人知道；④ 新判据要能隔离——场景 8 的仓库形状让前三条判据全绿（段里有可见提交、head 就建在 base 上、两个 sha 都不是上一 tag 的祖先），只有 C4 会红；⑤ 变异验证有两个会让结论假的坑，见「证据」段。
+
+**证据：** 2026-12-13 实测。`./scripts/release-pr-check.sh --selftest` → 10 个场景全按预期（`4/4/4/0/3/0/4/4/3/0`）。三个变异都先断言「文件字节真的变了」再看红的分布：M1（`if [ -n "$dup" ]` 改恒假）只红场景 8；M2b（空段守卫改成永不触发）只红场景 9；M3（放行比较值 `"1"` 改 `"never"`）只红场景 10。**两个失败变异先于成功被记下**：第一版 M1/M2 在 zsh 单引号里嵌 perl 的 `\\\$`，匹配串多了个真反斜杠，文件根本没改，selftest 全绿被我误当成「变异体存活」；第一版 M2 用 `${never_set_abc-}` 占位当「恒假」，但它展开为空串而 `-z ""` 为**真**，方向直接反了，结果是 5 个场景同时从各自期望值变成 3，看不出任何隔离性。真实历史数据直接喂判据函数（把 `release_content_check` 抽出来 source）：`0.4.52` 段 exit 4、`0.4.49` 段 exit 4（正是既有记录点名的那一处）、`0.4.51` 段 exit 0 作对照、带放行开关复跑 `0.4.52` exit 0；同轮发现并修掉了自己的一处输出矛盾（放行时末行仍打「无重复 bullet ✓」）。
+
+**可迁移的部分：** 「写进文档」和「挡住它」是两件事，前者不产生后者；一条缺陷如果只得到一句提醒，它的默认结局是复发，而复发时最先受害的是信任那份文档的人——他会以为已经查过了。可复用的具体做法：每条已知缺陷入档时就决定它的守卫类型（机器闸 / 显式接受 + 理由 / 待办 + 触发条件），并让闸自带一条验证放行路径的测试。另一条方法学：变异验证的结论只有在「文件确实改了」与「红的恰好只有目标场景」两条同时成立时才算数，否则全绿可能只是你的 perl 转义在静默 no-op。
+
+## 2026-12-13 `echo | xargs` 把带空格的文件名切碎，markdownlint 静默跳过——16 个页面一次都没被 lint 过
+
+**现象：** 把 IDE 的 repowiki 导出导入 `docs/wiki/`（新增 `moonpub wiki import`，101 篇）后跑 `./scripts/lint-docs.sh --changed`，退出码 1、3696 条错误，但按文件统计只有 84 个文件报错，而 `docs/wiki/` 下共 101 篇——差 17。逐条比对后定位：16 个**文件名含空格**的页面一条错误都没有，而其中 `docs/wiki/API 参考/API 参考.md` 第 33 行确实有 3 个行尾空格（MD009）。守卫既没报错也没警告，它只是没检查这些文件。
+
+**根因：** `lint-docs.sh` 用 `git diff --name-only` 取变更列表，再 `echo "$CHANGED" | xargs -r "$MDLINT" --no-globs`。xargs 按空白切分，`docs/wiki/API 参考/API 参考.md` 被切成 `docs/wiki/API`、`参考/API`、`参考.md` 三个参数；markdownlint-cli2 对不存在的路径**静默跳过**（实测 `Finding:` 行照打、`Linting: 0 files`、exit 0）。脚本里那条 `core.quotepath=false` 注释只解决了中文被转义成八进制的问题，没解决空格——两者是不同的失效模式，而后者失败得更安静。
+
+**修复：** 列表改用 `git diff --name-only -z` 写入临时文件，`while IFS= read -r -d ''` 逐条读进 bash 数组，再 `"${MDLINT[@]}" --no-globs "${FILES[@]}"` 直接传参（不再经 xargs）。顺带把 `$MDLINT` 从字符串改成数组：回退到 `npx markdownlint-cli2` 时命令名是两个词，带引号的 `"$MDLINT"` 会被当成一个不存在的可执行文件。
+
+**防复发：**
+
+- 修完后 `Finding:` 行里带空格的完整路径原样出现，证明路径完整到达 lint；同一批文件此前的「零报错」是假绿。
+- 生成物另加显式 ignore（`.markdownlint-cli2.yaml` 的 `docs/wiki/**`）并写明理由：逐字复制导出的内容，重跑导入会覆盖任何手改。**这两件事必须分开看**：ignore 是看得见的排除，xargs 切碎是看不见的漏检；只做后者会得到「绿灯但什么都没查」。
+- 同一判据还要覆盖 pre-commit：`.pre-commit-config.yaml` 顶层加 `exclude: ^docs/wiki/`。实测 `trim trailing-whitespace` 会改 102 个页面里的 64 个、删掉 646 处行尾空格，其中 **341 处是 Markdown 两空格硬换行**——删掉会把两行合并、直接改变渲染。钩子手改生成物还会被下次导入覆盖，等于每次 `wiki import` 之后都留下一批假 diff，review 时分不清是真变化还是空格。
+- 同一类漏洞在 `tests/doc_version_contract.rs` 又出现一次：导入页里 `releases/download/vX.Y.Z`（占位写法）触发 `live_docs_never_hardcode_a_release_version_in_install_links`。那里按既有判据处理——`.qoder` 本来就在 `SKIP_DIRS` 里，理由是导出内容会摘录项目文档，`docs/wiki/` 是同一份内容的逐字副本，于是加 `is_generated_doc()` 跳过，而不是去改生成物。
+- 可复用的检查动作：**按文件统计报错数，再与文件总数对账**。这次 84 vs 101 的差值就是全部线索；只看退出码或总错误数永远发现不了「漏检」。
+
+**证据：** 2026-12-13 实测。修前：`./scripts/lint-docs.sh --changed` exit 1、3696 条错误（MD032 2484 / MD022 837 / MD009 250 / MD056 11 / MD038 7 / MD051 3 / MD034 2 / MD031 1）、84 个文件有报错、含空格文件 0 条；`grep -nE " +$" "docs/wiki/API 参考/API 参考.md"` 第 33 行有行尾空格。修后：exit 0，`Finding:` 行含完整带空格路径，`Linting: 4 files`（本轮改的 README / README_zh / docs/COMMANDS / docs/COMMANDS_ZH）`0 issues`。仓库 HEAD 此前 155 个 md 里 0 个含空格，所以这个漏洞此前没有受害者。
+
+**可迁移的部分：** 一道门禁「没报错」和「检查过了」是两件事，而两者的区别通常只在**分母**上：把报错数与应检文件数对一下，漏检就会自己跳出来。另一条：凡是把文件列表交给外部命令的管道，都要问一句「这个命令拿到不存在的路径时会怎样」——`xargs` 切碎 + 工具静默跳过，是最安静的一种失败。
+
+## 2026-12-13 把外部「AI 味检查」从文章里搬成代码守卫：写测试时抓到两处自己造的误报
+
+**现象：** 用户连发多条 X 链接要求「吸收、移植、借鉴、优化完善」。其中 Oil 的纯 AI 视频工作流博客（无开源代码）和 story-studio（CC BY-NC-SA 4.0，与本项目 MIT 不兼容）都提到把「AI 味」写成程序检查。项目里 `suggest.rs` 的「空壳句式」只扫标题，`copy_risk.rs` 只扫广告法词，`ai.rs` 的提示词写着「少用超过 30 字的长句」——那是拉不住模型的软约束。缺一个扫正文、可解释、不硬拦的 AI 腔调守卫。
+
+**根因：** 「关键约束下沉到 runtime」这条原则，在文案质量这一维度上只落实了一半：编造数字有 `suggest` 的出处核对，违规词有 `copy_risk`，但「读起来像批量生成」的判据仍留在提示词里。提示词是软约束，模型可以无视；而这类判据完全可以定义成程序规则（套路句式重复次数、长句占比、数字有无支撑）。
+
+**修复：** 新增 `src/ai_flavor.rs`（`preflight` 里一条独立的 `ai_flavor` warn，与 `copy_risk` 语义分离），三类判据全部 Rust 自写、不搬任何外部代码：① 成对强转折句式（不是…而是…、与其说…不如说…）重复 ≥2 次；② 单行超长句占比 >50%（≥3 句、每句 >40 字才判）；③ 精确数字（小数或四位以上整数）全文无「据/来源/统计」等支撑词。跳过 frontmatter / 代码块 / 行内代码 / 链接目标 / HTML 注释，命中带 `body:L<行>` 出处，一律 warn 不硬拦。
+
+**防复发：** ① 早期版本把「真正的」「重要的不是」也单次计数，写测试时当场发现「真正的答案 / 真正的问题」会误报——删掉高频正常词，只留必须成对出现的模板；② `has_precise_number` 最初用 `split_whitespace`，中文实测写法（`提升了37.6%`）没空格，改成逐字符扫数字串；③ 改完又补版本号用例，测试**当场红了**——`v2.1` / `Python3.11` 被判成精确数字，遂加版本前缀白名单与年份排除。三条都是写测试时抓出来的自己造的缺口，不是事后补的。
+
+**证据：** 独立 worktree（`borrow/copy-quality`，基于 `origin/main` 7f59e4d）实测：`cargo fmt --all -- --check` 通过、`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 无警告、`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features` **1791 passed / 1 skipped**（基线 1774，本批新增 17 条）。版本号那条测试先红后绿，是整个改动里唯一一次真实失败——它证明误报缺口确实存在、不是我臆想出来的。主工作区有并发会话的未提交改动，本批全程在 worktree 做，未碰主工作区。
+
+**可迁移的部分：** 借鉴外部项目时，「许可不兼容」不等于「无可吸收之物」——CC BY-NC-SA 的实现不能搬，但它描述的判据可以自己用 Rust 重写。更重要的是：新守卫最容易伤人的地方不是漏报，而是**误报把守卫变成噪音源**（Tech 文章里「真正的」「不是 A 而是 B」都是正常写法）。写守卫时先为「高频正常写法」准备反例测试，比先写正例更能发现判据设计缺陷。
+
+## 2026-12-13 把方案里的「证据链 + 成本护栏」契约落成 Rust 类型：从「没人用的类型」退回每个符号都有生产调用点
+
+**现象：** 承接上一批「吸收移植」的架构方案（`INPUT_PIPELINE_ARCHITECTURE_ZH.md` 第五、六节），把 Stanley 的「每条选题都挂证据链」「调用前先算钱」和 Oil 的「模型照规范填空」落成代码。方案里的 `Evidence` / `TopicCandidate` / `CostGuard` / `TopicReceipt` 在代码里都不存在（`src/evidence.rs` 是发布截图检查，只是名字撞车），而 `radar suggest` 早就做到每个钩子标出处——那是现成蓝本，不是凭空造。
+
+**根因：** 方案的契约若只写成文档约定，或只落类型、不接生产链路，就会变成第二个 `PublishTarget`（有 trait 没人实现）。这类「看起来完成了」的类型比没有更糟：文档说有守卫，实际调用点可以绕过。
+
+**修复：** 新增 `src/radar/topic.rs`，落地精简契约并接进 `suggest.rs`：① `Evidence` 三字段非空才算 grounded；② `TopicCandidate` 必须挂非空证据；③ `Confidence` 元组字段私有，只能由 `from_counts` 从程序计数构造——模型自评的裸分数在类型上进不来；④ `TopicReceipt::from_candidates` 构造时就地执行两道守卫（超预算→零候选、无出处→剔除），不是可跳过的调用点约定。`suggest` 的四类钩子全部经 `grounded_hook` → 回执守卫才进输出，自检行消费 `detail` / `is_ok`。
+
+**防复发：** ① 第一版造了 `FeedbackRecord` / `source_unavailable` 等类型，只有测试在用——`clippy -D warnings` 报 6 个死代码。按纪律不用 `#[allow(dead_code)]` 掩盖，而是砍掉依赖后续环节（发布侧回执 / 抓取侧）的类型，缩到每个符号都有生产调用点的闭环，把推迟项在方案里写明落点。② 超预算守卫接进 `from_candidates` 而非调用点，让「成本未知不产出」在结构上成立。③ 变异验证：把 `Evidence::is_grounded` 改恒真、把回执过滤去掉，两条对应测试都当场变红。
+
+**证据：** 同一 worktree（`borrow/copy-quality`）：`cargo fmt --all -- --check` 通过、`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 无警告、`--no-fail-fast` 全量 **1812 passed / 1 skipped**（本批新增 16 条 topic 测试 + suggest 接线）。一次全量里 `bili::client` 测试偶发失败，单跑即绿，是既有的并行 env flaky，与本批无关。一个必须记住的坑：变异后 `cp` 还原源码，cargo 增量编译仍跑变异后的二进制——`cargo clean -p moonpub` 后测试才恢复绿；变异验证的「还原即恢复」不可信，必须清缓存或改 mtime 强制重编。
+
+**可迁移的部分：** 契约落地要「接线优先」——先找到已有链路（这里是 `suggest` 的出处标注）作为接入口，让新类型被真实调用，再谈扩充。死代码警告是架构信号而非噪音：它精确指出「你造了一个没人用的东西」，正确回应是接进生产或砍掉，不是 `#[allow]`。另外，把守卫放进构造函数（`from_candidates`）而非调用点，是让「忘记调用守卫」在结构上不成立的有效手法，与 `bili` 把 preview/execute 拆两个函数的思路同源。
+
+## 2026-12-13 把「按体裁算中位数」从选题方法论落成 analyze 的判断依据：一个离群爆款就能让均值说反话
+
+**现象：** Stanley 那篇「爆款数据蒸馏系统」四步里的第 2 步是「对标账号按体裁算播放中位数，不看单个爆款」。方案第七节第 3 步写了这句，但 `radar analyze` 当时按单条 `engagement_score()` 排序取 top，本质是「看单条最高分」——一条爆款就能霸榜。
+
+**根因：** 「不看单个爆款」是语义判断；不落到统计口径上，它就只是一句方法论。均值会被离群值拉动：赛道 A=[10,10,10,1000] 均值 257，赛道 B=[100,100,100,100] 均值 100——均值说 A 好；中位数 A=10、B=100——中位数说 B 好。统计量选错，结论正好反过来。
+
+**修复：** 在 `src/radar/analyze.rs` 加 `median_u64`（奇数取正中、偶数取中间两数向下取整平均，空组返回 `None` 而不是 0）与 `track_baselines`（按 keyword 分组取每组互动中位数，按水位降序），接进 `analyze_article` 输出末尾的「赛道水位」段；推荐赛道由中位数决定，并写明「单条爆款不改变这个判断」。
+
+**防复发：** ① 可证伪测试 `track_baseline_contradicts_mean_when_one_outlier_exists` 先断言「按均值会得出相反结论」，再断言输出采用中位数——谁把中位数换回均值，测试当场红（已做变异验证）。② 接线测试 `analyze_output_includes_baseline_section` 用真实临时目录 + `TrendSample::to_json_line()` 走完整 `analyze_article`，防止中位数函数变成没人调的摆设（这一条当场抓到我写错 store 路径：应是 `.moonpub/trends.jsonl`）。③ 空组返回 `None` 而非 0，避免「没样本」被误读成「赛道很冷」。④ 变异后照上一条的教训先 `cargo clean -p moonpub` 再验还原。
+
+**证据：** 同一 worktree（`borrow/copy-quality`）：fmt/clippy 干净；`--no-fail-fast` 全量 **1819 passed / 1 skipped**（本批 +7 条中位数测试）；文档契约 6/6、lint-docs 0 issues。变异验证：把 `median_u64` 改成均值，`median_is_not_dragged_by_one_hit_wonder` 与 `analyze_output_includes_baseline_section` 当场变红，清缓存还原后全绿。
+
+**可迁移的部分：** 方法论落到代码必须指定统计量——「看常态不看爆款」要用中位数而非均值，这是可证伪的口径选择。写反例测试（构造「均值与中位数结论相反」的合成样本）比写正例更能锁住口径：它把「为什么用中位数」变成一条会红的断言，而不是文档里的一句解释。
+
+## 2026-12-13 接字幕源只做上游的下游：字符串索引的相对/绝对错位又被测试抓了一次
+
+**现象：** 方案第 5 步要接字幕源。并发会话已在主工作区加 `src/bili/subtitle.rs`（字幕→带时间戳文稿），但那是未提交的陌生改动，worktree 里没有——不去搬、不重复它。改为做它的**下游**：`src/radar/transcript.rs` 解析 `[mm:ss] 文本` 文稿，取开场窗口内的行，按程序规则（数字/疑问/反差/长度）打分选钩子，每行挂 `Evidence("subtitle", 时间戳, 原文)` 走 `TopicReceipt` 守卫。评论源按方案默认关，注释写明抓 X / 小红书评论踩条款、不得借字幕名义绕过。
+
+**根因：** Stanley 的「扒前 3 秒字幕钩子」若只写进提示词，模型会把中段金句当钩子、也会编造出处。把「开场窗口 + 出处可核对 + 置信度来自规则命中数」下沉成程序规则，才拉得住。
+
+**修复：** `opening_hooks` 只用 `secs <= 3.0` 的行；排序按信息量分降序、同分按时间升序；`Confidence::from_counts(hits, 4)` 只由程序命中数构造；接进 `analyze_article` 仅当正文出现 `[mm:ss]` 行才追加钩子段，普通文章输出字节不变。
+
+**防复发：** ① 可证伪测试 `opening_window_excludes_mid_video_gold`：45 秒那句信息量最大但不在窗口内，断言它进不了候选。② 变异验证两次——去掉窗口过滤 → 3 条测试红；排序改成只按时间 → `higher_signal_line_ranks_first` 红；清缓存还原后全绿。③ 接线测试走完整 `analyze_article`，同时断言无字幕行的普通文章不出现钩子段。④ 写测试当场抓到自己造的索引 bug：`strip_prefix('[')` 后 `find(']')` 返回相对索引，少补了 `[` 的 1 字节偏移，`[1:02:03]` 被读成 3720（应为 3723）、正文还带 `]`——这是继 `ai_flavor` 之后再犯同一类「相对/绝对索引」错，测试先红才暴露。
+
+**证据：** 同一 worktree：`cargo fmt --all -- --check` 与 clippy 干净；`--no-fail-fast` 全量 **1830 passed / 1 skipped**（本批 +11 条）；文档契约 6/6、lint-docs 0 issues、check-invariants 29 条对齐、check-gates 9 道一致。
+
+**可迁移的部分：** 接外部能力时先问「我是上游还是下游」——重复造一个已有的字幕解析器是浪费，做它下游的「结构化提取 + 证据链守卫」才是新增价值。中文字符串里的字节索引几乎必错：`find` 在 `strip_prefix` 之后返回的是相对串的索引，凡切片前都要确认基准串是谁；把「小时:分:秒」这种一眼能验的边界值写进测试（3723 而非 3720），比看代码更容易发现错位。
+
+## 2026-12-13 「证据绑定提交」是句假话：哈希算自工作区，发版闸问的又是脚下这片 checkout
+
+**现象：** `scripts/evidence.sh check` 打的 `FRESH` 同时答错了两个问题。① 在一棵干净且 FRESH 的树上只新增一个不属于任何提交的 `src/zz_untracked_probe.rs`，check 当场翻成 STALE。`evidence.json` 自称记录的是某个 `commit`，而 `source_hash()` 是 `find src -name '*.rs' -type f` 扫工作区——那个 (hash, commit) 对从提交里重算不出来，换台机器 clone 同一提交只会得到另一个值，「可复算的证据」实际上只在那台机器的当前状态下成立。② `release-pr-check.sh` 调的是不带参数的 `evidence.sh check`，读本地 HEAD，于是发版前那道「被发布的源码有没有证据」回答的是「我这个 checkout 有没有证据」：站在 `de9c35c` 上跑 `--pr 353` 得 `FRESH: 1747 测试 / 82.12%`，同一分支 rebase 到 `3de37c7` 后同一条命令变 STALE，差的是 #351 的 `src/radar/**`。这条缺陷当天就已经写在 `docs/RELEASE_CHECKLIST.md` 第 3 步里，还附了正解，但处置是「过闸前先确认本地 base 就是 origin/main」——一句让人自己小心的提醒，不是门禁。
+
+**根因：** 三层。① **绑定对象错位**：证据要证明的是「那批源码被验证过」，源码的身份是提交（内容寻址、跨机器可复算），工作树不是身份，它装着从未落库的东西。② **同一份失真拆在两处**：只把哈希改成算自 `<ref>` 仍然不够——`check` 只能问「当前 checkout 的 `evidence.json`」，那样就成了「本地证据对远端源码」。要切就得两侧同切。③ **恒真分支**：`src/` 里一个 `.rs` 都没有时 `find` 输出为空，两侧都得到空输入的 SHA-256 `e3b0c442…`，相等 → 照样打 FRESH。这与上一轮修的「CHANGELOG 抽不到版本段就静默打 ✓」同族：空清单参与 equality 时，「全部通过」是假的。
+
+**修复：** `source_hash()` 改走 `git ls-tree -r <ref> -- src`，取 blob 行排序后 `shasum -a 256`（blob oid 已是 git 的内容指纹，再取一次哈希只是为了让同一提交在任何机器上复算出同一个值）；不在 git 仓库、ref 解不开、`src` 树里无 `.rs` 一律 exit 3 失败关闭。新增 `check --at <ref>`，两侧同 ref：`evidence.json` 用 `git show <ref>:evidence.json` 落到 `mktemp`（`trap` 清理）。保守方向补回来——不带 `--at` 时用 `git diff --quiet HEAD -- src` 判脏，未提交的**被跟踪** src 改动仍判 STALE（未跟踪文件不再计入）；`record` 的脏树拒绝挪到跑测试之前，工具环加 `git`。`release-pr-check.sh` 1b 先 `git cat-file -e "${head_sha}^{commit}"`（取不到 exit 3，注释写明「不许退回看本地工作区」），再 `evidence.sh check --at "$head_sha"`。
+
+**防复发：** ① `tests/evidence_contract.rs` 的 sandbox 从裸目录改成**真 git 仓库**，并用 `HOME=<tmp>` + `GIT_CONFIG_GLOBAL=/dev/null` + `GIT_CONFIG_NOSYSTEM=1` 中性化全局 `core.hooksPath` 与 `commit.gpgsign`（否则临时目录里 `commit -a` 会被仓库外的钩子和签名配置搅得产不出提交）；测试里另用 Rust 独立复刻一份 `source_hash_at`，作为「另一台机器重算」的第二算分。② 删掉那条自指断言：它原本要求脚本文本里必须出现 `find src -name '*.rs' -type f -print0`，改算法的人同步改掉字面量就永远绿——换成行为断言（只提交版本元数据后 check 仍须 FRESH）。③ 登记 `invariants.toml` id=55（1 guard + 4 also），并实测「把 guard 函数改名 → `#55 守卫符号不在 …` 红，还原 → 绿」。④ 已知缺陷入档必须三选一（机器门禁 / 显式接受 + 理由 / 待办 + 触发条件）：本轮正是上一条纪律的兑付——同一件事在文档里躺了几天靠人自觉，直到配上「本地树新鲜而 PR head 过期」那条红场景才算被挡住。⑤ rebase 会改写分支内提交，所以文档里的 sha 只能指 main 上的稳定提交或本轮最终树上的提交：本轮先写下 radar 修复那条提交（当时叫 `9df370d`，rebase 后变成 `2ad5497`，旧 sha 立刻成了只有本地 reflog 才解得开的悬空引用；**这条纪律写下之后不到一小时又被兑现了一次**——PR #366 rebase 到 `df90d7e` 之后，那两个 sha 自己也死了，所以本轮最终把文档里的分支内 sha 全换成「PR 号 + 提交标题」）——同一条纪律也适用于 `--amend`，`7e228ef` 就是这样被自己 amend 掉的。判据：`git merge-base --is-ancestor <sha> origin/main || git merge-base --is-ancestor <sha> HEAD`，两条都不成立就是死引用。按这条判据扫本轮新增的行：**当作证据锚点的死引用已经清零**（原先那处 `a042da1` 换成「PR 里那条提交的标题」），本段为了说明规则而点名的 `9df370d` / `7e228ef` / `a042da1` 是反例本身，不是可复算的引用；另外 PROGRESS、本文与 RELEASE_CHECKLIST 里还留着 7 个更早轮次写下的死引用（`652923a` `7439bdc` `9539021` `db4d47e` `ec0f2d4` `4aa3445` `7518cf6`），它们出现在被改写的历史语境里，改不改是另一个决定，本轮没有悄悄扩大范围。 ⑥**「相对 main 的改动行」在分支落后时是反向 diff**：本轮 main 前进了三次（#364 / #367 / #368 / #370 / #371），第二次 rebase 之后我没重新 fetch 就跑 `./scripts/mutants.sh`，它把「我的分支还没有 main 新代码」算成删除行——`git diff -U0 origin/main..HEAD -- src` 一下变成 67 个 hunk、45 个不在 `mod tests {` 里，于是报出 `抓住 26 / 存活 0 / rc=0` 的**假绿灯**：它测的根本不是本轮改动，而是别人的新代码在缺少我这边的版本时会不会被改坏。判据两条：跑这类工具前先 `git fetch`，再确认 `git merge-base origin/main HEAD` 等于 `origin/main`；不相等就说明分支落后，diff 形状不可信，先 rebase 再测。
+
+**证据：** 本机实测（工作树 `fix/evidence-commit-bound`，base `7f59e4d`）。清单一致性：`find src -name '*.rs' -type f` 得 110 个，`git ls-tree -r HEAD -- src` 的 blob 行也是 110 个（rebase 到 v0.4.53 之后同一实验是 113 == 113，差的 3 个是 main 新增的模块），`comm` 两个方向差集皆空——换算法没有悄悄改变覆盖范围。提交的纯函数性：新哈希 `c3f530679431e69745da96bc656d96d9827b8f77b61f8be038127d540fa159aa`（当时分支基点 `7f59e4d` 的 src 树——第一批改动只落在 `scripts/` 与 `tests/`，src 没动，所以基点与它算同一个值；那批改动在 PR 里的标题是 `fix(gates): bind verification evidence to the commit, not the checkout`（分支内 sha 不写死，理由见防复发 ⑤）。第二批 radar 测试改动后是 `bc95aeeea5bd578e…`，rebase 之后是 `9d9054fbd88a0a79…`，最终含 mock 修复的重录是 `deaccdf4eb7a12f8…`）在同一条判据下各跑过一次四状态实验，三次都是四状态全等。原文记录的那次实验在「干净树 / 加未跟踪 `.rs` / 只 `git add` 不 commit / 还原」四种磁盘状态下四次读数全等；改一个被跟踪的 `src/help.rs` 不提交 → `rc=1` 且消息点名 STALE。门禁：`bash -n` 通过；`release-pr-check.sh --selftest` 仍 10 场景全绿；`nextest --test evidence_contract` 13/13；全量 `cargo nextest run --all-features --no-fail-fast` → 1780 passed / 1 skipped / rc=0（以上是第一批那棵树的数字；补上 flake 修复与 `record` 两条守卫后是 15/15 与 1783 passed / 1 skipped，rebase 到 v0.4.53 后最终是 15/15 与 1840 passed / 1 skipped，见下一条）；clippy `--all-targets --all-features --tests --benches -- -D warnings` 干净；`taplo fmt --check` 通过且 `git diff --numstat invariants.toml` 是 `14 / 0`（纯追加，HEAD 的 264 行逐字仍在且顺序不变）。真实 PR：`./scripts/release-pr-check.sh --pr 359` → `STALE: 8196f5781779… 的源码已变` + `FAIL: PR head 8196f578… 的源码没有对应的验证证据`，rc=1（换算法导致全仓证据需重录，是预期中间态；重录已在 rebase 后的同一棵干净树上做完——`record` rc=0，`9d9054fbd88a0a79…` / 1840 测试 / 行覆盖 82.74%，`check` 转 FRESH；顺带量出换算法的代价：`check --at origin/main` 报 STALE，main 那份 `78145309…` 是旧算法算的工作区哈希，而 `a63f891` 的 src 树在新算法下是 `191f5b9e…`）。**四条变异 + 一条暴露的真实空洞**：M1（空清单守卫改恒假）只红 `a_source_tree_without_rust_fails_closed`；M2（`src_dirty` 改恒不脏）只红 `stale_source_makes_the_evidence_fail` 与 `record_refuses_a_dirty_source_tree_before_running_tests`；M3（把 `EV="$TMP_EV"` 换成 `:`）**在旧测试集上全绿**——这不是假存活而是测试空洞，因为 `git show "$AT:evidence.json"` 失败会先命中「ref 里没有证据」那道守卫，于是「读的是哪一份 evidence.json」从来没被钉住；补 `check_at_reads_that_refs_own_evidence_file`（让 good ref 自带对得上的证据、本地 HEAD 的证据写成 64 个 `0`，只有两侧同 ref 才可能 FRESH）之后 M3 精确红这 1 条；M4（哈希退回扫工作区、但用 `git hash-object` 保持 oid 口径一致）红 3 条，而我首轮预测 2 条，漏的是 `check_at_reads_that_refs_own_evidence_file`——预测不全原样记在变异脚本注释里，不事后改写成「本来就该这样」。变异脚本自己也有两个先失败后修好的坑：测试名解析没剥掉 `( 8/12)` 前缀，导致隔离正确的 M1/M2 被误报 BAD；M4 第一版用 `shasum -a 256 "$1" | cut -c1-40` 造假 oid，等于同时换掉哈希公式，结果 8 个测试全红，改用 `git hash-object` 才只留下「来源是工作区」这一个变量。同轮还查出一个**与本轮改动无关**的全量测试 flake（`add_trend_sample_stamps_the_current_wall_clock`，四次全量红了两次）：起初我按「未复现、根因未定」记了一句就放过了，继续往下查才发现根因是测试临时目录名只到 pid + 序号、而 macOS 会重用 pid——完整取证与修复见同日「临时目录名只到 pid + 序号」那条。教训是：**「没复现到」不等于「根因未定」是可以交差的结论**，它挡住的是 record，值得当场查到底。
+
+**可迁移的部分：** 任何「绑定到 X」的说法都要先问一句：从 X 出发，能不能在没有我这片工作区的机器上重算出同一个值？答不出来就说明它没绑定自己声称的东西。第二条同族：凡是「拿一份清单算指纹再做 equality」的检查，都必须单独处理清单为空的情况——空清单参与比较时 `hash(∅) == hash(∅)` 恒真，而它的输出和「全都对上了」一模一样。第三条方法学：变异全绿要分两种读法，被改变的那行为若被上游另一道守卫先短路，全绿就是测试空洞而不是等价变异；区分方法是造一个「只有被测那条能区分」的场景（这里让两份 evidence.json 都对得上不同的 ref），而不是接受「反正有别的守卫会红」。
+
+## 2026-12-13 临时目录名只到 pid + 序号：macOS 重用 pid 后，append 把五小时前的样本喂给了下一次运行
+
+**现象：** `cargo nextest run --all-features` 在四次全量运行里红了两次，都红同一句断言：`radar::store::tests::add_trend_sample_stamps_the_current_wall_clock` 报「补盖的时间戳必须落在写入前后两次读钟之间」。但它单独跑绿、跑 `test(radar::)` 163 个全绿、`--no-fail-fast` 重跑也全绿——看起来就是一个高负载下的时间 flake。第二次红恰好把 `./scripts/evidence.sh record` 挡在第一步（rc=100）。
+
+**根因：** 不是时钟，是**目录复用**。`src/radar/store.rs` 的测试 helper `unique_dir` 把路径拼成 `moonpub-radar-<tag>-<std::process::id()>-<seq>`：`seq` 是进程内原子计数，每个 nextest 子进程都从 0 开始，于是名字的唯一性实际只由 pid 提供。而 macOS 会重用 pid，测试又从不删自己的临时目录（当天 `$TMPDIR` 里堆了 2760 个 `moonpub-radar-*`），`add_trend_sample` 写的是 `.moonpub/trends.jsonl` 且是 **append**。取证：`moonpub-radar-wall-clock-10398-0/.moonpub/trends.jsonl` 里有两行，`captured_at` 分别是 1797144249（14:44:09）与 1797161860（19:37:40）——相隔五小时的两个进程拿到了同一个 pid。后一次运行的 `got[0]` 读到的是**上一轮**那行样本，它的 `captured_at` 自然早于本次的 `before`，断言必红。生产代码没错，错在测试脚手架把「跨运行唯一」当成了前提。
+
+**修复：** ① 新增 `fresh_temp_dir()`：`remove_dir_all` → `create_dir_all`，`unique_dir` 改走它；`src/radar/velocity.rs::temp_root` 同样加一次清理（它喂的也是 `add_trend_sample`）。删同名目录是安全的：并发进程之间 pid 必然不同，`seq` 只用来区分同一个进程里的不同用例。`src/radar/store.rs::write_lines` 不改——它用 `fs::write` 整份覆盖，本来就不累积。② 新测试 `fresh_temp_dir_clears_a_surviving_directory_with_the_same_name`：先在同一目录里播一行旧样本，再让同一个路径重新过一遍清理逻辑，断言读回来是空的——这正是 pid 重用那天的场景。③ 把 `add_trend_sample_stamps_the_current_wall_clock` 补上 `assert_eq!(got.len(), 1, "临时目录里只能有本次写入的一行")`，万一将来还有别的跨运行污染，报出来的是「目录不干净」而不是那句误导人的时间戳不等式。
+
+**防复发：** 任何用 `pid` 参与命名的测试临时目录，都必须**先清后建**，或者干脆交给真正唯一的 token（nanos + 原子计数、`tempfile` 之类）。判据是一句话：这个目录名有没有可能在**下一次运行**里再次出现？只要答案是「可能」，而写入是 append，就已经埋好一个只在特定日子复现的 flake。同理，断言 `got[0]` 之前要先断言 `got.len()`，否则读到的是谁的样本都不知道。
+
+**证据：** 2026-12-13 本机实测。残留目录计数：`tempfile.gettempdir()` 下 `moonpub-radar-*` 共 2760 个；逐行统计 `trends.jsonl` 后命中 `moonpub-radar-wall-clock-10398-0` 有 2 行，两行 `captured_at` = 1797144249 / 1797161860（差 17611 秒 ≈ 4.9 小时），文件 mtime 19:37:40 与那次失败的 nextest 运行对得上。修复后 `cargo nextest run --all-features --test evidence_contract` 15/15 绿、新测试单独跑绿。顺带在同一个坑上补了 `evidence.sh record` 的两处可诊断性修复（见同日上一条与其守卫 id=56）：这次调查之所以绕，一半原因是 record 失败时什么都不打。
+
+**可迁移的部分：** 一个「偶尔红」的测试，先问它读的东西有没有可能来自上一轮运行，再怀疑机器负载或时钟。诊断动作很便宜：把临时目录当成日志读——`ls $TMPDIR` 数一数残留、`wc -l` 看看本该只有一行的文件有几行，比给断言加 `sleep` 或重试有用得多。凡是「名字里只有 pid」+「写入是 append」+「运行完不删目录」三者同时成立的测试，都已经是这个缺陷，只是还没等到 pid 转回来。
+
+## 2026-12-13 mock HTTP 服务只 `read` 一次就回话，RST 把刚写进去的响应一起吃掉（`record` 第二次被 flake 挡住，这次 30 秒就定位了）
+
+**现象：** rebase 到 v0.4.53 之后重录证据，`./scripts/evidence.sh record` 在全量测试 `(169/1840)` 处红：`bili::client::tests::write_requests_are_never_retried_on_a_risk_code` panic `HTTP 200 就该回 body: cannot read response body from http://127.0.0.1:64675/x/vu/web/add/v3: Invalid argument (os error 22)`。同一棵源码树九分钟前刚测过 1840 全绿；把那条测试单独跑十次，红一次。值得记一笔的是**这次定位只花了几十秒**：上一轮 `record` 失败只会留下一行 `== 1/3 全量测试 ==` 和 rc=100，而补上「先接住、再打印」之后，失败输出直接把测试名和断言消息打在屏幕上。
+
+**根因：** `src/bili/client.rs` 的三个 mock helper（`mock` / `mock_recording` / `mock_counting`）都写成 `let mut sink = [0_u8; 4096]; let _ = stream.read(&mut sink);`——读一次就当收到完整请求，然后写响应、出作用域关连接。一次 `read` 只保证拿到内核当前有的那一段：loopback 上 header 与 body 通常合在一个 segment 里，但机器高负载时（当时另有会话在跑 `cargo mutants`，load avg 39）会分成两段。服务端读完第一段（只有 header）就 `write_all(response)` 并 `close`，随后到达的 body 落在一个已关闭的 socket 上，内核回 **RST 而不是 FIN**，而 RST 会丢弃客户端**尚未被读走**的接收队列——「服务端明明写了 200」在客户端就成了 `Invalid argument (os error 22)` / `Connection reset by peer`。生产代码没问题，是测试脚手架自己造出来的时序。
+
+**修复：** ① 新增 `read_request()`：读到 `\r\n\r\n` 为止，再按 `Content-Length` 承诺的字节数收完，`set_read_timeout(500ms)` 兜底。**不等 EOF**——keep-alive 客户端不会关写入方向，等 EOF 就是死等；超时则返回已收到的部分，让上层那句「期望请求 {path}」的断言去报可懂的错。三个 mock 统一改走它。② `content_length()` 单独补一条纯函数测试：它的第一个版本把冒号后的空格当数字开头，`Content-Length: 7` 读成 `None` → 需要的 body 长度算成 0 → 退化成「拿到 header 就走」，分段测试依旧 5/5 红。只看行为测试会误判成「修复没生效」，纯函数先钉住这一层就分得清是解析错还是流程错。
+
+**防复发：** 手写 mock server 的判据只有一句：**`read` 一次不等于「收到一个请求」**。凡是「服务端读完就关、客户端可能还在发」的形状都可能触发 RST，要么把请求读完整，要么在关闭前把已到达的字节排空。任何会带 body 的 mock 都必须配一条手工分段发送的测试；同理，任何只 `read` 一次就应答的本地 HTTP stub，在 CI 高负载批次里都是待爆的 flake。
+
+**证据：** 2026-12-13 本机实测。新测试 `mock_answers_a_request_that_arrives_in_two_segments`（手工分两段写 header / body，中间 sleep 120ms 让 mock 先读到 header，写完 body 再 sleep 150ms 给 RST 一个来回）：修复前 **5/5 红**，报 `分段到达的请求该有的响应: Os { code: 54, kind: ConnectionReset }`；`content_length` 写错那一版仍 **5/5 红**；改对后 **5/5 绿**。原先偶发的那条 `write_requests_are_never_retried_on_a_risk_code` 连跑 **15/15 绿**，`cargo nextest run --all-features -E 'test(bili::)'` **108/108**，`cargo fmt` / clippy（`--all-targets --all-features --tests --benches -D warnings`）干净。顺带记一个 macOS 细节：连接已被 RST 之后，`set_read_timeout` 自己就会返回 `os error 22`——所以那句 `Cannot read response body … Invalid argument` 未必来自 `read`。测试第一版把 `set_read_timeout` 写在两次 sleep 之后，红的是「设超时失败」而不是「读不到响应」，等于给自己造了个假信号；挪到 `connect` 之后立刻调用，报错才落回真正的读取路径。
+
+**可迁移的部分：** 「本地 mock + 客户端」这类测试里出现 `Connection reset by peer` / `os error 22`，先怀疑服务端在客户端发完之前就关了连接，而不是怀疑网络、负载或超时。便宜的诊断动作：把 mock 的读改成「读到 header 结束 + 收满 Content-Length」，再写一条手工分段的测试——它能稳定复现，就不必再等高负载那天。这一条和同日「临时目录名只到 pid + 序号」是同族缺陷的两种形态：**测试脚手架的隐含前提（目录名跨运行唯一 / 一次 read 等于一个完整请求）不成立时，红的位置和真正的原因隔着一整个协议栈**。
+
 ## 2026-12-13 合规包不记源内容：源改过之后旧包照样能发
 
 **现象：** 返工时换了一张图、改了一句图注，`moonpub xhs-publish <旧包>` 的预检依旧全绿、依旧能发。`compliance.json` 里的 `overall_passed=true` 看上去像「这份内容合规」，实际它只对打包那一刻的源成立，而包里没有任何东西记录「源是什么」。
@@ -2239,6 +2575,8 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 **证据：** 2026-12-13 实测：修复前全量 964 个错误（`.workbuddy` 848 / `output` 83 / `ready` 33），修复后 0；`--changed` 修复前不含未跟踪文件、修复后包含。
 
 **可迁移的部分：** 「门禁在 CI 里跑」不等于「门禁会红」。修门禁前先问两句：它现在报的错误该不该由它管？它没报的那部分是不是本来就该报？—— 一个恒红到没人看的门禁，比没有门禁更糟。
+
+**复现（2026-12-14）：** `typos` 是同一族的另一种形态，而且更安静：`.github/workflows/**` 里一个 `typos` 都没出现（实测 grep 零命中），它只挂在 `just check` 与 pre-commit 上。main 合进 `docs/wiki/`（102 个 `moonpub wiki import` 的生成物）之后，任何人本地跑 `just check` 都会撞上 11 处红（mermaid 节点 id `THM` / `STRAT` / `OT`），而 CI 一路绿——「本地门禁红、CI 绿」这个组合本身就是「两边判据不一致」的证据，而不是「我机器的问题」。修法不是把 `typos` 摘出 check 链，也不是手改生成物（下次 `moonpub wiki import` 整体覆盖），而是把 `.markdownlint-cli2.yaml` 已有的「`docs/wiki/**` 是生成物」这条边界抄进 `_typos.toml` 的 `[files] extend-exclude`：两道文档门禁对「什么是生成物」必须给同一个答案。
 
 ## 2026-12-13 B 站图文动态原样上传字节，把拍摄地点一起交给了平台
 

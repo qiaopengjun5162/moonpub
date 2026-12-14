@@ -1,0 +1,119 @@
+//! AI 草稿提示的「动笔前判断」段。
+//!
+//! 2026-12-13：用户看到陈小浩 @haoge6699 的一条推文（小红书图文 skill：先问清需求
+//! 再判风格、给「不建议 + 理由」）后，在四个选项里选了「接进 AI 草稿提示」。
+//! 吸收的只有**流程结构**：动笔前先判断、给不建议的理由、把未决问题挪出正文。
+//! 不吸收它的图像生成与提示词风格库，也不吸收任何平台数据——那条推文里的
+//! 「一个月 96 万曝光」没有可核验的证据，提示里不许出现这类数字。
+//!
+//! 这段提示只**追加**到 `write` / `draft-from-inbox` 的 user prompt，不改既有要求；
+//! `polish` / `expand` / `ship --ai` 改的是已有文章，不塞澄清。
+//!
+//! 落点为什么是 frontmatter 未知 key、而不是 HTML 注释：行内渲染会把 `<` 转义成
+//! `&lt;`（见 `src/markdown/inline.rs`），写在正文里的注释会以**可见文字**出现在
+//! 读者面前；而 frontmatter 在渲染前被 `strip_frontmatter` 整块丢掉，
+//! `parse_frontmatter` 对未知 key 走 `_ => {}`。两条各有测试钉住
+//! （`body_html_comments_become_visible_text` /
+//! `unknown_frontmatter_keys_never_reach_rendered_html`）。
+//!
+//! 本模块是纯文本：零依赖（`tests/module_boundaries.rs` 的底座清单收录 `ai_brief`），
+//! 不许在这里发起网络、调用 AI 或生成图像。
+
+/// 接在 user prompt 要求之后的「动笔前判断」提示段。
+pub const PRE_WRITE_BRIEF: &str = r#"动笔前先判断，再写：
+1. 先判断这份输入的内容类型与传播目标（读者读完要带走什么），再决定结构与 Block 组合；Block 只用 system prompt 里已列出的模板名，不要发明新名字（没列出的名字只会渲染成普通容器）。
+2. 写一条「不建议的结构 + 理由」，放进 frontmatter 的单行双引号标量 `not_recommended: "结构；理由"`：理由只能来自素材本身或本提示列出的约束，不许编造平台数据、阅读量、算法规则或任何未给定的数字。
+3. 不要替用户决定 theme / cover_style / cover（来源补充要求里已明确给出的除外）：这些由用户与配置决定，素材没写就留空。
+4. 有信息缺口时，把待确认问题写进 frontmatter 的单行双引号标量 `open_questions: "问题一；问题二"`（单行，不要换行，值里不要出现双引号）；不要把问题写进正文，也不要写成 HTML 注释——渲染会把注释转义成读者可见的文字。
+5. 结构服从素材：字数与结构要求是上限不是配额，素材撑不起就写短，不要为了凑长度编内容。
+6. 不要要求生成任何图片或封面图：本工具不生成图像，封面由 moonpub cover 另行处理。"#;
+
+#[cfg(test)]
+mod tests {
+    use super::PRE_WRITE_BRIEF;
+    use crate::article::{parse_frontmatter, strip_frontmatter};
+    use crate::markdown::md_to_wechat_html;
+    use crate::theme::{Theme, YELLOWISH_THEMES};
+
+    #[test]
+    fn brief_requires_judging_before_writing() {
+        assert!(PRE_WRITE_BRIEF.contains("动笔前先判断"));
+        assert!(PRE_WRITE_BRIEF.contains("内容类型与传播目标"));
+        assert!(PRE_WRITE_BRIEF.contains("不建议的结构 + 理由"));
+    }
+
+    #[test]
+    fn brief_forbids_invented_platform_data() {
+        assert!(PRE_WRITE_BRIEF.contains("不许编造平台数据"));
+        assert!(PRE_WRITE_BRIEF.contains("阅读量"));
+        assert!(PRE_WRITE_BRIEF.contains("算法规则"));
+        // 提示自己也不许带这类数字：那条推文的「96 万曝光」没有可核验证据。
+        assert!(!PRE_WRITE_BRIEF.contains("96"));
+        assert!(!PRE_WRITE_BRIEF.contains("曝光"));
+    }
+
+    #[test]
+    fn brief_never_decides_theme_or_cover_for_the_user() {
+        assert!(PRE_WRITE_BRIEF.contains("不要替用户决定 theme / cover_style / cover"));
+        assert!(PRE_WRITE_BRIEF.contains("素材没写就留空"));
+    }
+
+    /// 提示里若出现具体主题名，必须不是被否决的黄色系。
+    ///
+    /// 判据从 `theme::YELLOWISH_THEMES` 取，不在这里另抄一份清单——第二份清单
+    /// 迟早与真源分叉，而分叉之后没人知道哪份是真的。
+    #[test]
+    fn brief_never_names_a_yellowish_theme() {
+        for name in YELLOWISH_THEMES {
+            assert!(
+                !PRE_WRITE_BRIEF.contains(&format!("theme: {name}")),
+                "提示里引导了被否决的黄色系主题 `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn brief_keeps_open_questions_out_of_the_body() {
+        assert!(PRE_WRITE_BRIEF.contains("open_questions"));
+        assert!(PRE_WRITE_BRIEF.contains("not_recommended"));
+        assert!(PRE_WRITE_BRIEF.contains("不要把问题写进正文"));
+        assert!(PRE_WRITE_BRIEF.contains("HTML 注释"));
+    }
+
+    #[test]
+    fn brief_never_asks_for_image_generation() {
+        assert!(PRE_WRITE_BRIEF.contains("不要要求生成任何图片"));
+        assert!(PRE_WRITE_BRIEF.contains("本工具不生成图像"));
+    }
+
+    /// 未决问题与「不建议」的落点必须真的安全：frontmatter 整块在渲染前被丢掉，
+    /// 未知 key 不进 `Frontmatter`，也不出现在成品 HTML 里。
+    #[test]
+    fn unknown_frontmatter_keys_never_reach_rendered_html() {
+        let md = "---\ntitle: 演示\nopen_questions: \"问题一；问题二\"\nnot_recommended: \"不要用时间线；素材没有时间顺序\"\n---\n\n正文段落。\n";
+
+        let front = parse_frontmatter(md);
+        assert_eq!(front.title.as_deref(), Some("演示"));
+
+        let html = md_to_wechat_html(strip_frontmatter(md), &Theme::from_name("default"));
+
+        assert!(html.contains("正文段落"));
+        assert!(!html.contains("open_questions"));
+        assert!(!html.contains("not_recommended"));
+        assert!(!html.contains("问题一"));
+        assert!(!html.contains("时间线"));
+    }
+
+    /// 正文里的 HTML 注释不是安全落点：行内渲染把 `<` 转义成 `&lt;`，
+    /// 注释会以可见文字出现在读者面前。
+    #[test]
+    fn body_html_comments_become_visible_text() {
+        let html = md_to_wechat_html(
+            "正文。\n\n<!-- 待确认：作者是谁 -->\n",
+            &Theme::from_name("default"),
+        );
+
+        assert!(html.contains("&lt;!--"), "注释被转义成可见文字：{html}");
+        assert!(html.contains("待确认：作者是谁"));
+    }
+}

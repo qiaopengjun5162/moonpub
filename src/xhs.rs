@@ -462,11 +462,11 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
     })
 }
 
-struct BrowserGuard {
-    browser: Browser,
-    page: Page,
-    temporary: bool,
-    temp_dir: Option<PathBuf>,
+pub(crate) struct BrowserGuard {
+    pub(crate) browser: Browser,
+    pub(crate) page: Page,
+    pub(crate) temporary: bool,
+    pub(crate) temp_dir: Option<PathBuf>,
 }
 
 impl Drop for BrowserGuard {
@@ -477,7 +477,7 @@ impl Drop for BrowserGuard {
     }
 }
 
-async fn open_browser(headed: bool, temporary: bool) -> Result<BrowserGuard, String> {
+pub(crate) async fn open_browser(headed: bool, temporary: bool) -> Result<BrowserGuard, String> {
     let (profile, temp_dir) = if temporary {
         let dir = std::env::temp_dir().join(format!(
             "moonpub-xhs-profile-{}-{}",
@@ -622,7 +622,12 @@ async fn restore_session(browser: &Browser, page: &Page) -> bool {
     if page.goto(XHS_CREATOR).await.is_err() {
         return false;
     }
-    let url = cdp::wait_url_with(page, "creator.xiaohongshu.com", 8).await;
+    // 必须等「已登录」这个状态，不能等「URL 含 creator.xiaohongshu.com」：
+    // 2026-12-13 实测恢复登录态时页面会先落在 /login 再跳回 /new/home
+    // （URL 序列 chrome://new-tab-page/ → .../login → .../new/home）。
+    // 轮询抓到那一瞬间的 /login，就会把明明有效的登录态判成不可用——
+    // xhs-publish --probe 与 xhs-analyze 都因此报「登录态不可用」。
+    let url = wait_logged_in(page, 8).await;
     xhs_logged_in(&url)
 }
 
@@ -647,7 +652,7 @@ async fn save_session(browser: &Browser, temporary: bool) -> usize {
     xhs.len()
 }
 
-async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), String> {
+pub(crate) async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Result<(), String> {
     if !guard.temporary && restore_session(&guard.browser, &guard.page).await {
         println!("  ✅ 小红书登录态已恢复");
         return Ok(());

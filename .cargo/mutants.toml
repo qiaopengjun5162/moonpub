@@ -16,6 +16,33 @@ exclude_globs = ["src/property_tests.rs"]
 # 所以改完 src/media_meta.rs 或 src/copy_risk.rs 后，先跑
 # `cargo mutants --list --file src/<文件>` 复核行号再重跑（--list 会应用这里的
 # 排除：列表里看不到某条，就说明它确实被排掉了）。
+# 第二类曾经是「环境门控」：变异的差异只在装了某个外部二进制的机器上才可观测，
+# 本机与 CI 都造不出那个环境（原来是下面 try_playwright_cli 两条）。2026-12-14 合并
+# origin/main 后那两条已删：本分支把 `try_playwright_cli` 重构成可注入 runner 的
+# `try_playwright_cli_with(url, runner) -> PlaywrightAttempt`，open / snapshot 的失败分支
+# 都由注入的假 runner 覆盖，「造不出环境」这个前提不复存在。所以第二类现在没有成员；
+# 若将来再引入，它不是等价变异而是真实的覆盖边界，必须同时写进
+# docs/TEST_COVERAGE_ZH.md 的人工验证清单。
+#
+# 坐标（行:列）是故意钉死的：写法放宽成「按函数名匹配」更耐用，但行号一动就会
+# 悄悄盖住同位置另一个不同的变异体。钉死的话，代码一改这条就不再匹配，那个等价
+# 变异体会重新报成存活，逼人重看一遍。前提事实由
+# `radar::scrape::tests::excluded_equivalent_mutants_keep_their_premises` 钉住。
+#
+# 这套坐标已经漂过三次（2026-12-11 #332、同日 #336、2026-12-13 #345）。#345 对
+# scrape.rs 是 `+276 / -8` 分 6 个 hunk，下面 9 条 scrape.rs 坐标全部失配，只剩
+# copy_risk.rs 那条还命中——因为 #345 没碰那个文件。# 本 PR（radar velocity）在 scrape.rs 的 extract_from_html 之前插入约 35 行（youtube_views 与它的新测试），
+# 下面 9 条 scrape.rs 坐标里 6 条再失配（`72:9` / `145:5` / `152:8` 在插入点之前，仍命中），
+# 已按 `cargo mutants --list --file src/radar/scrape.rs` 的真实输出重钉：位移一律 +35。
+# 第四次漂移是 2026-12-14 合并 origin/main：main 那侧在 extract_from_html 之前加了
+# youtube_views 一批，本分支又在 fetch 链路前面加了 PlaywrightAttempt / CommandRunner，
+# 两段叠加后 find_open_tag / extract_from_feed / extract_from_html 一律 +213，
+# default_search_url +22（`72:9` → `94:9`）。7 条照此重钉，剩下 2 条 try_playwright_cli
+# 直接删除——目标函数已不存在，排除项早就是恒不匹配的死条目，重写也重写不出前提。
+# 重钉一律以
+# `cargo mutants --list --file <f>` 的真实输出为准（`--list` 会应用 exclude_re，所以
+# 重钉后条数会正好掉对应数量），不要照着 diff 的行数推：位移量随位置从 −1 变到 +121，
+# 而 `delete match arm` 记的是 pattern 所在行、不是 arm body 行（73:9 → 72:9 就是这么错的）。
 exclude_re = [
   # mask_html_comment 只把注释内容换成等长空格，而空格数量不参与任何匹配：
   # scan_line 按 `line[from..].find(word)` 找词，is_exempt 只看词后的下一个字符，
@@ -171,6 +198,44 @@ exclude_re = [
   'login\.rs:[0-9]+:5: replace login(_async)? -> Result<String, String> with Ok\(',
   "login.rs:221:35: replace [+] with [-] in login_async",
   "login.rs:244:27: replace >= with < in login_async",
+  # find_open_tag 的扫描循环 `while pos < haystack.len()` 改成 `<=` 只多走一轮：
+  # 进入时 pos == len，`haystack[len..]` 是合法的串，needle 非空所以 find 必返回
+  # None，`?` 直接上抛——与「跳出循环后 return None」的语义完全一致。
+  "scrape.rs:1048:15: replace < with <= in find_open_tag",
+
+  # 1032:55 是 extract_from_feed 的前进守卫 `(block_end + close.len()).max(from + 1)`。
+  # 真实输入下 block_end >= start >= from，所以 block_end + close.len() 恒大于 from + 1，
+  # max 永远选前者；把 `from + 1` 乘成 `from * 1` 不改变任何输出（写这个守卫是为了
+  # 让「find_open_tag 不再尊重 from」这类改动变成错结果而不是死循环）。只排除这一列，
+  # 同列 1032:31 的 `block_end + close.len()` 改成乘法会跳过条目，是被测试抓住的。
+  "scrape.rs:1032:55: replace [+] with [*] in extract_from_feed",
+
+  # default_search_url 的 `"wechat" | "微信"` 这条 arm 与 `_` 兜底逐字节同值（都是搜狗
+  # 微信搜索），删掉它只是让同样的输入换一条 arm 落地。前提（两边同 URL）由上面那条
+  # 测试钉着；一旦两边分叉，排除就失效，那条测试先红。
+  'scrape.rs:94:9: delete match arm "wechat" \| "微信" in default_search_url',
+
+  # extract_from_html 剔 <script> 时的 `a < b`：`<script` 与 `</script>` 的第 2 个字节
+  # 不同（`s` vs `/`），同一个下标不可能同时候选两者，`a == b` 不可达 → 改成 `<=`
+  # 只改一个走不到的分支。同列的 `==` / `>` 是可达的，都被现有测试抓住，不能一起排。
+  "scrape.rs:833:18: replace < with <= in extract_from_html",
+
+  # `content_start = abs_start + gt + 1` 的 `+ 1` 乘回 `gt * 1` 只让内容窗口多一个前导
+  # '>'，strip_html_tags 的 '>' 分支会吃掉它且不改变 in_tag；窗口整体左移一位也不影响
+  # `find(close_tag)`（'</h2>' 以 '<' 开头，不是 '>'）。同列 `+ 1` 改成 `- 1` 会多一个
+  # '2' 前缀，是被测试抓住的。`+` / `*` 写成字符类 `[+]` / `[*]`：裸写的 `+` 会被正则
+  # 当成「前一个字符重复一次以上」，`*` 会当成「零次以上」，两条都永远匹配不上。
+  "scrape.rs:853:48: replace [+] with [*] in extract_from_html",
+
+  # 兜底窗口宽度 `text.len() - content_start` 改成加法只会让入参变大，`200.min(..)`
+  # 仍取 200，而 floor_char_boundary 第一行 `end.min(text.len())` 又把越界端点收回 →
+  # 逐字节同值。改成除法会真的把窗口缩到 `len / content_start` 字节，那条是被新测试
+  # 抓住的（见同文件里对截断结果的精确断言）。
+  "scrape.rs:867:60: replace - with [+] in extract_from_html",
+
+  # `if content_end > content_start` 放宽成 `>=` 只多进一个空内容分支：inner 是空串，
+  # normalize / strip 后仍空，is_good_title 不收空标题 → 输出不变。
+  "scrape.rs:871:28: replace > with >= in extract_from_html",
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

@@ -129,12 +129,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "quote",
         group: Group::Write,
-        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>]",
+        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--heading <书名>] [--subheading <作者>]",
         summary: "Turn one quote or thought into a short article",
         notes: &[
             "The quote is reproduced verbatim; nothing is expanded or polished.",
             "Title comes from the quote itself. --source is written only when you supply it.",
             "Without --source no book or author is invented. Local only; publish is manual.",
+            "--cover takes the one image you already have and derives both the 1175x500 cover",
+            "thumbnail and the 480x480 header image above the book name.",
+            "--heading / --subheading are written verbatim as the in-article book line and",
+            "author line; they are never derived from the title, and both may be omitted.",
             "--photos adds a facts-only photo collection (EXIF time, file time labelled)",
             "after the quote and writes a self-contained article directory.",
         ],
@@ -350,6 +354,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-analyze",
+        group: Group::Publish,
+        usage: "xhs-analyze [--limit N] [--headed] [--temporary-profile]",
+        summary: "Read-only diagnosis of your own Xiaohongshu account's note metrics",
+        notes: &[
+            "READ-ONLY: opens the creator note-manager page, scrolls the list and reads the metrics the backend returns. It never clicks publish/edit/delete and never interacts with anything.",
+            "Shares the separate Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*). If the session is missing or expired, run `xhs-publish --probe --headed` once to scan the QR.",
+            "The page's own list API is captured through CDP. A bare in-page fetch of the same URL returns 406 (the page's XHR layer signs its requests), so this command reads responses instead of calling the API itself.",
+            "--limit N caps how many notes are read (default 50, 10 per page); scrolling stops when the list runs out. The report also carries the account's total note count when the backend returns it.",
+            "Every number is deterministic arithmetic: totals, per-note average views, zero-view count, interaction rate (likes+collects+comments / views), publish-hour and title-length distributions, plus top-3 lists. No model judgement is involved.",
+            "Single-note deep metrics (impressions, cover click rate, hourly curves) sit behind another signed endpoint whose page entry could not be verified on 2026-12-13, so this command does not offer them.",
+            "--json returns the full report including every note row.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
         usage: "login [--temporary-profile]",
@@ -514,7 +533,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "radar",
         group: Group::Import,
-        usage: "radar <add|list|import|analyze|suggest|scrape> ...",
+        usage: "radar <add|list|import|analyze|suggest|scrape|velocity> ...",
         summary: "Store and analyze platform trend samples",
         notes: &[
             "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]",
@@ -523,7 +542,21 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar analyze <article.md> --platform <name> [--top <n>]",
             "radar suggest <article.md> --platform <name> [--top <n>]",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
+            "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
+        ],
+    },
+    CommandSpec {
+        name: "wiki",
+        group: Group::Import,
+        usage: "wiki import [--from <dir>] [--out <dir>] [--dry-run]",
+        summary: "Import the IDE repowiki export into docs/wiki",
+        notes: &[
+            "Reads <from>/zh/content (default .qoder/repowiki) and writes one Markdown page per export page under <out> (default docs/wiki).",
+            "Every page records the blake3 hash of each file it cites, so staleness is decidable without reading the prose.",
+            "file:// links are rewritten to repo-relative links; text after the wiki end marker is human-written and survives a re-import.",
+            "--dry-run prints the report without writing anything.",
+            "Run it from the repository root: cited paths are resolved against the working directory.",
         ],
     },
     CommandSpec {
@@ -544,6 +577,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
             "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
+        ],
+    },
+    CommandSpec {
+        name: "xhs-keywords",
+        group: Group::Import,
+        usage: "xhs-keywords <seed> [--depth 1|2] [--headless]",
+        summary: "Read Xiaohongshu search suggestions for a seed keyword (no login)",
+        notes: &[
+            "READ-ONLY and NOT LOGGED IN: it opens the public explore page, types the keyword into the search box and reads the suggestion panel. It never logs in, never presses search, never opens a note and never interacts with anything.",
+            "Always runs on a throwaway Chrome profile: it neither reads nor writes ~/.config/moonpub/xhs-session.json, so the same seed gives the same kind of answer for every account.",
+            "Opens a real browser window by default. --headless was measured on 2026-12-13 to be refused with an interception page (\"network at risk\", code 300012) on this egress, so the command reports that page instead of pretending the search box is missing.",
+            "Suggestions are read from the DOM (.sug-container-wrapper .sug-item) after a settle delay and two identical reads. A bare HTTP call to the suggest endpoint is rejected (measured 2026-12-13: edith returns code -1, www returns a gateway error), so the page has to issue the request itself.",
+            "--depth 1 (default) reads the seed's first-level suggestions; --depth 2 also reads one level below each of them. The count per level is whatever the page returns: 10 was measured on 2026-12-13, but it is not a platform promise.",
+            "Chinese input goes through CDP Input.insertText; typing it key by key fails because the US keyboard layout has no CJK key definitions.",
+            "Every suggestion is also tagged locally by sentence pattern (need / options / decision, plus a what / whether / how cue). The tagger only looks at the word surface: a word that matches no pattern stays `unknown` instead of being forced into a bucket, so the unknown share is usually the largest one.",
+            "--json returns every node with its suggestions, plus an intent block with the per-stage counts and one tag per unique keyword.",
         ],
     },
     CommandSpec {
@@ -1019,11 +1068,15 @@ mod tests {
     #[test]
     fn overview_fits_on_one_screen() {
         // Kept as a soft ceiling, not an exact count: adding a real command
-        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. 80 is still
-        // one scrollable screen; the guard is here to catch accidental
-        // duplication or runaway prose, not to freeze the command set.
+        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
+        // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
+        // `xhs-keywords` (2026-12-13) pushed it to 82, so it is 83 now — three
+        // lines past a strict 80-row terminal. The guard is
+        // here to catch accidental duplication or runaway prose, not to freeze
+        // the command set; bump it again only for a real command, and say
+        // which one.
         let lines = overview().lines().count();
-        assert!(lines <= 80, "overview grew to {lines} lines");
+        assert!(lines <= 83, "overview grew to {lines} lines");
     }
 
     #[test]
@@ -1046,7 +1099,9 @@ mod tests {
     #[test]
     fn radar_help_page_lists_every_subcommand() {
         let page = for_command("radar").expect("radar is a command");
-        for sub in ["add", "list", "import", "analyze", "suggest", "scrape"] {
+        for sub in [
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+        ] {
             assert!(
                 page.contains(&format!("radar {sub}")),
                 "help radar omits `radar {sub}`"

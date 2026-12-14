@@ -1,4 +1,5 @@
 mod ai;
+mod ai_brief;
 mod ai_workflow;
 pub mod app;
 mod app_article_commands;
@@ -39,6 +40,7 @@ pub mod ship;
 pub mod status;
 pub mod system;
 
+mod ai_flavor;
 mod bili;
 mod cards;
 mod cdp;
@@ -59,7 +61,11 @@ mod theme;
 mod timefmt;
 mod url_util;
 mod wechat;
+mod wiki;
 mod xhs;
+mod xhs_analyze;
+mod xhs_intent;
+mod xhs_keywords;
 mod xhs_ledger;
 mod xhs_package;
 
