@@ -652,3 +652,87 @@ id = 60
 kind = "auto"
 title = "脚本里紧贴全角标点的变量必须写 ${var}，否则 /bin/bash 3.2 会在报错行先崩"
 why = "2026-12-14 给 `mutants.sh` 写 --selftest 时用 stripped PATH 撞出来的：本仓每个脚本的 shebang 都是 `#!/usr/bin/env bash`，在没装 Homebrew bash 的 macOS 上就是系统自带的 /bin/bash 3.2.57，而它把双引号里 `$name` 紧跟的多字节首字节算进变量名。三条实测：`/bin/bash -c 'set -u; n=x; echo \"$n：\"'` 报 unbound variable 退出 127；同写法加括号正常；bash 5.3.20 两种都正常；`$1：`（数字位置参数）不受影响，所以扫描只针对字母/下划线开头的名字。真正严重点的是命中的位置：全仓 20 处（按出现次数算，涉及 17 行 / 4 个脚本，`git ls-tree origin/main` 重算）有 17 处在 FAIL 或报错文案上，门禁恰好在「要解释自己为什么红」的那一行先崩，把设计好的 exit 5/6 换成无人能读的 127。守卫是字节级扫描（不看 locale、不跟踪引号状态，单引号里的 `$n：` 会被过近似误报），注释行跳过；另外两条自检分别钉「模式能分辨对错」与「扫描器真的读到了树」（文件数与总行数下界），防的是扫描条件漂成恒真。边界：只覆盖「变量紧贴非 ASCII」这一种 3.2 陷阱，`local -n` / 关联数组 / `&>` 都能绕过它；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——3.2 的真实覆盖只有 macOS 本地。本轮修复覆盖 `scripts/` 下 4 个脚本的存量 20 处（`evidence.sh` 6 / `release-pr-check.sh` 10 / `mutants.sh` 3 / `journal.sh` 1）；`.githooks/` 实测零命中，扫描器仍把它列入范围是因为钩子同样只在失败时说话。"
+
+# ── YouTube 两条车道（2026-12-14 新增）──────────────────────────────────────────
+# 背景：「有 API 就用 API，没有就落浏览器自动化」是本轮的产品要求，两条车道同仓共存。
+# 风险不在「能不能传上去」，而在「命令告诉你它走了哪条路、以及它有没有真的停下」——
+# 而这两件事都只能被测试钉住，写在 README 里只是意图。
+
+[[invariant]]
+also = [
+  "src/youtube/cli.rs::explicit_api_without_credentials_fails_before_any_request",
+  "src/youtube/cli.rs::preview_is_the_same_lane_the_run_would_take",
+  "src/youtube/cli.rs::chosen_labels_are_wired_to_the_matrix",
+]
+gate = "test"
+guard = "src/youtube/cli.rs::the_lane_matrix_is_exhaustive"
+id = 61
+kind = "auto"
+title = "YouTube 车道选择只有一份纯函数判据；显式 `--via api` 缺凭据必须是拒绝，不得静默降级到浏览器"
+why = "用户看不见 OAuth 后台，只看得见命令打印的 `lane:` 行和最终结果，所以「预演说的车道」与「实跑的车道」不一致比选错车道更糟——他会按预演的结论决定要不要去配凭据。`choose_lane(lane, api_ready)` 是唯一的判据，预演与执行都调它（`preview_is_the_same_lane_the_run_would_take` 就是为了让「两处各写一遍」无法通过），矩阵六格全钉：`--via browser` 即使凭据齐备也走浏览器，那是用户显式选择，不是降级。`Chosen::Refused` 单独存在的原因是静默降级会把一个参数错误变成一次没人要求的浏览器操作（打开 Chrome、动他的登录态）。边界：`refusal 早于任何网络` 目前是 `run_upload` 的代码顺序（先 `choose_lane` 再判 `Refused` 再返回），测试只断言判据本身——本轮没有真 Google 凭据，也没有跑过真链路，所以不能声称「已验证不会漏发请求」。"
+
+[[invariant]]
+also = [
+  "src/youtube/api.rs::a_cross_origin_location_is_refused_before_the_token_leaves",
+  "src/youtube/api.rs::resumable_upload_chains_init_then_put_then_verify",
+  "src/youtube/api.rs::a_failed_readback_downgrades_instead_of_failing_the_upload",
+  "src/youtube/cli.rs::api_receipt_only_claims_published_on_a_readback",
+]
+gate = "test"
+guard = "src/youtube/api.rs::a_failed_put_is_not_retried"
+id = 62
+kind = "auto"
+title = "YouTube 写请求失败不自动重试；resumable 的 Location 必须同源才跟；`Published` 只能来自回读"
+why = "三条同一个主题：改平台状态的动作只能做一次。重试的代价不是「慢一点」而是「多出一个视频」——PUT 半途中断时重发与续传不是一回事，重发会造出第二个 session，而默认配额一天只有 100 单位、一次上传就吃满，重试等于把当天额度烧在重复内容上。守卫是 mock 服务器的计数断言（`handle.join()` 必须为 0），比「看返回码」强在它能证明第二次请求根本没发出。跨 host 的 `Location` 会把 `Authorization: Bearer` 送给第三方，所以 `resolve_location` 先比 origin（端口敏感、host 大小写不敏感）再发，且报错文案只打 origin、不打令牌——测试里令牌值是 `SECRET-TOKEN`，断言它不出现在错误里。「有 id ≠ 已发布」是回执侧的同一件事：`videos.insert` 回 201 只代表平台收下了，`Published` 必须等 `videos.list` 回读说转码完成，回读失败则降级 `package_ready` 而不是把命令判成失败（视频已经传上去了，报失败只会诱导用户重传）。边界：本条只管「不重发」与「同源」，**不涉及断点续传**——当前实现是单次 PUT 传完整个文件，没有 `Content-Range` / 308 / `X-Goog-Upload` 分块协议，大文件中断只能整体重跑，不得据本条声称支持续传。mock 是本机造的响应，证明不了真 Google 的错误体形状。"
+
+[[invariant]]
+also = [
+  "src/youtube/cli.rs::the_execute_guard_only_runs_when_both_halves_agree",
+  "src/youtube/mod.rs::risk_labels_are_honest_in_both_directions",
+  "src/youtube/cli.rs::held_receipt_carries_the_reason",
+]
+gate = "test"
+guard = "src/youtube/browser.rs::public_videos_are_never_published_by_automation"
+id = 63
+kind = "auto"
+title = "YouTube 不带 `--execute` 一律预演；自动化车道即使带 `--execute` 也不代发 `--privacy public`"
+why = "持留只在「不可逆」与「页面结构未真机实测」两个条件同时成立时生效：`publish_gate` 的三档是「没 `--execute` → 停在预览」「`--execute` 但 public → 持留并说理由」「其余 → 允许点发布」。把这条写成判据而不是文案，是因为默认值已经够保守（`--privacy private`），真正会出事的是一个人加了 `--execute` 以为「反正我已经看过预演了」，而 Studio 的选择器（`browser.rs` 的 `*_SELECTORS`）是未经真机验证的猜测——猜中的结果是静默点到分享按钮，不是报错。`the_execute_guard_only_runs_when_both_halves_agree` 钉的是反方向：`is_dry_run` 必须同时看 Risk 与开关，`status`（Local）与 `auth`（Session）不该被要求带 `--execute`——否则纯离线的 `moonpub youtube status` 会变成「不加倍开关就不打印」，那是把保守用错了地方。边界：闸门本身是纯函数、有测试；**CDP 调用序列零测试**，「真机上是否真的停在按钮之前」只有登录后的 Studio 能回答，本轮没有。"
+
+[[invariant]]
+also = [
+  "src/http_client.rs::long_lived_credentials_are_scrubbed_too",
+  "src/youtube/auth.rs::debug_never_prints_the_secret_fields",
+  "src/youtube/auth.rs::saved_token_file_round_trips_at_mode_600",
+  "src/youtube/api.rs::the_failure_body_is_scrubbed",
+]
+gate = "test"
+guard = "src/youtube/auth.rs::refresh_puts_the_credentials_in_the_body_never_the_url"
+id = 64
+kind = "auto"
+title = "YouTube 的长期凭据（refresh_token / client_secret）不进 URL、不进 Debug 输出、令牌文件必须 0600"
+why = "加 OAuth 通道时撞到的真实缺口：`SECRET_QUERY_KEYS` 原本只有 `accesstoken`，而那份清单的匹配是**整键相等、不是子串**——所以已有的 `secret` 覆盖不到 `client_secret`、`token` 覆盖不到 `refresh_token`。后果与 access_token 不是一个量级：后者 5 分钟自愈，前者是能反复换新令牌的长期凭据（未验证应用 7 天过期，验证后长期有效），而报错正是用户会复制贴进 issue 的东西。修法用「正钉 + 反钉」一对：`refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，那会把 `?refresh_rate=5` 这种正常参数抹成星号。请求行断言（`POST /token ` 且行内无令牌值）与 `Debug` 脱敏（client_id 只露前 8 位辨认项目，短到露不出特征的整个遮）管的是另外两条泄露路径：stderr 与 `--json` 输出。0600 与 id=47 的 B 站 session 文件同源。边界：`mode & 0o777 == 0o600` 只在 unix 断言（`#[cfg(unix)]` 包的是那一**条断言**而不是整个守卫，否则条件编译会把守卫判成永不运行）；Windows 上继承 ACL、靠路径在用户目录内，本轮未测；清单外的新凭据键名仍需人工补。"
+
+[[invariant]]
+also = [
+  "src/youtube/browser.rs::profile_is_its_own_directory_under_config_moonpub",
+  "tests/module_boundaries.rs::no_module_depends_on_a_layer_it_must_not_see",
+]
+gate = "test"
+guard = "src/youtube/browser.rs::the_four_browser_profiles_do_not_collide"
+id = 65
+kind = "auto"
+title = "四条浏览器车道各用独立 Chrome profile；youtube 不得依赖 cdp / wechat / xhs / bili"
+why = "共用 profile 的后果不是不优雅，而是「换个平台登录把另一个顶掉」变成常态——微信、小红书、B 站、YouTube 各自的 cookie 域与登录态互相覆盖，用户看到的是「昨天还能发，今天说未登录」。比路径更硬的是依赖方向：`src/youtube/browser.rs` 自己直连 `chromiumoxide`，不复用 `crate::cdp`，因为 profile 目录与 CDP 超时各自是被真机坑逼出来的判据（`src/xhs.rs` 的教训是页面崩溃后 CDP 调用永不返回），共一条依赖等于共一份漂移。**本条是补登记**：`browser.rs` 模块头早就写着「`tests/module_boundaries.rs` 把 youtube 不依赖 cdp/wechat/xhs/bili 写成结构约束」，而 2026-12-14 加 youtube 规则之前那条约束并不存在——声明与约束之间的缝正是本表要抓的形状。负向自证已做：临时放一个 `use crate::cdp;` + `use crate::wechat;` 的探针文件，守卫当场报 2 处，删掉后 6/6 绿。边界：`module_boundaries` 是源码文本扫描，只看 `crate::` 前缀，`super::` 与 re-export 能绕过它（同 id=2 的边界）；profile 互不相同只证明路径不撞，证明不了真机上 Chrome 不会因同用户进程锁互相干扰。"
+
+[[invariant]]
+also = [
+  "src/youtube/plan.rs::oversized_description_is_refused",
+  "src/youtube/plan.rs::extension_conflict_with_magic_warns_and_defers_to_magic",
+  "src/youtube/cli.rs::kids_only_accepts_the_documented_words",
+]
+gate = "test"
+guard = "src/youtube/plan.rs::title_limit_counts_characters_not_bytes"
+id = 66
+kind = "auto"
+title = "YouTube 的标题/描述长度按字符计（不是字节），且 CLI 只接受对外文案承诺过的那些词"
+why = "平台上限 100 / 5000 写的是 characters；用 `len()`（字节）判会让中文标题在 33 字就被拒，而报错还说「你超了 100」。守卫刻意让夹具自证「字节≠字符」（`字` × 100 的 `len()` 是 300），并且边界两侧都测：只测超限则 `>` 写成 `>=` 也能过，只测合规则上限被改成 99 也能过。后半句是本轮修掉的**对外契约漂移**：`parse_kids` 除了 `yes|no` 还接受 `true|false`，而 `--kids yes|no`、`moonpub help youtube`、函数注释三处都只承诺两个词——调用方是按文档写的，解析器比文档宽就是文档在说谎；COPPA 是法律判断，宁可拒一个 `--kids true` 也不要让一个人在没想清楚的情况下把「儿童向」写成假。反例清单现在包含 `1/0/on/true/false/true-ish/空串/maybe`，且 `true|false` 必须在列——少一个就挡不住下一次的「顺手加一个」。边界：字符数按 `chars()`（Unicode 标量）算，与平台自己怎么数（是否按 UTF-16 code unit）本轮未真机核对，emoji 标题是否被平台拒绝未知；`check()` 只做长度与魔数判定，不碰网络。"

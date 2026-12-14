@@ -146,6 +146,8 @@
 
 **防复发：** 改 `ErrorCode` 时三处一起改：`ALL`（含数组长度）、`classify()` 的 match、`all_failures()` 的样本。这条测试本身就是防复发机制——漏一处会当场红，而且会连带挡住同一工作区里别人的门禁。
 
+**复发记录（2026-12-14）：** 同一条坑在加 YouTube 车道时又踩了一次（`youtube_api` / `youtube_auth` 只登记不构造），而且仍然是在**全量** `cargo nextest run --all-features` 里才红的——局部过滤 `youtube::` 什么都看见不了，因为守卫住在 `src/protocol/error.rs` 的测试模块里。改共享注册表（`ErrorCode::ALL` / `help::COMMANDS` / `cli` 分支）必须跑全量，这不是谨慎是必需。
+
 **证据：** `src/protocol/error.rs`；修复后全量 `cargo nextest run --all-features` 1627 passed / 1 skipped。
 
 ### 发布是不可撤销的外部副作用：没有台账就一定会重复发
@@ -3224,6 +3226,43 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 **边界：** merge-base 只修 (a)，不修 (b)——「工作树有未提交的 src 改动且差量非空」仍会让 cargo-mutants 报 rc=5；本轮没有为此加守卫，因为造不出「既有真差量又有脏树」的低成本复现，宁可写明边界（它至少会红）。`--lib` 档只跑 lib 单测，只有集成测试能抓住的变异体会存活。历史提交上跑出的结论只回答「那批改动行当时有没有人守」。全部为 macOS 本地单台机器，Windows 未跑。
 
 **可迁移的部分：** 任何以「相对基线的差量」为范围的检查（`--in-diff`、增量覆盖率、按 diff 触发的 lint、按 `origin/main..HEAD` 取改动行的脚本审计），在 squash + 并行合并的工作流里都有一份**有效期**。要么在有效期内跑完，要么把基线 SHA 当成结论的一部分一起存档。
+
+## 2026-12-14 模块头写着「这条由 `tests/module_boundaries.rs` 守着」，而那条规则根本不存在
+
+**现象：** 写 `src/youtube/browser.rs` 时在模块头填了一句「`tests/module_boundaries.rs` 把「youtube 不依赖 cdp/wechat/xhs/bili」写成结构约束」。轮到登记架构边界时去读那个文件，`RULES` 里的模块只有 provenance / error / markdown / card_html / cover / wechat / http_client / protocol / status / bili **十条**，youtube 一条都没有——那句话在描述一个不存在的工件。同一轮里还有两处同族漂移：`ErrorCode::ALL` 登记了 `youtube_api` / `youtube_auth` 但没有任何失败路径能构造它们；`parse_kids` 除了对外文案承诺的 `yes|no` 还接受 `true|false`。三处的共同点是：**声明与实现各自生长，而只有一个方向有工具在看着。**
+
+**根因：** 三层。① 人写注释时是**向前声明**（「这段代码应当被这样守」），而不是向后报告（「这个测试此刻确实存在」），两者在写下的那一刻可能一致，其中一边改动时不会提醒另一边。② 现有守卫只做单方向对账：`every_classified_code_is_in_the_registry_and_vice_versa` 恰好是**双向**的，所以它逗出了死码；而「注释里提到的测试名 / 规则名」没有任何检查会因为指向的工件不存在而变红——`check-invariants.sh` 只验「登记表里的 guard 符号在不在」，不验「文档声称有守卫的地方真有没有」。③ 局部过滤会掩盖反向守卫：只跑 `cargo nextest run youtube::` 时，`--kids` 与错误码那两处漂移动不会红（守卫分别住在 `src/protocol/error.rs` 与 `tests/`）。改共享注册表必须跑全量，不是谨慎是必需（死码那条在本文「高优先级经验」里已有同名条目，本轮是同一条坑复发）。
+
+**修复：** 三处都补齐事实而不是改口径摘守卫。① `tests/module_boundaries.rs` 新增 `Rule { module: "youtube", forbidden: [app, cdp, cover, markdown, publish*, push*, render, ship, status, wechat, xhs*, bili] }`，`why` 里点名「为什么 `cli` 不禁」（`youtube::cli` 依赖 `cli::flag_value`，`bili::cli` / `radar::cli` 是同一先例），并在扫描器自检的已知边清单里补 `youtube->http_client` / `youtube->receipt`——自检那条不能省，删了整组规则会变成恒真。② `src/protocol/error.rs::all_failures()` 补构造两个变体（403 quotaExceeded 与回调超时），而不是把码从 `ALL` 摘掉。③ `parse_kids` 只收 `yes|no`，测试改名为 `kids_only_accepts_the_documented_words`，反例清单补成 `1/0/on/true/false/true-ish/空串/maybe`——**`true|false` 必须反例里在列**，否则下一个人又会「顺手加一个」。
+
+**防复发：**
+
+- **模块头凡是写「X 由 `tests/Y.rs` 的某条规则守着」，同一次提交里必须真的动 `tests/Y.rs`。** 这句话不能比代码先到。
+- **新增一条结构约束必须配负向自证**：临时造一个违规文件跑一次，确认它红、报出越界项，删掉再确认回绿。没有这一步，没人知道那条规则是不是恒真装饰。
+- **对外契约窄于解析器时，改解析器**（而不是把文档放宽）：调用方是按文档写的，解析器多收一个词就是文档在说谎。
+- **改共享注册表跑全量**，局部过滤只证明被改模块绿，证明不了反向守卫与跨文件对账绿。
+
+**证据：** 探针实测：在 `src/youtube/` 放一个 `zz_boundary_probe.rs`（`use crate::cdp;` + `use crate::wechat;`）后 `cargo nextest run --all-features --test module_boundaries` 报 `FAIL … 架构边界被打破（2 处）` 并逐条指名 `cdp` 与 `wechat`；删探针后 6/6 全绿（含 `every_rule_names_a_module_that_exists`）。死码守卫的原始报错：`ErrorCode::ALL lists codes no failure can produce: ["youtube_api","youtube_auth"]`。收拢后全量 `cargo nextest run --all-features` 2216 passed / 6 slow / 1 skipped，`just fast` 全绿（含 fmt / clippy -D warnings / typos / `check-invariants` 66 条 / `check-actions` / `mutants.sh --selftest` 9 场景），`./scripts/check-gates.sh` 10 道门禁一致，`./scripts/lint-docs.sh --changed` 5 份文档 0 issues。
+
+**边界：** 负向自证只证明「这条规则此刻会红」，证明不了它**充分**（漏禁一个模块它不会提醒）；`module_boundaries` 是源码文本扇描，只认 `crate::` 前缀，`super::` 与 re-export 能绕过。`invariants.toml` 同样只证明「凭据存在、符号在、门禁挂在 check 上」，不证明守卫不空壳——本轮 id=61–66 六条新登记的可信度靠的是守卫自带的可视自测与负向探针，不是登记表本身。
+
+**可迁移的部分：** 任何「注释 / 文档指向一个具名工件」的写法，都要先问一句：「有没有工具会因为那个工件不存在而变红？」没有，这句话就是负债——它比不写更坏，因为它会让下一个人以为隔离已经存在。同族的正向例子是 `every_classified_code_is_in_the_registry_and_vice_versa`：它把「登记了」和「能产生」做成双向对账，所以本轮那处死码不是被人看出来的，是机器逗出来的。
+
+## 2026-12-14 凭据脱敏清单是整键相等匹配，新通道不补键名就等于没脱敏：`refresh_token` / `client_secret`
+
+**现象：** 接 YouTube OAuth 时检查 `src/http_client.rs::SECRET_QUERY_KEYS`，发现表里只有 `accesstoken`（短效、5 分钟自愈），而 Google 长期有效的 `refresh_token` 与 `client_secret` 都不在列。也就是说：只要某个 URL 里带上它们（拼错、日志、`--json` 输出、用户复制贴进 issue），密钥会原样出现在那行文字里。更坑的是这张表的匹配是**整键相等，不是子串**，所以已有的 `secret` 盖不住 `client_secret`、`token` 盖不住 `refresh_token`——看上去表里「已经有 secret 了」，实际一个字符都没抹。
+
+**根因：** 清单是 2026-12-13 那轮按**当时已存在的凭据种类**枚举出来的（前 15 个采自 Agent-Reach，`csrf` / `auth` 是本仓自己补的），它的正确性完全依赖「有人开新通道时记得回来补一行」，而**没有任何测试会因为漏补而红**。整键相等是**刻意**的（避免 `?refresh_rate=5` 这类正常参数被误伤），代价就是把「近义键名」的覆盖责任从匹配规则转给了人——这个取舍是对的，但它必须配套一条「新增凭据即新增键名」的纪律，否则它是一个只包已知形状的清单。
+
+**修复：** ① 清单补 `refreshtoken` / `clientsecret`，并在常量上方写清「匹配是整键相等不是子串」与为什么。② 新测试 `long_lived_credentials_are_scrubbed_too` 用**一对正反钉**：`?refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `?refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，而那会把 `?refresh_rate=5` 抹成星号。③ YouTube 侧三条泄露路径各自钉住：`refresh_puts_the_credentials_in_the_body_never_the_url`（请求行必须是 `POST /token` 且行内无令牌值）、`debug_never_prints_the_secret_fields` + `a_short_client_id_is_fully_masked`（`Debug` 与 `redacted()` 遮值，client_id 只露前 8 位辨认项目）、`saved_token_file_round_trips_at_mode_600`（`~/.config/moonpub/youtube-oauth.json` 必须 0600）；错误体预览走 `the_failure_body_is_scrubbed`。
+
+**防复发：** 把「新增一个平台的凭据」当成一次**清单变更**而不是一次局部改动：新通道的第一件事是回答「它的密钥键名在不在 `SECRET_QUERY_KEYS` 里」，并把答案写进该通道的不变量条目（本轮登记在 `invariants.toml` id=64，`docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的 youtube 小节也逐条点名）。新增正钉必须配反钉；平台相关的断言（0600）只包那**一条**而不是整个守卫——`#[cfg(unix)]` 挂在 `fn` 上方会被 `check-invariants` 判成「永不运行」。
+
+**证据：** `src/http_client.rs` 的 `SECRET_QUERY_KEYS` 与 `long_lived_credentials_are_scrubbed_too`；`src/youtube/auth.rs` 与 `src/youtube/api.rs` 的对应断言；`just fast` 全绿（含 66 条不变量对齐）。本轮**没有**用真实 Google 凭据跑过任何请求，全部断言在本地 mock 与构造文本上完成。
+
+**边界：** 清单仍需人工补——没有任何机器判据能说「这张表已经盖住了全部会碰到的凭据」；反钉只能防「放宽成子串」，防不了「出现了一个全新键名」。Windows 上令牌文件权限继承 ACL、靠路径在用户目录内，本轮未测。
+
+**可迁移的部分：** 任何「已知坏样本清单」（脱敏键名、敏感词、被拒的扩展名、风控域名）都有一份隐含假设：世界不会长出新形状。清单必须与「新增一类输入」这个动作绑在同一个检查点里，否则它只在历史上成立。同族的前车是本文 2026-12-14「新增错误码必须同时补一条能产生它的失败样本」那条——同样是「登记动作」与「事实来源」分头生长。
 
 ## 相关记录
 

@@ -331,6 +331,12 @@ moonpub mark-ready <article.md>       Move a bundle to Articles/ready
 moonpub mark-published <article.md>   Move a bundle to Articles/published
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
+moonpub youtube status                Which OAuth pieces are present; zero requests, zero credential values
+moonpub youtube auth                  Google consent flow on a localhost callback, saves the refresh token
+moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b]
+                                    [--privacy private|unlisted|public] [--via auto|api|browser]
+                                    [--kids yes|no] [--execute]
+                                      Dry run by default; --execute really uploads
 ```
 
 Behavior notes:
@@ -410,6 +416,90 @@ Behavior notes:
   `zanshang`, `liuyan`, `chuangzuo`, `moban`, `yulan`. No step means all steps.
   An unknown step name exits non-zero instead of being silently skipped.
 - Final WeChat publication stays manual by design.
+
+youtube subcommand signatures:
+
+```
+moonpub youtube status
+moonpub youtube auth
+moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--execute]
+```
+
+youtube behavior notes:
+
+- **Two lanes, one predicate.** With `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET`
+  - a refresh token (from `YOUTUBE_REFRESH_TOKEN` or the file `auth` writes) the
+  upload goes through the official YouTube Data API v3; with anything missing it
+  falls back to the Studio upload page. `videos.insert` accepts OAuth only and
+  never an API key, so the fallback is the main path for a writer who will not
+  create a Google Cloud project, not an error message.
+- The choice is made by one pure function shared by the preview and the run, so
+  the `lane:` line cannot describe a different route than the one taken.
+  `--via api` **refuses** instead of quietly downgrading (a preview that promised
+  an API call and delivered a browser session would be reporting a different
+  risk level than what happened), and `--via browser` never touches the API even
+  when credentials exist. `cdp` is accepted as an alias of `browser`.
+- `status` is fully offline: it prints `set` / `unset` per variable, the token
+  file state (`absent` / `present, refresh token usable` / `present but unreadable
+  or without a usable refresh_token` — a broken file must not read as "absent",
+  or the user re-runs `auth` over their own typo), the lane `--via auto` would
+  pick, and a next step. A blank or whitespace-only value is never treated as a
+  credential. When the client pair is missing, the hint points at Google Cloud
+  Console and **not** at `moonpub youtube auth`, which needs exactly those two
+  values — pointing at it would be a loop.
+- `auth` listens on `http://localhost:8765` (that exact redirect URI must be
+  registered in Cloud Console) and waits 120 seconds. It validates `state`
+  before it relays the user's own `error=access_denied`, because the callback is
+  anything a local process can forge. The refresh token goes to
+  `~/.config/moonpub/youtube-oauth.json` with mode 0600. Credentials go in the
+  POST body, never in a query string.
+- Local validation runs before the lane is chosen, so a dry run reports the same
+  error a real run would: the file must exist, be a non-empty regular file;
+  title is required (falls back to the file stem) and counted in **characters**
+  (100 max, Chinese counts one per glyph); description 5000 max. The container is
+  detected from magic bytes (`mp4` / `mov` / `mkv` / `webm` / `avi`); an
+  unrecognised container is uploaded as `application/octet-stream` with a warning
+  rather than refused, and where the extension disagrees with the magic bytes the
+  magic wins and a warning is printed. Repeated `--tag` values merge in
+  first-seen order, deduplicated case-insensitively; a tag total above 500
+  characters is a warning only, since that platform number was not re-measured.
+- API lane: `videos.insert` resumable (init → stream the file into the returned
+  `Location` at 16 KiB chunks → `videos.list` readback of
+  `status.uploadStatus`). The file is streamed from a handle, never read whole
+  into memory. **Write requests are never retried** — a retried init starts a
+  second upload and burns 100 quota units for it. The bearer token is only sent
+  to the origin of the API root: a `Location` pointing at another host fails
+  instead of following it. A failed readback does **not** overturn "the platform
+  has the bytes": it yields `package_ready` with the reason, never `published`.
+- Browser lane: a **dedicated** Chrome profile
+  (`~/.config/moonpub/youtube-chrome-profile`), never shared with the WeChat,
+  Xiaohongshu or bilibili profiles, and the file is injected with CDP
+  `DOM.setFileInputFiles` rather than a native dialog. It never presses Publish
+  for `--privacy public` even with `--execute`, and it keeps the window open
+  whenever publication cannot be confirmed (including on error): dropping the
+  browser would abort an in-flight upload, and a re-run would then create a
+  duplicate video. `MOONPUB_YOUTUBE_WAIT_SECS` (default 180) stretches the wait
+  for the file input and for the post-publish video id;
+  `MOONPUB_YOUTUBE_CDP_TIMEOUT_MS` (default 15000) caps a single CDP call, since
+  a crashed page makes CDP calls never return.
+- Every run ends with the neutral receipt contract (`src/receipt.rs`): a `status:`
+  line whose wording is derived from `execution` rather than judged separately,
+  and a machine `receipt:` line with `platform` / `execution` /
+  (`previewed`|`package_ready`|`published`), `url`, `skipped`
+  (`dry_run` | `publish_held`) and `detail`. Errors surface as `youtube_api` and
+  `youtube_auth`; `MOONPUB_DEBUG_PROXY=1` prints the selected proxy for these
+  requests too (same `http_client` policy), with sanitized URLs only.
+- Platform facts that constrain retrying: an **unverified** OAuth app's access
+  tokens expire after 7 days, and one upload costs 100 units of the default
+  1000-unit/day quota, so a `quotaExceeded` reply must never be retried in a
+  loop.
+- Verification boundary: the API lane is covered end-to-end against a local mock
+  (init / PUT / readback, an HTML login page mid-flow, `invalid_grant`, the
+  OAuth token endpoint), and the browser lane's decision functions (file-input
+  candidate choice, field readback, publish gate, confirmation) are unit-tested.
+  The browser lane's **CDP call sequence is covered by no test and has never been
+  run against a real YouTube account** — those selectors are unverified guesses,
+  the same disclosure `src/xhs.rs` makes.
 
 ## Import & research
 
@@ -776,7 +866,8 @@ A parseable stdout object is not a success signal — always check the exit code
 ## Debugging
 
 - `MOONPUB_DEBUG_PROXY=1` prints which proxy MoonPub selected for the WeChat API,
-  cover CDN and AI requests — all three share one policy (`src/http_client.rs`).
+  cover CDN, AI requests and the YouTube lanes — all four share one policy
+  (`src/http_client.rs`).
   The console cookie path stays direct (`http_client::agent_direct`), so it prints
   no proxy line. The log only shows sanitized URLs and never prints the
   `access_token` query.
