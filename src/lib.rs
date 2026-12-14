@@ -34,6 +34,7 @@ pub mod provenance;
 pub mod push;
 mod push_browser;
 mod quote;
+pub mod receipt;
 pub mod release_check;
 pub mod render;
 pub mod ship;

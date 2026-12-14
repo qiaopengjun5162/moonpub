@@ -112,6 +112,8 @@
 
 契约用 **Rust 类型**表达，不用 Markdown 约定。这是项目既定原则的延伸：确定性归程序，语义判断才归人或模型。
 
+> **落地状态（2026-12-14）**：本节的 `Execution` / `PublishReceipt` / `Skipped` 已进 `src/receipt.rs`（基础层叶子，登记在 `tests/module_boundaries.rs` 的 `LEAVES`）。两样东西**故意没抬**：`Risk` 仍住 `src/bili/mod.rs`（`invariants.toml` id=48 把三条守卫符号钉在那条路径上，搬它属于第六节步骤 2），`Reachability` 等 `PublishCapability` trait 落地才有读者。xhs 那边也不是「别名」而是**转换**，理由见步骤 1。
+
 ### 中立回执：以 xhs 为蓝本
 
 `src/xhs.rs` 已经有项目里最完整的回执模型：`PublishReceipt { note, url_after, screenshot, published }`、`SkippedNote { note, code, reason }`（`code` 是稳定原因码供脚本分支，`reason` 是人读出路）。以它为蓝本提升为平台无关类型：
@@ -236,7 +238,7 @@ YouTube 的接口事实（2026-12-13 查官方文档，写进实现时仍需逐�
 
 ## 六、收编顺序（每步单独可验证，任何一步停下系统都可用）
 
-1. **立回执契约**：把 `PublishReceipt` / `Skipped` / `Risk` 提为共享类型；先只让 xhs 的 `PublishReceipt` 别名过去，语义不变。验证：现有测试全绿，xhs 输出字节级不变。
+1. **立回执契约**（已完成 2026-12-14，形状与草案有两处出入）：`Execution` / `PublishReceipt` / `Skipped` 进 `src/receipt.rs`。⚠ **`Risk` 不在这一步搬**——它已在 `src/bili/mod.rs` 用着，而 `invariants.toml` id=48 的三条守卫符号钉在 `src/bili/mod.rs::` 路径上；抬它得连 `PublishCapability` 一起做，即本节步骤 2。⚠ 草案说「先只让 xhs 的 `PublishReceipt` 别名过去」也做不到：xhs 那张是「一篇笔记」粒度（`note` / `screenshot` / `url_after: String`），中立类型是「一次平台发布动作」粒度，做类型别名必然改 xhs 的 JSON。实际做法是 `xhs::PublishReceipt::neutral()` 做**转换**，并把原本散在三处的裸 `published` 判断（台账入账、`report.passed`/`mode`、终端状态行）改成只认 `Execution::Published`。验证：全量 nextest 绿；「字节级不变」不再靠人眼看，由 `src/xhs.rs::xhs_receipt_wire_shape_is_never_renamed_by_the_contract` 钉住完整 JSON 字面量（登记于 `invariants.toml` id=57）。
 2. **收编 bili**：`bili submit` 实现 `PublishCapability`，`preview` 复用现有 `render_plan`，`execute` 复用现有 `submit`。验证：红线测试 + 变异测试守住"预演不发请求""写通道不重试"；Google/bili 账号不触达。
 3. **收编 xhs、微信**：逐个迁，每迁一个跑全量门禁。xhs 的 `skipped` 映射到共享 `Skipped`，微信草稿类 `published` 语义明确为"草稿已建、非已发布"。
 4. **加 YouTube = 纯新增**：新建 `src/youtube/`（与 `bili`/`wechat`/`xhs` 平级），实现 trait + 注册 `capabilities`，不改任何现有平台代码。这一步是架构是否成立的判据——如果加它还要改 bili 或工作流层，说明前面切错了。

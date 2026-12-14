@@ -27,7 +27,7 @@
 #   ./scripts/mutants.sh --install           # 版本不符时先装（CI 用）
 #
 # 退出码：0 全被抓住 / 1 有存活（要看） / 2 用法错 / 3 工具版本不符 /
-#         4 没有可测的改动 / 5 工具自身失败
+#         4 没有可测的改动 / 5 工具自身失败 / 6 跑不完整（结论数 < 计划数）
 set -euo pipefail
 
 # 升级时同步改这里。变异测试的结论依赖工具版本，不同版本的变异算子不一样，
@@ -239,6 +239,60 @@ caught="$(count caught.txt)"
 missed="$(count missed.txt)"
 timed_out="$(count timeout.txt)"
 unviable="$(count unviable.txt)"
+
+# 完成度核对：没这份核对时，一次中断的跑会被判成通过。
+#
+# 2026-12-14 实测：`cargo mutants` 在 Build 阶段被 SIGINT 打断（`ERROR interrupted` /
+# `Error: interrupted`），此时 `mutants.out/` 目录**已经存在**（所以上面那道「没产出报告
+# 就 exit 5」的守卫拦不住），四个 .txt 也都被创建了——但全是 0 字节，`outcomes.json`
+# 根本没写出来。于是计数全是 0，旧脚本遂报「抓住 0 / 存活 0 / 超时 0 / 无法变异 0」
+# 并打出「全部被抓住。」退出码 0。空集不是通过，是根本没测。上面「用文件判断而不是
+# 退出码」的口径只对了一半：文件是契约，但前提是文件**完整**，而完整性只能靠
+# 「结论条数 == 计划变异体数」来证明。
+#
+# 结论条数用四个 .txt 的行数之和，不去解析 outcomes.json：实测一次完整的跑里
+# caught+missed+timeout+unviable = 48+0+0+1 = 49，正好等于 outcomes.json 的
+# `total_mutants`；而那份 JSON 里一个变异体带十几个嵌套对象（49 个变异体 → 640 个
+# `{`），拿它当条数估会高估十几倍，「accounted < planned」这道判定就永远不成立——
+# 一个永不发作的门禁比没有门禁更坏，因为它给出虚假的安全感。
+accounted=$((caught + missed + timed_out + unviable))
+# 计划数只能来自「这一轮打算跑几个」的独立来源，不能来自 outcomes.json：2026-12-14
+# 实测，被 SIGINT 打断的那轮 outcomes.json 写的是 `"total_mutants": 2`——那是已记录
+# 的条数而不是计划数，拿它当计划比任何中断都自洽，门禁就成了永不发作的装饰品。
+# `mutants.json` 是工具开跑前写的计划清单（实测 13:47 创建，与四个 0 字节的 .txt 同一时刻），
+# 它也跟着 `--shard` 走，所以比 `--list` 的总数准。
+planned="$mutant_count"
+if [ -f mutants.out/mutants.json ]; then
+  n="$(grep -c '"file":' mutants.out/mutants.json || true)"
+  # 这里写 if 而不是 `[ … ] && [ … ] && planned=$n`：`set -e` 对 `&&` 链表**非末尾** 的
+  # 命令是豁免的（实测：`set -e; [ -n "" ] && [ 1 -lt 2 ] && y=1` 不会终止脚本），
+  # 所以上面那行并不会把门禁变成退出码 1——但这条豁免规则很容易记反（本轮就先记反
+  # 一次），不依赖它比依赖它便宜。
+  if [ "${n:-0}" -gt 0 ]; then
+    planned="$n"
+  fi
+fi
+
+if [ ! -f mutants.out/outcomes.json ] || [ "$accounted" -lt "$planned" ]; then
+  echo
+  echo "跑不完整：计划 $planned 个变异体，四个结论文件加起来只有 $accounted 条"
+  if [ ! -f mutants.out/outcomes.json ]; then
+    echo "而且 outcomes.json 不存在——它只在跑完时写出，所以这一轮是被打断或工具自己失败了"
+  fi
+  echo "（cargo-mutants 退出码 $tool_status）"
+  echo "这种情况旧脚本会报「全部被抓住」：零结论不等于零缺口。"
+  echo "明细：mutants.out/debug.log、mutants.out/log/"
+  exit 6
+fi
+
+# 第二层：退出码非 0 、既无存活也无超时，那这个非 0 就不是「测试不够」，是工具自己没跑完。
+# 不并进上面那条是因为 cargo-mutants 在有存活时也返回非 0，两个信号必须分开。
+if [ "$tool_status" -ne 0 ] && [ "$missed" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
+  echo
+  echo "cargo-mutants 退出码 $tool_status，却没写出任何存活或超时——这不是「全被抓住」，"
+  echo "是工具自己出错了。看 mutants.out/debug.log 里的 ERROR 行。"
+  exit 5
+fi
 
 echo
 echo "抓住 $caught / 存活 $missed / 超时 $timed_out / 无法变异 $unviable"

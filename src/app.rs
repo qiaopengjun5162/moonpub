@@ -1176,7 +1176,9 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
     if !report.receipts.is_empty() {
         lines.push(String::new());
         for r in &report.receipts {
-            let status = if r.published {
+            // 状态行走中立契约的 `published()`：跟台账入账、`report.mode` 用同一份判据
+            // （见 `crate::xhs::PublishReceipt::neutral`），终端文案与内部判定不会分叉。
+            let status = if r.neutral().published() {
                 "已发布"
             } else {
                 "未确认（请到小红书后台核实，勿盲目重发）"
@@ -1212,11 +1214,98 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use crate::app::{ensure_release_evidence_complete, run, wechat_auth_status_with};
+    use crate::app::{
+        ensure_release_evidence_complete, run, wechat_auth_status_with, xhs_report_text,
+    };
     use crate::cli::{Command, Options};
     use crate::config::Config;
     use crate::evidence::evidence_status_from;
     use crate::test_helpers::{create_file, temp_root};
+    use crate::xhs::{NotePlan, PublishReceipt, SkippedNote, XhsReport};
+
+    /// 状态行的「算不算已发布」现在读的是中立契约 `neutral().published()`，不是裸字段。
+    /// 这段文本是 `xhs publish` 唯一的非 JSON 出口，也是人决定是否补发的依据，所以
+    /// 三种状态（已发布 / 未确认 / 台账跳过）加上警告必须在这里各钉一条——整函数替换
+    /// 的变异体只有靠内容断言才打得死。
+    #[test]
+    fn xhs_report_text_renders_every_state_the_contract_distinguishes() {
+        let report = XhsReport {
+            package: "output/xhs/demo".to_owned(),
+            mode: "execute",
+            notes: vec![NotePlan {
+                name: "note-01".to_owned(),
+                title: "第一篇".to_owned(),
+                body: String::new(),
+                images: Vec::new(),
+                image_count: 3,
+                passed: false,
+            }],
+            receipts: vec![
+                PublishReceipt {
+                    note: "note-01".to_owned(),
+                    url_after: "https://www.xiaohongshu.com/explog/abc".to_owned(),
+                    screenshot: PathBuf::from("publish-log/note-01.png"),
+                    published: true,
+                },
+                PublishReceipt {
+                    note: "note-02".to_owned(),
+                    url_after: String::new(),
+                    screenshot: PathBuf::from("publish-log/note-02.png"),
+                    published: false,
+                },
+            ],
+            skipped: vec![SkippedNote {
+                note: "note-03".to_owned(),
+                code: "already_published".to_owned(),
+                reason: "24 小时内同一篇已发过".to_owned(),
+            }],
+            warnings: vec!["源指纹无法复核：包里没有 fingerprint".to_owned()],
+            risk_notice: "真发前请确认账号风险".to_owned(),
+            passed: true,
+        };
+
+        let text = xhs_report_text(&report);
+
+        assert!(text.starts_with("小红书发布报告 · execute"), "{text}");
+        assert!(text.contains("合规包：output/xhs/demo"), "{text}");
+        // 预检门禁与发布状态是两件事：`passed: false` 的篇目照样要印「门禁 未过」。
+        assert!(
+            text.contains("note-01：第一篇（3 张图，门禁 未过）"),
+            "{text}"
+        );
+        assert!(
+            text.contains("已发布 note-01：https://www.xiaohongshu.com/explog/abc（截图 publish-log/note-01.png）"),
+            "{text}"
+        );
+        // 未确认的那条必须把人需要的两件事都说清：去哪核实、以及别盲目重发。
+        assert!(
+            text.contains("未确认（请到小红书后台核实，勿盲目重发） note-02：页面未跳转"),
+            "{text}"
+        );
+        assert!(
+            text.contains("跳过 note-03（already_published）：24 小时内同一篇已发过"),
+            "{text}"
+        );
+        assert!(text.contains("⚠ 源指纹无法复核"), "{text}");
+        assert!(text.contains("⚠ 真发前请确认账号风险"), "{text}");
+        // 两行状态不能互换：扫一眼的人只看得到行首那两个词，读反的代价是直接重发。
+        let published_line = text
+            .lines()
+            .find(|l| l.contains("note-01：https"))
+            .unwrap_or_default();
+        let unconfirmed_line = text
+            .lines()
+            .find(|l| l.contains("note-02"))
+            .unwrap_or_default();
+        assert!(published_line.trim_start().starts_with("已发布 "), "{text}");
+        assert!(
+            unconfirmed_line
+                .trim_start()
+                .starts_with("未确认（请到小红书后台核实，勿盲目重发）"),
+            "{text}"
+        );
+        assert!(!unconfirmed_line.contains("已发布 "), "{unconfirmed_line}");
+    }
 
     #[test]
     fn doctor_wechat_auth_reports_the_channel_push_will_use() {

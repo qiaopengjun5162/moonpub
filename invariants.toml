@@ -604,3 +604,17 @@ id = 56
 kind = "auto"
 title = "证据脚本的失败路径必须把原因打到屏幕上，不许 set -e 静默退出"
 why = "2026-12-13 真实事故：`record` 里 `test_out=\"$(cargo nextest run ...)\"` 在 `set -euo pipefail` 下把非零退出码直接变成脚本退出，而命令替换的输出一个字都留不下来——日志只剩一行 `== 1/3 全量测试 ==` 和 rc=100，没人知道是哪个测试红了，只能重跑一遍去猜。同一条脚本里还有第二个位置：`./scripts/coverage.sh >/dev/null 2>&1` 不在命令替换里，非零退出时连后面那句「无法解析 Total 行」都到不了。两道守卫用 PATH 接缝塞一个假 `cargo`（一个 exit 100 带 sentinel、一个报成功但仓库里没有 `scripts/coverage.sh`），100 毫秒内确定性地重演这两个位置，不必真跑几分钟的 nextest。边界：它只证明「这两步失败时会打原因」，证明不了打出来的原因足够定位问题——那是 nextest / llvm-cov 自己的输出质量。"
+
+[[invariant]]
+also = [
+  "src/receipt.rs::published_only_believes_published",
+  "src/receipt.rs::execution_wire_names_are_stable_and_distinct",
+  "src/receipt.rs::receipt_json_shape_is_the_contract",
+  "src/xhs.rs::xhs_receipt_neutral_mapping_never_inflates_published",
+]
+gate = "test"
+guard = "src/xhs.rs::xhs_receipt_wire_shape_is_never_renamed_by_the_contract"
+id = 57
+kind = "auto"
+title = "「算不算已发布」全仓库只认 Execution::Published；抬中立回执不得改动已有平台的对外字段"
+why = "多平台方案第六节步骤 1 落地时的两个坑，都用测试而不是口径钉住。（1）方案原文写「先只让 xhs 的 `PublishReceipt` 别名过去，语义不变」，但 xhs 那张是「一篇笔记」粒度（`note` / `screenshot` / `url_after: String`），中立类型是「一次平台发布动作」粒度，做类型别名必然改 wire，而 xhs 的 `--json` 已被台账对账与外部脚本消费。改成 `neutral()` 转换后，「没改 wire」不能靠人自觉，所以直接钉完整 JSON 字面量（guard）。（2）`published` 原本散在三处：台账入账（`src/xhs.rs`，2026-12-11 真机事故的回填门）、`report.passed` / `mode`、终端状态行（`src/app.rs`）。三处各自读一个裸 bool，接入「只能出包」那类平台时最容易漏改最后一处；现在三处都走 `neutral().published()`，映射真值表就必须钉住——映射反了要么「发出去了却不记账」（下轮重复发），要么「未确认却记账」（该补发的那篇永远发不出去）。空 `url_after` 必须映成 `None` 而不是 `Some(\"\")`，否则下游把它当可用链接。边界：本条只钉「映射」与「wire 形状」，证明不了 `classify_publish` 得出那个 bool 的过程可靠（那是 id=10 / 11 / 12 的职责），也证明不了其它平台已接入契约——bili / 微信本轮一行没动；`Execution::PackageReady` 目前没有任何生产者，它是为抖音 / 视频号那类平台预留的终态，若到第六节步骤 5 仍无人构造它就该删掉，而不是留着当装饰（同一个取舍见 `src/bili/mod.rs` 为「为什么不设 `Spending` 档」写的注释）。本轮没有真实小红书 / B 站发布验证。"
