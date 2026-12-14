@@ -158,8 +158,34 @@ pub enum AppError {
     )]
     ProvenanceRecord { path: PathBuf, detail: String },
 
+    /// 卡片画布装不下：文字掉到 1080×1440 之外，截出来的是残卡。
+    ///
+    /// 这条以前挂 `AppError::Io`（把一个目录路径当成出错的文件），`--json` 的调用方
+    /// 于是拿到 `io_error` + `next_step: moonpub doctor`——内容超长既不是磁盘问题也不
+    /// 是配置问题，`doctor` 查不出任何东西，而真正要做的「把这一节切成两段」一个字
+    /// 都没说。现在直接把浏览器实测的像素印出来：判据是布局结果，不是字符数估算。
+    #[error(
+        "cards do not fit the 1080x1440 canvas:\n  {details}\n  split each section above into two cards (or cut the text down), then re-run `moonpub cards <article.md> --png`"
+    )]
+    CardOverflow { details: String },
+
     #[error("browser automation failed: {message}")]
     AutomationFailed { message: String },
+
+    /// 本地构建环节失败：没碰浏览器，也没发任何请求。
+    ///
+    /// 这几处以前统一挂 `AutomationFailed`，于是「台账里的图找不到」、「--group 写了
+    /// 一个不存在的值」也印成 `browser automation failed`——2026-12-14 真机排障时，
+    /// 我按字面意思去查 Chrome，而真正要看的只有报错里那个路径。分成两个码不是为了
+    /// 粒度，是为了 `next_step` 与退出码别再指错方向。
+    ///
+    /// `step` 的取值与 `ErrorCode::classify()` 是一对照表（`photo-article` /
+    /// `xhs-package` / `xhs-publish`），两边同时改；没登记到的名字退回「看 help」，
+    /// 不会编一个下一条命令给用户。
+    #[error(
+        "{step} failed: {message}\n  this is a local build step — no browser was involved, check the path / input named above"
+    )]
+    BuildFailed { step: &'static str, message: String },
 
     /// B 站 Web 接口返回了非零 `code`，或返回了「假成功」。
     ///

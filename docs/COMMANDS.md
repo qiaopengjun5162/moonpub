@@ -123,6 +123,10 @@ moonpub cover-safe-zone <article.md> [--out <png>]
 moonpub cards <article.md> [--png]   Split an article into Xiaohongshu-style vertical cards;
                                       by default only card-plan + publish-copy,
                                       --png screenshots 1080x1440 cards via local Chrome
+                                      (01 is always the cover; `cards: N` counts inner pages)
+                                      a card that does not fit fails the run (exit 65), names
+                                      the spilled pixels per card, and deletes the truncated
+                                      image plus the previous run's manifest.json
 moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       Group photos by capture time; facts-only captions + provenance
 ```
@@ -196,6 +200,19 @@ Behavior notes:
   `compliance.json.allowed_terms` and every `checks.json`, and cannot cover privacy or
   contact terms (phone numbers, coordinates, GPS, real place names) — those are never a
   matter of context.
+
+- Whether a card fits is decided by the browser: the layout model only picks the font size and
+  words the warning, while the gate is the spill in pixels that the same headless Chrome launch
+  reports for `.card`. A 386-character section makes the model choose 40px and claim it fits,
+  where Chrome needs 1216px — such a card used to be silently cut off on the phone, and now exits
+  65 saying how far it is over. On that failure the truncated image and the previous run's
+  `manifest.json` are both removed, because `xhs-package --cards` trusts that ledger and never
+  looks at the exit code of `cards`.
+- `xhs-publish` labels a failure with the stage that produced it: everything decided before the
+  browser opens (package preflight, compliance gate, ledger fingerprint, ledger refusal) reports as
+  a local build failure — `--json` `code: "build_failed"`, exit 65 — instead of borrowing the
+  `browser automation failed` heading and sending someone to debug a Chrome that never started.
+  The same applies to `cards`, `xhs-package` and `photo-article`.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the

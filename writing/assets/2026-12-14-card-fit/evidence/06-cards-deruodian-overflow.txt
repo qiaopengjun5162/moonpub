@@ -1,0 +1,5 @@
+$ ../debug/moonpub --articles . cards de-ruodian.md --png
+Error: cards do not fit the 1080x1440 canvas:
+  card 04 spills 170px past the canvas (text is cut off)
+  split each section above into two cards (or cut the text down), then re-run `moonpub cards <article.md> --png`
+rc=65

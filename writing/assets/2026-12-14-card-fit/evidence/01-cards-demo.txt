@@ -1,0 +1,9 @@
+$ ../debug/moonpub --articles . cards demo-cards.md --png
+cards generated
+  title:    三个查词工具，救了我三次卡壳
+  accent:   #2563EB
+  cards:    4 (cover + 3 sections)
+  plan:     ./demo-cards.card-plan.md
+  copy:     ./demo-cards.publish-copy.md
+  png:      ./demo-cards.cards (4 files, 01 is the cover)
+rc=0

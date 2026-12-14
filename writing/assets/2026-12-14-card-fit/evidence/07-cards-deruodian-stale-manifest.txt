@@ -1,0 +1,16 @@
+$ ../debug/moonpub --articles . cards de-ruodian.md --png   # 目录里留着上一轮成功时的 manifest.json
+Error: cards do not fit the 1080x1440 canvas:
+  card 04 spills 170px past the canvas (text is cut off)
+  removed the stale manifest.json so no downstream step packages this partial set
+  split each section above into two cards (or cut the text down), then re-run `moonpub cards <article.md> --png`
+rc=65
+$ ls de-ruodian.cards
+01.html
+01.png
+02.html
+02.png
+03.html
+03.png
+04.html
+05.html
+05.png

@@ -1,0 +1,52 @@
+$ ./scripts/xhs-evidence.sh published --package target/cards-run/pkg-renxing
+发布事实（只看截图在不在，不判断证据是否覆盖当前代码——那是 check 的事）:
+  note-01    已发布  2026-12-14T18:52:09  publish-log/note-01.png
+
+PUBLISHED: note-01
+rc=0
+
+$ ./scripts/xhs-evidence.sh check --package target/cards-run/pkg-renxing
+代码覆盖范围:   src/xhs.rs src/xhs_analyze.rs src/xhs_intent.rs src/xhs_keywords.rs src/xhs_ledger.rs src/xhs_package.rs (glob 'src/xhs*.rs')
+证据目录:       target/cards-run/pkg-renxing/publish-log
+xhs 代码改动:   2026-12-14T17:15:47  (a285338 feat(cards): 文章一步到卡片包（cards --png / xhs-package --cards / --allow-terms） (#376))
+
+  note-01.png            2026-12-14T18:52:09  ≥代码 ✓
+
+逐篇核对:
+  note-01    note-01.png        2026-12-14T18:52:09  ✓
+
+FRESH: 每篇的截图都不早于 xhs 代码改动，证据对应当前实现。
+rc=0
+
+## compliance.json 里证明「图源是卡片」的字段
+  source_kind: cards
+  source_cards: /Users/qiaopengjun/Code/Rust/moonpub/target/wt-syndicate/target/cards-run/renxing-cards.cards
+  source_article: renxing-cards.md
+  source_image_count: 7
+  source_input_formats: ['.png']
+  overall_passed: True
+  built_at: 2026-12-14T10:40:59+00:00
+  source_fingerprint: c86b1ef14786d88f92fc6503874a0676e831c3ee80c45d3dfd9a6f7b62ac23d7
+  notes[0].title: 读《人性的弱点》三个处世密码
+  notes[0].image_count: 7
+  notes[0].all_exif_gps_stripped: True
+  notes[0].passed: True
+  notes[0].time_source: 文章正文（卡片无拍摄时间）   # 照片包这里是「文件时间（非拍摄时间）」
+  transcoded_to_jpeg: ['.png']                      # 进包时 PNG 转 JPEG，落盘名是 images/01.jpg…07.jpg
+
+## 包内实际图源（卡片 PNG 转出来的 JPEG，7 张，与 upload-order.txt 逐行对应）
+$ ls target/cards-run/pkg-renxing/note-01/images/
+01.jpg 02.jpg 03.jpg 04.jpg 05.jpg 06.jpg 07.jpg
+
+## 台账条目（~/.config/moonpub/xhs-publish-ledger.json 末条，原样）
+{
+  "fingerprint": "ad46e4a329eccdca748fb8f31b334a830f2cda19c740cd872eca01ad3b602df9",
+  "note": "note-01",
+  "title": "读《人性的弱点》三个处世密码",
+  "url": "https://creator.xiaohongshu.com/publish/success?source&bind_status=not_bind&__debugger__=&proxy=",
+  "at": 1797245529
+}
+  本地时刻: 2026-12-14 18:52:09
+
+## 截图（未跟踪，只能本地复核）
+-rw-r--r--@ 1 qiaopengjun  staff  42804 Dec 14 18:52 target/cards-run/pkg-renxing/publish-log/note-01.png

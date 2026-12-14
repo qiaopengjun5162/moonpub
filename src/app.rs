@@ -694,8 +694,12 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             dry_run,
         } => {
             use crate::photo_article::{self, GroupMode, PhotoArticleOptions};
-            let mode =
-                GroupMode::parse(group).map_err(|m| AppError::AutomationFailed { message: m })?;
+            // 这一段从头到尾不开浏览器：扫照片、读 EXIF、写 Markdown。以前失败印
+            // `browser automation failed`，等于把排障方向整个指反。
+            let mode = GroupMode::parse(group).map_err(|message| AppError::BuildFailed {
+                step: "photo-article",
+                message,
+            })?;
             let opts = PhotoArticleOptions {
                 srcs: srcs.clone(),
                 out: out.clone(),
@@ -712,8 +716,10 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 compact_caption: *compact_caption,
                 dry_run: *dry_run,
             };
-            let summary = photo_article::build(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            let summary = photo_article::build(&opts).map_err(|message| AppError::BuildFailed {
+                step: "photo-article",
+                message,
+            })?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&summary).map_err(|e| AppError::Io {
@@ -767,8 +773,12 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 cards: cards.clone(),
                 allow_terms: allow_terms.clone(),
             };
-            let compliance = crate::xhs_package::build_package(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            let compliance = crate::xhs_package::build_package(&opts).map_err(|message| {
+                AppError::BuildFailed {
+                    step: "xhs-package",
+                    message,
+                }
+            })?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
@@ -930,8 +940,15 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     Ok(xhs_probe_text(&report))
                 }
             } else {
-                let report = crate::xhs::run_xhs_publish(&opts)
-                    .map_err(|m| AppError::AutomationFailed { message: m })?;
+                let report = crate::xhs::run_xhs_publish(&opts).map_err(|stage| match stage {
+                    crate::xhs::XhsPublishError::Browser(message) => {
+                        AppError::AutomationFailed { message }
+                    }
+                    crate::xhs::XhsPublishError::Preflight(message) => AppError::BuildFailed {
+                        step: "xhs-publish",
+                        message,
+                    },
+                })?;
                 if options.json {
                     Ok(
                         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {

@@ -1,0 +1,7 @@
+$ ../debug/moonpub xhs-package . --cards demo-cards.cards --out pkg --article demo-cards.md --tags 写作|工具 --allow-terms 微信
+合规包已生成：pkg
+共 4 页卡片，拆成 1 篇；整体通过：true
+已豁免禁词：微信（发布前请确认无站外导流含义）
+
+本包不会自动发布。请在小红书 App 内人工上传、逐页确认后再发。
+rc=0

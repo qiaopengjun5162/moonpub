@@ -276,8 +276,9 @@ Not leftover automation - these three should not be delegated:
 
 - **Choosing and editing copy**: `publish-copy.md` offers candidate titles, body and tags;
   pick one or rewrite it.
-- **Looking at the images**: cards are typeset text, so overflow and edge clipping are pixel
-  problems a program can only judge heuristically (same trade-off as `cover-safe-zone`).
+- **Looking at the images**: whether a card fits is now measured, not guessed (see below), but edge
+  clipping, awkward line breaks and taste are pixel problems a program can only judge
+  heuristically (same trade-off as `cover-safe-zone`).
 - **Judging forbidden words**: a red package prints the word that hit. If it is a product name
   the article is about (an article on WeChat tooling will contain "WeChat"), rebuild with
   `--allow-terms <word>`; if it is steering copy such as "scan the QR code" or "add me",
@@ -285,17 +286,26 @@ Not leftover automation - these three should not be delegated:
 
 ### Verified and not verified (do not read the first as the second)
 
-- Measured (macOS, 2026-12-14): step 2 really produced 4 PNG files at 1080x1440 plus `manifest.json`;
-  step 3 packaged from the card directory, printed why a forbidden word blocked it, and with
+- Measured (macOS, 2026-12-14): step 2 really produced 1080x1440 PNG files plus `manifest.json`
+  (`cards: N` in the summary counts **inner** pages; the file total is `N+1` and `01` is always the
+  cover); step 3 packaged from the card directory, printed why a forbidden word blocked it, and with
   `--allow-terms` reached `overall_passed: true` with the waiver recorded inside the package.
+- Measured (macOS, 2026-12-14, later that evening): when a card does not fit, `cards --png` **stops
+  hard** (exit code 65, spilling pixels named per card, and the truncated PNG plus the previous
+  `manifest.json` are deleted). The gate is the browser's own measurement, not the layout model's
+  estimate.
 - Measured (earlier, see `docs/XHS_PUBLISH_ZH.md`): a **photo** package really published to
   Xiaohongshu and landed in the backend.
-- Not measured: a **card** package published end to end to Xiaohongshu. Only the
-  `plan_package` gate was confirmed to accept it; the note controls are shared with photo
-  packages, but whether the text inside card images trips platform review is only known
-  after one real post.
-- Not measured: `bili images` fed with `cards` output. The command itself has really posted;
-  swapping the input to card PNG output has not been run through once.
+- Measured (macOS, 2026-12-14, later that evening): a **card** package published end to end to
+  Xiaohongshu. Three anchors agree: `xhs-evidence published` reports `note-01` as posted,
+  `xhs-evidence check` says FRESH, and the ledger entry and the success-page screenshot carry the
+  same timestamp; `compliance.json` records `source_kind: cards` and `source_input_formats: [.png]`,
+  so the seven images really are the rendered cards. Log:
+  `writing/assets/2026-12-14-card-fit/evidence/16-xhs-cards-publish.txt`. **Not judged**: the success
+  page only proves the submission went through; whether the note stays publicly visible still needs
+  a manual look in note management (same caveat as the photo package).
+- Not measured: `bili images` fed with `cards` output. The command itself has really posted (photo
+  input); swapping the input to card PNG output has not been run through once.
 
 ---
 

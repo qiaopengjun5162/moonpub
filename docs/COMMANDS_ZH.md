@@ -111,6 +111,9 @@ moonpub cover-safe-zone <article.md> [--out <png>]
 moonpub cards <article.md> [--png]   把文章拆成小红书式竖版卡片；
                                       默认只出 card-plan + publish-copy，
                                       --png 用本机 Chrome 截 1080×1440 出 <slug>.cards/
+                                      （01 恒为封面，摘要里的 `cards: N` 是内页数）
+                                      装不下则整轮硬失败（退出码 65）：逐张报实测溢出像素，
+                                      并删掉残图与上一轮的 manifest.json
 moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       按拍摄时间分组；图注只写事实，附素材来源清单
 ```
@@ -173,6 +176,14 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
   `checks.json` 反推。豁免只对当次打包生效，会原样写进 `compliance.json.allowed_terms`
   和每篇 `checks.json`；电话、坐标、GPS、真实地名这类不属于语境判断，给 `--allow-terms`
   也一律拒绝。
+
+- 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
+  启动回传的 `.card` 溢出像素。386 字的一节模型会选 40px 说「装得下」，Chrome 实测要 1216px——
+  以前这种卡静默裁字上手机，现在退出码 65 并说清差多少。失败时残 PNG 与上一轮 `manifest.json`
+  一起删，因为 `xhs-package --cards` 只认那个台账、不看 `cards` 的退出码。
+- `xhs-publish` 的失败按阶段贴标签：开浏览器之前判出来的（包预检、合规门禁、台账指纹、台账拒绝）
+  报本地构建失败（`--json` 的 `code: "build_failed"` / 退出码 65），不再顶着 `browser automation failed`
+  把人支去查一个根本没开的浏览器；`cards` / `xhs-package` / `photo-article` 的同类失败同理。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完

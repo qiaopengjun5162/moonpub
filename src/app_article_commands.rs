@@ -469,7 +469,8 @@ mod tests {
         assert_eq!(json["title"], "Demo");
         assert_eq!(json["theme"], "geek-black");
         assert_eq!(json["accent_color"], "#22C55E");
-        assert_eq!(json["card_count"], 1);
+        // 一节正文 + 封面 = 2 张：`card_count` 与 `--png` 落盘的文件数是同一个口径。
+        assert_eq!(json["card_count"], 2);
         // 不加 --png 就不能假装出了图：下游脚本就靠这两个字段判有没有图。
         assert!(
             json["png_paths"].as_array().is_some_and(|v| v.is_empty()),

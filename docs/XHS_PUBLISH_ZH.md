@@ -90,6 +90,31 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 
 **这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、长文通道、标题真实计长 —— 仍在 §2。
 
+### 1.5 2026-12-14 卡片图源真机重跑：`cards --png` 的产物端到端发出去（FRESH）
+
+§1.4 发的是**照片**包。这一节发的是**卡片**包：图源是 `moonpub cards <article.md> --png` 渲染出的 1080×1440 PNG，经 `moonpub xhs-package --cards` 打进合规包，再 `moonpub xhs-publish … --note note-01 --execute` 真发。包：`target/cards-run/pkg-renxing`（脚本产物、未跟踪，clone 后不在仓库里）；判据两条都 exit 0：
+
+```bash
+./scripts/xhs-evidence.sh published --package target/cards-run/pkg-renxing   # → PUBLISHED: note-01
+./scripts/xhs-evidence.sh check    --package target/cards-run/pkg-renxing   # → FRESH
+```
+
+原始 stdout、`compliance.json` 关键字段、台账末条 JSON 与截图 `ls` 一起抄在 `writing/assets/2026-12-14-card-fit/evidence/16-xhs-cards-publish.txt`；截图本体在 `target/` 下未跟踪，所以这一节**不能照脚本复算**，只能照那份抄件复核口径。
+
+| 验证项 | 结果 | 证据 |
+| --- | --- | --- |
+| 图源确实是卡片产物而非照片 | 通过 | `compliance.json` 的 `source_kind` = `cards`、`source_cards` 指向 `…/renxing-cards.cards`、`source_input_formats` 只有 PNG 一项 |
+| 卡片进包被转成 JPEG 且张数对得上 | 通过 | `compliance.json` 的 `transcoded_to_jpeg` 记下了这次转换；`note-01/images/` 恰好 7 个文件，与 `note-01/upload-order.txt` 逐行对应 |
+| 合规门禁在卡片图上照常跑 | 通过 | `note-01/checks.json`：`overall_passed=true`、`all_exif_gps_stripped=true`、`copy_risk.hits=[]`；`time_source` 变成「文章正文（卡片无拍摄时间）」 |
+| 填标题 / 正文 / 点发布 / 落到成功页 | 通过 | `publish-log/note-01.png`（居中「发布成功」，URL 落在 `/publish/success`），标题「读《人性的弱点》三个处世密码」 |
+| 台账落库且与截图同一时刻 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 末条同标题、`at=1797245529`（本地 2026-12-14 18:52:09，与该截图 mtime 同一秒） |
+
+**三条边界，一条都比「跑通了」更重要**：
+
+- 这条 FRESH 是对 `a285338` 说的。本轮又改了 `src/xhs.rs`（把开浏览器之前的失败从 `browser automation failed` 里拆出来），按 §7 的提交绑定，**那次提交一落地，本节和 §1.4 同时变 STALE**；刷新只能再真发一次，改文档不算。
+- 成功页只证明「这一次提交成功了」。笔记事后是否公开可见、卡片在手机上是否好看，仍要自己打开小红书看 —— 见 §2「图片/封面观感」。
+- 只覆盖单篇 `note-01`、7 张图。`--all` 多篇、篇间冷却、卡片包超 18 张的拆分路径都没在卡片图源上跑过（§2）。
+
 ## 2. 未验证（禁止当成已确认）
 
 | 项目 | 状态 | 说明 |
@@ -97,7 +122,7 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 | 段落用真回车换行 | 当前实现已真机发布成功（§1.4），**段落形态仍未肉眼确认** | 2026-12-12 那次终端未出现「不支持连续空行输入」，但没有正文编辑态截图。旧版把 `\n` 塞进 `insertText` 会被 ProseMirror 留成字面换行，叠加自身段落分隔后弹「不支持连续空行输入」 |
 | 段落间补一个空行 | 未实现 | 参照 `xiaohongshu-mcp` 的 `<p>…</p><p><br></p>`：**单空行允许，连续空行才被拒**。当前是零空行，手机上段落贴死 |
 | 话题是否为「真话题」 | 未核实 | 新包 note-01 正文最后一行是 `#夜拍 #星空 #银河`。主流开源项目（17.7k★ / 2.1k★）全都只写纯文本，推测平台会自动识别；**没有任何证据**证明能点进话题页 |
-| 图片/封面观感 | 已发布，**观感未确认** | 2026-12-12 note-01 已发成功（§1.4），但成功截图只证明「发出去了」，不证明图好看；需自己打开小红书看 |
+| 图片/封面观感 | 已发布（照片 §1.4、卡片 §1.5），**观感未确认** | 两次的成功截图都只证明「发出去了」，不证明图好看；卡片还没在真机上肉眼看过裁切与字号，需自己打开小红书看 |
 | 长文通道 | 未实现 | 「写长文」是同一发布页的第三个 tab：`写长文` → `新的创作` → `一键排版` → `.template-card` → `下一步` |
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
 | 点选改为命中检测 | 正例已真机（§1.4 点中「发布」并落到 `/publish/success`），**反例仍未真机** | 「被引导弹窗遮挡」「点中暂存离开」两条只有单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次），没有真机点中它们的截图 |

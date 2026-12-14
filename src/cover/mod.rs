@@ -19,7 +19,7 @@ mod styles;
 // 外部只需要这几个：AI 封面落盘、截图、样张总览。其余（22 个模板、prompt 推导细节）
 // 留在子模块里。
 pub use ai::generate_ai_cover;
-pub use capture::{capture_cover_png, capture_html_png};
+pub use capture::{capture_cover_png, capture_html_png_measured};
 pub use gallery::{
     DEFAULT_COLS, GalleryRequest, build_gallery, gallery_json, gallery_text, resolve_gallery_styles,
 };

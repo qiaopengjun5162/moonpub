@@ -2214,11 +2214,28 @@ pub fn run_xhs_probe(opts: &XhsPublishOptions) -> Result<XhsProbeReport, String>
     })
 }
 
+/// `run_xhs_publish` 的失败分两段，段名决定报错该指向哪里去修。
+///
+/// 混成一条 `String` 的代价在 2026-12-14 真机撞到了：台账拒绝发布（Chrome 根本没启动）
+/// 被上层打印成 `browser automation failed`，于是整轮排障都花在浏览器上。这里把两段
+/// 拆开：`Preflight` 只在 `cdp::run` 之前产生，`Browser` 只在之后产生——这条边界由函数
+/// 体里 `cdp::run` 的调用位置保证，不靠口头约定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XhsPublishError {
+    /// 开浏览器之前的本地阶段：包预检、合规门禁、台账指纹与拒绝。
+    Preflight(String),
+    /// cdp 会话里的阶段：启动 Chrome、登录态、上传、填表、点发布。
+    Browser(String),
+}
+
 /// 执行入口：先预检（纯本地、无副作用），通过后才碰浏览器。
-pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
-    let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)?;
+pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublishError> {
+    let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)
+        .map_err(XhsPublishError::Preflight)?;
     if !report.passed {
-        return Err("合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned());
+        return Err(XhsPublishError::Preflight(
+            "合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned(),
+        ));
     }
     if !opts.execute {
         report.mode = "preflight-only";
@@ -2252,7 +2269,8 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
     let mut pending: Vec<(NotePlan, String)> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     for plan in &notes {
-        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)?;
+        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)
+            .map_err(XhsPublishError::Preflight)?;
         if !bypass && let Some(reason) = ledger.decide(&fingerprint, xhs_ledger::unix_now(), cap) {
             let reason_text = reason.text();
             println!("⏭ 跳过 {}：{reason_text}", plan.name);
@@ -2269,10 +2287,10 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
     if pending.is_empty() {
         // 一篇都没发：不是「成功」，必须让调用方拿到非零结果，否则调度器
         // 会以为发过了。原因逐条带出去，不吞掉。
-        return Err(format!(
+        return Err(XhsPublishError::Preflight(format!(
             "台账拒绝发布，本次未打开发布页：\n  {}",
             refusals.join("\n  ")
-        ));
+        )));
     }
 
     cdp::run(async move {
@@ -2322,6 +2340,7 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
         };
         Ok(report)
     })
+    .map_err(XhsPublishError::Browser)
 }
 
 #[cfg(test)]
@@ -2334,12 +2353,13 @@ mod tests {
         PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS,
         PUNCT_PAUSE_MIN_MS, PathBuf, ProbeHit, PublishOutcome, PublishReceipt, RestoreFailure,
         SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport,
-        cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line, file_inputs_js,
-        fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js, is_pause_punct,
-        mark_image_upload_js, note_plan_passes, open_browser, parse_note_md, plan_publish_clicks,
-        probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
-        restore_wait_secs_from, stop_after_upload_requested, temporary_profile_note, title_len,
-        upload_images, xhs_logged_in,
+        XhsPublishError, XhsPublishOptions, cdp_with_timeout, classify_publish,
+        dismiss_onboarding_js, event_line, file_inputs_js, fill_field, find_and_human_click,
+        image_tab_click_js, image_tab_probe_js, is_pause_punct, mark_image_upload_js,
+        note_plan_passes, open_browser, parse_note_md, plan_publish_clicks, probe_script,
+        probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
+        restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
+        temporary_profile_note, title_len, upload_images, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -3279,5 +3299,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 包不存在这种失败必须归到 `Preflight`：它发生在 `cdp::run` 之前，Chrome 根本没
+    /// 启动。归错臂的后果就是把「路径写错」印成 `browser automation failed`（见
+    /// `docs/ENGINEERING_LESSONS_ZH.md` 同名条目）。这条测试不需要浏览器，也正是因为它
+    /// 必须永远走不到浏览器那一段。
+    #[test]
+    fn a_missing_package_is_a_preflight_failure_not_a_browser_one() {
+        let opts = XhsPublishOptions {
+            package: PathBuf::from("/definitely/not/a/package"),
+            note: None,
+            all: true,
+            headed: false,
+            temporary_profile: false,
+            execute: true,
+            probe: false,
+        };
+        let err = run_xhs_publish(&opts).expect_err("包不存在必须失败");
+        let XhsPublishError::Preflight(message) = err else {
+            panic!("预检阶段的失败被归成了浏览器失败：{err:?}");
+        };
+        assert!(
+            message.contains("找不到合规包"),
+            "预检失败没把路径说出来：{message}"
+        );
     }
 }
