@@ -286,3 +286,36 @@ fn progress_summary_never_hardcodes_live_facts() {
         violations.join("\n")
     );
 }
+
+/// AGENTS.md 两处手抄了架构红线的规模（索引段「共 N 条、M 字节」与
+/// 「唯一真源」句「共 N 条、按模块分节」），而真源是
+/// `docs/ARCHITECTURE_BOUNDARIES_ZH.md`。那个文件被高频改动，条数/字节
+/// 一变 AGENTS.md 就过期——2026-12-14 实测主工作区手抄 146/108641，
+/// 而 main 已到 169/118365，纯靠人肉对齐没有任何闸门。
+/// 真值从红线文档现算（逐行 `- ` 计数等价 `grep -c '^- '`，String::len
+/// 等价 `wc -c`），两处说法逐字符断言；自检防止解析漂移返回 0 而恒真。
+#[test]
+fn agents_redline_numbers_match_source_doc() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let redlines = fs::read_to_string(root.join("docs/ARCHITECTURE_BOUNDARIES_ZH.md"))
+        .expect("docs/ARCHITECTURE_BOUNDARIES_ZH.md must exist");
+    let count = redlines
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .count();
+    let bytes = redlines.len();
+
+    // 自检：解析漂移让数字塌成 0/很小时不能把守卫变成恒真通过。
+    assert!(count > 100, "红线条数解析异常，数出 {count} 条");
+    assert!(bytes > 50_000, "红线文档字节数解析异常，数出 {bytes} 字节");
+
+    let agents = fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md must exist");
+    assert!(
+        agents.contains(&format!("共 {count} 条、{bytes} 字节")),
+        "AGENTS.md 索引段的红线规模与 ARCHITECTURE_BOUNDARIES_ZH.md 不一致（真值 {count} 条 / {bytes} 字节）"
+    );
+    assert!(
+        agents.contains(&format!("共 {count} 条、按模块分节")),
+        "AGENTS.md「唯一真源」句的红线条数不一致（真值 {count} 条）"
+    );
+}
