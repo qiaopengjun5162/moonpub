@@ -1176,7 +1176,9 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
     if !report.receipts.is_empty() {
         lines.push(String::new());
         for r in &report.receipts {
-            let status = if r.published {
+            // 状态行走中立契约的 `published()`：跟台账入账、`report.mode` 用同一份判据
+            // （见 `crate::xhs::PublishReceipt::neutral`），终端文案与内部判定不会分叉。
+            let status = if r.neutral().published() {
                 "已发布"
             } else {
                 "未确认（请到小红书后台核实，勿盲目重发）"

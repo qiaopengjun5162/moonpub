@@ -199,6 +199,43 @@ pub struct PublishReceipt {
     pub published: bool,
 }
 
+impl PublishReceipt {
+    /// 抬成中立回执（`src/receipt.rs`，多平台方案落地顺序第 1 步的第一位消费者）。
+    ///
+    /// 为什么要抬：台账入账、`report.passed` / `report.mode`、终端状态行原本各自读
+    /// 一个裸 `published` 字段——「什么算发出去了」这个判断散在三处。抬过契约之后
+    /// 三处都只认 `Execution::Published`；将来接抖音那类「只能出包」的平台，它映射出
+    /// `PackageReady`，这三处会一致地不算已发布，而不是依赖有人记得改第三处。
+    ///
+    /// xhs 只会产出两档：`published=true` → `Published`，否则 `Previewed`。不会是
+    /// `PackageReady`：xhs 直发走 CDP，合规包是 `moonpub xhs package` 另一条命令的产物，
+    /// 不在「单篇笔记回执」的语义里——把它当成 xhs 的第三种终态是假的通用性。
+    pub(crate) fn neutral(&self) -> crate::receipt::PublishReceipt {
+        crate::receipt::PublishReceipt {
+            platform: "xhs",
+            execution: if self.published {
+                crate::receipt::Execution::Published
+            } else {
+                crate::receipt::Execution::Previewed
+            },
+            // 「页面未跳转」在 xhs 的 wire 形状里是空串，而中立回执用 None 表示没有链接：
+            // 直接 clone 空串会让下游以为拿到一个可用的 url。
+            url: (!self.url_after.is_empty()).then(|| self.url_after.clone()),
+            // 台账拦下的篇目不产生本篇回执（它们在 report.skipped 里），所以此处恒 None。
+            skipped: None,
+            detail: if self.published {
+                format!("{}：已发布", self.note)
+            } else {
+                format!(
+                    "{}：未确认，请到小红书后台核实后再决定是否补发（截图 {}）",
+                    self.note,
+                    self.screenshot.display()
+                )
+            },
+        }
+    }
+}
+
 /// 被台账拦下的篇目。`code` 是稳定原因码（`already_published` / `daily_cap`），
 /// 供脚本分支；`reason` 是给人看的一句话，含出路。两者都留，是因为自动化与
 /// 人看的东西不该共用一种格式。
@@ -2079,7 +2116,11 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
             let receipt = publish_one(&mut guard, plan, &log_dir).await?;
             // 只把「确认发布成功」的入账。判据是「未确认」时不记——那一篇人工核实
             // 后还需要能重试，把「可能发出去」当「已发」会让真正该补发的一条永远发不出去。
-            if receipt.published {
+            // 这里走中立回执的 `published()` 而不是直读字段，是为了让「算不算发出去了」
+            // 全仓库只有一种定义（见 `PublishReceipt::neutral`）；映射由
+            // `xhs_receipt_neutral_mapping_never_inflates_published` 钉住，反向的红是
+            // 重复发布（台账不记）或永远发不出（台账错记）。
+            if receipt.neutral().published() {
                 ledger.record(LedgerEntry {
                     fingerprint: fingerprint.clone(),
                     note: plan.name.clone(),
@@ -2101,7 +2142,7 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
         }
         // 如实呈现：只有全部 receipt 拿到发布成功证据才报 published，
         // 否则报 unconfirmed，绝不把"点了但没确认"写成"已发布"。
-        let all_published = report.receipts.iter().all(|r| r.published);
+        let all_published = report.receipts.iter().all(|r| r.neutral().published());
         report.passed = all_published;
         report.mode = if all_published {
             "published"
@@ -2120,15 +2161,88 @@ mod tests {
         MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan, ONBOARDING_DISMISS_LABELS,
         PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS, PUBLISH_SUCCESS_TEXTS,
         PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS,
-        ProbeHit, PublishOutcome, SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS,
-        UploadStaging, XhsProbeReport, cdp_with_timeout, classify_publish, dismiss_onboarding_js,
-        event_line, file_inputs_js, fill_field, find_and_human_click, image_tab_click_js,
-        image_tab_probe_js, is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser,
-        parse_note_md, plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs,
-        publish_points_js, publish_state_js, stop_after_upload_requested, title_len, upload_images,
-        xhs_logged_in,
+        PathBuf, ProbeHit, PublishOutcome, PublishReceipt, SAVE_LABEL_MARKERS, TITLE_SELECTORS,
+        UPLOAD_SELECTORS, UploadStaging, XhsProbeReport, cdp_with_timeout, classify_publish,
+        dismiss_onboarding_js, event_line, file_inputs_js, fill_field, find_and_human_click,
+        image_tab_click_js, image_tab_probe_js, is_pause_punct, mark_image_upload_js,
+        note_plan_passes, open_browser, parse_note_md, plan_publish_clicks, probe_script,
+        probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
+        stop_after_upload_requested, title_len, upload_images, xhs_logged_in,
     };
     use crate::cdp;
+
+    /// 落地顺序第 1 步的验收线：引入中立回执**不许**改动 xhs 对外的字段名与顺序。
+    ///
+    /// 为什么单独钉这一条：方案原文写的是「先只让 xhs 的 `PublishReceipt` 别名过去，
+    /// 语义不变」，但两个类型的粒度不同——xhs 的是「一篇笔记」（`note` / `screenshot`），
+    /// 中立的是「一次平台发布动作」（`platform` / `execution` / `detail`）。做类型别名
+    /// 必然改 wire，所以上线方式改成「转换 + wire 不变」。既然是转换，「wire 真的没变」
+    /// 就不能只靠人自觉：改个字段名、加个 `skip_serializing_if`，读 `--json` 的脚本与
+    /// 台账对账会静默断链。把完整 JSON 字面量钉在这，就是让这种改动当场红。
+    #[test]
+    fn xhs_receipt_wire_shape_is_never_renamed_by_the_contract() {
+        let json = serde_json::to_string(&PublishReceipt {
+            note: "note-01".to_string(),
+            url_after: "https://www.xiaohongshu.com/explore/abc".to_string(),
+            screenshot: PathBuf::from("publish-log/note-01.png"),
+            published: true,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"note":"note-01","url_after":"https://www.xiaohongshu.com/explore/abc","screenshot":"publish-log/note-01.png","published":true}"#,
+            "xhs 回执的对外字段名/顺序变了：第 1 步的「字节级不变」不再成立"
+        );
+    }
+
+    /// `neutral()` 的映射真值表，重点在「不得把 false 抬成 Published」。
+    ///
+    /// 这条测试不是装饰：台账入账判据从直读 `receipt.published` 改成
+    /// `receipt.neutral().published()` 之后，映射反了就是「发出去了却不记」（下一轮
+    /// 重复发，2026-12-11 的真机事故）或「未确认却记账」（该补发的那篇永远发不出去）。
+    /// 边界：它只钉映射，不钉 `classify_publish` 怎么得出那个 bool——那是 id=10 的职责。
+    #[test]
+    fn xhs_receipt_neutral_mapping_never_inflates_published() {
+        let receipt = |published: bool, url_after: &str| PublishReceipt {
+            note: "note-01".to_string(),
+            url_after: url_after.to_string(),
+            screenshot: PathBuf::from("publish-log/note-01.png"),
+            published,
+        };
+
+        let ok = receipt(true, "https://www.xiaohongshu.com/explore/abc").neutral();
+        assert_eq!(ok.platform, "xhs");
+        assert!(ok.published());
+        assert_eq!(
+            ok.url.as_deref(),
+            Some("https://www.xiaohongshu.com/explore/abc")
+        );
+        // 空 url_after 是「页面未跳转」，不是可用链接；抬成 Some("") 下游会拿去展示。
+        assert_eq!(receipt(true, "").neutral().url, None);
+
+        let unverified = receipt(
+            false,
+            "https://creator.xiaohongshu.com/publish/publish?from=tab_switch",
+        )
+        .neutral();
+        assert!(
+            !unverified.published(),
+            "未确认绝不能被抬成已发布：台账会漏记，下轮重复发"
+        );
+        assert_eq!(unverified.execution, crate::receipt::Execution::Previewed);
+
+        // xhs 的两档输入都不会产出 PackageReady：它是「程序直发但需要人工核实」，
+        // 不是「只能出包」。把拦下的篇目误归到这一档，会把失败洗成成功。
+        for raw in [
+            receipt(true, "https://www.xiaohongshu.com/explore/abc"),
+            receipt(false, ""),
+        ] {
+            assert_ne!(
+                raw.neutral().execution,
+                crate::receipt::Execution::PackageReady
+            );
+        }
+    }
 
     #[test]
     fn login_page_url_is_never_treated_as_logged_in() {
