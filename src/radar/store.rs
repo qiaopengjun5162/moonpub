@@ -505,13 +505,41 @@ mod tests {
 
     // ── views / captured_at：新增可选字段的兼容契约 ─────────────────
 
+    /// 交回一个**保证从空开始**的临时目录。
+    ///
+    /// 名字里的 `std::process::id()` 只在「同时活着的进程」之间唯一，macOS 会重用 pid。
+    /// 2026-12-13 实测：`moonpub-radar-wall-clock-10398-0/.moonpub/trends.jsonl` 里留着
+    /// 相隔 5 小时的两行样本（`captured_at` 1797144249 与 1797161860）——`add_trend_sample`
+    /// 是 append，于是后一次运行的 `got[0]` 读到上一轮那行，时间戳断言毫无道理地红。
+    /// 并发进程之间 pid 必不相同，所以删同名目录不会踩到别人。
+    fn fresh_temp_dir(dir: &std::path::Path) -> std::path::PathBuf {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("temp dir");
+        dir.to_path_buf()
+    }
+
     fn unique_dir(tag: &str) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("moonpub-radar-{tag}-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        fresh_temp_dir(&dir)
+    }
+
+    /// 同名目录再次出现时必须已经是空的——这正是 pid 重用那天栽的坑。
+    #[test]
+    fn fresh_temp_dir_clears_a_surviving_directory_with_the_same_name() {
+        let dir = unique_dir("reuse");
+        add_trend_sample(&dir, &sample()).expect("seed the leftovers");
+        let seeded = load_all_samples_raw(&trend_store_path(&dir)).expect("read leftovers");
+        assert_eq!(seeded.len(), 1, "先留下上一轮的样本，才有得可清");
+
+        let again = fresh_temp_dir(&dir);
+        let got = load_all_samples_raw(&trend_store_path(&again)).expect("read after reset");
+        assert!(
+            got.is_empty(),
+            "同名目录必须从空开始，否则 append 会让 got[0] 读到上一轮运行的样本"
+        );
     }
 
     #[test]
@@ -568,6 +596,9 @@ mod tests {
             .as_secs();
 
         let got = load_all_samples_raw(&trend_store_path(&dir)).expect("read");
+        // 目录里只该有这一次写入的那行。多出来一行就说明它不是「时间戳算错」，
+        // 而是撞上了别的运行留下的同名目录——把静默的跨运行污染变成自解释的失败。
+        assert_eq!(got.len(), 1, "临时目录里只能有本次写入的一行");
         let stamped = got[0].captured_at.expect("stamped");
         assert!(
             (before..=after).contains(&stamped),
