@@ -28,13 +28,17 @@ use image::imageops::FilterType;
 use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use serde_json::{Value, json};
 
-use crate::xhs::title_len;
+use crate::xhs::{BODY_MAX_CHARS, note_body_within_limit, parse_note_md, title_len};
 
-/// 小红书单篇图文上限（平台硬限制）。与 `xhs::MAX_IMAGES` 同值，但这里是**打包期**
-/// 的分篇参数，放一份常量避免打包器反向依赖发布器的私有常量。
-const MAX_IMAGES: usize = 18;
-/// 标题预算 20 字（`xhs::title_len` 的尺子）。
-const TITLE_LIMIT: usize = 20;
+/// 小红书单篇图文上限（平台硬限制）。这里的两个名字是**别名而不是副本**：
+/// 真值只在 `crate::xhs` 一处定义。原先的注释说「放一份常量避免打包器反向依赖
+/// 发布器的私有常量」，2026-12-14 核对后这句在本树里不成立——`xhs::MAX_IMAGES` 是
+/// `pub(crate)` 而非私有，而本模块已经 `use crate::xhs::title_len`，依赖边本来就在。
+/// 手抄的代价是三处各读自己的数字：`--max-images` 的范围校验、`compliance.json` 的
+/// `title_limit`、发布期判据 `note_plan_passes`，改一处就出现「打包说合法、发布说超限」。
+const MAX_IMAGES: usize = crate::xhs::MAX_IMAGES;
+/// 标题预算，同 `xhs::MAX_TITLE_UNITS`；单位是 `title_len` 的计长单位，不是字符数。
+const TITLE_LIMIT: usize = crate::xhs::MAX_TITLE_UNITS;
 const FRAME_W: u32 = 1080;
 const FRAME_H: u32 = 1440;
 const JPEG_QUALITY: u8 = 88;
@@ -661,6 +665,17 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
 
         let copy_check = forbidden_hits(&copy);
         let title_ok = title_len(&title) <= TITLE_LIMIT;
+        // 正文长度用发布期同一个解析器、同一个判据：先 `parse_note_md(&copy)` 取出发布
+        // 期真正会送上去的那段正文，再问 `note_body_within_limit`。自己在打包器里重算
+        // 一遍「正文 = 段落 + 标签行」就是第二套口径，两套迟早分叉。
+        let (_parsed_title, parsed_body) = parse_note_md(&copy);
+        let body_chars = parsed_body.chars().count();
+        let body_ok = note_body_within_limit(&parsed_body);
+        if !body_ok {
+            eprintln!(
+                "⚠️ note-{idx:02} 正文 {body_chars} 字，超过 {BODY_MAX_CHARS} 字上限（本仓的本地保护阈值，非平台一手口径），发布预检会判不通过",
+            );
+        }
         // 广告法极限词：只提示不拦。照片笔记里「第一次去」「最好的季节」是常态，
         // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，
         // 见 src/copy_risk.rs 顶部注释）。所以 copy_risk 不参与 passed 判定。
@@ -669,6 +684,8 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "note": idx,
             "title": title,
             "title_within_limit": title_ok,
+            "body_chars": body_chars,
+            "body_within_limit": body_ok,
             "image_count": chunk.len(),
             "image_count_within_limit": chunk.len() <= opts.max_images,
             "image_fit": fit.as_str(),
@@ -688,7 +705,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_facts.as_ref().map(|f| f.label.clone()),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
-                && copy_check.is_empty() && bad_dates.is_empty() && title_ok,
+                && copy_check.is_empty() && bad_dates.is_empty() && title_ok && body_ok,
         });
         write_json(&note_dir.join("checks.json"), &check)?;
         notes.push(check);
@@ -710,6 +727,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "max_images_per_note": opts.max_images,
         "image_spec": fit.spec(),
         "title_limit": TITLE_LIMIT,
+        "body_limit": BODY_MAX_CHARS,
         "topic_tags": tags,
         "publish_action": "none",
         "notes": notes,
@@ -727,6 +745,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
          - 共 {} 张，拆成 {} 篇，每篇不超过 {} 张。\n\
          - 图片处理：{}，已剥离 EXIF/GPS。\n\
          - 标题控制在 {TITLE_LIMIT} 字内（小红书编辑器上限）。\n\
+         - 正文控制在 {BODY_MAX_CHARS} 字内（本仓的本地保护阈值，平台文档未写；超过则发布预检判不通过）。\n\
          - 话题标签保留在正文末尾，小红书据此建立话题入口。\n\
          - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
          - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\n\
@@ -991,6 +1010,46 @@ mod tests {
         let report = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
         assert!(report.passed, "preflight 应放行 Rust 打的包");
         assert_eq!(report.notes[0].image_count, 2);
+    }
+
+    /// 超长的正文必须写进产物，而不是只在 stderr 喊一声。这条测试钉的是
+    /// `body_ok` → `checks.json` → `passed` → `overall_passed` 这条链：环上任一处断掉，
+    /// 超长的包就会以 `overall_passed=true` 出门，而下游 `xhs publish` 只看这个
+    /// 字段决定是否放行。
+    #[test]
+    fn overlong_body_is_reported_in_the_package_not_just_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "![文件时间（非拍摄时间） 2025-08-07 15:19:31](0001.png)\n**云隙银河 15:19:31**\n",
+            2,
+        );
+        // 用 `--copy-file` 灌一段确定性超长正文：不带数字、日期、外链，绕开另外
+        // 两道守卫，让失败原因只剩「长度」这一个变量。
+        let copy = dir.path().join("copy.md");
+        fs::write(&copy, "夜".repeat(BODY_MAX_CHARS + 50)).unwrap();
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("云隙银河".to_owned()),
+            title_base: "测试".to_owned(),
+            copy_file: Some(copy.display().to_string()),
+            tags: Some("夜拍|星空".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+        })
+        .unwrap();
+
+        assert_eq!(comp["notes"][0]["body_within_limit"], false);
+        assert!(
+            comp["notes"][0]["body_chars"].as_u64().unwrap() > BODY_MAX_CHARS as u64,
+            "body_chars 必须与判据同源，不能各算一遍"
+        );
+        assert_eq!(comp["notes"][0]["passed"], false);
+        assert_eq!(comp["overall_passed"], false);
     }
 
     /// 源指纹必须「源不变则不变、源一变就变」：发布端靠它判断旧包还能不能用。

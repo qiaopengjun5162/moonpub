@@ -66,7 +66,11 @@ const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif"];
 /// **依据等级**：文档没有给动态正文的字数上限，这个数是本地保护，不是平台
 /// 规则。它的作用是别让一次误操作把整篇文章塞进动态——真超了平台会回
 /// `4100001 参数错误`，那个码比一句「太长了」难懂得多。
-const TEXT_MAX_CHARS: usize = 2000;
+///
+/// 口径注意：这是**本地保护**，平台文档未写这个数（上面那段「依据等级」就是模块顶部
+/// 写着的同源说明）。能力注册表把它标为 `local` 而不是 `platform`，就是为了
+/// 让 agent 能区分「平台不让」与「我们自己保守」。
+pub(crate) const TEXT_MAX_CHARS: usize = 2000;
 
 /// 一次图文动态的全部输入。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -573,9 +577,12 @@ mod tests {
     #[test]
     fn validate_caps_the_text_length() {
         let image = temp_image("long.jpg");
-        let long = "字".repeat(TEXT_MAX_CHARS + 1);
+        // 输入写死字面量，不拿 `TEXT_MAX_CHARS` 构造：常量被改小之后测试输入跟着变，
+        // 「超了」那一头就永远成立（2026-12-13 实测把 2000 改成 1999，21 条仍全绿）。
+        let long = "字".repeat(2001);
         let err = validate(&plan(&long, &[image.to_str().unwrap()])).expect_err("超长必须报错");
-        assert!(err.to_string().contains("caps it at"), "{err}");
+        assert!(err.to_string().contains("2001 characters"), "{err}");
+        assert!(err.to_string().contains("caps it at 2000"), "{err}");
     }
 
     /// 恰好到上限必须放行。只测「超了」的话，`>` 被改成 `>=` 会把 2000 字拦下
@@ -583,8 +590,11 @@ mod tests {
     #[test]
     fn validate_accepts_text_at_exactly_the_cap() {
         let image = temp_image("cap.jpg");
-        let exact = "字".repeat(TEXT_MAX_CHARS);
+        let exact = "字".repeat(2000);
         validate(&plan(&exact, &[image.to_str().unwrap()])).expect("恰好 2000 字应通过");
+        // 上限数值本身也要钉住：常量里没有运算符，cargo-mutants 不为它生成变异体，
+        // 只能靠字面量断言看着（不然改小了上面那条照样绿）。
+        assert_eq!(TEXT_MAX_CHARS, 2000, "上限数值被改小了");
     }
 
     /// 恰好 9 张必须放行。同上：只测 10 张的话，`>` 改 `>=` 会把 9 张拦下。
@@ -592,8 +602,19 @@ mod tests {
     fn validate_accepts_exactly_the_maximum_number_of_images() {
         let image = temp_image("max.jpg");
         let one = image.to_str().unwrap().to_owned();
-        let exactly: Vec<&str> = vec![one.as_str(); MAX_IMAGES];
+        // 张数同样写死字面量构造输入并钉住上限本身：原先两条用例分别是
+        // `vec![one; MAX_IMAGES]` 与 `MAX_IMAGES + 1`，常量被改小之后测试输入跟着变，
+        // 「恰好通过」与「超了被拒」两头会一起漂到同一个新值上，永远红不了。
+        const DYNAMIC_IMAGE_LIMIT: usize = 9;
+        assert_eq!(
+            MAX_IMAGES, DYNAMIC_IMAGE_LIMIT,
+            "B 站一条图文动态最多 9 张（平台文档口径）"
+        );
+        let exactly: Vec<&str> = vec![one.as_str(); DYNAMIC_IMAGE_LIMIT];
         validate(&plan("正文", &exactly)).expect("恰好 9 张应通过");
+        let over: Vec<&str> = vec![one.as_str(); DYNAMIC_IMAGE_LIMIT + 1];
+        let err = validate(&plan("正文", &over)).expect_err("10 张必须报错");
+        assert!(err.to_string().contains("at most 9"), "{err}");
     }
 
     // ── 预演 ────────────────────────────────────────────────────────────────
@@ -933,5 +954,97 @@ mod tests {
             !text.contains("no EXIF/GPS"),
             "没查过的格式不能说干净：{text}"
         );
+    }
+
+    /// `.jpeg` 与 `.jpg` 是同一个东西，两种写法都收（文档只列了 `jpg`）。
+    ///
+    /// 2026-12-13 实测把 `IMAGE_EXTENSIONS` 里的 `jpeg` 删掉，21 条测试全绿——数组元素
+    /// 不是变异对象，所以这条只能靠测试看着。
+    #[test]
+    fn validate_accepts_the_jpeg_spelling() {
+        let image = temp_image("spelling.jpeg");
+        validate(&plan("正文", &[image.to_str().unwrap()])).expect("jpeg 拼写应通过");
+    }
+
+    /// 执行入口必须自带校验：`cli.rs` 校验过一遍，不代表每个调用方都校验过。
+    ///
+    /// 2026-12-13 实测把 `run` 里的 `validate(plan)?;` 整条删掉，21 条测试全绿——cargo-mutants
+    /// 不为「删掉一条语句」生成变异体（25 个变异体里没有它），所以这条红线变异测试管不到。
+    /// 夹具用「正文空白 + 一张真图」而不是「0 张图」：0 张图时无论如何都不会有上传发生，
+    /// 测不出「先传图、再发现参数不对」；这里校验一旦缺席，那张图会真的被推进 mock。
+    #[test]
+    fn run_refuses_an_invalid_plan_before_sending_anything() {
+        let image = temp_image("guard.jpg");
+        let (base, _handle, log) = mock(vec![UPLOAD_BODY, CREATE_BODY]);
+        let client = BiliClient::with_base(&base, Some(account()));
+
+        let err = run(
+            &client,
+            &account(),
+            &plan("   ", &[image.to_str().unwrap()]),
+        )
+        .expect_err("执行入口必须自带校验");
+
+        assert!(err.to_string().contains("--text"), "{err}");
+        // 这里没有竞态：mock 线程是「先记账再回包」，被测代码必须收到回包才会返回，
+        // 所以 `run` 一旦返回，该发的请求早就记在 log 里了。
+        let seen = log.lock().expect("lock").clone();
+        assert!(seen.is_empty(), "校验没过之前一个请求都不能发：{seen:?}");
+    }
+
+    /// 上传回了空 `image_url` 必须拒：把空串填进 `pics` 发出去，平台要么报错，
+    /// 要么存下一条指向空地址的坏动态。
+    ///
+    /// 2026-12-13 实测把 `.filter(|url| !url.is_empty())` 整条删掉，21 条测试全绿——
+    /// 变异的只是 `delete !`（只会让非空 URL 反而被滤掉），删掉整条过滤器不生成变异体。
+    #[test]
+    fn an_empty_image_url_is_refused_before_posting() {
+        const EMPTY_URL_BODY: &str = r#"{"code":0,"message":"0","ttl":1,"data":{
+            "image_url":"","image_width":1080,"image_height":1440,"img_size":662.6}}"#;
+        let image = temp_image("emptyurl.jpg");
+        let (base, handle, log) = mock(vec![EMPTY_URL_BODY]);
+        let client = BiliClient::with_base(&base, Some(account()));
+
+        let err = run(
+            &client,
+            &account(),
+            &plan("正文", &[image.to_str().unwrap()]),
+        )
+        .expect_err("空 image_url 必须报错");
+        let requests = wait_for_requests(&log, 1);
+        handle.join().expect("mock 线程");
+
+        assert!(err.to_string().contains("no data.image_url"), "{err}");
+        assert_eq!(requests.len(), 1, "上传结果不可用时不该再发 create/dyn");
+    }
+
+    /// 只有数字 `dyn_id` 时也要能出 id 与 URL——`dyn_id_str` 缺失不该让整条输出
+    /// 变成「没发出去」。
+    ///
+    /// 2026-12-13 实测把那个 `or_else` 整块删掉，21 条测试全绿。
+    #[test]
+    fn posted_output_falls_back_to_the_numeric_id() {
+        let text = render_posted(&serde_json::json!({
+            "dyn_id": 755402172521250838_i64,
+            "dyn_type": 2
+        }));
+
+        assert!(text.contains("dynamic id: 755402172521250838"), "{text}");
+        assert!(
+            text.contains("https://t.bilibili.com/755402172521250838"),
+            "{text}"
+        );
+    }
+
+    /// 响应回了空串 id 时不能拼一个 `https://t.bilibili.com/`：那是一个谁点都打不开
+    /// 的地址，比老实说「没拿到」更坏。
+    ///
+    /// 2026-12-13 实测把 `.filter(|id| !id.is_empty())` 整条删掉，21 条测试全绿。
+    #[test]
+    fn posted_output_omits_the_url_when_the_id_is_empty() {
+        let text = render_posted(&serde_json::json!({ "dyn_id_str": "", "dyn_type": 2 }));
+
+        assert!(text.contains("(not returned)"), "{text}");
+        assert!(!text.contains("t.bilibili.com"), "{text}");
     }
 }

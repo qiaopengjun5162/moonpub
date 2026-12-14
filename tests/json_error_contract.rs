@@ -137,6 +137,64 @@ fn lesson_pointer_is_present_exactly_when_registered() {
     fs::remove_dir_all(cwd).ok();
 }
 
+/// 进程实际退出码必须等于失败对象里报的 `error.exit_code`。两张表一旦分叉，
+/// 读 stdout 的 Agent 与读 `$?` 的脚本会做出不同分支，而两边都以为自己拿的是
+/// 权威答案。
+#[test]
+fn process_exit_code_is_the_one_reported_in_the_envelope() {
+    let cwd = workspace("exit-code");
+    for args in [
+        vec!["--json", "badcmd"],
+        vec!["--json", "render"],
+        vec!["--json", "push", "Articles/drafts/nope.md"],
+        vec![
+            "--json",
+            "preflight",
+            "Articles/drafts/missing.md",
+            "--strict",
+        ],
+    ] {
+        let output = run(&cwd, &args);
+        assert!(!output.status.success(), "{args:?} must fail");
+        let value = stdout_json(&output);
+        let reported = value["error"]["exit_code"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{args:?} must report error.exit_code: {value}"));
+        assert_eq!(
+            output.status.code(),
+            Some(reported as i32),
+            "{args:?}: {value}"
+        );
+    }
+    fs::remove_dir_all(cwd).ok();
+}
+
+/// 只看 `$?` 的脚本也必须能分出「改参数」和「先渲染」——把这两类合并回 1，
+/// 退出码就只是个「失败」信号，白拿。文本模式与 JSON 模式必须给同一个码，
+/// 否则同一个失败会因调用方式不同而分叉。
+#[test]
+fn usage_and_missing_input_failures_keep_distinct_exit_codes() {
+    let cwd = workspace("exit-code-classes");
+
+    let usage = run(&cwd, &["badcmd"]);
+    assert_eq!(usage.status.code(), Some(2), "usage errors exit 2");
+
+    let missing_input = run(&cwd, &["push", "Articles/drafts/nope.md"]);
+    assert_eq!(
+        missing_input.status.code(),
+        Some(66),
+        "a missing draft.json is missing input, not a usage error"
+    );
+
+    let json_usage = run(&cwd, &["--json", "badcmd"]);
+    assert_eq!(json_usage.status.code(), Some(2));
+
+    // 成功路径不受影响。
+    assert!(run(&cwd, &["--json", "help"]).status.success());
+
+    fs::remove_dir_all(cwd).ok();
+}
+
 #[test]
 fn text_failure_still_leaves_stdout_empty() {
     let cwd = workspace("text");

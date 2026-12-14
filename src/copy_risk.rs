@@ -484,10 +484,12 @@ fn push_spaces(out: &mut String, n: usize) {
 fn scan_line(line: &str, origin: &str, hits: &mut Vec<Hit>) {
     for rule in WORD_RULES {
         for word in rule.words {
-            let mut from = 0;
-            while let Some(rel) = line[from..].find(word) {
-                let idx = from + rel;
-                from = idx + word.len();
+            // 用 `match_indices` 而不是手推 `from`：`from + rel` 与 `idx + word.len()`
+            // 都是循环的**推进量**，换成 `*` / `-` 之后索引不再单调前进，函数永不返回——
+            // 实测这四个变异体全部记成 Timeout（第三类：变异后永不返回，不是等价变异）。
+            // 声明式写法没有可变的推进量，这族噪音随之消失；语义逐字节相同
+            // （`match_indices` 同样是不重叠匹配、按字节位置给出）。
+            for (idx, _) in line.match_indices(word) {
                 if is_exempt(line, word, idx) {
                     continue;
                 }
@@ -526,14 +528,11 @@ fn scan_numeric(line: &str, rule: &NumericRule, origin: &str, hits: &mut Vec<Hit
             .map(|(i, _)| i)
             .collect()
     } else {
-        let mut found = Vec::new();
-        let mut from = 0;
-        while let Some(rel) = line[from..].find(rule.prefix) {
-            let idx = from + rel;
-            from = idx + rule.prefix.len();
-            found.push(from);
-        }
-        found
+        // 同上：手推 `from` 同样会养出死循环变异体。留下的 `idx + matched.len()`
+        // 不再是推进量——换成 `*` / `-` 只会算出错误的起始位置（可被测试抓住），不会挂住。
+        line.match_indices(rule.prefix)
+            .map(|(idx, matched)| idx + matched.len())
+            .collect()
     };
 
     for start in starts {

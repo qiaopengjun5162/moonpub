@@ -414,6 +414,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "The draft must already exist in the WeChat backend.",
             "The first run needs a recipient: --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
             "Steps: yuanzhuang, zanshang, liuyan, chuangzuo, moban, yulan; an unknown step is an error.",
+            "Every step soft-fails and the exit code stays 0, but a step that was skipped or left unconfirmed is listed by name in the closing line instead of a checkmark.",
         ],
     },
     CommandSpec {
@@ -529,19 +530,21 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "bili",
         group: Group::Import,
-        usage: "bili <login|search|popular|view|whoami|stat|submit|images> ...",
+        usage: "bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...",
         summary: "Read bilibili; submit an archive only with --execute",
         notes: &[
             "bili login — opens a dedicated Chrome profile and waits for you to scan the QR code; saves the session to ~/.config/moonpub/bili-session.json (mode 600) so no BILI_COOKIE is needed afterwards; set MOONPUB_BILI_LOGIN_TIMEOUT_SECS to wait longer than 120s",
             "bili search <keyword> [--page <n>] — public read, no login",
             "bili popular [--page <n>] [--size <n>] — public read, no login",
             "bili view <bvid> — public read, no login",
+            "bili subtitle <bvid> [--page <n>] — prints the platform's own subtitle track as a timestamped Markdown script on stdout; needs a session (bili login) or BILI_COOKIE because AI subtitles are only generated for signed-in viewers; it never downloads the video and never transcribes audio",
+            "bili subtitle prints the script and nothing else: no risk line and no diagnostics on stdout, so it can be redirected straight into a file",
             "bili whoami — shows a redacted cookie summary, where the credential came from, and whether the session is logged in",
             "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs a session (bili login) or BILI_COOKIE",
             "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] — DRY RUN by default; --execute really uploads and submits",
             "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
-            "Public reads never read BILI_COOKIE; only whoami / stat / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
+            "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
         ],
     },
     CommandSpec {
@@ -712,6 +715,7 @@ pub fn error_codes_text() -> String {
             width = width
         ));
         out.push_str(&format!("      first check: {}\n", code.first_check()));
+        out.push_str(&format!("      exit code: {}\n", code.exit_code()));
         if let Some(lesson) = code.lesson() {
             out.push_str(&format!(
                 "      lesson: {} — {}\n",
@@ -763,6 +767,9 @@ struct ErrorCodeJson {
     code: &'static str,
     summary: &'static str,
     example_next_step: &'static str,
+    /// Process exit code for this class, so a caller can branch on `$?` without
+    /// hard-coding a table. Same source as `error/v1`'s `error.exit_code`.
+    exit_code: u8,
     /// Advisory first check, following evaluation → environment → system.
     first_check: &'static str,
     /// Pointer to the recorded post-mortem, when one exists. Absent, not null,
@@ -783,6 +790,7 @@ impl From<ErrorCode> for ErrorCodeJson {
             code: code.as_str(),
             summary: code.summary(),
             example_next_step: code.example_next_step(),
+            exit_code: code.exit_code(),
             first_check: code.first_check(),
             lesson: code.lesson().map(|lesson| LessonRefJson {
                 doc: lesson.doc,
@@ -1246,6 +1254,7 @@ mod tests {
             assert_eq!(entry["code"], code.as_str());
             assert_eq!(entry["summary"], code.summary());
             assert_eq!(entry["example_next_step"], code.example_next_step());
+            assert_eq!(entry["exit_code"], code.exit_code());
             assert_eq!(entry["first_check"], code.first_check());
             match code.lesson() {
                 Some(lesson) => {

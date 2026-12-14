@@ -99,6 +99,38 @@ fn draft_article_path(articles_dir: &Path, title: &str) -> Result<PathBuf, AppEr
     Ok(path)
 }
 
+/// Windows 保留字符与路径分隔符换成全角，控制字符直接丢。
+///
+/// 标题是用户自由文本（`new <title>`、`write <idea>`），此前这里只做
+/// 「空白→连字符」，于是 `/` 原样留在文件名里，两个真实后果都能用二进制复现：
+/// `moonpub new "a/b"` 写到并不存在的 `drafts/a/b.md` 直接失败；更糟的是
+/// `moonpub new "../x"` 把文件写到 `Articles/x.md`（drafts 之外）却打印
+/// `created`。`quote` 早就知道这件事——它宁可用 `slugify_shared` 绕开，也不肯
+/// 复用这条路径（见 `quote.rs` 的 `generate_quote` 注释）。
+///
+/// 做法借自 cobalt `api/src/processing/create-filename.js` 的 `sanitizeString`：
+/// 逐字符换成跨平台合法的全角字符而不是删掉，`3/4` 变成 `3／4` 仍然读得出来。
+/// 全角斜杠不是路径分隔符，所以「穿越出去」和「写到不存在的子目录」一并消失。
+/// 保留大小写与中文——`new <title>` 的文件名大小写是 release smoke 钉住的契约。
+fn sanitize_title_char(ch: char) -> Option<char> {
+    if ch.is_control() {
+        // C0、DEL、C1：进了文件名只是噪声，`\n` 之外还会在 shell 里断行。
+        return None;
+    }
+    Some(match ch {
+        '/' => '／',
+        '\\' => '＼',
+        ':' => '：',
+        '*' => '＊',
+        '?' => '？',
+        '"' => '＂',
+        '<' => '＜',
+        '>' => '＞',
+        '|' => '｜',
+        other => other,
+    })
+}
+
 fn draft_article_output_path(articles_dir: &Path, title: &str) -> Result<PathBuf, AppError> {
     let drafts = articles_dir.join("Articles").join("drafts");
     fs::create_dir_all(&drafts).map_err(|source| AppError::Io {
@@ -108,12 +140,21 @@ fn draft_article_output_path(articles_dir: &Path, title: &str) -> Result<PathBuf
 
     let slug = title
         .chars()
-        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .filter_map(|ch| {
+            if ch.is_whitespace() {
+                Some('-')
+            } else {
+                sanitize_title_char(ch)
+            }
+        })
         .collect::<String>()
         .split('-')
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
+
+    // 只由控制字符组成的标题清洗完是空的，直接拼会得到隐藏文件 `drafts/.md`。
+    let slug = if slug.is_empty() { "untitled" } else { &slug };
 
     Ok(drafts.join(format!("{slug}.md")))
 }
@@ -204,6 +245,76 @@ mod tests {
         assert_eq!(updated.path, created.path);
         assert_eq!(updated.action, DraftWriteAction::Updated);
         assert_eq!(fs::read_to_string(&updated.path)?, "second");
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 标题里的 `/` 必须是文件名的一部分，不是路径分隔符。
+    ///
+    /// 两个旧行为都在这里钉死：`a/b` 原本写到不存在的 `drafts/a/b.md` 直接失败，
+    /// `../x` 原本写到 `Articles/x.md` 却打印 `created`。两条都是用真实二进制
+    /// 复现出来的，不是读码推断。
+    #[test]
+    fn title_separators_stay_inside_the_filename() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-separators")?;
+
+        let slash = write_article_file(&root, "a/b", "slash")?;
+        let escaped = write_article_file(&root, "../x", "escaped")?;
+
+        let drafts = root.join("Articles/drafts");
+        assert_eq!(slash, drafts.join("a／b.md"));
+        assert_eq!(escaped, drafts.join("..／x.md"));
+        // 两条都必须落在 drafts 里面，没有一个能绕出去。
+        assert!(slash.starts_with(&drafts) && escaped.starts_with(&drafts));
+        assert!(!root.join("Articles/x.md").exists());
+        assert!(!root.join("Articles/drafts/a").exists());
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// Windows 保留字符与控制字符都不能原样进文件名。
+    ///
+    /// `:` `?` `*` `"` `<` `>` `|` `\` 在 Windows 上会让 `fs::write` 直接失败，
+    /// 控制字符则会在 shell 里断行。换成全角而不是删掉，是为了 `3/4` 仍读得出
+    /// `3／4`；控制字符没有可读性可言，直接丢。
+    #[test]
+    fn reserved_and_control_characters_never_reach_the_filename()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-reserved")?;
+
+        let reserved = write_article_file(&root, r#"Q&A: "x" <y> |z| ?*"#, "reserved")?;
+        let control = write_article_file(&root, "a\u{0}b\u{7f}c", "control")?;
+        let only_control = write_article_file(&root, "\u{7f}", "only-control")?;
+
+        let name = reserved.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert_eq!(name, "Q&A：-＂x＂-＜y＞-｜z｜-？＊.md");
+        for bad in ['/', '\\', ':', '*', '?', '"', '<', '>', '|'] {
+            assert!(!name.contains(bad), "{bad:?} leaked into {name}");
+        }
+        assert_eq!(control.file_name().and_then(|n| n.to_str()), Some("abc.md"));
+        // 清洗完为空时不能拼出隐藏文件 `.md`。
+        assert_eq!(
+            only_control.file_name().and_then(|n| n.to_str()),
+            Some("untitled.md")
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 清洗不能伤到已有的命名契约：大小写、中文、空白转连字符。
+    ///
+    /// release smoke 靠的是「`new <title>` 保留标题大小写」，改成 slugify 就会
+    /// 让 Windows / Linux / macOS 三边对不上同一篇文章。
+    #[test]
+    fn sanitising_keeps_case_chinese_and_hyphenation() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-sanitize-keeps")?;
+
+        let path = write_article_file(&root, "Run Notes 01 早上散步", "keep")?;
+
+        assert_eq!(path, root.join("Articles/drafts/Run-Notes-01-早上散步.md"));
 
         fs::remove_dir_all(root)?;
         Ok(())

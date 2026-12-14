@@ -4,6 +4,7 @@
 //! module only orchestrates file I/O, path resolution, footer injection, and
 //! the final draft JSON shape.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -104,53 +105,19 @@ pub fn render_article(
         final_footer.qrcode_note = qrcode_note.to_owned();
     }
 
-    // Resolve qrcode path relative to articles root so upload_local_images
-    // (which resolves relative to article_dir) gets an absolute path.
-    let abs_qrcode: String;
-    let resolved_qrcode = if final_footer.qrcode.is_empty()
-        || final_footer.qrcode.starts_with("http://")
-        || final_footer.qrcode.starts_with("https://")
-        || final_footer.qrcode.starts_with('/')
-    {
-        &final_footer.qrcode
-    } else {
-        abs_qrcode = articles_dir
-            .join(&final_footer.qrcode)
-            .to_string_lossy()
-            .into_owned();
-        &abs_qrcode
-    };
-
-    final_footer.qrcode = resolved_qrcode.to_owned();
-    if !final_footer.qrcode.is_empty()
-        && !final_footer.qrcode.starts_with("http://")
-        && !final_footer.qrcode.starts_with("https://")
-        && !std::path::Path::new(&final_footer.qrcode).is_file()
-    {
+    // Resolve qrcode and follow_image relative to the articles root so
+    // footer.rs can read the file and inline it as a data URI, and so
+    // upload_local_images (which resolves relative to article_dir) gets an
+    // absolute path. 两条曾经各写一遍，见 `resolve_footer_asset`。
+    final_footer.qrcode = resolve_footer_asset(articles_dir, &final_footer.qrcode).into_owned();
+    if footer_asset_unreadable(&final_footer.qrcode) {
         eprintln!(
             "  ⚠ footer qrcode 路径不存在或不可读：{}；群二维码将不会显示",
             final_footer.qrcode
         );
     }
-
-    // Resolve follow_image the same way: relative paths are anchored to the
-    // articles root so footer.rs can read the file and inline it as a data URI
-    // (WeChat strips/ignores bare relative <img src> in the editor otherwise).
-    let abs_follow: String;
-    let resolved_follow = if final_footer.follow_image.is_empty()
-        || final_footer.follow_image.starts_with("http://")
-        || final_footer.follow_image.starts_with("https://")
-        || final_footer.follow_image.starts_with('/')
-    {
-        &final_footer.follow_image
-    } else {
-        abs_follow = articles_dir
-            .join(&final_footer.follow_image)
-            .to_string_lossy()
-            .into_owned();
-        &abs_follow
-    };
-    final_footer.follow_image = resolved_follow.to_owned();
+    final_footer.follow_image =
+        resolve_footer_asset(articles_dir, &final_footer.follow_image).into_owned();
     let full_html = wrap_wechat_html(&body_with_cover, &t, &final_footer);
 
     let title = wechat_title(&front, &md);
@@ -203,6 +170,38 @@ pub fn render_article(
     ))
 }
 
+/// footer 资源路径的解析规则：空值、`http://`、`https://`、`/` 开头的绝对路径
+/// 原样保留，其余按 articles 根目录解析成 owned。
+///
+/// 这段判据原先在 `render_article` 里抄了两份（qrcode 与 follow_image 各一份），
+/// 2026-12-14 首轮变异测试因此在两个位置各种下三枚 `||`→`&&`，六枚全部存活——
+/// 夹具只喂了「空值」和「相对路径」两种形状，`is_empty()` 一短路，后面三个
+/// 操作数就再没人真正取过。收拢成一个函数、并直接对它做单元测试，是为了让
+/// 「远程地址被当成相对路径 join 上 articles 根目录」这件事有人守。
+fn resolve_footer_asset<'a>(articles_dir: &Path, raw: &'a str) -> Cow<'a, str> {
+    if raw.is_empty()
+        || raw.starts_with("http://")
+        || raw.starts_with("https://")
+        || raw.starts_with('/')
+    {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(articles_dir.join(raw).to_string_lossy().into_owned())
+    }
+}
+
+/// 解析后的本地 footer 资源是不是读不到：空值与远程地址不算，本地路径必须是文件。
+///
+/// 这个判据唯一的效果是往 stderr 打一行提醒（渲染本身照旧，二维码 `<img>` 由
+/// `footer.rs` 自己跳过）。正因为只有 stderr，它整族变异体在首轮全部存活——
+/// 没有断言看得见 stderr。抽成纯函数直接测，守的是「路径写错了却一声不吭」。
+fn footer_asset_unreadable(resolved: &str) -> bool {
+    !resolved.is_empty()
+        && !resolved.starts_with("http://")
+        && !resolved.starts_with("https://")
+        && !Path::new(resolved).is_file()
+}
+
 /// Wrap the rendered body in the theme's outer section and append the footer.
 fn wrap_wechat_html(body: &str, theme: &theme::Theme, footer_cfg: &footer::FooterConfig) -> String {
     let ending = footer::render_footer(footer_cfg, theme);
@@ -224,11 +223,14 @@ fn wrap_wechat_html(body: &str, theme: &theme::Theme, footer_cfg: &footer::Foote
 fn declares_pre_wrapping(html: &str) -> bool {
     const PROP: &str = "white-space";
     let lower = html.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(offset) = lower[from..].find(PROP) {
-        let at = from + offset;
-        from = at + PROP.len();
-        let after = lower[from..].trim_start();
+    // 用 `match_indices` 而不是手推 `from`：`from = at + PROP.len()` 是循环的**推进量**，
+    // 换成 `-` 之后索引倒回去、同一个 `white-space` 被反复找到，函数永不返回。首轮
+    // 实测它就记成 Timeout（SIGTERM 在 116 秒，连带 392 个测试没跑完）——那是变异后
+    // 永不返回，不是等价变异。声明式写法没有可变的推进量；留下的 `at + PROP.len()`
+    // 只决定「从哪里开始看后缀」，换成 `*` / `-` 要么越界 panic、要么看到错误的字符，
+    // 两种都会当场红，不会挂住。语义逐字节相同（同样是不重叠匹配、按字节位置给出）。
+    for (at, _) in lower.match_indices(PROP) {
+        let after = lower[at + PROP.len()..].trim_start();
         let Some(after_colon) = after.strip_prefix(':') else {
             continue;
         };
@@ -359,7 +361,13 @@ pub fn resolve_cover_thumb(
                 .get(src)
                 .call()
                 .map_err(|e| AppError::PushFailed {
-                    message: format!("failed to download cover image: {e}"),
+                    // `cover:` 是用户自己写的远程地址，可能是图床的预签名 URL
+                    // （`?sig=` / `?token=`）；ureq 的 `Display` 会把完整 URL 写进
+                    // 错误串，`{e}` 就是替用户把签名印到 stderr 和 `--json` 输出里。
+                    message: format!(
+                        "failed to download cover image: {}",
+                        crate::http_client::error_text(&e)
+                    ),
                     ip_hint: None,
                 })?;
             let mut buf = Vec::new();
@@ -520,6 +528,12 @@ mod tests {
         ));
         assert!(crate::render::declares_pre_wrapping(
             r#"<p style="white-space: pre;">x</p>"#
+        ));
+        // 冒号**前**有空格也是同一个声明。注入测试证明删掉 `after` 上的
+        // `trim_start()` 全量照绿——没有任何夹具喂过这种写法，这条宽容会在无声中
+        // 变成「不宽容」也没人发现。钉住它不是发明需求，而是让将来的改动必须显式选边。
+        assert!(crate::render::declares_pre_wrapping(
+            r#"<p style="white-space :pre-wrap;">x</p>"#
         ));
         assert!(!crate::render::declares_pre_wrapping(
             r#"<p style="white-space:normal;">white-space:pre</p>"#
@@ -1338,6 +1352,254 @@ mod tests {
         let requests = mock.requests();
         let raw = String::from_utf8_lossy(&requests[0].body);
         assert!(raw.contains("demo.cover.png"), "上传的应是 png：{raw}");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 首轮 15 个存活里有 6 个是 footer 资源路径判据的 `||`→`&&`（qrcode 三份、
+    /// follow_image 三份）。它们能活下来不是因为判据多余，而是夹具从不喂
+    /// `http://` / `https://` / 绝对路径这三种形状——第一个操作数 `is_empty()`
+    /// 一短路，后面三个从未被真正读过，放宽哪个都看不出区别。
+    #[test]
+    fn footer_assets_keep_remote_and_absolute_paths_and_only_join_relative_ones() {
+        let root = std::path::Path::new("/articles");
+        assert_eq!(&*crate::render::resolve_footer_asset(root, ""), "");
+        assert_eq!(
+            &*crate::render::resolve_footer_asset(root, "http://cdn/q.png"),
+            "http://cdn/q.png",
+            "http 远程地址不能被 join 上 articles 目录"
+        );
+        assert_eq!(
+            &*crate::render::resolve_footer_asset(root, "https://cdn/q.png"),
+            "https://cdn/q.png",
+            "https 远程地址不能被 join 上 articles 目录"
+        );
+        assert_eq!(
+            &*crate::render::resolve_footer_asset(root, "/abs/q.png"),
+            "/abs/q.png",
+            "绝对路径已经定位了，不能再拼一层 articles"
+        );
+        assert_eq!(
+            &*crate::render::resolve_footer_asset(root, "ctx/q.png"),
+            root.join("ctx/q.png").to_string_lossy(),
+            "相对路径必须按 articles 根目录解析"
+        );
+    }
+
+    /// 二维码路径写错时的那一行提醒只走 stderr，所以首轮它的 7 个变异体全活。
+    /// 两头都要钉：漏提醒（路径错了不提示）是静默失败，误提醒（远程地址也报
+    /// 「路径不存在」）会把正常的图床配置说成坏配置。
+    #[test]
+    fn footer_qrcode_warning_only_fires_for_an_unreadable_local_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("footer-qrcode-unreadable")?;
+        let present = root.join("ok.png");
+        create_file(&present, "png-bytes")?;
+
+        assert!(
+            crate::render::footer_asset_unreadable(&root.join("absent.png").to_string_lossy()),
+            "本地路径读不到必须提醒"
+        );
+        assert!(
+            !crate::render::footer_asset_unreadable(&present.to_string_lossy()),
+            "读得到的本地路径不该提醒"
+        );
+        assert!(
+            !crate::render::footer_asset_unreadable(""),
+            "空值等于没配二维码，不是「配了但读不到」"
+        );
+        assert!(
+            !crate::render::footer_asset_unreadable("http://cdn/q.png"),
+            "http 地址不在本地，不能报路径不存在"
+        );
+        assert!(
+            !crate::render::footer_asset_unreadable("https://cdn/q.png"),
+            "https 地址同理"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `footer_variant` / `footer_qrcode` / `footer_qrcode_note` 任一存在都要启用
+    /// footer。首轮的 `92:9 replace || with &&` 存活，因为两条现成夹具要么同时给
+    /// variant + qrcode，要么只给 note——「只有一个字段」的组合没人喂。
+    #[test]
+    fn each_footer_frontmatter_field_alone_enables_the_footer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 只给 footer_variant：配置里带标题，启用与否在 HTML 里看得见。
+        let root = temp_root("footer-variant-only")?;
+        let md = root.join("article.md");
+        create_file(
+            &md,
+            "---\ntitle: T\nfooter_variant: community\n---\n\n正文。\n",
+        )?;
+        let cfg = footer::FooterConfig {
+            enabled: false,
+            title: "社群标题".to_owned(),
+            ..footer::FooterConfig::default()
+        };
+        render_article(&root, &md, "作者", "", "default", None, &cfg)?;
+        let html = fs::read_to_string(root.join("article.html"))?;
+        assert!(
+            html.contains("社群标题"),
+            "只有 footer_variant 时也必须启用 footer：{html}"
+        );
+        fs::remove_dir_all(root)?;
+
+        // 只给 footer_qrcode：二维码必须真进 HTML（data URI）。
+        let root = temp_root("footer-qrcode-only")?;
+        let md = root.join("article.md");
+        create_file(
+            &md,
+            "---\ntitle: T\nfooter_qrcode: ctx/group.png\n---\n\n正文。\n",
+        )?;
+        create_file(&root.join("ctx/group.png"), "png-bytes")?;
+        render_article(
+            &root,
+            &md,
+            "作者",
+            "",
+            "default",
+            None,
+            &footer::FooterConfig::default(),
+        )?;
+        let html = fs::read_to_string(root.join("article.html"))?;
+        assert!(
+            html.contains("src=\"data:image/png;base64,"),
+            "只有 footer_qrcode 时也必须启用 footer：{html}"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// mtime 判据是「Markdown 比产物新」。两条现成用例都把时间拨了 ±60 秒，
+    /// 没有一个「恰好相等」，于是首轮的 `replace > with >=` 存活。相等不是「源更新
+    /// 了」，必须放行——否则同一秒内完成的 render+push 也会被拦。
+    #[test]
+    fn an_exactly_equal_mtime_does_not_trip_the_staleness_gate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("stale-render-equal")?;
+        let md = root.join("a.md");
+        let html = root.join("a.html");
+        create_file(&md, "---\ntitle: T\n---\n\n正文。\n")?;
+        create_file(
+            &html,
+            r#"<section><p style="white-space:normal;">正文</p></section>"#,
+        )?;
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for path in [&md, &html] {
+            let file = fs::File::options().write(true).open(path)?;
+            file.set_modified(at)?;
+        }
+
+        crate::render::ensure_render_is_fresh(&md, &root, "a")
+            .expect("mtime 相等不是「源比产物新」，不该拦");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 注入实证的盲区：把 `render_article` 里的 `provenance::write(...)` 整行删掉，
+    /// 全量测试照绿。那一行是「推断式新鲜度判据」换成事实判据的全部意义：没记录，
+    /// `ensure_render_is_fresh` 就静默退回 mtime 推断，而 `git checkout` / `cp` 会把
+    /// mtime 拨新，「改了正文没重渲」这道 push 前最后的硬闸就此形同虚设。
+    #[test]
+    fn render_writes_the_provenance_record_the_staleness_gate_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("render-provenance")?;
+        let md = root.join("article.md");
+        create_file(&md, "---\ntitle: T\n---\n\n正文。\n")?;
+        render_article(
+            &root,
+            &md,
+            "作者",
+            "",
+            "default",
+            None,
+            &footer::FooterConfig::default(),
+        )?;
+
+        let raw = fs::read_to_string(root.join("article.render.json"))
+            .expect("render 必须把 provenance 记录写到产物旁边");
+        for field in ["source_blake3", "artifact_blake3", "renderer_version"] {
+            assert!(raw.contains(field), "记录要含 {field}：{raw}");
+        }
+
+        // 行为层再钉一次：改正文并把 mtime 拨到产物之前。只看时间戳会放行，
+        // 只有「真的读了记录」才会硬拦。
+        create_file(&md, "---\ntitle: T\n---\n\n新正文。\n")?;
+        let file = fs::File::options().write(true).open(&md)?;
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))?;
+        let err = crate::render::ensure_render_is_fresh(&md, &root, "article")
+            .expect_err("记录说正文变了，mtime 再新也不能放行");
+        assert!(
+            err.to_string()
+                .contains("changed after this HTML was rendered"),
+            "实际: {err}"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// draft JSON 是手拼的，`escape_json` 是它唯一的护栏。注入实证：把 title 的
+    /// `escape_json(...)` 换成裸值，全量测试照绿——因为没有夹具喂过带引号的标题。
+    /// 一个 `"` 就足以让整份 draft.json 不是合法 JSON，或让内容逃进别的字段。
+    #[test]
+    fn build_draft_json_escapes_every_field_the_author_controls() {
+        let json = build_draft_json(
+            r#"标题里有"引号"和\反斜杠"#,
+            r#"作者"also"#,
+            r#"摘要"digest"#,
+            r#"<p>正文"content"换行</p>"#,
+            r#"thumb\"id"#,
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("手拼的 draft JSON 必须能被解析");
+        let article = &value["articles"][0];
+        assert_eq!(
+            article["title"].as_str().unwrap(),
+            r#"标题里有"引号"和\反斜杠"#
+        );
+        assert_eq!(article["author"].as_str().unwrap(), r#"作者"also"#);
+        assert_eq!(article["digest"].as_str().unwrap(), r#"摘要"digest"#);
+        assert_eq!(
+            article["content"].as_str().unwrap(),
+            r#"<p>正文"content"换行</p>"#
+        );
+        assert_eq!(article["thumb_media_id"].as_str().unwrap(), r#"thumb\"id"#);
+    }
+
+    /// 注入实证：删掉 `resolve_cover_thumb` 里的 `remove_file` 清理，全量照绿。
+    /// 后果是每发一次带远程封面的文章，就在文章目录留一个 `_cover_download.*`：
+    /// 它会被 `status` 当作产物看见，也会被下一轮的封面扫到。
+    #[test]
+    fn resolve_cover_thumb_removes_the_temporary_download() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("cover-download-cleanup")?;
+        let dir = root.join("Articles/drafts");
+        fs::create_dir_all(&dir)?;
+        // 第一应答给封面下载（内容是什么不重要，只要求 200），第二应答给上传。
+        let mock = MockWechat::start([r#"{"bytes":"fake"}"#, r#"{"media_id":"REMOTE"}"#]);
+        let front = parse_frontmatter(&format!(
+            "---\ntitle: T\ncover: {}/cover.jpg\n---\n\n正文\n",
+            mock.base_url()
+        ));
+        let client = WechatClient::with_base_url("appid", "secret", mock.base_url());
+
+        let media_id =
+            resolve_cover_thumb(&front, &Config::default(), &dir, "demo", &client, "tok")?
+                .expect("远程封面应解析成 media_id");
+        assert_eq!(media_id, "REMOTE");
+
+        let leftovers: Vec<String> = fs::read_dir(&dir)?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("_cover_download"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "临时下载必须清掉，实际留下: {leftovers:?}"
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

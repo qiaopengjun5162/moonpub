@@ -21,7 +21,7 @@ use crate::xhs::{
     MAX_IMAGES, MAX_TITLE_UNITS, PUBLISH_LABEL, SAVE_LABEL_MARKERS, note_plan_passes,
     parse_note_md, plan_publish_clicks, title_len, xhs_logged_in,
 };
-use crate::xhs_ledger::{Ledger, LedgerEntry, QUOTA_WINDOW_SECS};
+use crate::xhs_ledger::{Ledger, LedgerEntry, QUOTA_WINDOW_SECS, fingerprint};
 
 /// 确定性 xorshift64：同样的种子跑出同样的用例，失败可原样复现。
 struct Rng(u64);
@@ -827,4 +827,142 @@ fn yaml_escaping_has_one_authoritative_definition() {
         found.is_empty(),
         "出现私有 yaml_escape 副本，转义规则会再次漂移: {found:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 不变量：小红书内容指纹必须把字段边界算进去
+// ---------------------------------------------------------------------------
+
+/// `fingerprint` 的输入是 `(标题, 正文, [(图片名, 字节数)])`。长度前缀唯一的存在
+/// 理由就是让字段边界进入哈希：没有它，`("ab","c")` 与 `("a","bc")` 拼起来字节
+/// 相同，会撞成同一个指纹——改过标题的笔记被当成同一条，或者该拦的被放过去。
+///
+/// `xhs_ledger.rs` 里只有两个固定样例守着这条（一个边界反例 + 五条固定变异）。
+/// 这里对随机输入专门枚举「在字段之间搬运字符」这类**字节总量不变、只有边界变**
+/// 的变异：样例覆盖不到，因为得先凑出两侧拼接后字节相同才撞得上。
+#[test]
+fn xhs_fingerprint_separates_field_boundaries() {
+    /// 第 `k` 个字符的起始字节下标；`k == chars().count()` 时返回串尾。
+    fn byte_at(s: &str, k: usize) -> usize {
+        s.char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(s.len()))
+            .nth(k)
+            .unwrap_or(s.len())
+    }
+
+    let mut rng = Rng::new(0xF1C0_0001);
+    for _ in 0..20_000 {
+        let title = random_text(&mut rng, 12);
+        let body = random_text(&mut rng, 40);
+        let count = rng.below(5);
+        let images: Vec<(String, u64)> = (0..count)
+            .map(|i| (format!("{i:02}.jpg"), rng.below(4_000_000) as u64))
+            .collect();
+        let base = fingerprint(&title, &body, &images);
+
+        // 同样的输入必须算出同样的指纹，否则台账去重形同虚设。
+        assert_eq!(base, fingerprint(&title, &body, &images), "指纹必须确定");
+
+        // 标题尾部搬进正文开头：字节总量不变，只有边界变了。
+        if !title.is_empty() {
+            let cut = byte_at(&title, rng.below(title.chars().count() + 1));
+            let (head, tail) = title.split_at(cut);
+            let moved_title = head.to_owned();
+            let moved_body = format!("{tail}{body}");
+            if moved_title != title || moved_body != body {
+                assert_ne!(
+                    base,
+                    fingerprint(&moved_title, &moved_body, &images),
+                    "标题/正文边界不可区分: title={title:?} body={body:?} cut={cut}"
+                );
+            }
+        }
+
+        // 正文头部搬进标题末尾：同样是只挪边界。
+        if !body.is_empty() {
+            let cut = byte_at(&body, rng.below(body.chars().count() + 1));
+            let (head, tail) = body.split_at(cut);
+            let moved_title = format!("{title}{head}");
+            let moved_body = tail.to_owned();
+            if moved_title != title || moved_body != body {
+                assert_ne!(
+                    base,
+                    fingerprint(&moved_title, &moved_body, &images),
+                    "正文/标题边界不可区分: title={title:?} body={body:?} cut={cut}"
+                );
+            }
+        }
+
+        // 标题尾部搬进第一张图的文件名：跨「文本字段 / 图片字段」的边界。
+        if !title.is_empty() && !images.is_empty() {
+            let cut = byte_at(&title, rng.below(title.chars().count() + 1));
+            let (head, tail) = title.split_at(cut);
+            let moved_title = head.to_owned();
+            let mut moved_images = images.clone();
+            moved_images[0].0 = format!("{tail}{}", images[0].0);
+            if moved_title != title || moved_images != images {
+                assert_ne!(
+                    base,
+                    fingerprint(&moved_title, &body, &moved_images),
+                    "标题/图片名边界不可区分: title={title:?} images={images:?} cut={cut}"
+                );
+            }
+        }
+
+        // 图片顺序必须影响指纹：顺序变了就是另一份内容。
+        if images.len() >= 2 {
+            let i = rng.below(images.len());
+            let mut j = rng.below(images.len());
+            if i == j {
+                j = (i + 1) % images.len();
+            }
+            let mut moved_images = images.clone();
+            moved_images.swap(i, j);
+            if moved_images != images {
+                assert_ne!(
+                    base,
+                    fingerprint(&title, &body, &moved_images),
+                    "图片顺序不可区分: {images:?} 交换 {i}<->{j}"
+                );
+            }
+        }
+
+        // 张数变化：多一张、少一张都必须变。
+        let mut more = images.clone();
+        more.push(("99.jpg".to_owned(), 1));
+        assert_ne!(
+            base,
+            fingerprint(&title, &body, &more),
+            "多一张图必须变: {images:?}"
+        );
+        if !images.is_empty() {
+            let mut less = images.clone();
+            less.pop();
+            assert_ne!(
+                base,
+                fingerprint(&title, &body, &less),
+                "少一张图必须变: {images:?}"
+            );
+        }
+
+        // 图被重新压缩（字节数变）必须变——这正是台账能挡住「重新打包」的依据。
+        if !images.is_empty() {
+            let mut moved_images = images.clone();
+            moved_images[0].1 = moved_images[0].1.wrapping_add(1);
+            assert_ne!(
+                base,
+                fingerprint(&title, &body, &moved_images),
+                "图片字节数变化必须变: {images:?}"
+            );
+        }
+
+        // 标题多一个字符（含多字节）必须变。
+        let longer = format!("{title}尾");
+        assert_ne!(
+            base,
+            fingerprint(&longer, &body, &images),
+            "标题多一个字必须变: {title:?}"
+        );
+    }
 }

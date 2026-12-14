@@ -1397,7 +1397,7 @@ fn parse_command(
             let mut copy_file = None;
             let mut tags = None;
             let mut fit = "keep".to_owned();
-            let mut max_images = "18".to_owned();
+            let mut max_images = crate::xhs::MAX_IMAGES.to_string();
             let mut bg = "#1e4d42".to_owned();
             let mut extra = tokens.into_iter();
             while let Some(flag) = extra.next() {
@@ -1421,9 +1421,15 @@ fn parse_command(
                 }
             }
             let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
-            let max_images = max_images
-                .parse::<usize>()
-                .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
+            let max_images = max_images.parse::<usize>().map_err(|_| {
+                // 同一个上限取 `xhs::MAX_IMAGES`：文案里的范围与校验里的范围必须是一个
+                // 数，否则平台上限改了而提示词还写着旧区间（两个变体在
+                // `protocol/error.rs` 里映射同一个错误码，换成带值的变体不改契约）。
+                AppError::MissingValueString(format!(
+                    "--max-images 必须是 1..={} 的整数",
+                    crate::xhs::MAX_IMAGES
+                ))
+            })?;
             Command::XhsPackage {
                 src,
                 out,

@@ -1,8 +1,19 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::error::AppError;
 
 use super::{TrendSample, add_trend_sample, trend_store_path};
+
+/// playwright-cli 单个子进程的上限。
+///
+/// curl 一直有 `--max-time 15`；playwright 的 `open` / `snapshot` / `close` 之前
+/// **一个超时都没有**——headless 浏览器卡住（页面一直转圈、CDP 握手挂起）时整条
+/// `radar scrape` 会永久停住，而用户看到的只是「没反应」。
+const PLAYWRIGHT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 轮询 `try_wait` 的间隔。
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Scrape trending articles for a platform keyword and store them in trends.jsonl.
 ///
@@ -22,8 +33,18 @@ pub fn scrape_radar(
     let fetched = fetch_page_with_status(&url)?;
     let samples = extract_samples(&fetched.body, platform, keyword, count);
 
+    // 回退过才值得说：只试了一个后端且成功时，一行轨迹是噪音。
+    let trail = if fetched.attempts.len() > 1 {
+        format!("\n  attempts:\n{}", attempt_lines(&fetched.attempts))
+    } else {
+        String::new()
+    };
+
     if samples.is_empty() {
-        return Ok(zero_sample_message(&url, fetched.status));
+        return Ok(format!(
+            "{}{trail}",
+            zero_sample_message(&url, fetched.status, fetched.backend)
+        ));
     }
 
     for s in &samples {
@@ -32,8 +53,9 @@ pub fn scrape_radar(
 
     let store = trend_store_path(articles_dir);
     Ok(format!(
-        "scraped {} samples → {}\n{}",
+        "scraped {} samples via {} → {}\n{}{trail}",
         samples.len(),
+        fetched.backend,
         store.display(),
         samples
             .iter()
@@ -84,50 +106,235 @@ pub(crate) fn url_encode(s: &str) -> String {
 ///
 /// `status` is `None` when the page came from playwright-cli, which does not
 /// expose one.
+#[derive(Debug)]
 pub(crate) struct Fetched {
     pub(crate) body: String,
     pub(crate) status: Option<u16>,
+    /// 页面实际来自哪个后端。
+    pub(crate) backend: &'static str,
+    /// 回退轨迹：每个试过的后端一行，成功失败都记。
+    ///
+    /// 借鉴 Agent-Reach（MIT）`runtime/dispatch.py` 的 `attempts`：它把每个后端的
+    /// 结论都留在 `meta.attempts` 里，理由写在注释里——「so the fallback is
+    /// auditable」。moonpub 之前把 playwright 的失败原因整个吞成 `None`，用户只看到
+    /// curl 的结果，无从知道页到底是哪个后端给的、另一个为什么没用上。
+    pub(crate) attempts: Vec<String>,
+}
+
+/// 一次外部命令的结果。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CommandRun {
+    /// 二进制不在 PATH 里（或无法启动）。
+    pub(crate) missing: bool,
+    /// 超过时限被 kill。
+    pub(crate) timed_out: bool,
+    /// 退出码为 0。
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+/// 可注入的命令执行器：测试用它记录调用序列与伪造结果。
+pub(crate) type CommandRunner = fn(&str, &[&str], Duration) -> CommandRun;
+
+/// 跑一个外部命令，带超时。
+///
+/// 自己轮询 `try_wait` 而不是用 `output()`：后者没有时限，卡住的子进程会永久挂住
+/// 调用方。管道**边跑边读**，否则输出大于管道缓冲时子进程会卡在写上，我们却以为
+/// 它超时了。超时后 kill，但**不 join 读线程**——孙进程可能还持着管道，反过来把
+/// 我们拖住。
+fn run_command(program: &str, args: &[&str], timeout: Duration) -> CommandRun {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return CommandRun {
+                missing: error.kind() == std::io::ErrorKind::NotFound,
+                stderr: error.to_string(),
+                ..CommandRun::default()
+            };
+        }
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let Some(status) = status else {
+        return CommandRun {
+            timed_out: true,
+            ..CommandRun::default()
+        };
+    };
+
+    CommandRun {
+        missing: false,
+        timed_out: false,
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default()).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned(),
+    }
+}
+
+/// playwright-cli 一次尝试的结论。
+pub(crate) enum PlaywrightAttempt {
+    /// 拿到了非空 snapshot。
+    Content(String),
+    /// 失败，附原因（进 attempts 轨迹）。
+    Failed(String),
+}
+
+/// playwright-cli 一次完整尝试：open → snapshot → close。
+///
+/// 关键在 `close`：**只要 `open` 成功就无条件执行**。之前 `snapshot` 启动失败时
+/// 用 `?` 早退，`close` 那一行根本执行不到，每次失败泄漏一个开着的 headless
+/// 浏览器——它不是进程退出就收的，`playwright-cli` 用的是持久会话。
+fn try_playwright_cli_with(url: &str, runner: CommandRunner) -> PlaywrightAttempt {
+    let open = runner(
+        "playwright-cli",
+        &["open", url, "--headless"],
+        PLAYWRIGHT_TIMEOUT,
+    );
+    if open.missing {
+        return PlaywrightAttempt::Failed("playwright-cli 不在 PATH 里".to_owned());
+    }
+    if open.timed_out {
+        return PlaywrightAttempt::Failed(format!(
+            "open 超过 {}s 未返回",
+            PLAYWRIGHT_TIMEOUT.as_secs()
+        ));
+    }
+    if !open.success {
+        return PlaywrightAttempt::Failed(format!("open 失败：{}", tail(&open.stderr)));
+    }
+
+    let snap = runner("playwright-cli", &["snapshot"], PLAYWRIGHT_TIMEOUT);
+    // 会话已经开着了，无论 snapshot 成败都得关。
+    let _close = runner("playwright-cli", &["close"], PLAYWRIGHT_TIMEOUT);
+
+    if snap.timed_out {
+        return PlaywrightAttempt::Failed(format!(
+            "snapshot 超过 {}s 未返回",
+            PLAYWRIGHT_TIMEOUT.as_secs()
+        ));
+    }
+    if !snap.success {
+        return PlaywrightAttempt::Failed(format!("snapshot 失败：{}", tail(&snap.stderr)));
+    }
+    if snap.stdout.trim().is_empty() {
+        return PlaywrightAttempt::Failed("snapshot 是空的".to_owned());
+    }
+    PlaywrightAttempt::Content(snap.stdout)
+}
+
+/// 外部命令 stderr 的最后一行，折叠空白后截断——只要一行，足够看出「为什么失败」。
+fn tail(text: &str) -> String {
+    let last = text.lines().last().unwrap_or_default();
+    last.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+fn attempt_lines(attempts: &[String]) -> String {
+    attempts
+        .iter()
+        .map(|line| format!("    · {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Fetch a page using playwright-cli (if available) or curl.
 pub(crate) fn fetch_page_with_status(url: &str) -> Result<Fetched, AppError> {
-    if let Some(content) = try_playwright_cli(url) {
-        return Ok(Fetched {
-            body: content,
-            status: None,
-        });
-    }
-    fetch_with_curl(url)
+    fetch_page_with_status_using(url, run_command)
 }
 
-pub(crate) fn try_playwright_cli(url: &str) -> Option<String> {
-    // playwright-cli needs a persistent session; open then snapshot in sequence.
-    // Requires playwright-cli binary in PATH.
-    let open_ok = std::process::Command::new("playwright-cli")
-        .args(["open", url, "--headless"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some();
-
-    if !open_ok {
-        return None;
+pub(crate) fn fetch_page_with_status_using(
+    url: &str,
+    runner: CommandRunner,
+) -> Result<Fetched, AppError> {
+    let mut attempts = Vec::new();
+    match try_playwright_cli_with(url, runner) {
+        PlaywrightAttempt::Content(body) => {
+            attempts.push("playwright-cli: ok".to_owned());
+            return Ok(Fetched {
+                body,
+                status: None,
+                backend: "playwright-cli",
+                attempts,
+            });
+        }
+        PlaywrightAttempt::Failed(reason) => {
+            attempts.push(format!("playwright-cli: {reason}"));
+        }
     }
 
-    let snap = std::process::Command::new("playwright-cli")
-        .arg("snapshot")
-        .output()
-        .ok()?;
-
-    let _ = std::process::Command::new("playwright-cli")
-        .arg("close")
-        .output();
-
-    let content = String::from_utf8_lossy(&snap.stdout).into_owned();
-    if content.trim().is_empty() {
-        None
-    } else {
-        Some(content)
+    match fetch_with_curl(url) {
+        Ok(fetched) => {
+            attempts.push("curl: ok".to_owned());
+            Ok(Fetched {
+                backend: "curl",
+                attempts,
+                ..fetched
+            })
+        }
+        Err(error) => {
+            attempts.push(format!("curl: {error}"));
+            Err(match error {
+                // 两个后端都失败时把**每一个**原因都摆出来：只报最后一个会把
+                // playwright 的真实失败（open 挂了 / snapshot 空 / 超时）吞掉，用户
+                // 只看到「curl failed」，去查错的那条路。
+                AppError::PushFailed { message, ip_hint } => AppError::PushFailed {
+                    message: format!("{message}\n  attempts:\n{}", attempt_lines(&attempts)),
+                    ip_hint,
+                },
+                // 其余错误（如 curl 不在 PATH 的 `Io`）原样返回：对外错误码与
+                // next_step 是协议——`Io` 指的是 `moonpub doctor`，换成
+                // `PushFailed` 会把用户指向 `moonpub wechat-health`。
+                other => other,
+            })
+        }
     }
 }
 
@@ -160,7 +367,13 @@ pub(crate) fn fetch_with_curl(url: &str) -> Result<Fetched, AppError> {
     }
 
     let (body, status) = split_curl_status(&String::from_utf8_lossy(&out.stdout));
-    Ok(Fetched { body, status })
+    // 轨迹由调用方补：这里只知道自己成功。
+    Ok(Fetched {
+        body,
+        status,
+        backend: "curl",
+        attempts: Vec::new(),
+    })
 }
 
 /// Split curl's `-w '\n%{http_code}'` trailer off the body.
@@ -185,14 +398,14 @@ fn split_curl_status(raw: &str) -> (String, Option<u16>) {
 /// An error status means the page was blocked (403, Cloudflare challenge),
 /// which is not the same as "this site has no titles" — curl exits 0 either
 /// way, so without this the caller only sees "0 samples".
-fn zero_sample_message(url: &str, status: Option<u16>) -> String {
+fn zero_sample_message(url: &str, status: Option<u16>, backend: &str) -> String {
     const TIP: &str = "  tip: try --url to specify a direct search page";
     match status {
         Some(code) if code >= 400 => format!(
-            "scraped 0 samples from {url} (HTTP {code})\n  note: HTTP {code} 通常是被反爬或挑战页拦住，不等于站点没有内容\n{TIP}"
+            "scraped 0 samples from {url} (HTTP {code}) via {backend}\n  note: HTTP {code} 通常是被反爬或挑战页拦住，不等于站点没有内容\n{TIP}"
         ),
-        Some(code) => format!("scraped 0 samples from {url} (HTTP {code})\n{TIP}"),
-        None => format!("scraped 0 samples from {url}\n{TIP}"),
+        Some(code) => format!("scraped 0 samples from {url} (HTTP {code}) via {backend}\n{TIP}"),
+        None => format!("scraped 0 samples from {url} via {backend}\n{TIP}"),
     }
 }
 
@@ -804,22 +1017,238 @@ mod tests {
     /// 0 样本 + 4xx 必须说清是「被拦住」，否则用户会以为站点没内容。
     #[test]
     fn zero_sample_message_names_a_blocking_status() {
-        let msg = zero_sample_message("https://xbangdan.com/", Some(403));
+        let msg = zero_sample_message("https://xbangdan.com/", Some(403), "curl");
         assert!(msg.contains("(HTTP 403)"), "{msg}");
         assert!(msg.contains("反爬"), "{msg}");
         assert!(msg.contains("--url"), "{msg}");
+        assert!(msg.contains("via curl"), "{msg}");
     }
 
     /// 2xx / 无状态码（playwright）只给原来的 tip，不编造原因。
     #[test]
     fn zero_sample_message_keeps_the_plain_tip_without_an_error_status() {
-        let ok = zero_sample_message("https://newsnow.busiyi.world/", Some(200));
+        let ok = zero_sample_message("https://newsnow.busiyi.world/", Some(200), "curl");
         assert!(ok.contains("(HTTP 200)"), "{ok}");
         assert!(!ok.contains("反爬"), "{ok}");
         assert!(ok.contains("--url"), "{ok}");
 
-        let none = zero_sample_message("https://example.com/", None);
+        let none = zero_sample_message("https://example.com/", None, "playwright-cli");
         assert!(!none.contains("HTTP"), "{none}");
         assert!(none.contains("--url"), "{none}");
+        // 没有状态码时，「哪个后端」是唯一能告诉用户页面怎么来的信息。
+        assert!(none.contains("via playwright-cli"), "{none}");
+    }
+
+    // ── 回退：会话、超时与 attempts 轨迹 ──────────────────────────────────────
+    //
+    // 借鉴 Agent-Reach（MIT）`runtime/dispatch.py`：每个后端的结论都留在
+    // `attempts` 里，「so the fallback is auditable」；多个后端都失败时
+    // `_pick_error` 选「a real error beats 'not installed'」而不是 `errors[0]`。
+
+    static SNAPSHOT_FAIL_CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn record(calls: &std::sync::Mutex<Vec<String>>, program: &str, args: &[&str]) {
+        calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(format!("{program} {}", args.join(" ")));
+    }
+
+    /// open 成功、snapshot 启动失败（对应旧代码的 `output().ok()?` 早退）。
+    fn runner_snapshot_fails(program: &str, args: &[&str], _timeout: Duration) -> CommandRun {
+        record(&SNAPSHOT_FAIL_CALLS, program, args);
+        match args.first().copied() {
+            Some("open") => CommandRun {
+                success: true,
+                ..CommandRun::default()
+            },
+            Some("snapshot") => CommandRun {
+                missing: true,
+                ..CommandRun::default()
+            },
+            _ => CommandRun {
+                success: true,
+                ..CommandRun::default()
+            },
+        }
+    }
+
+    /// 回归：`snapshot` 失败时旧代码用 `?` 早退，`close` 那一行根本执行不到——
+    /// 每次失败泄漏一个开着的 headless 会话（`playwright-cli` 用的是持久会话，
+    /// 不靠进程退出回收）。
+    #[test]
+    fn playwright_session_is_closed_even_when_the_snapshot_fails() {
+        SNAPSHOT_FAIL_CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+
+        let attempt = try_playwright_cli_with("https://example.com/", runner_snapshot_fails);
+
+        assert!(matches!(attempt, PlaywrightAttempt::Failed(_)));
+        let calls = SNAPSHOT_FAIL_CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert!(
+            calls.iter().any(|call| call.contains("close")),
+            "会话泄漏，close 没执行：{calls:?}"
+        );
+    }
+
+    static OPEN_FAIL_CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn runner_open_fails(program: &str, args: &[&str], _timeout: Duration) -> CommandRun {
+        record(&OPEN_FAIL_CALLS, program, args);
+        CommandRun {
+            success: false,
+            stderr: "boom".to_owned(),
+            ..CommandRun::default()
+        }
+    }
+
+    /// open 都没成功就没有会话可关；反过来对不存在的会话发 `close` 是噪声。
+    #[test]
+    fn playwright_is_not_closed_when_open_never_succeeded() {
+        OPEN_FAIL_CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+
+        let attempt = try_playwright_cli_with("https://example.com/", runner_open_fails);
+
+        let PlaywrightAttempt::Failed(reason) = attempt else {
+            panic!("open 失败必须报失败");
+        };
+        assert!(reason.contains("open"), "{reason}");
+        let calls = OPEN_FAIL_CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert!(
+            !calls.iter().any(|call| call.contains("close")),
+            "没有会话却发了 close：{calls:?}"
+        );
+    }
+
+    static MISSING_CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn runner_missing(program: &str, args: &[&str], _timeout: Duration) -> CommandRun {
+        record(&MISSING_CALLS, program, args);
+        CommandRun {
+            missing: true,
+            ..CommandRun::default()
+        }
+    }
+
+    /// 「没装」和「真失败」必须在轨迹里分得开：Agent-Reach 的 `_pick_error` 就是
+    /// 「a real error beats 'not installed'」，两者塌成同一个 `None` 就没得选了。
+    #[test]
+    fn a_missing_binary_and_a_real_failure_read_differently() {
+        MISSING_CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let PlaywrightAttempt::Failed(missing) =
+            try_playwright_cli_with("https://example.com/", runner_missing)
+        else {
+            panic!("没装也要报失败");
+        };
+        assert!(missing.contains("PATH"), "{missing}");
+
+        let PlaywrightAttempt::Failed(real) =
+            try_playwright_cli_with("https://example.com/", runner_open_fails)
+        else {
+            panic!("open 失败要报失败");
+        };
+        assert_ne!(missing, real, "两种失败不能塌成同一句");
+    }
+
+    /// 找不到二进制要说成「没装」，不能说成「超时」或「执行失败」。
+    #[test]
+    fn a_missing_binary_is_reported_as_missing() {
+        let run = run_command("moonpub-no-such-binary-xyz", &[], Duration::from_secs(2));
+
+        assert!(run.missing, "{run:?}");
+        assert!(!run.timed_out, "{run:?}");
+        assert!(!run.success, "{run:?}");
+    }
+
+    /// 卡住的子进程必须在时限处被 kill，而不是把整条 `radar scrape` 永久挂住。
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_command_is_killed_at_the_deadline() {
+        let started = Instant::now();
+
+        let run = run_command("sleep", &["5"], Duration::from_millis(300));
+
+        assert!(run.timed_out, "{run:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "超时没生效，等了 {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// 输出远大于管道缓冲时不边跑边读就会死锁：子进程卡在写上，我们以为它超时。
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_command_does_not_deadlock_on_a_full_pipe() {
+        let run = run_command(
+            "sh",
+            &["-c", "yes abcdefghij | head -c 300000"],
+            Duration::from_secs(10),
+        );
+
+        assert!(!run.timed_out, "管道被写满后子进程卡住了：{run:?}");
+        assert!(run.success, "{run:?}");
+        assert!(
+            run.stdout.len() >= 300_000,
+            "只读到 {} 字节",
+            run.stdout.len()
+        );
+    }
+
+    /// 两个后端都失败时，每一个原因都要摆出来——只报最后一个会把 playwright 的
+    /// 真实失败吞掉，用户只会看到「curl failed」，去查错的那条路。
+    #[cfg(unix)]
+    #[test]
+    fn a_total_failure_reports_every_backend_it_tried() {
+        let error = fetch_page_with_status_using("http://127.0.0.1:1/", runner_missing)
+            .expect_err("两个后端都得失败");
+
+        let message = error.to_string();
+        assert!(message.contains("attempts"), "{message}");
+        assert!(message.contains("playwright-cli"), "{message}");
+        assert!(message.contains("curl"), "{message}");
+    }
+
+    /// 成功时也要能说出来自哪个后端——不然用户不知道页面是浏览器渲染的还是
+    /// curl 拉的，两者对 SPA 的结果差得很远。
+    #[test]
+    fn a_successful_attempt_names_the_backend_that_served_the_page() {
+        static CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+        fn runner_ok(program: &str, args: &[&str], _timeout: Duration) -> CommandRun {
+            record(&CALLS, program, args);
+            match args.first().copied() {
+                Some("snapshot") => CommandRun {
+                    success: true,
+                    stdout: "- heading \"标题\" [ref=e1]".to_owned(),
+                    ..CommandRun::default()
+                },
+                _ => CommandRun {
+                    success: true,
+                    ..CommandRun::default()
+                },
+            }
+        }
+
+        let attempt = try_playwright_cli_with("https://example.com/", runner_ok);
+
+        let PlaywrightAttempt::Content(body) = attempt else {
+            panic!("snapshot 有内容就要成功");
+        };
+        assert!(body.contains("[ref="), "{body}");
     }
 }

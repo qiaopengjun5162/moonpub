@@ -55,7 +55,7 @@ pub(crate) use check::*;
 /// builder and the code registry are public; all successful command payloads
 /// stay crate-private.
 mod error;
-pub use error::{ErrorCode, error_json};
+pub use error::{ErrorCode, error_exit_code, error_json};
 
 #[cfg(test)]
 mod tests {

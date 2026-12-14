@@ -50,6 +50,15 @@ pub(crate) const MAX_IMAGES: usize = 18;
 /// 小红书标题的计长上限。注意单位不是「字符数」，见 [`title_len`]。
 pub(crate) const MAX_TITLE_UNITS: usize = 20;
 
+/// 笔记正文的字符上限。
+///
+/// 口径与前两条不同，必须写清：`MAX_IMAGES` / `MAX_TITLE_UNITS` 有仓库内的证据链
+/// （`docs/XHS_PUBLISH_ZH.md` 的「18 张是单篇可用上限」那条来自真机发布成功的包），
+/// 而这一条**没有一手出处**，是 [`note_plan_passes`] 的本地保护阈值。它此前直接以字面量
+/// 塞在判据里，于是「一篇 1200 字的正文为什么让包不通过」在代码、`compliance.json`
+/// 和文档三处都查不到——只能撞上一次才知道。
+pub(crate) const BODY_MAX_CHARS: usize = 1000;
+
 // 发布页选择器：对齐 xpzouying/xiaohongshu-mcp 真机探测结果（2026-11），
 // 按优先级排列；前端改版时只需改这里。AI 初筛 + 社区真机验证，非本仓库实测。
 /// 图片上传 input：首选带 class 的隐藏输入，退回通用 file input。
@@ -566,6 +575,15 @@ pub(crate) fn title_len(text: &str) -> usize {
     bytes.div_ceil(2)
 }
 
+/// 正文长度那一侧单独抽出来的判据。
+///
+/// 打包器（`src/xhs_package.rs`）写 `note.md` 时就该用它，而不是等到发布期的
+/// [`note_plan_passes`] 才发现超长——同一个函数、同一个解析器，“本地校验通过、
+/// 下一步才拒”这个形状在本仓修过不止一次（见 `docs/ENGINEERING_LESSONS_ZH.md`）。
+pub(crate) fn note_body_within_limit(body: &str) -> bool {
+    !body.is_empty() && body.chars().count() <= BODY_MAX_CHARS
+}
+
 /// 合规包门禁的纯判定：与文件系统、网络、浏览器完全无关。
 ///
 /// `plan_package` 把「读目录 → 数图片 → 解析 note」的结果喂进来，属性测试则
@@ -579,7 +597,7 @@ pub(crate) fn note_plan_passes(
 ) -> bool {
     let count_ok = image_count > 0 && image_count <= MAX_IMAGES;
     let title_ok = !title.is_empty() && title_len(title) <= MAX_TITLE_UNITS;
-    let body_ok = !body.is_empty() && body.chars().count() <= 1000;
+    let body_ok = note_body_within_limit(body);
     check_passed && count_ok && title_ok && body_ok
 }
 

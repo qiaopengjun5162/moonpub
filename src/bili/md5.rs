@@ -172,18 +172,28 @@ mod tests {
         }
     }
 
-    /// 填充分支：长度刚好落在 55 / 56 / 63 / 64 字节这几个边界上时，
-    /// 「补一个 0x80 之后还要补多少个 0」最容易写错。逐个钉住。
+    /// 填充分支：长度刚好落在 55 / 56 / 63 / 64 / 65 / 119 / 120 字节这几个边界上时，
+    /// 「补一个 0x80 之后还要补多少个 0」最容易写错。逐个钉住**摘要值**，不是只看格式。
+    ///
+    /// 期望值来自两个独立实现（macOS `md5 -q` 与 `openssl md5`，2026-12-13 逐条互相比对一致），
+    /// 不是从本模块算出来再抄回去的。
+    ///
+    /// 原先这条只断言「32 个十六进制字符」，于是我注入一个只影响长度 ≡ 55 (mod 64) 的
+    /// 填充错误（恰好已经 ≡ 56 时多补一个 0），**4 条测试全绿**——因为 RFC 向量里的输入长度
+    /// 是 0 / 1 / 3 / 14 / 26 / 62 / 80，没有一个 ≡ 55 (mod 64)，而 55 与 119 正好是这条要守的。
     #[test]
     fn padding_boundaries_do_not_shift_the_digest() {
-        for len in [55_usize, 56, 63, 64, 65, 119, 120] {
+        for (len, expected) in [
+            (55_usize, "04364420e25c512fd958a70738aa8f72"),
+            (56, "668a72d5ba17f08e62dabcafad6db14b"),
+            (63, "7dc2ca208106a2f703567bdff99d8981"),
+            (64, "c1bb4f81d892b2d57947682aeb252456"),
+            (65, "1bc932052302d074bdec39795fe00cf6"),
+            (119, "ab347a5f68c8a443cfcddc633f12c24f"),
+            (120, "fb98667f98096de92620b64f46e1c5b5"),
+        ] {
             let input = vec![b'x'; len];
-            let digest = md5_hex(&input);
-            assert_eq!(digest.len(), 32, "len {len} 产出长度不对");
-            assert!(
-                digest.chars().all(|c| c.is_ascii_hexdigit()),
-                "len {len} 产出非十六进制：{digest}"
-            );
+            assert_eq!(md5_hex(&input), expected, "len {len}");
         }
     }
 
@@ -200,9 +210,14 @@ mod tests {
     }
 
     /// 多字节 UTF-8 按字节进摘要，不是按字符。
+    ///
+    /// 期望值同样来自 `md5 -q` 与 `openssl md5` 两个独立实现（均为
+    /// `6662beb70caf55e76156f338703c1f1d`）。原先只断言长度为 32 与「不等于 514」，
+    /// 摘要算错也照样绿。
     #[test]
     fn utf8_input_is_hashed_bytewise() {
-        assert_eq!(md5_hex("五一四".as_bytes()).len(), 32);
-        assert_ne!(md5_hex("五一四".as_bytes()), md5_hex("514".as_bytes()));
+        let digest = md5_hex("五一四".as_bytes());
+        assert_eq!(digest, "6662beb70caf55e76156f338703c1f1d");
+        assert_ne!(digest, md5_hex("514".as_bytes()));
     }
 }

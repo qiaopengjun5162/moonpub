@@ -1,9 +1,11 @@
+use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use moonpub::app::run;
 use moonpub::cli::Options;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
     load_dotenv();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match execute(&args) {
@@ -11,7 +13,7 @@ fn main() -> anyhow::Result<()> {
             if !output.is_empty() {
                 println!("{output}");
             }
-            Ok(())
+            ExitCode::SUCCESS
         }
         Err(error) => {
             // Only callers that explicitly opted into JSON get a machine-readable
@@ -19,7 +21,11 @@ fn main() -> anyhow::Result<()> {
             if args.iter().any(|arg| arg == "--json") {
                 println!("{}", moonpub::protocol::error_json(&args, &error));
             }
-            Err(error)
+            // 与 std 给 `Result<(), E: Debug>` 的终止实现逐字一致（`Error: {err:?}`
+            // 加一个换行），只把退出码换成按失败分类的那个。写失败不 panic：
+            // stderr 被关掉时，报错本身不该再炸一次。
+            let _ = writeln!(std::io::stderr(), "Error: {error:?}");
+            ExitCode::from(moonpub::protocol::error_exit_code(&error))
         }
     }
 }

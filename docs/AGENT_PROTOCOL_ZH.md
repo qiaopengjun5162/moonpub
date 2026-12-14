@@ -56,6 +56,8 @@
 ## 失败契约（`error/v1`）
 
 任何命令失败时都有两条不变式：**退出码非零**、**stderr 是人类可读错误文本**。
+退出码不只是「非零」：它按失败类别取 sysexits 语义（见下方 `error.exit_code`），
+纯文本模式与 `--json` 模式给同一个数。
 stdout 有没有内容，取决于调用方式：
 
 - 不带 `--json`：stdout 保持为空（纯文本模式行为不变）。
@@ -63,7 +65,7 @@ stdout 有没有内容，取决于调用方式：
   的 code 分支，而不是去解析 stderr 的散文。
 
 ```json
-{"schema_version":"error/v1","ok":false,"command":"preflight","error":{"code":"preflight_gate_failed","message":"preflight gate failed: 1 check(s) failed","first_check":"先读门禁报告里失败的具体项，按 next_step 补证据/产物，不要跳过门禁。","lesson":{"doc":"docs/ENGINEERING_LESSONS_ZH.md","heading":"微信摘要 120 字上限被当成 120 字节：preflight 报 pass，draft.json 只剩 40 字"}},"cause_chain":[],"next_step":"moonpub render a.md"}
+{"schema_version":"error/v1","ok":false,"command":"preflight","error":{"code":"preflight_gate_failed","message":"preflight gate failed: 1 check(s) failed","exit_code":1,"first_check":"先读门禁报告里失败的具体项，按 next_step 补证据/产物，不要跳过门禁。","lesson":{"doc":"docs/ENGINEERING_LESSONS_ZH.md","heading":"微信摘要 120 字上限被当成 120 字节：preflight 报 pass，draft.json 只剩 40 字"}},"cause_chain":[],"next_step":"moonpub render a.md"}
 ```
 
 - `error.code` 是稳定机读标识（`unknown_command`、`missing_value`、
@@ -72,6 +74,13 @@ stdout 有没有内容，取决于调用方式：
   `moonpub --json help errors` 发布（第 0 层 `help --json` 里也有 `error_codes[]`），
   新增错误码不需要猜、也不需要重读文档。
 - `error.message` 与 stderr 的人类文本一致。
+- `error.exit_code` 是进程实际退出的那个数，与 `$?` 同源（`ErrorCode::exit_code()`），
+  语义借 sysexits：`2` 用法错（改命令行 / 换参数值）、`65` 数据错（改文件内容）、
+  `66` 缺输入（先跑一步把产物生成出来）、`69` 环境不可用（本机缺 Chrome 等）、
+  `77` 权限 / 登录态（重新登录）、`78` 配置（改 `.env` / `moonpub.toml`），其余 `1`。
+  **只在分类无歧义时给专属码**：`io_error` / `push_failed` / `bili_api` 下面压着多种成因
+  （文件不存在 vs 权限不足、IP 白名单 vs 限流 vs 签名被拒），留在 `1`——给专属码等于
+  骗调用方去重试或改配置。新增字段不升 schema 版本，重命名或删除才升。
 - `error.first_check` 是**必填**的诊断首查：拿到失败后先核什么，顺序固定为
   「评估方法 → 环境/配置 → 系统本身」。它和 `next_step` 分工不同——`next_step`
   说"下一步跑哪条命令"，`first_check` 说"在改代码之前先排除什么"。少了后者，
@@ -110,7 +119,7 @@ stdout 有没有内容，取决于调用方式：
 - `global_options[]`：`flag` / `value` / `summary`
 - `groups[]`：`id` / `title`（`id` 稳定，`title` 可能改写）
 - `commands[]`：`name` / `group` / `usage` / `summary` / `notes`
-- `error_codes[]`：`code` / `summary` / `example_next_step` / `first_check` / `lesson`（可选）
+- `error_codes[]`：`code` / `summary` / `example_next_step` / `exit_code` / `first_check` / `lesson`（可选）
 
 ### `moonpub --json help <command>`
 
@@ -532,7 +541,14 @@ stdout 有没有内容，取决于调用方式：
 - 每个 target 是否联网
 - 是否可能打开浏览器
 - 依赖哪些 env / config
+- 凭据到底从哪里来（`credential`，一句话；env 只是其中一种形态——有的 target 是「两条任选其一」，有的是「扫一次码落盘」）
+- 平台的内容限制是什么（`content_limits[]`：`name` / `max` / `unit` / `source` / `note`）
 - 风险和后续人工步骤是什么
+
+`content_limits` 存在的理由是让你**在生成内容之前**先问「今天能不能发、标题能多长」，而不是凭印象硬编一套通用参数。读它时有两条规矩：
+
+- `max` 是 JSON 数字，且取自执行侧真正拿来比较的那一个常量，所以它是真会拦下来的那个数——但它不回答「这个数是谁定的」，那是 `source` 的职责：`platform`（平台文档或本仓真机证据）、`platform_unverified`（按已知规则实现、未用本账号核对）、`local`（本仓自设的保护阈值）。把 `local` 当平台规则，你会向用户解释一次平台根本没做过的拦截；把 `platform` 当 `local`，你会建议改小我方常量去绕过平台。
+- `command` 模板一律是 dry-run 形态（发布类命令不带 `--execute`）。照模板跑不会造成外部副作用；真发要你自己显式加那个 flag。
 
 适合用途：
 

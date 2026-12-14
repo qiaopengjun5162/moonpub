@@ -381,4 +381,26 @@ mod tests {
             "{err:?}"
         );
     }
+
+    /// `whoami` 把 `label()` 印成 `source: …`，人靠那一行确认「待会儿真发是用哪个账号发的」。
+    ///
+    /// 2026-12-13 变异测试实测：`label()` 的两个「整个函数体换成常量返回」（`""` 与
+    /// `"xyzzy"`）都存活——它的唯一调用方是 `cli.rs::run_whoami`，而那条路径要真实凭据，
+    /// 单测跑不到。上面几条测试断言的是 `source == CredentialSource::Env` 这个**枚举值**，
+    /// 没有任何一条断言它被渲染成什么；枚举对了、印给人看的字没了，同样是信息丢失。
+    #[test]
+    fn the_source_label_names_where_the_credential_came_from() {
+        assert_eq!(CredentialSource::Env.label(), COOKIE_ENV);
+
+        let session = CredentialSource::Session.label();
+        assert!(session.contains("saved session"), "{session}");
+        assert!(session.contains("bili-session.json"), "{session}");
+
+        // 两个来源必须能被人分开看：都是空串、或都是同一句文案，操作者就无从确认
+        // 「换个账号试一次」到底换没换成。
+        assert_ne!(
+            CredentialSource::Env.label(),
+            CredentialSource::Session.label()
+        );
+    }
 }

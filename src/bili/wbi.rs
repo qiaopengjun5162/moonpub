@@ -356,4 +356,31 @@ mod tests {
         };
         assert!(keys.mixin_key().is_none());
     }
+
+    /// 只要有**一个**口令不是 ASCII 就必须拒绝。
+    ///
+    /// 2026-12-13 变异测试实测 `if !img.is_ascii() || !sub.is_ascii()` 的 `||`
+    /// 换成 `&&` 存活：既有测试两个口令都非 ASCII，换成 `&&` 之后照样拒绝，所以
+    /// 「只有一个坏了」这一侧没测。这与同族那条「夹具默认取值放过一整族」是同一个
+    /// 形状：两个字段都取最坏值时，任何一侧被放宽都看不出来。
+    ///
+    /// 长度故意凑满：非 ASCII 的 32 个汉字是 96 字节，加上 32 个 ASCII 共 128 ≥ 64，
+    /// 所以拦住它们的**只可能是 ASCII 判据**，不是长度判据。
+    #[test]
+    fn one_non_ascii_key_is_enough_to_refuse() {
+        for (img, sub) in [
+            ("五".repeat(32), "a".repeat(32)),
+            ("a".repeat(32), "四".repeat(32)),
+        ] {
+            let keys = WbiKeys {
+                img_key: img.clone(),
+                sub_key: sub.clone(),
+            };
+            assert!(keys.mixin_key().is_none(), "img={img:?} sub={sub:?}");
+            assert!(
+                signed_query(&[], &keys, 1).is_none(),
+                "img={img:?} sub={sub:?}"
+            );
+        }
+    }
 }
