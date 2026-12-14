@@ -45,7 +45,7 @@ string, so a caller can branch before reading the rest of the fields:
 - `intake-feishu/v1`, `intake-photos/v1`, `intake-video/v1`
 - `evidence-status/v1`, `release-check/v1`, `workflow-registry/v1`
 - `wechat-checklist/v1`, `layout-recipes/v1`, `layout-audit/v1`
-- `doctor/v1`, `wechat-health/v1`, `channels-doctor/v1`, `channels-package/v1`, `workspace/v1`, `status/v1`
+- `doctor/v1`, `wechat-health/v1`, `channels-doctor/v1`, `channels-package/v1`, `channels-image-post/v1`, `workspace/v1`, `status/v1`
 - `help/v1` (registry pages) and `capabilities/v1` (target metadata)
 
 A version bump means the payload shape may have changed; treat an unknown

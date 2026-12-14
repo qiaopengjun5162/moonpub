@@ -127,6 +127,12 @@ moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--
                                       （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
                                       文案扫导流/联系方式红线；不登录不上传不发布。
 
+moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b]
+                                      本地视频号图文动态合规包：吃 `cards --png` 产物（按 manifest 顺序）
+                                      或普通图片目录；硬校验 ≤18 张、宽高比 0.33–3.0、禁 GIF；
+                                      20MB/文案/短标题只提醒（官方未公布或数值冲突）。
+                                      文案与短标题扫导流红线；图片内容需人工复核；不登录不上传不发布。
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
