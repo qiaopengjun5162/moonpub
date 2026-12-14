@@ -89,9 +89,15 @@ fn classify_failure(err: &AppError) -> RetryDecision {
 }
 
 /// 网络层失败打标，让 [`classify_failure`] 能把它和「missing xxx」区分开。
+///
+/// `msg` 里的外部文本统一过一遍 [`http_client::scrub_url_credentials`]：报错会被
+/// 贴进 issue、日志和 `--json` 输出，而这里的入参常是 ureq 的错误串。
 fn network_err(op: &str, msg: &str) -> AppError {
     AppError::PushFailed {
-        message: format!("network error: {op}: {msg}"),
+        message: format!(
+            "network error: {op}: {}",
+            crate::http_client::scrub_url_credentials(msg)
+        ),
         ip_hint: None,
     }
 }
@@ -208,12 +214,17 @@ impl WechatClient {
         let body = crate::http_client::agent_for(&url)?
             .get(&url)
             .call()
-            .map_err(|e| api_err("get_access_token", &e.to_string(), None))?
+            .map_err(|e| {
+                api_err(
+                    "get_access_token",
+                    &crate::http_client::error_text(&e),
+                    None,
+                )
+            })?
             .into_string()
             .map_err(|e| api_err("get_access_token", &e.to_string(), None))?;
 
-        let v: Value = serde_json::from_str(&body)
-            .map_err(|e| api_err("get_access_token", &e.to_string(), None))?;
+        let v: Value = parse_response("get_access_token", &body)?;
 
         check_errcode_value(&v, "get_access_token")?;
         v["access_token"]
@@ -231,8 +242,7 @@ impl WechatClient {
         let v = self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(DRAFT_ADD_PATH));
             let resp = post_json(&url, &body)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("create_draft", &e.to_string(), None))?;
+            let v: Value = parse_response("create_draft", &resp)?;
             check_errcode_value(&v, "create_draft")?;
             Ok(v)
         })?;
@@ -272,8 +282,7 @@ impl WechatClient {
         self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(DRAFT_UPDATE_PATH));
             let resp = post_json(&url, &body)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("update_draft", &e.to_string(), None))?;
+            let v: Value = parse_response("update_draft", &resp)?;
             check_errcode_value(&v, "update_draft")?;
             Ok(v)
         })
@@ -286,8 +295,7 @@ impl WechatClient {
         let v = self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(FREE_PUBLISH_PATH));
             let resp = post_json(&url, &body)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("free_publish", &e.to_string(), None))?;
+            let v: Value = parse_response("free_publish", &resp)?;
             check_errcode_value(&v, "free_publish")?;
             Ok(v)
         })?;
@@ -316,8 +324,7 @@ impl WechatClient {
                 self.endpoint(DRAFT_BATCHGET_PATH)
             );
             let resp = post_json(&url, &body)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("list_drafts", &e.to_string(), None))?;
+            let v: Value = parse_response("list_drafts", &resp)?;
             check_errcode_value(&v, "list_drafts")?;
             Ok(v)
         })?;
@@ -346,8 +353,7 @@ impl WechatClient {
         self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(DRAFT_DELETE_PATH));
             let resp = post_json(&url, &body)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("delete_draft", &e.to_string(), None))?;
+            let v: Value = parse_response("delete_draft", &resp)?;
             check_errcode_value(&v, "delete_draft")?;
             Ok(v)
         })
@@ -362,8 +368,7 @@ impl WechatClient {
                 self.endpoint(MATERIAL_ADD_PATH)
             );
             let resp = upload_raw(&url, image_path)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("upload_image", &e.to_string(), None))?;
+            let v: Value = parse_response("upload_image", &resp)?;
             check_errcode_value(&v, "upload_image")?;
             Ok(v)
         })?;
@@ -398,8 +403,7 @@ impl WechatClient {
         let v = self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
             let resp = upload_raw(&url, image_path)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
+            let v: Value = parse_response("upload_image_url", &resp)?;
             check_errcode_value(&v, "upload_image_url")?;
             Ok(v)
         })?;
@@ -427,8 +431,7 @@ impl WechatClient {
         let v = self.call_with_retry(token, |token| {
             let url = format!("{}?access_token={token}", self.endpoint(UPLOADIMG_PATH));
             let resp = upload_raw_bytes(&url, filename, data)?;
-            let v: Value = serde_json::from_str(&resp)
-                .map_err(|e| api_err("upload_image_url", &e.to_string(), None))?;
+            let v: Value = parse_response("upload_image_url", &resp)?;
             check_errcode_value(&v, "upload_image_url")?;
             Ok(v)
         })?;
@@ -463,7 +466,7 @@ fn post_json(url: &str, body: &str) -> Result<String, AppError> {
         .post(url)
         .set("Content-Type", "application/json; charset=utf-8")
         .send_string(body)
-        .map_err(|e| network_err("http_post", &e.to_string()))?
+        .map_err(|e| network_err("http_post", &crate::http_client::error_text(&e)))?
         .into_string()
         .map_err(|e| network_err("http_post", &e.to_string()))
 }
@@ -475,18 +478,50 @@ fn check_errcode_value(v: &Value, op: &str) -> Result<(), AppError> {
         let errmsg = v["errmsg"].as_str().unwrap_or_default();
         let ip = extract_ip_from_message(errmsg);
         return Err(AppError::PushFailed {
-            message: format!("{op} errcode={code}: {errmsg}"),
+            message: format!(
+                "{op} errcode={code}: {}",
+                crate::http_client::scrub_url_credentials(errmsg)
+            ),
             ip_hint: ip,
         });
     }
     Ok(())
 }
 
+/// 构造一条带操作名的 `PushFailed`。
+///
+/// `msg` 里的外部文本统一过一遍 [`http_client::scrub_url_credentials`]——入参可能是
+/// ureq 的错误串、服务端 `errmsg` 或响应体预览，它们都不可信。
 fn api_err(op: &str, msg: &str, ip_hint: Option<String>) -> AppError {
     AppError::PushFailed {
-        message: format!("{op}: {msg}"),
+        message: format!("{op}: {}", crate::http_client::scrub_url_credentials(msg)),
         ip_hint,
     }
+}
+
+/// 解析微信 API 的 JSON 响应体。
+///
+/// 服务端回 HTML（登录墙 / 限流页 / WAF 挑战页）时，serde 只会说「expected value
+/// at line 1 column 1」——那句话既没说是谁的问题，也没说该重新登录还是等一等。
+/// 这里把形态说清楚，只报事实；成因留给操作者判断，`next_step` / `first_check`
+/// 仍由 `error/v1` 的码决定。
+///
+/// 只用于**响应体**：本地 `draft.json` 解析失败是文件坏了，不是被拦截。
+fn parse_response(op: &str, body: &str) -> Result<Value, AppError> {
+    serde_json::from_str(body).map_err(|source| {
+        if crate::http_client::response_body_is_markup(body) {
+            api_err(
+                op,
+                &format!(
+                    "expected JSON but got an HTML/XML page (login wall, rate limit or WAF challenge): {}",
+                    crate::http_client::body_preview(body, 200)
+                ),
+                None,
+            )
+        } else {
+            api_err(op, &source.to_string(), None)
+        }
+    })
 }
 
 fn upload_raw(url: &str, image_path: &Path) -> Result<String, AppError> {
@@ -575,7 +610,7 @@ fn upload_raw_bytes(url: &str, filename: &str, data: &[u8]) -> Result<String, Ap
             &format!("multipart/form-data; boundary={boundary}"),
         )
         .send_bytes(&form)
-        .map_err(|e| network_err("upload_image", &e.to_string()))?
+        .map_err(|e| network_err("upload_image", &crate::http_client::error_text(&e)))?
         .into_string()
         .map_err(|e| network_err("upload_image", &e.to_string()))
 }
@@ -641,6 +676,77 @@ fn mime_for(filename: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// token 请求连不上时，AppSecret 不许进报错。
+    ///
+    /// ureq 会给连接错误挂上 URL（`src/request.rs` 的 `e.url(url)`），而 token URL
+    /// 明文带 `appid` 与 `secret`——直接 `e.to_string()` 就是把 AppSecret 写进 stderr
+    /// 和 `--json` 输出，操作者复制报错贴 issue 就等于把凭据送出去。
+    #[test]
+    fn a_failed_token_request_never_prints_the_app_secret() {
+        let client = WechatClient::with_base_url("wx123", "APPSECRET", "http://127.0.0.1:1");
+
+        let err = client.access_token().expect_err("closed port must fail");
+
+        let message = err.to_string();
+        assert!(!message.contains("APPSECRET"), "{message}");
+        assert!(!message.contains("secret="), "{message}");
+        assert!(message.contains("get_access_token"), "{message}");
+    }
+
+    /// 服务端 `errmsg` 是不可信文本：它要是把带凭据的 URL 回显回来，不能原样存。
+    #[test]
+    fn a_server_error_message_is_scrubbed_before_it_is_stored() {
+        let err = api_err(
+            "create_draft",
+            "https://api.weixin.qq.com/cgi-bin/draft/add?access_token=TOKEN",
+            None,
+        );
+
+        let message = err.to_string();
+        assert!(!message.contains("TOKEN"), "{message}");
+        assert!(message.contains("access_token=***"), "{message}");
+    }
+
+    /// 服务端回 HTML（登录墙 / 限流页 / WAF）时必须说成「页面」——serde 的
+    /// 「expected value at line 1 column 1」读不出该重新登录还是等一等。
+    #[test]
+    fn an_html_response_is_reported_as_a_page_not_as_a_syntax_error() {
+        let err = parse_response(
+            "create_draft",
+            "<!DOCTYPE html>\n<html><body>登录</body></html>",
+        )
+        .expect_err("HTML 不是 JSON");
+
+        let message = err.to_string();
+        assert!(message.contains("HTML/XML page"), "{message}");
+        assert!(
+            message.contains("<!DOCTYPE html> <html><body>登录</body></html>"),
+            "预览必须折叠成一行：{message}"
+        );
+    }
+
+    /// JSON 本身坏了不能被误报成登录墙——那会把人送去重新登录，而真实原因是
+    /// 接口形状变了。
+    #[test]
+    fn a_broken_json_response_keeps_the_parser_message() {
+        let err = parse_response("create_draft", "{\"errcode\":0,").expect_err("坏 JSON");
+
+        let message = err.to_string();
+        assert!(!message.contains("HTML/XML page"), "{message}");
+        assert!(message.contains("create_draft:"), "{message}");
+        assert!(
+            message.contains("EOF while parsing a value"),
+            "JSON 本身坏了时必须保留解析器的原始文本：{message}"
+        );
+    }
+
+    #[test]
+    fn a_normal_response_still_parses() {
+        let v = parse_response("create_draft", r#"{"errcode":0,"errmsg":"ok"}"#)
+            .expect("合法 JSON 必须能解析");
+        assert_eq!(v["errcode"], 0);
+    }
 
     #[test]
     fn decode_data_uri_extracts_png_payload() {

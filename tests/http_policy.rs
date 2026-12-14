@@ -78,6 +78,112 @@ fn outbound_http_only_goes_through_the_shared_factory() {
     );
 }
 
+/// 发起请求的那一行：只有这些形状会产生带 URL 的 `ureq::Error`。
+///
+/// 不收裸 `.send(`（`mpsc::Sender::send` / `tx.send(scan(..))` 都是它）。
+const REQUEST_CALLS: &[&str] = &[
+    ".call()",
+    ".send_string(",
+    ".send_json(",
+    ".send_bytes(",
+    ".send_form(",
+];
+
+/// 请求行往后看这么多行，必须出现一个安全出口。
+const ERROR_WINDOW: usize = 10;
+
+/// 两个安全出口：前者只产文本，后者拆状态码 + 体（体的部分由调用点自己 scrub）。
+const SAFE_EXITS: &[&str] = &["error_text(", "error_status_and_body("];
+
+/// 返回 `file:line: pattern` 形式的违规清单：发起请求之后没有把 `ureq::Error`
+/// 交给安全出口的调用点。
+///
+/// 存在的理由：ureq 2.x 的 `Display` 会把完整 URL 写进错误串（`Error::Status`
+/// 写 `response.get_url()`，`Transport` 在 `self.url` 存在时先写 URL，而
+/// `request.rs` 给每个连接错误挂上 URL）。微信 token URL 明文带 `appid` 与
+/// `secret`、cookie 通道带 `token`、B 站投稿带 `csrf`、远程封面与 AI 图片下载
+/// 可能是预签名地址——`format!("...: {e}")` 就是把凭据写进 stderr 和 `--json`
+/// 输出，而报错正是用户会复制贴进 issue 的东西。
+///
+/// **边界（务必先读）：** 这是源码文本上的启发式，只看「请求行之后 10 行内
+/// 有没有安全出口」。它抓不到「调了 `error_text` 却把结果丢掉的写法」，也分不
+/// 清窗口内那个 `error_text` 是不是在管另一个错误；新增调用点时仍要人看一遍。
+fn unscrubbed_error_sites(sources: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in sources {
+        if path.to_string_lossy().ends_with(FACTORY) {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(pattern) = REQUEST_CALLS.iter().find(|p| line.contains(*p)) else {
+                continue;
+            };
+            let end = (index + ERROR_WINDOW).min(lines.len());
+            let window = lines[index..end].join("\n");
+            if !SAFE_EXITS.iter().any(|exit| window.contains(exit)) {
+                found.push(format!(
+                    "{}:{}: {pattern} 之后 {} 行内没有 {}",
+                    path.display(),
+                    index + 1,
+                    ERROR_WINDOW,
+                    SAFE_EXITS.join(" / "),
+                ));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn ureq_errors_never_reach_a_message_unscrubbed() {
+    let found = unscrubbed_error_sites(&read_sources());
+    assert!(
+        found.is_empty(),
+        "这些调用点会把带 URL（可能带凭据）的 ureq 错误直接拼进报错，\
+         请改用 http_client::error_text / error_status_and_body：\n{}",
+        found.join("\n")
+    );
+}
+
+/// 上面那条守卫的扫描器自检。
+///
+/// 两个方向都要钉：扫不到树（恒绿）与对明显违规毫无反应（同样是恒绿）。
+#[test]
+fn the_error_scanner_catches_an_unscrubbed_call_site() {
+    let sources = read_sources();
+    let sites = sources
+        .iter()
+        .filter(|(path, _)| !path.to_string_lossy().ends_with(FACTORY))
+        .flat_map(|(_, text)| text.lines())
+        .filter(|line| REQUEST_CALLS.iter().any(|p| line.contains(p)))
+        .count();
+    assert!(
+        sites >= 15,
+        "只找到 {sites} 个发起请求的调用点，REQUEST_CALLS 可能已经过时"
+    );
+
+    let sample = vec![(
+        PathBuf::from("src/not_a_real_module.rs"),
+        "fn f() {\n    let _ = agent.get(url).call()\n        .map_err(|e| AppError::X(format!(\"boom: {e}\")))?;\n}".to_owned(),
+    )];
+    assert_eq!(
+        unscrubbed_error_sites(&sample).len(),
+        1,
+        "违规检测对一条直接把 ureq 错误拼进消息的调用点毫无反应"
+    );
+
+    let safe = vec![(
+        PathBuf::from("src/not_a_real_module.rs"),
+        "fn f() {\n    let _ = agent.get(url).call()\n        .map_err(|e| X(error_text(&e)))?;\n}"
+            .to_owned(),
+    )];
+    assert!(
+        unscrubbed_error_sites(&safe).is_empty(),
+        "接了 error_text 的调用点被误报成违规"
+    );
+}
+
 /// 扫描器自检：上面那条测试只有在**真的读到了源码**时才有意义。
 ///
 /// 两种失效方式都见过：路径写错（`src` 变成不存在 → 零违规 → 恒绿），以及

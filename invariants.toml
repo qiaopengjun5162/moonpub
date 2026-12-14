@@ -266,3 +266,105 @@ id = 30
 kind = "auto"
 title = "B 站登录态只认 bilibili.com 域，且按域边界匹配"
 why = "`bili login` 会把浏览器里读到的 cookie 存成本地登录态，域判据写松一点就是把攻击者域下的 cookie 当成账号凭据。第一版写成 `domain.contains(\"bilibili.com\")`，`bilibili.com.evil.example` 会被认成 B 站——这条守卫当场抓红。判据改为 `== \"bilibili.com\"` 或 `ends_with(\".bilibili.com\")`，并把 `notbilibili.com` / `bilibili.cn` / 空串一并钉成否。边界：它只管域归属，不管 cookie 值本身是否有效。"
+
+[[invariant]]
+also = [
+  "src/draft.rs::reserved_and_control_characters_never_reach_the_filename",
+  "src/draft.rs::sanitising_keeps_case_chinese_and_hyphenation",
+]
+gate = "test"
+guard = "src/draft.rs::title_separators_stay_inside_the_filename"
+id = 31
+kind = "auto"
+title = "标题拼进文件名之前必须清洗：路径分隔符不得变成目录层级"
+why = "标题是 `new <title>` / `write <idea>` 收的任意文本，直接拼进文件名时 `/` 会被 `Path::join` 当成目录层级：向上是穿越（2026-12-13 实测 `new \"../x\"` 把文件写到 drafts 之外却打印 created），向下是写进不存在的子目录（`new \"a/b\"` 直接失败）。守卫断言两条都落在 drafts 内且 `Articles/x.md` 不存在。边界：本表只证明清洗在拼接之前发生，证明不了「覆盖了所有平台的非法字符」——Windows 保留字符与控制字符由 also 里那条钉住，Windows 保留设备名（CON / PRN / NUL 等）本轮有意不处理。"
+
+[[invariant]]
+also = [
+  "src/ai.rs::model_output_never_empties_a_non_empty_response",
+  "src/ai.rs::model_output_keeps_reasoning_tags_the_source_article_mentions",
+  "src/ai.rs::model_output_leaves_a_normal_article_untouched",
+]
+gate = "test"
+guard = "src/ai.rs::model_output_drops_paired_reasoning_blocks"
+id = 32
+kind = "auto"
+title = "模型返回的思考过程与外层围栏不得原样落盘，清洗也不许把文章清空"
+why = "AI 返回值直接写进文章文件（`write` / `draft` 新建，`polish` / `expand` / `ship --ai` **覆盖**用户已有文章），所以它和用户输入同级、必须先清洗：成对思考标签整块删、孤立闭合标签只删标签、```think 代码块删、外层 ```markdown 围栏剥掉。判据故意保守——未闭合的开标签不截断、清洗后为空就返回原文、原文里本来就有这些标签时不做成对删除——因为在覆盖路径上「写出一个空文件」比「留下一段看得见的思考文本」坏得多。边界：本表只证明这三条判据各有一个守卫，证明不了「真实模型不会吐别的包装」：默认的 `deepseek-chat` / `gpt-4o` 不吐 `<think>`，而 2026-12-13 没有实测真实模型（没有 API key，也不该拿真 key 做实验）。"
+
+[[invariant]]
+also = [
+  "src/protocol/error.rs::the_actionable_classes_keep_distinct_exit_codes",
+  "src/protocol/error.rs::envelope_exit_code_is_the_same_number_the_process_exits_with",
+  "tests/json_error_contract.rs::process_exit_code_is_the_one_reported_in_the_envelope",
+  "tests/json_error_contract.rs::usage_and_missing_input_failures_keep_distinct_exit_codes",
+]
+gate = "test"
+guard = "src/protocol/error.rs::every_registered_code_maps_to_a_known_non_zero_exit_code"
+id = 33
+kind = "auto"
+title = "失败退出码按类别给专属值，且进程 $? 与 error.exit_code 永远同源"
+why = "失败时 `$?` 只说「非零」，脚本分不出该改命令行还是该先跑上一步；按类别给专属码（2 用法 / 65 数据 / 66 缺输入 / 69 环境 / 77 权限 / 78 配置，其余 1，语义借 sysexits）之后，只读退出码的脚本也能分支。真正的风险是两张表分叉：读 stdout 的 Agent 拿 `error.exit_code`、读 `$?` 的脚本拿进程码，所以两者都从 `ErrorCode::exit_code()` 出，守卫遍历全部已注册码断言相等，并钉住「纯文本模式与 `--json` 模式给同一个数」。边界：`io_error` / `push_failed` / `bili_api` 故意留在 1——这一层分不出成因（文件不存在 vs 权限不足、IP 白名单 vs 限流 vs 签名被拒），给专属码等于骗调用方去重试或改配置；`invalid_article_path` 同时承载 frontmatter date 写错，也是已知的不精确。本表证明「码表与进程同源、已注册码都落在白名单里」，证明不了「每个真实失败都分到了最贴切的码」。"
+
+[[invariant]]
+also = [
+  "src/http_client.rs::body_preview_collapses_whitespace_and_truncates_by_characters",
+  "src/bili/client.rs::an_html_body_is_reported_as_a_page_not_as_a_syntax_error",
+  "src/bili/client.rs::a_broken_json_body_keeps_the_parser_message",
+  "src/wechat.rs::an_html_response_is_reported_as_a_page_not_as_a_syntax_error",
+  "src/wechat.rs::a_broken_json_response_keeps_the_parser_message",
+]
+gate = "test"
+guard = "src/http_client.rs::markup_detection_only_looks_at_the_first_non_blank_character"
+id = 34
+kind = "auto"
+title = "该是 JSON 的响应体回了页面时报「页面」，坏掉的 JSON 仍报解析器原话"
+why = "JSON 端点回 HTML（登录墙 / 限流页 / WAF 挑战页）时，naive parse 只给 `expected value at line 1 column 1` 之类，操作者无从判断该重新登录还是等一等。判据只有一条：JSON 的第一个非空白字符不可能是 `<`，所以「解析失败 + 开头是 `<`」就足以说是页面；判据故意只判形态、不猜成因，是登录态过期还是被限流得由操作者看着预览自己判断。反方向同样钉住：真坏掉的 JSON 必须保留解析器原话，否则「一律报页面」会把格式问题也伪装成登录墙。边界：2026-12-13 没有用真实凭据触发过微信 / B 站的登录墙或限流页，测试用的是构造的 HTML 体；本表证明不了「服务端所有非 JSON 形态都以 `<` 开头」（例如纯文本限流页就抓不到）。"
+
+[[invariant]]
+also = [
+  "src/http_client.rs::scrub_masks_the_credentials_moonpub_actually_sends",
+  "src/wechat.rs::a_failed_token_request_never_prints_the_app_secret",
+  "src/wechat.rs::a_server_error_message_is_scrubbed_before_it_is_stored",
+  "src/bili/client.rs::http_failure_never_echoes_credentials_from_the_error_body",
+  "src/bili/client.rs::not_json_response_scrubs_the_page_preview",
+  "src/bili/client.rs::redact_drops_the_query_and_keeps_a_bare_url",
+  "src/push_browser.rs::a_failed_cookie_request_never_prints_the_console_token",
+  "src/push_browser.rs::a_broken_material_response_never_prints_a_token_from_the_body",
+  "tests/http_policy.rs::ureq_errors_never_reach_a_message_unscrubbed",
+  "tests/http_policy.rs::the_error_scanner_catches_an_unscrubbed_call_site",
+]
+gate = "test"
+guard = "src/http_client.rs::error_text_never_carries_the_request_url"
+id = 35
+kind = "auto"
+title = "凭据不许进错误消息：ureq 的错误文本必须丢掉 URL，外部文本必须过脱敏"
+why = "ureq 2.12.1 的 `Display` 会把**完整 URL** 写进错误串——`Error::Status` 写 `response.get_url()`、`Transport` 在 `self.url` 存在时先写 URL，而 `src/request.rs` 给每一个连接错误挂上 URL（`e.url(url)`）。带凭据的 URL 有五类：微信 token 端点明文带 `appid` 与 `secret`、其余微信端点带 `access_token`、cookie 通道的每个 URL 带 `token=<后台 token>`、B 站投稿带 `csrf`、远程封面与 AI 图片下载用的是用户 / 服务端给的预签名地址（`?sig=` / `?token=`）。所以把 `e.to_string()` 拼进报错就是往 stderr 与 `--json` 输出里写凭据，而报错正是用户会复制贴进 issue 的东西。修法分两层：`error_text` 根本不带 URL（调用点自己已经标了操作名），`scrub_url_credentials` 兜住服务端 `errmsg`、响应体预览与 cookie 通道印出的 `raw:` 这类不可信文本；全仓 15 个发起请求的调用点一律走 `error_text` 或 `error_status_and_body`。借鉴 Agent-Reach（MIT）`utils/text.py::scrub_url_credentials`——它对每一条错误消息都过一遍。边界一：脱敏只认 URL 上下文（`?` / `&` / `#` 之后的键值对），裸写在句子里的 `csrf=xxx` 不动，因为放宽到任意 `key=value` 会把 `errcode=40164` 这类诊断文本抹掉；也不实现 Agent-Reach 的裸 userinfo 规则（会把 `mailto:` 打掉）。边界二：`tests/http_policy.rs` 那条源码扫描是**启发式**——只看「请求行之后 10 行内有没有安全出口」，抓不到「调了 `error_text` 却把结果丢掉」，也分不清窗口里那个出口是不是在管另一个错误；「所有未来新增的错误构造点都接了脱敏」仍要靠 review 与变异测试。2026-12-13 变异测试补上第三层：`redact`（模块自己拼进报错的那个 URL 要去掉 query）此前没有任何直接测试，实测两个「整个函数体换成常量返回」的变异体存活——`http_failure_never_echoes_credentials_from_the_error_body` 拦不住它们，因为它的 `body` 位里恰好也带着同一个路径，断言靠 body 也能成立。`redact_drops_the_query_and_keeps_a_bare_url` 现在直接钉住 `redact` 本身。"
+
+[[invariant]]
+also = [
+  "src/radar/scrape.rs::playwright_is_not_closed_when_open_never_succeeded",
+  "src/radar/scrape.rs::a_missing_binary_and_a_real_failure_read_differently",
+  "src/radar/scrape.rs::a_missing_binary_is_reported_as_missing",
+]
+gate = "test"
+guard = "src/radar/scrape.rs::playwright_session_is_closed_even_when_the_snapshot_fails"
+id = 36
+kind = "auto"
+title = "radar scrape 的 playwright 会话必须关闭，回退轨迹必须能审计"
+why = "`try_playwright_cli` 旧实现在 `snapshot` 启动失败时用 `?` 早退，`close` 那一行根本执行不到——而 `playwright-cli` 用的是**持久会话**，不靠进程退出回收，于是每次失败泄漏一个开着的 headless 浏览器。改成「只要 open 成功就无条件 close」，反向也钉住：open 没成功就不该发 close。轨迹那条借鉴 Agent-Reach（MIT）`runtime/dispatch.py` 的 `attempts`（「so the fallback is auditable」）与 `_pick_error`（「a real error beats 'not installed'」）：旧实现把 playwright 的失败整个塌成 `None`，用户只看得到 curl 的结果，无从知道页面来自哪个后端、另一个为什么没用上。边界：超时与管道死锁那两条守卫（`a_hung_command_is_killed_at_the_deadline` / `a_chatty_command_does_not_deadlock_on_a_full_pipe`）是 `#[cfg(unix)]`，本表按规则不登记条件编译的符号，所以它们**不在** also 里；playwright 回退在真实环境下的行为本轮也没有实测（需要 `playwright-cli` 在 PATH 里），守卫用的是注入的假执行器。"
+
+[[invariant]]
+also = [
+  "src/http_client.rs::agent_direct_also_trips_the_read_timeout",
+  "src/http_client.rs::body_preview_collapses_whitespace_and_truncates_by_characters",
+  "src/http_client.rs::debug_proxy_line_only_fires_when_asked_and_never_leaks_the_query",
+  "src/http_client.rs::error_status_and_body_keeps_the_status_and_the_body",
+  "src/http_client.rs::scrub_masks_url_userinfo_but_not_bare_addresses",
+]
+gate = "test"
+guard = "src/http_client.rs::a_stalled_server_trips_the_read_timeout"
+id = 49
+kind = "auto"
+title = "出站 HTTP 的读超时必须真的置位：测试挂住要变成红，而不是被记成变异超时"
+why = "`src/http_client.rs` 是出站 HTTP 的唯一构造点（`tests/http_policy.rs` 扫源码守住「`src/` 里除本文件外不许出现 `ureq::`」），而 ureq 2.x 的默认 `timeout_read` / `timeout_write` 是 `None`——**读会无限等**：服务端一旦收下请求却不回包，`moonpub push` 就一直挂着，没有进度也没有报错。2026-12-13 变异测试第一轮 59 个变异体 → 40 抓住 / 12 存活 / 2 超时 / 5 无法变异。2 个超时不是缺口而是**测试自己会挂住**：夹具在主线程直接 `call()`、末尾 `join()` 无界，读超时被变异掉之后 `call()` 永不返回，整轮被记成 Timeout——而 Timeout 分不清「真缺口」与「测试写坏了」。修法：请求跑子线程、主线程只等 `recv_timeout(3s)`，上限到了是**断言失败**不是挂住；server 侧也设读超时，末尾 `join` 带期限轮询（`is_finished()`）。另外注入 I4 发现 `agent_direct` 整函数替换后全部测试仍绿（只有 `agent_for_with` 那条路被钉），补 `agent_direct_also_trips_the_read_timeout` 之后才红。12 个存活分三类：6 个是 `error_status_and_body` 从没被任何测试调用；1 个是 `error_text` 只钉了「不含凭据」、换成常量 `xyzzy` 照样绿；3 个是夹具取值让放宽一侧不可见（authority 边界的 `||→&&`、BOM 的 `||→&&`、`>` 换 `>=`）；2 个是 `debug_proxy` 的 `eprintln!` 在单测里抓不住。修法：`debug_proxy` 抽成纯函数 `debug_proxy_line`（调用点只负责打印）、`scrub_secret_query_values` 改用 `split_at` 推进（`&rest[pos + 1..]` 的 `+` 换成 `*` / `-` 时 tail 不比 rest 短、循环永不退出并持续吃内存，实测 9 条 scrub 测试挂到 SIGTERM）、测试 14 → 19 条。第二轮：59 个 → 54 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0；注入 J1-J8 各 1 条红且归属正确，J9（`split_at` 改回旧写法）绿 = 等价回验通过。边界：5 个无法变异是 `Default::default()` 对没有 `Default` 的 `AgentBuilder` / `Agent` **编译不过**，不是缺口——注入验证用的 `Agent::new()` 写法能编译、结论有效，但 `agent_direct_also_trips_the_read_timeout` 并**没有**把任何变异体从存活变成抓住，它补的是注入发现的盲区；`eprintln!` 那一行本身仍无测试会红（被钉住的只是判据）；`error_status_and_body` 只覆盖 400 + 业务体与关闭端口两条路径；`body_preview` / `scrub_url_userinfo` 只补了让变异体可见的那几个输入，不是穷举；本文件零 `exclude_re`；本轮没有真实微信 / B 站发布验证。"

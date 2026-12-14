@@ -2298,6 +2298,108 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 看到「等价变异」先问一句：它是对**代码**等价，还是只对**夹具**等价？夹具太小会让一堆真缺口伪装成等价变异。exclude 写完要验证一次（`--list` 里少一条才算生效），因为失配不报错。死循环变异别靠「加个超时测试」兜，要靠写法让循环有界。
 
+## 2026-12-13 标题里的斜杠是路径分隔符：`new "../x"` 写到 drafts 之外还报 `created`
+
+**现象：** 两个都能用真实二进制复现的失败，入口都是最普通的那条命令。`moonpub --articles <tmp> new "a/b"` 直接报错 `.../Articles/drafts/a/b.md: No such file or directory (os error 2)`——它试图写进一个没人创建过的子目录。更糟的是 `moonpub --articles <tmp> new "../escaped"` **退出码 0，打印 `created`**，而文件实际落在 `Articles/escaped.md`（drafts 之外），`next:` 那行给的还是 `Articles/drafts/../escaped.md`。标题是 `join_free_text` 收的任意文本，所以这不是恶意输入才会碰到：随手写个 `new 3/4 法则`、`write 聊聊 a/b 的区别` 就中。`quote` 早就知道这件事——它宁可用 `slugify_shared` 绕开，也不敢复用这条路径，注释里写着「reusing `draft_article_path` here would let punctuation in the quote become part of a path」；知道的人绕开了，不知道的人照样踩。
+
+**根因：** `draft_article_output_path` 只做「空白→连字符」一件事，`/` `\` `:` `*` `?` `"` `<` `>` `|` 与控制字符全部原样留在文件名里。分隔符一旦留在里面，`Path::join` 就把它当目录层级：往上是穿越，往下是写进不存在的目录。同一层还有三个问题：`:` `?` `*` `"` `<` `>` `|` 在 Windows 上会让 `fs::write` 直接失败；控制字符会在 shell 里断行；只由控制字符组成的标题清洗完是空的，会拼出隐藏文件 `drafts/.md`。
+
+**修复：** 新增 `sanitize_title_char`：路径分隔符与 Windows 保留字符逐个换成全角（`/`→`／`、`\`→`＼`、`:`→`：`、`*`→`＊`、`?`→`？`、`"`→`＂`、`<`→`＜`、`>`→`＞`、`|`→`｜`），控制字符直接丢，清洗完为空则兜底成 `untitled`。全角斜杠不是路径分隔符，所以「穿越出去」和「写到不存在的子目录」一并消失。**换成全角而不是删掉**：`3/4` 变成 `3／4` 仍然读得出来，删掉会变成 `34`。做法借自 cobalt `api/src/processing/create-filename.js` 的 `sanitizeString`（AGPL-3.0，只借鉴思路、本仓库独立实现，未搬运任何代码）。保留大小写与中文——`new <title>` 保留大小写是 release smoke 钉住的契约，改成 `slugify_shared` 会让 Windows / Linux / macOS 三边对不上同一篇文章。
+
+**防复发：** 三条测试各钉一面：`title_separators_stay_inside_the_filename`（`a/b` 与 `../x` 都必须落在 drafts 内，且 `Articles/x.md` 不存在）、`reserved_and_control_characters_never_reach_the_filename`（逐个断言九个保留字符没漏进文件名，控制字符被丢，空标题不拼出 `.md`）、`sanitising_keeps_case_chinese_and_hyphenation`（清洗不能伤到已有命名契约）。`write` / `expand` / `polish` 走的是同一个函数，一处修全链路受益。
+
+**证据：** 2026-12-13 实测，真实二进制前后对照：修复前 `new "../escaped"` → `created` + 文件在 `Articles/escaped.md`；修复后 → `created` + 文件在 `Articles/drafts/..／escaped.md`。`new "a/b"` 修复前 `No such file or directory` 退出码 1，修复后退出码 0 且文件为 `Articles/drafts/a／b.md`。`new 'Q&A: "x" <y> |z| ?*'` → `Articles/drafts/Q&A：-＂x＂-＜y＞-｜z｜-？＊.md`。`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1719 passed / 1 skipped（基线 1715 + 本批 4 条）；`./scripts/check-invariants.sh` → `不变量守卫对齐：31 条（auto 30 / manual 1，上限 2）`；`typos -c _typos.toml src/draft.rs src/bili/cli.rs src/ai.rs` 干净。
+
+**可迁移的部分：** 自由文本一旦要拼进文件名，它就不再是文本而是路径的一部分——必须在拼之前问一句「这个字符在目标平台的文件名里合不合法」。已经知道有坑的人绕开不修，等于把坑留给不知道的人；绕开处留下的注释就是这个坑的说明书。
+
+## 2026-12-13 模型返回的思考过程和外层围栏被原样写进文章文件
+
+**现象：** `src/ai.rs` 的 `send_ai_request` 拿到 `choices[0].message.content` 之后直接 `Ok(content.to_owned())`，`src/ai_workflow.rs` 的 `write_article` / `draft_from_inbox` / `polish_article` / `expand_article` / `ship_ai_article` 全部把这个返回值原样写进文章文件——后三条还是**覆盖**用户已有文章。同一份代码里 `ARTICLE_SYSTEM_PROMPT`（37-58 行）用 ``` 围栏展示 block 模板示例，却没有任何一句「不要把整篇包进围栏 / 不要输出思考标签」。也就是说模型只要多吐一层包装，产物就是「整篇文章在 ```markdown 里」或「前半篇是 `<think>`」，moonpub 会照单全收。默认的 `deepseek-chat` / `gpt-4o` 不吐 `<think>`，所以平时不出事；`[ai] model` 配成 `deepseek-reasoner` 或第三方 OpenAI 兼容网关就会吐。**这一条我没有实测真实模型**（没有 API key，也不该拿真 key 做实验），能钉住的只是清洗行为本身。
+
+**根因：** 缺一层「模型输出 ≠ 文章正文」的边界。Y2A-Auto 在 `modules/utils.py` 里用 `strip_reasoning_thoughts`（138-183 行）+ `strip_code_fences`（186-196 行）处理同一类问题，它面对的是同一个事实：思考模型和兼容网关会把推理过程一起返回。
+
+**修复：** `src/ai.rs` 新增 `clean_model_output(text, source)`，在 `call_ai` / `call_ai_with_images` 的返回值上统一清洗——放在这两处而不是 `send_ai_request` 里，`#[cfg(test)]` 的 mock 早退分支也能端到端验证。手写字节扫描，没有为此引入 regex（`Cargo.toml` 至今没这个依赖）。规则：成对的 `<think>` / `<thinking>` / `<reasoning>` / `<thought>`（大小写不敏感、跨行）整块删除；孤立闭合标签只删标签；`` ```think `` 代码块整块删除；整篇被 ```markdown / md / text / plaintext / 空 info 围栏包住时剥掉外层。做法借自 Y2A-Auto（**GPL-3.0**，只借鉴思路、Rust 独立实现、未搬运任何代码）。
+
+与 Y2A-Auto 有两处有意差异，外加一条 moonpub 独有的保护，理由都是 `polish` / `expand` / `ship --ai` 会**用返回值覆盖用户已有文章**：未闭合的开标签不当作「输出被截断」删到末尾（那会把结果清空，用户文章被空文件盖掉）；清洗结果为空时返回原文，绝不把非空输出变成空文件；`source`（喂给模型的用户原文）里本来就出现思考标签时不做成对删除，只剥外层围栏——一篇讲 LLM 推理标签的文章会把自己的示例当思考过程删掉。外层围栏的白名单判据也比 Y2A-Auto 的「以 ``` 开头就剥」保守：整篇就是一个 ```rust 代码块是合法输出，不能误伤。
+
+**防复发：** 11 条测试。`model_output_keeps_reasoning_tags_the_source_article_mentions` 与 `model_output_never_empties_a_non_empty_response` 钉住上面三处差异；`model_output_keeps_tags_that_only_look_like_reasoning` 钉住整名匹配（`<think>` 不能吃掉 `<thinking`，`<thinker>` 不是思考标签）；`model_output_leaves_a_normal_article_untouched` 钉住正常文章（含内部代码块）零改动。这批测试当场抓到一个真 bug：成对删除时漏了 `out.push_str(&text[pos..start])`，把开标签**之前**的正文一起丢了——只有「标签前有正文」的用例能抓住，标签在开头的用例全绿。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1730 passed / 1 skipped（基线 1719 + 本批 11 条）；`cargo nextest run --all-features ai::` → 19 passed；`./scripts/check-invariants.sh` → `不变量守卫对齐：32 条（auto 31 / manual 1，上限 2）`（新增 id 32）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`./scripts/lint-docs.sh --changed` → `Summary: 0 issues in 0 files`；`typos -c _typos.toml src/ai.rs invariants.toml docs/ENGINEERING_LESSONS.md docs/ENGINEERING_LESSONS_ZH.md` 干净。参考仓库 `target/y2a-ref`（commit `802f7cd`，tag 4.12.3）。
+
+**可迁移的部分：** 模型的返回值是**不可信输入**，和用户输入、HTTP 响应体同级：能直接落盘、能覆盖用户文件的东西，必须先过一层「这是不是我要的正文」的判据。判据要往保守一侧偏——宁可留下一段看得见的思考文本，也不要写出一个空文件。借鉴 GPL 仓库时只取思路不取代码，并且把「为什么和原实现不一样」写进注释，否则下一个人会以为差异是漏抄。
+
+## 2026-12-13 失败退出码只有一个 1：脚本分不出「改参数」和「先跑上一步」
+
+**现象：** 任何失败 moonpub 都以同一个退出码 1 结束，`tests/json_error_contract.rs` 里所有断言只写 `!output.status.success()`——「非零」是唯一契约。真实后果是脚本拿不到任何可分支的信息：`moonpub badcmd`（用法错，改命令行就行）和 `moonpub push nope.md`（缺 `draft.json`，得先跑 `render`）在 `$?` 上完全一样，调用方只能去解析 stderr 的散文。`error/v1` 里也没有对应字段，读 stdout 的 Agent 与读 `$?` 的脚本拿的是两份互不相干的信息。**这不是一次线上事故**，是借鉴时对照出来的缺口：moonpub 从没把退出码当成接口。
+
+**根因：** `fn main() -> anyhow::Result<()>` 用的是 std 给 `Result<(), E: Debug>` 的终止实现，退出码恒为 1；`classify()` 只把失败映射到 `ErrorCode`，从没往下再走一步到进程退出码。OpenCLI 在 `src/errors.ts` 里有一张 `EXIT_CODES` 表（0/1/2/66/69/75/77/78/130，sysexits 语义），`CliError` 带 `exitCode`，`ErrorEnvelope` 里也带 `error.exitCode`——它面对的是同一个事实：CLI 的退出码是给脚本看的接口，不是「有没有失败」的布尔。
+
+**修复：** `ErrorCode::exit_code()` 穷尽 match（无通配臂，新增码漏分类会编译不过）：`2` 用法错（MissingCommand / MissingValue / UnknownOption / UnknownCommand / InvalidNumber / InvalidThemeName / InvalidCoverStyle / InvalidArticlePath）、`65` 数据错（InvalidCsv / InvalidMediaId / PhotoVisionInputInvalid / ImagePrepFailed / StaleRender）、`66` 缺输入（NoDraftJson / NoHtml / EvidenceMissing）、`69` 环境不可用（CoverGalleryFailed）、`77` 权限 / 登录态（CookieSessionRequired）、`78` 配置（MissingEnvVar / ConfigExists / CookieAuthUnsupported / PhotoVisionProviderUnsupported / ImageGenerationProviderUnsupported），其余 `1`。`main` 改成 `fn main() -> ExitCode`，自己写 `Error: {error:?}` 到 stderr（与 std 的终止实现逐字一致，纯文本模式的 stderr 与 stdout 行为不变）并返回 `error_exit_code(&error)`；`error_exit_code` 走同一个 `classify()`，所以 `error.exit_code` 与 `$?` 不可能分叉。`help/v1` 的 `error_codes[]` 同步加 `exit_code`，`moonpub help errors` 的文本页多一行 `exit code: N`。新增字段不升 schema 版本（重命名或删除才升）。
+
+**只在分类无歧义时给专属码：** `io_error` / `push_failed` / `bili_api` 留在 1，因为这一层分不出成因（文件不存在 vs 权限不足；IP 白名单 vs 限流 vs 签名被拒）——给专属码等于骗调用方去重试或改配置，比不给坏。`75`（临时失败，等一下重试）和 `130`（SIGINT）有意不启用：moonpub 没有「重试会好」的失败类，Ctrl-C 也不是 moonpub 自己发的码。已知不精确：`invalid_article_path` 同时承载 frontmatter date 写错（`classify()` 有意不单开码）。
+
+**防复发：** 三条单测 + 两条端到端。`every_registered_code_maps_to_a_known_non_zero_exit_code` 把已注册码钉在白名单 `[1,2,65,66,69,77,78]` 里（新增码给了陌生退出码会红）；`the_actionable_classes_keep_distinct_exit_codes` 钉住各类确实互不相同；`envelope_exit_code_is_the_same_number_the_process_exits_with` 遍历 `all_failures()` 断言信封里的数与 `exit_code()` 相同。`tests/json_error_contract.rs` 的 `process_exit_code_is_the_one_reported_in_the_envelope` 用真实二进制跑四组 argv 断言 `output.status.code() == error.exit_code`，`usage_and_missing_input_failures_keep_distinct_exit_codes` 断言纯文本与 `--json` 两种调用方式给同一个码、且成功路径不受影响。登记进 `invariants.toml` id 33。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`cargo nextest run --all-features` → 1742 passed / 1 skipped（基线 1730 + 本批 12 条）；`./scripts/check-invariants.sh` → `不变量守卫对齐：34 条（auto 33 / manual 1，上限 2）`（新增 id 33 / 34）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`./scripts/lint-docs.sh --changed` → `Summary: 0 issues in 0 files`；`typos -c _typos.toml …` 干净。真实二进制逐条对照（文本模式 stdout 为空、stderr 仍是 `Error: …`）：`badcmd` → 2、`push nope.md` → 66、`preflight --strict` → 1、`release-check --strict` → 1、`help` → 0；`--json badcmd` 同样是 2。参考仓库 `target/opencli-ref`（commit `249b403e`，Apache-2.0）。
+
+**可迁移的部分：** 退出码是给脚本的接口，不是「有没有失败」的布尔；一旦决定按类别给码，就必须让「进程退出的数」和「信封里报的数」出自同一个函数，否则两份会分叉，而且两边都以为自己拿的是权威答案。分类不确定时留在通用码——一个骗人去重试的专属码比没有码更坏。
+
+## 2026-12-13 JSON 端点回页面时只报语法错：登录墙、限流页和坏 JSON 长得一样
+
+**现象：** 微信 / B 站 / cookie 通道的 JSON 端点一旦回了 HTML（登录墙、限流页、WAF 挑战页），moonpub 报的是 `create_draft: expected value at line 1 column 1` 这类 serde_json 原文。操作者看不出该重新登录、该等一等、还是该去改代码——三种成因在报错里长得一模一样。15 个解析点（`src/wechat.rs` 9 处、`src/bili/client.rs` 4 处、`src/bili/upload.rs` 1 处、`src/push_browser.rs` 1 处）各写各的 `serde_json::from_str(...).map_err(...)`，消息前缀还不统一。**这一条我没有用真实凭据触发过登录墙或限流页**（没有也不该拿真凭据做实验），能钉住的只是判据与报错形态。
+
+**根因：** 缺的是判据，不是信息量。JSON 的第一个非空白字符只能是 `{`、`[`、`"`、数字或 `t`/`f`/`n`——**不可能是 `<`**；所以「解析失败 + 开头是 `<`」就足以判定服务端回的是页面。OpenCLI 的 `LoginWallError`（`src/errors.ts`）存在的理由写在它的 docstring 里：naive `JSON.parse` 对 HTML 体只会给出 cryptic 的 `SyntaxError: Unexpected token '<'`，调用方无从判断该重新登录还是等一等。
+
+**修复：** `src/http_client.rs` 新增两个 `pub(crate)` 助手：`response_body_is_markup(body)`（去空白与 BOM 后看第一个字符是不是 `<`）与 `body_preview(body, max_chars)`（折叠空白、按**字符**截断、超长补 `…`，与 `bili::client::clip` 同一套口径）。助手落在 `http_client` 而不是各自的模块，是因为 `tests/module_boundaries.rs` 只允许 `bili` 看见 `http_client / error / media_meta / 自己的子模块`——共享判据只能放在这一层。`src/wechat.rs` 新增 `parse_response(op, body)` 替掉 9 处响应解析点；`src/bili/client.rs` 新增 `not_json_response(what, body, source)` 替掉 5 处；`src/push_browser.rs` 的 cookie 通道解析错误加同一个分支。**判据只判形态、不猜成因**：报错里写 `got an HTML/XML page (login wall, rate limit or WAF challenge)` 加一段 200 字符预览，是登录态过期还是被限流由操作者看着预览自己判断。`src/wechat.rs` 里读本地 `draft.json` 的那一处**刻意不改**——那不是 HTTP 响应体，报「页面」是错的。
+
+**防复发：** 双向断言，缺一个方向就会退化成「一律报页面」。`markup_detection_only_looks_at_the_first_non_blank_character`（含 `{"code":0,"html":"<html>"}`、`["<html>"]` 这种正文里带标签的合法 JSON 不误判）、`body_preview_collapses_whitespace_and_truncates_by_characters`（`body_preview("登录墙页面请重新登录", 4) == "登录墙页…"`，按字符不按字节）；`an_html_response_is_reported_as_a_page_not_as_a_syntax_error` 与 `a_broken_json_response_keeps_the_parser_message` 在微信、B 站两边各钉一次「页面报页面、坏 JSON 保留解析器原话」。登记进 `invariants.toml` id 34。**已知边界**：判据只认开头是 `<` 的形态，纯文本限流页（如 `429 Too Many Requests`）抓不到——测试里正是把它钉成「不是 markup」，避免下一个人以为它是漏网的。
+
+**证据：** 2026-12-13 实测：门禁同上（fmt / clippy 全清、`cargo nextest run --all-features` → 1742 passed / 1 skipped、`check-invariants.sh` 34 条、`check-gates.sh` 9 道、`typos` 干净）。B 站侧的断言把预览钉成折叠后的单行：`<!DOCTYPE html> <html><body>429</body></html>`。参考仓库 `target/opencli-ref`（commit `249b403e`，Apache-2.0，`@jackwener/opencli` v2.1.0）。
+
+**可迁移的部分：** 「解析失败」不是一种失败，是一类失败的共同外观——在报错之前先问一句「它本来该是什么」。判据要挑**不可能撞车**的那个特征（JSON 首字符不可能是 `<`），而不是去匹配「登录」「限流」这些会变的文案。反方向必须一起钉：把判据放宽成「解析失败就报页面」，会把格式问题伪装成登录墙。
+
+## 2026-12-13 报错里带着 AppSecret：ureq 的 `Display` 会把完整 URL 写进错误串
+
+**现象：** 微信 token 端点（`?grant_type=client_credential&appid=…&secret=…`）一旦连接失败，moonpub 打到 stderr 的那一行就是 `network error: get_access_token: http://…/cgi-bin/token?grant_type=client_credential&appid=wx…&secret=<AppSecret>: …`——AppSecret 原样进了终端、`--json` 的 `error.message`、以及用户复制贴进 issue 的那段文字。同一类还有四条：其余微信端点的 `access_token`、cookie 通道每个 URL 的 `token=<微信后台 token>`、B 站投稿的 `csrf=<bili_jct>`、远程封面与 AI 图片下载用的预签名地址（`?sig=` / `?token=`）。**这不是用户报障**，是借鉴 Agent-Reach 时对照 `utils/text.py::scrub_url_credentials` 查出来的；更难看的是我自己第一轮只接了微信与 B 站，cookie 通道、封面下载、AI 图片下载三条通道的 `{e}` 原样留着——第一次修复只覆盖了「我想到的那几条」，直到把全仓的请求调用点扫了一遍才补上。
+
+**根因：** ureq 2.12.1 的 `Display` 把 URL 当成错误上下文的一部分：`impl Display for Error` 的 `Error::Status` 分支写 `write!(f, "{}: status code {}", response.get_url(), status)`，`impl Display for Transport` 写 `if let Some(url) = &self.url { write!(f, "{}: ", url)?; }`，而 `src/request.rs` 给**每一个**连接错误挂上 URL（`unit::connect(unit, true, reader).map_err(|e| e.url(url))`）。所以只要把 `e.to_string()` 或 `{e}` 拼进报错，query 就跟着走了。`Response::into_string` / `into_json` / `into_reader` 返回的是 `io::Error`、不带 URL——泄漏通道只有 `.call()` / `.send_*()` 的 `ureq::Error` 这一条，`Proxy::new` 的错误也不带。
+
+**修复：** 两层。①`src/http_client.rs::error_text(&ureq::Error)` 根本不产出 URL：Status 只报 `HTTP status {code}`，Transport 报种类 + 消息 + 底层 `source`（末尾再过一遍 scrub）；调用点自己已经标了操作名（`get_access_token` / `http_post` / `upload_image` / `GET <path>` / `下载封面失败`），丢掉 URL 不损失可诊断性。全仓 15 个发起请求的调用点（微信 3、B 站 9、cookie 通道 2、AI 3、封面下载 2）一律走它或 `error_status_and_body()`。②`scrub_url_credentials()` 兜住**不可信文本**：服务端 `errmsg`、响应体预览、cookie 通道印出来的 `raw:`、AI 图片响应里那份 `{json}`（`data[0].url` 本身就是一个带 SAS 签名的预签名地址）。脱敏只抹**值**、保留键名与 path，只认 URL 上下文（`?` / `&` / `#` 之后的键值对）；敏感键清单 `SECRET_QUERY_KEYS` 前 15 个来自 Agent-Reach（MIT），`csrf` 与 `auth` 是 moonpub 自己的。手写实现、不引正则。
+
+**防复发：** 三层守卫。①`tests/http_policy.rs::ureq_errors_never_reach_a_message_unscrubbed` 扫源码：发起请求的行（`.call()` / `.send_string(` / `.send_json(` / `.send_bytes(` / `.send_form(`，不收裸 `.send(`）往后 10 行内必须出现 `error_text(` 或 `error_status_and_body(`，否则红。它自带自检 `the_error_scanner_catches_an_unscrubbed_call_site`：喂一条故意违规的样本证明它会红、喂一条接了 `error_text` 的样本证明它不误报，并断言全仓至少有 15 个请求调用点（`REQUEST_CALLS` 过时了会红）。**这条守卫第一次跑就抓出我上一轮漏掉的 7 个调用点**。②`src/http_client.rs::error_text_never_carries_the_request_url` 先断言 `error.to_string()` 里确实有 `secret=APPSECRET`（证明泄漏前提成立）再断言 `error_text` 不含它——不先钉前提，这条测试在 ureq 哪天改了 `Display` 之后会变成恒绿。③微信 / B 站 / cookie 通道各有一条端到端泄漏回归。登记进 `invariants.toml` id 35。**已知边界**：源码扫描是启发式，只看窗口里有没有安全出口，抓不到「调了 `error_text` 却把结果丢掉」；脱敏只认 URL 上下文，裸写在句子里的 `csrf=xxx` 不动（放宽到任意 `key=value` 会把 `errcode=40164` 这类诊断文本抹掉）；也不实现 Agent-Reach 的裸 userinfo 规则（会把 `mailto:` 打掉）。
+
+**证据：** 2026-12-13 实测：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清（clippy exit=0）；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features` → 1765 passed / 1 skipped（上一轮 1761 + 本批 4 条：2 条 push_browser 泄漏回归 + 2 条 http_policy 源码扫描）；`./scripts/check-invariants.sh` → `不变量守卫对齐：36 条（auto 35 / manual 1，上限 2）`（id 35 的 also 从 5 条加到 9 条）；`./scripts/check-gates.sh` → `OK：9 道门禁与 check 链一致、均有覆盖方式`；`taplo fmt --option reorder_keys=true invariants.toml` exit=0。参考仓库 `target/agent-reach-ref`（commit `3bf3f00`，MIT，v1.6.2）。**数字的边界**：`1765` 是**混合工作区**数字——基线里已经含另一会话未提交的 `src/property_tests.rs` 一条，不是某个提交的证据；全量是在剔除 `WECHAT_APPID` / `WECHAT_SECRET` 的 shell 里跑的（那个 shell 导出了真实凭据，带着跑会让微信相关测试红）。
+
+**可迁移的部分：** 「错误消息里有没有凭据」不能靠记忆判断，得先把**谁会产出带 URL 的错误**查清（这里是读 ureq 的 `Display` 实现，不是猜），再把全仓的调用点一次性扫完——只修想到的那几条，下一轮就会发现自己漏了三条。另外两层防御要分工：一层让凭据**根本产不出来**（`error_text` 不带 URL），一层兜住已经不可信的文本（服务端响应体）；只做后者，就得信任每一个调用点都记得调用它，而「每一个调用点都记得」正是最容易失真的假设。
+
+## 2026-12-13 playwright 会话泄漏与看不见的回退：失败一次就多一个开着的浏览器
+
+**现象：** `moonpub radar scrape` 的首选后端是 playwright-cli、备选是 curl。两个缺陷：①`open` 成功、`snapshot` 启动失败时，旧代码用 `?` 早退，`close` 那一行**根本执行不到**——而 `playwright-cli` 用的是持久会话、不靠进程退出回收，于是每次失败泄漏一个开着的 headless 浏览器。②playwright 的三个调用（`open` / `snapshot` / `close`）**一个超时都没有**（curl 一直有 `--max-time 15`），卡住时整条命令永久停住。③回退不可审计：playwright 的失败被整个塌成 `None`，用户只看得到 curl 的结果，无从知道页面来自哪个后端、另一个为什么没用上。
+
+**根因：** 三个都是「首选 + 备选」这种结构的常见写法。`?` 早退把「已经开了一个会话」这个**副作用**忘在身后；`output()` 是阻塞的、没有时限，而输出大于管道缓冲时不读会让子进程卡在写上、我们却以为它超时；失败原因被塌成 `None` 是因为「回退路径只要知道成没成」，但操作者需要知道的是「为什么没成」。
+
+**修复：** ①**只要 `open` 成功就无条件 `close`**，无论 `snapshot` 成败；反向也钉住：`open` 没成功就不许发 `close`。②自己实现执行器 `run_command`：spawn + 两个读管道线程（边跑边读，避免管道满死锁）+ 轮询 `try_wait` + 到点 `kill` + `wait`，超时后**不 join** 读线程（孙进程可能还持着管道）；`PLAYWRIGHT_TIMEOUT` 30s、`POLL_INTERVAL` 50ms。执行器是 `fn` 指针类型的 `CommandRunner` seam，测试注入假执行器，不需要真的装 playwright。③`Fetched` 带 `backend` 与 `attempts`，输出里说明页面来自哪个后端；两个后端都失败时把**每一个**原因都摆出来。curl 自身失败（`AppError::Io`，如 curl 不在 PATH）时**保持原错误变体**——对外错误码与 `next_step` 是协议，`Io` 指的是 `moonpub doctor`，换成 `PushFailed` 会把用户指向 `moonpub wechat-health`。借鉴 Agent-Reach（MIT）`runtime/dispatch.py` 的 `attempts`（「so the fallback is auditable」）与 `_pick_error`（「a real error beats 'not installed'」）。
+
+**防复发：** 8 条测试。`playwright_session_is_closed_even_when_the_snapshot_fails` / `playwright_is_not_closed_when_open_never_succeeded`（两个方向都钉，缺一个就会退化成「一律 close」或「一律不 close」）；`a_missing_binary_and_a_real_failure_read_differently` / `a_missing_binary_is_reported_as_missing`（「没装」与「装了但失败」必须读起来不一样）；`a_hung_command_is_killed_at_the_deadline` / `a_chatty_command_does_not_deadlock_on_a_full_pipe`（都是 `#[cfg(unix)]`）；`a_total_failure_reports_every_backend_it_tried`（跑真 curl 打 `http://127.0.0.1:1/`）；`a_successful_attempt_names_the_backend_that_served_the_page`。登记进 `invariants.toml` id 36。**已知边界**：超时与管道死锁那两条是 `#[cfg(unix)]`，按登记表规则（`also` 与 `guard` 都拒绝条件编译符号）**不能登记**，已在 id 36 的 `why` 里写明；playwright 回退在真实环境下本轮**未实测**（需要 `playwright-cli` 在 PATH 里），守卫用的是注入的假执行器。
+
+**证据：** 2026-12-13 实测：门禁同上（fmt / clippy 全清、`cargo nextest run --all-features` → 1765 passed / 1 skipped、`check-invariants.sh` 36 条、`check-gates.sh` 9 道）。`cargo nextest run --all-features radar::scrape` → 28 条全绿（原 20 + 新 8）。参考仓库 `target/agent-reach-ref`（commit `3bf3f00`，MIT）。
+
+**可迁移的部分：** 「首选 + 备选」的结构里，三个东西最容易丢：**已产生的副作用**（开了就得关，不靠早退后的进程回收）、**时限**（子进程的每一个调用都要有，不能只给备选后端加）、**失败轨迹**（每个后端为什么没用上，要能逐条摆出来）。还有一个容易忽略的反向约束：回退失败时**不要顺手统一错误变体**——错误码与 `next_step` 是对外协议，把「curl 不在 PATH」包成「推送失败」会把用户送到一个不相干的诊断命令。
+
+## 2026-12-13 两个超时不是缺口：测试自己会挂住时，「超时」这一栏永远分不清真缺口和写坏的夹具
+
+**现象：** 对 `src/http_client.rs` 跑变异测试（`./scripts/mutants.sh --module http_client`，59 个变异体），第一轮不干净：**抓住 40 / 存活 12 / 超时 2 / 无法变异 5**。2 个超时是 `214:30` 的 `+→-` 与 `+→*`；按 `outcomes.json` 的 `log_path` 打开那两条自己的日志，看到的是 9 条 scrub 测试被 SIGTERM、一条都没跑完——不是「测试太慢」，是**函数永不返回**。
+
+**根因：** 三类。①**超时可能是测试自己写坏的**：`scrub_secret_query_values` 用 `&rest[pos + 1..]` 推进循环，`+` 换成 `*` / `-` 时 tail 不比 rest 短，循环永不退出并持续吃内存；而夹具那边，读超时被变异掉之后 `call()` 同样永不返回，末尾的 `join()` 又是无界的——两条死路叠在一起，工具只能记 Timeout。Timeout 是变异测试里最没有信息量的一栏：它分不清「真缺口」「变异体停不下来」和「测试自己会挂住」。②**6 个存活只是没人调用**：`error_status_and_body`（把 ureq 错误拆成状态码 + 响应体；调用点要的是体里的业务码，B 站限流 `code: 601` 只出现在体里）**从没被任何测试调用**，6 个整函数替换全活。③**判据只钉了一半**：`error_text` 的测试只断言「不含凭据」，换成常量 `xyzzy` 照样绿；`scrub_url_userinfo` 的 authority 边界 `||→&&` 之后现有用例输出逐字节相同（`find('@')` 取第一个、`@` 之后原样保留），`body_preview` 的 BOM `||→&&` 与 `>` 换 `>=`（恰好等于上限）同理——夹具取值让「放宽的那一侧」根本不可见；`debug_proxy` 的 `eprintln!` 则在单测里抓不住。
+
+**修复：** 四条。①夹具改成「请求跑子线程、主线程只等 `recv_timeout(3s)`」：上限到了是**断言失败**（`panic!("read timeout did not fire: 3s 内既没有响应也没有错误")`）而不是挂住；server 线程也设 5 秒读超时，末尾的 `join` 改成带期限轮询（`is_finished()`），超时放弃——线程随进程退出被带走。②`scrub_secret_query_values` 改用 `split_at` 推进（`let (head, from_sep) = rest.split_at(pos); let (sep, tail) = from_sep.split_at(1);`），推进长度不再依赖算术表达式，两个死循环变异体随之消失。③`debug_proxy` 抽成纯函数 `debug_proxy_line(url, proxy_url) -> Option<String>`（调用点只负责 `eprintln!`），并把 `MOONPUB_DEBUG_PROXY` 加进 `PROXY_ENV_KEYS` 一起串行化 + 恢复。④测试 14 → 19 条：新增 `error_status_and_body_keeps_the_status_and_the_body`（本地 server 回 400 + `{"code":601,...}`，再打关闭端口）、`debug_proxy_line_only_fires_when_asked_and_never_leaks_the_query`、`debug_proxy_line_stays_quiet_unless_the_switch_is_exactly_one`、`agent_direct_ignores_the_proxy_environment`，并给 `error_text` 补正向断言（种类 + 底层原因）、给 `scrub_url_userinfo` 补 `path@host` 用例、给 `body_preview` 补 BOM 与 `count == max` 两条。另外注入 I4（`agent_direct` 整函数替换）发现它**全绿**——只有 `agent_for_with` 那条路被钉，于是把夹具抽成 `assert_stalled_server_trips(build)` helper，两条测试各走一条路。
+
+**防复发：** 四条。①**测试不能有「等不到就挂住」的路径**：凡是要等外部世界的夹具，都要有一个上限，并且上限到了必须是断言失败——挂住会把真缺口记成 Timeout，等于把结论藏起来。②**循环的步长别写成算术表达式**：`&rest[pos + 1..]` 看着无害，换成 `pos` / `pos - 1` 就是死循环；`split_at` 这类「按位置切两段」的写法让推进长度不经过运算。③**判据要双向钉**：只断言「不得说什么」，换成任意非空常量照样绿。④**`eprintln!` 抓不住就抽纯函数**：日志那一行是操作者排查「请求到底走没走代理」的唯一线索，判据必须可测。
+
+**证据：** 2026-12-13 实测：第一轮 59 个 → 40 抓住 / 12 存活 / 2 超时 / 5 无法变异（exit 1）；修复后把 12 个目标变异逐条回注，**J1-J8 各 1 条红且归属正确，J9（`split_at` 改回 `&rest[pos + 1..]`）绿 = 等价回验通过**，`src/http_client.rs restored: true`；`--list` 复核仍 59（消失 `scrub_secret_query_values` 的两个死循环与 `debug_proxy` 整函数替换，新增 `debug_proxy_line` 整函数替换 ×3）；**重跑 59 个 → 54 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0**（`missed.txt` / `timeout.txt` 0 行、`caught.txt` 54 行、`mutants.out/log/` 60 份日志全部含 `Compiling moonpub`）。`src/http_client.rs` 测试 14 → 19 条。`invariants.toml` 新增 id 49（49 条，auto 48 / manual 1）。**诚实边界**：5 个无法变异是 `Default::default()` 对没有 `Default` 的 `AgentBuilder` / `Agent` **编译不过**，不是缺口——注入验证用的 `Agent::new()` 写法能编译、结论有效，但 `agent_direct_also_trips_the_read_timeout` 并**没有**把任何变异体从存活变成抓住，它补的是注入发现的盲区；`eprintln!` 那一行本身仍无测试会红（被钉住的只是判据）；`error_status_and_body` 只覆盖 400 + 业务体与关闭端口两条路径；`body_preview` / `scrub_url_userinfo` 只补了让变异体可见的那几个输入，不是穷举；本文件零 `exclude_re`；没有真实微信 / B 站发布验证。
+
+**可迁移的部分：** 「超时」在变异测试里不是结论，是一团雾——里面可能藏着一条真缺口、一个停不下来的变异体，或者一个自己会挂住的夹具。只有把夹具改成「到点必红」，这团雾才会散成三行可以分别处理的记录。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

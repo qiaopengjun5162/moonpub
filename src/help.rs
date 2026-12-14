@@ -712,6 +712,7 @@ pub fn error_codes_text() -> String {
             width = width
         ));
         out.push_str(&format!("      first check: {}\n", code.first_check()));
+        out.push_str(&format!("      exit code: {}\n", code.exit_code()));
         if let Some(lesson) = code.lesson() {
             out.push_str(&format!(
                 "      lesson: {} — {}\n",
@@ -763,6 +764,9 @@ struct ErrorCodeJson {
     code: &'static str,
     summary: &'static str,
     example_next_step: &'static str,
+    /// Process exit code for this class, so a caller can branch on `$?` without
+    /// hard-coding a table. Same source as `error/v1`'s `error.exit_code`.
+    exit_code: u8,
     /// Advisory first check, following evaluation → environment → system.
     first_check: &'static str,
     /// Pointer to the recorded post-mortem, when one exists. Absent, not null,
@@ -783,6 +787,7 @@ impl From<ErrorCode> for ErrorCodeJson {
             code: code.as_str(),
             summary: code.summary(),
             example_next_step: code.example_next_step(),
+            exit_code: code.exit_code(),
             first_check: code.first_check(),
             lesson: code.lesson().map(|lesson| LessonRefJson {
                 doc: lesson.doc,
@@ -1246,6 +1251,7 @@ mod tests {
             assert_eq!(entry["code"], code.as_str());
             assert_eq!(entry["summary"], code.summary());
             assert_eq!(entry["example_next_step"], code.example_next_step());
+            assert_eq!(entry["exit_code"], code.exit_code());
             assert_eq!(entry["first_check"], code.first_check());
             match code.lesson() {
                 Some(lesson) => {

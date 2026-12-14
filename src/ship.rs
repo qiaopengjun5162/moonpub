@@ -348,7 +348,9 @@ fn download_cover(url: &str, art_path: &Path) -> Result<PathBuf, AppError> {
         .get(url)
         .call()
         .map_err(|e| AppError::PushFailed {
-            message: format!("下载封面失败: {e}"),
+            // 同 `render.rs`：用户 frontmatter 里的远程封面可能是预签名 URL，
+            // ureq 的 `Display` 带完整 URL，`{e}` 会把签名写进报错。
+            message: format!("下载封面失败: {}", crate::http_client::error_text(&e)),
             ip_hint: None,
         })?;
     let content_type = resp.header("Content-Type").unwrap_or("").to_owned();
