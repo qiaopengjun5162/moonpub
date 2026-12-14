@@ -12,11 +12,12 @@ use chromiumoxide::Page;
 
 use crate::cdp::{
     BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
-    login_wait_secs, open_browser, probe_channels_health, readline, retry_click, run,
-    save_session_and_report, setup_editor, setup_editor_for_draft, setup_editor_for_title, shot,
-    sleep_ms, wait_enter, wait_url, with_retained_resource,
+    login_wait_secs, open_browser, probe_channels_health, probe_channels_publish_page, readline,
+    retry_click, run, save_session_and_report, setup_editor, setup_editor_for_draft,
+    setup_editor_for_title, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
+use crate::channels_publish::{ChannelsProbeReport, channels_publish_json, channels_publish_text};
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
     step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang, step_yulan,
@@ -233,6 +234,30 @@ pub fn channels_health(
             Ok(channels_health_json(&report))
         } else {
             Ok(channels_health_text(&report))
+        }
+    })
+}
+
+/// 视频号发表页只读探测。打开官方发表页，报告关键字段/按钮的真实 DOM 命中情况。
+/// 不填、不点、不发；未登录时服务端重定向到登录页，上层纯函数判成 needs_login。
+pub fn channels_publish_probe(
+    headed: bool,
+    temporary_profile: bool,
+    json: bool,
+) -> Result<String, String> {
+    run(async move {
+        let mode = browser_profile_mode(temporary_profile);
+        let profile_mode = if temporary_profile {
+            "temporary"
+        } else {
+            "persistent"
+        };
+        let (current_url, raw) = probe_channels_publish_page(headed, &mode).await?;
+        let report = ChannelsProbeReport::from_observation(profile_mode, current_url, &raw);
+        if json {
+            Ok(channels_publish_json(&report))
+        } else {
+            Ok(channels_publish_text(&report))
         }
     })
 }
