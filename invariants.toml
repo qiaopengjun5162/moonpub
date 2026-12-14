@@ -535,6 +535,7 @@ kind = "auto"
 title = "文案风险扫描的索引推进不得依赖算术表达式：手推 from 会养出永不返回的变异体"
 why = "`src/copy_risk.rs` 是 preflight 与小红书包共用的文案风险扫描（只读，不改文章），靠 `scan_line` / `scan_numeric` 在一行里反复找词。2026-12-12 首轮变异测试（65 个变异体：53 抓住 / 5 存活 / 5 超时 / 2 无法变异）之后补了两轮测试，第三轮是 64 个 → 56 抓住 / 0 存活 / **6 超时** / 2 无法变异，脚本 exit 1——那 6 个超时全在两处手写的索引推进（`let idx = from + rel; from = idx + word.len();` 与 prefix 分支的同款），`+` 换成 `*` / `-` 之后索引不再单调前进，函数永不返回。它们**既不是等价变异也不是单测不可达**：行为确实变了，只是变的方向是死循环，没有任何可断言的中间状态；当时的处理是「cargo-mutants 记 timeout 不记 missed，不阻塞门禁」——但脚本把 timeout 算进失败，门禁实际是红的。修法是改写法而不是加 exclude：两处都换成 `match_indices`（不重叠匹配、按字节位置给出，语义逐字节相同），推进量不再经过算术表达式。K1 / K2 把新写法改回旧写法后全部测试仍绿（等价回验），K3 / K4（新写法留下的 `idx + matched.len()`）各由 `numeric_rules_need_digits` 与 `numeric_rules_need_their_suffix` 抓住——它不再是推进量，改坏了只会算出错误的起始位置。`--list` 复核 64 → 58（消失 8 个死循环算子，新增 2 个值错误算子）。**重跑：58 个 → 56 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，这是该模块第一次 exit 0。边界：2 个无法变异是 `Hit` 没有 `Default`（`vec![Box::leak(Box::new(Default::default()))]` 编译不过），不是缺口；等价回验只覆盖这两处重写；本轮没有动 `mask_html_comment` 那条既有的 `exclude_re`；没有真实发布验证。"
 
+
 # 2026-12-14 合并 origin/main 时的编号取舍（只动 id，两侧内容逐字未改）：
 # main 上原 id 26-31（xhs_keywords / xhs_intent / ai_brief / ai_workflow /
 # evidence_contract 两条）挪到表尾 51-56，本分支的 26-50 原位不动。理由是引用
@@ -652,12 +653,62 @@ id = 60
 kind = "auto"
 title = "脚本里紧贴全角标点的变量必须写 ${var}，否则 /bin/bash 3.2 会在报错行先崩"
 why = "2026-12-14 给 `mutants.sh` 写 --selftest 时用 stripped PATH 撞出来的：本仓每个脚本的 shebang 都是 `#!/usr/bin/env bash`，在没装 Homebrew bash 的 macOS 上就是系统自带的 /bin/bash 3.2.57，而它把双引号里 `$name` 紧跟的多字节首字节算进变量名。三条实测：`/bin/bash -c 'set -u; n=x; echo \"$n：\"'` 报 unbound variable 退出 127；同写法加括号正常；bash 5.3.20 两种都正常；`$1：`（数字位置参数）不受影响，所以扫描只针对字母/下划线开头的名字。真正严重点的是命中的位置：全仓 20 处（按出现次数算，涉及 17 行 / 4 个脚本，`git ls-tree origin/main` 重算）有 17 处在 FAIL 或报错文案上，门禁恰好在「要解释自己为什么红」的那一行先崩，把设计好的 exit 5/6 换成无人能读的 127。守卫是字节级扫描（不看 locale、不跟踪引号状态，单引号里的 `$n：` 会被过近似误报），注释行跳过；另外两条自检分别钉「模式能分辨对错」与「扫描器真的读到了树」（文件数与总行数下界），防的是扫描条件漂成恒真。边界：只覆盖「变量紧贴非 ASCII」这一种 3.2 陷阱，`local -n` / 关联数组 / `&>` 都能绕过它；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——3.2 的真实覆盖只有 macOS 本地。本轮修复覆盖 `scripts/` 下 4 个脚本的存量 20 处（`evidence.sh` 6 / `release-pr-check.sh` 10 / `mutants.sh` 3 / `journal.sh` 1）；`.githooks/` 实测零命中，扫描器仍把它列入范围是因为钩子同样只在失败时说话。"
+# 合并 origin/main 后的编号：main 51-60 原位保留；本分支原 51(render provenance)
+# /52(平台限制契约) 抬号为 61/62 追加到末尾，避免与 main 的 51-60 撞号。
+# check-invariants.sh 只校验 id 从 1 连续、不要求书写顺序，故追加合法。
+[[invariant]]
+also = [
+  "src/render.rs::footer_assets_keep_remote_and_absolute_paths_and_only_join_relative_ones",
+  "src/render.rs::footer_qrcode_warning_only_fires_for_an_unreadable_local_path",
+  "src/render.rs::build_draft_json_escapes_every_field_the_author_controls",
+  "src/render.rs::resolve_cover_thumb_removes_the_temporary_download",
+  "src/render.rs::an_exactly_equal_mtime_does_not_trip_the_staleness_gate",
+]
+gate = "test"
+guard = "src/render.rs::render_writes_the_provenance_record_the_staleness_gate_reads"
+id = 61
+kind = "auto"
+title = "render 必须落下 provenance 记录：没它则新鲜度硬闸退回 mtime 推断，改了正文也没人拦"
+why = "`src/render.rs` 是「Markdown → HTML + draft.json」的总装线，2026-12-14 之前从未跑过变异测试。首轮 48 个 → 31 抓住 / 15 存活 / 1 超时 / 1 无法变异（49 份日志全部含 `Compiling moonpub`）。存活分三簇：① `render_article` 里 footer 资源路径判据的 6 枚 `||`→`&&`（qrcode 与 follow_image 各三份）——同一段逻辑抄了两遍，而夹具只喂「空值」和「相对路径」两种形状，第一个操作数 `is_empty()` 一短路，后三个从未被真正读过；② 二维码缺失提醒的 7 枚（`delete !` 与 `&&`→`||`）——它唯一的效果是往 stderr 写一行，没有任何断言看得见 stderr；③ mtime 判据的 `>`→`>=`——两条现成用例都把时间拨了 ±60 秒，没有「恰好相等」。超时那枚正是 copy_risk 的第三类：`from = at + PROP.len()` 是循环推进量，换成 `-` 后索引倒回去、同一个 `white-space` 被反复找到，SIGTERM 落在 116 秒并连带 392 个测试没跑完。修法：两处路径解析收拢成 `resolve_footer_asset`（本文件里该判据的唯一真源）、提醒判据抽成纯函数 `footer_asset_unreadable`、`declares_pre_wrapping` 的手推 `from` 换成 `match_indices`。然后按四类盲区逐条手动注入（零依赖纯 std 的一次性工具）：删掉 `provenance::write(...)` 那一行、删掉冒号前的 `.trim_start()`、把 title 的 `escape_json` 换成裸值、删掉远程封面的 `remove_file` 清理——四条全部一片绿（改坏没有任何测试会红），补上对应断言后逐条回注全部转红且归属正确；正向对照两条（签名常量 `PROP` 改成不匹配的串、`COVER_EXTENSIONS.contains` 放宽成恒真）首轮即红。**重跑：49 个 → 48 抓住 / 0 存活 / 0 超时 / 1 无法变异，脚本 exit 0**，该文件测试 35 → 42 条。边界：那 1 枚无法变异是 let 链里的 `&&`→`||` 被编译器直接拒收（`||` 在 let 链条件里不受支持），属语言限制不是缺口；本轮零新增 `exclude_re`；`--lib` 只跑单元测试（注入工具用的过滤器另含集成契约）；没有真实微信发布验证。"
 
+[[invariant]]
+also = [
+  "tests/platform_limits_contract.rs::the_tie_breaks_when_the_documented_number_drifts",
+  "tests/platform_limits_contract.rs::the_json_shape_keeps_limits_as_numbers_with_units",
+  "src/plugin.rs::advertised_limits_are_written_facts_not_const_echoes",
+  "src/plugin.rs::the_advertised_number_is_the_number_that_actually_refuses",
+  "src/plugin.rs::advertised_command_templates_are_dry_run",
+]
+gate = "test"
+guard = "tests/platform_limits_contract.rs::documented_platform_numbers_match_the_capability_registry"
+id = 62
+kind = "auto"
+title = "平台内容限制只能有一个真源：注册表引用执行侧常量，文档那一份由机器对账"
+why = "该红线是 2026-12-14 从外部借鉴（多平台系统把 `contentLimits` 做成可查询数据）落地的，但落地的主体不是「新增能力」而是「收敛已有数字」。侦察发现四处手抄：`src/xhs_package.rs` 的 18 / 20 各定一遍且附一条经核对为假的注释理由（它说「避免反向依赖发布器的私有常量」，而 `src/xhs.rs` 那两个常量本来就是 `pub(crate)`）、`src/cli.rs` 的 `--max-images` 默认值与报错文案里的 `1..=18`、`src/preflight.rs` 的裸 64、`src/xhs.rs` 里那个无名的 1000（判据写在函数体里、没名字）。修法：真值留在执行侧（`xhs::MAX_IMAGES` / `xhs::MAX_TITLE_UNITS` / `xhs::BODY_MAX_CHARS` / `wechat::TITLE_MAX_CHARS` / `bili::DYNAMIC_*`），其余位置改为引用或别名，`src/plugin.rs` 的 `content_limits` 只引用常量不重写数字。两层守卫均做了注入验证：（a）将文档 `docs/XHS_PUBLISH_ZH.md` 的 1000 改成 999——`documented_platform_numbers_match_the_capability_registry` 红且输出真值，余两条不被牵连；（b）将 `BODY_MAX_CHARS` 改成 999——同时红 4 条（含 `advertised_limits_are_written_facts_not_const_echoes` 的独立字面量、JSON 形状断言、以及反向自测）。反向自测不是凑数：对账类的 `contains` 期望串写松了会恒绿，它用 `true_max + 1` 证明该短语确实只锁定一个值。同批修掉一处自指测试：`src/bili/image_post.rs` 的张数用例原本用 `vec![one; MAX_IMAGES]` 构造输入、又拿 `MAX_IMAGES + 1` 造越界，常量一动两头跟着漂，改成字面量 9 并钉住 `assert_eq!(MAX_IMAGES, 9)`。**边界**：对账只覆盖登记在 `TIES` 里的五句短语，不是「文档里所有数字」——已知的残留是 B 站视频投稿的 80 字符标题上限（两份文档仍是手抄，该通道本轮无取证故不进注册表）；`source` 三档的取值本身是人写的断言，表格只能保证「文档与代码不漂移」，保证不了「这条限制的证据等级标对了」；且守卫仅证明数字同源，不证明限制值与平台现实相符（那需要真机证据，见 `docs/XHS_PUBLISH_ZH.md` §1.1 的证据表）。没有真实平台发布验证。"
+
+# 再合并 PR #396 后：本分支原 61(画框重编码底座) 抬号为 63 追加到末尾，
+# 避免与 main 已落地的 61(render provenance)/62(平台限制契约) 撞号。
+
+[[invariant]]
+also = [
+  "src/image_frame.rs::dims_ok_keeps_the_three_contracts_distinct",
+  "src/xhs_package.rs::fit_spec_interpolates_the_frame_instead_of_a_second_copy",
+]
+gate = "test"
+guard = "src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build"
+id = 63
+kind = "auto"
+title = "画框重编码只有一份判据，抽层不许改变对外字节"
+why = "2026-12-14 落地多平台路线 B 的第一步：`transcode` / `dims_ok` / `parse_hex` 从 `src/xhs_package.rs` 抽到 `src/image_frame.rs`（与 `media_meta` 同层的 LEAVES 底座）。新平台（抖音图文合规包那类）过来时只有两个坏选择——抄一份重编码（两份阈值迟早各自漂移），或让新平台 `use crate::xhs_package`（把平台耦合塞进别人的发布链）。抽层的验收口径因此不是「diff 为零」而是「产物逐字节不变」，而只有 hash 守得住这句：把 quality 从 88 改成 90、把 Lanczos3 改成 Triangle，`(1080, 1440)` 照样成立，用户已经发到平台上的图却悄悄变了。七枚期望值全部取自 `origin/main` 上一次性探针的实测输出（探针同时断言参数化副本与当时的私有 `transcode` 六组全等，用完即删），不是在新代码上现算的——后者只能防未来，证不了搬这一刀没改变行为。边界：成本是实测的（同批串行 debug 构建：六个组合按小画框合计 23.85 秒、按生产画框合计 165.66 秒，本测试单跑 60.04 秒；输入同为 1150x900 时小画框下 `keep` 只 0.69 秒而 `fill` 要 12.46 秒，所以「画框小就便宜」是错的，省下的是「不按生产画框编码那三枚」），而 `scripts/mutants.sh` 会为落在改动行上的每个变异体重跑它，所以六枚用小画框（240x320）钉「算法没变」，只留 `big`/`fill` 一枚按生产画框 + 生产质量钉「对外产物没变」；它钉不住「生产画框下三条路径全都正确」，那一半靠 `transcode_png_to_jpeg_strips_metadata_and_fits_frame` 的尺寸/格式/EXIF 行为断言。`fit_spec` 的文案改从 `FRAME.label()` 拼，是为了消掉同一个尺寸的第二份手抄；那条守卫只保证措辞逐字不变，尺寸真值仍以 `FRAME` 为准。"
+
+# 再合并 origin/main 到 #394 后：本分支原 61(check-clean)/62(索引守卫)
+# 抬号为 64/65 追加到末尾，避免与 main 已落地的 61(render provenance)/62(平台限制契约)/
+# 63(画框重编码底座) 撞号。check-invariants.sh 只校验 id 从 1 连续、不要求书写顺序。
 [[invariant]]
 also = ["src/bin/check-clean.rs::reconcile", "src/bin/check-clean.rs::scan"]
 gate = "clean"
 guard = "src/bin/check-clean.rs::check"
-id = 61
+id = 64
 kind = "auto"
 title = "生产代码形态不得静默变脏：函数长度/嵌套/参数只能随重构往下减"
 why = "`just check` 原本没有任何形态门禁，clippy 默认也不含 `too_many_lines`，所以 24 个超 100 行的生产函数一路静默绿（24 这笔数来自 `clean.toml` 落地那天起就记着的 `[[debt]]` 条数，本轮回查时发现原先手抄成 32，已按实测改回）——脏不是个人写法问题，是机制上没有人在看。`clean.toml` 把当前实测值记成预算，门禁要求「账面 == 实测」：新写一个超标函数不登记就红，拆短了不同步改表也红，登记指向不存在的函数还红，所以这张表只会随重构下降。计数是行级启发式（只数 if/else/for/while/loop/match 带出的花括号，#[cfg(test)] 区间豁免），不等于 clippy 口径，也不评价写得好不好——它只保证不会更脏。边界：本条只证明门禁挂在 check 链上且符号在；门禁本身会不会红靠 `--selftest` 的合成仓库场景（含「零债且真达标必须放行」，防止退化成恒红或恒绿）。"
@@ -665,7 +716,7 @@ why = "`just check` 原本没有任何形态门禁，clippy 默认也不含 `too
 [[invariant]]
 gate = "test"
 guard = "tests/doc_version_contract.rs::agents_boundary_index_matches_the_boundaries_file"
-id = 62
+id = 65
 kind = "auto"
 title = "AGENTS.md 的红线索引必须等于 ARCHITECTURE_BOUNDARIES_ZH.md 的真值"
-why = "索引里的「共 N 条、M 字节」和每节「（K 条）」全是手抄，此前没有任何机器检查。两个实测到的失效样本：09abaec / dd77dd6 两笔提交索引写 78029 字节，`git cat-file -s` 实测 79114 / 79177（条数与节数当时都对，属于改了正文没改表头）；2026-12-14 加一条红线时改了索引 169→170，漏改 `## 文档同步点` 里另一句「共 N 条」副本，所以守卫扫 AGENTS.md 全文所有「共 <数字> 条」，不只比对索引表头那一行。真值从红线文件数（行首 `##` 分节 + 节下顶层 `-` 列表项 + 文件 metadata 字节数），声明从文档解析，两边都不硬编码；五种坏法逐个负向扰动（改表头两数 / 单节条数抄旧 / 删整节 / 节名写错 / 只改副本那一处），各报各的行，还原后转绿。边界：只证明索引与文件一致，证明不了每条红线本身仍然正确，也不保证按行首 `##` 与顶层 `-` 计数就是想要的口径。"
+why = "索引里的「共 N 条、M 字节」和每节「（K 条）」全是手抄，此前没有任何机器检查。两个实测到的失效样本：09abaec / dd77dd6 两笔提交索引写 78029 字节，`git cat-file -s` 实测 79114 / 79177（条数与节数当时都对，属于改了正文没改表头）；2026-12-14 加一条红线时改了索引 169→170，漏改 `## 文档同步点` 里另一句「共 N 条」副本，所以守卫扫 AGENTS.md 全文所有「共 <数字> 条」，不只比对索引表头那一行。真值从红线文件数（行首 `##` 分节 + 节下顶层 `-` 列表项 + 文件 metadata 字节数），声明从文档解析，两边都不硬编码；八种坏法逐个负向扰动（改表头两数 / 表头措辞改成「总计 N 条」/ 顿号改逗号 / 单节条数抄旧 / 删整节 / 节名写错 / 只改副本那一处 / 删掉整个 `## 架构边界` 节 / 把红线文件截到三节测恒真下界），各报各的行，还原后转绿。合并 origin/main 时把 #390 落地的同族守卫（只查「共 N 条、M 字节」与「共 N 条、按模块分节」两个精确短语）合成进本条而不是并排放两条：先证两种计数法在同一棵树上给出同一真值（全文 `^- ` 与 `##` 之后的 `^- ` 都是 173），再证吸收进来的那两条短语分支能独立报红——改表头措辞或把顿号换成逗号时只有那两条红——这才敢说合并版不少于原两条。边界：只证明索引与文件一致，证明不了每条红线本身仍然正确，也不保证按行首 `##` 与顶层 `-` 计数就是想要的口径。"

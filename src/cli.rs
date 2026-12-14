@@ -646,6 +646,16 @@ pub enum Command {
         title_file: Option<PathBuf>,
         allow_terms: Option<String>,
     },
+    /// 快手合规包打包：纯本地，不登录不上传不发布，只出素材+文案+终审清单。
+    KuaishouPackage {
+        src: PathBuf,
+        out: PathBuf,
+        title: Option<String>,
+        caption_file: Option<String>,
+        tags: Option<String>,
+        max_images: usize,
+        ai_generated: bool,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -730,6 +740,7 @@ impl Command {
                 | Self::XhsPackage { .. }
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
+                | Self::KuaishouPackage { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1491,6 +1502,7 @@ fn parse_command(
         "channels-package" => parse_channels_package(rest)?,
         "channels-image-post" => parse_channels_image_post(rest)?,
         "xhs-publish" => parse_xhs_publish(rest)?,
+        "kuaishou-package" => parse_kuaishou_package(rest)?,
         "xhs-analyze" => {
             let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
             let mut headed = false;
@@ -1752,6 +1764,53 @@ fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+/// `kuaishou-package`：把快手图文合规包的素材与文案收进一个离线目录。
+fn parse_kuaishou_package(rest: &[String]) -> Result<Command, AppError> {
+    let (src, tokens) = path_and_flags_with_values(
+        rest,
+        "kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        &[
+            "--out",
+            "--title",
+            "--caption-file",
+            "--tags",
+            "--max-images",
+        ],
+    )?;
+    let mut out = None;
+    let mut title = None;
+    let mut caption_file = None;
+    let mut tags = None;
+    let mut max_images = "18".to_owned();
+    let mut ai_generated = false;
+    // 三条上游原样，基准表逐条钉住，别顺手「统一」掉：① 只有 `--out` 只许给一次，
+    // `--title` / `--tags` 重复都是后值覆盖；② `--caption-file` 收的是 `String` 而不是
+    // `PathBuf`（与 `channels-package` 的同名 flag 不同），改成 `.path` 会换掉 `Debug` 形状；
+    // ③ `--max-images` 先按字符串收下、扫完再转，所以缺值报 `MissingValue("--max-images")`、
+    // 值不是数字报 `MissingValue("--max-images 必须是 1..=18 的整数")`，两种报错都在表里。
+    Tokens::from_tokens(&tokens)
+        .path_once("--out", &mut out)
+        .text("--title", &mut title)
+        .text("--caption-file", &mut caption_file)
+        .text("--tags", &mut tags)
+        .string("--max-images", &mut max_images)
+        .flag("--ai", &mut ai_generated)
+        .run()?;
+    let out = out.ok_or(AppError::MissingValue("kuaishou-package 需要 --out <dir>"))?;
+    let max_images = max_images
+        .parse::<usize>()
+        .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
+    Ok(Command::KuaishouPackage {
+        src,
+        out,
+        title,
+        caption_file,
+        tags,
+        max_images,
+        ai_generated,
+    })
+}
+
 /// `xhs-publish`：把发布包推到小红书后台（默认 probe/预检，`--execute` 才真发）。
 fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
@@ -1865,6 +1924,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "cards",
     "photo-article",
     "xhs-package",
+    "kuaishou-package",
     "xhs-publish",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
@@ -3054,6 +3114,58 @@ mod tests {
         ),
         ("channels-doctor --bogus", "Err(UnknownOption(\"--bogus\"))"),
         ("channels-doctor x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "kuaishou-package",
+            "Err(MissingValue(\"kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]\"))",
+        ),
+        (
+            "kuaishou-package a --out d",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: false })",
+        ),
+        (
+            "kuaishou-package a --out d --title 标题 --caption-file n.txt --tags x|y --max-images 9 --ai",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: Some(\"标题\"), caption_file: Some(\"n.txt\"), tags: Some(\"x|y\"), max_images: 9, ai_generated: true })",
+        ),
+        (
+            "kuaishou-package a --out d1 --out d2",
+            "Err(UnknownOption(\"--out (repeated)\"))",
+        ),
+        (
+            "kuaishou-package a --out d --title x --title y",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: Some(\"y\"), caption_file: None, tags: None, max_images: 18, ai_generated: false })",
+        ),
+        (
+            "kuaishou-package a --out d --tags a --tags b",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: Some(\"b\"), max_images: 18, ai_generated: false })",
+        ),
+        (
+            "kuaishou-package a --out d --max-images abc",
+            "Err(MissingValue(\"--max-images 必须是 1..=18 的整数\"))",
+        ),
+        (
+            "kuaishou-package a --out d --max-images",
+            "Err(MissingValue(\"--max-images\"))",
+        ),
+        (
+            "kuaishou-package a --out d --ai --ai",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: true })",
+        ),
+        (
+            "kuaishou-package a --out d --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "kuaishou-package a --out d extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "kuaishou-package --out d a",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: false })",
+        ),
+        (
+            "kuaishou-package a --ai --out d",
+            "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: true })",
+        ),
     ];
 
     /// 把一行 argv 交给 `parse_command`，连错误一起返回成可比较的字符串。
@@ -3713,10 +3825,59 @@ mod tests {
     }
 
     #[test]
+    fn parses_kuaishou_package_all_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "kuaishou-package".to_owned(),
+            "assets".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--title".to_owned(),
+            "标题".to_owned(),
+            "--caption-file".to_owned(),
+            "note.txt".to_owned(),
+            "--tags".to_owned(),
+            "跑步|日常".to_owned(),
+            "--max-images".to_owned(),
+            "9".to_owned(),
+            "--ai".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::KuaishouPackage {
+                src: PathBuf::from("assets"),
+                out: PathBuf::from("pkg"),
+                title: Some("标题".to_owned()),
+                caption_file: Some("note.txt".to_owned()),
+                tags: Some("跑步|日常".to_owned()),
+                max_images: 9,
+                ai_generated: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn channels_image_post_requires_out() {
         let err = Options::parse(["channels-image-post".to_owned(), "article.cards".to_owned()])
             .unwrap_err();
         assert!(format!("{err:?}").contains("out"), "{err:?}");
+    }
+
+    #[test]
+    fn kuaishou_package_requires_out_and_numeric_max_images() {
+        let err = Options::parse(["kuaishou-package".to_owned(), "assets".to_owned()]).unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+
+        let err = Options::parse([
+            "kuaishou-package".to_owned(),
+            "assets".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--max-images".to_owned(),
+            "abc".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("max-images"), "{err:?}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ max_params = 6
 min_functions = 1500
 scan = ["src"]
 
-# 历史债清单（38 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 历史债清单（39 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
 # 实测不等于账面就会红，所以这张表只会随重构往下减。
 # 新增一笔必须改写 why，说明为什么允许它存在。
 
@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 930
-why = "历史债，但本轮两次涨红都来自上游而非本轮改动：869 → 903（origin/main #381 的 landed-check 等分支）→ 930（#397 的 channels-image-post 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 966
+why = "历史债，但本轮三次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
@@ -68,8 +68,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 476
-why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 后实测 476：多的 9 行是 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）、`channels-package` 的 dispatch（1 行，它原来 36 行的内联循环已收进 `parse_channels_package`）与 `channels-image-post` 的 dispatch（1 行，同样收进 `parse_channels_image_post`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
+lines = 477
+why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 三轮后实测 477：多的 10 行是 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"
@@ -107,6 +107,11 @@ params = 7
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
+fn = "src/kuaishou_package.rs::build_package"
+lines = 112
+why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 写 manifest 与文案」的一次顺序流程，前一步的产物直接喂下一步，拆开要引入中间结构体。本轮不重构别人刚落地的模块，只让它进棘轮可见"
+
+[[debt]]
 fn = "src/main.rs::load_dotenv"
 nesting = 5
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
@@ -138,7 +143,7 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/preflight.rs::preflight_article_with"
-lines = 443
+lines = 449
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
@@ -178,7 +183,7 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/render.rs::render_article"
-lines = 144
+lines = 126
 params = 7
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
