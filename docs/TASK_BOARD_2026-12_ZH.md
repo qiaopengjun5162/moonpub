@@ -98,7 +98,7 @@
 | T014 | `invariants.toml` 已到 60 条，`kind=manual` 受 `max_manual` 上限约束，但**上限是多少、还剩几格**没有任何输出 | `check-invariants.sh` 结束时打印 `auto/manual/max_manual` 三元与剩余 manual 额度 | 把 `max_manual` 调成 0 必须红（合成仓库跑 `--selftest`） | — |
 | T015 | `check-invariants.sh` 抓到了 `duplicate key 'also'`，但这条能力没有被自测覆盖：删了它，下次撞号还是只有 CI 里那一次机会 | 给 `check-invariants.sh` 的 `--selftest` 补第 10 个场景：合成一个重复键的 `invariants.toml`，必须报解析失败 | 场景数从 9 变 10；故意让检查器吞掉解析错误时该场景红 | T014 |
 | T016 | `taplo fmt --check` 不查重复键（已建记忆），而 pre-commit 里 taplo 是唯一碰 TOML 的钩子——TOML 语义正确性完全依赖 `check-invariants.sh` 一个消费者 | 给 `gates.toml` 里 TOML 相关条目补 `tool` 说明，并确认 `check-toml`（pre-commit）能抓重复键；若不能，补一条 Rust 检查（`toml` crate 解析） | 造一份含重复键的 `gates.toml`，观察是哪一道先红、是否有一道会红 | T015 |
-| T017 | `./scripts/mutants.sh` 默认只测相对 `origin/main` 的改动行；本轮 63 个变异体跑了 **24 分钟**（并发会话同时跑 cargo-mutants、load 81），门禁时长不可预测 | 【被 `docs/a21-receipt-mutants` 阻塞，见 §8】只补它没碰的部分：输出「计划数 / 已跑 / 并发占用提示」，检测到同机已有 cargo-mutants 进程时打印一次警告（不阻断） | 起一个假进程占位，脚本必须打出警告行；`--list` 数与 `mutants.json` planned 一致 | T011 |
+| T017 | ~~被 `docs/a21-receipt-mutants` 阻塞~~ **阻塞已解除**：它就是 #380（`1a1f429`，已合），但 #380 只落了差量范围修正，未碰下面的输出项，且本任务必须建在它之上 | 只补 #380 没碰的部分：输出「计划数 / 已跑 / 并发占用提示」，检测到同机已有 cargo-mutants 进程时打印一次警告（不阻断） | 起一个假进程占位，脚本必须打出警告行；`--list` 数与 `mutants.json` planned 一致 | T011,#380 |
 | T018 | 并行度超过 4 会把慢测试从 6 秒拖到 22 秒，使「已抓住的变异体」被 SIGTERM 误判成超时（`AGENTS.md` 明写，但没有门禁守默认值） | 把默认并行度钉成常量并加断言：命令行传入 `-j`>4 时打印警告并封顶 | 传 `-j 8` 时实际生效值 ≤4 | T017 |
 | T019 | `coverage.sh` 卡的是 Lines 列，但 `cargo llvm-cov report` 三列百分比同屏，引用错列会得出不同结论（既有教训明写） | 让脚本输出里显式标注 `[gate column: Lines]`，并把解析改成按列名匹配而非位置匹配 | 造一份列序不同的假输出，脚本必须仍取 Lines | — |
 | T020 | 覆盖率下限 78%，实测 84.47%，**余量 6.5 个点没有任何棘轮**：一次只删测试不改代码的 PR 照样绿 | 引入「只减不增」的覆盖率棘轮：把实测值写进一个账本文件，低于账面红、高于账面要求同步 | `--selftest`：账本 84、实测 83 必须红 | T019 |
@@ -286,13 +286,14 @@
 
 ## 8. T002 落地后新增的事实（2026-12-14，工具实测，不是推测）
 
-首次取证时对 82 个本地分支跑 `landed-check --base origin/main`（11 秒，base = `10d2e24`）：13 CLEAN、46 已落地、**21 SUPERSEDED**、**2 BACKLOG**。同一条命令在 19:10 复跑（base 已到 `9286076`，7 秒）变成 **12 CLEAN、46 已落地、21 需人工确认、3 BACKLOG** —— 数字随 main 前移而变，引用本节任何一格前先重跑一次（§7 的失效风险在十分钟内就兑现了）。
+首次取证时对 82 个本地分支跑 `landed-check --base origin/main`（11 秒，base = `10d2e24`）：13 CLEAN、46 已落地、**21 SUPERSEDED**、**2 BACKLOG**。同一条命令在 19:10 复跑（base 已到 `9286076`，7 秒）变成 **12 CLEAN、46 已落地、21 需人工确认、3 BACKLOG**，再跑一次（base = `1a1f429`）是 **12 CLEAN、47 已落地、21 需人工确认、3 BACKLOG**（83 个分支，多出来那条是本分支自己）—— 数字随 main 前移而变，引用本节任何一格前先重跑一次（§7 的失效风险在半小时内兑现了两次）。
 
-- **三条 BACKLOG：两条是人工对账漏的真积压，一条是正在做的活。** 今天我曾结论「真积压只有 4 处」，那个数偏低——工具翻出 main 至今没有、内容却在分支上的东西：
+- **三条 BACKLOG：一条是人工对账漏的真积压，两条是正在做的活（其中一条是本分支自己）。** 今天我曾结论「真积压只有 4 处」，那个数偏低——工具翻出 main 至今没有、内容却在分支上的东西：
   1. `codex/full-article-cover-ai-automation`：`docs/superpowers/plans/2026-06-26-full-article-cover-and-ai-cover.md` 与 `.../specs/2026-06-26-...-design.md` 两个文件 main 上没有（同目录兄弟文件都在）。
-  2. `docs/a21-receipt-mutants`：`scripts/mutants.sh` +21/−5（提交 `3a980a2` “变异差量档按 merge-base 取”）与 `docs/TEST_COVERAGE_ZH.md`。
-  3. `codex/clean-code-gate`：19:10 那次复跑新增的第三条，内容就是 §3 W1 里 T022 的那批文件。**它不是积压，是活跃分支还没合**——这条恰好说明 BACKLOG 的正确用法是「先看它是不是正在做的活」，不是「立刻捡回来」。
-- **⚠ 冲突一：`scripts/mutants.sh` 已被占。** `docs/a21-receipt-mutants` 的 merge-base 曾是当时的 main 尖 `10d2e24`，即它是**几小时内新开**的活跃分支，主题正是 T017/T018 要动的 `mutants.sh`。两条任务必须改为“等它落地后接手”，否则必撞。
+  2. ~~`docs/a21-receipt-mutants`~~ → **已随 #380 落地，不再是积压**（见下方冲突一）。历史上它带的是 `scripts/mutants.sh` +21/−5（提交 `3a980a2`）与 `docs/TEST_COVERAGE_ZH.md`。
+  3. `codex/clean-code-gate`：19:10 那次复跑新增的一条，内容就是 §3 W1 里 T022 的那批文件。**它不是积压，是活跃分支还没合**——这条恰好说明 BACKLOG 的正确用法是「先看它是不是正在做的活」，不是「立刻捡回来」。
+  4. 本分支自己（`feat/landed-check`）也被报 BACKLOG 3，三条就是本 PR 还没进 main 的三个新文件——工具判得了自己。
+- **⚠ 冲突一（已自愈，18:54）：`scripts/mutants.sh` 的那条占主分支已落地。** `docs/a21-receipt-mutants` 就是 **#380**（提交 `1a1f429`，“变异差量档按 merge-base 取”），合并后重跑 landed-check：已落地数 46 → **47**，该分支从 BACKLOG 里直接消失。工具报的是「正在做的活」，不是「需要挖回来的死代码」——这正是它该有的行为。T017/T018 的**阻塞解除**，但口径要改：#380 只落了差量范围修正（实测 `git show 1a1f429 -- scripts/mutants.sh` 里搜不到 planned/计划/并发/pgrep 任何一项），“输出计划数与并发占用提示”仍是空白，T017 只能在 #380 之后接手，不能重做。
 - **⚠ 冲突已扩大：W1 门禁组的三个独占文件正在被另一条分支同时改。** 18:30 新开的 `codex/clean-code-gate`（提交 `0fe452d`，未合并）实装的正是 T022 定义的全部内容：`src/bin/check-clean.rs` + `clean.toml` 账本 + `scripts/check-clean.sh` + `gates.toml` 登记 + `invariants.toml` id=60 + `Justfile` 把 `clean` 挂进 `fast`/`check`（**8 道变 9 道**）+ CI 加一步 + 16 场景 `--selftest`。两个可复算的取证结果：① `git merge-tree --write-tree origin/main 0fe452d` 报 `Justfile` 与 `invariants.toml` **CONFLICT**；② 它的 merge-base 是 `7922170`（早于 #377），而 #377 已经把 `invariants.toml` 的 **id=60** 用给了 `shell_portability`——它再写 id=60 就是撞号，合并时必须抬到 61。更麻烦的是 `check-invariants.sh` 根本没有重复 id 检查（已立 T119）。后果逐条：T022 改判为「等它合并后复验」，不要重复实现；T013/T015/T016 要动的 `gates.toml`、`check-gates.sh` 对账表、`invariants.toml` 全在它射程内，必须排在它之后；任何后续任务加 `invariants.toml` 条目一律从 **id=61** 起（§1 的撞号警告现在有了第一个真实占用者）。
 - 21 条 SUPERSEDED 不是工具能力不足：这些分支落后 main 数十个提交，主线后来把几乎每个文件都改了，两边都动过的文件**机器确实证明不了**。我之前承诺 T003 “把僵尸分支列为可删”在这里做不到——可删集合只能取 `LANDED(*)`，剩下的必须人工过一遍。这条已同步改到 T003。
 - 工具的边界：它只看**已提交的分支内容**。根工作树的未提交面、`feat/literati-cover` 的 10 个脏文件全不在它视野里——那是 T001/T005 的职责。（本段首稿写的「`wt-clean` 里未跟踪的 `check-clean.rs`」已在 18:30 变成 `codex/clean-code-gate` 上的已提交内容，正好被工具从“未跟踪”改判成“BACKLOG”——边界在动，不是它在错。）
