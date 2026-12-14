@@ -618,3 +618,16 @@ id = 57
 kind = "auto"
 title = "「算不算已发布」全仓库只认 Execution::Published；抬中立回执不得改动已有平台的对外字段"
 why = "多平台方案第六节步骤 1 落地时的两个坑，都用测试而不是口径钉住。（1）方案原文写「先只让 xhs 的 `PublishReceipt` 别名过去，语义不变」，但 xhs 那张是「一篇笔记」粒度（`note` / `screenshot` / `url_after: String`），中立类型是「一次平台发布动作」粒度，做类型别名必然改 wire，而 xhs 的 `--json` 已被台账对账与外部脚本消费。改成 `neutral()` 转换后，「没改 wire」不能靠人自觉，所以直接钉完整 JSON 字面量（guard）。（2）`published` 原本散在三处：台账入账（`src/xhs.rs`，2026-12-11 真机事故的回填门）、`report.passed` / `mode`、终端状态行（`src/app.rs`）。三处各自读一个裸 bool，接入「只能出包」那类平台时最容易漏改最后一处；现在三处都走 `neutral().published()`，映射真值表就必须钉住——映射反了要么「发出去了却不记账」（下轮重复发），要么「未确认却记账」（该补发的那篇永远发不出去）。空 `url_after` 必须映成 `None` 而不是 `Some(\"\")`，否则下游把它当可用链接。边界：本条只钉「映射」与「wire 形状」，证明不了 `classify_publish` 得出那个 bool 的过程可靠（那是 id=10 / 11 / 12 的职责），也证明不了其它平台已接入契约——bili / 微信本轮一行没动；`Execution::PackageReady` 目前没有任何生产者，它是为抖音 / 视频号那类平台预留的终态，若到第六节步骤 5 仍无人构造它就该删掉，而不是留着当装饰（同一个取舍见 `src/bili/mod.rs` 为「为什么不设 `Spending` 档」写的注释）。本轮没有真实小红书 / B 站发布验证。"
+
+[[invariant]]
+also = [
+  "tests/shell_portability.rs::the_pattern_distinguishes_right_from_wrong",
+  "tests/shell_portability.rs::the_scanner_actually_reads_shell_scripts",
+  "tests/shell_portability.rs::system_bash_can_parse_every_script",
+]
+gate = "test"
+guard = "tests/shell_portability.rs::variable_next_to_multibyte_punctuation_is_braced"
+id = 58
+kind = "auto"
+title = "脚本里紧贴全角标点的变量必须写 ${var}，否则 /bin/bash 3.2 会在报错行先崩"
+why = "2026-12-14 给 `mutants.sh` 写 --selftest 时用 stripped PATH 撞出来的：本仓每个脚本的 shebang 都是 `#!/usr/bin/env bash`，在没装 Homebrew bash 的 macOS 上就是系统自带的 /bin/bash 3.2.57，而它把双引号里 `$name` 紧跟的多字节首字节算进变量名。三条实测：`/bin/bash -c 'set -u; n=x; echo \"$n：\"'` 报 unbound variable 退出 127；同写法加括号正常；bash 5.3.20 两种都正常；`$1：`（数字位置参数）不受影响，所以扫描只针对字母/下划线开头的名字。真正严重点的是命中的位置：全仓 20 处（按出现次数算，涉及 17 行 / 4 个脚本，`git ls-tree origin/main` 重算）有 17 处在 FAIL 或报错文案上，门禁恰好在「要解释自己为什么红」的那一行先崩，把设计好的 exit 5/6 换成无人能读的 127。守卫是字节级扫描（不看 locale、不跟踪引号状态，单引号里的 `$n：` 会被过近似误报），注释行跳过；另外两条自检分别钉「模式能分辨对错」与「扫描器真的读到了树」（文件数与总行数下界），防的是扫描条件漂成恒真。边界：只覆盖「变量紧贴非 ASCII」这一种 3.2 陷阱，`local -n` / 关联数组 / `&>` 都能绕过它；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——3.2 的真实覆盖只有 macOS 本地。本轮修复覆盖 `scripts/` 下 4 个脚本的存量 20 处（`evidence.sh` 6 / `release-pr-check.sh` 10 / `mutants.sh` 3 / `journal.sh` 1）；`.githooks/` 实测零命中，扫描器仍把它列入范围是因为钩子同样只在失败时说话。"

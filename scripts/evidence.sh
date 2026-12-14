@@ -102,7 +102,7 @@ if [ -n "$AT" ]; then
   TMP_EV="$(mktemp "${TMPDIR:-/tmp}/moonpub-evidence-XXXXXX")"
   trap 'rm -f "${TMP_EV:-}"' EXIT
   if ! git show "${AT}:evidence.json" >"$TMP_EV" 2>/dev/null; then
-    echo "FAIL: $AT 里没有 $EV，那个提交的源码没有证据" >&2
+    echo "FAIL: $AT 里没有 ${EV}，那个提交的源码没有证据" >&2
     exit 1
   fi
   EV="$TMP_EV"
@@ -169,7 +169,7 @@ field() {
 }
 
 if [ "$MODE" != "record" ] && [ ! -f "$EV" ]; then
-  echo "没有 $EV。先跑 ./scripts/evidence.sh record" >&2
+  echo "没有 ${EV}。先跑 ./scripts/evidence.sh record" >&2
   exit 1
 fi
 
@@ -219,7 +219,7 @@ case "$MODE" in
     # 闸 2：当前记录里的测试数不得低于峰值。record 时已挡过，这里再挡一次，
     # 防止有人手改 evidence.json 把数字改小。
     if [ -n "$peak" ] && [ -n "$passed" ] && [ "$passed" -lt "$peak" ]; then
-      echo "FAIL: 测试数从 $peak 掉到 $passed，且没有豁免记录。" >&2
+      echo "FAIL: 测试数从 $peak 掉到 ${passed}，且没有豁免记录。" >&2
       echo "  删测试要用 record --approve-test-drop 写明理由。" >&2
       exit 1
     fi
@@ -289,7 +289,7 @@ case "$MODE" in
     peak="$passed"
     if [ -n "$old_peak" ] && [ "$old_peak" -gt "$peak" ]; then
       if [ "$APPROVE_DROP" != "1" ]; then
-        echo "FAIL: 测试数从 $old_peak 掉到 $passed。" >&2
+        echo "FAIL: 测试数从 $old_peak 掉到 ${passed}。" >&2
         echo "  若确属清理过期测试，用 --approve-test-drop 写明理由重跑。" >&2
         exit 1
       fi
@@ -329,7 +329,7 @@ case "$MODE" in
 
     echo "== 3/3 已写入 $EV =="
     echo "  源码哈希: $hash"
-    echo "  测试通过: $passed（峰值 $peak）"
+    echo "  测试通过: ${passed}（峰值 ${peak}）"
     echo "  行覆盖:   $cov%"
     ./scripts/evidence.sh show
     ;;
