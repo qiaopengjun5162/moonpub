@@ -2973,7 +2973,7 @@ manifest 明明写着 0.4.50，但它查的是「latest release」——刚建�
 
 **证据：** 2026-12-14 实测五场景（把 `scripts/mutants.sh` 从 `count()` 到结尾整段抽出，喂不同 `mutants.out/`）：真实中断残留（计划 7 / 结论 2）→ **rc=6**；同一份残留文件上，原始脚本与「拿 `total_mutants` 当计划数的第一版」都打印「全部被抓住。」并 rc=0（后者就是 13:47 那一轮实测到的），证明那个 `min()` 写法会把中断伪装成正常；合成完整跑（计划 2 / 结论 2）→ rc=0，不误报；`outcomes.json` 缺失 → rc=6；真有 1 个存活 → rc=1（未被误路由成 5/6）；工具崩到零结论 → rc=6。同轮附带成果：`caught.txt` 里出现 `src/app.rs:1156:5: replace xhs_report_text -> String with String::new()`——`xhs_report_text` 原本全仓无测，补上 `xhs_report_text_renders_every_state_the_contract_distinguishes` 后该变异体被当场抓住；`unviable.txt` 那条 `PublishReceipt::neutral -> Default::default()` 证实中立类型无 `Default`，属预期不可行。改动见 `scripts/mutants.sh`（+53/−1）。
 
-**边界：** 本轮只修「跑不完整被判成通过」这一侧，没动 2026-12-13 记录的「MISSING 可能是并行假阴性」，也没把这段核对 `--selftest` 化并登记进 `gates.toml`（那会牵动刚合入的 `just check` 链，留作下一轮）。五场景验证用的是临时 harness（`target/` 下，不进仓库），所以它的可重放性依靠本文的证据段，而不是 CI。Windows 未跑。
+**边界：** 本轮只修「跑不完整被判成通过」这一侧，没动 2026-12-13 记录的「MISSING 可能是并行假阴性」，也没把这段核对 `--selftest` 化并登记进 `gates.toml`（那会牵动刚合入的 `just check` 链，留作下一轮）——**下一轮已经做了**：判读逻辑抽成 `verdict_from()`，`./scripts/mutants.sh --selftest` 进 `just fast` / `just check` / CI，登记在 `gates.toml` 的 `mutants-selftest`，过程与「自测全绿不算证据」的教训见下面「自测『9/9 全绿』不说明它在测东西」那条。五场景验证当时用的是临时 harness（`target/` 下，不进仓库），它的可重放性依靠本文的证据段；下一轮换成常驻的 `--selftest`（9 个合成场景，进 CI）之后，这句话只对那 9 个场景之外的部分成立。Windows 未跑。
 
 **可迁移的部分：** 一个只会汇总、不核对汇总的报告器，在故障时给出的不是「未知」，而是「通过」。门禁最怕的不是报红，是在该红的时候给出一句听起来很像结论的话。
 
@@ -3097,6 +3097,64 @@ www.bilibili.com/opus      9999999999999999999    UA=curl   :  200 |   1360B |  
 **边界：** 只跑 `--lib` 档，不含集成测试；`overflows()` 报出溢出之后「人该怎么改」没有验过，卡片正文超过 738 字目前只是报错而不是给建议；`fit_font` 收成定长 `[f64; 4]` 是拿「以后加一档要改类型签名」换掉一个不可判别分支，属于有意取舍，不是免费午餐；真实截图上的字号可读性仍靠肉眼（Chrome 那部分不进单测，是项目既有边界）。Windows 未跑。
 
 **可迁移的部分：** 覆盖率回答「这几行执行过吗」，变异测试回答「这几行改错了有人在乎吗」。一个函数的输出只要没进过任何一条读过那个值的断言，它在测试眼里就不存在——哪怕它决定了最终那张图上每一行字有多大。
+
+## 2026-12-14 自测「9/9 全绿」不说明它在测东西：判据是红的分布，而造变异的工具要先证明替换发生了
+
+**现象：** 上面那条「变异测试脚本把『被打断』读成『全部被抓住』」的边界段自己写着「没把这段核对 `--selftest` 化，留作下一轮」。本轮补上：判读逻辑从脚本尾部抽成 `verdict_from()`，9 个合成场景，第一次跑就 9/9 全绿。而**全绿恰恰是最没信息量的结果**——一条恒绿的自测和没有自测等价，它却已经挂在 `just fast` / `just check` / CI 上了。真正要回答的是下一个问题：把 `verdict_from` 里任意一条核对删掉或改反，`--selftest` 会不会红，红在哪几个场景。
+
+**根因：** 这次没查出被测代码的 bug，查出的是**验证方法自身的两条假通过路径**，都出在临时 harness 上。
+
+- 第一版用正则做替换，模式里写了 `\Q$dir\E` 之类的变量名，而那几个变量在替换语言侧**本身就是变量**：插值之后匹配串变成空串或垃圾，4 个「变异」实际一字未改。它的输出形态是「把门禁改坏了却全绿」——最容易被误读成「这些改动不影响结论」，真相是变异根本没发生。
+- 第二版改用行编辑器替换，分支里写 `print n` 把**整行**换成一个片段，生成的变异脚本直接语法崩坏；而外层只看 `ok` / `FAIL` 行，于是那一轮**既没有红也没有绿**。这比假绿更坏：看起来像没跑，实际跑了一段崩掉的脚本，而崩溃被 grep 过滤掉了。
+
+两类失败有个共同点：坏的是**生成变异的工具**，不是被测逻辑，所以被测侧无论多正确都会给出「绿」或「空」这种无法反驳的答复。
+
+**修复：** harness 固定三重有效性检查，缺一即判该变异 INVALID、不计入分布：① 替换锚点在原文里恰好命中 1 次，且替换后文本与原文不同；② `bash -n` 通过；③ `ok`/`FAIL` 场景数恰好等于 9。被测侧把 `verdict_from(dir, listed, status)` 写成纯函数（产物目录作参数），真实跑与 `--selftest` 共用同一份代码，合成场景才喂得进去；`--selftest` 的分派点放在 cargo-mutants 版本检查**之前**，否则没装工具的机器连这道门禁都跑不了。顺手修掉两个既有缺陷：`-h | --help) sed -n '2,24p'` 写死行号，吞掉了 `--shard` / `--max-mutants` / `--install` 三条用法（改成 awk「切到第一条非注释行为止」，行数不再需要手抄）；`[ -f missed.txt ] && sed …` 的 `&&` 尾部退出码陷阱（改成 `if`）。
+
+**防复发：**
+
+- 「自测通过」和「自测有效」是两件事，后者只能靠**把被测逻辑改坏**来证明；而且判据是红的**分布**：全红和全绿同样说明自测没在测东西，只有「每条变异打红不同的场景子集」才说明这 9 条各守一角。
+- 生成变异的工具必须自己断言「替换真的发生了」。锚点命中数 == 1、改后 != 改前，两行代码，挡住的是最安静的一类失败。
+- 场景之间要能互相证明不冗余：一条子判据被删时，必须有一个场景**只**因它而红（本轮 M5、M6 各只打红 1 个场景），否则那条判据可以静默消失。
+- 一次性验证脚本也走 Rust（`rustc --edition 2024 -O` 单文件、放 gitignore 目录、零依赖、不碰 `Cargo.toml`）。本仓 shell / Justfile / CI 里的内联 `python3` 早已清零，临时脚本不是例外——它更容易留下第二套实现口径，而第二套从来没人对账。
+
+**证据：** 2026-12-14 实测，7 个受控变异全部 VALID，未变异基线 9/9 绿（harness 与输出留在 gitignore 目录 `target/mut-verify/`：`verify.rs` + `distribution.txt`）：
+
+| 变异 | 打红的场景 | 仍绿 |
+| --- | --- | --- |
+| M1 删掉整道完成度核对 | partial_accounting、missing_outcomes_json、zero_conclusions、planned_falls_back_to_list、empty_plan_json_uses_fallback（5/9） | complete_all_caught、missed_blocks、timeout_blocks、tool_failed_without_verdict |
+| M2 `-lt` 改成 `-gt` | partial_accounting、planned_falls_back_to_list、empty_plan_json_uses_fallback（3/9） | 含 missing_outcomes_json、zero_conclusions |
+| M3 兜底判据 `-gt 0` 改成 `-ge 0` | planned_falls_back_to_list、empty_plan_json_uses_fallback（2/9） | 其余 7 |
+| M4 存活 / 超时不再阻塞 | missed_blocks、timeout_blocks（2/9） | 其余 7 |
+| M5 删掉工具故障分支 | tool_failed_without_verdict（1/9） | 其余 8 |
+| M6 删掉 `outcomes.json` 存在性 | missing_outcomes_json（1/9） | 其余 8 |
+| M7 `caught` 误读 `missed.txt` | complete_all_caught、timeout_blocks、tool_failed_without_verdict（3/9） | 其余 6 |
+
+M2 之后 `missing_outcomes_json` 与 `zero_conclusions` 仍然红，说明「存在性」与「计数」是两条不冗余的子判据；M1 打红 5 个而 M5/M6 各只打红 1 个，说明 9 个场景确实分属不同核对。接线侧：`./scripts/check-gates.sh` → OK，10 道门禁与 `check` 链一致；`./scripts/check-invariants.sh` → 60 条（auto 59 / manual 1）；`/bin/bash scripts/mutants.sh --selftest`（3.2.57）→ 9/9 绿。
+
+**边界：** 自测覆盖的只是**判读逻辑**，不覆盖 cargo-mutants 是否真跑、也不覆盖 `--in-diff` 选出的行对不对；进 `just check` 链的是判读（秒级），变异轮本身（实测每个约 100 秒）绝不进链，这条由 `gates.toml` 的 `mutants-selftest` 登记与 Justfile 的成员表对账守住。受控变异的 harness 在 `target/` 下、不进仓库——常驻 CI 的是那 9 个场景，不是这 7 个变异，这张分布表只能按上面的锚点手工重放（锚点漂移会被「命中数 == 1」这条检查当场抓住，不会静默退化）。`.cargo/mutants.toml` 的 `exclude_re` 是否与代码同步，由本轮另一条重钉记录负责，本条没碰。Windows 未跑。
+
+**可迁移的部分：** 任何「证明自己会红」的门禁，验收标准都应该是红的分布而不是红本身。一个只在成功路径上跑过的校验器，和一个恒绿的校验器，给出的是同一种东西：虚假的安全感。
+
+## 2026-12-14 /bin/bash 3.2 把全角标点的首字节算进变量名：门禁在它要解释自己为什么红的那一行先崩
+
+**现象：** 为了回答「没装 cargo-mutants 的机器还能不能跑这道门禁」，把 PATH 收窄到 `/usr/bin:/bin` 再跑 `scripts/mutants.sh --selftest`，脚本在第 4 个场景之后崩掉：`line 258: name\xef: unbound variable`，退出码 127。设计好的 exit 5 / 6 一个都没机会返回——门禁在解释自己为什么红的那一行先崩了。
+
+**根因：** macOS 自带的 `/bin/bash` 是 **3.2.57**（Apple 因 GPL v3 停在 2007 年），而本仓每个脚本的 shebang 都是 `#!/usr/bin/env bash`：一台没装 Homebrew bash 的 macOS 正好命中它。3.2 在双引号里解析 `$name` 时，会把紧随其后的多字节字符的**首字节算进变量名**——`"$name："` 找的是变量 `name\xef\xbc\x9a…`，`set -u` 下当场 unbound。bash 5.x 按字符边界终止变量名，同写法正常。数字位置参数不受影响（名字在第一个非数字处终止），`$_x：` 会。
+
+**修复：** 变量紧贴全角标点一律写成 `${var}`。本轮改动覆盖 `scripts/` 下 4 个脚本共 20 处（`release-pr-check.sh` 10、`evidence.sh` 6、`mutants.sh` 3、`journal.sh` 1；按出现次数算，涉及 17 行；`.githooks/` 实测零命中）。新增守卫 `tests/shell_portability.rs`：按**字节**扫描（判定与 locale 无关，用 `char` 会让同一段代码在不同 locale 下给出不同结论），跳过注释行且按「首个非空白字节」判定；另三条测试分别钉「模式能分辨对错」「扫描器真读到了树（文件数 ≥ 13、行数 ≥ 1500、清单必含 `mutants.sh`）」「`/bin/bash -n` 能解析每个脚本」。登记 `invariants.toml` id=60，`gate = "test"`。
+
+**防复发：**
+
+- **误诊也有成本，先跑最小复现再动手。** 我第一个假设是「stripped PATH 导致非 UTF-8 locale」，照它修就会去给脚本加 `LC_ALL`。用 `LC_ALL=C` + 完整 PATH 实测 9/9 通过，把自己证伪；真因是 bash 版本。两个假设的修法完全不同，而只有一条最小复现能区分它们。
+- **命中位置是分布信息，不是巧合。** 20 处里 17 处在 `FAIL` / 报错文案上（另 3 处是正常输出：`evidence.sh:332`、`release-pr-check.sh:378`、`journal.sh:18`）。门禁代码里的中文提示比业务代码更容易带病存活，因为它只在失败分支执行，平时根本没人跑到那一行。
+- **手抄的计数必须能复算，并写明单位。** 上一轮记的是「18 处 / 5 个脚本」，本轮对 `git ls-tree origin/main` 重算是 **20 处 / 17 行 / 4 个脚本，`.githooks/` 零命中**；差异来自「行数」与「出现次数」两种口径混用。计数类结论写进文档时要带上单位和可复算的命令。
+
+**证据：** `/bin/bash --version` = 3.2.57(1)-release，`bash` = 5.3.20。三条最小复现：`/bin/bash -c 'set -u; n=x; echo "$n："'` → unbound variable、rc=127；同写法加 `${n}` → rc=0；`bash -c '…'`（5.3.20）两种都 rc=0；`/bin/bash -c 'set -u; set -- a; echo "$1："'` → 正常（数字名不受影响，所以扫描只针对字母 / 下划线开头的名字）。修复前 `/bin/bash scripts/mutants.sh --selftest` 在 `timeout_blocks` 之后崩；修复后同一命令 9/9 通过，且把兜底判据改成 `-ge 0` 后 FAIL 分支能在 3.2 下完整打印 `FAIL planned_falls_back_to_list：期望 6，实得 0` 加明细、rc=1（即「报错行本身」在 3.2 下真的能说话了）。守卫的负向验证（本轮重跑，不是引用上一轮结论）：把 `scripts/journal.sh:18` 的 `${OPS_DIR}` 改回 `$OPS_DIR`，`cargo nextest run --all-features --test shell_portability` 当场红并报出 `scripts/journal.sh:18: echo "已有记录（$OPS_DIR）："`，随后 `cmp` 确认逐字节还原。同一轮里 `system_bash_can_parse_every_script`（就是 `/bin/bash -n`）**仍然 PASS**——违例是运行时界定变量名，不是语法错误，所以 `-n` 根本拦不住它，真正承重的是那条字节扫描。全仓 `scripts/*.sh` 与 `.githooks/*`（14 个文件）的 `bash -n` 与 `/bin/bash -n` 均通过，字节扫描残留 0 处。
+
+**边界：** 字节扫描只覆盖「变量紧贴非 ASCII」这一种 3.2 陷阱，`local -n`、关联数组、`&>`、`${var,,}`、`readarray` 全都能绕过它——bash 3.2 兼容不可能靠一条扫描得到。它也不追踪引号状态，单引号里的 `$n：` 会被过近似误报；这是**有意的取舍**（多报的代价是让人在无副作用处加个大括号，而引号状态机要处理嵌套、`\"`、`$( )` 里的重开，那一层复杂度本身没法用同样强度自证），并已用一个 `must_flag` 用例把取舍钉住：将来谁加了半套引号追踪，这条测试会红。`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，**证明不了 3.2 兼容**——3.2 的真实执行覆盖只有 macOS 本地。Windows（Git Bash 是 5.x）未跑。
+
+**可迁移的部分：** 一段只在失败分支上执行的代码，是全仓库覆盖率最低、也最容易带病存活的地方——它坏的时候正好是你最需要它说话的时候。给门禁写自测时，先让它说一次错话。
 
 ## 相关记录
 

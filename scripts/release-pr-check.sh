@@ -227,7 +227,7 @@ run_selftest() {
     if [ "$rc" -eq "$want" ]; then
       echo "  ✓ $desc → exit $rc"
     else
-      echo "  ✗ $desc：期望 $want，实际 $rc" >&2
+      echo "  ✗ ${desc}：期望 ${want}，实际 $rc" >&2
       failures=$((failures + 1))
     fi
   }
@@ -375,7 +375,7 @@ run_selftest() {
       echo "  ✗ 白名单与 $cfg 漂移：脚本 '$RELEASE_VISIBLE_TYPES' / config '${visible:-未解析出任何类型}'" >&2
       failures=$((failures + 1))
     else
-      echo "  ✓ 白名单与 config 的非 hidden 类型一致（$RELEASE_VISIBLE_TYPES）"
+      echo "  ✓ 白名单与 config 的非 hidden 类型一致（${RELEASE_VISIBLE_TYPES}）"
     fi
 
     echo "$failures" > "$tmp/failures"
@@ -488,7 +488,7 @@ echo "  files: 只改版本元数据 ✓"
 # docs/RELEASE_CHECKLIST.md 第 3 步，本轮把它从“文档提醒”变成机械判定）。
 if [ -f "$ROOT/scripts/evidence.sh" ]; then
   if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
-    echo "FAIL: 本地解不开 PR head $head_sha，因而无法判断它的源码有没有证据（先 git fetch origin）。" >&2
+    echo "FAIL: 本地解不开 PR head ${head_sha}，因而无法判断它的源码有没有证据（先 git fetch origin）。" >&2
     echo "      这里不能退回“看本地工作区的哈希”——那正是本地树新鲜而 PR head 过期的失真源头。" >&2
     exit 3
   fi
@@ -511,13 +511,13 @@ fetch_ok=1
 git fetch -q origin --tags "refs/heads/$base_branch:refs/remotes/origin/$base_branch" || fetch_ok=0
 git fetch -q origin "+refs/heads/$head_branch:refs/remotes/origin/$head_branch" || fetch_ok=0
 if [ "$fetch_ok" -eq 0 ]; then
-  echo "FAIL: 抓不到 origin/$base_branch 或 origin/$head_branch，内容判据无法进行。不猜，当人工处理。" >&2
+  echo "FAIL: 抓不到 origin/$base_branch 或 origin/${head_branch}，内容判据无法进行。不猜，当人工处理。" >&2
   exit 3
 fi
 live_base="$(git rev-parse refs/remotes/origin/$base_branch)"
 live_head="$(git rev-parse refs/remotes/origin/$head_branch)"
 if [ "$live_head" != "$head_sha" ]; then
-  echo "FAIL: $head_branch 的 tip 是 $live_head，已经不是这个 PR 记录的 head $head_sha。" >&2
+  echo "FAIL: $head_branch 的 tip 是 ${live_head}，已经不是这个 PR 记录的 head ${head_sha}。" >&2
   echo "      说明分支刚被推过，结论对不上产物；重跑一次本脚本。" >&2
   exit 3
 fi
@@ -530,7 +530,7 @@ if [ -z "$prev_version" ] || [ -z "$new_version" ]; then
   exit 3
 fi
 if ! git rev-parse -q --verify "$prev_ref^{commit}" >/dev/null; then
-  echo "FAIL: 本地没有 tag v$prev_version（main 上 manifest 写的当前版本）。" >&2
+  echo "FAIL: 本地没有 tag v${prev_version}（main 上 manifest 写的当前版本）。" >&2
   echo "      先 git fetch --tags origin；仍缺就是上一个版本没打 tag，那是发版事故，不是这个 PR 的问题。" >&2
   exit 3
 fi
@@ -538,9 +538,9 @@ fi
 content_rc=0
 release_content_check "$prev_ref" "$live_head" "$live_base" "$new_version" || content_rc=$?
 if [ "$content_rc" -ne 0 ]; then
-  echo "FAIL: 发版内容判据不过（exit $content_rc，见上一行）。" >&2
+  echo "FAIL: 发版内容判据不过（exit ${content_rc}，见上一行）。" >&2
   visible_hint="$(printf '%s' "$RELEASE_VISIBLE_TYPES" | tr '|' '/')"
-  echo "      自愈路径：往 main 合一个 user-facing 提交（$visible_hint），" >&2
+  echo "      自愈路径：往 main 合一个 user-facing 提交（${visible_hint}），" >&2
   echo "      release-please 才会以已存在的 tag 为锚点重算这个 PR（#342 就是这么变成干净的 0.4.49 的）。" >&2
   echo "      docs / chore 不算 user-facing：推上去只会看到「No user facing commits found … - skipping」，" >&2
   echo "      PR 原样不动（2026-12-13 在 run 49078338749 上实测）。不要手改发版 PR 的 CHANGELOG。" >&2
