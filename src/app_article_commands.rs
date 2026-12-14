@@ -354,9 +354,10 @@ pub(crate) fn run_cards_command(
     articles_dir: &Path,
     cfg: &Config,
     article: &Path,
+    png: bool,
     json: bool,
 ) -> Result<String, AppError> {
-    let result = cards::generate_cards(articles_dir, cfg, article)?;
+    let result = cards::generate_cards(articles_dir, cfg, article, png)?;
     if json {
         let payload = serde_json::to_string_pretty(&result)
             .unwrap_or_else(|e| format!("{{\"serialization_error\":\"{e}\"}}"));
@@ -462,13 +463,19 @@ mod tests {
             "---\ntitle: Demo\ntheme: geek-black\ntags: [AI, Rust]\n---\n\n# Demo\n\n## 第一张\n\n正文。",
         )?;
 
-        let output = run_cards_command(&root, &Config::default(), &md, true)?;
+        let output = run_cards_command(&root, &Config::default(), &md, false, true)?;
         let json: Value = serde_json::from_str(&output)?;
 
         assert_eq!(json["title"], "Demo");
         assert_eq!(json["theme"], "geek-black");
         assert_eq!(json["accent_color"], "#22C55E");
         assert_eq!(json["card_count"], 1);
+        // 不加 --png 就不能假装出了图：下游脚本就靠这两个字段判有没有图。
+        assert!(
+            json["png_paths"].as_array().is_some_and(|v| v.is_empty()),
+            "{output}"
+        );
+        assert!(json["cards_dir"].is_null(), "{output}");
         assert!(root.join("demo.card-plan.md").exists());
         assert!(root.join("demo.publish-copy.md").exists());
 

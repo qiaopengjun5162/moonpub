@@ -120,7 +120,9 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       Check if the cover survives WeChat's crops
-moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
+moonpub cards <article.md> [--png]   Split an article into Xiaohongshu-style vertical cards;
+                                      by default only card-plan + publish-copy,
+                                      --png screenshots 1080x1440 cards via local Chrome
 moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       Group photos by capture time; facts-only captions + provenance
 ```
@@ -128,9 +130,10 @@ moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night]
 ### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
-moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号]
                                       Build a compliance package locally: jpeg/png/webp -> jpg,
                                       dates must come from caption facts, no login/upload
+                                      --cards takes images from `cards --png` output (no assets/ needed)
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
@@ -153,6 +156,21 @@ Behavior notes:
   Single-note deep metrics (impressions, cover click-through, hourly curves)
   live behind another signed endpoint whose page entry was not verified, so the
   command does not offer them.
+
+- Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
+  `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
+  in three places, all so the builder never invents facts: image order follows
+  `manifest.json`'s `index` (01 is the cover, nothing is re-sorted), the date fact
+  source becomes the article body passed with `--article` (cards have no shutter time,
+  so `--cards` without `--article` rejects every date), and labels come from the
+  article's H2 headings instead of "photo" / "file time".
+- The forbidden-word scan is substring matching: it cannot tell the product name
+  "WeChat" from a sentence steering readers off-platform. A package turned red by such
+  a name now prints the offending word and the `--allow-terms <word>` retry, instead of
+  making you read `checks.json`. A waiver applies to that one build, is recorded in
+  `compliance.json.allowed_terms` and every `checks.json`, and cannot cover privacy or
+  contact terms (phone numbers, coordinates, GPS, real place names) — those are never a
+  matter of context.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the

@@ -179,9 +179,10 @@ Write an article in Markdown, render it locally, push it to WeChat drafts, then 
 moonpub render article.md
 moonpub preview article.md
 moonpub ship article.md --style literary
-moonpub cards article.md          # split into Xiaohongshu-style vertical cards + publish-copy
+moonpub cards article.md --png    # ... or render the cards into <slug>.cards/NN.png (1080x1440) with local Chrome
 moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run  # group photos by capture time (facts-only)
-moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package locally (no login)
+moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package from photos (no login)
+moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
@@ -732,9 +733,9 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub layout-recipes` | List layout recipes and recommended themes |
 | `moonpub preview` | Open the rendered HTML in your browser |
 | `moonpub cover` | Generate a cover from article frontmatter |
-| `moonpub cards` | Split an article into Xiaohongshu-style vertical cards |
+| `moonpub cards` | Split an article into Xiaohongshu-style vertical cards + publish copy; `--png` screenshots them at 1080x1440 with the local Chrome |
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
-| `moonpub xhs-package` | Build a Xiaohongshu compliance package from a photo archive locally (jpeg/png/webp → jpg, date/tag guards, no login) |
+| `moonpub xhs-package` | Build a Xiaohongshu compliance package locally from a photo archive or from `cards --png` output (`--cards`); jpeg/png/webp → jpg, date/tag guards, `--allow-terms` for context-dependent words, no login |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 

@@ -308,9 +308,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cards",
         group: Group::Render,
-        usage: "cards <article.md>",
+        usage: "cards <article.md> [--png]",
         summary: "Split an article into Xiaohongshu-style vertical cards",
-        notes: &["Offline: it produces card HTML and copy, not images."],
+        notes: &[
+            "Without --png this is a planning step only: it writes <slug>.card-plan.md (cover plus inner-card numbering) and <slug>.publish-copy.md (title, alt titles, body, tags). No HTML and no images are produced on that path.",
+            "--png typesets the same plan through the built-in card templates and screenshots every card at 1080x1440 with the local Chrome, writing <slug>.cards/NN.html, NN.png and manifest.json. It draws no artwork and calls no image API: the pixels come from text the article already has.",
+            "Numbering is publish order and there is only one of it: 01 is the cover, 02 upward are inner cards, and the card-plan heading, the PNG file name and the manifest index are derived from the same counter. Downstream packaging must not renumber.",
+            "A section carrying more text than the smallest fitted font fails the run instead of silently clipping words; split that section and rerun. A missing Chrome or a single failed screenshot is reported per card, and asking for --png that yields no image at all exits non-zero.",
+        ],
     },
     CommandSpec {
         name: "photo-article",
@@ -327,8 +332,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "xhs-package",
         group: Group::Publish,
-        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]",
-        summary: "Build a compliance-checked Xiaohongshu package from a photo archive (local only)",
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b]",
+        summary: "Build a compliance-checked Xiaohongshu package from a photo archive or rendered cards (local only)",
         notes: &[
             "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",
             "Accepts jpg/jpeg/png/webp input and transcodes every image to jpg (the only format the publish side reads). EXIF/GPS is stripped; --fit keep (default) scales within 1080x1440 without padding, fill crops, pad adds a solid matte.",
@@ -336,6 +341,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
             "--copy-file <note.txt> replaces the body paragraph with human-written copy. The title and topic tags still come from --titles/--tags, and the copy still passes the same date/forbidden-word guards (a made-up date is rejected).",
             "checks.json also carries a non-blocking `copy_risk` block (advertising-law wording scan, same engine as preflight): it lists hits and never flips `passed` — photo notes legitimately use superlatives like \"first visit\" or \"best season\", so a hard block would only add noise — while FORBIDDEN off-platform steering stays a hard gate.",
+            "--cards <dir> switches the image source from <archive>/assets to the output of `moonpub cards --png`: it reads manifest.json, keeps the manifest order as the publish order (01 is the cover, nothing is re-sorted) and needs no assets directory. Card packages carry no shutter time, so the date fact source becomes the article body given by --article: a card may restate a date the article already has and never a new one. Pass --article with --cards; without it every date in the copy is rejected.",
+            "The forbidden-word scan is substring matching and cannot tell the product name \"WeChat\" from a sentence steering readers off-platform. When the red package is caused by such a name, the run prints which word hit and how to allow it; --allow-terms waives exactly those words for this package only, records them in compliance.json and per-note checks.json, and refuses to waive privacy or contact terms (phone numbers, coordinates, GPS, place names), which are never a matter of context.",
         ],
     },
     CommandSpec {
@@ -348,6 +355,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Default is DRY RUN (preflight only). --execute really logs in and clicks publish; without it nothing touches Xiaohongshu.",
             "Risk: Xiaohongshu's 2026-03 notice bans scripts replacing human actions. This command automates login, upload and publish; account risk is the operator's own. Use only for your own real content, keep it low-frequency, and never simulate likes/comments/follows.",
             "Separate Chrome profile/cookie from WeChat (~/.config/moonpub/xhs-*). --headed scans the login QR once; --all enforces a >=30s cooldown between notes.",
+            "--temporary-profile isolates only the Chrome user-data-dir: a QR login that succeeds there still writes cookies to xhs-session.json, and session restore is attempted even on a temporary profile, so one scan is not wasted.",
+            "A rejected session reports which of four causes it was (no session file, unreadable file, cookie injection failed, creator SPA not settled in time) instead of one generic 'login unavailable' message; MOONPUB_XHS_RESTORE_WAIT_SECS (default 25) tunes the last one. Read the cause before deleting cookies.",
             "--probe is a READ-ONLY DOM check: log in, open the publish page and report which upload/title/body/publish selectors actually match. It never fills, clicks or publishes. Conflicts with --execute/--note/--all; run it with --headed to scan the QR first.",
             "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks notes that were already published (same title+body+image sizes) and enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
             "--json returns a structured report with plans, receipts, skipped notes and the risk notice.",
