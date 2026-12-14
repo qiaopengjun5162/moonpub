@@ -153,6 +153,32 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       外链/联系方式/坐标命中即检查不通过；日期只标注需人工核实。
 ```
 
+### 抖音合规包（离线）
+
+```
+moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption-file 文案.txt] [--tags a|b] [--max-images N] [--ai]
+                                     本地打包抖音图文：manifest.json 的 publish_action 恒为 none，
+                                     另出 caption.txt / checks.json / README.md 与清洗后的 assets/。
+                                     不登录、不上传、不发布；图片转 jpg 剥掉 EXIF/GPS，视频只复制记 SHA-256。
+                                     图片张数/大小取抖音一手接口口径（≤30 张 / ≤20MB）；
+                                     标题/正文/话题数取第三方发布商口径交集，checks.json 里逐条标注来源。
+                                     外链/联系方式命中即检查不通过；日期只标注需人工核实。
+```
+
+### 抖音浏览器填表（停在发布前）
+
+```
+moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish]
+                                     只接受 checks 通过的 douyin-package/v1 包。
+                                     默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点；
+                                     --execute 用独立 Chrome profile 打开 creator.douyin.com、填好表单后
+                                     **停在发布前**；--confirm-publish（需同时给 --execute）才允许点发布，
+                                     但无平台侧证据时回执绝不宣称已发布。
+                                     草稿类按钮文案硬拦截；遇验证码/频控立即停并保留现场。
+                                     选择器集中在源码常量、来自真机实测记录（2026-10/12），
+                                     需真机校准——首次使用先跑 --probe。
+```
+
 行为说明：
 
 - `xhs-analyze` 是只读命令：只打开笔记管理页、滚动列表、读后台返回的指标，

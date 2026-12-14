@@ -633,6 +633,23 @@ pub enum Command {
         max_images: usize,
         ai_generated: bool,
     },
+    /// 抖音图文合规包：从素材目录生成可人工上传的图文包（离线，不登录不上传不发布）。
+    DouyinPackage {
+        src: PathBuf,
+        out: PathBuf,
+        title: Option<String>,
+        caption_file: Option<String>,
+        tags: Option<String>,
+        max_images: usize,
+        ai_generated: bool,
+    },
+    /// 抖音图文合规包浏览器自动填表：只接受合规包，默认只规划，--execute 打开浏览器填表并停在发布前，--confirm-publish 才允许点发布。
+    DouyinPublish {
+        package: PathBuf,
+        execute: bool,
+        confirm_publish: bool,
+        probe: bool,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -718,6 +735,8 @@ impl Command {
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
                 | Self::KuaishouPackage { .. }
+                | Self::DouyinPackage { .. }
+                | Self::DouyinPublish { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1713,6 +1732,88 @@ fn parse_command(
                 ai_generated,
             }
         }
+        "douyin-package" => {
+            let (src, tokens) = path_and_flags_with_values(
+                rest,
+                "douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+                &[
+                    "--out",
+                    "--title",
+                    "--caption-file",
+                    "--tags",
+                    "--max-images",
+                ],
+            )?;
+            let mut out = None;
+            let mut title = None;
+            let mut caption_file = None;
+            let mut tags = None;
+            let mut max_images = crate::douyin_package::DEFAULT_MAX_IMAGES.to_string();
+            let mut ai_generated = false;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--out" => {
+                        if out.is_some() {
+                            return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
+                        }
+                        out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
+                    }
+                    "--title" => title = Some(flag_value(&mut extra, "--title")?),
+                    "--caption-file" => {
+                        caption_file = Some(flag_value(&mut extra, "--caption-file")?)
+                    }
+                    "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
+                    "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
+                    "--ai" => ai_generated = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            let out = out.ok_or(AppError::MissingValue("douyin-package 需要 --out <dir>"))?;
+            let max_images = max_images
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=30 的整数"))?;
+            Command::DouyinPackage {
+                src,
+                out,
+                title,
+                caption_file,
+                tags,
+                max_images,
+                ai_generated,
+            }
+        }
+        "douyin-publish" => {
+            let (package, tokens) = path_and_flags_with_values(
+                rest,
+                "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe]",
+                &[],
+            )?;
+            let mut execute = false;
+            let mut confirm_publish = false;
+            let mut probe = false;
+            for flag in tokens {
+                match flag.as_str() {
+                    "--execute" => execute = true,
+                    "--confirm-publish" => confirm_publish = true,
+                    "--probe" => probe = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            if confirm_publish && !execute {
+                return Err(AppError::MissingValue(
+                    "--confirm-publish 需要同时给 --execute",
+                ));
+            }
+            Command::DouyinPublish {
+                package,
+                execute,
+                confirm_publish,
+                probe,
+            }
+        }
         "xhs-publish" => {
             let (package, tokens) = path_and_flags_with_values(
                 rest,
@@ -1909,6 +2010,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "photo-article",
     "xhs-package",
     "kuaishou-package",
+    "douyin-package",
+    "douyin-publish",
     "xhs-publish",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.

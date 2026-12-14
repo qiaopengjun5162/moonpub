@@ -10,6 +10,8 @@ pub mod article;
 pub mod bundle;
 pub mod cli;
 pub mod config;
+mod douyin_package;
+mod douyin_publish;
 pub mod draft;
 pub mod error;
 pub mod evidence;
