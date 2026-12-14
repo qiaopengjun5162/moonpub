@@ -369,7 +369,7 @@ moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       Store and analyze platform trend samples
-moonpub bili <search|popular|view|whoami|stat|submit|images> ...
+moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
                                       Read bilibili; submit an archive only with --execute
 ```
 
@@ -477,6 +477,7 @@ moonpub bili login
 moonpub bili search <keyword> [--page <n>]
 moonpub bili popular [--page <n>] [--size <n>]
 moonpub bili view <bvid>
+moonpub bili subtitle <bvid> [--page <n>]
 moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
 moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
@@ -496,7 +497,18 @@ bili behavior notes:
 - `search` / `popular` / `view` are public reads. They never read
   `BILI_COOKIE`, and they sign requests with bilibili's wbi scheme. A
   `v_voucher` response is a failure, never an empty result.
-- `whoami` / `stat` / `submit --execute` / `images --execute` read the credential:
+- `subtitle` prints the platform's own subtitle track as a timestamped Markdown script
+  on stdout, and nothing else — no `risk:` line, so the output can be redirected straight
+  into a file. It needs a session (`bili login`) or `BILI_COOKIE`, because AI subtitles are
+  only generated for signed-in viewers; without one most knowledge videos return an empty
+  track, and the error says whether it is a login problem or the video simply has no
+  subtitles. It never downloads the video and never transcribes audio — `intake video`
+  owns transcription. The subtitle **file** itself is fetched without any cookie (it sits
+  on bilibili's CDN and needs no login), and only `https://` / protocol-relative addresses
+  are accepted. The endpoint chain, segment thresholds and language priority come from
+  `qishuai6/bilibili-summarizer` (MIT, a third-party Chrome extension) — **not** from
+  official documentation, and **not verified against a real account**.
+- `whoami` / `stat` / `subtitle` / `submit --execute` / `images --execute` read the credential:
   `BILI_COOKIE` (`SESSDATA`, `bili_jct`, `DedeUserID`) first, then the session saved by
   `login`. `whoami` names which one it used and prints a redacted summary; it makes no
   request at all when neither exists.
@@ -545,9 +557,13 @@ accept a trailing `moonpub <command> --json` for CLI compatibility. `help` and
 Commands outside this set fall back to `{"output":"..."}` with a leading `--json`.
 
 On failure the exit code is non-zero and the human message goes to stderr.
-Stdout is empty in text mode; with `--json` it carries one `error/v1` object
+The code follows sysexits semantics per failure class — `2` usage error, `65`
+data error, `66` missing input, `69` environment unavailable, `77` permission /
+login state, `78` configuration, everything else `1` — and text mode and
+`--json` mode exit with the same number. Stdout is empty in text mode; with
+`--json` it carries one `error/v1` object
 with `schema_version`, `ok: false`, `command`, `error.code`, `error.message`,
-`error.first_check`, `error.lesson` (optional; omitted when none is registered),
+`error.exit_code`, `error.first_check`, `error.lesson` (optional; omitted when none is registered),
 `cause_chain[]` and `next_step`, which is always an executable `moonpub`
 command (for example `unknown_command` → `moonpub help`, `push_failed` →
 `moonpub wechat-health`). If an upstream report suggests prose instead, it
@@ -561,7 +577,7 @@ A parseable stdout object is not a success signal — always check the exit code
 
 - `moonpub --json help` → `schema_version: "help/v1"`, `moonpub_version`, `global_options[]`, `groups[]`, `commands[]` (the full command registry), `error_codes[]` (the full error/v1 vocabulary)
 - `moonpub help <command> --json` → one command's page from the same registry
-- `moonpub --json help errors` → `schema_version: "help/v1"`, `moonpub_version`, `error_schema_version: "error/v1"`, `error_codes[]`; each entry has `code` / `summary` / `example_next_step`
+- `moonpub --json help errors` → `schema_version: "help/v1"`, `moonpub_version`, `error_schema_version: "error/v1"`, `error_codes[]`; each entry has `code` / `summary` / `example_next_step` / `exit_code`
 - `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `warnings[]`, `next_step`, `next_command`
 - `moonpub workspace --json` → `command`, `schema_version: "workspace/v1"`, `workspace_kind`, `entry_path`, `entry_path_label`, `total_articles`, `stage_counts`, `stages[]`, `capabilities[]`, `next_command`, `next_step`
 - `moonpub workflow-registry --json` → `command`, `schema_version: "workflow-registry/v1"`, `source`, `workflows[]`; each workflow includes `id`, `package`, `status`, `owner`, `safe_start_command`, `next_command`, `user_value`, risk flags, boundary text, evidence status, and docs

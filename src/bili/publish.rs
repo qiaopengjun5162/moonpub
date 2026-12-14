@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::error::AppError;
 
+use super::Risk;
 use super::auth::BiliAccount;
 use super::client::{BiliClient, unwrap_envelope};
 use super::wbi::encode_component;
@@ -162,7 +163,9 @@ pub(crate) fn studio_json(plan: &SubmitPlan, video_key: &str, cover_url: &str) -
 /// 预演输出：把将要发生的事说清楚，并明确「什么都还没发」。
 pub(crate) fn render_plan(plan: &SubmitPlan) -> String {
     let mut out = String::new();
-    out.push_str("risk: mutating: changes platform state (dry-run by default)\n");
+    // risk 文案只有一份：手抄的副本不会跟着 `Risk::label()` 变，而这一行是操作者
+    // 加 `--execute` 之前唯一能看到的提示之一，两份分叉就等于护栏只对一半路径生效。
+    out.push_str(&format!("risk: {}\n", Risk::Mutating.label()));
     out.push_str("DRY RUN — nothing was uploaded, nothing was sent to bilibili.\n\n");
     out.push_str(&format!("video: {}\n", plan.file.display()));
     if let Ok(meta) = std::fs::metadata(&plan.file) {
@@ -375,5 +378,151 @@ mod tests {
         assert_eq!(cover_mime(&[]), None);
         // PNG 签名要 8 字节齐全：半截签名不该被当成 PNG。
         assert_eq!(cover_mime(&[0x89, b'P', b'N', b'G', 0x0D]), None);
+    }
+
+    // ── 真实文件夹具 ────────────────────────────────────────────────────────
+    //
+    // `validate` 会读文件系统（`check_readable`），所以下面这些用例不能只改 plan
+    // 字段：它们要一个真的存在、非空的视频文件，否则会先红在「文件不存在」上，
+    // 而那条错误与待测的判据无关。
+
+    /// 同进程内多次调用时靠计数器区分（`cargo test` 下并发；nextest 下 pid 本就不同）。
+    static TEMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// 建一个真实文件，测试结束自动删。
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, bytes: &[u8]) -> Self {
+            let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "moonpub-publish-{}-{seq}-{name}",
+                std::process::id()
+            ));
+            std::fs::write(&path, bytes).expect("写临时文件");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// 把默认 plan 的 `file` 换成真实文件。
+    fn plan_with_video(video: &Path) -> SubmitPlan {
+        let mut plan = plan();
+        plan.file = video.to_path_buf();
+        plan
+    }
+
+    /// 上限是「超过才拒」，不是「达到就拒」：恰好 80 字符必须通过。
+    ///
+    /// 2026-12-13 变异测试实测 `chars > TITLE_MAX_CHARS` 的 `>=` 存活——现有用例只
+    /// 测了 81 字符被拒，而 `>=` 之后 81 字符照样被拒。
+    ///
+    /// 长度同样写死字面量 80：把常量改小不会生成变异体（`const X: usize = 80` 里没有
+    /// 运算符可换），所以变异测试查不出「上限被改成 40」这种错，只能靠字面量断言。
+    #[test]
+    fn a_title_of_exactly_the_limit_is_accepted() {
+        const BILIBILI_TITLE_LIMIT: usize = 80;
+        assert_eq!(
+            TITLE_MAX_CHARS, BILIBILI_TITLE_LIMIT,
+            "B 站标题上限是 80 个字符"
+        );
+
+        let video = TempFile::new("title-limit.mp4", b"not really a video");
+        let mut plan = plan_with_video(video.path());
+        plan.title = "字".repeat(BILIBILI_TITLE_LIMIT);
+
+        validate(&plan).expect("恰好 80 字符必须通过");
+    }
+
+    /// 封面大小上限同理：恰好等于上限通过，多一个字节就拒。
+    ///
+    /// 输入**必须写死字面量**，不能写 `COVER_MAX_BYTES as usize`：那是拿被测常量去
+    /// 构造输入，常量被改成 `10 * 1024 + 1024`（11264）之后输入也跟着变成 11264，
+    /// 测试照样绿——自指的测试等于没写。2026-12-13 变异测试第一版就是这么写的，
+    /// 于是 `10 * 1024 * 1024` 的两个 `*` 里有三个算子（`36:40` 的 `+` / `/` 与
+    /// `36:33` 的 `+`）**在补了这条测试之后仍然存活**；`36:33` 的 `/` 侥幸被抓住，
+    /// 是因为 `10 / 1024 * 1024` 整数除法下是 0，0 字节先撞上了「空文件」判据，
+    /// 与本条要测的上限无关。
+    ///
+    /// 改成字面量后三条都夹得住：`11264` 与 `10` 会被「恰好 10 MiB 必须通过」抓住，
+    /// `1048586`（比真值大 10）会被「多一个字节必须拒」抓住。同理 `size > COVER_MAX_BYTES`
+    /// 的 `==` / `<` / `>=` 三个算子也要靠这两头夹住——只测「超了被拒」时它们全活。
+    #[test]
+    fn a_cover_at_exactly_the_limit_is_accepted_and_one_byte_more_is_refused() {
+        const TEN_MIB: usize = 10 * 1024 * 1024;
+        assert_eq!(
+            COVER_MAX_BYTES, TEN_MIB as u64,
+            "封面按 base64 内联进表单，上限是 10 MiB"
+        );
+
+        let video = TempFile::new("cover-limit.mp4", b"video");
+        let exact = TempFile::new("cover-exact.jpg", &vec![0xFF; TEN_MIB]);
+        let over = TempFile::new("cover-over.jpg", &vec![0xFF; TEN_MIB + 1]);
+
+        let mut at_limit = plan_with_video(video.path());
+        at_limit.cover = Some(exact.path().to_path_buf());
+        validate(&at_limit).expect("恰好 10 MiB 的封面必须通过");
+
+        let mut too_big = plan_with_video(video.path());
+        too_big.cover = Some(over.path().to_path_buf());
+        let err = validate(&too_big).expect_err("超一个字节必须拒绝");
+        assert!(err.to_string().contains("bytes"), "{err}");
+    }
+
+    /// 目录不是文件：`metadata` 对目录同样成功，只有 `is_file()` 能拦住。
+    ///
+    /// 2026-12-13 变异测试实测 `if !meta.is_file()` 的 `delete !` 存活。
+    #[test]
+    fn a_directory_is_not_accepted_as_the_video() {
+        let dir = std::env::temp_dir().join(format!("moonpub-publish-{}-dir", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let mut plan = plan();
+        plan.file = dir.clone();
+
+        let err = validate(&plan).expect_err("目录必须拒绝");
+        assert!(err.to_string().contains("not a file"), "{err}");
+
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// 空文件等于没传：0 字节的视频传上去只会换回一个看不懂的上游错误。
+    ///
+    /// 2026-12-13 变异测试实测 `meta.len() == 0` 的 `!=` 存活。
+    #[test]
+    fn an_empty_video_file_is_refused() {
+        let video = TempFile::new("empty.mp4", b"");
+        let plan = plan_with_video(video.path());
+
+        let err = validate(&plan).expect_err("空文件必须拒绝");
+        assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    /// 预演输出不给空字段留行：空 tag / 空 desc 不该印成 `tag: `。
+    ///
+    /// 2026-12-13 变异测试实测 `if !plan.tag.trim().is_empty()` 与 desc 那一条的
+    /// `delete !` 都存活——默认 plan 的两个字段都有值，所以只有「空的那一侧」没测。
+    /// 反向断言同样必要：不印可以靠「永远不印」实现，所以有值时必须印出来。
+    #[test]
+    fn blank_tag_and_desc_leave_no_line_in_the_dry_run() {
+        let mut blank = plan();
+        blank.tag = "   ".to_owned();
+        blank.desc = String::new();
+
+        let text = render_plan(&blank);
+        assert!(!text.contains("tag:"), "{text}");
+        assert!(!text.contains("desc:"), "{text}");
+
+        let full = render_plan(&plan());
+        assert!(full.contains("tag: 测试,标签"), "{full}");
+        assert!(full.contains("desc: 简介"), "{full}");
     }
 }

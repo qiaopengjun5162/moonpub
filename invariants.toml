@@ -167,13 +167,16 @@ title = "B 站公开只读（search / popular / view）绝不读 BILI_COOKIE"
 why = "公开接口不需要登录态，把 SESSDATA 顺手发过去只是把账号凭据扩散到一个不该拿到它的域。守卫钉死 `account_for(risk)` 的结构：风险级别不要求登录时直接返回 None，不靠每个调用点自觉。"
 
 [[invariant]]
-also = ["src/bili/publish.rs::dry_run_output_says_nothing_was_sent"]
+also = [
+  "src/bili/cli.rs::the_execute_guard_only_runs_when_both_halves_agree",
+  "src/bili/publish.rs::dry_run_output_says_nothing_was_sent",
+]
 gate = "test"
 guard = "src/bili/cli.rs::submit_is_dry_run_unless_execute_is_passed"
 id = 19
 kind = "auto"
 title = "B 站投稿默认预演：只有显式 --execute 才真的上传和提交"
-why = "投稿是本模块唯一会改变平台状态的能力，而 B 站 Web 接口不是官方开放平台、账号风险由调用方承担。预演与执行写成两个函数而不是一个带开关的函数，是为了让「忘记加开关」在结构上不成立；输出里也必须明说「什么都没发」。"
+why = "投稿是本模块唯一会改变平台状态的能力，而 B 站 Web 接口不是官方开放平台、账号风险由调用方承担。预演与执行写成两个函数而不是一个带开关的函数，是为了让「忘记加开关」在结构上不成立；输出里也必须明说「什么都没发」。2026-12-13 变异测试补上第二道：guard 那条只断言**解析出来的** `plan.execute` 值，护栏自己怎么判（`is_dry_run`）此前没有任何测试——实测 `&&`→`||` 与 `!execute`→`execute` 两个变异体都存活，前者让 `--execute` 静默失效（永远预演，人以为发出去了其实没有），后者让不带开关的预演变成真上传，两个方向现在都被 `the_execute_guard_only_runs_when_both_halves_agree` 钉住。"
 
 [[invariant]]
 gate = "test"
@@ -192,12 +195,15 @@ title = "B 站 Cookie 的 Debug 输出必须脱敏，不能带出 SESSDATA / bil
 why = "BILI_COOKIE 就是登录态本身；一个 `{:?}` 就能把它写进日志、报错文本或 issue。`BiliAccount` 手写 Debug，只暴露字段存在性与掩码后的长度。边界：本表证明不了 「所有输出路径都脱敏」，那靠写路径只用 `redacted()`、错误信息去 query 的实现纪律。"
 
 [[invariant]]
+also = [
+  "src/bili/client.rs::a_fingerprint_needs_both_buvids_and_neither_may_be_empty",
+]
 gate = "test"
 guard = "src/bili/client.rs::public_read_carries_the_fingerprint_but_never_a_login_cookie"
 id = 22
 kind = "auto"
 title = "B 站公开只读只带风控指纹（buvid3/buvid4），绝不混入登录 Cookie"
-why = "指纹是 spi 发的、不代表任何身份；SESSDATA 才是凭据。两者混进同一个 Cookie 头之后，就再也说不清「这个请求为什么能读到私有数据」。2026-12-12 加指纹是为了降低风控概率（Iseenope 的一手做法），不是补一个已证实的故障——不带指纹的只读请求当时实测就能跑通。"
+why = "指纹是 spi 发的、不代表任何身份；SESSDATA 才是凭据。两者混进同一个 Cookie 头之后，就再也说不清「这个请求为什么能读到私有数据」。2026-12-12 加指纹是为了降低风控概率（Iseenope 的一手做法），不是补一个已证实的故障——不带指纹的只读请求当时实测就能跑通。2026-12-13 变异测试补上第二道：指纹的判据（两个 buvid 都必须非空）此前只能靠真的发一轮请求才跑得到，实测「守卫改成 `true`」与「`&&` 改成 `||`」两个变异体存活——空 buvid 拼进 Cookie 头之后请求照样发得出去，上游把它当成一次**没有**指纹的请求，于是「指纹没取到」被伪装成「指纹没用上」，而这两件事的处置完全不同（前者等一等，后者该去查为什么被风控）。判据已抽成纯函数 `fingerprint_from`，由 also 里那条表驱动测试钉住。"
 
 [[invariant]]
 gate = "test"
@@ -353,6 +359,150 @@ id = 36
 kind = "auto"
 title = "radar scrape 的 playwright 会话必须关闭，回退轨迹必须能审计"
 why = "`try_playwright_cli` 旧实现在 `snapshot` 启动失败时用 `?` 早退，`close` 那一行根本执行不到——而 `playwright-cli` 用的是**持久会话**，不靠进程退出回收，于是每次失败泄漏一个开着的 headless 浏览器。改成「只要 open 成功就无条件 close」，反向也钉住：open 没成功就不该发 close。轨迹那条借鉴 Agent-Reach（MIT）`runtime/dispatch.py` 的 `attempts`（「so the fallback is auditable」）与 `_pick_error`（「a real error beats 'not installed'」）：旧实现把 playwright 的失败整个塌成 `None`，用户只看得到 curl 的结果，无从知道页面来自哪个后端、另一个为什么没用上。边界：超时与管道死锁那两条守卫（`a_hung_command_is_killed_at_the_deadline` / `a_chatty_command_does_not_deadlock_on_a_full_pipe`）是 `#[cfg(unix)]`，本表按规则不登记条件编译的符号，所以它们**不在** also 里；playwright 回退在真实环境下的行为本轮也没有实测（需要 `playwright-cli` 在 PATH 里），守卫用的是注入的假执行器。"
+
+[[invariant]]
+also = [
+  "src/bili/subtitle.rs::subtitle_urls_must_be_https_or_loopback",
+  "src/bili/subtitle.rs::server_text_cannot_forge_a_heading_in_the_script",
+  "src/bili/subtitle.rs::a_line_without_a_start_time_is_dropped_and_counted",
+  "src/bili/subtitle.rs::an_empty_subtitle_file_is_an_error_not_an_empty_script",
+]
+gate = "test"
+guard = "src/bili/subtitle.rs::a_video_with_subtitles_becomes_a_timestamped_markdown_script"
+id = 37
+kind = "auto"
+title = "字幕文件请求不带凭据，字幕文稿的 stdout 不插诊断行"
+why = "`bili subtitle` 的凭据方向与 moonpub 其它 B 站链路相反：播放器请求要带登录态（AI 字幕只对已登录的观众生成），而字幕**文件**躺在 B 站 CDN 上、不需要登录态，所以它必须走 `BiliClient::get_url_anonymous`——把 `SESSDATA` 发给一个只需要公开内容的域，等于把凭据交给不该拿到它的域（和 upos 只带 `X-Upos-Auth` 同一条纪律，方向相反）。服务端给的字幕地址是不可信输入，只收 `https://` / 协议相对的 `//` / loopback 明文：`file://` 会让本模块去读本机文件，明文 `http://` 会把请求摊在链路上。输出侧同样钉住：文稿是产物，stdout 上不印 `risk:` 行（它会被复制进笔记、喂给别的命令或直接重定向成文件），服务端文本里的换行必须折成一行，否则一个 `\\n## ` 就能凭空造出一个二级标题。边界一：守卫打的是**本地 mock**，端点链路的一手来源是 `qishuai6/bilibili-summarizer`（MIT，第三方 Chrome 扩展）而非官方文档，本表证明不了它在真实账号上可用；边界二：文稿里「没字幕」时区分「没登录」与「这个视频本来就没有」靠的是一次额外的 `nav` 查询，登录态查不到时两句都不下结论——那一条由 `no_subtitle_says_whether_it_is_a_login_problem` 守，登记为 id 38。"
+
+[[invariant]]
+also = [
+  "src/bili/subtitle.rs::an_unknown_login_state_claims_neither_reason",
+  "src/bili/subtitle.rs::segments_split_on_the_exact_boundary_and_never_on_the_sum",
+  "src/bili/subtitle.rs::the_source_url_only_carries_a_page_number_when_it_is_not_the_first",
+  "src/bili/subtitle.rs::a_script_without_dropped_lines_says_nothing_about_them",
+]
+gate = "test"
+guard = "src/bili/subtitle.rs::no_subtitle_says_whether_it_is_a_login_problem"
+id = 38
+kind = "auto"
+title = "没字幕时只说查得到的事；分段边界与来源链接都有测试钉住"
+why = "「没登录」和「这个视频本来就没有」是两件事，处置完全不同：前者跑 `moonpub bili login` 就好，后者再登录也没用。登录态查不到时**两句都不下结论**——说「没登录」会让人跑一次没用的登录，说「没有字幕」会让人放弃一条其实有字幕的视频，猜错了比不说更贵。变异测试管不到这个分支：`Err(_) =>` 这种模式 arm 不生成变异体，整个 `no_subtitle` 只有一个 `Default::default()` 替换（而 `AppError` 没有 `Default`，编译不过，记成 unviable），所以只能靠 `an_unknown_login_state_claims_neither_reason` 看着它。另外三条是 2026-12-13 变异测试抓出来的真缺口：分段的时长判据是「超过」而不是「到达」（上限整不算越界），时长差不能写成「起点 + 终点」（一段从第 100 秒开始的字幕会每行都被判越界），`dropped` 为 0 时不能输出「0 行字幕缺少起始时间」，来源链接只有非第 1 P 才带 `?p=`。边界：这些都是纯函数与本地 mock，不涉及真实 B 站响应形状。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/cli.rs::a_blank_cookie_is_not_a_configured_credential"
+id = 39
+kind = "auto"
+title = "没配 B 站凭据时 whoami 一个请求都不发；空白 BILI_COOKIE 不算配置"
+why = "`whoami` 的第一段判据（环境变量有没有、saved session 有没有）决定它发不发请求。两个来源都没有时发出去的只会是一次必然失败的调用，而那句失败原因（「账号未登录」）会被读成「这个账号有问题」——其实是没配。空白串不算凭据：`export BILI_COOKIE=' '` 之后该说「没配置」，而不是拿一个空 cookie 去请求上游再换回一句读不懂的错。2026-12-13 变异测试实测这四个算子（三个 `delete !` 与一个 `&&`→`||`）全部存活，于是把两段判据抽成纯函数 `env_cookie_is_usable` / `has_no_credentials` 并用四个组合的表驱动测试钉住。边界：守卫管的是**判据**，不是 `run_whoami` 本身——它后半段的 `BiliAccount::resolve()` + `is_logged_in()` 需要真实凭据才能跑，那段执行层在 `.cargo/mutants.toml` 里按「单测不可达」排除（见那条注释）。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/client.rs::only_the_two_known_risk_codes_trigger_a_retry"
+id = 40
+kind = "auto"
+title = "B 站只读 GET 的重试只认 -352 / -403 两个风控码（白名单，不是黑名单）"
+why = "只读 GET 撞风控码时「换指纹 + 刷口令」重试一次是划算的，但触发条件必须是白名单：对任意错误码都重试，会把「参数错了」「没登录」也重发一遍，而重试的唯一理由是「这个码说的是风控、换指纹可能就好」。2026-12-13 变异测试实测这条判据有缺口：`RISK_CODES` 少一个元素、或把负号删掉（`-403` 变 `403`）之后没有任何测试会红——`-403` 那条变异体直接存活，因为判据藏在 `signed_get_referring` 里，只能靠真的发一轮请求才跑得到。修法是抽成纯函数 `is_risk_code` 并用表驱动测试把两个码与它们的正数写法、`-412` / `-101` / `0` / `1` 一起钉住。边界：本条只管「哪些码触发重试」；「只重试一次」由 `risk_code_retry_happens_only_once` / `voucher_retry_happens_only_once` 管，写通道一个重试都不许由 id 23 管。"
+
+[[invariant]]
+gate = "test"
+guard = "src/bili/auth.rs::the_source_label_names_where_the_credential_came_from"
+id = 41
+kind = "auto"
+title = "凭据来源必须能被看见：whoami 的 source 行不许是空串或占位串"
+why = "写路径（`bili images --execute`）会把内容发到平台上，所以「用哪个账号发」必须是人能事先看见的事实，不能是解析顺序的副产物；`whoami` 把它印成 `source: …`，取值来自 `CredentialSource::label()`。2026-12-13 变异测试实测这个函数的两个「整个函数体换成常量返回」（空串与 `xyzzy`）都存活：它的唯一调用方是 `cli.rs::run_whoami`，而那条路径要真实凭据、单测跑不到；而 `pick` 的四条测试断言的是 `source == CredentialSource::Env` 这个**枚举值**，没有任何一条断言它被渲染成什么。枚举对了、印给人看的字没了，同样是信息丢失——`source:` 后面空白，操作者无从确认「换个账号试一次」到底换没换成。边界：本条只管「两个来源的文案必须非空且互不相同」，管不了 `whoami` 真的把它印出来（那段执行层与 client.rs 的写通道同属单测不可达）。"
+
+[[invariant]]
+also = [
+  "src/bili/publish.rs::a_title_of_exactly_the_limit_is_accepted",
+  "src/bili/publish.rs::a_directory_is_not_accepted_as_the_video",
+  "src/bili/publish.rs::an_empty_video_file_is_refused",
+  "src/bili/publish.rs::blank_tag_and_desc_leave_no_line_in_the_dry_run",
+]
+gate = "test"
+guard = "src/bili/publish.rs::a_cover_at_exactly_the_limit_is_accepted_and_one_byte_more_is_refused"
+id = 42
+kind = "auto"
+title = "B 站投稿的上限是「超过才拒」，且上限数值本身必须有测试钉住"
+why = "稿件是本模块唯一会改变平台状态的能力，所以 `validate` 的每一条判据都要在预演阶段就报出来——操作者先加 `--execute` 撞一次墙再回头改参数时，文件已经传上去了。2026-12-13 变异测试实测这个文件 30 个变异体里存活 15 个，全是「没有测试走到那里」：封面 10 MiB 上限的常量（`10 * 1024 * 1024` 的两个 `*`）、上限判据 `>` 的 `==` / `<` / `>=`、标题 80 字符上限的 `>=`、`check_readable` 的 `!meta.is_file()` 与 `meta.len() == 0`、`render_plan` 里空 tag / desc 不留行的两个 `!`。补 5 条测试时我第一版**拿被测常量去构造输入**（`vec![0xFF; COVER_MAX_BYTES as usize]`），结果那三个 `*` 变异体在补完测试之后**依然存活**——常量被改成 11264，输入也跟着变成 11264；改成字面量后 27 个变异体全部被抓住。边界：本条只管**预演阶段的校验与输出**，管不了 `upload_cover` / `submit` 这两个真正发请求的函数（它们要真实凭据与网络，按「单测不可达」而非「等价变异」登记在 `.cargo/mutants.toml`，复核办法写在那边）；另外「上限被改成更小的数」不生成变异体（常量里没有运算符可换），只能靠 `assert_eq!(COVER_MAX_BYTES, …)` / `assert_eq!(TITLE_MAX_CHARS, 80)` 这两条字面量断言看着。"
+
+[[invariant]]
+also = [
+  "src/bili/upload.rs::chunk_size_is_the_value_preupload_returned",
+  "src/bili/upload.rs::a_finish_that_does_not_confirm_is_refused",
+]
+gate = "test"
+guard = "src/bili/upload.rs::upload_sends_every_chunk_and_returns_the_object_key"
+id = 43
+kind = "auto"
+title = "B 站分片上传必须覆盖整个文件并等到收尾确认，且 Cookie 一个字节都不发给 upos"
+why = "upos 是 CDN、不是创作中心：`SESSDATA` 交给它等于把账号凭据扩散到一个不该拿到它的域，所以写通道在 `BiliClient` 上就是分开的（`upos_post` / `upos_put` 只带 `X-Upos-Auth`）。另外两条纪律都发生在**请求之间**：分片必须正好覆盖整个文件（多一个空片收尾会拿到不连续的 parts），收尾必须回 `OK == 1`（否则就是没传完，不能当成功）。2026-12-13 变异测试实测 `src/bili/upload.rs` 28 个变异体里存活 5 个：`chunk_size()` 的两个常量返回（唯一调用方在 `upload()` 里，而那条路径此前一个测试都没有）、`upload` 的两个整函数替换、以及 `if ok != 1` 换成 `==`（两头都反了）。修法**不是**把它们写进 `exclude_re`——`object_url()` 对 `http://` 开头的 endpoint 原样保留协议，把 endpoint 指向本地 mock 就能跑通整条链路，所以本轮补的是两条端到端测试：成功路径断言返回值是对象 key、PUT 恰好 3 片、首末片 query、收尾回传全部 parts、**每个请求都不带 Cookie**；失败路径让收尾回 `{\"OK\":0}`。边界：本条只管「已经拿到 Bucket 之后」的上传链路，`preupload`（要 Cookie 的那一步）仍只有 `Bucket::from_json` 的纯函数测试；端到端夹具是本地 mock，不是真实 upos 响应形状；`chunk_size` / `biz_id` / `auth` 三个字段的真值来自 mock，不验证真实 preupload 会不会给 0。"
+
+[[invariant]]
+also = [
+  "src/bili/wbi.rs::non_ascii_keys_refuse_to_sign",
+  "src/bili/wbi.rs::short_keys_refuse_to_sign",
+]
+gate = "test"
+guard = "src/bili/wbi.rs::one_non_ascii_key_is_enough_to_refuse"
+id = 44
+kind = "auto"
+title = "wbi 口令只要有一个不是 ASCII 就必须拒签，且只有 ASCII 判据能拦它"
+why = "口令非 ASCII 时重排表按字节取位、「第 N 个字符」与上游的字节下标对不上，签出来 的 `w_rid` 服务端算不出来，而报错只是 `v_voucher`——调用方看到的是「成功但没有 数据」，这是 wbi 最难查的失败形状，所以宁可拒签让调用方重拉 `nav`。2026-12-13 变异测试实测 `src/bili/wbi.rs` 27 个变异体里存活 1 个：`if !img.is_ascii() || !sub.is_ascii()` 的 `||` 换成 `&&`。根因不是「判据没跑到」而是**夹具把两个字段都取成了最坏值**：既有 `non_ascii_keys_refuse_to_sign` 两个口令都非 ASCII，`||` 换 `&&` 之后照样被拒，断言照绿。修法是补 `one_non_ascii_key_is_enough_to_refuse`：img / sub 各坏一次的两种组合，长度刻意凑到 128 字节 ≥ 64，确保拦住它们的**只可能**是 ASCII 判据而不是长度判据（否则一个变异体红了也说不清是被谁拦下的）。边界：本条只管「口令形状不对就拒签」，管不了 `MIXIN_KEY_ENC_TAB` 本身过期——那 64 个下标 cargo-mutants **不生成变异体**（不对数组元素变异），只能靠 `mixin_key_matches_the_documented_derivation` 与 `signature_matches_the_documented_vector` 这两条官方向量测试钉住；一旦上游换了表，全部请求会开始回 `v_voucher`，先怀疑那里。"
+
+[[invariant]]
+also = [
+  "src/bili/image_post.rs::an_empty_image_url_is_refused_before_posting",
+  "src/bili/image_post.rs::posted_output_falls_back_to_the_numeric_id",
+  "src/bili/image_post.rs::posted_output_omits_the_url_when_the_id_is_empty",
+  "src/bili/image_post.rs::validate_accepts_the_jpeg_spelling",
+]
+gate = "test"
+guard = "src/bili/image_post.rs::run_refuses_an_invalid_plan_before_sending_anything"
+id = 45
+kind = "auto"
+title = "图文动态的执行入口必须自带校验，且校验没过之前一个请求都不发"
+why = "上传一步就把字节写进了 B 站 CDN、发布一步就产生一条真动态，两个都是不可回滚的写操作，所以「谁调用 `run`」不该决定「有没有校验」——`cli.rs` 校验过一遍不够，执行入口自己也要校验，否则任何绕开 `cli.rs` 的调用路径都会把未校验的图推上去。2026-12-13 变异测试第一轮就是全绿的（25 个变异体 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异），但这条判据**没有任何变异体对应它**：cargo-mutants 不为「删掉一条语句」生成变异体。手动把 `validate(plan)?;` 整条删掉重跑，21 条测试全绿——也就是这条红线此前零覆盖。补 `run_refuses_an_invalid_plan_before_sending_anything`（夹具用「正文空白 + 一张真图」而不是「0 张图」，因为 0 张图时无论如何都传不了图，测不出「先传图再发现参数不对」），回注后该测试红。边界：本条只管「执行入口自带校验」，管不了 `cli.rs` 那条路径自己漏校验；另有一个已知但**本轮未改**的行为——响应里 `dyn_id_str` 为空串时会挡住数字 `dyn_id` 回退（当前输出 `(not returned)`）；同族的四条判据（空 `image_url` 拒发、空 id 不拼坏 URL、数字 id 回退、`jpeg` 拼写）同样没有变异体，靠 `also` 里那四条看着。"
+
+[[invariant]]
+also = [
+  "src/bili/md5.rs::rfc1321_test_suites_match",
+  "src/bili/md5.rs::utf8_input_is_hashed_bytewise",
+]
+gate = "test"
+guard = "src/bili/md5.rs::padding_boundaries_do_not_shift_the_digest"
+id = 46
+kind = "auto"
+title = "MD5 的填充分支必须钉住摘要值：只断言格式等于对填充错误零覆盖"
+why = "wbi 签名的 `w_rid` 只能是 MD5，本模块存在的唯一理由是协议要求（MD5 已被攻破，不得当通用哈希用）。填充分支「补完 0x80 还要补多少个 0」写错时，函数不 panic、不报错，只是摘要算错——表现为请求回 `v_voucher`，调用方看到的是「成功但没有数据」，这是本模块最难查的失败形状。2026-12-13 变异测试第一轮 57 个变异体 → 54 抓住 / 2 存活 / 1 超时：两条存活是 F / G 两个函数的 `|→^`（等价变异，已证明并登记进 `.cargo/mutants.toml`），超时是 `%→+`（变异后填充循环恒真、永不返回并持续吃内存，既不是等价变异也不是单测不可达，已单独登记）。**而真正的缺口不在变异体里**：手动注入一个只影响长度 ≡ 55 (mod 64) 的填充错误后 4 条测试全绿——因为 `padding_boundaries_do_not_shift_the_digest` 原先只断言「32 个十六进制字符」，而 RFC 官方向量的输入长度是 0 / 1 / 3 / 14 / 26 / 62 / 80，没有一个 ≡ 55 (mod 64)，偏偏 55 与 119 正是这条要守的边界。修法是七个边界长度各钉一个摘要值、`utf8_input_is_hashed_bytewise` 也钉摘要值；期望值取自 `md5 -q` 与 `openssl md5` 两个独立实现（八条互相比对一致后才写入），回注该填充错误后 `len 55` 处变红。边界：本条只管填充分支与字节口径，管不了 `SHIFTS` / `K` 两张常量表被改——cargo-mutants **不生成数组元素的变异体**，那两张表只能靠 `rfc1321_test_suites_match` 的官方向量与本条的钉值间接看着；一旦全部请求开始回 `v_voucher`，先怀疑那两张表与上游的 `MIXIN_KEY_ENC_TAB`。"
+
+[[invariant]]
+also = [
+  "src/bili/login.rs::cookies_from_other_domains_never_reach_the_header",
+  "src/bili/login.rs::domains_tolerate_both_dots_and_any_case",
+  "src/bili/login.rs::profile_and_session_paths_hang_off_home",
+  "src/bili/login.rs::session_file_is_read_from_the_given_path",
+  "src/bili/login.rs::session_json_must_parse_and_carry_all_three_fields",
+  "src/bili/login.rs::wait_secs_fall_back_unless_a_positive_number_is_given",
+]
+gate = "test"
+guard = "src/bili/login.rs::write_private_keeps_the_file_owner_only"
+id = 47
+kind = "auto"
+title = "B 站登录态的两条外泄路径都必须堵住：落盘权限 0600、别的域的 cookie 进不了 Cookie 头"
+why = "session 文件里是整条登录态（`SESSDATA` + `bili_jct` + `DedeUserID`），落到默认的 0644 等于把账号凭据交给同机的其它用户；`set_permissions` 失败也算失败——写进去了却没收紧权限，比不写更糟。另一条在进文件之前：`is_bili_domain` 必须按**域边界**匹配而不是 `contains`，否则 `bilibili.com.evil.example` 下的 cookie 会被当成登录态存下来，等于拿别人的账号发内容。2026-12-13 变异测试第一轮 34 个变异体 → 7 抓住 / 25 存活 / 0 超时 / 2 无法变异；19 个存活落在可测函数上，根因不是判据写错，而是测试只 import 了 `header_from_pairs` 与 `is_bili_domain` 两个纯函数、其余 8 个函数零调用。三条盲区注入（`trim_matches`→`trim_start_matches`、删 `to_ascii_lowercase()`、删整条 `set_permissions`）后 5 条测试全绿——cargo-mutants 不为方法调用替换生成变异体，所以第一轮根本报不出来。修法是把判据从胶水里抽成四个纯函数（`parse_wait_secs` / `profile_dir_under` / `session_file_under` / `session_header_from_path`，环境层与浏览器层只留转发；理由是约束不是偏好：测试里改 `HOME` / 环境变量会污染同进程其它测试，edition 2024 下 `env::set_var` 还是 `unsafe`）并补 7 条测试，回注 A / B / C / D 各 1 条红且各由为它写的那条测试抓住。边界：本条只管「落盘权限」与「域过滤」两条，管不了浏览器层——`login` / `login_async` 的 6 个变异体要真拉 Chrome 才能测（AGENTS.md：不要用单测假装覆盖）；`login_async` 的超时判定 / 轮询间隔 / `mid` 报出仍无单测；`header_from_pairs` 同名取最后一个的语义既没文档也没钉住；0600 那一条断言仍只在 unix 下跑（`#[cfg(unix)]` 已从 `fn` 上方移进函数体、只包住那一条断言：整个守卫被条件编译掉时 `check-invariants` 会判成「永不运行」，而内容与「写失败必须报错」两条在哪个平台都该有人管）；本轮没有真实 B 站登录验证。"
+
+[[invariant]]
+also = [
+  "src/bili/mod.rs::only_write_risks_mutate_and_require_login",
+  "src/bili/mod.rs::write_risks_advertise_dry_run",
+]
+gate = "test"
+guard = "src/bili/mod.rs::risk_labels_are_never_copied_into_the_submodules"
+id = 48
+kind = "auto"
+title = "risk 文案只有一份：子模块不许手抄 label 字面量，且文案必须双向诚实"
+why = "`risk:` 行是操作者在加 `--execute` 之前唯一能看到的提示之一，而 `Risk::label()` 的注释写明「写进每条输出的 `risk:` 行，别另抄一份」——手抄的副本不会跟着 `label()` 变，两份分叉就等于护栏只对一半路径生效。2026-12-13 变异测试第一轮是全绿的（mod.rs 6 个变异体 → 6 抓住 / 0 存活 / 0 超时 / 0 无法变异），但 6 个全是整函数替换，`matches!` 里的 `|` 与四个 label 字面量都不生成变异体；逐条注入 8 条判据后**三条逃过全部 200 条 bili 测试**：给 `Session` 文案加 dry-run、给 `PublicRead` 文案加 opens a browser（只钉了「必须说什么」没钉「不得说什么」），以及 `src/bili/publish.rs` 的 `render_plan` 里那份手抄的 `mutating: changes platform state (dry-run by default)`——去掉它的 `(dry-run by default)` 全部测试仍然绿。修法：publish.rs 改用 `Risk::Mutating.label()`（输出逐字节不变）、`write_risks_advertise_dry_run` 改成双向对称的表驱动断言、新增扫源码的守卫（并自带「至少扫到 10 个文件」的断言，目录读空了就等于没守卫），回注这三条各 1 条红且归属正确。边界：扫描守卫只抓**字面量全文**手抄，改写或只抄一半的副本它看不到；`label()` 的具体措辞没人钉，只有 `dry-run` / `browser` 两个关键词被钉；`Risk` 分级与 `cli.rs` 的 `risk_of` 映射是两份数据，本条只管枚举语义与文案唯一性，不保证每条子命令都映射到正确的 `Risk`（那靠 `cli.rs` 的 `risk_levels_match_the_subcommands`，实测 I1 / I2 由它抓住）；`publish.rs` 的 3 个整函数替换仍在 `.cargo/mutants.toml`（单测不可达），本轮未动；本轮没有真实 B 站发布验证。"
 
 [[invariant]]
 also = [

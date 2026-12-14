@@ -307,7 +307,7 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape> ...
                                       存储并分析平台热点样本
-moonpub bili <search|popular|view|whoami|stat|submit|images> ...
+moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
                                       读取 B 站；只有 --execute 才真的投稿
 ```
 
@@ -399,6 +399,7 @@ moonpub bili login
 moonpub bili search <keyword> [--page <n>]
 moonpub bili popular [--page <n>] [--size <n>]
 moonpub bili view <bvid>
+moonpub bili subtitle <bvid> [--page <n>]
 moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
 moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
@@ -414,7 +415,15 @@ bili 行为说明：
   默认最多等 120 秒，`MOONPUB_BILI_LOGIN_TIMEOUT_SECS` 可调长。它不需要已有登录态，也不改平台上任何内容。
 - `search` / `popular` / `view` 是公开只读：**不读** `BILI_COOKIE`，请求用 B 站的
   wbi 方案签名。响应里出现 `v_voucher` 按失败处理，绝不当成空结果。
-- `whoami` / `stat` / `submit --execute` / `images --execute` 才读凭据：先看 `BILI_COOKIE`
+- `subtitle` 把平台**已有**的字幕轨变成带时间戳的 Markdown 文稿打到 stdout，且**只有文稿**：
+  不印 `risk:` 行，所以可以直接重定向成文件。它需要登录态（`bili login`）或 `BILI_COOKIE`
+  ——AI 字幕只对已登录的观众生成，不带登录态时多数知识类视频会回一个空字幕轨，报错会分清
+  是「没登录」还是「这个视频本来就没有」。它**不下载视频、不转写音频**：转写是 `intake video`
+  的活。字幕**文件**本身不带任何 Cookie 下载（它在 B 站 CDN 上、不需要登录态），地址只收
+  `https://` 与协议相对的 `//`。端点链路、分段阈值与语言优先级来自
+  `qishuai6/bilibili-summarizer`（MIT，第三方 Chrome 扩展）——**不是官方文档**，也
+  **没有在真实账号上验证过**。
+- `whoami` / `stat` / `subtitle` / `submit --execute` / `images --execute` 才读凭据：先看 `BILI_COOKIE`
   （`SESSDATA`、`bili_jct`、`DedeUserID`），没设才回落到 `login` 存下的登录态。`whoami` 会写明
   凭据来自哪一条，并输出脱敏摘要；两边都没有时零请求。
 - `BILI_COOKIE` 设了但解析不了时**不会**静默改用登录态：写命令会把内容发到平台上，
@@ -452,9 +461,12 @@ moonpub release-check [--strict]      汇总 release gate 状态
 同样支持后置形式（`version` 走 `{"output":"..."}` 包装）。不在集合里的命令用前置
 `--json` 时仍退回 `{"output":"..."}` 包装。
 
-失败时退出码非零、人类可读错误文本在 stderr。纯文本模式 stdout 为空；带 `--json`
+失败时退出码非零、人类可读错误文本在 stderr。退出码不只是「非零」：它按失败类别取
+sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环境不可用、`77` 权限 /
+登录态、`78` 配置，其余 `1`——纯文本模式与 `--json` 模式给同一个数。纯文本模式 stdout
+为空；带 `--json`
 时 stdout 输出**一个** `error/v1` 对象：`schema_version`、`ok: false`、`command`、
-`error.code`、`error.message`、`error.first_check`、`error.lesson`（可选，无登记则省略）、
+`error.code`、`error.message`、`error.exit_code`、`error.first_check`、`error.lesson`（可选，无登记则省略）、
 `cause_chain[]` 和 `next_step`
 （例如 `unknown_command` → `moonpub help`，`push_failed` → `moonpub wechat-health`）。
 `next_step` **永远是可执行的 `moonpub` 命令**：上游报告若给的是散文，就回落到该
@@ -466,7 +478,7 @@ moonpub release-check [--strict]      汇总 release gate 状态
 
 - `moonpub --json help` → `schema_version: "help/v1"`、`moonpub_version`、`global_options[]`、`groups[]`、`commands[]`（完整命令注册表）、`error_codes[]`（完整 error/v1 错误码表）
 - `moonpub help <command> --json` → 同一注册表里的单命令页
-- `moonpub --json help errors` → `schema_version: "help/v1"`、`moonpub_version`、`error_schema_version: "error/v1"`、`error_codes[]`；每项含 `code` / `summary` / `example_next_step`
+- `moonpub --json help errors` → `schema_version: "help/v1"`、`moonpub_version` 、`error_schema_version: "error/v1"`、`error_codes[]`；每项含 `code` / `summary` / `example_next_step` / `exit_code`
 - `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`warnings[]`、`next_step`、`next_command`
 - `moonpub workspace --json` → `command`、`schema_version: "workspace/v1"`、`workspace_kind`、`entry_path`、`entry_path_label`、`total_articles`、`stage_counts`、`stages[]`、`capabilities[]`、`next_command`、`next_step`
 - `moonpub workflow-registry --json` → `command`、`schema_version: "workflow-registry/v1"`、`source`、`workflows[]`；每条含 `id`、`package`、`status`、`owner`、`safe_start_command`、`next_command`、`user_value`、风险标记、生产边界、证据状态和文档入口

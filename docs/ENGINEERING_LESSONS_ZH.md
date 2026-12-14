@@ -2386,6 +2386,174 @@ docker run --rm -v <样本目录>:/src ghcr.io/gitleaks/gitleaks:latest \
 
 **可迁移的部分：** 「首选 + 备选」的结构里，三个东西最容易丢：**已产生的副作用**（开了就得关，不靠早退后的进程回收）、**时限**（子进程的每一个调用都要有，不能只给备选后端加）、**失败轨迹**（每个后端为什么没用上，要能逐条摆出来）。还有一个容易忽略的反向约束：回退失败时**不要顺手统一错误变体**——错误码与 `next_step` 是对外协议，把「curl 不在 PATH」包成「推送失败」会把用户送到一个不相干的诊断命令。
 
+## 2026-12-13 我以为的缺口一半已经存在：先读「本模块不做什么」再动手
+
+**现象：** 推文推荐一个「把 B 站视频变成 AI 学习笔记」的 Chrome 扩展，我读完 README 就准备造「视频 → 逐字稿」。全仓 `grep 字幕` 零命中，看起来是整块空白。真正动手前读 `src/intake_video.rs` 才发现 moonpub 已经有 `intake video <url> [--vault <dir>] [--draft]`：它调外部 `vkh` 的 `vkh check <url> --json`，只在 vault 已处理过时复用逐字稿；新来源返回 `AppError::VideoSource`（退出码 1），而文件头的契约明写「这里不会凭空生成素材，也不会为了生成草稿重新转写一遍」。也就是说「视频 → 逐字稿」不是缺口，而是**有意不做**的事。
+
+**根因：** 我用「有没有同名功能」判断缺口，而正确的判据是「现有契约把什么划在门外」。`intake video` 的门外是「新来源」——vkh 说没归档时 moonpub 什么都做不了；而此时平台字幕可能已经存在、根本不需要转写。真正的缺口在门外那一侧，不在门里。
+
+**修复：** 新增 `moonpub bili subtitle <bvid> [--page <n>]`（`src/bili/subtitle.rs`）：把平台**已有**的字幕变成带时间戳的 Markdown 文稿，不下载视频、不转写音频、不调大模型。落在 `Risk::PrivateRead`（AI 字幕要登录后才生成），字幕**文件**走不带任何 Cookie 的 `BiliClient::get_url_anonymous`，stdout 不印 `risk:` 行。参考实现里的 AI 总结（三档长度、流式、prompt）不移植：moonpub 已有 `write` / `expand` / `polish`，把不可验证的生成内容塞进一条只读命令会模糊「素材 / 成品」的边界。
+
+**防复发：** 开工前先读目标模块文件头与契约里「不做什么」那几句，再决定缺口在哪；`grep` 只能证明「没有这个词」，证明不了「没有这件事」。另外两条这次也各钉了一次：分段判据在**追加之后**才检查，所以越界那一行算进前一段——我按「越界就切」写断言，第一次跑就红在断言上而不是代码上，改正后的断言反过来钉住「任何一段的文本都不能为空」（空段会渲染成一行光秃秃的 `[mm:ss]`，人读到会以为字幕缺了一句）。
+
+**证据：** 2026-12-13：新增 `src/bili/subtitle.rs`（15 条测试，其中 3 条打本地 mock 的端到端）、`src/bili/client.rs` 新增 `player_subtitles` / `get_url_anonymous`、`src/bili/cli.rs` 新增 `Subtitle` 变体与 1 条解析测试（本批共 16 条）。门禁：`cargo fmt --all -- --check` 与 `cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 全清；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features` → **1781 passed / 1 skipped**；`./scripts/check-invariants.sh` → `不变量守卫对齐：37 条（auto 36 / manual 1，上限 2）`。**边界**：端点链路的一手来源是 `qishuai6/bilibili-summarizer`（MIT，第三方 Chrome 扩展），**不是官方文档**，也没有在真实账号上验证过——守卫打的是本地 mock，任何文档、进度或输出都不得把它写成「已验证」。
+
+**可迁移的部分：** 「有没有这个功能」和「这件事该不该由这个模块做」是两个问题。契约里「不做什么」的那几句，往往正是缺口的说明书：门外那一侧才是新功能的落点。
+
+## 2026-12-13 本地 mock 的 accept 没有超时：变异测试把「抓住」记成了「超时」
+
+**现象：** 给 `src/bili/subtitle.rs` 跑变异测试（`./scripts/mutants.sh --module bili/subtitle --lib`，73 个变异体），结果不干净：**抓住 53 / 存活 7 / 超时 7 / 无法变异 6**。7 个超时里没有一个是真超时——`fetch_markdown` 被换成 `Ok(String::new())`、`page_target` 提前返回错误、`normalize_subtitle_url` 把地址换成空串，这些变异体都会让被测代码**少发一个请求**，而 mock 线程正阻塞在 `listener.accept()` 上等那条永远不会来的连接，测试于是挂到工具的 120 秒上限。
+
+**根因：** `accept()` 本身没有超时。测试里 `fetch_markdown(...).expect(...)` 先执行、`handle.join()` 后执行，所以「主线程已经知道结果不对」和「mock 线程还卡着」之间没有因果关系——主线程断言通过（或 panic）之后，进程被一个永不返回的线程拖着。`mutants.toml` 里早有一条同族教训（「并行度会把抓住误报成超时」），但那一条讲的是**并行把慢测试拖过阈值**；这一条是**测试自己会挂**，两者成因不同、修复也不同。
+
+**修复：** `accept_within()`：listener 设成 nonblocking，循环 `accept()`，`WouldBlock` 就睡 10ms，超过 `ACCEPT_TIMEOUT`（5 秒）就 panic 并说明「被测代码少发了请求，或打到了别处」。7 个超时全部变成「抓住」。同一次运行里另外 7 个存活是真缺口，补了三条测试：`segments_split_on_the_exact_boundary_and_never_on_the_sum`（上限整不算越界；时长差不能写成「起点 + 终点」，否则一段从第 100 秒开始的字幕每行都会被判越界）、`the_source_url_only_carries_a_page_number_when_it_is_not_the_first`、`a_script_without_dropped_lines_says_nothing_about_them`（`dropped` 为 0 时不能输出「0 行字幕缺少起始时间」）。`format_timestamp` 的 `secs > 0.0` → `>= 0.0` 是等价变异（0.0 的 floor 是 0，与 else 分支的 0 相同），写进 `.cargo/mutants.toml` 并用 `--list` 计数复核：73 → 72，同处另两个算子（`==` / `<`）仍在。
+
+**防复发：** 三条。①**任何起线程的测试夹具，等待外部事件的那一侧必须有超时**——`accept()` / `recv()` / `join()` 都不会自己醒来，「红」和「挂」只差一个超时。②变异测试的 `Timeout` 先读那条自己的日志再下结论：这一次 7 条全是「已经有断言会红、只是被挂住拖成超时」。③**变异测试管不到模式 arm**：`no_subtitle` 的 `Err(_) =>` 分支不生成变异体，整个函数只有一个 `Default::default()` 替换（`AppError` 没有 `Default`，编译不过，记成 unviable），所以「登录态查不到时两句都不下结论」这条红线只能靠 `an_unknown_login_state_claims_neither_reason` 看着——变异测试全绿**不等于**每个分支都有人管。
+
+**证据：** 2026-12-13 实测：修复前 73 个变异体 → 抓住 53 / 存活 7 / 超时 7 / 无法变异 6；修复后 72 个（等价变异进 `exclude_re`）→ **抓住 66 / 存活 0 / 超时 0 / 无法变异 6**，脚本 exit 0（`全部被抓住`）。`mutants.out/log/` 73 份日志**全部**含 `Compiling moonpub`，排除了「变异没进二进制、测试跑的是旧产物」这种假阴性（并行 + 共享 `CARGO_TARGET_DIR` 时会出现）。`src/bili/subtitle.rs` 测试从 15 条加到 19 条。登记进 `invariants.toml` id 38。
+
+**可迁移的部分：** 「挂住」和「红」在测试里的差别，往往就是等待外部事件的那一侧有没有超时。变异测试是发现这类夹具缺陷最有效的工具——它会系统性地让被测代码**少做、多做、做错**一件事，而手工写测试只会覆盖自己想到的那几种。另外记住一条边界：变异测试全绿只说明「它生成的变异体都有人管」，模式 arm、超时路径、编译期才能发现的错误它都生成不出来。
+
+## 2026-12-13 测试名叫 dry run，护栏却没人管：判据藏在副作用后面等于没有测试
+
+**现象：** 对 `src/bili/cli.rs` 跑变异测试（`./scripts/mutants.sh --module bili/cli --lib`，105 个变异体），结果不干净：**抓住 62 / 存活 30 / 超时 0 / 无法变异 13**。30 个存活里最刺眼的是这一组：`run_submit` / `run_post_images` 里那行 `if Risk::Mutating.mutates() && !plan.execute` 的两个算子（`&&`→`||`、`delete !`）都活着，`run_whoami` 里 `!from_env && !from_session` 的四个算子也全活着。
+
+**根因：** 这两条命令**都有**测试，名字里还带着 dry run：`submit_is_dry_run_unless_execute_is_passed`、`post_images_collects_every_image_and_stays_dry_run_by_default`。但它们断言的是**解析出来的** `plan.execute` 是 true 还是 false——那是「开关有没有被解析到」，不是「护栏自己怎么判」。判据写在执行函数里，而执行函数要真凭据才跑得到，于是判据那一行没有任何测试经过。`&&`→`||` 之后 `mutates()` 恒为 true，`true || !execute` 恒真，`--execute` 就**静默失效**：命令照常跑、照常打印预演，人以为稿子发出去了，其实没有。`delete !` 反过来，不带开关也真上传。
+
+**修复：** 不是给 `run_submit` 写一条打网络的测试，而是把判据**抽成纯函数** `is_dry_run(risk, execute)`，两条命令共用，再用一个四组合的表驱动测试钉住；同一轮把 `run_whoami` 的两段判据抽成 `env_cookie_is_usable`（空白 `BILI_COOKIE` 不算配置）和 `has_no_credentials`（两个来源都没有时不发请求）。抽出之后变异体从「藏在要凭据的函数里」变成「纯函数里的四个算子」，全部被抓住。剩下 15 个「整个函数体换成常量返回」的存活（`run_*` × 14 + `account_for`）是单测不可达（网络 / 凭据 / 浏览器），写进 `.cargo/mutants.toml` 并在注释里写明它们**不是等价变异**、只是不可达，以及复核办法。另外 7 个真缺口一并补掉：`--size` 与 bvid 长度的上限都是「超过」而不是「达到」（恰好等于上限必须通过）、`render_search` 在 `not_videos == 0` 时不能印那句说明、`StatWhat::name` 与 `parse` 必须互为逆、形状变了时原始 JSON 必须真的印出来。
+
+**防复发：** 三条。①**「参数解析与执行分离」的 CLI，解析层的测试全绿不代表执行层的判据有人管**——判据只要写在需要外部副作用的函数里，就等于没有测试；抽成不需要凭据的纯函数，是唯一能测的办法。②读到「整个函数体被替换成常量返回」的存活变异体（`with Ok(String::new())`）先别急着 exclude：那只是说「这个函数要网络 / 凭据 / 浏览器」，函数**里面**的判据往往可以抽出来测；先抽判据，剩下真正不可达的再排除。③排除要写清它是「单测不可达」而不是「等价变异」，并写明复核办法——本轮那两条按函数名而非行号匹配（行号每改一次文件就漂移），代价是将来某个 `run_*` 变成纯函数时会被静默盖住，所以注释里写死了「给任何 `run_*` 补上单测后必须跑 `--list` 复核」。
+
+**证据：** 2026-12-13，实测：第一轮 105 个变异体 → 62 抓住 / 30 存活 / 0 超时 / 13 无法变异（脚本 exit 1）。30 个存活的构成：**15 个整函数替换 + 8 个执行层判据 + 7 个纯函数真缺口**。修完（抽三个纯函数 + 补 4 条测试 + `exclude_re` 排除 15 个）后变异体变成 109 个，`--list` 计数核实 109 → 94、三个新函数的 12 个变异体未被误伤；重跑 **94 个 → 81 抓住 / 0 存活 / 0 超时 / 13 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 95 份日志全部含 `Compiling moonpub`（排除「变异没进二进制、跑的是旧产物」这个假阴性）。`src/bili/cli.rs` 的测试从 25 条涨到 29 条。`invariants.toml` id 19 补 `also = the_execute_guard_only_runs_when_both_halves_agree`，新增 id 39 登记 whoami 的两条判据（39 条，auto 38 / manual 1）。
+
+**可迁移的部分：** 「测试名字里有那个词」和「测试真的管住了那个词」是两件事。变异测试最狠的地方就在这里：它不看你的测试叫什么，它把判据改错，看有没有人红。判据藏在副作用后面，是这一类假绿最常见的成因。
+
+## 2026-12-13 同一个夹具缺陷在隔壁又长了一遍；我按行:列拼日志名读错了日志
+
+**现象：** 给 `src/bili/client.rs` 跑变异测试（`./scripts/mutants.sh --module bili/client --lib`，79 个变异体），结果不干净：**抓住 34 / 存活 28 / 超时 13 / 无法变异 4**。我第一眼把 13 个超时判成「真挂住」，理由是 `mutants.out/timeout.txt` 里没有 FAILED 字样。
+
+**根因：** 两条，各错一次。① `src/bili/client.rs` 的三个 mock helper（`mock` / `mock_recording` / `mock_counting`）的 `listener.accept()` 都没有超时——和上一轮 `subtitle.rs` **是同一个缺陷，只是换了个文件又长了一遍**：被测代码少发一个请求时 mock 线程永久阻塞，主线程 `handle.join()` 跟着阻塞，整轮被工具的 120 秒上限 SIGTERM 打断。② 我读日志的方式是错的：按「行:列」自己拼 `src__bili__client.rs_line_287_col_52.log`，而同位置的第二个变异体带 `_001` 后缀，我打开的是**另一个变异体**的日志（那份里确实有 `FAIL`），于是「日志里没有 FAILED」这个前提本身就是假的。改用 `mutants.out/outcomes.json` 里每条的 `log_path` 逐个打开后，13 份日志**全部**含 `FAILED` 与 `Summary [`，全部是 `Test phase duration = 120.0s` + `SIGTERM [118s]` + `*** result: Timeout`：变异体早被抓住，只是被挂住拖成了超时。
+
+**修复：** `ACCEPT_TIMEOUT`（5 秒）+ `accept_within()`，三个 helper 的 `accept()` 全部换掉（与 `subtitle.rs` 那份同款实现）。28 个存活分三类：**8 个判据 + 13 个整函数替换 + 7 个纯函数缺口**。判据与缺口靠**抽纯函数 + 表驱动测试**修掉——`is_risk_code`（`RISK_CODES` 少一个元素、或把负号删掉，之前没有任何测试会红）、`within_ttl`（恰好到期算过期）、`fingerprint_from`（空 buvid 不算取到）、`url_with_query`（空 query 不留 `?`），另补 `redact` / `clip` / `now_nanos` 的直接测试。13 个「整个函数体换成常量返回」是单测不可达（要真实账号或网络），按函数名写进 `.cargo/mutants.toml`，注释里写明**不是等价变异**、不可达的理由分哪两种、以及复核办法。
+
+**防复发：** 四条。①判读 `Timeout` 必须按 `outcomes.json` 的 `log_path` 打开那份自己的日志，不要自己拼文件名——同位置第二个变异体带 `_001` 后缀。②**同一个夹具缺陷会在隔壁文件里再长一遍**：修完一处要横向 grep 同款写法（`grep -n 'listener.accept()' src/`），别等下一次变异测试再发现一遍。③**间接覆盖不等于直接覆盖**：`redact` 的两个常量返回此前存活，不是因为没人测，而是 `http_failure_never_echoes_credentials_from_the_error_body` 的 `body` 位恰好也带着同一条路径，断言靠 body 也能成立——那条测试存在，但它守的不是 `redact` 本身。④排除「整函数替换」时要写清是「单测不可达」还是「等价变异」，并写明复核办法；按函数名匹配更耐用，代价是将来同名函数变成纯函数时会被静默盖住。
+
+**证据：** 2026-12-13 实测：第一轮 79 个变异体 → 34 抓住 / 28 存活 / 13 超时 / 4 无法变异（脚本 exit 1）。修完（抽四个纯函数 + 补 8 条测试 + `exclude_re` 排除 13 个）后变异体变成 86 个，`--list` 计数核实 86 → 73（正好少 13，同族可测的 `post_json` / `post_multipart` / `get_url_anonymous` 六条仍在）；重跑 **73 个 → 68 抓住 / 0 存活 / 0 超时 / 5 无法变异，脚本 exit 0（全部被抓住）**。`src/bili/client.rs` 的测试从 23 条涨到 31 条。`invariants.toml` 变成 40 条（auto 39 / manual 1）：id 22 补 `also = a_fingerprint_needs_both_buvids_and_neither_may_be_empty`，id 35 补 `also = redact_drops_the_query_and_keeps_a_bare_url`，新增 id 40 登记风控码白名单。`docs/TEST_COVERAGE_ZH.md` 补了判读纪律。
+
+**可迁移的部分：** 一个缺陷第一次出现在某个文件里，是意外；第二次出现在隔壁文件里，是流程问题——修完要横向 grep 同款写法。而「我读的那份日志」和「这条变异体自己的日志」不是一回事：工具已经给了 `log_path`，自己拼文件名省下的那几秒，换来的是一次方向完全错的诊断。
+
+## 2026-12-13 测试断言了枚举相等，却没人断言枚举被渲染成什么
+
+**现象：** 对 `src/bili/auth.rs` 跑变异测试（`./scripts/mutants.sh --module bili/auth --lib`，27 个变异体），结果不干净：**抓住 19 / 存活 2 / 超时 0 / 无法变异 6**。两个存活是同一个函数：`CredentialSource::label` 的两个「整个函数体换成常量返回」（空串与 `xyzzy`）。这个文件没有假超时——它没有 mock 夹具。
+
+**根因：** `label()` 本身是纯函数，不读网络也不读凭据，但它的**唯一调用方**是 `cli.rs::run_whoami`，而那条路径要真实凭据才跑得到，所以没有任何单测经过它。而 `pick` 的四条测试断言的是 `source == CredentialSource::Env`——断言的是**枚举值**。`label()` 恰好是从枚举到「给人看的那行字」的一步，正好落在断言的盲区里：`whoami` 的 `source:` 后面变成空白，操作者无从确认「换个账号试一次」到底换没换成，而写路径（`bili images --execute`）会把内容发到平台上。
+
+**修复：** 补一条 `the_source_label_names_where_the_credential_came_from`：Env 的文案必须等于 `COOKIE_ENV`、Session 的文案必须含 `saved session` 与 `bili-session.json`、两者必须互不相同。两个存活全部变成抓住。auth.rs 不需要写 `exclude_re`：`from_env` / `resolve` / `from_cookie` / `pick` / `broken_env_with_session` / `missing` 的常量返回都因为 `BiliAccount` / `AppError` 没有 `Default` 而编译不过（6 个 unviable），本来就不该算作缺口。
+
+**防复发：** 三条。①**断言要落在「给人看」的那一层**：凡是 label / name / as_str / Display 这类映射，只断言枚举相等不够——枚举对了、印出去的字没了，一样是信息丢失；这与上一轮「判据藏在副作用后面」不同，那条是判据跑不到，这条是断言停在上游。②横向 grep `listener.accept()` 之后还有三处，要逐个判读而不是一律照抄修法：`image_post.rs` 已经用「`wait_for_requests` 的断言在 `handle.join()` 之前 panic」规避（等不到请求就红，不会挂）；`mock_wechat.rs` 用 nonblocking + 20 秒 deadline + 不返回 handle 规避；**`src/http_client.rs:407` 仍未修**（阻塞 `accept()` + 末尾 `join`，read timeout 被变异成 `None` 时会挂住），本轮只记录、没动它。③同一个「等待外部事件没有超时」的问题在四个文件里有三种不同的规避方式，所以修法得先看清那个夹具到底会不会 `join`。
+
+**证据：** 2026-12-13 实测：第一轮 27 个 → 19 抓住 / 2 存活 / 0 超时 / 6 无法变异（脚本 exit 1）；补一条测试后重跑 **27 个 → 21 抓住 / 0 存活 / 0 超时 / 6 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。`src/bili/auth.rs` 测试 16 → 17 条。`invariants.toml` 新增 id 41（41 条，auto 40 / manual 1）。
+
+**可迁移的部分：** 一条断言管的是它写下来的那个东西。`assert_eq!(source, CredentialSource::Env)` 管的是「解析选了谁」，不管「人看到什么」；从数据到文案的那一步如果没有自己的断言，就是这条链路上的暗区。
+
+## 2026-12-13 拿被测常量去构造输入：补了测试之后，那三个变异体照样活着
+
+**现象：** 对 `src/bili/publish.rs` 跑变异测试（`./scripts/mutants.sh --module bili/publish --lib`，30 个变异体），第一轮 **抓住 15 / 存活 15 / 超时 0 / 无法变异 0**。15 个存活的形状很清楚：4 个是常量 `COVER_MAX_BYTES = 10 * 1024 * 1024` 的 `*` 换成 `+` / `/`、3 个是 `size > COVER_MAX_BYTES` 的 `==` / `<` / `>=`、1 个是 `chars > TITLE_MAX_CHARS` 的 `>=`、2 个在 `check_readable`（`delete !` 与 `==`→`!=`）、2 个在 `render_plan` 的 `delete !`、3 个是 `upload_cover` / `submit` 的整函数替换。我补了 5 条测试（含真实文件夹具）并把 3 个整函数替换登记进 `exclude_re`，`--list` 从 30 降到 27。重跑：**24 抓住 / 3 存活**，exit 1——而这 3 个存活，恰好就是我刚「补好」的那个常量。
+
+**根因：** 我写的断言是 `vec![0xFF; COVER_MAX_BYTES as usize]` 与 `COVER_MAX_BYTES as usize + 1`，也就是**拿被测常量去构造输入**。常量被变异之后输入跟着一起变：`10 * 1024 + 1024` = 11264，测试就写一个 11264 字节的封面，于是「恰好等于上限必须通过」与「多一个字节必须拒」两头都还成立，测试照绿。这不是判据没跑到，而是断言自己绑在了被测对象上——**自指的测试等于没写**。三条里 `36:40` 的 `+`（11264）与 `/`（10）会被「恰好 10 MiB 必须通过」抓住，`36:33` 的 `+`（1048586，比真值大 10）则要靠「多一个字节必须拒」那一头；还有一个 `36:33` 的 `/`（`10 / 1024 * 1024` 整数除法下是 0）**侥幸被抓住**，因为 0 字节先撞上了 `check_readable` 的「空文件」判据，跟本条要测的上限毫无关系——这种「被别的断言顺手抓住」不能当成本条测试的功劳。
+
+**修复：** 输入全部改成字面量（`const TEN_MIB: usize = 10 * 1024 * 1024`，并加一条 `assert_eq!(COVER_MAX_BYTES, TEN_MIB as u64)` 直接钉住数值）。标题那条同理改成字面量 80，并加 `assert_eq!(TITLE_MAX_CHARS, 80)`——常量改成 40 不会生成变异体（`const X: usize = 80` 里没有运算符可换），那是变异测试查不到的盲区，只能靠字面量断言。**重跑：27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**写测试前先问「这个期望值是从哪来的」**：只要输入或期望值引用了被测常量 / 被测函数，变异体就永远跑不到断言——这类测试会给出一个比没写测试更危险的绿。②**上限类判据必须两头夹**：只测「超了被拒」时 `>`→`>=`、`>`→`==`、`>`→`<` 会全活，因为三者都没改变「超了」那一侧的结果。③**夹具的默认取值会一次性放过一整族**：默认 plan 的 `tag` / `desc` 都有值，所以 `if !plan.tag.trim().is_empty()` 的 `delete !` 活了——反向断言（有值时必须印出来）同样必要，否则「永远不印」也能把那条测绿。④排除整函数替换时必须写清是「单测不可达」还是「等价变异」，并写死复核办法；本轮那 3 条（`upload_cover` 走 `post_form`、`submit` 走 `post_json`，都要真实凭据与网络）属于前者。
+
+**证据：** 2026-12-13 实测：第一轮 30 个 → 15 抓住 / 15 存活（exit 1）；补 5 条测试 + 排除 3 个整函数替换后 `--list` 30 → 27（`upload_cover` / `submit` 变异体清零，同族 `*` / `>` / `!` / `==` 算子仍有 16 条未被误伤）；第二轮 27 个 → 24 抓住 / 3 存活（exit 1，三个存活全是 `10 * 1024 * 1024` 的 `*`，即上文那个自指测试）；改成字面量后第三轮 **27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，exit 0**。`src/bili/publish.rs` 测试 8 → 13 条，10 MiB 写盘约 30ms。`invariants.toml` 新增 id 42（42 条，auto 41 / manual 1）。
+
+**可迁移的部分：** 变异体比你更清楚一个测试到底钉住了什么。补完测试还活着的变异体，指向的往往不是「测得不够多」，而是「这个测试的输入和被测对象是同一来源」。
+
+## 2026-12-13 执行层不一定要排除：判据发生在请求之间时，打本地 mock 的端到端测试比抽纯函数更诚实
+
+**现象：** 对 `src/bili/upload.rs` 跑变异测试（`./scripts/mutants.sh --module bili/upload --lib`，28 个变异体），第一轮不干净：**抓住 20 / 存活 5 / 超时 0 / 无法变异 3**。**我读代码时预判的 5 处缺口（`object_url` 的第三分支、`trim_end_matches('/')`、空 stem 过滤、`parts_json` 的排序、`chunk_query` 的 `encode_component`）实测全部被抓住**——预判一处都没中。真正存活的 5 个是：`Bucket::chunk_size` 的两个「整个函数体换成常量返回」（返回 1 与返回 0）、`upload` 的两个整函数替换（`Ok("xyzzy")` / `Ok("")`）、以及 `if ok != 1` 换成 `==`。
+
+**根因：** 两类。①`chunk_size()` 是纯访问器，但它的**唯一调用方在 `upload()` 里**（`chunk_plan` 与 `vec![0_u8; …]`），而那条路径此前一个测试都没有——与前几轮「判据藏在副作用后面」同族。②`upload()` 的两条纪律（分片必须覆盖整个文件、收尾必须 `OK == 1`）都发生在**请求之间**：抽成纯函数最多管住「一片的边界怎么算」，管不了「一共发了几片、什么顺序、收尾有没有回传全部 parts」。前几轮的做法是把它按「单测不可达」写进 `exclude_re`，但这里它是可测的——`object_url()` 对 `http://` 开头的 endpoint **原样保留协议**，把 endpoint 指向本地 mock 就能跑通整条链路。
+
+**修复：** 三条测试，**零 `exclude_re`**。一条 `chunk_size_is_the_value_preupload_returned`（期望值写死字面量）直接钉住访问器；两条打本地 mock 的端到端：成功路径断言返回值是对象 key、PUT 恰好 3 片、首片与末片的 query 参数、收尾回传全部 parts、以及**每个请求都不带 Cookie**（模块纪律），失败路径让收尾回 `{"OK":0}` 断言必须报错。mock 有一个关键设计：回完预期的 body 之后**再收最多 64 个连接并立刻关掉**，因为变异把 `chunk_size()` 换成 1 时被测代码会多发几十个 PUT，那些请求必须**立刻**失败而不是卡在 240 秒的写超时上——卡住会被记成 Timeout，等于把真缺口藏进超时里；同理这个线程不会自然结束，所以调用方**不能 `join`**，「少发请求」靠 `wait_for_requests` 的 5 秒 deadline 断言兜住。**重跑：28 个 → 25 抓住 / 0 存活 / 0 超时 / 3 无法变异，脚本 exit 0（全部被抓住）**，`mutants.out/log/` 的 29 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**先判断判据在哪里**：判据只在一个表达式里 → 抽纯函数；判据横跨多个请求（顺序、次数、跨请求的状态）→ 打本地 mock 的端到端测试。能把整函数从 `exclude_re` 里救出来，比多一条排除诚实得多。②**读代码预判存活点不可靠**：本轮五处预判全错，正确做法是直接看 `missed.txt` 的实测行号。③**端到端夹具要同时防住两头**：多发请求必须立刻失败（否则写超时把真缺口变成 Timeout），少发请求必须在 `join` 之前断言失败（否则阻塞 `accept` 把真缺口变成 Timeout）。④注入变异验证一遍：写完测试先手动把源码改成变异后的样子、确认测试真的红、再改回——上一轮就是在这一步才发现自己写的是自指测试。
+
+**证据：** 2026-12-13 实测：第一轮 28 个 → 20 抓住 / 5 存活 / 0 超时 / 3 无法变异（exit 1）；补 3 条测试后手动注入三个目标变异验证——`chunk_size()` 返回 1 → 3 条测试红、`ok != 1` 改 `ok == 1` → 2 条红、`upload` 返回 `Ok("xyzzy")` → 1 条红，验证后已恢复（`diff` 确认与备份一致）；**重跑 28 个 → 25 抓住 / 0 存活 / 0 超时 / 3 无法变异，exit 0**，`--list` 复核仍 28（本轮**没有新增任何 `exclude_re`**）。3 个无法变异都是 `Ok(Default::default())`（`Bucket` / `Chunk` 没有 `Default`，编译不过），不算缺口。`src/bili/upload.rs` 测试 10 → 13 条。`invariants.toml` 新增 id 43（43 条，auto 42 / manual 1）。
+
+**可迁移的部分：** 「单测不可达」很多时候只是「还没人搭那个本地 mock」。排除一条变异体很便宜，但它把一条真缺口永久写进了配置；而一个端到端夹具能同时看住顺序、次数与跨请求的状态——那些恰好是纯函数永远看不见的东西。
+
+## 2026-12-13 两个字段都取最坏值的夹具，会把「只放宽一侧」的变异体整个放过去
+
+**现象：** 对 `src/bili/wbi.rs` 跑变异测试（`./scripts/mutants.sh --module bili/wbi --lib`，27 个变异体），第一轮不干净：**抓住 25 / 存活 1 / 超时 0 / 无法变异 1**。唯一存活是 `src/bili/wbi.rs:54:37: replace || with && in WbiKeys::mixin_key`，也就是 `if !self.img_key.is_ascii() || !self.sub_key.is_ascii()` 的 `||` 换成了 `&&`。**我读代码时预判了 3 处缺口（`MIXIN_KEY_ENC_TAB` 的后 32 项、`raw.len() < MIXIN_KEY_ENC_TAB.len()` 的 `<`→`<=`、这个 `||`），实测只中 1 处**：前一处根本没生成变异体（cargo-mutants 不对数组元素生成变异），`<`→`<=` 则被抓住——`sample_keys()` 拼出来的 `raw` 恰好就是 64 字节，`64 <= 64` 直接拒绝，官方向量测试就红了。`mixin_key` 一共 10 个变异体，只有 `||`→`&&` 活着。
+
+**根因：** 既有测试 `non_ascii_keys_refuse_to_sign` 给的夹具是**两个口令都非 ASCII**。`||` 换成 `&&` 之后，这个夹具照样被拒绝，断言照绿——只有「一个坏了、另一个还是好的」这一侧没人测。这与上一轮那条「夹具的默认取值会一次性放过一整族」是同一个形状，只是方向相反：上一轮是默认值都有值、放宽了看不出来，这一轮是**两个字段都取最坏值、任一侧被放宽都看不出来**。签错口令的后果恰好是 wbi 最难查的那种：请求返回 `v_voucher`，调用方看到的是「成功但没有数据」。
+
+**修复：** 补一条 `one_non_ascii_key_is_enough_to_refuse`，两个组合各跑一次（img 非 ASCII + sub 是 ASCII，以及反过来），断言 `mixin_key()` 与 `signed_query()` 都返回 `None`。长度是刻意凑的：非 ASCII 的 32 个汉字是 96 字节，加上 32 个 ASCII 共 128 字节 ≥ 64，所以拦住它们的**只可能是 ASCII 判据**，长度判据帮不上忙——否则这条测试可能是在测别的东西。写完先**手动注入变异验证**（把 `||` 改成 `&&`，确认这条测试真的红：15 条里 1 failed / 14 passed），再改回并用 `diff` 确认与备份一致。**重跑：27 个 → 26 抓住 / 0 存活 / 0 超时 / 1 无法变异，脚本 exit 0（全部被抓住）**；`mutants.out/missed.txt` 与 `timeout.txt` 都是 0 行，`caught.txt` 26 行，`mutants.out/log/` 的 28 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 三条。①**两个字段的合取判据，夹具必须把「只坏一个」的两种组合都测到**：只测「两个都坏」时 `||`→`&&` 必然存活，只测「一个都不坏」时 `delete !` 必然存活。②**补测试前先证明「拦它的只可能是这条判据」**：这条测试把长度凑到 128 字节就是为了排除长度判据的干扰，否则一个变异体红了也说不清是被谁拦下的。③**读代码预判存活点不可靠**（本轮 3 处只中 1 处），正确做法是直接看 `missed.txt` 的实测行号，再回头核对预判为什么落空。
+
+**证据：** 2026-12-13 实测：第一轮 27 个 → 25 抓住 / 1 存活 / 0 超时 / 1 无法变异（exit 1）；补 1 条测试后手动注入 `||`→`&&` 验证该测试红（15 tests run: 14 passed, 1 failed），验证后已恢复（`diff -q` 确认与备份一致）；**重跑 27 个 → 26 抓住 / 0 存活 / 0 超时 / 1 无法变异，exit 0**。那 1 个无法变异是 `42:9 replace WbiKeys::from_nav_urls -> Option<Self> with Some(Default::default())`——`WbiKeys` 没有 `Default`，编译不过，不算缺口。本轮**零 `exclude_re`**（`.cargo/mutants.toml` 里一条 `wbi` 都没有，27 个变异体是完整清单）。`src/bili/wbi.rs` 测试 14 → 15 条。`invariants.toml` 新增 id 44（44 条，auto 43 / manual 1）。
+
+**可迁移的部分：** 一个夹具把每个字段都取成最坏值，看起来最严格，其实是最盲的——它让「放宽任意一侧」都变成不可见。真正要防的不是「有没有坏」，而是「坏一个和坏两个，是不是同一条路」。
+
+## 2026-12-13 变异测试一次就全绿时，最该做的不是收工，而是把「生成不出变异体的判据」逐条注入一遍
+
+**现象：** 对 `src/bili/image_post.rs` 跑变异测试（`./scripts/mutants.sh --module bili/image_post --lib`，25 个变异体），**第一轮就是干净的**：抓住 23 / 存活 0 / 超时 0 / 无法变异 2，exit 0。这是这个排批里头一回「不用修」，但我没有把它当成可以收工的信号。读了源码之后我列出六处判据，25 个变异体里**一个都没有对应它们**，逐条手动注入后，**六条全部没被任何测试拦住**（21 条测试全绿）。
+
+**根因：** cargo-mutants 的算子只覆盖它认识的那几种形状：运算符、`!`、`&&` / `||`、整函数体换成常量返回、删 match arm。**它不生成「删掉一条语句」「删掉一整条方法调用链」「改常量字面量」「改数组元素」的变异体**，而这个文件里最重要的几条判据恰好都长成那些形状：①`run` 里那句 `validate(plan)?;`（注释写明「谁调用 `run` 不该决定有没有校验」）；②`render_posted` 里 `dyn_id_str` 缺失时回退到数字 `dyn_id` 的 `or_else`；③`upload_image` 里空 `image_url` 的 `.filter(|url| !url.is_empty())`；④`render_posted` 里空 id 的 `.filter(|id| !id.is_empty())`；⑤`TEXT_MAX_CHARS = 2000`（无运算符可换）；⑥`IMAGE_EXTENSIONS` 里的 `jpeg`。另外 ③ ④ 的变异体只有 `delete !`（变成「只留空的」），那个方向被正常路径抓住了，**而真正危险的方向是整条过滤器被删掉**。
+
+**修复：** 补 5 条测试、改 2 条，测试 21 → 26 条，然后**把六个变异逐个回注一遍**，确认每一条都是被**对应的那条**测试抓住的：`run_refuses_an_invalid_plan_before_sending_anything`（校验没过之前一个请求都不能发；夹具用「正文空白 + 一张真图」而不是「0 张图」，因为 0 张图时无论如何都传不了图，测不出「先传图再发现参数不对」）、`an_empty_image_url_is_refused_before_posting`、`posted_output_falls_back_to_the_numeric_id`、`posted_output_omits_the_url_when_the_id_is_empty`、`validate_accepts_the_jpeg_spelling`，以及把两条正文上限测试的输入从 `TEXT_MAX_CHARS` 改成字面量并加 `assert_eq!(TEXT_MAX_CHARS, 2000)` 与 `contains("caps it at 2000")`。回注结果：A / B / C / D / F 各 1 条红，E 两条红。**重跑变异测试仍是 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**，`mutants.out/log/` 的 26 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 四条。①**「一次就全绿」比「有存活」更需要解释**：存活变异体至少指出了位置，全绿只说明「算子覆盖到的地方都有人管」，而算子覆盖不到的地方是静默的。②**变异测试的盲区是固定的四类**，拿到全绿之后应当对照源码逐条列：删语句、删方法调用链、常量字面量、数组元素 / 表元素。③**注入时必须写「删除」而不是「改错」**：改错往往会被同一行的另一个断言顺手抓住，删除才能证明「没有任何测试依赖它」。④**注入后要确认测试真的跑到了**：本轮我第一次注入 `render_posted` 的空 id 过滤时把结尾分号一起删了，编译不过——那一次等于没测到；改成保留分号之后才是真结论。
+
+**证据：** 2026-12-13 实测：第一轮 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异（exit 0）；六次注入（删 `validate(plan)?;`、删 `or_else` 数字回退、删 `.filter(|url| !url.is_empty())`、删 `.filter(|id| !id.is_empty())`、`TEXT_MAX_CHARS` 2000→1999、`IMAGE_EXTENSIONS` 去 `jpeg`）在 21 条测试下**全部全绿**；补 5 条、改 2 条之后回注，A / B / C / D / F 各 1 条红、E 2 条红，且每条都是被为它写的那条测试抓住的；重跑仍为 25 个 → 23 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0。两个无法变异是 `inspect_image` / `upload_image` 的 `Ok(Default::default())`（`ImageInfo` / `UploadedPic` 没有 `Default`）。本轮**零 `exclude_re`**（`.cargo/mutants.toml` 里唯一一处 `image_post` 是注释）。`invariants.toml` 新增 id 45（45 条，auto 44 / manual 1）。
+
+**可迁移的部分：** 变异测试的绿，是「它认识的那几种改法都有人管」的绿——而一个判据能不能被改坏，不取决于它有多重要，取决于它长成算子认不认识的样子。删掉一条语句比改错一个运算符危险得多，因为没有人会为前者多写一行代码。
+
+## 2026-12-13 变异体超时不一定是被测代码太慢：它也可能根本不会返回，而「等价变异」这个抽屉装不下它
+
+**现象：** 对 `src/bili/md5.rs` 跑变异测试（`./scripts/mutants.sh --module bili/md5`，57 个变异体），第一轮不干净：**抓住 54 / 存活 2 / 超时 1 / 无法变异 0**。两个存活是 `118:31 replace | with ^ in md5` 与 `119:31 replace | with ^ in md5`；超时是 `104:25 replace % with + in md5`。按纪律打开 `outcomes.json` 里的 `log_path`（那条日志叫 `src__bili__md5.rs_line_104_col_25_001.log`——同一位置有两个变异体，自己按行列拼名字会读到 `%→/` 那条的日志），看到的是：md5 的 3 条测试在 121 秒被 SIGTERM、一条都没跑完，另外 12 个无关测试失败，其中包括 `client.rs` 那条「等了 5s 也没等到请求」的期限断言。
+
+**根因：** 三条各是各的。①两个存活是**等价变异**：`F = (b & c) | (!b & d)` 里 `(b & c)` 只在 b=1 的位上为 1、`(!b & d)` 只在 b=0 的位上为 1，两个操作数按位不相交；对不相交的两段位 OR 与 XOR 恒等（每一位最多只有一个操作数为 1，此时两者都得 1；都为 0 时两者都得 0）。`G = (d & b) | (!d & c)` 同理，只是分界位从 b 换成了 d。②超时既不是等价变异也不是「单测不可达」，是第三种情况：`while message.len() % 64 != 56` 换成 `message.len() + 64 != 56` 之后恒真，填充循环永不退出并持续 `push(0)`，函数**永不返回**——没有任何可断言的中间状态，任何测试都只会挂到超时；内存被吃满还连累了 12 个无关测试。③顺手还验出一个更隐蔽的缺口：注入一个只影响长度 ≡ 55 (mod 64) 的填充错误（恰好已经 ≡ 56 时多补一个 0），**4 条测试全绿**。因为 `padding_boundaries_do_not_shift_the_digest` 原先只断言「32 个十六进制字符」，而 RFC 向量的输入长度是 0 / 1 / 3 / 14 / 26 / 62 / 80，没有一个 ≡ 55 (mod 64)——偏偏 55 与 119 正是这条测试要守的边界。
+
+**修复：** ③改成钉摘要值：55 / 56 / 63 / 64 / 65 / 119 / 120 七个长度各钉一个期望摘要，`utf8_input_is_hashed_bytewise` 也从「长度为 32 且不等于 514」改成钉 `6662beb70caf55e76156f338703c1f1d`。**期望值不是从被测实现抄回来的**：先用 macOS `md5 -q` 与 `openssl md5` 两个独立实现算同一批输入，八条逐条互相比对一致之后才写进测试。回注那个填充错误，`padding_boundaries_do_not_shift_the_digest` 在 `len 55` 处立刻红（`6a48c1db…` ≠ `04364420…`），恢复后 `diff -q` 确认与备份一致。①②写进 `.cargo/mutants.toml`：两条等价变异附证明方式，一条死循环附实测证据并**明确写「不是等价变异」**；`--list` 复核 57 → 54，同坐标的兄弟变异体（`%→/`、两处 `|→&`）都还在。**重跑：54 个 → 54 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0**，`mutants.out/log/` 的 55 份日志全部含 `Compiling moonpub`（54 个变异体 + 1 条基线）。
+
+**防复发：** 四条。①**「等价变异」这个抽屉装不下所有非缺口**：至少还有「单测不可达」（前几轮）与「变异后永不返回」两类；后者必须单独记，写成等价变异等于把一条真实的失败模式说成不存在。②**判超时先看日志里测试有没有跑完**：一条都没跑完、还连累无关测试一起失败，是变异体把机器拖死了，不是这条测试太慢。③**哈希 / 编码类的测试必须钉值，不能只钉格式**：「32 个十六进制字符」这种断言在摘要算错时照样绿；钉值时用独立实现取答案，两个实现互相比对一致再写。④**填充 / 分块类逻辑要按余数挑边界**：只按「长度接近边界」选用例会漏掉特定余数类，本轮漏掉的正是 ≡ 55 (mod 64)。
+
+**证据：** 2026-12-13 实测：第一轮 57 个 → 54 抓住 / 2 存活 / 1 超时 / 0 无法变异（exit 1）。等价变异的证明是 1 位穷举（8 种组合，完整——按位运算下 32 位相等等价于每一位相等）加 32 位随机 20 万组 0 差异；对照第 121 行 `H = c ^ (b | !d)` 的 `|→^` 有 199973/200000 组不同，且实测被抓住，所以不能把三个 `|` 一起排掉。注入长度 ≡ 55 (mod 64) 的填充错误后 4 条测试全绿（缺口成立），改成钉摘要值后回注该错误 1 条红；`--list` 57 → 54；**重跑 54 个 → 54 抓住 / 0 存活 / 0 超时 / 0 无法变异，exit 0**。`src/bili/md5.rs` 测试仍是 4 条（改 2 条）。`invariants.toml` 新增 id 46（46 条，auto 45 / manual 1）。**诚实边界**：`distinct_lengths_give_distinct_digests` 仍是弱断言（只断言互不相等），注入时照样绿——它现在由 `padding_boundaries_do_not_shift_the_digest` 间接覆盖（55 / 56 / 64 都在那七个钉了值的长度里），本轮没再动它。
+
+**可迁移的部分：** 一个变异体不红，有四种完全不同的理由：它不改变行为、它测不到、它改完就停不下来、以及没有人为那个形状写过断言。前三种可以写进配置，第四种不能——而只有把第四种认出来，这一块才算真的收口。
+
+## 2026-12-13 存活 25 个里有 19 个只是没人写测试：判据藏在读环境变量与写文件的胶水里
+
+**现象：** 对 `src/bili/login.rs` 跑变异测试（`./scripts/mutants.sh --module bili/login`，34 个变异体），第一轮很不干净：**抓住 7 / 存活 25 / 超时 0 / 无法变异 2**。25 个存活里 19 个落在可测的函数上：`login_wait_secs`（5）、`bili_dir`（1）、`bili_session_file`（1）、`is_bili_cookie`（2）、`cookie_header_from_cookies`（3）、`session_header_from_json`（3）、`saved_session_header`（3）、`write_private`（1）；另 6 个在浏览器层（`login` ×2、`login_async` ×2、`login_async` 内部算子 ×2）。2 个无法变异是 `221:35 +→*`（`Instant * Duration` 不存在）与 `224:13 &&→||`（let chain 只支持 `&&`）。
+
+**根因：** 这个模块的判据**全部**是对的，但它们都写在读环境变量、读文件、写文件、建浏览器的胶水函数里，而测试只 import 了 `header_from_pairs` 与 `is_bili_domain` 两个纯函数——其余 8 个函数零调用。最典型的两个：`cookie_header_from_cookies` 的域过滤（`bilibili.com.evil.example` 的 cookie 混进来就是拿别人的账号发内容）完全没有测试；`write_private` 的 `chmod 600` 也没有（session 文件里是整条登录态，0644 等于交给同机其它用户）。另外三条是 cargo-mutants **生成不出变异体**的地方，我逐条注入后 **5 条测试全绿**：`trim_matches('.')` 换成 `trim_start_matches('.')`（域尾点 `bilibili.com.` 不认了）、删掉 `to_ascii_lowercase()`（大写域不认了）、删掉 `set_permissions` 那一整条（权限停在 umask 的 0644）。三者都是「看起来登录了、其实没有」或「凭据交给了别人」这种最难查的形状。
+
+**修复：** 先把判据从胶水里抽出来（+31/-10）：`parse_wait_secs(Option<&str>)`、`profile_dir_under(&str)`、`session_file_under(&str)`、`session_header_from_path(&Path)`，环境层与浏览器层只留转发。抽的理由不是「好看」：在测试里改 `HOME` / `MOONPUB_BILI_LOGIN_TIMEOUT_SECS` 会污染同一进程里的其它测试（`cargo test` 并行时尤甚，而 edition 2024 下 `env::set_var` 还是 `unsafe`）。再补 7 条测试（5 → 12）：CDP `Cookie` 用它自带的 builder 造（必填字段逐个给齐），临时文件测 `session_header_from_path` 与 `write_private`。写完**回注四个变异**：A / B / C / D 各 1 条红，且都是被为它写的那条抓住的（C 的失败信息是「权限必须是 0600，实际 644」）。最后加 4 条 `exclude_re` 覆盖 13 个变异体（环境层 1 条正则、浏览器层 1 条正则、2 条钉死坐标），`--list` 复核 **41 → 28**。**重跑：28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，`mutants.out/log/` 的 29 份日志全部含 `Compiling moonpub`。
+
+**防复发：** 五条。①**「函数没人调用」比「断言不够强」更常见**：先看 `use super::{...}` 里 import 了几个函数，剩下的就是零覆盖区；本轮 25 个存活里 19 个属于这一类。②**抽纯函数时把理由写成约束而不是偏好**：「测试里改进程环境变量会污染同进程其它测试」是可以被反驳的，改成可注入接口之后这 7 条排除就该删。③**写入凭据的函数必须断言权限，不能只断言内容**：内容对而权限是 0644，测试照样绿。④**变异测试管不到的方法调用（`trim_*` / `to_*_case` / `filter` / `set_permissions`）要单独注入一遍**：这三条本轮全绿，说明「有测试覆盖这一行」不等于「这一行写错了会红」。⑤**守卫不能整个被条件编译掉**：`#[cfg(unix)]` 写在 `fn` 上方时，`check-invariants` 会把它判成「永不运行」（符号还在、断言一次都不跑）——条件编译只该包住真正平台相关的那一条断言，测试本身要在每个平台都跑。
+
+**证据：** 2026-12-13 实测：第一轮 34 个 → 7 抓住 / 25 存活 / 0 超时 / 2 无法变异（exit 1）；三条盲区注入后 5 条测试全绿（缺口成立）；抽纯函数 + 补 7 条测试后回注 A（`trim_start_matches`）/ B（删 `to_ascii_lowercase`）/ C（删 `set_permissions`）/ D（整条域过滤删掉），各 1 条红，分别被 `domains_tolerate_both_dots_and_any_case`（A、B）、`write_private_keeps_the_file_owner_only`（C）、`cookies_from_other_domains_never_reach_the_header`（D）抓住，验证后已恢复（`diff -q` 确认与备份一致）；`--list` 41 → 28；**重跑 28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**。`src/bili/login.rs` 测试 5 → 12 条。`invariants.toml` 新增 id 47（47 条，auto 46 / manual 1）——登记时 `check-invariants` 先红了一次：守卫 `write_private_keeps_the_file_owner_only` 整个被 `#[cfg(unix)]` 注解成「永不运行」，于是把 `#[cfg(unix)]` 从 `fn` 上方移进函数体、只包住权限那一条断言（内容与「写失败必须报错」两条在哪个平台都该有人管）。改完重新回注 C 仍红（同一句「权限必须是 0600，实际 644」），恢复后 `diff -q` 确认一致，并**为此重跑了一遍变异测试复核：仍是 28 个 → 26 抓住 / 0 存活 / 0 超时 / 2 无法变异，exit 0**（`missed.txt` / `timeout.txt` 0 行、`caught.txt` 26 行、29 份日志全部含 `Compiling moonpub`）。**诚实边界**：13 条 `exclude_re` 是「单测不可达」**不是**等价变异；其中环境层那 7 个是**选择**而非物理不可达（把环境读取做成可注入接口后就能测），浏览器层那 6 个要真拉 Chrome，AGENTS.md 写明不要用单测假装覆盖。`login_async` 里的超时判定、轮询间隔、`mid` 报出都没有单测，只有抽出来的判据有；`header_from_pairs` 同名取最后一个的语义既没文档化也没测试钉住，本轮未动；没有真实 B 站登录验证；`write_private` 的 0600 那一条断言仍只在 unix 下跑（测试本身现在各平台都跑）。
+
+**可迁移的部分：** 判据写得对不对，和它能不能被测，是两件事。胶水函数里的正确判据，在测试眼里就是一行没人调用的代码——而一行没人调用的代码，跟一行写错的代码，在变异测试里长得一模一样。
+
+## 2026-12-13 第一轮全绿的 6 个变异体之外，有一份手抄的护栏文案：改坏它没有任何测试会红
+
+**现象：** 对 `src/bili/mod.rs` 跑变异测试（`./scripts/mutants.sh --module bili/mod`，6 个变异体），**第一轮就是干净的**：抓住 6 / 存活 0 / 超时 0 / 无法变异 0，exit 0。但这个文件只有 115 行、6 个变异体全是「整个函数体换成常量返回」——`matches!` 里的 `|` 与 `label()` 的四个字面量都不生成变异体，所以「全绿」只说明算子能改到的地方有人管。我把变异测试管不到的判据逐条注入（8 条），**三条逃过全部 200 条 bili 测试**。
+
+**根因：** 三条盲区是三种形状。①**文案只测了一半**：`write_risks_advertise_dry_run` 断言「`Mutating` 必须含 dry-run、`PublicRead` / `PrivateRead` 不得含」，却没断言 `Session` 不得含 dry-run——给它的文案加上 `(dry-run by default)` 全绿；同理「`Session` 必须含 browser」的反面（`PublicRead` 声称 opens a browser）也没人管。`risk:` 行是操作者在 `--execute` 之前唯一能看到的提示，声称「默认不执行」会让本该小心的命令变得随意，声称「什么都不碰」会让人以为它真的什么都不碰。②**同一份文案有两份**：`src/bili/mod.rs` 的 `label()` 注释写明「写进每条输出的 `risk:` 行，**别另抄一份**」，而 `src/bili/publish.rs:165` 的 `render_plan` 里手抄了 `mutating: changes platform state (dry-run by default)`——去掉它的 `(dry-run by default)` 之后全部测试仍然绿，因为没有任何测试断言那一行的内容。③**跨文件才是真缺口**：这份手抄不在 mod.rs 里，mod.rs 的守卫天然看不到它；只有把「文案只有一份」写成扫源码的守卫才抓得住。
+
+**修复：** `publish.rs` 改用 `out.push_str(&format!("risk: {}\n", Risk::Mutating.label()))`（并补 `use super::Risk;`），输出逐字节不变；`write_risks_advertise_dry_run` 改成双向对称的表驱动断言（每个变体一行：必须含哪些词、不得含哪些词；期望值写死字面量，不用 `mutates()` 推，否则自指）；新增 `risk_labels_are_never_copied_into_the_submodules`——扫 `src/bili/*.rs`（除 `mod.rs`），断言任何子模块里都不出现四条 label 的字面量，并断言至少扫到 10 个文件（目录读空了就等于没守卫）。写完**回注 I6 / I7 / I8**：各 1 条红，分别被 `write_risks_advertise_dry_run`（I6、I7）与 `risk_labels_are_never_copied_into_the_submodules`（I8）抓住，恢复后 `diff -q` 确认与备份一致。
+
+**防复发：** 四条。①**「变异测试全绿」只覆盖算子能改到的地方**：文件小、变异体少时，先读码列出「生成不出变异体的判据」再逐条注入，本轮 8 条里 3 条逃过。②**判据要双向钉**：只断言「必须说什么」不钉「不得说什么」，反方向的变异体全活；文案尤其如此。③**「别另抄一份」要写成机器守卫**：注释拦不住手抄，扫源码的测试才能；守卫要自带「至少扫到 N 个文件」的断言，否则目录读空就静默通过。④**跨文件的护栏要跨文件看**：本轮三条盲区里最严重的一条根本不在被测文件里。
+
+**证据：** 2026-12-13 实测：mod.rs 第一轮 6 个 → 6 抓住 / 0 存活 / 0 超时 / 0 无法变异（exit 0）；8 条注入里 I1（`requires_login` 删 `PrivateRead`）被 `cli.rs` 的 `risk_levels_match_the_subcommands` 抓住、I2（加 `Session`）被 `login_is_a_session_risk_and_takes_no_arguments` 抓住、I3（`mutates` 加 `PrivateRead`）被 `only_write_risks_mutate_and_require_login` 抓住、I4 / I5 被 `write_risks_advertise_dry_run` 抓住，**I6 / I7 / I8 全绿**；修复后回注这三条各 1 条红且归属正确。**重跑：mod.rs 6 个 → 6 抓住；publish.rs 27 个 → 27 抓住 / 0 存活 / 0 超时 / 0 无法变异，脚本 exit 0**（`missed.txt` / `timeout.txt` / `unviable.txt` 均 0 行，`caught.txt` 27 行，`mutants.out/log/` 28 份日志全部含 `Compiling moonpub`）。mod.rs 测试 2 → 3 条，`invariants.toml` 新增 id 48（48 条，auto 47 / manual 1）。**诚实边界**：扫描守卫只抓「字面量全文手抄」，改写过的副本（如只抄一半）它看不到；`label()` 的具体措辞没人钉，只有 `dry-run` / `browser` 两个关键词被钉；mod.rs 的 6 个变异体全是整函数替换（这个文件除了 `matches!` 与字面量几乎没有运算符），`matches!` 里的 `|` 不生成变异体；`Risk` 分级与 `cli.rs` 的 `risk_of` 映射是两份数据，mod.rs 只管枚举语义，不保证每条子命令都映射到了正确的 Risk（那靠 `risk_levels_match_the_subcommands`，I1 / I2 实测由它抓住）；`publish.rs` 的 3 个整函数替换仍在 `exclude_re`（单测不可达），本轮未动；没有真实 B 站发布验证。**未提交、未 push**。
+
+**可迁移的部分：** 护栏最脆弱的地方往往不在它自己的文件里。一份手抄的副本，和它本该一模一样的原文，会在没人注意的那天各走各的路。
+
 ## 2026-12-13 两个超时不是缺口：测试自己会挂住时，「超时」这一栏永远分不清真缺口和写坏的夹具
 
 **现象：** 对 `src/http_client.rs` 跑变异测试（`./scripts/mutants.sh --module http_client`，59 个变异体），第一轮不干净：**抓住 40 / 存活 12 / 超时 2 / 无法变异 5**。2 个超时是 `214:30` 的 `+→-` 与 `+→*`；按 `outcomes.json` 的 `log_path` 打开那两条自己的日志，看到的是 9 条 scrub 测试被 SIGTERM、一条都没跑完——不是「测试太慢」，是**函数永不返回**。
