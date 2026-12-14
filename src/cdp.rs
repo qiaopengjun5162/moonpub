@@ -949,6 +949,71 @@ async fn settle_editor_page(page: &Page) {
     sleep_ms(1_000).await;
 }
 
+// ── 视频号只读诊断 ───────────────────────────────────────────────────────────
+//
+// 与 `check_wechat_health` 的区别：这里是 channels.weixin.qq.com 的扫码会话，
+// 不读也不用我们保存的 session.json。检测登录页就停，不自动登录、不重放私有接口。
+// 判据在 `crate::channels::classify_login_state`，本函数只负责只读地取观察值。
+
+/// 平台壳菜单探针。只读 DOM 文本，不点、不改、不取 cookie。
+/// 只返回菜单名白名单里命中的项，避免把页面任意文本或二维码内容带进报告。
+fn channels_menu_probe_js() -> &'static str {
+    r#"(() => {
+        const names = ['内容管理', '互动管理', '数据中心', '变现功能', '认证管理'];
+        const body = document.body ? (document.body.innerText || '') : '';
+        const hits = names.filter(n => body.indexOf(n) >= 0);
+        return JSON.stringify({ menus: hits });
+    })()"#
+}
+
+/// 视频号只读诊断：开独立 profile → 打开官方后台首页 → 读脱敏 URL + 平台壳菜单。
+///
+/// 不保存会话、不重放私有接口、检测到登录页就软停。返回的是一份可由
+/// `channels::ChannelsHealthReport::from_observation` 判定的观察结构。
+pub async fn probe_channels_health(
+    headed: bool,
+    mode: &BrowserProfileMode,
+) -> Result<(String, Vec<String>), String> {
+    let BrowserSession {
+        browser,
+        page,
+        _temporary_profile,
+    } = open_browser(!headed, mode).await?;
+
+    // 只导航到官方首页，让服务端的登录态自己决定落在 /login.html 还是 /platform/...。
+    page.goto("https://channels.weixin.qq.com/")
+        .await
+        .map_err(|e| format!("channels nav: {e}"))?;
+    // 给页面一点渲染时间；登录页的二维码 iframe 与平台壳菜单都是异步出现的。
+    sleep_ms(2_000).await;
+
+    let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+    // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+    let current_url = sanitize_wechat_url(&raw_url);
+
+    let raw: String = page
+        .evaluate(channels_menu_probe_js())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+        .unwrap_or_default();
+    let mut menus: Vec<String> = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("menus")?.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    menus.sort();
+    menus.dedup();
+
+    // 明确 drop，确保临时 profile 的守卫在返回前清理，不残留浏览器进程。
+    drop(browser);
+    Ok((current_url, menus))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{

@@ -475,6 +475,11 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 视频号只读诊断：只读后台 URL 路径与平台壳菜单，不登录自动化、不发布。
+    ChannelsHealth {
+        headed: bool,
+        temporary_profile: bool,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -667,6 +672,7 @@ impl Command {
                 | Self::LayoutRecipes
                 | Self::LayoutAudit { .. }
                 | Self::WechatHealth { .. }
+                | Self::ChannelsHealth { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -1181,6 +1187,13 @@ fn parse_command(
         "wechat-health" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::WechatHealth {
+                headed,
+                temporary_profile,
+            }
+        }
+        "channels-doctor" => {
+            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
+            Command::ChannelsHealth {
                 headed,
                 temporary_profile,
             }
@@ -1721,6 +1734,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "layout-recipes",
     "layout-audit",
     "wechat-health",
+    "channels-doctor",
     "capabilities",
     "status",
     "check",
@@ -5195,6 +5209,23 @@ mod tests {
         assert_eq!(
             options.command,
             Command::WechatHealth {
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_channels_doctor_with_browser_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-doctor".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsHealth {
                 headed: true,
                 temporary_profile: true,
             }

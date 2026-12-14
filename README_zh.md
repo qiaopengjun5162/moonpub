@@ -685,6 +685,7 @@ moonpub push   Articles/drafts/<slug>.md
 | --- | --- |
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
+| `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub update-draft` | 更新已有微信草稿 |
