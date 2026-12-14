@@ -85,7 +85,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "capabilities",
-        description: "返回 moonpub 的能力元数据（命令、协议能力声明）。插件或 agent 用它判断可用功能。",
+        description: "返回 moonpub 的能力元数据（命令模板、凭据形态、平台内容限制 content_limits、协议能力声明）。插件或 agent 先用它判断可用功能与限制是多少。",
         params: &[ARTICLES],
     },
     Tool {

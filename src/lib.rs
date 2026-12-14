@@ -49,6 +49,7 @@ mod card_html;
 mod cards;
 mod cdp;
 mod channels;
+mod channels_image_post;
 mod channels_package;
 mod copy_risk;
 mod cover;

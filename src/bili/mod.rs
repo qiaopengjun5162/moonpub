@@ -31,6 +31,12 @@ mod wbi;
 
 pub(crate) use cli::{BiliCommand, parse_bili_command, run_bili};
 
+/// 图文动态的平台限制出口。能力注册表（`src/plugin.rs`）从这一条取数，
+/// 不在别处抄第二份；名字带上 `DYNAMIC_` 是为了和视频投稿的 80 字标题上限区分开。
+pub(crate) use image_post::{
+    MAX_IMAGES as DYNAMIC_MAX_IMAGES, TEXT_MAX_CHARS as DYNAMIC_TEXT_MAX_CHARS,
+};
+
 /// 单个能力的风险级别。
 ///
 /// 分级不是文档装饰：它决定「默认能不能跑」与「要不要读凭据」。`Mutating`

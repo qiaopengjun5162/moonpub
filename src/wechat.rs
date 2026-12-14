@@ -628,6 +628,12 @@ fn default_base_url() -> String {
 /// WeChat caps the article digest at 120 UTF-16 units (an emoji counts as 2).
 pub const DIGEST_MAX_UNITS: usize = 120;
 
+/// WeChat caps the article title at 64 characters (`chars()`, not bytes).
+///
+/// 这条此前只以字面量活在 `src/preflight.rs` 的两段提示文案里：`DIGEST_MAX_UNITS`
+/// 有名字而它没有，于是「标题上限改在哪」只能靠 grep 数字，而能力注册表也取不到它。
+pub const TITLE_MAX_CHARS: usize = 64;
+
 /// UTF-16 units WeChat actually counts for this digest.
 ///
 /// `str::chars().count()` undercounts emoji and other supplementary characters,

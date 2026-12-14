@@ -407,7 +407,7 @@ moonpub test-yulan --title "Draft Title" --to <your-wechat-id>
 
 Once a Feishu-derived article reaches WeChat drafts, the rest of the flow is the same as any other article: `configure` / `ship` -> WeChat backend preview-send -> manual publish.
 
-For agent or app integration, the workflow/discovery commands return command-specific JSON objects with `--json` instead of the legacy `{"output":"..."}` wrapper (recommended form: `moonpub --json <command>`). Field-by-field contracts for every structured command live in [docs/COMMANDS.md](docs/COMMANDS.md) (English) / [docs/COMMANDS_ZH.md](docs/COMMANDS_ZH.md) (Chinese); `capabilities --json` ships `schema_version` / `moonpub_version` plus per-target risk metadata, prerequisites and argv-style `command` templates — replace the `"{article}"` placeholder and pass the array to the process runner instead of building a shell string.
+For agent or app integration, the workflow/discovery commands return command-specific JSON objects with `--json` instead of the legacy `{"output":"..."}` wrapper (recommended form: `moonpub --json <command>`). Field-by-field contracts for every structured command live in [docs/COMMANDS.md](docs/COMMANDS.md) (English) / [docs/COMMANDS_ZH.md](docs/COMMANDS_ZH.md) (Chinese); `capabilities --json` ships `schema_version` / `moonpub_version` plus per-target risk metadata, prerequisites, a one-line `credential`, the platform's `content_limits[]` (each with `unit` and an evidence-grade `source`) and argv-style `command` templates — replace the `"{article}"` placeholder and pass the array to the process runner instead of building a shell string.
 
 ## Cover Image
 
@@ -737,6 +737,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package locally from a photo archive or from `cards --png` output (`--cards`); jpeg/png/webp → jpg, date/tag guards, `--allow-terms` for context-dependent words, no login |
 | `moonpub channels-package` | Build an offline WeChat Channels upload package from an existing video via ffprobe (spec + copy red-line checks); never logs in, uploads or publishes |
+| `moonpub channels-image-post` | Build an offline WeChat Channels image-post package from `cards --png` output or an image dir (count/aspect/GIF + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 

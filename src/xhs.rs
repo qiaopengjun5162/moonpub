@@ -50,6 +50,10 @@ pub(crate) const MAX_IMAGES: usize = 18;
 /// 小红书标题的计长上限。注意单位不是「字符数」，见 [`title_len`]。
 pub(crate) const MAX_TITLE_UNITS: usize = 20;
 
+/// 小红书正文字符上限。本仓自设保护阈值，平台文档未写；
+/// 平台限制注册表（`src/plugin.rs`）引用这个常量，禁止另抄第二份数字。
+pub(crate) const BODY_MAX_CHARS: usize = 1000;
+
 // 发布页选择器：对齐 xpzouying/xiaohongshu-mcp 真机探测结果（2026-11），
 // 按优先级排列；前端改版时只需改这里。AI 初筛 + 社区真机验证，非本仓库实测。
 /// 图片上传 input：首选带 class 的隐藏输入，退回通用 file input。
@@ -620,7 +624,7 @@ pub(crate) fn note_plan_passes(
 ) -> bool {
     let count_ok = image_count > 0 && image_count <= MAX_IMAGES;
     let title_ok = !title.is_empty() && title_len(title) <= MAX_TITLE_UNITS;
-    let body_ok = !body.is_empty() && body.chars().count() <= 1000;
+    let body_ok = !body.is_empty() && body.chars().count() <= BODY_MAX_CHARS;
     check_passed && count_ok && title_ok && body_ok
 }
 
