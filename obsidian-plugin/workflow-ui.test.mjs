@@ -215,3 +215,30 @@ test("plugin settings never persist credential fields", async () => {
     assert.doesNotMatch(body, SECRET_FIELD_RE, `${label} 不得包含任何凭据类字段`);
   }
 });
+
+// BRAT is the only recommended install path while the community marketplace
+// is paused. The README hardcodes four anchors that must agree with manifest.json:
+// repo slug, extracted plugin dir, enabled display name, and the zip prefix.
+// If manifest.id/name drift, users following the docs install nothing.
+function bratAnchor(readme, re, label) {
+  const found = readme.match(re);
+  assert.ok(found, `README 的 BRAT 段缺少${label}锚点（删段不能让守卫恒真）`);
+  return found[1];
+}
+
+test("BRAT install docs stay consistent with plugin manifest", async () => {
+  const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  const manifest = JSON.parse(await readFile(new URL("./manifest.json", import.meta.url), "utf8"));
+
+  const repoSlug = bratAnchor(readme, /github\.com\/[\w-]+\/([\w-]+)/, "仓库地址");
+  const extractDir = bratAnchor(readme, /\.obsidian\/plugins\/([\w-]+)\//, "解压目录");
+  const enableName = bratAnchor(readme, /启用\s+`([^`]+)`/, "启用名");
+  const zipPrefix = bratAnchor(readme, /`([\w-]+)-obsidian-plugin-vX\.Y\.Z\.zip`/, "安装包前缀");
+
+  // The extracted directory is the actual plugin id Obsidian looks for.
+  assert.equal(extractDir, manifest.id, "README 解压目录必须与 manifest.id 一致");
+  assert.equal(repoSlug, manifest.id, "README 仓库 slug 必须与 manifest.id 一致");
+  assert.equal(zipPrefix, manifest.id, "README 安装包前缀必须与 manifest.id 一致");
+  assert.equal(enableName, manifest.name, "README 启用名必须与 manifest.name 一致");
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/, "manifest.version 必须是三段语义化版本");
+});
