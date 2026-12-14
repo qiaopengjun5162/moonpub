@@ -280,6 +280,25 @@ pub(crate) fn render_quote_article(
     Ok(out)
 }
 
+/// 把页脚接在引文版式的 677px 容器里、出处之后。
+///
+/// 引文版式不是 `wrap_wechat_html` 产出的一层 `<section>`，页脚不能直接拼在末尾：
+/// 拼在 `</main>` 外面会跑到 677px 容器外，微信里整块尾巴贴边。所以插在渲染器
+/// 自己写死的收尾标记 `</section>\n</main>` 之前——这个标记由本模块生成，
+/// 不是去猜别人产出的结构。
+pub(crate) fn append_quote_footer(fragment: &str, footer_html: &str) -> String {
+    if footer_html.trim().is_empty() {
+        return fragment.to_owned();
+    }
+    const CLOSING: &str = "</section>\n</main>";
+    match fragment.rfind(CLOSING) {
+        Some(at) => format!("{}\n{footer_html}\n{}", &fragment[..at], &fragment[at..]),
+        // 收尾标记不在了（有人改了 render_quote_article）：宁可不加页脚，
+        // 也不要把一段带边框的 HTML 拼到 <html> 外面去。
+        None => fragment.to_owned(),
+    }
+}
+
 /// 给 `layout: quote` 的片段套上文档外壳。
 ///
 /// 普通文章走 `render::wrap_preview_html`（灰底 + 白卡阴影）。引文版式要按公众号里
@@ -1019,6 +1038,27 @@ mod tests {
         // 饰图仍在内置默认上：这是版式的固定部分，不是可选内容。
         assert!(html.contains("width:23%"), "{html}");
         Ok(())
+    }
+
+    /// 页脚要插在 677px 容器的收尾标记之前，不能挂到 `</main>` 外面。
+    #[test]
+    fn quote_footer_lands_inside_the_container() {
+        let fragment = "<main>\n<section>\n正文\n</section>\n</main>";
+        let out = append_quote_footer(fragment, "<section>尾巴</section>");
+        let footer_at = out.find("尾巴").expect("footer present");
+        assert!(
+            footer_at < out.rfind("</main>").expect("main closes"),
+            "{out}"
+        );
+        assert!(out.contains("正文"), "{out}");
+
+        // 空页脚 = 原样返回，不往里塞空行。
+        assert_eq!(append_quote_footer(fragment, "  "), fragment);
+        // 收尾标记变了就宁可不加，也不把 HTML 拼到文档外面。
+        assert_eq!(
+            append_quote_footer("<div>别的结构</div>", "<section>尾巴</section>"),
+            "<div>别的结构</div>"
+        );
     }
 
     #[test]

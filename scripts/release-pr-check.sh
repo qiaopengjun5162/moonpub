@@ -13,7 +13,9 @@
 # As of 2026-12-12 `main` *does* require those 5 checks, so the merge button
 # is no longer a way through. This script is still required, for reasons a
 # branch protection rule cannot cover:
-#   1. is this really a release PR (only version metadata touched)?
+#   1. is this really a release PR (only version metadata touched)? And is the
+#      verification evidence bound to the PR head's own tree, not to whichever
+#      checkout I happen to be standing on?
 #   2. did CI actually run - and if it is still held, what is the command?
 #   3. is every check green? An empty list is NOT a pass: exit 3.
 #   4. are all required contexts present? A missing one blocks the merge with
@@ -477,11 +479,21 @@ fi
 echo "  files: 只改版本元数据 ✓"
 
 # --- 1b. is the verification evidence fresh for the code being released? ---
-# 发版 PR 只改版本元数据，源码哈希不该变；若 evidence.json 与当前源码不匹配，
-# 说明有人改了源码却没重录证据，或证据文件本身被手改过。两种都不能发版。
+# 发版 PR 只改版本元数据，源码哈希不该变；若证据与源码不匹配，说明有人改了
+# 源码却没重录证据，或证据文件本身被手改过。两种都不能发版。
+#
+# 必须问在 PR head 上，不能问在脚下这片工作区上。旧写法 `evidence.sh check`（无
+# --at）读的是本地 HEAD，于是它回答的是“我这个 checkout 有没有证据”：本地
+# 分支落后于 main 时，它会对一个源码完全没证据的 PR head 打 FRESH（口径写在
+# docs/RELEASE_CHECKLIST.md 第 3 步，本轮把它从“文档提醒”变成机械判定）。
 if [ -f "$ROOT/scripts/evidence.sh" ]; then
-  if ! "$ROOT/scripts/evidence.sh" check; then
-    echo "FAIL: 验证证据过期。先跑 ./scripts/evidence.sh record 重录，再发版。" >&2
+  if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+    echo "FAIL: 本地解不开 PR head $head_sha，因而无法判断它的源码有没有证据（先 git fetch origin）。" >&2
+    echo "      这里不能退回“看本地工作区的哈希”——那正是本地树新鲜而 PR head 过期的失真源头。" >&2
+    exit 3
+  fi
+  if ! "$ROOT/scripts/evidence.sh" check --at "$head_sha"; then
+    echo "FAIL: PR head $head_sha 的源码没有对应的验证证据。先跑 ./scripts/evidence.sh record 重录，再发版。" >&2
     exit 1
   fi
 fi
