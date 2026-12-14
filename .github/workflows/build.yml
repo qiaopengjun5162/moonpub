@@ -59,6 +59,10 @@ jobs:
       - name: Invariant guards aligned
         run: ./scripts/check-invariants.sh
 
+      # 代码形态棘轮：clean.toml 的账面必须等于实测，新增超标函数不登记就红。
+      - name: Code shape ratchet respected
+        run: ./scripts/check-clean.sh
+
       - name: Gate negative coverage aligned
         run: ./scripts/check-gates.sh
 

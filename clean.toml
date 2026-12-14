@@ -1,0 +1,193 @@
+# 阈值口径见 src/bin/check-clean.rs 顶部注释：行级花括号配平，不等于 clippy 的计数。
+# 只扫生产代码，#[cfg(test)] 区间豁免。
+[limits]
+max_lines = 100
+max_nesting = 4
+max_params = 6
+min_functions = 1500
+scan = ["src"]
+
+# 历史债清单（36 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 实测不等于账面就会红，所以这张表只会随重构往下减。
+# 新增一笔必须改写 why，说明为什么允许它存在。
+
+[[debt]]
+fn = "src/ai_flavor.rs::mask_non_prose"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/app.rs::run"
+lines = 869
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/check-gates.rs::selftest"
+lines = 176
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/check-invariants.rs::selftest"
+lines = 133
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/moonpub-mcp.rs::build_args"
+lines = 163
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/xhs-evidence.rs::evaluate"
+lines = 168
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/xhs-evidence.rs::selftest"
+lines = 162
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cards.rs::render_card_pngs"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cdp.rs::setup_editor_for_draft"
+lines = 116
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cli.rs::parse_command"
+lines = 885
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/copy_risk.rs::mask_non_prose"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cover/ai.rs::derive_art_direction"
+lines = 146
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cover/styles.rs::render_aurora_cover"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/footer.rs::render_footer"
+lines = 110
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/illustrate.rs::xcode_highlight"
+lines = 124
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/init.rs::init_config_with"
+lines = 174
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/intake_video.rs::build_inbox"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/main.rs::load_dotenv"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/blocks.rs::render_fence_block"
+lines = 147
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/inline.rs::inline_md_with_refs"
+lines = 160
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/plain.rs::render_segment_body"
+lines = 205
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/photo_article.rs::render_group"
+lines = 136
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/preflight.rs::extract_local_image_refs"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/preflight.rs::preflight_article_with"
+lines = 443
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/protocol/check.rs::intake_draft_preview_json"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/publish.rs::auto_configure"
+params = 8
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/publish.rs::step_test"
+lines = 189
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push.rs::push_wechat_draft_with_client"
+lines = 113
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push_browser.rs::push_wechat_draft_cookie"
+lines = 150
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push_browser.rs::upload_local_images_cookie"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/radar/suggest.rs::extract_real_numbers"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/render.rs::render_article"
+lines = 144
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::parse_note_md"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::plan_package"
+lines = 108
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::publish_one"
+lines = 190
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs_package.rs::build_package"
+lines = 314
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"

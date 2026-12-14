@@ -34,6 +34,11 @@ invariants:
 ci-actions:
     ./scripts/check-actions.sh
 
+# 代码形态棘轮：函数长度 / 控制流嵌套 / 参数个数对账 clean.toml 的账面
+# 拆完代码跑 ./scripts/check-clean.sh --bless 降账；--selftest 证明门禁本身会红
+clean:
+    ./scripts/check-clean.sh
+
 # 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）
 # 真正的核对 `./scripts/xhs-evidence.sh check --package <合规包>` 在仓库外，属发布前第 0 步
 xhs-evidence-selftest:
@@ -45,12 +50,12 @@ install:
 
 # 快速验收：改完 src 想立刻知道有没有搞坏，跑这条。
 # 唯一刻意跳过的是 deny——它只查 Cargo.lock 的依赖漏洞/许可证，改 src 永远不影响结论，
-# 留在全量档即可。其余 8 道全跑，含 test 与 invariants，快速档不会退化成「只查格式就报绿」。
+# 留在全量档即可。其余 9 道全跑，含 test/invariants/clean，快速档不会退化成「只查格式就报绿」。
 # fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt taplo-fmt clippy test typos invariants xhs-evidence-selftest ci-actions
+fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt taplo-fmt clippy test deny typos invariants xhs-evidence-selftest ci-actions
+check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:

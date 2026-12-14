@@ -639,3 +639,12 @@ id = 59
 kind = "auto"
 title = "外链探测只出 warn，永不翻转 `preflight` 的 `passed`"
 why = "`passed` 的算法是「没有任何 `fail`」，所以对端限流、本机出口抖动、URL 带 JS 挑战页都不该拦住一篇要发的文章——与 `copy_risk`、`cover_safe_zone` 同一判据（误报代价高于漏报）。守卫用三种真实失败形状（`404`、服务端收下不回包、端口无人监听）跑完整条 `preflight`，断言只出一格 `warn` 且全表无 `fail`；变异验证过把状态字面量从 `warn` 改成 `fail` 只有这一条红。第二条守卫钉的是「默认关 + 开了也不严」：`--links` 必须靠 flag 才跑，且 `--strict` 下仍 pass。边界：它只证明探测结果不拦发布，证明不了探测本身准确（真实站点的限流行为不可测）。"
+
+[[invariant]]
+also = ["src/bin/check-clean.rs::reconcile", "src/bin/check-clean.rs::scan"]
+gate = "clean"
+guard = "src/bin/check-clean.rs::check"
+id = 60
+kind = "auto"
+title = "生产代码形态不得静默变脏：函数长度/嵌套/参数只能随重构往下减"
+why = "`just check` 原本没有任何形态门禁，clippy 默认也不含 `too_many_lines`，所以 32 个超 100 行函数一路静默绿——脏不是个人写法问题，是机制上没有人在看。`clean.toml` 把当前实测值记成预算，门禁要求「账面 == 实测」：新写一个超标函数不登记就红，拆短了不同步改表也红，登记指向不存在的函数还红，所以这张表只会随重构下降。计数是行级启发式（只数 if/else/for/while/loop/match 带出的花括号，#[cfg(test)] 区间豁免），不等于 clippy 口径，也不评价写得好不好——它只保证不会更脏。边界：本条只证明门禁挂在 check 链上且符号在；门禁本身会不会红靠 `--selftest` 的合成仓库场景（含「零债且真达标必须放行」，防止退化成恒红或恒绿）。"
