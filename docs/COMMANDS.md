@@ -463,11 +463,13 @@ youtube behavior notes:
   magic wins and a warning is printed. Repeated `--tag` values merge in
   first-seen order, deduplicated case-insensitively; a tag total above 500
   characters is a warning only, since that platform number was not re-measured.
-- API lane: `videos.insert` resumable (init → stream the file into the returned
-  `Location` at 16 KiB chunks → `videos.list` readback of
-  `status.uploadStatus`). The file is streamed from a handle, never read whole
+- API lane: `videos.insert` over Google's resumable upload protocol (init → one
+  PUT streaming the file into the returned `Location` → `videos.list` readback of
+  `status.uploadStatus`). The client does **not** resume an interrupted upload:
+  the session is not persisted, a failed PUT is not continued, and a rerun starts
+  a fresh upload. The file is streamed from a handle, never read whole
   into memory. **Write requests are never retried** — a retried init starts a
-  second upload and burns 100 quota units for it. The bearer token is only sent
+  second upload and spends one of the day's `videos.insert` calls on it. The bearer token is only sent
   to the origin of the API root: a `Location` pointing at another host fails
   instead of following it. A failed readback does **not** overturn "the platform
   has the bytes": it yields `package_ready` with the reason, never `published`.
@@ -489,10 +491,13 @@ youtube behavior notes:
   (`dry_run` | `publish_held`) and `detail`. Errors surface as `youtube_api` and
   `youtube_auth`; `MOONPUB_DEBUG_PROXY=1` prints the selected proxy for these
   requests too (same `http_client` policy), with sanitized URLs only.
-- Platform facts that constrain retrying: an **unverified** OAuth app's access
-  tokens expire after 7 days, and one upload costs 100 units of the default
-  1000-unit/day quota, so a `quotaExceeded` reply must never be retried in a
-  loop.
+- Platform facts that constrain retrying (re-checked against
+  `developers.google.com/youtube/v3/determine_quota_cost` on 2026-12-14): an
+  **unverified** (testing-status) OAuth app loses its grants after 7 days, and
+  `videos.insert` has its own quota bucket — 100 calls per day at 1 unit each by
+  default, while the other endpoints share 10,000 units per day. A `quotaExceeded`
+  reply must therefore never be retried in a loop: retrying cannot raise the cap,
+  it only spends the day's 100 uploads faster.
 - Verification boundary: the API lane is covered end-to-end against a local mock
   (init / PUT / readback, an HTML login page mid-flow, `invalid_grant`, the
   OAuth token endpoint), and the browser lane's decision functions (file-input

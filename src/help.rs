@@ -605,7 +605,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--kids accepts only yes or no, and omitting it writes no madeForKids field at all: whether a video is made for children is a COPPA judgement, not something a CLI should guess from a default.",
             "The browser lane never presses Publish for --privacy public, even with --execute: it uploads and fills the fields, then stops before the button, because publishing is irreversible and the Studio page structure has not been measured on a real account.",
             "The browser lane keeps the window open whenever publication cannot be confirmed (including on error): dropping the browser would abort an in-flight upload, and a re-run would then create a duplicate video.",
-            "An unverified OAuth app's access tokens expire after 7 days, and one upload costs 100 units of the default 1000/day quota: a quotaExceeded reply must not be retried in a loop.",
+            "Two platform facts constrain retrying: an unverified (testing-status) OAuth app loses its grants after 7 days, and videos.insert has its own daily call bucket separate from the shared per-project quota. A quotaExceeded reply must therefore never be retried in a loop — retrying cannot raise the cap, it only spends the day's allowance faster. Current numbers: docs/COMMANDS.md, section youtube.",
             "MOONPUB_YOUTUBE_WAIT_SECS raises the browser lane's wait for the file input and for the post-publish video id (default 180); MOONPUB_YOUTUBE_CDP_TIMEOUT_MS caps a single CDP call (default 15000), because a crashed page makes CDP calls never return.",
         ],
     },

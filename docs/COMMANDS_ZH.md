@@ -378,9 +378,11 @@ youtube 行为说明：
   认不出按 `application/octet-stream` 上传并提示，不硬拦；扩展名与魔数不一致时以魔数
   为准并提示。重复的 `--tag` 按首次出现顺序合并、忽略大小写去重；标签总长超过 500
   字符只提示不拦——那个平台口径本轮没有真机复核。
-- API 车道：`videos.insert` 可断点续传（init → 把文件按 16 KiB 分块流进返回的
-  `Location` → `videos.list` 回读 `status.uploadStatus`）。文件只读句柄不整体进内存。
-  **写请求一个重试都没有**：重发 init 就是开第二次上传，还要为它再耗 100 单位配额。
+- API 车道：`videos.insert` 走 Google 的 resumable 上传协议（init → 一次整体 PUT 流进返回的
+  `Location` → `videos.list` 回读 `status.uploadStatus`），但**客户端不做断点续传**：
+  不落盘会话、PUT 失败不接着传，重跑就是新开一次上传（「可断点续传」是这个协议名
+  的直译，不是本项目的能力）。文件只读句柄不整体进内存。
+  **写请求一个重试都没有**：重发 init 就是开第二次上传，还要再占掉当天那 100 次上传额度里的一次。
   Bearer 令牌只发往与 API 根地址同源的主机：`Location` 指向别的域名直接失败而不追随。
   回读失败**不推翻**「平台已经收到字节」这个事实，结果是 `package_ready` 并说明原因，
   绝不会是 `published`。
@@ -397,8 +399,10 @@ youtube 行为说明：
   （`dry_run` | `publish_held`）/ `detail`。错误对外是 `youtube_api` 与
   `youtube_auth`；`MOONPUB_DEBUG_PROXY=1` 同样会打这两条链路的代理选择（共用
   `http_client` 策略），且只打脱敏 URL。
-- 影响重试策略的平台事实：**未验证**的 OAuth 应用访问令牌 7 天过期，一次上传吃掉
-  默认每天 1000 单位里的 100 单位，所以 `quotaExceeded` 绝不能循环重试。
+- 影响重试策略的平台事实（2026-12-14 对 `developers.google.com/youtube/v3/determine_quota_cost` 复核）：
+  **未验证**（testing 状态）的 OAuth 应用授权 7 天过期；`videos.insert` 有自己的配额桶——
+  默认每天 100 次调用、每次 1 点，其余端点共用每天 10,000 单位。所以 `quotaExceeded`
+  绝不能循环重试：重试不会把额度变多，只会更快烧完当天那 100 次。
 - 验证边界：API 车道已经对着本地 mock 端到端跑过（init / PUT / 回读、中途碰到登录页、
   `invalid_grant`、OAuth token 端点），自动化车道的几个判定函数（候选 file input 怎
   么选、字段回读算不算写进去、发布闸门、能否确认）有单测。但自动化车道的 **CDP 调用

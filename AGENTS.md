@@ -76,7 +76,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 **按模块分节的完整红线段落已移到 [`docs/ARCHITECTURE_BOUNDARIES_ZH.md`](docs/ARCHITECTURE_BOUNDARIES_ZH.md)，改规则改那份，别在这里加副本。**
 
-共 182 条、126015 字节（`wc -c`），按下面的标题定位：
+共 182 条、126850 字节（`wc -c`），按下面的标题定位：
 
 - 入口、路由与 HTTP 铁律（4 条）
 - 字符串、编码与字符口径（6 条）

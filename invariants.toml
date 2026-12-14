@@ -735,4 +735,26 @@ guard = "src/youtube/plan.rs::title_limit_counts_characters_not_bytes"
 id = 66
 kind = "auto"
 title = "YouTube 的标题/描述长度按字符计（不是字节），且 CLI 只接受对外文案承诺过的那些词"
-why = "平台上限 100 / 5000 写的是 characters；用 `len()`（字节）判会让中文标题在 33 字就被拒，而报错还说「你超了 100」。守卫刻意让夹具自证「字节≠字符」（`字` × 100 的 `len()` 是 300），并且边界两侧都测：只测超限则 `>` 写成 `>=` 也能过，只测合规则上限被改成 99 也能过。后半句是本轮修掉的**对外契约漂移**：`parse_kids` 除了 `yes|no` 还接受 `true|false`，而 `--kids yes|no`、`moonpub help youtube`、函数注释三处都只承诺两个词——调用方是按文档写的，解析器比文档宽就是文档在说谎；COPPA 是法律判断，宁可拒一个 `--kids true` 也不要让一个人在没想清楚的情况下把「儿童向」写成假。反例清单现在包含 `1/0/on/true/false/true-ish/空串/maybe`，且 `true|false` 必须在列——少一个就挡不住下一次的「顺手加一个」。边界：字符数按 `chars()`（Unicode 标量）算，与平台自己怎么数（是否按 UTF-16 code unit）本轮未真机核对，emoji 标题是否被平台拒绝未知；`check()` 只做长度与魔数判定，不碰网络。"
+why = "平台上限 100 / 5000 写的是 characters；用 `len()`（字节）判会让中文标题在 34 字就被拒（33 字是 99 字节，刚好过关），而报错还说「你超了 100」。守卫刻意让夹具自证「字节≠字符」（`字` × 100 的 `len()` 是 300），并且边界两侧都测：只测超限则 `>` 写成 `>=` 也能过，只测合规则上限被改成 99 也能过。后半句是本轮修掉的**对外契约漂移**：`parse_kids` 除了 `yes|no` 还接受 `true|false`，而 `--kids yes|no`、`moonpub help youtube`、函数注释三处都只承诺两个词——调用方是按文档写的，解析器比文档宽就是文档在说谎；COPPA 是法律判断，宁可拒一个 `--kids true` 也不要让一个人在没想清楚的情况下把「儿童向」写成假。反例清单现在包含 `1/0/on/true/false/true-ish/空串/maybe`，且 `true|false` 必须在列——少一个就挡不住下一次的「顺手加一个」。边界：字符数按 `chars()`（Unicode 标量）算，与平台自己怎么数（是否按 UTF-16 code unit）本轮未真机核对，emoji 标题是否被平台拒绝未知；`check()` 只做长度与魔数判定，不碰网络。"
+
+[[invariant]]
+also = [
+  "tests/doc_version_contract.rs::youtube_quota_facts_are_sourced_and_never_hand_copied",
+]
+gate = "test"
+guard = "tests/doc_version_contract.rs::agents_md_boundary_index_matches_the_file_it_points_at"
+id = 67
+kind = "auto"
+title = "AGENTS.md 的架构红线索引摘要（总条数 / 字节数 / 分节条数与节名）必须等于边界文档本身"
+why = "那组数字是纯手抄的：本轮新增 youtube 一节就要同时改「182 条」「字节数」「16 个分节行」，漏任何一处，AGENTS.md 就变成了一个会说谎的目录——而人正是靠它判断「该不该翻这份文档」。项目口径本来就是这样：对外规模数字必须是门禁而不是手抄（同 `landing_page_catalog_numbers_match_source_registries`）。真值从文件取：条数 = 顶层 `- ` 开头的行，字节 = 文件长度（与 `wc -c` 同口径），分节 = 每个 `## 标题` 下的 `- ` 行数；数字从 AGENTS.md 里解出来，测试不抄一份。防恒真：节数 > 10、红线数 > 100、「条、+数字」句式必须恰好命中 1 处、索引行数必须等于节数。负向自证 4 个场景均红（分节条数 +1 / 字节末位 +1 / 节名改名 / 删一行索引），临时改 AGENTS.md 后从备份恢复。边界：它只证明「摘要与文件当前内容一致」，证明不了分节本身合理；条数口径是「顶层 `- ` 行」，若以后把红线改成编号列表或子项缩进，该判据会红而非默默失效（那是要故意同步解析器的信号）。"
+
+[[invariant]]
+also = [
+  "tests/doc_version_contract.rs::agents_md_boundary_index_matches_the_file_it_points_at",
+]
+gate = "test"
+guard = "tests/doc_version_contract.rs::youtube_quota_facts_are_sourced_and_never_hand_copied"
+id = 68
+kind = "auto"
+title = "外部平台的数字只能留在带来源的文件里，被推翻的口径不许复活"
+why = "本轮真实翻车过一次：初稿把 YouTube `videos.insert` 的配额写成「一次上传吃 100 单位 / 默认每天 1000 单位」，`src/help.rs` 与两份 `docs/COMMANDS*` 三处一起错——错数字一旦手抄到多个表面，修的时候就会漏，而用户照抄的那份恰恰是错的那份。2026-12-14 对官方 `determine_quota_cost` 页复核后改为「默认每天 100 次调用、每次 1 点，其余端点共用每天 10,000 单位」，并只留在两份 COMMANDS 文档（各自带来源与复核日期），help 只说行为结论并指向文档。闸门只做两件机器能判的事：① 被推翻的写法（`1000/day` / `1000 单位` / `100 units of` …）在任何对外表面复活都红；② 写了配额数字却没写来源页名也红。防恒真：至少两处命中数字（否则是 needle 失效的空循环），历史叙述文档（ENGINEERING_LESSONS / ARCHITECTURE_BOUNDARIES）故意不入扫——它们记的就是「当时写错过什么」。负向自证 3 个场景均红（删来源 / 复活旧口径 / 把数字全删掉造成判据空转），临时改文档后从备份逐字节恢复。边界：它只能证明「写了数字就得有来源」，证明不了那个数字今天仍正确——配额会变，所以必须带复核日期，到期重查仍靠人。"

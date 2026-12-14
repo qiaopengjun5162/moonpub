@@ -243,6 +243,195 @@ fn documented_command_count_lower_bound_matches_registry() {
     }
 }
 
+/// AGENTS.md 对架构红线真源文件的索引摘要（「共 N 条、M 字节」）是纯手抄数字：本轮改
+/// 了四次边界文档就得回头同步四次，漏一次它就变成一个说谎的目录——而人恰恰是靠这句
+/// 判断「该不该翻这份文档」的。真值从文件本身取：条数 = 顶层 `- ` 开头的行（每条红线一行），
+/// 字节 = 文件长度（与 `wc -c` 同口径）。数字从文档里解出来、真值从文件里数出来，
+/// 两边都不硬编码。
+#[test]
+fn agents_md_boundary_index_matches_the_file_it_points_at() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let boundaries = fs::read(root.join("docs/ARCHITECTURE_BOUNDARIES_ZH.md"))
+        .expect("docs/ARCHITECTURE_BOUNDARIES_ZH.md must exist");
+    let text = String::from_utf8_lossy(&boundaries);
+    let rules = text.lines().filter(|line| line.starts_with("- ")).count();
+    let bytes = boundaries.len();
+    // 自检：扫到 0 条红线只会让「两边都不写」也通过，那不是门禁。
+    assert!(rules > 100, "红线条数只数出 {rules}，判据本身失效了");
+
+    let agents = fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md must exist");
+    // 索引句式是「共 N 条、M 字节（`wc -c`）」：取「条、」后紧跟数字的那一处作为字节行
+    // （AGENTS.md 另有一处「共 182 条、按模块分节」不带字节，不能误命中）。两边都要求
+    // 恰好一处命中：命中 0 处说明索引被人删了或改了句式，命中多处说明抄了两份，都不是好事。
+    let digit_runs: Vec<(usize, usize)> = agents
+        .match_indices("条、")
+        .filter(|(at, sep)| {
+            agents[*at + sep.len()..]
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .map(|(at, sep)| (at, at + sep.len()))
+        .collect();
+    assert_eq!(
+        digit_runs.len(),
+        1,
+        "AGENTS.md 里「条、+ 字节数」的索引句式命中 {} 处（期望恰好 1）：句式改了就要同步闸门",
+        digit_runs.len()
+    );
+    let (rules_at, bytes_at) = digit_runs[0];
+    let digits_before = |head: &str| -> String {
+        head.chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
+    };
+    let claimed_rules: usize = digits_before(agents[..rules_at].trim_end())
+        .parse()
+        .unwrap_or_else(|_| {
+            let tail: String = agents[..rules_at]
+                .chars()
+                .rev()
+                .take(40)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            panic!("`条、` 前面解不出条数：…{tail}")
+        });
+    let tail: String = agents[bytes_at..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let claimed_bytes: usize = digits_before(&tail)
+        .parse()
+        .unwrap_or_else(|_| panic!("`条、` 后面解不出字节数：{tail}"));
+
+    assert_eq!(
+        claimed_rules, rules,
+        "AGENTS.md 写的红线条数与边界文档不一致（实际 {rules} 条）"
+    );
+    assert_eq!(
+        claimed_bytes, bytes,
+        "AGENTS.md 写的字节数与边界文档不一致（实际 {bytes}，`wc -c` 可复算）"
+    );
+
+    // 分节计数也同样是手抄的：本轮新增 youtube 一节时要同时改「总数」与「16 个分节标题」，
+    // 漏改任何一处都会把人引到一个不存在的节名上。真值：边界文档每个 `## 标题` 下 `- ` 开头的行数。
+    let mut sections: Vec<(String, usize)> = Vec::new();
+    for line in text.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            sections.push((title.trim().to_string(), 0));
+        } else if line.starts_with("- ")
+            && let Some(last) = sections.last_mut()
+        {
+            last.1 += 1;
+        }
+    }
+    assert!(
+        sections.len() > 10,
+        "边界文档只分出 {} 节，分节解析本身失效了",
+        sections.len()
+    );
+
+    let index: Vec<&str> = agents
+        .lines()
+        .filter(|line| line.starts_with("- ") && line.ends_with(" 条）"))
+        .collect();
+    assert_eq!(
+        index.len(),
+        sections.len(),
+        "AGENTS.md 的分节索引有 {} 条，边界文档却有 {} 节：新增/改名分节后两边要一起动",
+        index.len(),
+        sections.len()
+    );
+    for entry in &index {
+        let body = entry[2..].trim_end_matches('）'); // 去掉行首的 "- " 与末尾的「）」
+        let open = body
+            .rfind('（')
+            .unwrap_or_else(|| panic!("索引行缺少全角括号：{entry}"));
+        let title = body[..open].trim();
+        let claimed: usize = body[open + '（'.len_utf8()..]
+            .trim_end_matches(" 条")
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("索引行里解不出条数：{entry}"));
+        let (_, actual) = sections
+            .iter()
+            .find(|(name, _)| name == title)
+            .unwrap_or_else(|| panic!("AGENTS.md 索引的节「{title}」在边界文档里不存在"));
+        assert_eq!(
+            claimed, *actual,
+            "AGENTS.md 索引说「{title}」有 {claimed} 条，实际 {actual} 条"
+        );
+    }
+}
+
+/// 外部平台的数字是本轮真实翻车过的手抄点：初稿把 `videos.insert` 的配额写成「一次上传吃
+/// 100 单位 / 默认每天 1000 单位」，`src/help.rs` 与两份 `docs/COMMANDS*` 三处一起跟着错；
+/// 2026-12-14 对官方 `determine_quota_cost` 页复核后改成「默认每天 100 次调用、每次 1 点，
+/// 其余端点共用每天 10,000 单位」。闸门只做两件机器能判的事：
+///
+/// ① 已被推翻的写法不许在任何对外表面复活；
+/// ② 谁写了配额数字，谁必须在同一份文件里给出来源页名——没有来源的数字，下一个人无法
+///    区分「查过的」和「抄的」，而抄的那份会一直被抄下去。
+///
+/// 历史叙述文档（`ARCHITECTURE_BOUNDARIES_ZH.md` / `ENGINEERING_LESSONS_ZH.md`）故意不在
+/// 扫描范围：它们的职责是记录「当时写错过什么」，禁掉那些字符串等于删掉证据本身。
+#[test]
+fn youtube_quota_facts_are_sourced_and_never_hand_copied() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    const SURFACES: &[&str] = &[
+        "src/help.rs",
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md",
+        "README.md",
+        "README_zh.md",
+    ];
+    // ① 被官方页推翻的口径，任何形态都不许复活。
+    const DEBUNKED: &[&str] = &[
+        "1000/day",
+        "1000 单位",
+        "100 units of",
+        "100-unit",
+        "1000-unit",
+    ];
+    // ② 「说了配额数字」的判据：这些形态出现时，来源页名必须同文件出现。
+    const QUOTA_CLAIMS: &[&str] = &["10,000", "100 calls per day", "每天 100 次调用"];
+    const SOURCE: &str = "determine_quota_cost";
+
+    let mut violations = Vec::new();
+    let mut sourced_claims = 0usize;
+    for rel in SURFACES {
+        let text = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|_| panic!("{rel} must exist to guard its quota claims"));
+        for needle in DEBUNKED {
+            if text.contains(needle) {
+                violations.push(format!("{rel} 复活了被推翻的配额口径 `{needle}`"));
+            }
+        }
+        if QUOTA_CLAIMS.iter().any(|claim| text.contains(claim)) {
+            sourced_claims += 1;
+            if !text.contains(SOURCE) {
+                violations.push(format!(
+                    "{rel} 写了配额数字却没写来源页 `{SOURCE}`：要么把数字删掉只留行为结论，\
+                     要么去官方页复核后带上来源与复核日期"
+                ));
+            }
+        }
+    }
+
+    // 自检：一条 needle 都没命中说明判据失效（文件被改名/重写），空循环会让闸门恒真。
+    assert!(
+        sourced_claims >= 2,
+        "至少该有两份 COMMANDS 文档带配额数字，实测 {sourced_claims}——判据本身失效了"
+    );
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
 #[test]
 fn progress_summary_never_hardcodes_live_facts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
