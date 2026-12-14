@@ -140,6 +140,13 @@ moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow
                                       (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
                                       scans copy for steering/contact red lines; never logs in or publishes.
 
+moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]
+                                      Offline WeChat Channels image-post package: takes `cards --png`
+                                      output (manifest order) or an image dir; hard checks <=18 images,
+                                      aspect 0.33-3.0, no GIF; 20MB/copy/title are warnings only (official
+                                      limits unpublished/conflicting). Scans copy+title for red lines;
+                                      never logs in or publishes. Image content needs human review.
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger

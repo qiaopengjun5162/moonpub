@@ -615,6 +615,14 @@ pub enum Command {
         copy_file: Option<PathBuf>,
         allow_terms: Option<String>,
     },
+    /// 视频号图文动态离线合规包：复用 cards --png 卡片，只出不上传不发布。
+    ChannelsImagePost {
+        images_dir: PathBuf,
+        out: PathBuf,
+        copy_file: Option<PathBuf>,
+        title_file: Option<PathBuf>,
+        allow_terms: Option<String>,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -698,6 +706,7 @@ impl Command {
                 | Self::XhsKeywords { .. }
                 | Self::XhsPackage { .. }
                 | Self::ChannelsPackage { .. }
+                | Self::ChannelsImagePost { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1598,6 +1607,49 @@ fn parse_command(
                 allow_terms,
             }
         }
+        "channels-image-post" => {
+            let (images_dir, tokens) = path_and_flags_with_values(
+                rest,
+                "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
+                &["--out", "--copy-file", "--title-file", "--allow-terms"],
+            )?;
+            let mut out = None;
+            let mut copy_file = None;
+            let mut title_file = None;
+            let mut allow_terms = None;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--out" => {
+                        if out.is_some() {
+                            return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
+                        }
+                        out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
+                    }
+                    "--copy-file" => {
+                        copy_file = Some(PathBuf::from(flag_value(&mut extra, "--copy-file")?));
+                    }
+                    "--title-file" => {
+                        title_file = Some(PathBuf::from(flag_value(&mut extra, "--title-file")?));
+                    }
+                    "--allow-terms" => {
+                        allow_terms = Some(flag_value(&mut extra, "--allow-terms")?);
+                    }
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            let out = out.ok_or(AppError::MissingValue(
+                "channels-image-post 需要 --out <dir>",
+            ))?;
+            Command::ChannelsImagePost {
+                images_dir,
+                out,
+                copy_file,
+                title_file,
+                allow_terms,
+            }
+        }
         "xhs-publish" => {
             let (package, tokens) = path_and_flags_with_values(
                 rest,
@@ -1780,6 +1832,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "wechat-health",
     "channels-doctor",
     "channels-package",
+    "channels-image-post",
     "capabilities",
     "status",
     "check",
@@ -2602,6 +2655,40 @@ mod tests {
     fn channels_package_requires_out() {
         let err =
             Options::parse(["channels-package".to_owned(), "clip.mp4".to_owned()]).unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+    }
+
+    #[test]
+    fn parses_channels_image_post_all_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "channels-image-post".to_owned(),
+            "article.cards".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--copy-file".to_owned(),
+            "note.txt".to_owned(),
+            "--title-file".to_owned(),
+            "title.txt".to_owned(),
+            "--allow-terms".to_owned(),
+            "微信".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::ChannelsImagePost {
+                images_dir: PathBuf::from("article.cards"),
+                out: PathBuf::from("pkg"),
+                copy_file: Some(PathBuf::from("note.txt")),
+                title_file: Some(PathBuf::from("title.txt")),
+                allow_terms: Some("微信".to_owned()),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn channels_image_post_requires_out() {
+        let err = Options::parse(["channels-image-post".to_owned(), "article.cards".to_owned()])
+            .unwrap_err();
         assert!(format!("{err:?}").contains("out"), "{err:?}");
     }
 

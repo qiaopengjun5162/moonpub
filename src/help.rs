@@ -360,6 +360,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-image-post",
+        group: Group::Publish,
+        usage: "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels image-post package from cards (never publishes)",
+        notes: &[
+            "Offline and login-free: takes `cards --png` output (or a plain image dir), numbers images NN.ext in publish order, writes copy.txt, compliance.json and README.md. Never uploads or publishes; --json returns compliance.json.",
+            "Hard checks follow official rules: <=18 images (PC auto-converts beyond), aspect 0.33-3.0, no GIF. 20MB / copy / title limits are warnings only because official values are unpublished or conflicting (reviewed 2026-12-14).",
+            "Scans copy and title for off-platform steering / contact red lines (shared rule family with channels-package). Privacy and contact terms are never waivable; image content needs human review per the README checklist.",
+            "Exit code 0 means only 'package ready', never 'published'. Upload manually on channels.weixin.qq.com (phone up to 20 images, PC assistant 18).",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -1106,12 +1118,13 @@ mod tests {
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
-        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85 — five
-        // lines past a strict 80-row terminal. The guard is here to catch
-        // accidental duplication or runaway prose, not to freeze the command
-        // set; bump it again only for a real command, and say which one.
+        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85, and
+        // `channels-image-post` (2026-12-14) to 86 — six lines past a strict
+        // 80-row terminal. The guard is here to catch accidental duplication
+        // or runaway prose, not to freeze the command set; bump it again only
+        // for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 85, "overview grew to {lines} lines");
+        assert!(lines <= 86, "overview grew to {lines} lines");
     }
 
     #[test]

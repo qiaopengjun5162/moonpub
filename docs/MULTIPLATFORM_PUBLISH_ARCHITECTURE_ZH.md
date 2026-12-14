@@ -250,7 +250,14 @@ YouTube 的接口事实（2026-12-13 查官方文档，写进实现时仍需逐�
 - **纯函数判据**：`check_specs(&VideoProbe)` 对照规格返回 (blocking, warning)，无 I/O、可单测可变异；`probe_video` 调 ffprobe 读真实规格属真机层，单测不假装覆盖。 Warning 与 blocking 分开：H.265 / 低分辨率只是提醒（换设备或转码即可），GIF / HDR / 超时长 / 超大小才是硬拒。
 - **文案导流红线**：同 `xhs_package` 规则家族的子串扫描，命中联系方式 / 二维码 / 外链 / 其他平台名 / 私信诱导即 hard block；隐私与动作类词永不豁免，语境类词可 `--allow-terms` 仅对本包豁免并留痕。依据《微信视频号运营规范》4.3 /《视频号常见违规内容概览》13.2、13.3。
 - **包形态**：`compliance.json`（`publish_action: "manual"`、`overall_passed`、probe 实测值、blocking / warning、源指纹）+ `README.md`（人工上传 SOP + 规格依据日期）+ 原样视频副本 + `copy.txt`。退出码 0 只代表"包已就绪"，绝不宣称已发布，与 `Execution::PackageReady`（`published()` 恒 false）语义一致。
-- **未做（下一步问题）**：自动出封面图（像素尺寸官方未公布、安全区为社区推算，留给人工）、图文动态、文章 → 视频（第二期）。封面发布后 180 天内只能改一次，复核必须在发布前，属人类守判断。
+- **未做（下一步问题）**：自动出封面图（像素尺寸官方未公布、安全区为社区推算，留给人工）、文章 → 视频（第二期）。封面发布后 180 天内只能改一次，复核必须在发布前，属人类守判断。
+
+视频号图文动态合规包（2026-12-14 落地，`moonpub channels-image-post`）——对应 `PackageOnly` 的"文章 → 图文动态"路径，复用 `cards --png` 卡片，仍是人上传：
+
+- **规格来源分级（2026-12-14 复核）**：官方帮助中心明文的才硬门禁——张数手机 1–20 / 电脑端 18（超过自动转视频，本工具按 18 硬拒双端通用）、宽高比 0.33–3.0、禁 GIF。20MB 单张是旧界面提示、文案上限官方从未公布（1000/140 两值冲突）、短标题 16 字是第三方真机记录——**这三项只 warning 不硬拒**，把民间流传数字当硬门禁会误拦合规内容。
+- **纯函数判据**：`check_specs(&[ImageProbe], copy_len, title_len)` 返回 (blocking, warning)，无 I/O 可单测可变异；`image::open` 读尺寸属真机层，单测不假装覆盖。导流红线复用 `channels_package::forbidden_hits`，文案与短标题都扫。
+- **图片内容不假装机器能判**：2026-10-08 生效的引流公告要求联系方式仅可留在账号简介，运营规范 5.14.1 禁"轮播文字/大字覆盖/简单拼凑"。本工具不做 OCR，这些写进 `compliance.json.manual_review_required` 与 README 勾选清单，属人类守判断。
+- **包形态**：按发布顺序重命名的 `NN.ext` 图片（01 是首图即缩略图）+ `copy.txt` + `title.txt` + `compliance.json`（`publish_action: "manual"`、probe 实测、源指纹、人工复核清单）+ `README.md`（手机/电脑两条上传 SOP）。退出码 0 只代表"包已就绪"，绝不宣称已发布。
 
 ## 六、收编顺序（每步单独可验证，任何一步停下系统都可用）
 
