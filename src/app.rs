@@ -827,6 +827,33 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(crate::channels_package::render_text(&compliance, out))
             }
         }
+        Command::ChannelsImagePost {
+            images_dir,
+            out,
+            copy_file,
+            title_file,
+            allow_terms,
+        } => {
+            let opts = crate::channels_image_post::ChannelsImagePostOptions {
+                images_dir: images_dir.clone(),
+                out: out.clone(),
+                copy_file: copy_file.clone(),
+                title_file: title_file.clone(),
+                allow_terms: allow_terms.clone(),
+            };
+            let compliance = crate::channels_image_post::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::channels_image_post::render_text(&compliance, out))
+            }
+        }
         Command::XhsPublish {
             package,
             note,
