@@ -576,7 +576,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 核实出三个制约设计前提的事实：
 
 1. `src/cards.rs` **不出图**——它只写 `{slug}.card-plan.md` 与 `{slug}.publish-copy.md` 两份 markdown（`CardsResult` 只有这两个路径字段）。“竖版卡片”目前是**规划**，不是图片文件。
-2. 仓库里真正“文章图片 → 竖版 JPEG”的只有 `src/xhs_package.rs::transcode`（重编码到 1080×1440，三种 `Fit`），而它与 `crate::xhs::title_len` 互相依赖。
+2. 仓库里真正“文章图片 → 竖版 JPEG”的只有 `transcode`（重编码到 1080×1440，三种 `Fit`），2026-12-14 前它在 `src/xhs_package.rs` 里且与 `crate::xhs::title_len` 互相依赖；现在已抽到 `src/image_frame.rs`（见本节末尾）。
 3. `src/media_meta.rs::scan()` 只做**段级无损剥离**，不裁图、不重编码。
 
 因此只有两条可做的形状，必须先选一条：
@@ -584,4 +584,6 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 - **A（零 xhs-diff）**：`douyin` 包**不裁图不重编码**，直接用文章原图 + `media_meta::scan()` 做无损剥离 + `copy_risk` 做文案过滤。优点：不碰 xhs，符合第九节"新增平台对 bili/xhs/wechat 的 diff 为 0"，实现面最小；缺点：尺寸不统一，竖版保证靠人工选图。
 - **B（先抽基础层）**：把 `transcode` 的"重编码到固定框架 + 元数据判据"从 `xhs_package` 抽到 `media_meta` 同层的一个新模块，xhs 与 douyin 都向下依赖它。优点：两平台共用一份判据，不抄代码（抄判据正是 2026-12-14 render 那一轮记下的变异体存活根因）；缺点：**必须改 xhs**，违反字面上的 diff=0，验收得降级成"xhs 输出逐字节不变"。
 
-倾向 B：本项目的既有教训是"同一判据抄两遍迟早会漂"，而 diff=0 条的精神是"不让新平台改变旧平台行为"，委托式抽取满足精神。但这条改变了第九节的验收口径，需确认。
+**人已拍板：B（2026-12-14）**。理由与上面的一致：本项目的既有教训是"同一判据抄两遍迟早会漂"，而 diff=0 条的精神是"不让新平台改变旧平台行为"，委托式抽取满足精神。它确实改变了第九节的验收口径：从「对 xhs 的 diff 为 0」降级为**「xhs 产物逐字节不变」**，由 `src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build` 的七枚 blake3 钉住（期望值取自改动前那棵树的实测输出，已登记 `invariants.toml` id=61），而不是靠「看起来没改」。
+
+**已落地第一步**：新模块是 `src/image_frame.rs`（`Frame` / `Fit` / `parse_hex` / `transcode(src, dst, frame, quality, fit, bg)`），已登记为 LEAVES 底座；`xhs_package` 只留平台事实 `FRAME = 1080×1440` 与 `JPEG_QUALITY = 88`，画框尺寸与 `--fit` 文案只能作参数传入。**抖音包本身尚未开工**，下一刀才是它 + 能力声明。

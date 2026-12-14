@@ -202,13 +202,16 @@ const RULES: &[Rule] = &[
 ///
 /// `theme` 是色卡、`html` 是标签片段、`json_util` 是字段读取、`url_util`
 /// 是 host 解析、`media_meta` 是图片字节的格式与元数据判据、`ai_brief` 是提示文本
-/// 常量、`receipt` 是发布回执契约——七者都是「纯数据到纯数据」，一旦开始 import 业务
+/// 常量、`receipt` 是发布回执契约、`image_frame` 是画框重编码——八者都是「纯数据到纯数据」，一旦开始 import 业务
 /// 模块，就说明抽象位置放错了。
 /// `ai_brief` 进这张清单是为了把「提示层不许发起网络、不许调 AI、不许生成图像」写成
 /// 结构约束，而不是只靠模块顶部那句注释。
 /// `receipt` 是发布侧的中立回执契约（2026-12-14 落地顺序第 1 步）。它进这张清单的理由
 /// 与 `media_meta` 同类：契约一旦可以 import 业务模块，它就会开始反过来认识平台，
 /// 「平台之间零横向依赖」立刻失去意义——所以这里把它顶在最低一层，而不是只写在注释里。
+/// `image_frame` 同理：它就是为了让 xhs 与后续平台共用一份重编码判据而抽出来的。
+/// 若它哪天开始 `use crate::xhs_package`，「共用底座」就变成了双向环，
+/// 抽这一层的理由同时消失。
 const LEAVES: &[&str] = &[
     "theme",
     "html",
@@ -217,6 +220,7 @@ const LEAVES: &[&str] = &[
     "media_meta",
     "ai_brief",
     "receipt",
+    "image_frame",
 ];
 
 /// 命令层：只许被同类依赖。
@@ -480,6 +484,7 @@ fn the_scanner_actually_sees_dependencies() {
         "protocol->theme",
         "bili->http_client",
         "bili->media_meta",
+        "xhs_package->image_frame",
     ] {
         assert!(
             edges.contains_key(known),

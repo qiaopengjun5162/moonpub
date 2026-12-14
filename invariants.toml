@@ -686,3 +686,17 @@ kind = "auto"
 title = "平台内容限制只能有一个真源：注册表引用执行侧常量，文档那一份由机器对账"
 why = "该红线是 2026-12-14 从外部借鉴（多平台系统把 `contentLimits` 做成可查询数据）落地的，但落地的主体不是「新增能力」而是「收敛已有数字」。侦察发现四处手抄：`src/xhs_package.rs` 的 18 / 20 各定一遍且附一条经核对为假的注释理由（它说「避免反向依赖发布器的私有常量」，而 `src/xhs.rs` 那两个常量本来就是 `pub(crate)`）、`src/cli.rs` 的 `--max-images` 默认值与报错文案里的 `1..=18`、`src/preflight.rs` 的裸 64、`src/xhs.rs` 里那个无名的 1000（判据写在函数体里、没名字）。修法：真值留在执行侧（`xhs::MAX_IMAGES` / `xhs::MAX_TITLE_UNITS` / `xhs::BODY_MAX_CHARS` / `wechat::TITLE_MAX_CHARS` / `bili::DYNAMIC_*`），其余位置改为引用或别名，`src/plugin.rs` 的 `content_limits` 只引用常量不重写数字。两层守卫均做了注入验证：（a）将文档 `docs/XHS_PUBLISH_ZH.md` 的 1000 改成 999——`documented_platform_numbers_match_the_capability_registry` 红且输出真值，余两条不被牵连；（b）将 `BODY_MAX_CHARS` 改成 999——同时红 4 条（含 `advertised_limits_are_written_facts_not_const_echoes` 的独立字面量、JSON 形状断言、以及反向自测）。反向自测不是凑数：对账类的 `contains` 期望串写松了会恒绿，它用 `true_max + 1` 证明该短语确实只锁定一个值。同批修掉一处自指测试：`src/bili/image_post.rs` 的张数用例原本用 `vec![one; MAX_IMAGES]` 构造输入、又拿 `MAX_IMAGES + 1` 造越界，常量一动两头跟着漂，改成字面量 9 并钉住 `assert_eq!(MAX_IMAGES, 9)`。**边界**：对账只覆盖登记在 `TIES` 里的五句短语，不是「文档里所有数字」——已知的残留是 B 站视频投稿的 80 字符标题上限（两份文档仍是手抄，该通道本轮无取证故不进注册表）；`source` 三档的取值本身是人写的断言，表格只能保证「文档与代码不漂移」，保证不了「这条限制的证据等级标对了」；且守卫仅证明数字同源，不证明限制值与平台现实相符（那需要真机证据，见 `docs/XHS_PUBLISH_ZH.md` §1.1 的证据表）。没有真实平台发布验证。"
 
+# 再合并 PR #396 后：本分支原 61(画框重编码底座) 抬号为 63 追加到末尾，
+# 避免与 main 已落地的 61(render provenance)/62(平台限制契约) 撞号。
+
+[[invariant]]
+also = [
+  "src/image_frame.rs::dims_ok_keeps_the_three_contracts_distinct",
+  "src/xhs_package.rs::fit_spec_interpolates_the_frame_instead_of_a_second_copy",
+]
+gate = "test"
+guard = "src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build"
+id = 63
+kind = "auto"
+title = "画框重编码只有一份判据，抽层不许改变对外字节"
+why = "2026-12-14 落地多平台路线 B 的第一步：`transcode` / `dims_ok` / `parse_hex` 从 `src/xhs_package.rs` 抽到 `src/image_frame.rs`（与 `media_meta` 同层的 LEAVES 底座）。新平台（抖音图文合规包那类）过来时只有两个坏选择——抄一份重编码（两份阈值迟早各自漂移），或让新平台 `use crate::xhs_package`（把平台耦合塞进别人的发布链）。抽层的验收口径因此不是「diff 为零」而是「产物逐字节不变」，而只有 hash 守得住这句：把 quality 从 88 改成 90、把 Lanczos3 改成 Triangle，`(1080, 1440)` 照样成立，用户已经发到平台上的图却悄悄变了。七枚期望值全部取自 `origin/main` 上一次性探针的实测输出（探针同时断言参数化副本与当时的私有 `transcode` 六组全等，用完即删），不是在新代码上现算的——后者只能防未来，证不了搬这一刀没改变行为。边界：成本是实测的（同批串行 debug 构建：六个组合按小画框合计 23.85 秒、按生产画框合计 165.66 秒，本测试单跑 60.04 秒；输入同为 1150x900 时小画框下 `keep` 只 0.69 秒而 `fill` 要 12.46 秒，所以「画框小就便宜」是错的，省下的是「不按生产画框编码那三枚」），而 `scripts/mutants.sh` 会为落在改动行上的每个变异体重跑它，所以六枚用小画框（240x320）钉「算法没变」，只留 `big`/`fill` 一枚按生产画框 + 生产质量钉「对外产物没变」；它钉不住「生产画框下三条路径全都正确」，那一半靠 `transcode_png_to_jpeg_strips_metadata_and_fits_frame` 的尺寸/格式/EXIF 行为断言。`fit_spec` 的文案改从 `FRAME.label()` 拼，是为了消掉同一个尺寸的第二份手抄；那条守卫只保证措辞逐字不变，尺寸真值仍以 `FRAME` 为准。"
