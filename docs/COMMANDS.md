@@ -70,8 +70,14 @@ article you pointed at explicitly) keeps its absolute form — truncating it int
 ```
 moonpub new <title>                   Scaffold an article with frontmatter and body template
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
+                    [--cover <image>] [--heading <book>] [--subheading <author>]
                                       Turn one quote into a short article (verbatim, no invented source);
-                                      --photos adds a facts-only photo collection after the quote
+                                      --cover derives both the 1175x500 cover thumbnail and the
+                                      480x480 header image from that one picture;
+                                      --heading / --subheading are the in-article book line and
+                                      author line, written verbatim (never derived from the title);
+                                      --photos adds a facts-only photo collection after the quote;
+                                      pure-text quotes carry `layout: quote` (fixed reading layout)
 moonpub memoir <dir> --name <name> [--out <dir>]
                                       Build a photo memoir article (EXIF time, facts-only captions)
 moonpub write <idea>                  Generate an article from an idea (AI)
@@ -99,7 +105,7 @@ topic and rejects any extra argument.
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       Generate <slug>.html and <slug>.draft.json
 moonpub check <article.md>            Check that a bundle has md / html / draft.json
-moonpub preflight <article.md> [--strict]
+moonpub preflight <article.md> [--strict] [--links]
                                       Read-only publish gate: bundle, layout audit, next action
 moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
                                       that were pushed but never marked published
@@ -114,7 +120,9 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       Check if the cover survives WeChat's crops
-moonpub cards <article.md>            Split an article into Xiaohongshu-style vertical cards
+moonpub cards <article.md> [--png]   Split an article into Xiaohongshu-style vertical cards;
+                                      by default only card-plan + publish-copy,
+                                      --png screenshots 1080x1440 cards via local Chrome
 moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
                                       Group photos by capture time; facts-only captions + provenance
 ```
@@ -122,16 +130,52 @@ moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night]
 ### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
-moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号]
                                       Build a compliance package locally: jpeg/png/webp -> jpg,
                                       dates must come from caption facts, no login/upload
+                                      --cards takes images from `cards --png` output (no assets/ needed)
+
+moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
+                                      Offline WeChat Channels package: ffprobe checks real specs
+                                      (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
+                                      scans copy for steering/contact red lines; never logs in or publishes.
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger
+
+moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
+                                      Read-only diagnosis of your own account's notes: views / likes /
+                                      collects / comments / shares, publish hours, title-length buckets
 ```
 
 Behavior notes:
+
+- `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
+  and reads the metrics the backend returns. It never clicks a publish, edit or
+  delete control and never sends an interaction. The list API is signed — a bare
+  in-page `fetch` of the same URL returns 406 (measured 2026-12-13) — so the
+  command lets the page issue the request and reads the response body through
+  CDP. `--limit N` is a note count, not a page count (the page serves 10 notes
+  per request); reading stops at N notes or after two idle scroll rounds.
+  Single-note deep metrics (impressions, cover click-through, hourly curves)
+  live behind another signed endpoint whose page entry was not verified, so the
+  command does not offer them.
+
+- Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
+  `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
+  in three places, all so the builder never invents facts: image order follows
+  `manifest.json`'s `index` (01 is the cover, nothing is re-sorted), the date fact
+  source becomes the article body passed with `--article` (cards have no shutter time,
+  so `--cards` without `--article` rejects every date), and labels come from the
+  article's H2 headings instead of "photo" / "file time".
+- The forbidden-word scan is substring matching: it cannot tell the product name
+  "WeChat" from a sentence steering readers off-platform. A package turned red by such
+  a name now prints the offending word and the `--allow-terms <word>` retry, instead of
+  making you read `checks.json`. A waiver applies to that one build, is recorded in
+  `compliance.json.allowed_terms` and every `checks.json`, and cannot cover privacy or
+  contact terms (phone numbers, coordinates, GPS, real place names) — those are never a
+  matter of context.
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the
@@ -197,7 +241,8 @@ Behavior notes:
   is an `invalid_theme_name` error on both `render` and `check --json`; it never
   silently degrades to the `default` theme. `check --json` will not report
   `publishable: true` for an invalid theme.
-- `preflight` never calls the WeChat API and never opens Chrome. It checks the
+- `preflight` never calls the WeChat API and never opens Chrome, and without
+  `--links` it makes **no outbound request at all**. It checks the
   Markdown / HTML / `draft.json` bundle, runs `layout-audit` when HTML exists,
   compares the HTML against its `<slug>.render.json` record (written by `render`:
   blake3 of the Markdown, blake3 of the HTML, and the moonpub version that wrote
@@ -212,6 +257,20 @@ Behavior notes:
   and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
   comment is not a violation, so failing the gate on wording would drown real
   problems in noise.
+- `preflight --links` additionally probes the outbound `http(s)` links found in
+  the rendered HTML. Each link gets a `HEAD`, falling back to `GET` only when the
+  server rejects the method (`400 / 405 / 501`); a `404` is an answer, not a
+  misunderstanding, so it is not retried. Results are split into
+  `ok / dead(code) / timeout / unreachable / excluded` rather than one boolean,
+  because "the server said 404" and "my machine could not connect" call for
+  different fixes. `x.com`, `twitter.com`, `t.co` and loopback hosts are skipped
+  without being contacted: the first three answer scripted requests with JS
+  challenge pages, so probing them manufactures fake dead links. At most 50 links
+  are probed per article and the skipped count is reported, so a long article
+  cannot turn `preflight` into a command that never finishes. This check **only
+  ever warns** — reachability depends on the peer's rate limiting and your own
+  egress, and a gate that cries wolf gets ignored whole. Findings keep document
+  order, so the report lines up with the article.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining
@@ -253,6 +312,8 @@ Behavior notes:
 moonpub login [--temporary-profile]   One-time WeChat backend login by QR scan
 moonpub wechat-health [--headed] [--temporary-profile]
                                       Check whether the saved browser session is reusable
+moonpub channels-doctor [--headed] [--temporary-profile]
+                                      Read-only WeChat Channels login-state diagnostics; never uploads or publishes
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -372,11 +433,47 @@ moonpub intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] 
                                       Import a batch of real photo files into Inbox/Photos
 moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
-moonpub radar <add|list|import|analyze|suggest|scrape> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       Store and analyze platform trend samples
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
                                       Read bilibili; submit an archive only with --execute
+moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
+                                      Read Xiaohongshu search suggestions; read-only, never logs in
+moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
+                                      Import the IDE repowiki export into docs/wiki
 ```
+
+xhs-keywords behavior notes:
+
+- `xhs-keywords` is read-only and **never logs in**: it opens the public
+  explore page, types the seed into the search box and reads the suggestion
+  panel. It never presses search, never opens a note and never interacts with
+  anything. It always runs on a throwaway Chrome profile, so it neither reads
+  nor writes `~/.config/moonpub/xhs-session.json` — logged-in suggestions are
+  personalised, which would make a keyword list irreproducible.
+- It opens a real browser window by default. `--headless` was measured on
+  2026-12-13 to be refused with an interception page ("current network is at
+  risk", code 300012) on this egress, while the same egress in a headed window
+  read 10 real suggestions. The command names that page instead of reporting a
+  missing search box, because the two failures need completely different fixes.
+- Suggestions are read from the DOM (`.sug-container-wrapper .sug-item`) after
+  a settle delay and two identical reads. A bare HTTP call to the suggest
+  endpoint is rejected (measured 2026-12-13: `edith` returns `code:-1`, `www`
+  returns a gateway error), so the page has to issue the request itself.
+- `--depth 1` (default) reads the seed's first-level suggestions; `--depth 2`
+  also reads one level below each of them. The per-level count is whatever the
+  page returns — 10 was measured on 2026-12-13, but it is not a platform
+  promise, so nothing here assumes it.
+- Chinese input goes through CDP `Input.insertText`: typing it key by key
+  fails because the US keyboard layout has no CJK key definitions.
+- Every suggestion is also tagged locally by sentence pattern: `need` ("what
+  ... can", "where can I get ..."), `options` (comparison and recommendation
+  wording) and `decision` (confirmation and pitfall wording), plus a `what` /
+  `whether` / `how` cue. The tagger only reads the word surface — it is a local
+  heuristic, not platform data — and a word that matches no pattern stays
+  `unknown` instead of being forced into a bucket, so the unknown share is
+  usually the largest one. `--json` carries the per-stage counts and one tag per
+  unique keyword under `intent`; `nodes[].suggestions` stays a string array.
 
 Intake behavior notes:
 
@@ -424,6 +521,7 @@ moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
+moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 Radar parsing is order-independent: a value flag may appear anywhere, and
@@ -446,9 +544,12 @@ retry cannot duplicate them and engagement data is never silently dropped.
 | --- | --- | --- | --- |
 | `wechat` / `微信` | Sogou WeChat search | keyword search | `--keyword` goes into the query string |
 | `xiaohongshu` / `xhs` / `小红书` | Xiaohongshu search page | keyword search | `--keyword` goes into the query string |
+| `youtube` / `yt` / `油管` | YouTube search results page | keyword search | client-rendered; parsed from the embedded `ytInitialData`; view counts go into the structured `views` field (measured shape only) while the displayed text stays in `source`; neither ever reaches `likes` |
 | `aihot` | `https://aihot.news/` | ranking list | fixed URL |
 | `github-trending` / `github` | `https://github.com/trending` | ranking list | titles look like `owner / repo` |
 | `google-trends` / `gtrends` | daily trending RSS | RSS | defaults to `geo=US`; `geo=CN` returns 400, use `--url` for another region |
+| `v2ex` | `https://www.v2ex.com/index.xml` | Atom feed | parsed by the existing feed path, no dedicated code; titles carry a `[node]` prefix and keep the source's own spacing |
+| `github-search` / `gh-search` | GitHub repository search API | keyword search | dedicated JSON parser; titles are `owner/repo`, stars and language go into `source`, never `likes`; `per_page=30` is the single-page cap |
 
 List-style platforms have no keyword search page and their URL is fixed: `--keyword` is still
 required, but it only labels the samples written to `trends.jsonl` (`radar analyze` / `suggest`
@@ -457,7 +558,62 @@ of guessing a platform name.
 
 `aihot` / `github-trending` / `google-trends` were each verified with the real binary: 8 samples
 each, all real titles (`aihot` trending headlines, `github-trending` `owner / repo` pairs,
-`google-trends` daily search terms). Sites that yielded no usable titles and are therefore **not**
+`google-trends` daily search terms). `youtube` was verified with the real binary on 2026-12-13:
+`rust cli` returned 5 samples and `小红书运营` returned 3, all real search-result titles, each with a
+`videoId` link, channel name and view count. `v2ex` and `github-search` were verified with the real
+binary on 2026-12-13 as well (curl backend): 8 samples each, all real entries — `v2ex` returns post
+titles with a `[node]` prefix, `github-search` returns `owner/repo` plus the repository link, the
+owner and the stars/language in `source` (`likes` / `collects` / `comments` stay null).
+
+Two registered platforms need a dedicated parser: `youtube` (the results page is client-rendered, so
+the generic tag heuristics only pick up footer copy — measured: "YouTube 的运作方式") and
+`github-search` (the response is JSON, which the tag heuristics cannot read; a parse failure returns
+nothing and deliberately does **not** fall back to the generic heuristics, otherwise the copy inside
+a rate-limit error body would be stored as titles). `v2ex` needs no new parser: its Atom entries live
+in `<entry>` blocks, which the existing feed path already handles.
+
+`v2ex` and `github-search` do not carry HTML (Atom / JSON), so they always fetch the raw body with
+curl and never go through `playwright-cli`: a snapshot is an accessibility tree, JSON parsing fails
+outright and feed markers (`<feed` / `<entry>`) never appear in it, which silently yields zero
+samples — and a snapshot exposes no HTTP status, so the caller cannot even tell it was blocked. That
+reasoning is derived from the shape of a snapshot; this machine has no `playwright-cli`, so the
+consequence of *not* forcing curl on a machine that has one is unmeasured.
+
+`github-search` is rate-limited to 10 requests per minute without authentication, so a 403 usually
+means rate limiting (the error body is JSON, parsing fails, and the zero-sample message still
+reports the HTTP status); `per_page=30` is the single-page cap, so a larger `--count` cannot return
+more — pass `--url` when you need more.
+
+`radar velocity` behavior notes:
+
+- It ranks **growth**, not totals: the earliest and the latest dated snapshot of the same entry are
+  paired, `Δviews/h` is computed (falling back to the engagement-score delta and printing
+  `views n/a` when a view count is missing), rows are sorted by growth and each row also carries its
+  **total rank** (`total #N`) for comparison — an entry that is first by total and last by growth is
+  an old hit that stopped climbing long ago.
+- Pairing prefers `url` and falls back to `(platform, title)`. Search results drift: measured on
+  2026-12-13, two scrapes of the same keyword returned 8 entries each and only 6 reappeared; the
+  remaining 4 rows hold a single snapshot and are reported in `skipped` instead of being counted as
+  zero growth.
+- Only snapshots carrying `captured_at` take part. Rows written before 2026-12 have no such field;
+  a group made entirely of them is reported as `undated` (not computable) and is never treated as 0.
+  Two snapshots in the same second (`same-instant`) are skipped as well.
+- **Two-point comparison only**: rows are labelled `growing` / `flat` / `falling`. "Slowing down"
+  needs at least three snapshots and is not claimed.
+- `span` is the real gap between the two snapshots. The shorter the gap, the more a single blip
+  inflates the per-hour rate, so rescanning across hours is what makes the number stable.
+- Verified with the real binary on 2026-12-13 (`youtube` / `rust cli tutorial`, two scrapes about
+  5 minutes apart): 6 of the 16 rows paired by URL, every delta was `+0.0 views/h` (the view counts
+  genuinely did not move in 5 minutes) and 4 rows were reported as `skipped 4: 4 single snapshot`.
+- One rule that cannot be ported: a freshness gate such as "drop anything without a publish time or
+  older than 48 hours" is **not** possible on the YouTube search page — the measured
+  `publishedTimeText` granularity is months and years ("1 month ago", "3 years ago"), never days or
+  hours.
+- `views` does not take part in `engagement_score`: it is cumulative exposure, not per-entry
+  engagement, and mixing it into the weights would let old hits outrank content that is only now
+  taking off. `radar analyze` / `suggest` ranking is therefore unchanged.
+
+Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):
 
 - tophub.today: 200, 3137 `<a>` tags, the first dozens are the site's own product navigation
@@ -468,6 +624,11 @@ registered (with the HTTP status and HTML structure measured on 2026-12-13):
 - SoPilot: 200, `script`=65, ranking data is client-rendered, only board titles come out
 - XHunt: 200, `script`=224, extraction yields one concatenated string of rank + name + handle + post + score
 - TikTok Creative Center: 200, extraction yields navigation and advertiser names
+- Reddit (`/r/<sub>/hot.json`): 200 but a "You've been blocked by network security" page, and 403 with a browser UA. This is the **egress IP being blocked**; a different egress may behave differently. A real browser does not get past it either (measured 2026-12-13, Chrome 158 headless with a throwaway profile): `www.reddit.com` serves a "Reddit - Prove your humanity" captcha page, while `old.reddit.com` and the `.json` endpoint still serve the same `theme-beta` network-security page — all three yield zero real entries
+- X search page: 200 but only ~31.9 KB of client-rendered shell with zero tweets; needs a logged-in session plus a real browser
+- V2EX hot page (`?tab=hot`): 200 with 31 `item_title` and 31 `topic-link` elements, but the generic `<a>` heuristic mixes node names and usernames into 30 samples (measured: `Python`, `iPhone`, `全球工单系统`, `创建一个新节点`, `程沛权 - 养了三只猫`) — it would need a dedicated selector, so only the front-page Atom is registered
+- GitHub search page (`github.com/search?q=…&type=repositories`): 200, extraction yields `Filter by`, `45.7k results`, `Sponsor open source projects you depend on`, `Languages` and `Advanced` mixed with 3 real repos; search goes through the API instead (`github-search`)
+- Xueqiu: the front page returns 200 but all 3 extracted titles are UI copy; the hot-stock endpoint `stock.xueqiu.com/v5/stock/hot_stock/list.json` returns 400
 
 Note that `scrape` does **not** fail on a 403 or a bot-challenge page (curl still exits 0), but a
 zero-sample result now carries the HTTP status: `scraped 0 samples from <url> (HTTP 403)` plus
@@ -539,6 +700,27 @@ bili behavior notes:
   The printed `https://t.bilibili.com/<id>` URL is assembled from the returned
   id and has not been verified on a real account.
 
+wiki import behavior notes:
+
+- It reads the Markdown half of the IDE repository wiki
+  (`<from>/zh/content`, default `.qoder/repowiki`) and writes one page per
+  export page under `<out>` (default `docs/wiki`). It copies prose only: the
+  export's managed index and its `last_commit_id` are exactly the parts that
+  go stale, so they are not imported.
+- Everything the command writes sits between `<!-- wiki:begin -->` and
+  `<!-- wiki:end -->`; text after the end marker is human-written and survives
+  every re-import. Re-running the import is therefore safe and idempotent.
+- Every page records the blake3 hash of each file it cites, plus the cited
+  paths that no longer exist (`missing_sources`). Staleness is decided by
+  content, not by mtime — a fresh clone has no meaningful mtimes.
+- `](file://path)` links are rewritten to repo-relative links, so the pages
+  work outside the IDE. Pages that cite `docs/*.md` are listed in the report as
+  `docs overlap`: those are the pages most likely to drift from the hand-written
+  documents, which stay the source of truth.
+- It must run from the repository root: cited paths and the relative links are
+  resolved against the working directory. `--dry-run` prints the same report
+  without writing anything.
+
 ## Integration & release
 
 ```
@@ -592,6 +774,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub layout-recipes --json` → `command`, `schema_version: "layout-recipes/v1"`, `guide`, `theme_groups[]`, `theme_spotlights[]`, `recipes[]`; each recipe includes `id`, `title`, `best_for`, `themes[]`, `blocks[]`
 - `moonpub --json layout-audit <html>` → `command`, `schema_version: "layout-audit/v1"`, `html_path`, `passed`, `errors[]`, `warnings[]`, `next_step`
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`
+- `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`

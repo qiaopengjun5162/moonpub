@@ -4,8 +4,11 @@
 //! a long article is split into a cover + a sequence of inner cards, plus a
 //! platform-agnostic `publish-copy` (title + alt titles + body + tags).
 //!
-//! It deliberately does NOT generate any imagery — no AI image generation — so it
-//! keeps image generation out of the publish prerequisites (per project policy).
+//! By default it stays a **planning** tool: `card-plan.md` + `publish-copy.md`, no
+//! imagery of any kind. With `png: true` it additionally renders the plan through
+//! the built-in `card_html` templates and screenshots them at 1080×1440 with the
+//! local Chrome, the same way `cover --screenshot` produces a cover PNG. That path
+//! generates no artwork and calls no image API — it typesets text we already have.
 
 use std::fs;
 use std::path::Path;
@@ -15,6 +18,7 @@ use serde::Serialize;
 use crate::article::{
     article_slug, cover_title, parse_frontmatter, resolve_article_path, strip_frontmatter,
 };
+use crate::card_html;
 use crate::config::Config;
 use crate::error::AppError;
 
@@ -27,6 +31,12 @@ pub struct CardsResult {
     pub card_count: usize,
     pub card_plan_path: String,
     pub publish_copy_path: String,
+    /// 目录名（`png: true` 时已创建），内部是 `01.png`..`NN.png`。
+    pub cards_dir: Option<String>,
+    /// 真正落盘的 PNG，**下标就是发布顺序**：`01` 是封面，`02` 起是内页。
+    pub png_paths: Vec<String>,
+    /// 排版越界提醒：文字装不下最小字号时必须说出来，不能等发布后才发现裁字。
+    pub warnings: Vec<String>,
 }
 
 /// Map a MoonPub `theme` to a Xiaohongshu card accent color.
@@ -160,11 +170,13 @@ fn flush_section(
     buf.clear();
 }
 
-/// Generate `card-plan.md` + `publish-copy.md` next to the article.
+/// Generate `card-plan.md` + `publish-copy.md` next to the article, and with
+/// `png` also `<slug>.cards/NN.{html,png}` plus a `manifest.json`.
 pub fn generate_cards(
     articles_dir: &Path,
     cfg: &Config,
     article: &Path,
+    png: bool,
 ) -> Result<CardsResult, AppError> {
     let article_path = resolve_article_path(articles_dir, article);
     let md = fs::read_to_string(&article_path).map_err(|source| AppError::Io {
@@ -215,6 +227,30 @@ pub fn generate_cards(
         source,
     })?;
 
+    let mut warnings: Vec<String> = Vec::new();
+    let mut png_paths: Vec<String> = Vec::new();
+    let mut cards_dir: Option<String> = None;
+    if png {
+        let dir = out_dir.join(format!("{slug}.cards"));
+        fs::create_dir_all(&dir).map_err(|source| AppError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let (captured, capture_warnings) =
+            render_card_pngs(&dir, &title, &subtitle, &author, &accent, &sections, &slug)?;
+        png_paths = captured;
+        warnings = capture_warnings;
+        cards_dir = Some(dir.display().to_string());
+        if png_paths.is_empty() {
+            // 用户点名要图，一张也没出来就不能退 0：只写 HTML 与「已生成」的
+            // 绿灯叠在一起，下一个环节会把没图的卡片目录当成品打包。
+            return Err(AppError::Io {
+                path: dir,
+                source: std::io::Error::other(warnings.join("; ")),
+            });
+        }
+    }
+
     Ok(CardsResult {
         article: article_path.display().to_string(),
         title,
@@ -223,7 +259,139 @@ pub fn generate_cards(
         card_count: sections.len(),
         card_plan_path: card_plan_path.display().to_string(),
         publish_copy_path: publish_copy_path.display().to_string(),
+        cards_dir,
+        png_paths,
+        warnings,
     })
+}
+
+/// `manifest.json` 的卡片条目。
+#[derive(Debug, Serialize)]
+struct CardEntry {
+    index: usize,
+    html: String,
+    png: String,
+    heading: String,
+}
+
+/// `<slug>.cards/manifest.json`：把「编号 → 章节」的映射存成数据，不靠人记。
+/// `title` 一并存进去：下游 `xhs-package --cards` 靠它把文章标题当默认标题基底，
+/// 不用再猜「照片」还是「卡片」。
+#[derive(Debug, Serialize)]
+struct CardsManifest {
+    article: String,
+    title: String,
+    canvas: [u32; 2],
+    author: String,
+    accent: String,
+    cards: Vec<CardEntry>,
+}
+
+/// 把切分计划渲染成 HTML 并逐张截图。
+///
+/// 文件名的下标就是发布顺序（`01` = 封面），不是「card-00 对应 assets/01」那种
+/// 两套编号：2026-12-14 就是被这种错位坑到把新卡片覆盖到上一张的 PNG 上，
+/// 事后只能靠 md5 + 肉眼重验。这里只有一个编号，没得错。
+///
+/// 返回（PNG 路径，警告）。警告包括：Chrome 缺失、单张截图失败、文字装不下最小字号。
+fn render_card_pngs(
+    dir: &Path,
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    accent: &str,
+    sections: &[(String, String)],
+    slug: &str,
+) -> Result<(Vec<String>, Vec<String>), AppError> {
+    let total = sections.len() + 1;
+    let mut htmls: Vec<(usize, String, String)> = Vec::with_capacity(total);
+    htmls.push((
+        COVER_CARD,
+        title.to_owned(),
+        card_html::cover_html(title, subtitle, author, accent),
+    ));
+    for (i, (heading, body)) in sections.iter().enumerate() {
+        if card_html::overflows(body) {
+            // 不截断、不缩到看不清，只把「这一节得人工切短」说出来。
+            return Err(AppError::Io {
+                path: dir.to_path_buf(),
+                source: std::io::Error::other(format!(
+                    "card {:02} (\"{heading}\") holds more text than the smallest font size fits; \
+                     split this section or shorten it before rendering",
+                    inner_card_index(i)
+                )),
+            });
+        }
+        htmls.push((
+            inner_card_index(i),
+            heading.clone(),
+            card_html::inner_html(inner_card_index(i), total, heading, body, author, accent),
+        ));
+    }
+
+    let (width, height) = card_html::canvas();
+    let mut pngs: Vec<String> = Vec::with_capacity(htmls.len());
+    let mut warnings: Vec<String> = Vec::new();
+    let mut entries: Vec<CardEntry> = Vec::with_capacity(htmls.len());
+    for (index, label, html) in &htmls {
+        let html_name = format!("{index:02}.html");
+        let png_name = format!("{index:02}.png");
+        let html_path = dir.join(&html_name);
+        fs::write(&html_path, html).map_err(|source| AppError::Io {
+            path: html_path.clone(),
+            source,
+        })?;
+        let png_path = dir.join(&png_name);
+        match crate::cover::capture_html_png(&html_path, &png_path, width, height) {
+            Some(reason) => warnings.push(format!("card {index:02}: {reason}")),
+            None => {
+                pngs.push(png_path.display().to_string());
+                entries.push(CardEntry {
+                    index: *index,
+                    html: html_name,
+                    png: png_name,
+                    heading: label.clone(),
+                });
+            }
+        }
+    }
+    if !entries.is_empty() {
+        // manifest.json 把「哪张号对应哪一节」写在地盘上：下游打包不用猜，
+        // 也不用靠 md5 反推刚才截的到底是哪张。
+        let manifest = CardsManifest {
+            article: slug.to_owned(),
+            title: title.to_owned(),
+            canvas: [width, height],
+            author: author.to_owned(),
+            accent: accent.to_owned(),
+            cards: entries,
+        };
+        let path = dir.join("manifest.json");
+        let json = serde_json::to_string_pretty(&manifest).map_err(|source| AppError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+        })?;
+        fs::write(&path, format!("{json}\n")).map_err(|source| AppError::Io { path, source })?;
+    }
+    Ok((pngs, warnings))
+}
+
+/// 封面固定占 1 号，内页从 2 号起。
+const COVER_CARD: usize = 1;
+
+/// 第 `section` 个内页（0 起）对应的卡片序号。
+fn inner_card_index(section: usize) -> usize {
+    COVER_CARD + 1 + section
+}
+
+/// 全部卡片序号：封面 + 每个内页一个。`card-plan.md` 的小节标题、`NN.html` /
+/// `NN.png` 的文件名、`manifest.json` 的 `index` 三个地方都从这里取，否则就会重演
+/// 2026-12-14 的事故：计划里「01 = 第一节」、文件里「01 = 封面」，照着计划编号
+/// 截图的人把新卡覆盖到了上一张上。
+fn card_indices(section_count: usize) -> Vec<usize> {
+    std::iter::once(COVER_CARD)
+        .chain((0..section_count).map(inner_card_index))
+        .collect()
 }
 
 fn build_card_plan(
@@ -242,7 +410,8 @@ fn build_card_plan(
         theme.as_deref().unwrap_or("default")
     ));
 
-    s.push_str("## 封面（无页码）\n");
+    let indices = card_indices(sections.len());
+    s.push_str(&format!("## {:02} · 封面\n", indices[0]));
     s.push_str(&format!("- 标题：{title}\n"));
     s.push_str(&format!("- 作者：{author}\n"));
     s.push_str(&format!("- 主色：{accent}\n"));
@@ -251,9 +420,14 @@ fn build_card_plan(
     }
     s.push('\n');
 
-    s.push_str("## 内页（从 01 编号）\n");
+    match (indices.get(1), indices.last()) {
+        (Some(&first), Some(&last)) if first <= last => {
+            s.push_str(&format!("## 内页（{first:02}–{last:02}）\n"));
+        }
+        _ => s.push_str("## 内页\n"),
+    }
     for (i, (heading, content)) in sections.iter().enumerate() {
-        s.push_str(&format!("**{:02} · {heading}**\n", i + 1));
+        s.push_str(&format!("**{:02} · {heading}**\n", inner_card_index(i)));
         s.push_str(content);
         s.push_str("\n\n");
     }
@@ -314,14 +488,25 @@ fn build_publish_copy(
 
 /// Human-readable summary for non-JSON output.
 pub fn cards_text(result: &CardsResult) -> String {
-    format!(
+    let mut out = format!(
         "cards generated\n  title:    {}\n  accent:   {}\n  cards:    {}\n  plan:     {}\n  copy:     {}",
         result.title,
         result.accent_color,
         result.card_count,
         result.card_plan_path,
         result.publish_copy_path,
-    )
+    );
+    if let Some(dir) = &result.cards_dir {
+        out.push_str(&format!(
+            "\n  png:      {} ({} files, 01 is the cover)",
+            dir,
+            result.png_paths.len(),
+        ));
+    }
+    for warning in &result.warnings {
+        out.push_str(&format!("\n  warn:     {warning}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -392,9 +577,9 @@ mod tests {
             "引言一句",
             &sections,
         );
-        assert!(plan.contains("## 封面（无页码）"));
-        assert!(plan.contains("**01 · 第一节**"));
-        assert!(plan.contains("**02 · 第二节**"));
+        assert!(plan.contains("## 01 · 封面"));
+        assert!(plan.contains("**02 · 第一节**"));
+        assert!(plan.contains("**03 · 第二节**"));
         assert!(plan.contains("寻月阁"));
         assert!(plan.contains("#2563EB"));
         assert!(plan.contains("theme: blueprint"));
@@ -407,6 +592,27 @@ mod tests {
         let plan = build_card_plan("T", "A", "#000", &None, "", &sections);
         assert!(!plan.contains("副信息"));
         assert!(plan.contains("theme: default"));
+    }
+
+    #[test]
+    fn card_plan_and_png_files_share_one_numbering() {
+        // 计划里写的编号必须就是文件名里的编号；这两套数字一旦分叉，
+        // 下游照着计划取图就会差一位（2026-12-14 的覆盖事故）。
+        assert_eq!(card_indices(3), vec![1, 2, 3, 4]);
+        assert_eq!(inner_card_index(0), 2);
+        assert_eq!(inner_card_index(2), 4);
+
+        let sections = vec![("第一节".to_string(), "内容".to_string())];
+        let plan = build_card_plan("T", "A", "#000", &None, "", &sections);
+        assert!(plan.contains("**02 · 第一节**"), "{plan}");
+        assert!(!plan.contains("**01 · 第一节**"), "{plan}");
+    }
+
+    #[test]
+    fn card_plan_survives_an_empty_section_list() {
+        let plan = build_card_plan("T", "A", "#000", &None, "", &[]);
+        assert!(plan.contains("## 01 · 封面"), "{plan}");
+        assert!(plan.contains("## 内页\n"), "{plan}");
     }
 
     #[test]
@@ -484,11 +690,37 @@ mod tests {
             card_count: 3,
             card_plan_path: "p".to_string(),
             publish_copy_path: "c".to_string(),
+            cards_dir: None,
+            png_paths: vec![],
+            warnings: vec![],
         };
         let t = cards_text(&r);
         assert!(t.contains("cards generated"));
         assert!(t.contains("T"));
         assert!(t.contains("3"));
+        // 没开 --png 时不该假称有图。
+        assert!(!t.contains("png:"), "{t}");
+    }
+
+    #[test]
+    fn cards_text_reports_png_dir_and_warnings() {
+        let r = CardsResult {
+            article: "a.md".to_string(),
+            title: "T".to_string(),
+            theme: None,
+            accent_color: "#2563EB".to_string(),
+            card_count: 5,
+            card_plan_path: "p".to_string(),
+            publish_copy_path: "c".to_string(),
+            cards_dir: Some("a.cards".to_string()),
+            png_paths: vec!["a.cards/01.png".to_string(), "a.cards/02.png".to_string()],
+            warnings: vec!["card 03: screenshot failed".to_string()],
+        };
+        let t = cards_text(&r);
+        assert!(t.contains("a.cards"), "{t}");
+        assert!(t.contains("2 files"), "{t}");
+        assert!(t.contains("01 is the cover"), "{t}");
+        assert!(t.contains("card 03: screenshot failed"), "{t}");
     }
 
     fn tmp_articles_dir(tag: &str) -> std::path::PathBuf {
@@ -508,14 +740,15 @@ mod tests {
         )
         .unwrap();
 
-        let result = generate_cards(&dir, &Config::default(), Path::new("article.md")).unwrap();
+        let result =
+            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
         assert_eq!(result.card_count, 2);
         assert!(fs::metadata(&result.card_plan_path).is_ok());
         assert!(fs::metadata(&result.publish_copy_path).is_ok());
 
         let plan = fs::read_to_string(&result.card_plan_path).unwrap();
-        assert!(plan.contains("**01 · 第一节**"));
-        assert!(plan.contains("**02 · 第二节**"));
+        assert!(plan.contains("**02 · 第一节**"));
+        assert!(plan.contains("**03 · 第二节**"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -526,7 +759,8 @@ mod tests {
         let md = dir.join("article.md");
         fs::write(&md, "---\ntitle: 单卡\n---\n\n只有一段正文，没有小标题。\n").unwrap();
 
-        let result = generate_cards(&dir, &Config::default(), Path::new("article.md")).unwrap();
+        let result =
+            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
         assert_eq!(result.card_count, 1);
 
         let _ = fs::remove_dir_all(&dir);
@@ -542,7 +776,8 @@ mod tests {
         )
         .unwrap();
 
-        let result = generate_cards(&dir, &Config::default(), Path::new("article.md")).unwrap();
+        let result =
+            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
         let plan = fs::read_to_string(&result.card_plan_path).unwrap();
         assert!(!plan.contains("label: foo"));
         assert!(!plan.contains("number: 3"));

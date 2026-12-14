@@ -129,12 +129,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "quote",
         group: Group::Write,
-        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>]",
+        usage: "quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--heading <书名>] [--subheading <作者>]",
         summary: "Turn one quote or thought into a short article",
         notes: &[
             "The quote is reproduced verbatim; nothing is expanded or polished.",
             "Title comes from the quote itself. --source is written only when you supply it.",
             "Without --source no book or author is invented. Local only; publish is manual.",
+            "--cover takes the one image you already have and derives both the 1175x500 cover",
+            "thumbnail and the 480x480 header image above the book name.",
+            "--heading / --subheading are written verbatim as the in-article book line and",
+            "author line; they are never derived from the title, and both may be omitted.",
             "--photos adds a facts-only photo collection (EXIF time, file time labelled)",
             "after the quote and writes a self-contained article directory.",
         ],
@@ -214,13 +218,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "preflight",
         group: Group::Render,
-        usage: "preflight <article.md> [--strict]",
+        usage: "preflight <article.md> [--strict] [--links]",
         summary: "Read-only publish gate: bundle, layout audit, next action",
         notes: &[
-            "Does not call the WeChat API and does not open a browser.",
+            "Without --links it stays offline: no WeChat API, no browser, no outbound request.",
             "By default the report always exits 0; read `passed` from the output.",
             "--strict exits non-zero when any check fails, for shell/CI chaining.",
             "copy_risk scans title, digest and body for ad-law and platform wording risks; it only warns.",
+            "--links probes outbound http(s) links from the rendered HTML (HEAD, GET fallback); warn only, never fails the gate.",
+            "--links skips x.com / twitter.com / t.co and loopback hosts, which answer scripted requests with challenge pages.",
         ],
     },
     CommandSpec {
@@ -304,9 +310,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cards",
         group: Group::Render,
-        usage: "cards <article.md>",
+        usage: "cards <article.md> [--png]",
         summary: "Split an article into Xiaohongshu-style vertical cards",
-        notes: &["Offline: it produces card HTML and copy, not images."],
+        notes: &[
+            "Without --png this is a planning step only: it writes <slug>.card-plan.md (cover plus inner-card numbering) and <slug>.publish-copy.md (title, alt titles, body, tags). No HTML and no images are produced on that path.",
+            "--png typesets the same plan through the built-in card templates and screenshots every card at 1080x1440 with the local Chrome, writing <slug>.cards/NN.html, NN.png and manifest.json. It draws no artwork and calls no image API: the pixels come from text the article already has.",
+            "Numbering is publish order and there is only one of it: 01 is the cover, 02 upward are inner cards, and the card-plan heading, the PNG file name and the manifest index are derived from the same counter. Downstream packaging must not renumber.",
+            "A section carrying more text than the smallest fitted font fails the run instead of silently clipping words; split that section and rerun. A missing Chrome or a single failed screenshot is reported per card, and asking for --png that yields no image at all exits non-zero.",
+        ],
     },
     CommandSpec {
         name: "photo-article",
@@ -323,8 +334,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "xhs-package",
         group: Group::Publish,
-        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N]",
-        summary: "Build a compliance-checked Xiaohongshu package from a photo archive (local only)",
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b]",
+        summary: "Build a compliance-checked Xiaohongshu package from a photo archive or rendered cards (local only)",
         notes: &[
             "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",
             "Accepts jpg/jpeg/png/webp input and transcodes every image to jpg (the only format the publish side reads). EXIF/GPS is stripped; --fit keep (default) scales within 1080x1440 without padding, fill crops, pad adds a solid matte.",
@@ -332,6 +343,20 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Use --titles and --tags for semantic choices the builder cannot infer. The builder never invents dates, places, scenery or stories; final visual review stays with a human. --json returns compliance.json.",
             "--copy-file <note.txt> replaces the body paragraph with human-written copy. The title and topic tags still come from --titles/--tags, and the copy still passes the same date/forbidden-word guards (a made-up date is rejected).",
             "checks.json also carries a non-blocking `copy_risk` block (advertising-law wording scan, same engine as preflight): it lists hits and never flips `passed` — photo notes legitimately use superlatives like \"first visit\" or \"best season\", so a hard block would only add noise — while FORBIDDEN off-platform steering stays a hard gate.",
+            "--cards <dir> switches the image source from <archive>/assets to the output of `moonpub cards --png`: it reads manifest.json, keeps the manifest order as the publish order (01 is the cover, nothing is re-sorted) and needs no assets directory. Card packages carry no shutter time, so the date fact source becomes the article body given by --article: a card may restate a date the article already has and never a new one. Pass --article with --cards; without it every date in the copy is rejected.",
+            "The forbidden-word scan is substring matching and cannot tell the product name \"WeChat\" from a sentence steering readers off-platform. When the red package is caused by such a name, the run prints which word hit and how to allow it; --allow-terms waives exactly those words for this package only, records them in compliance.json and per-note checks.json, and refuses to waive privacy or contact terms (phone numbers, coordinates, GPS, place names), which are never a matter of context.",
+        ],
+    },
+    CommandSpec {
+        name: "channels-package",
+        group: Group::Publish,
+        usage: "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels upload package from an existing video (never publishes)",
+        notes: &[
+            "Offline and login-free: copies the video, writes copy.txt, compliance.json and README.md. Never uploads, never publishes; --json returns compliance.json.",
+            "Runs ffprobe for real specs and checks them against official Channels limits (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265 and low resolution are warnings). Upload and publish stay manual on channels.weixin.qq.com.",
+            "Scans the copy for off-platform steering / contact red lines (same rule family as xhs-package). Privacy and contact terms are never waivable; use --allow-terms only for contextual words, recorded in compliance.json.",
+            "Exit code 0 means only 'package ready', never 'published'. The README carries a manual upload SOP and the spec source date; review every field with your own account before publishing.",
         ],
     },
     CommandSpec {
@@ -344,9 +369,26 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Default is DRY RUN (preflight only). --execute really logs in and clicks publish; without it nothing touches Xiaohongshu.",
             "Risk: Xiaohongshu's 2026-03 notice bans scripts replacing human actions. This command automates login, upload and publish; account risk is the operator's own. Use only for your own real content, keep it low-frequency, and never simulate likes/comments/follows.",
             "Separate Chrome profile/cookie from WeChat (~/.config/moonpub/xhs-*). --headed scans the login QR once; --all enforces a >=30s cooldown between notes.",
+            "--temporary-profile isolates only the Chrome user-data-dir: a QR login that succeeds there still writes cookies to xhs-session.json, and session restore is attempted even on a temporary profile, so one scan is not wasted.",
+            "A rejected session reports which of four causes it was (no session file, unreadable file, cookie injection failed, creator SPA not settled in time) instead of one generic 'login unavailable' message; MOONPUB_XHS_RESTORE_WAIT_SECS (default 25) tunes the last one. Read the cause before deleting cookies.",
             "--probe is a READ-ONLY DOM check: log in, open the publish page and report which upload/title/body/publish selectors actually match. It never fills, clicks or publishes. Conflicts with --execute/--note/--all; run it with --headed to scan the QR first.",
             "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks notes that were already published (same title+body+image sizes) and enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
             "--json returns a structured report with plans, receipts, skipped notes and the risk notice.",
+        ],
+    },
+    CommandSpec {
+        name: "xhs-analyze",
+        group: Group::Publish,
+        usage: "xhs-analyze [--limit N] [--headed] [--temporary-profile]",
+        summary: "Read-only diagnosis of your own Xiaohongshu account's note metrics",
+        notes: &[
+            "READ-ONLY: opens the creator note-manager page, scrolls the list and reads the metrics the backend returns. It never clicks publish/edit/delete and never interacts with anything.",
+            "Shares the separate Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*). If the session is missing or expired, run `xhs-publish --probe --headed` once to scan the QR.",
+            "The page's own list API is captured through CDP. A bare in-page fetch of the same URL returns 406 (the page's XHR layer signs its requests), so this command reads responses instead of calling the API itself.",
+            "--limit N caps how many notes are read (default 50, 10 per page); scrolling stops when the list runs out. The report also carries the account's total note count when the backend returns it.",
+            "Every number is deterministic arithmetic: totals, per-note average views, zero-view count, interaction rate (likes+collects+comments / views), publish-hour and title-length distributions, plus top-3 lists. No model judgement is involved.",
+            "Single-note deep metrics (impressions, cover click rate, hourly curves) sit behind another signed endpoint whose page entry could not be verified on 2026-12-13, so this command does not offer them.",
+            "--json returns the full report including every note row.",
         ],
     },
     CommandSpec {
@@ -362,6 +404,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "wechat-health [--headed] [--temporary-profile]",
         summary: "Check whether the saved browser session is reusable",
         notes: &["Run this before configure or a backend preview-send."],
+    },
+    CommandSpec {
+        name: "channels-doctor",
+        group: Group::Publish,
+        usage: "channels-doctor [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels diagnostics; never uploads or publishes",
+        notes: &[
+            "Opens channels.weixin.qq.com in an isolated profile; detects login state from URL path and shell menus only.",
+            "Reads no cookie, fills no field, clicks no button, replays no private API. Stops at the QR login page.",
+            "Uploading and publishing stay manual on the official page; video accounts have no public write API.",
+            "Use --headed once to scan the QR code in the visible browser.",
+        ],
     },
     CommandSpec {
         name: "push",
@@ -414,7 +468,6 @@ pub const COMMANDS: &[CommandSpec] = &[
             "The draft must already exist in the WeChat backend.",
             "The first run needs a recipient: --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
             "Steps: yuanzhuang, zanshang, liuyan, chuangzuo, moban, yulan; an unknown step is an error.",
-            "Every step soft-fails and the exit code stays 0, but a step that was skipped or left unconfirmed is listed by name in the closing line instead of a checkmark.",
         ],
     },
     CommandSpec {
@@ -515,7 +568,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "radar",
         group: Group::Import,
-        usage: "radar <add|list|import|analyze|suggest|scrape> ...",
+        usage: "radar <add|list|import|analyze|suggest|scrape|velocity> ...",
         summary: "Store and analyze platform trend samples",
         notes: &[
             "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]",
@@ -524,7 +577,21 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar analyze <article.md> --platform <name> [--top <n>]",
             "radar suggest <article.md> --platform <name> [--top <n>]",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
+            "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
+        ],
+    },
+    CommandSpec {
+        name: "wiki",
+        group: Group::Import,
+        usage: "wiki import [--from <dir>] [--out <dir>] [--dry-run]",
+        summary: "Import the IDE repowiki export into docs/wiki",
+        notes: &[
+            "Reads <from>/zh/content (default .qoder/repowiki) and writes one Markdown page per export page under <out> (default docs/wiki).",
+            "Every page records the blake3 hash of each file it cites, so staleness is decidable without reading the prose.",
+            "file:// links are rewritten to repo-relative links; text after the wiki end marker is human-written and survives a re-import.",
+            "--dry-run prints the report without writing anything.",
+            "Run it from the repository root: cited paths are resolved against the working directory.",
         ],
     },
     CommandSpec {
@@ -545,6 +612,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
             "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
+        ],
+    },
+    CommandSpec {
+        name: "xhs-keywords",
+        group: Group::Import,
+        usage: "xhs-keywords <seed> [--depth 1|2] [--headless]",
+        summary: "Read Xiaohongshu search suggestions for a seed keyword (no login)",
+        notes: &[
+            "READ-ONLY and NOT LOGGED IN: it opens the public explore page, types the keyword into the search box and reads the suggestion panel. It never logs in, never presses search, never opens a note and never interacts with anything.",
+            "Always runs on a throwaway Chrome profile: it neither reads nor writes ~/.config/moonpub/xhs-session.json, so the same seed gives the same kind of answer for every account.",
+            "Opens a real browser window by default. --headless was measured on 2026-12-13 to be refused with an interception page (\"network at risk\", code 300012) on this egress, so the command reports that page instead of pretending the search box is missing.",
+            "Suggestions are read from the DOM (.sug-container-wrapper .sug-item) after a settle delay and two identical reads. A bare HTTP call to the suggest endpoint is rejected (measured 2026-12-13: edith returns code -1, www returns a gateway error), so the page has to issue the request itself.",
+            "--depth 1 (default) reads the seed's first-level suggestions; --depth 2 also reads one level below each of them. The count per level is whatever the page returns: 10 was measured on 2026-12-13, but it is not a platform promise.",
+            "Chinese input goes through CDP Input.insertText; typing it key by key fails because the US keyboard layout has no CJK key definitions.",
+            "Every suggestion is also tagged locally by sentence pattern (need / options / decision, plus a what / whether / how cue). The tagger only looks at the word surface: a word that matches no pattern stays `unknown` instead of being forced into a bucket, so the unknown share is usually the largest one.",
+            "--json returns every node with its suggestions, plus an intent block with the per-stage counts and one tag per unique keyword.",
         ],
     },
     CommandSpec {
@@ -1020,11 +1103,15 @@ mod tests {
     #[test]
     fn overview_fits_on_one_screen() {
         // Kept as a soft ceiling, not an exact count: adding a real command
-        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. 80 is still
-        // one scrollable screen; the guard is here to catch accidental
-        // duplication or runaway prose, not to freeze the command set.
+        // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
+        // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
+        // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
+        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85 — five
+        // lines past a strict 80-row terminal. The guard is here to catch
+        // accidental duplication or runaway prose, not to freeze the command
+        // set; bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 80, "overview grew to {lines} lines");
+        assert!(lines <= 85, "overview grew to {lines} lines");
     }
 
     #[test]
@@ -1047,7 +1134,9 @@ mod tests {
     #[test]
     fn radar_help_page_lists_every_subcommand() {
         let page = for_command("radar").expect("radar is a command");
-        for sub in ["add", "list", "import", "analyze", "suggest", "scrape"] {
+        for sub in [
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+        ] {
             assert!(
                 page.contains(&format!("radar {sub}")),
                 "help radar omits `radar {sub}`"

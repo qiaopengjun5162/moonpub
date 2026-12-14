@@ -1,3 +1,10 @@
+# docs/wiki/** 是 IDE repowiki 导出的逐字副本，重跑 `moonpub wiki import` 会覆盖任何
+# 手改，钩子改它等于每次导入后都留下一批假 diff。实测 trim trailing-whitespace 会
+# 删掉 64 个页面里的 646 处行尾空格，其中 341 处是 Markdown 两空格硬换行——删掉会把
+# 两行合并、直接改变渲染。与 .markdownlint-cli2.yaml 的 docs/wiki/** ignore 是同一
+# 判据：生成物不参与风格门禁。
+exclude: ^docs/wiki/
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

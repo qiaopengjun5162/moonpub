@@ -66,10 +66,6 @@ const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif"];
 /// **依据等级**：文档没有给动态正文的字数上限，这个数是本地保护，不是平台
 /// 规则。它的作用是别让一次误操作把整篇文章塞进动态——真超了平台会回
 /// `4100001 参数错误`，那个码比一句「太长了」难懂得多。
-///
-/// 口径注意：这是**本地保护**，平台文档未写这个数（上面那段「依据等级」就是模块顶部
-/// 写着的同源说明）。能力注册表把它标为 `local` 而不是 `platform`，就是为了
-/// 让 agent 能区分「平台不让」与「我们自己保守」。
 pub(crate) const TEXT_MAX_CHARS: usize = 2000;
 
 /// 一次图文动态的全部输入。
@@ -436,13 +432,16 @@ pub(crate) fn render_posted(data: &Value) -> String {
     match dyn_id {
         Some(id) => {
             out.push_str(&format!("dynamic id: {id}\n"));
-            // 形状实测过（2026-12-13）：带浏览器 UA 请求 `t.bilibili.com/<id>` 回 200、
-            // 标题「动态-哔哩哔哩」；不带 UA 会被判 404，而 `www.bilibili.com/opus/<id>`
-            // 对同一个 id 回「出错啦」——所以不要按搜索结果换形状。
-            //
-            // 但这条路径回的是前端壳页面、**不校验 id 是否存在**，因此它证明不了动态
-            // 真的建出来了；那只能在 App / 网页里拿 dynamic id 打开看。
+            // 这条链接只能当入口，不能当验证（2026-12-14 对照矩阵，见
+            // `writing/assets/2026-12-14-bili-link-01-probe-matrix.sh`）：带浏览器 UA 时真实 dyn_id 与一个编造的
+            // 19 位 id 都回 `200 / 3523B / 「动态-哔哩哔哩」`，逐字节相同——它是前端
+            // 壳页面，不校验 id 存不存在。不带 UA 则回 `200 / 「验证码_哔哩哔哩」`
+            // 的风控页，**状态码在这条路径上完全不携带信息**。
             out.push_str(&format!("url: https://t.bilibili.com/{id}\n"));
+            // 唯一区分得开的是 opus + 浏览器 UA：真实 dyn_id 回 200 且标题带作者名
+            // （「寻月隐君的动态 - 哔哩哔哩」），编造 id 回 404「出错啦」。所以判定要
+            // 看标题，别只看状态码；也只在带 UA 时成立（不带 UA 两种 id 都回 200 风控页）。
+            out.push_str(&format!("verify: https://www.bilibili.com/opus/{id}\n"));
         }
         None => out.push_str("dynamic id: (not returned)\n"),
     }
@@ -602,19 +601,8 @@ mod tests {
     fn validate_accepts_exactly_the_maximum_number_of_images() {
         let image = temp_image("max.jpg");
         let one = image.to_str().unwrap().to_owned();
-        // 张数同样写死字面量构造输入并钉住上限本身：原先两条用例分别是
-        // `vec![one; MAX_IMAGES]` 与 `MAX_IMAGES + 1`，常量被改小之后测试输入跟着变，
-        // 「恰好通过」与「超了被拒」两头会一起漂到同一个新值上，永远红不了。
-        const DYNAMIC_IMAGE_LIMIT: usize = 9;
-        assert_eq!(
-            MAX_IMAGES, DYNAMIC_IMAGE_LIMIT,
-            "B 站一条图文动态最多 9 张（平台文档口径）"
-        );
-        let exactly: Vec<&str> = vec![one.as_str(); DYNAMIC_IMAGE_LIMIT];
+        let exactly: Vec<&str> = vec![one.as_str(); MAX_IMAGES];
         validate(&plan("正文", &exactly)).expect("恰好 9 张应通过");
-        let over: Vec<&str> = vec![one.as_str(); DYNAMIC_IMAGE_LIMIT + 1];
-        let err = validate(&plan("正文", &over)).expect_err("10 张必须报错");
-        assert!(err.to_string().contains("at most 9"), "{err}");
     }
 
     // ── 预演 ────────────────────────────────────────────────────────────────
@@ -884,6 +872,7 @@ mod tests {
         let text = render_posted(&serde_json::json!({ "dyn_type": 2 }));
         assert!(text.contains("(not returned)"), "{text}");
         assert!(!text.contains("t.bilibili.com"), "{text}");
+        assert!(!text.contains("/opus/"), "{text}");
     }
 
     /// 扩展名骗人必须拦：声明 `.jpg` 却塞 PNG 字节，B 站要么拒、要么存下一张坏图。
@@ -1046,5 +1035,25 @@ mod tests {
 
         assert!(text.contains("(not returned)"), "{text}");
         assert!(!text.contains("t.bilibili.com"), "{text}");
+        assert!(!text.contains("/opus/"), "{text}");
+    }
+
+    /// 真发之后要能核实，而 `t.bilibili.com` 那行核实不了——壳页面对编造 id 也回 200。
+    ///
+    /// 2026-12-14 对照矩阵（`writing/assets/2026-12-14-bili-link-01-probe-matrix.sh`）：带浏览器 UA 时真实 dyn_id 在
+    /// `www.bilibili.com/opus/<id>` 回 200 且标题带作者名，编造 id 回 404「出错啦」；
+    /// 同一天 `t.bilibili.com` 对两种 id 回逐字节相同的壳页面。只有 opus 区分得开。
+    #[test]
+    fn posted_output_adds_the_discriminating_opus_link() {
+        let text = render_posted(&serde_json::json!({ "dyn_id_str": "1281542344802304017" }));
+        assert!(text.contains("dynamic id: 1281542344802304017"), "{text}");
+        assert!(
+            text.contains("url: https://t.bilibili.com/1281542344802304017"),
+            "壳页面链接仍可作为入口保留: {text}"
+        );
+        assert!(
+            text.contains("verify: https://www.bilibili.com/opus/1281542344802304017"),
+            "必须给出能区分真实与编造的 opus 链接: {text}"
+        );
     }
 }

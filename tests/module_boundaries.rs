@@ -81,6 +81,30 @@ const RULES: &[Rule] = &[
         why: "正文渲染只该认识排版与主题，不该知道封面、推送、发布长什么样",
     },
     Rule {
+        // 2026-12-14 新增：卡片模板是这一轮唯一能把「排版判据」完全单测 + 变异测试覆盖的地方，
+        // 靠的就是它只依赖 html::escape。一旦它开始认识 Chrome 截图或平台，字号与溢出判据就
+        // 只能真机验——那正是本轮要消掉的「每个平台都耗时很久」。
+        module: "card_html",
+        forbidden: &[
+            "app",
+            "bili",
+            "cards",
+            "cdp",
+            "cover",
+            "http_client",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "wechat",
+            "xhs",
+        ],
+        why: "卡片模板只做字符串到 HTML：它不许认识截图、推送或任何平台；`cards` 反过来依赖它，方向一反就是环，而且排版判据会退化成只能真机验证",
+    },
+    Rule {
         module: "cover",
         forbidden: &[
             "app",
@@ -177,9 +201,23 @@ const RULES: &[Rule] = &[
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
 ///
 /// `theme` 是色卡、`html` 是标签片段、`json_util` 是字段读取、`url_util`
-/// 是 host 解析、`media_meta` 是图片字节的格式与元数据判据——五者都是「纯数据到
-/// 纯数据」，一旦开始 import 业务模块，就说明抽象位置放错了。
-const LEAVES: &[&str] = &["theme", "html", "json_util", "url_util", "media_meta"];
+/// 是 host 解析、`media_meta` 是图片字节的格式与元数据判据、`ai_brief` 是提示文本
+/// 常量、`receipt` 是发布回执契约——七者都是「纯数据到纯数据」，一旦开始 import 业务
+/// 模块，就说明抽象位置放错了。
+/// `ai_brief` 进这张清单是为了把「提示层不许发起网络、不许调 AI、不许生成图像」写成
+/// 结构约束，而不是只靠模块顶部那句注释。
+/// `receipt` 是发布侧的中立回执契约（2026-12-14 落地顺序第 1 步）。它进这张清单的理由
+/// 与 `media_meta` 同类：契约一旦可以 import 业务模块，它就会开始反过来认识平台，
+/// 「平台之间零横向依赖」立刻失去意义——所以这里把它顶在最低一层，而不是只写在注释里。
+const LEAVES: &[&str] = &[
+    "theme",
+    "html",
+    "json_util",
+    "url_util",
+    "media_meta",
+    "ai_brief",
+    "receipt",
+];
 
 /// 命令层：只许被同类依赖。
 const APP_LAYER: &[&str] = &[

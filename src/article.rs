@@ -33,6 +33,31 @@ pub struct Frontmatter {
     /// 每篇文章的封面风格覆盖（如 swiss / ai-lab / geek-black）。
     /// ship 会按它重新生成封面，避免用默认 editorial 覆盖手写风格的图。
     pub cover_style: Option<String>,
+    /// 版式开关：`layout: quote` 走「引文/书摘」固定版式（正文 20px/行高 1.8
+    /// 深灰两端对齐、书名蓝字居中、23% 宽墨枝装饰、出处灰字），不套主题配色
+    /// 与页脚。这是把 2026-12-13 手改出来的版式固化进渲染器，避免每次重渲被
+    /// 打回 mist 主题。
+    pub layout: Option<String>,
+    /// 版式内的大字（通常是书名）。只有 `layout: quote` 用；留空则不输出该行，
+    /// 绝不用 title 自动顶替——正文里的书名是用户给的，不是推导出来的。
+    pub heading: Option<String>,
+    /// 版式内的副行（作者/译者）。同上，留空就不输出。
+    pub subheading: Option<String>,
+    /// 题头图（本文目录下的相对路径，或 http(s) URL）。留空则不输出题头图。
+    pub header_image: Option<String>,
+    /// 装饰小图覆盖；留空用内置墨枝图（渲染时落盘为 `quote-ornament.png`）。
+    pub ornament: Option<String>,
+}
+
+impl Frontmatter {
+    /// 是否为引文/书摘固定版式。只有逐字相等的 `quote` 算命中：拼错的
+    /// `layuot` / 大小写混写不该悄悄改变整篇排版，而是走普通主题渲染。
+    pub fn is_quote_layout(&self) -> bool {
+        self.layout
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|name| name == "quote")
+    }
 }
 
 /// Extract the first `# Heading` from the markdown body as a title fallback.
@@ -159,6 +184,11 @@ pub(crate) fn parse_frontmatter(md: &str) -> Frontmatter {
                 "cover_title" => fm.cover_title = Some(v),
                 "cover_subtitle" => fm.cover_subtitle = Some(v),
                 "cover_style" => fm.cover_style = Some(v),
+                "layout" => fm.layout = Some(v),
+                "heading" => fm.heading = Some(v),
+                "subheading" => fm.subheading = Some(v),
+                "header_image" => fm.header_image = Some(v),
+                "ornament" => fm.ornament = Some(v),
                 _ => {}
             }
         }

@@ -28,6 +28,15 @@ fn is_snapshot_doc(rel: &str) -> bool {
     rel == "docs/LAUNCH_ARTICLE_ZH.md"
 }
 
+/// `docs/wiki/` 是 `moonpub wiki import` 从 `.qoder/repowiki` 逐字导入的生成物。
+/// `.qoder` 本来就在 `SKIP_DIRS` 里，理由完全相同：导出内容会摘录项目文档，合法地
+/// 引用旧版本链接（实测 `docs/wiki/开发者指南/测试策略/契约测试.md` 引用的是
+/// `releases/download/vX.Y.Z` 这个占位写法）。它不是活文档，重跑导入会覆盖任何
+/// 手改，所以在生成物上打补丁是假的修法——要修就修导出方。
+fn is_generated_doc(rel: &str) -> bool {
+    rel.starts_with("docs/wiki/")
+}
+
 fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -86,7 +95,7 @@ fn live_docs_never_hardcode_a_release_version_in_install_links() {
             .expect("scanned file lives under the crate root")
             .to_string_lossy()
             .replace('\\', "/");
-        if is_snapshot_doc(&rel) {
+        if is_snapshot_doc(&rel) || is_generated_doc(&rel) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap_or_default();
@@ -275,5 +284,38 @@ fn progress_summary_never_hardcodes_live_facts() {
         "PROGRESS.md 摘要区不能写死版本号/测试数/覆盖率，它们每次发版或加测试都会过期；\
          改为引用 GitHub Releases / Cargo.toml / cargo nextest / ./scripts/coverage.sh：\n{}",
         violations.join("\n")
+    );
+}
+
+/// AGENTS.md 两处手抄了架构红线的规模（索引段「共 N 条、M 字节」与
+/// 「唯一真源」句「共 N 条、按模块分节」），而真源是
+/// `docs/ARCHITECTURE_BOUNDARIES_ZH.md`。那个文件被高频改动，条数/字节
+/// 一变 AGENTS.md 就过期——2026-12-14 实测主工作区手抄 146/108641，
+/// 而 main 已到 169/118365，纯靠人肉对齐没有任何闸门。
+/// 真值从红线文档现算（逐行 `- ` 计数等价 `grep -c '^- '`，String::len
+/// 等价 `wc -c`），两处说法逐字符断言；自检防止解析漂移返回 0 而恒真。
+#[test]
+fn agents_redline_numbers_match_source_doc() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let redlines = fs::read_to_string(root.join("docs/ARCHITECTURE_BOUNDARIES_ZH.md"))
+        .expect("docs/ARCHITECTURE_BOUNDARIES_ZH.md must exist");
+    let count = redlines
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .count();
+    let bytes = redlines.len();
+
+    // 自检：解析漂移让数字塌成 0/很小时不能把守卫变成恒真通过。
+    assert!(count > 100, "红线条数解析异常，数出 {count} 条");
+    assert!(bytes > 50_000, "红线文档字节数解析异常，数出 {bytes} 字节");
+
+    let agents = fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md must exist");
+    assert!(
+        agents.contains(&format!("共 {count} 条、{bytes} 字节")),
+        "AGENTS.md 索引段的红线规模与 ARCHITECTURE_BOUNDARIES_ZH.md 不一致（真值 {count} 条 / {bytes} 字节）"
+    );
+    assert!(
+        agents.contains(&format!("共 {count} 条、按模块分节")),
+        "AGENTS.md「唯一真源」句的红线条数不一致（真值 {count} 条）"
     );
 }

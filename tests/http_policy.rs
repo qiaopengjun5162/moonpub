@@ -16,10 +16,22 @@ use std::path::{Path, PathBuf};
 const FACTORY: &str = "src/http_client.rs";
 
 /// 绕开策略的写法。带括号是刻意的——这些形状不会出现在散文里。
+///
+/// 覆盖面必须是 `ureq` 2.x 全部「顶层便捷函数 + 默认 agent 构造」，少一个就是一个
+/// 绕过口：`ureq::head(url).call()` 跟当年的 `ureq::get` 一样会无限等读。方法名清单
+/// 对照 ureq 2.12.1 的 `lib.rs`：`get/head/put/patch/delete/post/request/request_url/agent`，
+/// 加上 `Agent::new`（默认配置同样 `timeout_read: None`）。
 const FORBIDDEN: &[&str] = &[
     "AgentBuilder::new(",
+    "Agent::new(",
     "ureq::get(",
+    "ureq::head(",
+    "ureq::put(",
+    "ureq::patch(",
+    "ureq::delete(",
     "ureq::post(",
+    "ureq::request(",
+    "ureq::request_url(",
     "ureq::agent(",
     "ureq::Proxy::new(",
 ];
@@ -215,17 +227,31 @@ fn the_scanner_actually_reads_the_tree() {
         .count();
     assert!(
         users >= 4,
-        "只有 {users} 个模块用了共享工厂，微信 API / 控制台 / 封面下载 / AI 至少各一处"
+        "只有 {users} 个模块用了共享工厂，微信 API / 控制台 / 封面下载 / AI / 外链探测至少各一处"
     );
 
-    // 违规检测本身要能报出东西：拿一条故意的样本喂给它。
+    // 违规检测本身要能报出东西：逐条喂样本，证明清单里没有「写了名字但检不出来」
+    // 的模式。只喂一条 `ureq::get(` 样本的自检，对其它 11 条一样盲。
+    let samples = FORBIDDEN
+        .iter()
+        .map(|pattern| format!("    let _ = {pattern}url);"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let sample = vec![(
         PathBuf::from("src/not_a_real_module.rs"),
-        "fn f() { let _ = ureq::get(url).call(); }".to_owned(),
+        format!("fn f() {{\n{samples}\n}}\n"),
     )];
+    let found = violations(&sample);
+    for pattern in FORBIDDEN {
+        assert!(
+            found.iter().any(|violation| violation.ends_with(pattern)),
+            "违规检测对 {pattern} 毫无反应：FORBIDDEN 里有一条检不出的模式"
+        );
+    }
     assert_eq!(
-        violations(&sample).len(),
-        1,
-        "违规检测对一条明显的裸 ureq 调用毫无反应"
+        found.len(),
+        FORBIDDEN.len(),
+        "样本里每行只该命中一条模式，多了说明模式互相重叠：{}",
+        found.join(" / ")
     );
 }

@@ -80,15 +80,15 @@ const DRAFT_ADD_URL: &str = "https://api.weixin.qq.com/cgi-bin/draft/add";
 - 凭据被拒（40164）：立即中止，不建草稿、不写 `media_id`、不动目录
 - 自动发布失败（48001）：**只降级为提示**，草稿仍然归档到 `ready`
 
-### 浏览器层里能纯函数化的部分
+### 浏览器层里能纯函数化的部分（5 个测试）
 
-`src/publish.rs` 里能脱离真 Chrome 验证的判定都已抽成纯函数，共 35 条测试（2026-12-14 实测，可复算：`cargo nextest list --all-features | grep -c 'moonpub publish::tests::'`；注意过滤词 `publish::` 会连 `src/bili/publish.rs` 一起命中）：
+`publish.rs` 的 `xpath_literal` 决定"按昵称找账号卡片"能不能选中人，
+XPath 又没有转义字符，名字里带 `'` 或 `"` 必须拼成 `concat` 形式。已覆盖：
 
-- `xpath_literal`：决定"按昵称找账号卡片"能不能选中人，XPath 又没有转义字符，名字里带 `'` 或 `"` 必须拼成 `concat` 形式。已覆盖：纯中文名 → 单引号字面量 / 只有一个单引号 → 换双引号 / 同时有两种引号 → `'a', "'", 'b"c'` 拼接 / 单独一个引号、空字符串。
-- `configure_plan` + `recorded_step`：`configure` 到底按什么顺序跑哪几步、哪几步会往报告里记一条结局（保存与复查无条件、合集永远只报「跳过」、没配 `[template].name` 时模板那步不进名单）。
-- `ConfigureReport::{is_clean, unconfirmed_steps, summary}` + `configure_closing_line` + `unconfirmed_next_command`：收尾那一行到底说什么、给哪条补救命令（命令里的步骤名一律过 `is_valid_configure_step`，否则给出跑不通的假命令）。
-
-**管不住的只剩三行胶水**：`run_configure_plan` 循环里「确实调了一次 `record`」。它需要真 `Page`，按仓库纪律不用单测假装覆盖（注入验证过：删掉那行调用，35 条测试全绿），已在 `.cargo/mutants.toml` 登记排除并写明理由与复核命令。
+- 纯中文名 → 单引号字面量
+- 只有一个单引号 → 换双引号
+- 同时有两种引号 → `'a', "'", 'b"c'` 拼接
+- 单独一个引号 / 空字符串
 
 ### 真实二进制冒烟（不是测试代码）
 
@@ -122,6 +122,18 @@ moonpub test-yulan --to <wxid>  # 预览发送
 
 判定标准见 `docs/BROWSER_AUTOMATION.md` 与 `docs/RELEASE_GATE_v*.md`。
 **发版前这些必须人工过一遍，覆盖率数字不能替代它。**
+
+另一类人工边界是「只有装了外部二进制才会走到的分支」：`radar scrape` 优先用 `playwright-cli` 取页，没装就回退 curl（`src/radar/scrape.rs::try_playwright_cli_with`）。本机与 CI 都没装真二进制。注：注入 `CommandRunner` 的单测已经覆盖了这个分支的**接线**（open 失败就不 close、snapshot 失败仍要 close、「没装」与「真失败」报不同话、成功时取 snapshot 内容），`.cargo/mutants.toml` 里原来那两条「环境门控」排除已于 2026-12-14 随该重构删除；但注入测的是假 runner 的返回值，证不了真 `playwright-cli` 的命令行形状（`open <url> --headless` / `snapshot` / `close`）与 snapshot 行格式是否和假设一致——同文件里「载荷不是 HTML 的平台必须强制走 curl」那两条判断也是按 snapshot 形状推出来的，同样未实测。要核它，在 PATH 里放一份真 `playwright-cli` 再跑 `moonpub radar scrape --platform wechat --keyword <词>`，看输出的样本是否来自 snapshot。
+
+第三类是「要等真实时间尺度」的边界：`radar velocity` 的增速数值**只在分钟级间隔上实测过**（2026-12-13，两次抓取间隔约 5 分钟，16 行里 6 条按 URL 配对成功、Δ 全为 `+0.0 views/h`）。推文承诺的「隔 2 小时复扫」那个尺度至今没有人验过——单测只能证明两点比较的算术对，证明不了跳小时后的数值可信；CI 也跑不了（要真实网络加两小时墙钟）。要核它，在同一台机器上按固定间隔抓两次再比：
+
+```bash
+moonpub radar scrape --platform youtube --keyword "rust cli tutorial" --count 8
+# 隔 2 小时（或任何跳小时间隔）再跑一次同一条命令
+moonpub radar velocity --platform youtube --keyword "rust cli tutorial"
+```
+
+判据是 `span` 列接近 `2.0h`、且 `Δviews/h` 不再全为 `+0.0`；间隔越短，单次抖动越容易把每小时增量放大。
 
 ## 门槛策略
 
@@ -159,14 +171,24 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 ### 怎么跑
 
 ```bash
-./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（默认）
+./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（默认，差量按 merge-base 取）
 ./scripts/mutants.sh --module cover      # 只测一个模块
 ./scripts/mutants.sh --lib --module cover    # 快速档：只跑单元测试（测试阶段快 7 倍）
 ./scripts/mutants.sh --list --module theme   # 只列变异体，不跑
 ./scripts/mutants.sh --all               # 全量（约 4200 个变异体，100 小时以上）
+./scripts/mutants.sh --selftest          # 只验判读逻辑本身会红（不跑 cargo-mutants，秒级）
 ```
 
-退出码：`0` 全被抓住 / `1` 有存活（要看） / `2` 用法错 / `3` 工具版本不符 / `4` 没有可测改动 / `5` 工具自身失败。
+退出码：`0` 全被抓住 / `1` 有存活（要看） / `2` 用法错 / `3` 工具版本不符 / `4` 没有可测改动 / `5` 工具自身失败 / `6` 跑不完整（结论数 < 计划数，或 `outcomes.json` 缺失）。
+
+### 差量档的范围是「两个提交之间」，所以它有时效
+
+`--in-diff` 测的不是「我关心的行」，而是**基点与 HEAD 之间的差量**。两件事由此推出：
+
+- **基点取 merge-base，不取两点差。** `origin/main` 会被并行会话推进，而 `git diff origin/main HEAD` 在分支落后时会把**别人改动的反向**算成我的改动（实测：180 个改动块、src `+168/-3702`、`--list` 列出 32 个不属于本分支的变异体并以 0 退出）。脚本现在先 `git merge-base "$BASE" HEAD` 再算差量，并在 `$BASE` 不是祖先时打一行提示；祖先成立时两者相等，行为不变。
+- **合并之后旧范围归零。** squash 合并把改动送进 main、把提交留在图外，于是「相对 main 的差量」为空，脚本诚实报 exit 4。要补跑上一次的范围，得**连基线一起重现**：`git checkout <那次的 squash 提交> && ./scripts/mutants.sh --base <它的父提交>`。
+
+所以挂「以后补跑 diff 档」这件事时，必须同时记下当时的 `--list` 输出或两个 SHA，否则范围无法复原。契约类代码想问的是「这个模块现在有没有人守」，那用 `--module <name>`，不要依赖差量档。另有一条已知错位本脚本不解决：差量来自提交、cargo-mutants 匹配的却是**工作树**文件，所以「树上有未提交的 src 改动且差量非空」仍会报 `Diff content doesn't match source file`（rc=5，会红，不是静默）。
 
 ### 为什么不做成全量门禁（实测成本）
 
@@ -186,12 +208,24 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 
 单片上限是刻意的取舍：一周改动超过 40 个变异体时，那一周只覆盖其中一片，其余几片不会补跑。要让任务时长可预测，只能这样；不设上限的定时任务迟早超时。
 
+### 进 `just check` 的是判读逻辑，不是变异轮
+
+`./scripts/mutants.sh --selftest` 已进 `just fast` / `just check` / CI test job（登记在 `gates.toml` 的 `mutants-selftest`）。它用合成 `mutants.out/` 残留证明「被打断的一轮会被判红（exit 6）」而不是被报成「全部被抓住」——这是 2026-12-14 修过的一个真实假绿，当时只在一份真残留加几份手工目录上验过，结论只存在于终端输出里，之后没人能重放。
+
+两道不要混为一谈的边界：
+
+- 自测证明的是**判读**，不是「这一轮真跑了变异」。cargo-mutants 自身、`--in-diff` 选行对不对、`exclude_re` 是否与代码同步，都不在这 9 个场景里。
+- 「9/9 全绿」不说明自测在测东西。它的充分性靠 7 个受控变异逐个改坏 `verdict_from` 的单条核对，看**哪个场景红**（分布而非红本身）；完整表与取舍见 [ENGINEERING_LESSONS_ZH.md](ENGINEERING_LESSONS_ZH.md) 的「自测『9/9 全绿』不说明它在测东西」。
+
 ### 存活了怎么办
 
 先判断这个变异体**值得不值得测**：
 
 - 值得 → 补测试，断言改成看具体值/边界，而不是看 `is_some()`；
-- 不值得（等价变异：改法不改变行为，比如日志文案）→ 在 `.cargo/mutants.toml` 的 `exclude_re` 里加正则 + 写理由。
+- 不值得（等价变异：改法不改变行为，比如日志文案）→ 在 `.cargo/mutants.toml` 的 `exclude_re` 里加正则 + 写理由。三条纪律：① `exclude_re` **是正则**，`|` `+` `*` 都要写成字符类（`[+]`）或转义，写完用 `cargo mutants --list` 数一下条数，确认它真的少了一条；② 「等价」的理由靠的是别的代码事实（两个分支同值、上层函数会把空值拒掉），这些事实要有一条测试钉住，不然代码演化到后来，排除就从「合理」变成「静默漏洞」（现例：`radar::scrape::tests::excluded_equivalent_mutants_keep_their_premises`）。 ③ 坐标会随上方插行静默失配，且 `delete match arm` 记的是 pattern 行而不是 arm body 行——靠读源码行号判定「这条没漂」不可靠（2026-12-13 就是这样把 9 条失配报成 7 条）。任何改 `src/**` 的 PR 合并后都要重跑 `cargo mutants --list --file <f>` 重钉，并用重钉前后两份列表的 `diff` 条数收口（本轮 232 → 223，恰好 9 条）。
+- 报成 `Timeout` 的也要先判原因，不能一律当「测试太慢」：并行把慢测试拖过阈值是误报（调 `--jobs` / `minimum_test_timeout`），但串行重跑仍超时、日志里是 `has been running for over 60 seconds` + SIGTERM，那是变异造出了死循环——应该给扫描循环加一条「保证前进」的守卫（例：`from = (block_end + close.len()).max(from + 1).min(raw.len())`），让变异退化成可断言的错误结果。守卫自己会带出一条等价变异（真实输入下永不被选中），那条才写 `exclude_re`。
+- 但守卫不是万能，**优先消灭「手算前进量」这个形状本身**。同一个形状的扫描循环（`extract_from_html` 的 `while let Some(start) = text[pos..].find(tag)`）加守卫会把变异体变成「只是慢一点、结果仍正确」的等价变异（前进量错了，但后面的内容切片恰好没错、重复标题又被 dedup 吞掉），反而把已经能抓到的信号弄没。更好的写法是把前进保证交给标准库（`for (at, _) in text.match_indices(tag)`）或把循环写成有界（往回退字符边界最多 3 步，就写 `for _ in 0..3`）：死循环这个形状直接不存在。判据：只有当「前进量算错」会**同时污染结果**时，加守卫才是净收益。
+- **`Timeout` 不等于「没抓住」**：同一条变异的日志里可能已经写着 `test result: FAILED`（多条 `FAIL [` 开头），只因为还有一条测试挂死被 SIGTERM，cargo-mutants 就把整条记成 Timeout（2026-12-13 实测：`replace + with - in extract_from_html` 一条的日志里同时有 6 条 FAILED 和 1 条 SIGTERM）。看 `mutants.out/log/<那条>.log` 再决定要不要动代码，别照着 `timeout.txt` 的数量盲补测试。
 
 **不要**用 `continue-on-error` 或整体 exclude 换绿灯——那等于把这条门禁也变成「假装覆盖」。
 
@@ -205,12 +239,19 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 
 **同一个夹具缺陷会在隔壁文件里再长一遍。** 同日实测 `src/bili/client.rs` 的 79 个变异体里有 13 个记成 `Timeout`，成因与 `subtitle.rs` 完全一样——三个 mock helper（`mock` / `mock_recording` / `mock_counting`）的 `listener.accept()` 都没有超时。上一轮只修了 `subtitle.rs` 那一个文件，于是同一个缺陷在隔壁原样长着。修法同样是给等待外部事件的那一侧加超时（三个 helper 一起改），而不是放宽阈值。判读纪律加一条：**读 `Timeout` 的日志要按 `mutants.out/outcomes.json` 里那条的 `log_path` 打开，不要自己按「行:列」拼文件名**——同一位置有多个变异体时，第二个日志带 `_001` 后缀，拼错就会读到另一个变异体的日志（本轮就是这么把「13 份日志全都有 FAIL」误判成「无 FAILED、真挂住」）。另有一条：**已经有间接覆盖的纯函数仍可能整条没测**——`http_failure_never_echoes_credentials_from_the_error_body` 拦不住 `redact` 的两个常量返回，因为它的 `body` 位里恰好也带着同一个路径，断言靠 body 也能成立。
 
+### 另一个实测坑：外部 `CARGO_TARGET_DIR` 会把「没重编译」报成「存活」
+
+并行不是唯一的假结论来源。copy 模式给每个变异体 reflink 一份源码树，但若外部设了 `CARGO_TARGET_DIR`，所有 job 的产物写进同一个目录：job A 刚编出的二进制比 job B 刚改写的源文件更新，cargo 按 mtime 判 fresh 就跳过重编译——变异根本没进二进制，测试跑的是旧产物，结论却被记成「存活」。2026-12-13 实测那一轮 54 份日志只有 15 份真的重编译，12 条「存活」里 8 条是假的。单条 MISSED 可不可信，看它自己的日志里有没有 `Compiling <crate>`；`scripts/mutants.sh` 现在检测到外部 `CARGO_TARGET_DIR` 就把 `JOBS` 强制降到 1 并打印原因。完整现场与机械动作见 [ENGINEERING_LESSONS_ZH.md](ENGINEERING_LESSONS_ZH.md) 的「变异测试报的『存活』可能是门禁自己的假阴性」。
+
 ## 复现命令
 
 ```bash
 ./scripts/coverage.sh              # 跑测试 + 逐文件报告 + 卡门槛
 ./scripts/coverage.sh --report     # 复用上次结果，不重跑
 ./scripts/coverage.sh --html       # 额外产出 target/llvm-cov/html/index.html
+./scripts/mutants.sh --selftest    # 变异判读逻辑自测（不需要 cargo-mutants，不跑变异）
+/bin/bash ./scripts/mutants.sh --selftest    # 同一件事在 macOS 系统 bash 3.2 上再跑一遍
+cargo nextest run --all-features --test shell_portability   # 脚本可移植性守卫（字节扫描 + bash -n）
 ```
 
 **CI 实测（Ubuntu，run `45099112559`，2026-11-23）**：行覆盖 `84.95%`（26639 行，未覆盖 4010），`Coverage floor OK (lines >= 78%)`；本机 macOS 清掉旧插桩产物后行覆盖同为 `84.95%`（未覆盖 4008）。未覆盖行差 2 行，来自 `cfg(target_os)` 覆盖差异；门禁的 78% 因此有约 7 点余量。

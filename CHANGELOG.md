@@ -2,6 +2,76 @@
 
 All notable changes to MoonPub.
 
+## [0.4.53](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.52...v0.4.53) (2026-12-13)
+
+
+### Features
+
+* absorb external AI-workflow ideas into copy-quality and radar guards ([#361](https://github.com/qiaopengjun5162/moonpub/issues/361)) ([d60fe8d](https://github.com/qiaopengjun5162/moonpub/commit/d60fe8d8f42eaba4cfb971bedb693d961d9d026d))
+
+
+### Bug Fixes
+
+* **gates:** red-gate release PRs that list the same work twice ([#360](https://github.com/qiaopengjun5162/moonpub/issues/360)) ([7f59e4d](https://github.com/qiaopengjun5162/moonpub/commit/7f59e4d173d2dce8c593e35ae46da926b7ac3359))
+
+## [0.4.52](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.51...v0.4.52) (2026-12-13)
+
+
+### Features
+
+* **radar:** 新增 radar velocity 增速榜并把 YouTube 播放量落成结构化 views ([3de37c7](https://github.com/qiaopengjun5162/moonpub/commit/3de37c77e1ba694e32f65dfcbbe7be76fff66bfe))
+* **radar:** 新增 radar velocity 增速榜并把 YouTube 播放量落成结构化 views ([fc670ea](https://github.com/qiaopengjun5162/moonpub/commit/fc670ea89d34ab6c926c239df1143601e9f91798))
+
+
+### Bug Fixes
+
+* **gates:** scope release-PR content checks to changelog-visible commits ([#357](https://github.com/qiaopengjun5162/moonpub/issues/357)) ([ee7cf88](https://github.com/qiaopengjun5162/moonpub/commit/ee7cf88981bfec8d3948a83ee37a12ad3c8a36a2))
+
+## [0.4.51](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.50...v0.4.51) (2026-12-13)
+
+
+### Bug Fixes
+
+* **gates:** refuse release PRs that publish nothing new ([#352](https://github.com/qiaopengjun5162/moonpub/issues/352)) ([015e8be](https://github.com/qiaopengjun5162/moonpub/commit/015e8be4782e3861059f9eeea9c9ccf1eb44d929))
+
+## [0.4.50](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.49...v0.4.50) (2026-12-13)
+
+
+### Features
+
+* **radar:** 新增 v2ex 与 github-search 两个读取入口 ([340c9e3](https://github.com/qiaopengjun5162/moonpub/commit/340c9e3a55048e88df54e4193d0bc16325f61162))
+* **radar:** 新增 v2ex 与 github-search 两个读取入口 ([1f749b6](https://github.com/qiaopengjun5162/moonpub/commit/1f749b65e195d18e0b2e2467903adf8bfbfc1462))
+
+## [0.4.49](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.48...v0.4.49) (2026-12-13)
+
+
+### Features
+
+* **ai:** 草稿提示先判断再动笔，未决问题落 frontmatter ([8aad46a](https://github.com/qiaopengjun5162/moonpub/commit/8aad46af3f9819fbe90e177291a212d524012ed0))
+* **ai:** 草稿提示先判断再动笔，未决问题落 frontmatter ([1629505](https://github.com/qiaopengjun5162/moonpub/commit/162950578972cb9f9b02bb77b1a65fe4e12471b9))
+* **xhs:** xhs-keywords 给每个下拉词打本地意图标签 ([008725c](https://github.com/qiaopengjun5162/moonpub/commit/008725cc9b9aa655fcdb659ba09012ebab4d9e1d))
+
+## [0.4.48](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.47...v0.4.48) (2026-12-13)
+
+
+### Features
+
+* **xhs:** read-only search suggestions with `xhs-keywords` ([4db2bbd](https://github.com/qiaopengjun5162/moonpub/commit/4db2bbdb2d149218d52a16a440b7bcc8bd7606ea))
+
+## [0.4.47](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.46...v0.4.47) (2026-12-13)
+
+
+### Features
+
+* **radar:** read YouTube search results from the embedded ytInitialData ([660d7b0](https://github.com/qiaopengjun5162/moonpub/commit/660d7b0d8f1f8011554f8e5498f4938d29208f1d))
+* **xhs:** read-only account diagnosis with `xhs-analyze` ([0a1195f](https://github.com/qiaopengjun5162/moonpub/commit/0a1195f2eda97567e955f31f34755e2f39a16289))
+* YouTube search in radar and read-only xhs-analyze ([ab55032](https://github.com/qiaopengjun5162/moonpub/commit/ab5503283b1ee0bb4dd991e5fef630c2e307a17f))
+
+
+### Bug Fixes
+
+* **mutants:** re-pin drifted exclude coordinates and re-record evidence ([#336](https://github.com/qiaopengjun5162/moonpub/issues/336)) ([3a0c354](https://github.com/qiaopengjun5162/moonpub/commit/3a0c354d4e91b5b25bef864995de832b05bed415))
+
 ## [0.4.46](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.45...v0.4.46) (2026-12-12)
 
 

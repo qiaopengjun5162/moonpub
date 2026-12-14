@@ -236,6 +236,22 @@ YouTube 的接口事实（2026-12-13 查官方文档，写进实现时仍需逐�
 - 2026-11-02 起，未验证 API 项目上传的视频不再强制 private；配额成本此前已从约 1600 单位降到约 100（<https://developers.google.com/youtube/data/revision_history>）。
 - 用户侧前置：Google Cloud 建项目、启用 API v3、配 OAuth 同意屏幕、拿 client id/secret——这一步 Agent 不能代劳，属于人类守判断的环节。
 
+视频号只读诊断（2026-12-14 落地，`moonpub channels-doctor`）：
+
+- **2026-12-14 复核**：视频号仍无面向普通开发者的对外发布 API。开放能力目录只有直播 / 橱窗 / 留资 / 罗盘等运营能力，没有"发布视频/动态"的写接口；网页端定时发布需实名 + 近 30 天 3 条原创，企业服务商通道不自助。上表视频号行的可达性判断不变，仍为 `Reachability::PackageOnly`。
+- **只读不豁免**：《微信视频号运营规范》4.3 禁止使用外挂 / 插件等受限方式接入；市面"批量发视频号"工具均走浏览器自动化，**"只读"不自动豁免**——是否构成受限接入需微信书面许可。因此 `channels-doctor` 只诊断"平台今天还让不让发、登录态是否可用"，不上传、不发布、不重放任何私有接口。
+- **登录态是短生命周期的人工资源**：官方口径 4 小时需有操作、最多 24 小时（第三方实测约 12 小时）。诊断停在登录页就提示本人扫码，不自动登录 / 刷新 / 重试续期；不把 cookie / 二维码 / storage state 写进报告、日志或截图。
+- **判定判据（纯函数 `src/channels.rs::classify_login_state`）**：URL 路径进入 `/platform/` 且只读看到平台壳菜单（内容管理 / 数据中心 等）才算 `ready`；否则一律 `needs_login`。误报 needs_login 只是多扫一次码，误报 ready 会让人以为能发却发不出去，代价不对称。报告里的 URL 先去掉 query（防 code / token 泄漏），判据函数再归一一次 path，双保险。
+- **本期边界**：只读诊断止于"能不能发"；上传与发布始终留给人工。
+
+视频号离线合规包（2026-12-14 落地，`moonpub channels-package`）——对应收编顺序第 5 步里 `PackageOnly` 的"已有 mp4 → 发布"前半段：
+
+- **规格来源（2026-12-14 复核，不引用 2020–2022 旧数字）**：时长手机端 3s–60min / 电脑端 3s–8h、单文件 ≤2GB、宽高比 0.33–3.0（建议 16:9 / 9:16）、建议 1080p 以上；不支持 GIF 与 HDR；H.265 在 Chrome 发不出去（用 H.264 或 Safari / iPhone）。这些数字来自官方帮助中心 + 微信开放社区"社区技术运营专员-channels"2023-05-18 回复，集中为 `src/channels_package.rs` 常量；**平台规则会漂，每季度复核**。
+- **纯函数判据**：`check_specs(&VideoProbe)` 对照规格返回 (blocking, warning)，无 I/O、可单测可变异；`probe_video` 调 ffprobe 读真实规格属真机层，单测不假装覆盖。 Warning 与 blocking 分开：H.265 / 低分辨率只是提醒（换设备或转码即可），GIF / HDR / 超时长 / 超大小才是硬拒。
+- **文案导流红线**：同 `xhs_package` 规则家族的子串扫描，命中联系方式 / 二维码 / 外链 / 其他平台名 / 私信诱导即 hard block；隐私与动作类词永不豁免，语境类词可 `--allow-terms` 仅对本包豁免并留痕。依据《微信视频号运营规范》4.3 /《视频号常见违规内容概览》13.2、13.3。
+- **包形态**：`compliance.json`（`publish_action: "manual"`、`overall_passed`、probe 实测值、blocking / warning、源指纹）+ `README.md`（人工上传 SOP + 规格依据日期）+ 原样视频副本 + `copy.txt`。退出码 0 只代表"包已就绪"，绝不宣称已发布，与 `Execution::PackageReady`（`published()` 恒 false）语义一致。
+- **未做（下一步问题）**：自动出封面图（像素尺寸官方未公布、安全区为社区推算，留给人工）、图文动态、文章 → 视频（第二期）。封面发布后 180 天内只能改一次，复核必须在发布前，属人类守判断。
+
 ## 六、收编顺序（每步单独可验证，任何一步停下系统都可用）
 
 1. **立回执契约**：把 `PublishReceipt` / `Skipped` / `Risk` 提为共享类型；先只让 xhs 的 `PublishReceipt` 别名过去，语义不变。验证：现有测试全绿，xhs 输出字节级不变。

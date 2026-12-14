@@ -57,6 +57,9 @@ cargo nextest run --all-features
 不变量（摘要截断上限、日期换算互逆、转义无裸元字符）由 `src/property_tests.rs` 的属性测试守住，改这几个函数先跑 `cargo nextest run --all-features property_tests`；形式化验证（Lean 4 / Kani）的取舍依据见 [docs/FORMAL_VERIFICATION_ZH.md](docs/FORMAL_VERIFICATION_ZH.md)，`verification/lean/` 只是决策记录、**不接 CI**，不得据此宣称「已形式化验证」。
 新增微信 API 端点必须同时加一条打 `MockWechat` 的测试，浏览器自动化那部分不要用单测假装覆盖。
 `./scripts/mutants.sh` 跑**变异测试**：覆盖率只说明「这行执行过」，变异测试才说明「这行改错了有人发现」。默认只测相对 `origin/main` 改动的行（实测约 100 秒/个：全量 4200 个变异体 = 100 小时以上，单模块几十个 = 一两小时，`--lib` 可把测试阶段从 30-60 秒降到 4 秒）；退出码 1 = 有存活变异体，必须补测试或把等价变异写进 `.cargo/mutants.toml` 的 `exclude_re` 并写明理由，**不要用 `continue-on-error` 换绿灯**。并行度别超过 4：8 路并行会把慢测试从 6 秒拖到 22 秒，让「已经抓住的变异体」被 SIGTERM 误判成超时。`tests/module_boundaries.rs` 是架构依赖边界检查（谁能看见谁），它自带走扫描器自检，别把那条自检删掉——删了整组规则会变成恒真。
+`mutants.sh` 的差量档按 **merge-base** 取基点，不取两点差：`origin/main` 被并行会话推进后，`git diff origin/main HEAD` 会把别人改动的反向算成我的改动（实测 180 个改动块、src `+168/-3702`、`--list` 列出 32 个不属于那条分支的变异体**并以 0 退出**——静默错范围比报错坏，报错有人会看，0 退出码没人复核）。「相对基线的差量」是一份快照，squash 合并后必然归零：要补跑上一次的范围，`git checkout <那次的 squash 提交>` 再 `--base <它的父提交>` 连基线一起重现；想问「这个模块现在有没有人守」用 `--module <name>`，别依赖差量档。仍有一类本脚本不解决：差量来自提交而 cargo-mutants 匹配的是工作树文件，所以「树上有未提交的 src 改动且差量非空」会报 `Diff content doesn't match source file`（rc=5，会红）。详见 `docs/TEST_COVERAGE_ZH.md` 与 `docs/ENGINEERING_LESSONS_ZH.md` 的 2026-12-14 条。
+`./scripts/mutants.sh --selftest` 用合成 `mutants.out/` 残留证明「被打断的一轮会被判红」而不是被报成「全部被抓住」，已进 `just fast` / `just check`（登记在 `gates.toml` 的 `mutants-selftest`）和 CI test job。进链的只是判读逻辑（秒级）；变异轮本身实测每个变异体约 100 秒，绝不要挂进 check。
+`scripts/*.sh` 与 `.githooks/*` 里，变量紧贴全角标点必须写成 `${var}`：macOS 自带的 `/bin/bash` 是 3.2.57（shebang 是 `#!/usr/bin/env bash`，没装 Homebrew bash 的机器正好命中它），它会把多字节首字节算进变量名，让门禁在**要报错的那一行**先崩成 127、把设计好的退出码吞掉。由 `tests/shell_portability.rs` 字节级扫描守住（invariants id=60），它不追踪引号状态、宁可过近似误报；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——那半只能靠 macOS 本地。
 `invariants.toml` + `./scripts/check-invariants.sh` 把可机器守的红线逐条对齐到「守卫文件::符号 → `just check` 依赖链」：删守卫、改守卫函数名、或把门禁从 check 摘出去都会红，`--selftest` 用合成仓库证明检查器本身会红（9 个破坏场景）。新增一条机器可守的红线时同步登记，`kind=manual` 的条目必须写 `why`/`review` 且受 `max_manual` 上限约束——没有门禁可以是事实，但不能是默认。**边界**：它只证明凭据存在、符号在、门禁挂在 check 上，证明不了守卫充分（守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测和变异测试）；不要把「登记表通过」当成「红线已被证明」。
 
 `gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 8 场景按预期。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
@@ -73,7 +76,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 **按模块分节的完整红线段落已移到 [`docs/ARCHITECTURE_BOUNDARIES_ZH.md`](docs/ARCHITECTURE_BOUNDARIES_ZH.md)，改规则改那份，别在这里加副本。**
 
-共 142 条、102029 字节（`wc -c`），按下面的标题定位：
+共 170 条、121923 字节（`wc -c`），按下面的标题定位：
 
 - 入口、路由与 HTTP 铁律（4 条）
 - 字符串、编码与字符口径（6 条）
@@ -84,9 +87,12 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - Obsidian 插件（17 条）
 - 渲染、封面与发布模块（21 条）
 - 结构化输出与错误契约（16 条）
-- 排版审计与草稿链路（4 条）
+- 排版审计与草稿链路（6 条）
 - 导出、发布与浏览器自动化（15 条）
 - B 站对接（bili）（21 条）
+- 小红书账号诊断（xhs-analyze）（6 条）
+- 小红书搜索下拉词（xhs-keywords）（12 条）
+- 外链可达性探测（linkcheck）（8 条）
 
 ## 微信发布约束
 
@@ -123,10 +129,11 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 ## 文档同步点
 
-- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 142 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
+- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 170 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
 - 封面风格当前为 22 种：`dark` / `geek-black` / `blueprint` / `ai-lab` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest` / `workflow` / `editorial` / `ai-art` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus`（以 `moonpub layout-recipes` 与 `src/cover/mod.rs` 的 `STYLE_NAMES` 为准）。`geek-black` / `blueprint` / `ai-lab` 分别用于极客黑终端感、系统设计图纸感和 AI 实验室工程笔记；`workflow` 用于产品介绍和自动化流程文章，固定表达 Markdown / 飞书秒记 / 照片素材进入 MoonPub 后到达手机预览，不要退化成只有标题和背景的文字海报。`editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是内容驱动、少文字的封面（分类小标 + 大标题 + 小作者，配色构图由标题与摘要确定性推导）。修改封面时不能只看 900×500 原图，还要检查中央 900×383 横版裁切、500×500 方形裁切和约 360px 缩略图；标题、产品核心和主要结果必须留在裁切安全区内。跑 `moonpub cover-safe-zone <article.md>` 可自动把三种裁切框叠到现有封面上、写出 `<slug>.cover-safe-zone.png` 并逐个视图报越界比例（`--json` 给结构化结论）；判定是像素启发式、不是文字识别，`preflight` 只把它当 warn 不硬拦发布，渐变背景封面必须肉眼核对预览图。
 - 渲染主题当前为 31 种：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
-- **配色红线（禁用黄色系）只有一份判据**：正文在 `src/theme.rs::YELLOWISH_THEMES`，封面在 `src/cover/mod.rs::YELLOWISH_STYLES`（`warm` / `serif` / `editorial` 是米黄·暖褐底；`literary` 是近黑底 + 金色细线，不在内）。三个消费者都从它取：安装向导的「偏黄」标注、`moonpub layout-recipes` 的推荐位（含单独的「⚠ 偏黄（不推荐）」行）、`cover` / `ship` 的隐式回退提示。改清单时对应的三道闸门是 `no_recipe_recommends_a_disabled_yellow_theme`（配方数据）、`layout_recipes_doc_never_suggests_a_disabled_theme`（文档可抄示例）、`yellow_hint_only_fires_when_the_user_did_not_pick_a_style`（提示边界）。别在文档或 SKILL 里另抄一份新清单。
+- **配色红线（禁用黄色系）只有一份判据**：正文在 `src/theme.rs::YELLOWISH_THEMES`，封面在 `src/cover/mod.rs::YELLOWISH_STYLES`（`warm` / `serif` / `editorial` 是米黄·暖褐底；`literary` 是近黑底 + 金色细线，不在内）。四个消费者都从它取：安装向导的「偏黄」标注、`moonpub layout-recipes` 的推荐位（含单独的「⚠ 偏黄（不推荐）」行）、`cover` / `ship` 的隐式回退提示，以及 AI 草稿提示的守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`，扫提示里引导的主题名）。改清单时对应的闸门是 `no_recipe_recommends_a_disabled_yellow_theme`（配方数据）、`layout_recipes_doc_never_suggests_a_disabled_theme`（文档可抄示例）、`yellow_hint_only_fires_when_the_user_did_not_pick_a_style`（提示边界），以及上面那两条 AI 提示守卫。别在文档或 SKILL 里另抄一份新清单。
+
 - Block 模板当前为 20 种：`book-info` / `intro` / `callout` / `steps` / `summary` / `figure` / `checklist` / `key-points` / `pull-quote` / `cover` / `letter-card` / `scene-card` / `closing-card` / `compact-links` / `photo-grid` / `meta-strip` / `quote-card` / `divider` / `concept-card` / `emotion-card`。`compact-links` 用于渲染资料索引小字号链接行，适合 QunMind 日报的“参考来源 / 完整素材链接”区，也可用于“日更贴图”这类轻量图文贴片的原始素材 / 下一步索引；标题不再额外做链接，唯一链接入口应保留在完整原文 URL。
 - `PROGRESS.md` 记录真实完成度；不要把本地单元测试通过写成真实微信端验证通过。
 - 对外文章、项目复盘和"这个功能是怎么做出来的"类内容统一放 `writing/`，不要散落到聊天记录或新建零碎文档：阶段总览进 `writing/chronicle/INDEX.md`，单次操作进 `writing/operations/`（用 `./scripts/journal.sh \"标题\"` 起骨架），成稿进 `writing/articles/`，截图进 `writing/assets/`。记录必须带可复算的证据（提交号 / CI run / 命令 / 截图），没有证据的结论不写进文章。通用工程教训仍记 `docs/ENGINEERING_LESSONS_ZH.md`，两者分工是"以后不重犯"与"以后写文章"。

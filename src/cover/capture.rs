@@ -7,6 +7,19 @@ pub fn capture_cover_png(html_path: &Path, png_path: &Path) -> Option<String> {
     capture_html(html_path, png_path, 900, 500, 1.0)
 }
 
+/// 按任意画布尺寸截图：竖版知识卡片（1080×1440）与封面走同一条 Chrome 路径。
+///
+/// 不再让调用方各写一份 `Command::new(chrome)`：截图失败怎么处理、临时文件怎么
+/// 原子替换，这些已经在 `capture_html` 里趟过一轮，重复一份就是一份会漂移的副本。
+pub fn capture_html_png(
+    html_path: &Path,
+    png_path: &Path,
+    width: u32,
+    height: u32,
+) -> Option<String> {
+    capture_html(html_path, png_path, width, height, 1.0)
+}
+
 /// 按指定视口与设备缩放截图。
 ///
 /// `scale` 走 Chrome 的 `--force-device-scale-factor`：总览图要放二十多张缩略图，

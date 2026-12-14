@@ -16,7 +16,7 @@
 #   全量用 --all，那是季度盘点级别的投入，绝不要放进日常流程。
 #
 # 用法：
-#   ./scripts/mutants.sh                     # 只测相对 origin/main 改动的行
+#   ./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（差量按 merge-base 取）
 #   ./scripts/mutants.sh --base HEAD~3       # 指定比较基点
 #   ./scripts/mutants.sh --module cover      # 只测某个模块（src/cover*）
 #   ./scripts/mutants.sh --list --module theme   # 只列出变异体，不跑
@@ -25,9 +25,11 @@
 #   ./scripts/mutants.sh --shard 0/4         # 只跑第 0 片（编号从 0 开始！）
 #   ./scripts/mutants.sh --max-mutants 20    # 超过 20 个就按周号自动分片
 #   ./scripts/mutants.sh --install           # 版本不符时先装（CI 用）
+#   ./scripts/mutants.sh --selftest          # 只验证判读逻辑本身会红（不跑 cargo-mutants）
 #
 # 退出码：0 全被抓住 / 1 有存活（要看） / 2 用法错 / 3 工具版本不符 /
-#         4 没有可测的改动 / 5 工具自身失败
+#         4 没有可测的改动 / 5 工具自身失败 / 6 跑不完整（结论数 < 计划数）
+# --selftest 复用同一套码：任一合成场景没按预期变红（或在该绿的时候红了）就返回 1。
 set -euo pipefail
 
 # 升级时同步改这里。变异测试的结论依赖工具版本，不同版本的变异算子不一样，
@@ -39,6 +41,7 @@ BASE="origin/main"
 MODULE=""
 INSTALL=0
 LIST_ONLY=0
+SELFTEST=0
 TEST_SCOPE="full"
 SHARD=""
 MAX_MUTANTS=0
@@ -52,13 +55,20 @@ while [ $# -gt 0 ]; do
     --base) BASE="${2:?--base 需要参数}"; shift ;;
     --module) MODULE="${2:?--module 需要参数}"; MODULE="${MODULE#src/}"; MODULE="${MODULE%.rs}"; shift ;;
     --list) LIST_ONLY=1 ;;
+    --selftest) SELFTEST=1 ;;
     --lib) TEST_SCOPE="lib" ;;
     --shard) SHARD="${2:?--shard 需要 K/N}"; shift ;;
     --max-mutants) MAX_MUTANTS="${2:?--max-mutants 需要数字}"; shift ;;
     --jobs|-j) JOBS="${2:?--jobs 需要参数}"; shift ;;
     --timeout-multiplier) TIMEOUT_MULTIPLIER="${2:?需要参数}"; shift ;;
     --install) INSTALL=1 ;;
-    -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    # 帮助就是文件头的注释，动态取「第一条非注释行为止」，不写死行号：原来写
+    # `sed -n '2,24p'`，加一行用法就少印一行（实测已经吞掉了 --shard 之后的三条），
+    # 而一份和文件头分叉的帮助比没有帮助更坏——它会让人以为那些参数不存在。
+    -h | --help)
+      awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
+      exit 0
+      ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -71,8 +81,233 @@ if [ "$JOBS" -gt 4 ]; then
   JOBS=4
 fi
 
+# 外部 CARGO_TARGET_DIR + 并行 = 假阴性，而且是「门禁自己算错」那一种。
+# copy 模式给每个变异体 reflink 一份源码树，但产物全写进同一个 target dir：job A 刚
+# 编出的 moonpub 比 job B 刚改写的源文件更新，cargo 按 mtime 判 fresh，直接跳过重
+# 编译——变异根本没进二进制，跑的是别的 job 留下的旧产物，结论却被记成「存活」。
+# 2026-12-13 实测：那一轮 54 份日志只有 15 份真的重编译，12 条「存活」里 8 条是假的。
+# 单条 MISSED 可不可信，看它自己的日志里有没有 `Compiling <crate>`；理由见
+# docs/ENGINEERING_LESSONS_ZH.md 「变异测试报的『存活』可能是门禁自己的假阴性」。
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "$JOBS" -gt 1 ]; then
+  echo "检测到外部 CARGO_TARGET_DIR：并行 job 共享同一份产物会让变异体跳过重编译（假阴性），JOBS 由 $JOBS 降到 1" >&2
+  JOBS=1
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+# --- 判读逻辑（真实跑与 --selftest 共用同一份代码）---------------------------
+# 抽成函数是为了让坏样本能被合成出来喂进去：2026-12-14 修的那道「被打断的跑被判成
+# 通过」，当时只在一份真实残留加几份手工目录上验过，结论留在终端输出里，之后没人
+# 能重放。挂进 `just check` 的 --selftest 把那次验证变成常驻门禁：删掉核对、把 `<`
+# 写成 `>`、或把返回码改成 0，`just fast` 当场红。
+
+# 结论文件的行数；文件不存在记 0。「缺失」与「空」在这里被故意混同——单看这四个
+# 文件分不出「跑完且全抓住」和「一条都没跑完」，所以 verdict_from 必须另外核对
+# outcomes.json 是否存在、结论数是否够计划数。
+_lines() {
+  if [ -f "$1" ]; then
+    wc -l <"$1" | tr -d ' '
+  else
+    echo 0
+  fi
+}
+
+# 计划条数。只能来自「这一轮打算跑几个」的独立来源，不能来自 outcomes.json：
+# 2026-12-14 实测，被 SIGINT 打断的那轮 outcomes.json 写的是 `"total_mutants": 2`
+# ——那是已记录的条数而不是计划数，拿它当被减数就永远自洽，门禁成了装饰品。
+# `mutants.json` 是工具开跑前写的计划清单（实测与四个 0 字节的 .txt 同一时刻创建），
+# 它跟着 `--shard` 走，所以比 `--list` 的总数准；拿不到才退回 --list 的条数。
+# 计数按 `"file":` 而不是按 `{`：实测 49 个变异体的那份 JSON 里有 640 个 `{`（每个
+# 变异体带十几个嵌套对象），那样估出来的计划数大十几倍，「结论数 < 计划数」就永不
+# 成立——一个永不发作的门禁比没有门禁更坏，因为它给出虚假的安全感。
+_planned() {
+  local dir="$1" fallback="$2" n=0
+  if [ -f "$dir/mutants.json" ]; then
+    n="$(grep -c '"file":' "$dir/mutants.json" || true)"
+  fi
+  # 这里写 if 而不是 `[ … ] && n=…`：`set -e` 对 `&&` 链表**非末尾**的命令是豁免的
+  # （实测：`set -e; [ -n "" ] && [ 1 -lt 2 ] && y=1` 不会终止脚本），所以上面那种
+  # 写法并不会把门禁变成退出码 1——但这条豁免规则很容易记反（本轮就先记反一次），
+  # 不依赖它比依赖它便宜。
+  if [ "${n:-0}" -gt 0 ]; then
+    echo "$n"
+  else
+    echo "$fallback"
+  fi
+}
+
+# 输入：产物目录、--list 估出的计划数（mutants.json 缺失时兜底）、cargo-mutants 退出码。
+# 输出：人读的结论 + 返回码 0 / 1 / 5 / 6（含义与文件头一致）。
+verdict_from() {
+  local dir="$1" listed="$2" status="$3"
+  local caught missed timed_out unviable accounted planned
+  caught="$(_lines "$dir/caught.txt")"
+  missed="$(_lines "$dir/missed.txt")"
+  timed_out="$(_lines "$dir/timeout.txt")"
+  unviable="$(_lines "$dir/unviable.txt")"
+  accounted=$((caught + missed + timed_out + unviable))
+  planned="$(_planned "$dir" "$listed")"
+
+  # 完成度核对：没这份核对时，一次中断的跑会被判成通过。
+  #
+  # 2026-12-14 实测：`cargo mutants` 在 Build 阶段被 SIGINT 打断（`ERROR interrupted` /
+  # `Error: interrupted`），此时 `mutants.out/` 目录**已经存在**（所以上面那道「没产出
+  # 报告就 exit 5」的守卫拦不住），四个 .txt 也都被创建了——但全是 0 字节，
+  # `outcomes.json` 根本没写出来。于是计数全是 0，旧脚本遂报「抓住 0 / 存活 0 /
+  # 超时 0 / 无法变异 0」并打出「全部被抓住。」退出码 0。空集不是通过，是根本没测。
+  # 旧口径「用文件判断而不是退出码」只对了一半：文件是契约，但前提是文件**完整**，
+  # 而完整性只能靠「结论条数 == 计划条数」证明，且这两个数必须来自不同阶段。
+  if [ ! -f "$dir/outcomes.json" ] || [ "$accounted" -lt "$planned" ]; then
+    echo
+    echo "跑不完整：计划 $planned 个变异体，四个结论文件加起来只有 $accounted 条"
+    if [ ! -f "$dir/outcomes.json" ]; then
+      echo "而且 outcomes.json 不存在——它只在跑完时写出，所以这一轮是被打断或工具自己失败了"
+    fi
+    echo "（cargo-mutants 退出码 ${status}）"
+    echo "这种情况旧脚本会报「全部被抓住」：零结论不等于零缺口。"
+    echo "明细：$dir/debug.log、$dir/log/"
+    return 6
+  fi
+
+  # 第二层：退出码非 0、既无存活也无超时，那这个非 0 就不是「测试不够」，是工具自己没跑完。
+  # 不并进上面那条是因为 cargo-mutants 在有存活时也返回非 0，两个信号必须分开。
+  if [ "$status" -ne 0 ] && [ "$missed" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
+    echo
+    echo "cargo-mutants 退出码 ${status}，却没写出任何存活或超时——这不是「全被抓住」，"
+    echo "是工具自己出错了。看 $dir/debug.log 里的 ERROR 行。"
+    return 5
+  fi
+
+  echo
+  echo "抓住 $caught / 存活 $missed / 超时 $timed_out / 无法变异 $unviable"
+  if [ -f "$dir/missed.txt" ]; then
+    sed 's/^/  存活: /' "$dir/missed.txt"
+  fi
+
+  if [ "$missed" -gt 0 ] || [ "$timed_out" -gt 0 ]; then
+    echo
+    echo "存活 = 这行代码改错了没有任何测试会红。补测试，或在 .cargo/mutants.toml"
+    echo "的 exclude_re 里写明为什么这个变异体不值得测（等价变异 / 只是日志文案）。"
+    echo "明细：$dir/missed.txt、$dir/log/"
+    return 1
+  fi
+
+  echo "全部被抓住。"
+  return 0
+}
+
+# --- --selftest -------------------------------------------------------------
+# 每个场景只压一条分支，其余保持正确，这样「哪个场景红」直接指出是哪条核对被改坏。
+# 判据是红的**分布**，不是红本身：全红和全不红同样说明自测没在测东西。
+ST_TMP=""
+ST_FAILS=0
+
+_st_cleanup() {
+  if [ -n "$ST_TMP" ] && [ -d "$ST_TMP" ]; then
+    rm -rf "$ST_TMP"
+  fi
+}
+
+# 造一个恰好含 N 行的结论 .txt（行内容模仿 cargo-mutants 的真实格式，但无人读它）
+_st_lines() {
+  local path="$1" n="$2" i
+  : >"$path"
+  for ((i = 1; i <= n; i++)); do
+    printf 'src/x.rs:%d:5: replace f -> () with ()\n' "$i" >>"$path"
+  done
+}
+
+# 造一份含 N 个条目的 mutants.json；键名与真实文件一致，`_planned` 就按 `"file":` 数
+_st_json() {
+  local path="$1" n="$2" i
+  printf '[\n' >"$path"
+  for ((i = 1; i <= n; i++)); do
+    if [ "$i" -gt 1 ]; then
+      printf ',\n' >>"$path"
+    fi
+    printf '  {"file":"src/x.rs","line":%d,"function":"f","mutation":"replace f -> () with ()"}' "$i" >>"$path"
+  done
+  printf '\n]\n' >>"$path"
+}
+
+# 参数：名称 期望码 listed 工具退出码 有无outcomes mutants.json caught missed timeout unviable
+# mutants.json 一栏取数字=写 N 个条目，`no`=根本不写，`empty`=写成空数组。
+# 下面所有插值只要紧邻全角标点都写 `${var}` 而不是 `$var`：macOS 自带的 /bin/bash 3.2
+# 会把 UTF-8 首字节算进变量名（实测 `/bin/bash -c 'set -u; n=x; echo "$n："'` 报
+# `unbound variable` 退出 127），bash 5.x 则正常。不加大括号的话，门禁在**要报错的那一行**
+# 自己先崩，把 exit 5/6 变成无人能读的 127——而这条脚本的整个目的就是报出那个码。
+_st_case() {
+  local name="$1" want="$2" listed="$3" status="$4" outcomes="$5" entries="$6"
+  local c="$7" m="$8" t="$9" u="${10}"
+  local d="$ST_TMP/$name" got
+  mkdir -p "$d"
+  _st_lines "$d/caught.txt" "$c"
+  _st_lines "$d/missed.txt" "$m"
+  _st_lines "$d/timeout.txt" "$t"
+  _st_lines "$d/unviable.txt" "$u"
+  case "$entries" in
+    no) ;;
+    empty) printf '[]\n' >"$d/mutants.json" ;;
+    *) _st_json "$d/mutants.json" "$entries" ;;
+  esac
+  if [ "$outcomes" = yes ]; then
+    printf '{"total_mutants": %d}\n' "$((c + m + t + u))" >"$d/outcomes.json"
+  fi
+  got=0
+  (verdict_from "$d" "$listed" "$status" >"$d/selftest.out" 2>&1) || got=$?
+  if [ "$got" -eq "$want" ]; then
+    echo "  ok    $name → $got"
+  else
+    echo "  FAIL  ${name}：期望 ${want}，实得 ${got}"
+    sed 's/^/        | /' "$d/selftest.out"
+    ST_FAILS=$((ST_FAILS + 1))
+  fi
+}
+
+selftest_main() {
+  ST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/moonpub-mutants-selftest.XXXXXX")"
+  trap '_st_cleanup' EXIT
+  ST_FAILS=0
+
+  # 两个「不许误报」的场景：完整跑必须 0，有存活/超时必须是 1 而不是 6。
+  _st_case complete_all_caught 0 3 0 yes 3 3 0 0 0
+  _st_case missed_blocks 1 2 1 yes 2 1 1 0 0
+  _st_case timeout_blocks 1 2 1 yes 2 1 0 1 0
+  # 跑完整了但工具自己非 0、又没有存活与超时：这是工具故障，不是「全被抓住」。
+  _st_case tool_failed_without_verdict 5 2 3 yes 2 2 0 0 0
+  # 真实中断残留的形状：7 个计划、只记下 2 条结论，outcomes.json 反而存在。
+  _st_case partial_accounting 6 7 130 yes 7 1 0 0 1
+  # 结论数恰好等于计划数、但没有 outcomes.json：这条只能靠「存在性」拦住。
+  _st_case missing_outcomes_json 6 1 0 no 1 1 0 0 0
+  # 四个 .txt 全空 + 计划清单还在：旧脚本在这里报「全部被抓住」。
+  _st_case zero_conclusions 6 7 2 no 7 0 0 0 0
+  # 计划清单缺失 → 退回 --list 的数；若兜底失效，accounted=1 < planned=0 就不成立。
+  _st_case planned_falls_back_to_list 6 5 0 yes no 1 0 0 0
+  # 计划清单存在但是空数组 → 计数为 0，仍须退回 --list，不能把计划当成 0。
+  _st_case empty_plan_json_uses_fallback 6 4 0 yes empty 2 0 0 0
+
+  if [ "$ST_FAILS" -gt 0 ]; then
+    echo
+    echo "--selftest 失败：$ST_FAILS 个场景不符合预期。"
+    echo "verdict_from 是 just check 里 mutants-selftest 那道门禁的全部内容，它悄悄失效"
+    echo "比没有这道门禁更坏。合成场景留在 $ST_TMP 供复查。"
+    return 1
+  fi
+
+  rm -rf "$ST_TMP"
+  ST_TMP=""
+  echo "--selftest：9 个场景全部符合预期（跑不完整会变红，完整跑不误报）。"
+  return 0
+}
+
+# --selftest 必须在工具版本检查**之前**分派：自测的是判读逻辑，和装没装 cargo-mutants
+# 无关。放在后面会让没装工具的机器（含 CI 的 test job）连这道门禁都跑不起来。
+if [ "$SELFTEST" -eq 1 ]; then
+  rc=0
+  selftest_main || rc=$?
+  exit "$rc"
+fi
 
 # --- 工具与前置 ---------------------------------------------------------------
 # 注意：cargo-mutants 是 cargo 子命令，`cargo-mutants --version` 会以「不认识
@@ -138,21 +373,37 @@ case "$MODE" in
       echo "模式：模块"
     else
       if ! git rev-parse --verify --quiet "$BASE" >/dev/null; then
-        echo "基点 \`$BASE\` 不存在；先 git fetch，或用 --base <ref> 指定。" >&2
+        echo "基点 \`${BASE}\` 不存在；先 git fetch，或用 --base <ref> 指定。" >&2
         exit 2
+      fi
+      # 差量从 merge-base 取，不直接从 ${BASE} 取。两点写法（`git diff $BASE HEAD`）
+      # 在 $BASE 被并行会话推进过之后，会把**别人改动的反向**当成我的改动：实测在
+      # 落后两个 PR 的分支上 `git diff --numstat origin/main HEAD -- 'src/**/*.rs'`
+      # 报 +168/-3702，而那条分支对 src 一行未改（同一 HEAD 按 merge-base 算是
+      # +0/-0）。反向块描述的是 HEAD 工作树里根本不存在的行，cargo-mutants 解析
+      # --in-diff 时会当场 `ERROR Diff content doesn't match source file`——看起来像
+      # 脚本坏了，其实是喂进去的差量无效。$BASE 本来就是祖先时 merge-base 就等于
+      # $BASE，行为一字不变。
+      merge_base="$(git merge-base "$BASE" HEAD 2>/dev/null || true)"
+      if [ -z "$merge_base" ]; then
+        echo "\`${BASE}\` 与 HEAD 没有共同祖先，取不出差量；用 --base 指定真正的分支基点。" >&2
+        exit 2
+      fi
+      if ! git merge-base --is-ancestor "$BASE" HEAD; then
+        echo "提示：\`${BASE}\` 不是 HEAD 的祖先（分支落后，或本分支已被 squash 合并）；差量按共同祖先 $(git rev-parse --short "$merge_base") 取。"
       fi
       # 不用 `mktemp -t name`：GNU coreutils 的 -t 要求模板里至少有 3 个 X，
       # 写成 `-t moonpub-mutants-diff` 在 ubuntu runner 上直接报
       # 「too few X's in template」——macOS 的 BSD 版则照常工作，本地测不出来。
       diff_file="$(mktemp "${TMPDIR:-/tmp}/moonpub-mutants-diff.XXXXXX")"
       trap 'rm -f "$diff_file"' EXIT
-      git diff --no-color --unified=0 "$BASE" HEAD -- 'src/*.rs' 'src/**/*.rs' >"$diff_file"
+      git diff --no-color --unified=0 "$merge_base" HEAD -- 'src/*.rs' 'src/**/*.rs' >"$diff_file"
       if [ ! -s "$diff_file" ]; then
-        echo "相对 $BASE 没有 src 代码改动，没有可测的变异体。" >&2
+        echo "相对 $(git rev-parse --short "$merge_base") 没有 src 代码改动，没有可测的变异体。" >&2
         exit 4
       fi
       changed_lines="$(grep -c '^@@' "$diff_file" || true)"
-      echo "模式：改动行（$BASE..HEAD，$changed_lines 个改动块）"
+      echo "模式：改动行（$(git rev-parse --short "$merge_base")..HEAD，$changed_lines 个改动块）"
       args+=(--in-diff "$diff_file")
     fi
     ;;
@@ -218,27 +469,15 @@ tool_status=$?
 set -e
 
 if [ ! -d mutants.out ]; then
-  echo "cargo-mutants 没有产出报告（退出码 $tool_status），先看它自己的报错。" >&2
+  echo "cargo-mutants 没有产出报告（退出码 ${tool_status}），先看它自己的报错。" >&2
   exit 5
 fi
 
-count() { [ -f "mutants.out/$1" ] && wc -l <"mutants.out/$1" | tr -d ' ' || echo 0; }
-caught="$(count caught.txt)"
-missed="$(count missed.txt)"
-timed_out="$(count timeout.txt)"
-unviable="$(count unviable.txt)"
-
-echo
-echo "抓住 $caught / 存活 $missed / 超时 $timed_out / 无法变异 $unviable"
-[ -f mutants.out/missed.txt ] && sed 's/^/  存活: /' mutants.out/missed.txt
-
-if [ "$missed" -gt 0 ] || [ "$timed_out" -gt 0 ]; then
-  echo
-  echo "存活 = 这行代码改错了没有任何测试会红。补测试，或在 .cargo/mutants.toml"
-  echo "的 exclude_re 里写明为什么这个变异体不值得测（等价变异 / 只是日志文案）。"
-  echo "明细：mutants.out/missed.txt、mutants.out/log/"
-  exit 1
-fi
-
-echo "全部被抓住。"
-exit 0
+# 判读全部在 verdict_from 里（和 --selftest 共用同一份代码），这里只把真实跑的
+# 三个输入递进去：产物目录、--list 的计划数、工具自己的退出码。
+# 旧写法在这里直接写 exit，于是那段逻辑没法被合成场景喂——门禁自己会不会红就成了
+# 一个只能靠人复审代码断言的事实。exit 6 / exit 5 那两轮真红，救回来的只有
+# 「先把判定抽成函数」这一步。
+rc=0
+verdict_from mutants.out "$mutant_count" "$tool_status" || rc=$?
+exit "$rc"

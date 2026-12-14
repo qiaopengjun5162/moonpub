@@ -74,7 +74,27 @@ pub fn render_article(
     }
 
     let t = theme::Theme::from_name(effective_theme);
-    let html_body = md_to_wechat_html(body, &t);
+    // `layout: quote` 走引文固定版式：字体/字号/颜色/装饰全部由 quote 模块写死，
+    // 不吃主题配色，也不挂页脚（参考号是干干净净的一段引文 + 出处）。
+    //
+    // 引文版式没有照片分段的位置，正文里一旦出现 Markdown 图片就回落普通主题，
+    // 并明确告知——静默丢图比排版不统一严重得多。
+    let wants_quote_layout = front.is_quote_layout();
+    let has_images = body.contains("![");
+    if wants_quote_layout && has_images {
+        eprintln!(
+            "  ⚠ layout: quote 不支持正文图片（会丢照片），已回落普通主题渲染；引文版式只用于纯文字引文"
+        );
+    }
+    let is_quote_layout = wants_quote_layout && !has_images;
+    let dir = article
+        .parent()
+        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
+    let html_body = if is_quote_layout {
+        crate::quote::render_quote_article(&front, body, dir)?
+    } else {
+        md_to_wechat_html(body, &t)
+    };
     // 2026-08-25: 封面 HTML 不再嵌入正文。
     //
     // 此前 `cover_html` 会整段拼到正文开头（<main class="cover"
@@ -116,9 +136,33 @@ pub fn render_article(
             final_footer.qrcode
         );
     }
-    final_footer.follow_image =
-        resolve_footer_asset(articles_dir, &final_footer.follow_image).into_owned();
-    let full_html = wrap_wechat_html(&body_with_cover, &t, &final_footer);
+
+    // Resolve follow_image the same way: relative paths are anchored to the
+    // articles root so footer.rs can read the file and inline it as a data URI
+    // (WeChat strips/ignores bare relative <img src> in the editor otherwise).
+    let abs_follow: String;
+    let resolved_follow = if final_footer.follow_image.is_empty()
+        || final_footer.follow_image.starts_with("http://")
+        || final_footer.follow_image.starts_with("https://")
+        || final_footer.follow_image.starts_with('/')
+    {
+        &final_footer.follow_image
+    } else {
+        abs_follow = articles_dir
+            .join(&final_footer.follow_image)
+            .to_string_lossy()
+            .into_owned();
+        &abs_follow
+    };
+    final_footer.follow_image = resolved_follow.to_owned();
+    let full_html = if is_quote_layout {
+        // 引文版式的页脚是「标准结尾去掉入群二维码」那一版，不是整段砍掉：
+        // 用户 2026-12-14 说「不要二维码了 其它的要的」。
+        let ending = footer::render_footer_brief(&final_footer, &t);
+        crate::quote::append_quote_footer(&body_with_cover, &ending)
+    } else {
+        wrap_wechat_html(&body_with_cover, &t, &final_footer)
+    };
 
     let title = wechat_title(&front, &md);
     // Only use explicit digest from frontmatter. If empty, WeChat auto-extracts.
@@ -128,14 +172,15 @@ pub fn render_article(
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
-    let dir = article
-        .parent()
-        .ok_or_else(|| AppError::InvalidArticlePath(article.clone()))?;
 
     let html_path = dir.join(format!("{slug}.html"));
     let json_path = dir.join(format!("{slug}.draft.json"));
 
-    let preview_html = wrap_preview_html(&full_html);
+    let preview_html = if is_quote_layout {
+        crate::quote::wrap_quote_document(&full_html)
+    } else {
+        wrap_preview_html(&full_html)
+    };
     fs::write(&html_path, &preview_html).map_err(|source| AppError::Io {
         path: html_path.clone(),
         source,
@@ -361,9 +406,8 @@ pub fn resolve_cover_thumb(
                 .get(src)
                 .call()
                 .map_err(|e| AppError::PushFailed {
-                    // `cover:` 是用户自己写的远程地址，可能是图床的预签名 URL
-                    // （`?sig=` / `?token=`）；ureq 的 `Display` 会把完整 URL 写进
-                    // 错误串，`{e}` 就是替用户把签名印到 stderr 和 `--json` 输出里。
+                    // 走 error_text：ureq 的 `Display` 会把完整 URL 写进错误串，
+                    // 封面 URL 带签名参数时就等于把凭据抄进报错（见 http_policy 的扫描）。
                     message: format!(
                         "failed to download cover image: {}",
                         crate::http_client::error_text(&e)
@@ -1601,6 +1645,77 @@ mod tests {
             "临时下载必须清掉，实际留下: {leftovers:?}"
         );
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 引文版式刻意**不挂页脚**：参考号那类读书号文末没有「关注/二维码」的推广
+    /// 尾巴，用户 2026-12-14 明确「以后这种文章就不要二维码了 其它的要的」。
+    ///
+    /// 这条守的正是那个分界：**同一份启用页脚的配置**下，普通文章必须带页脚、
+    /// `layout: quote` 必须不带。只在末端加一个 if 很容易在改 footer 时被顺手
+    /// 抹平，所以两边都要断言，而不是只测「引文没有」。
+    #[test]
+    fn quote_layout_keeps_the_sign_off_line_but_drops_the_qrcode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("quote-footer")?;
+        let quote_md = root.join("q.md");
+        create_file(
+            &quote_md,
+            "---\ntitle: \"引文\"\nlayout: quote\nheading: \"人生智慧录\"\n---\n\n> 一句话。\n\n> —— 选自　某人\n",
+        )?;
+        let normal_md = root.join("n.md");
+        create_file(&normal_md, "---\ntitle: \"普通\"\n---\n\n普通正文。\n")?;
+
+        let footer_cfg = footer::FooterConfig {
+            enabled: true,
+            title: String::from("加入「寻月阁」"),
+            rules: String::from("入阁规矩"),
+            qrcode_note: String::from("长按下方二维码即可入阁"),
+            follow_text: String::from(
+                "点个「赞」让我知道你喜欢，点个「推荐」让更多「寻月者」看到。",
+            ),
+            ..footer::FooterConfig::default()
+        };
+
+        render_article(&root, &quote_md, "作者", "", "mist", None, &footer_cfg)?;
+        render_article(&root, &normal_md, "作者", "", "mist", None, &footer_cfg)?;
+
+        let quote_html = fs::read_to_string(root.join("q.html"))?;
+        let normal_html = fs::read_to_string(root.join("n.html"))?;
+
+        // 收尾那句必须在，并且落在 677px 容器里（页脚上边框在 </main> 之前）。
+        assert!(
+            quote_html.contains("点个「赞」让我知道你喜欢"),
+            "引文短文缺了标准结尾那句：{quote_html}"
+        );
+        assert!(
+            quote_html.contains("margin-top:3em"),
+            "页脚上边框不该被整段砍掉：{quote_html}"
+        );
+        let footer_at = quote_html.find("margin-top:3em").expect("footer present");
+        let main_at = quote_html.rfind("</main>").expect("main closes");
+        assert!(footer_at < main_at, "页脚跑到 677px 容器外了：{quote_html}");
+
+        // 入群那半块必须消失：标题、规矩、二维码说明一条都不能剩。
+        for gone in ["加入「寻月阁」", "入阁规矩", "长按下方二维码即可入阁"] {
+            assert!(
+                !quote_html.contains(gone),
+                "引文短文不该带入群区块（{gone}）：{quote_html}"
+            );
+        }
+
+        // 普通文章六件套照旧，一个都不能少——否则「引文没带」也可能只是页脚整体没了。
+        for kept in [
+            "加入「寻月阁」",
+            "入阁规矩",
+            "长按下方二维码即可入阁",
+            "点个「赞」让我知道你喜欢",
+        ] {
+            assert!(
+                normal_html.contains(kept),
+                "普通文章少了（{kept}）：{normal_html}"
+            );
+        }
         Ok(())
     }
 }

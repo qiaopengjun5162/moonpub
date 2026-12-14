@@ -4,6 +4,7 @@ use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::radar::{RadarCommand, parse_radar_command};
+use crate::wiki::{WikiCommand, parse_wiki_command};
 
 const DEFAULT_CONFIG: &str = "moonpub.toml";
 
@@ -95,8 +96,28 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
     Ok(text)
 }
 
-/// Split free-form text (the quote) from the optional `--source <出处>` flag
-/// for `quote <一句话> [--source <出处>]`.
+/// `quote` 的全部输入：一句原文 + 四个可选件。
+///
+/// 抽成结构体而不是继续加长元组：用户 2026-12-14 定的日常形态是「只给文字和封面」，
+/// 这条流水线的入口每加一个字段都改一次返回类型，迟早有一个调用点漏改。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct QuoteArgs {
+    pub text: String,
+    /// 显式标题；不给就从原文第一句里取（可能被截断成 24 字加省略号）。
+    pub title: Option<String>,
+    pub source: Option<String>,
+    pub photos: Option<PathBuf>,
+    /// 封面图：同一张图派生封面缩略图和文内题头图，见 `quote::prepare_cover_assets`。
+    pub cover: Option<PathBuf>,
+    /// 文内大字（通常是书名）。绝不由 title 顶替。
+    pub heading: Option<String>,
+    /// 文内副行（作者/译者）。
+    pub subheading: Option<String>,
+}
+
+/// Split free-form text (the quote) from the optional `--source <出处>` flags
+/// for `quote <一句话> [--source <出处>] [--cover <图>] [--heading <书名>]
+/// [--subheading <作者>]`.
 ///
 /// The flags may appear before or after the prose. Every token is accounted
 /// for: a value that looks like a switch is a `MissingValue`, an unknown flag
@@ -104,51 +125,60 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
 /// joins the quote verbatim. This mirrors `path_and_flags_with_values` so the
 /// free-text-plus-flags shape cannot silently swallow arguments the way the
 /// old scanners did.
-fn quote_text_flags(
-    rest: &[String],
-    usage: &'static str,
-) -> Result<(String, Option<String>, Option<PathBuf>), AppError> {
+fn quote_text_flags(rest: &[String], usage: &'static str) -> Result<QuoteArgs, AppError> {
     let mut words: Vec<&str> = Vec::new();
-    let mut source: Option<String> = None;
-    let mut photos: Option<PathBuf> = None;
+    let mut args = QuoteArgs::default();
     let mut index = 1;
     while index < rest.len() {
-        let arg = &rest[index];
-        let flag = match arg.as_str() {
+        let arg = rest[index].as_str();
+        // 取成 `&'static str` 再交给 `flag_value`：它的签名要求静态字面量，
+        // 直接传 `arg`（借用自 `rest`）会把 `rest` 的生命周期泄漏进错误类型。
+        let flag: Option<&'static str> = match arg {
+            "--title" => Some("--title"),
             "--source" => Some("--source"),
             "--photos" => Some("--photos"),
+            "--cover" => Some("--cover"),
+            "--heading" => Some("--heading"),
+            "--subheading" => Some("--subheading"),
             _ => None,
         };
         if let Some(flag) = flag {
-            let already_taken = if flag == "--source" {
-                source.is_some()
-            } else {
-                photos.is_some()
+            let already_taken = match flag {
+                "--title" => args.title.is_some(),
+                "--source" => args.source.is_some(),
+                "--photos" => args.photos.is_some(),
+                "--cover" => args.cover.is_some(),
+                "--heading" => args.heading.is_some(),
+                _ => args.subheading.is_some(),
             };
             if already_taken {
-                return Err(AppError::UnknownOption(arg.clone()));
+                return Err(AppError::UnknownOption(arg.to_owned()));
             }
             index += 1;
             let value = flag_value(&mut rest[index..].iter(), flag)?;
-            if flag == "--source" {
-                source = Some(value);
-            } else {
-                photos = Some(PathBuf::from(value));
+            match flag {
+                "--title" => args.title = Some(value),
+                "--source" => args.source = Some(value),
+                "--photos" => args.photos = Some(PathBuf::from(value)),
+                "--cover" => args.cover = Some(PathBuf::from(value)),
+                "--heading" => args.heading = Some(value),
+                _ => args.subheading = Some(value),
             }
             index += 1;
             continue;
         }
         if looks_like_switch(arg) {
-            return Err(AppError::UnknownOption(arg.clone()));
+            return Err(AppError::UnknownOption(arg.to_owned()));
         }
-        words.push(arg.as_str());
+        words.push(arg);
         index += 1;
     }
     let text = words.join(" ");
     if text.trim().is_empty() {
         return Err(AppError::MissingValue(usage));
     }
-    Ok((text, source, photos))
+    args.text = text;
+    Ok(args)
 }
 
 /// Rejects any argument outside `allowed`.
@@ -365,6 +395,9 @@ pub enum Command {
         /// Without it the gate is advisory: the report always exits 0 so
         /// plugins can read `passed` without treating a failed check as a crash.
         strict: bool,
+        /// Probe outbound links. Off by default because every other preflight
+        /// check is a local pure function; this one needs the network.
+        links: bool,
     },
     /// Sweep every article under `dir` through `preflight` and list drafts
     /// sitting in the WeChat draft box. Read-only: never renders or calls the API.
@@ -430,6 +463,7 @@ pub enum Command {
     },
     Cards {
         article: PathBuf,
+        png: bool,
     },
     Fetch {
         url: String,
@@ -438,6 +472,11 @@ pub enum Command {
         temporary_profile: bool,
     },
     WechatHealth {
+        headed: bool,
+        temporary_profile: bool,
+    },
+    /// 视频号只读诊断：只读后台 URL 路径与平台壳菜单，不登录自动化、不发布。
+    ChannelsHealth {
         headed: bool,
         temporary_profile: bool,
     },
@@ -489,8 +528,16 @@ pub enum Command {
     },
     Quote {
         text: String,
+        /// 显式标题；`None` 时由原文推导。
+        title: Option<String>,
         source: Option<String>,
         photos: Option<PathBuf>,
+        /// 一张封面图；文内题头图从它派生（只用于 `layout: quote`）。
+        cover: Option<PathBuf>,
+        /// 文内大字（书名）；`None` 表示这块不渲染，绝不由 title 顶替。
+        heading: Option<String>,
+        /// 文内副行（作者/译者）。
+        subheading: Option<String>,
     },
     DraftFromInbox {
         input: PathBuf,
@@ -544,17 +591,29 @@ pub enum Command {
     },
     /// 把照片文章归档打成小红书合规包：本地操作，不登录不发布。
     /// 输出格式与 xhs-publish 配套；日期事实/标签/格式守卫在打包期强制。
+    /// `--cards <目录>` 把图源换成 `moonpub cards --png` 的卡片目录。
     XhsPackage {
         src: PathBuf,
         out: PathBuf,
         article: Option<String>,
         titles: Option<String>,
-        title_base: String,
+        title_base: Option<String>,
         copy_file: Option<String>,
         tags: Option<String>,
         fit: String,
         max_images: usize,
         bg: String,
+        cards: Option<PathBuf>,
+        /// 语境类禁词的豁免表（`|` 分隔）。只影响本包，命中会写进
+        /// `compliance.json.allowed_terms`；隐私/联系方式类词会被打包器直接拒。
+        allow_terms: Option<String>,
+    },
+    /// 视频号离线合规包：只出待上传目录，不登录不上传不发布。
+    ChannelsPackage {
+        video: PathBuf,
+        out: PathBuf,
+        copy_file: Option<PathBuf>,
+        allow_terms: Option<String>,
     },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
@@ -566,6 +625,18 @@ pub enum Command {
         temporary_profile: bool,
         execute: bool,
         probe: bool,
+    },
+    /// 小红书账号诊断：只读自己账号的笔记列表指标，不点任何发布控件。
+    XhsAnalyze {
+        limit: usize,
+        headed: bool,
+        temporary_profile: bool,
+    },
+    /// 小红书搜索下拉词：只读、不登录，从种子词读搜索框的联想词。
+    XhsKeywords {
+        seed: String,
+        depth: usize,
+        headless: bool,
     },
     WorkflowRegistry,
     EvidenceStatus {
@@ -582,6 +653,8 @@ pub enum Command {
     Radar(RadarCommand),
     /// B 站对接：只读能力直接跑，投稿默认预演，`--execute` 才真发。
     Bili(BiliCommand),
+    /// 仓库 wiki：把 IDE 的 repowiki 导出导入 `docs/wiki/`，可提交、可重跑。
+    Wiki(WikiCommand),
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -606,6 +679,7 @@ impl Command {
                 | Self::LayoutRecipes
                 | Self::LayoutAudit { .. }
                 | Self::WechatHealth { .. }
+                | Self::ChannelsHealth { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -620,7 +694,10 @@ impl Command {
                 | Self::CoverGallery { .. }
                 | Self::CoverSafeZone { .. }
                 | Self::XhsPublish { .. }
+                | Self::XhsAnalyze { .. }
+                | Self::XhsKeywords { .. }
                 | Self::XhsPackage { .. }
+                | Self::ChannelsPackage { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -772,12 +849,18 @@ fn parse_command(
             idea: join_free_text(rest, "write <idea>")?,
         },
         "quote" => {
-            let (text, source, photos) =
-                quote_text_flags(rest, "quote <一句话> [--source <出处>] [--photos <文件夹>]")?;
+            let args = quote_text_flags(
+                rest,
+                "quote <一句话> [--source <出处>] [--photos <文件夹>] [--cover <图片>] [--title <标题>] [--heading <书名>] [--subheading <作者>]",
+            )?;
             Command::Quote {
-                text,
-                source,
-                photos,
+                text: args.text,
+                title: args.title,
+                source: args.source,
+                photos: args.photos,
+                cover: args.cover,
+                heading: args.heading,
+                subheading: args.subheading,
             }
         }
         "draft-from-inbox" => {
@@ -875,16 +958,22 @@ fn parse_command(
         "preflight" => {
             let (article, flags) = path_and_flags(rest, "preflight <article.md>")?;
             let mut strict = false;
+            let mut links = false;
             for flag in &flags {
                 match flag.as_str() {
                     "--strict" => strict = true,
+                    "--links" => links = true,
                     v if v.starts_with('-') => {
                         return Err(AppError::UnknownOption(v.to_owned()));
                     }
                     v => return Err(AppError::UnknownCommand(v.to_owned())),
                 }
             }
-            Command::Preflight { article, strict }
+            Command::Preflight {
+                article,
+                strict,
+                links,
+            }
         }
         // `health` 的目录是可选的（省略就走配置里的文章根），所以不能用
         // `path_and_flags`——它要求必须有一个位置参数。这里手写扫描，但
@@ -1084,9 +1173,18 @@ fn parse_command(
             Command::Humanize { article }
         }
         "cards" => {
-            let article = path_arg(rest, 1, "cards <article.md>")?;
-            reject_stray_args_after_path(rest)?;
-            Command::Cards { article }
+            let (article, flags) = path_and_flags(rest, "cards <article.md> [--png]")?;
+            let mut png = false;
+            for flag in &flags {
+                match flag.as_str() {
+                    "--png" => png = true,
+                    v if v.starts_with('-') => {
+                        return Err(AppError::UnknownOption(v.to_owned()));
+                    }
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::Cards { article, png }
         }
         "login" => {
             reject_unexpected(&rest[1..], &["--temporary-profile"])?;
@@ -1097,6 +1195,13 @@ fn parse_command(
         "wechat-health" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::WechatHealth {
+                headed,
+                temporary_profile,
+            }
+        }
+        "channels-doctor" => {
+            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
+            Command::ChannelsHealth {
                 headed,
                 temporary_profile,
             }
@@ -1377,7 +1482,7 @@ fn parse_command(
         "xhs-package" => {
             let (src, tokens) = path_and_flags_with_values(
                 rest,
-                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb]",
+                "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]",
                 &[
                     "--out",
                     "--article",
@@ -1388,17 +1493,21 @@ fn parse_command(
                     "--fit",
                     "--max-images",
                     "--bg",
+                    "--cards",
+                    "--allow-terms",
                 ],
             )?;
             let mut out = None;
             let mut article = None;
             let mut titles = None;
-            let mut title_base = "照片".to_owned();
+            let mut title_base = None;
             let mut copy_file = None;
             let mut tags = None;
             let mut fit = "keep".to_owned();
-            let mut max_images = crate::xhs::MAX_IMAGES.to_string();
+            let mut max_images = "18".to_owned();
             let mut bg = "#1e4d42".to_owned();
+            let mut cards = None;
+            let mut allow_terms = None;
             let mut extra = tokens.into_iter();
             while let Some(flag) = extra.next() {
                 match flag.as_str() {
@@ -1410,26 +1519,34 @@ fn parse_command(
                     }
                     "--article" => article = Some(flag_value(&mut extra, "--article")?),
                     "--titles" => titles = Some(flag_value(&mut extra, "--titles")?),
-                    "--title-base" => title_base = flag_value(&mut extra, "--title-base")?,
+                    "--title-base" => title_base = Some(flag_value(&mut extra, "--title-base")?),
                     "--copy-file" => copy_file = Some(flag_value(&mut extra, "--copy-file")?),
                     "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
                     "--fit" => fit = flag_value(&mut extra, "--fit")?,
                     "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
                     "--bg" => bg = flag_value(&mut extra, "--bg")?,
+                    "--cards" => {
+                        if cards.is_some() {
+                            return Err(AppError::UnknownOption("--cards (repeated)".to_owned()));
+                        }
+                        cards = Some(PathBuf::from(flag_value(&mut extra, "--cards")?));
+                    }
+                    "--allow-terms" => {
+                        if allow_terms.is_some() {
+                            return Err(AppError::UnknownOption(
+                                "--allow-terms (repeated)".to_owned(),
+                            ));
+                        }
+                        allow_terms = Some(flag_value(&mut extra, "--allow-terms")?);
+                    }
                     v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
                     v => return Err(AppError::UnknownCommand(v.to_owned())),
                 }
             }
             let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
-            let max_images = max_images.parse::<usize>().map_err(|_| {
-                // 同一个上限取 `xhs::MAX_IMAGES`：文案里的范围与校验里的范围必须是一个
-                // 数，否则平台上限改了而提示词还写着旧区间（两个变体在
-                // `protocol/error.rs` 里映射同一个错误码，换成带值的变体不改契约）。
-                AppError::MissingValueString(format!(
-                    "--max-images 必须是 1..={} 的整数",
-                    crate::xhs::MAX_IMAGES
-                ))
-            })?;
+            let max_images = max_images
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=18 的整数"))?;
             Command::XhsPackage {
                 src,
                 out,
@@ -1441,6 +1558,44 @@ fn parse_command(
                 fit,
                 max_images,
                 bg,
+                cards,
+                allow_terms,
+            }
+        }
+        "channels-package" => {
+            let (video, tokens) = path_and_flags_with_values(
+                rest,
+                "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+                &["--out", "--copy-file", "--allow-terms"],
+            )?;
+            let mut out = None;
+            let mut copy_file = None;
+            let mut allow_terms = None;
+            let mut extra = tokens.into_iter();
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--out" => {
+                        if out.is_some() {
+                            return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
+                        }
+                        out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
+                    }
+                    "--copy-file" => {
+                        copy_file = Some(PathBuf::from(flag_value(&mut extra, "--copy-file")?));
+                    }
+                    "--allow-terms" => {
+                        allow_terms = Some(flag_value(&mut extra, "--allow-terms")?);
+                    }
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            let out = out.ok_or(AppError::MissingValue("channels-package 需要 --out <dir>"))?;
+            Command::ChannelsPackage {
+                video,
+                out,
+                copy_file,
+                allow_terms,
             }
         }
         "xhs-publish" => {
@@ -1512,7 +1667,63 @@ fn parse_command(
                 probe,
             }
         }
+        "xhs-analyze" => {
+            let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
+            let mut headed = false;
+            let mut temporary_profile = false;
+            let mut extra = rest.iter().skip(1);
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--limit" => {
+                        let raw = flag_value(&mut extra, "--limit")?;
+                        limit = raw.parse::<usize>().map_err(|_| {
+                            AppError::MissingValue("--limit 必须是正整数（默认 50）")
+                        })?;
+                        if limit == 0 {
+                            return Err(AppError::MissingValue("--limit 至少为 1"));
+                        }
+                    }
+                    "--headed" => headed = true,
+                    "--temporary-profile" => temporary_profile = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::XhsAnalyze {
+                limit,
+                headed,
+                temporary_profile,
+            }
+        }
+        "xhs-keywords" => {
+            let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
+            let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
+            let mut headless = false;
+            let mut extra = rest.iter().skip(2);
+            while let Some(flag) = extra.next() {
+                match flag.as_str() {
+                    "--depth" => {
+                        let raw = flag_value(&mut extra, "--depth")?;
+                        depth = raw.parse::<usize>().map_err(|_| {
+                            AppError::MissingValue("--depth 必须是 1 或 2（默认 1）")
+                        })?;
+                        if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
+                            return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
+                        }
+                    }
+                    "--headless" => headless = true,
+                    v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+                    v => return Err(AppError::UnknownCommand(v.to_owned())),
+                }
+            }
+            Command::XhsKeywords {
+                seed,
+                depth,
+                headless,
+            }
+        }
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
+        "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "intake" => {
             let source = rest
@@ -1567,6 +1778,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "layout-recipes",
     "layout-audit",
     "wechat-health",
+    "channels-doctor",
+    "channels-package",
     "capabilities",
     "status",
     "check",
@@ -1580,6 +1793,10 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "photo-article",
     "xhs-package",
     "xhs-publish",
+    // Added on main while this branch was introducing the shared list: both are
+    // registered commands whose trailing `--json` the parser has to swallow.
+    "xhs-analyze",
+    "xhs-keywords",
     // Both declare `has_structured_json_output()`, and `cover-safe-zone`'s
     // notes advertise `--json` for a structured verdict; neither was listed.
     "cover-gallery",
@@ -2255,6 +2472,7 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: false,
+                links: false,
             }
         );
         Ok(())
@@ -2357,6 +2575,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_channels_package_all_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "channels-package".to_owned(),
+            "clip.mp4".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--copy-file".to_owned(),
+            "note.txt".to_owned(),
+            "--allow-terms".to_owned(),
+            "微信|抖音".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::ChannelsPackage {
+                video: PathBuf::from("clip.mp4"),
+                out: PathBuf::from("pkg"),
+                copy_file: Some(PathBuf::from("note.txt")),
+                allow_terms: Some("微信|抖音".to_owned()),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn channels_package_requires_out() {
+        let err =
+            Options::parse(["channels-package".to_owned(), "clip.mp4".to_owned()]).unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+    }
+
+    #[test]
     fn parses_xhs_package_with_defaults() -> Result<(), Box<dyn std::error::Error>> {
         let opts = Options::parse([
             "xhs-package".to_owned(),
@@ -2371,12 +2620,14 @@ mod tests {
                 out: PathBuf::from("pkg"),
                 article: None,
                 titles: None,
-                title_base: "照片".to_owned(),
+                title_base: None,
                 copy_file: None,
                 tags: None,
                 fit: "keep".to_owned(),
                 max_images: 18,
                 bg: "#1e4d42".to_owned(),
+                cards: None,
+                allow_terms: None,
             }
         );
         Ok(())
@@ -2403,12 +2654,18 @@ mod tests {
             "9".to_owned(),
             "--bg".to_owned(),
             "#ffffff".to_owned(),
+            "--cards".to_owned(),
+            "demo.cards".to_owned(),
+            "--allow-terms".to_owned(),
+            "微信|公众号".to_owned(),
         ])?;
         let Command::XhsPackage {
             fit,
             max_images,
             tags,
             titles,
+            cards,
+            allow_terms,
             ..
         } = opts.command
         else {
@@ -2418,7 +2675,54 @@ mod tests {
         assert_eq!(max_images, 9);
         assert_eq!(tags.as_deref(), Some("夜拍|星空"));
         assert_eq!(titles.as_deref(), Some("云隙银河|第二篇"));
+        assert_eq!(cards, Some(PathBuf::from("demo.cards")));
+        assert_eq!(allow_terms.as_deref(), Some("微信|公众号"));
         Ok(())
+    }
+
+    #[test]
+    fn xhs_package_cards_flag_works_before_and_after_the_path() {
+        // `--cards` 是带值 flag：位置参数前后都必须能读，而且不能吃掉文章路径。
+        for (argv, want_cards) in [
+            (
+                vec![
+                    "xhs-package".to_owned(),
+                    "ready".to_owned(),
+                    "--out".to_owned(),
+                    "pkg".to_owned(),
+                    "--cards".to_owned(),
+                    "ready/demo.cards".to_owned(),
+                ],
+                "ready/demo.cards",
+            ),
+            (
+                vec![
+                    "xhs-package".to_owned(),
+                    "--cards".to_owned(),
+                    "demo.cards".to_owned(),
+                    "--out".to_owned(),
+                    "pkg".to_owned(),
+                    "ready".to_owned(),
+                ],
+                "demo.cards",
+            ),
+        ] {
+            let opts = Options::parse(argv.clone()).unwrap();
+            let Command::XhsPackage { src, cards, .. } = opts.command else {
+                panic!("expected XhsPackage");
+            };
+            assert_eq!(src, PathBuf::from("ready"), "{argv:?}");
+            assert_eq!(cards, Some(PathBuf::from(want_cards)), "{argv:?}");
+        }
+        let err = Options::parse([
+            "xhs-package".to_owned(),
+            "ready".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--cards".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("cards"), "{err:?}");
     }
 
     #[test]
@@ -2569,6 +2873,7 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: true,
+                links: false,
             }
         );
         Ok(())
@@ -2591,8 +2896,54 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: true,
+                links: false,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_preflight_links_flag() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "preflight".to_owned(),
+            "demo.md".to_owned(),
+            "--links".to_owned(),
+        ])?;
+
+        assert_eq!(
+            options.command,
+            Command::Preflight {
+                article: PathBuf::from("demo.md"),
+                strict: false,
+                links: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_links_and_strict_are_order_independent() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // #168/#171 之后的口径：flag 前置与后置必须得到同一个命令，否则「换个顺序
+        // 产物就不一样」只能靠人肉发现。
+        let before = Options::parse([
+            "preflight".to_owned(),
+            "--links".to_owned(),
+            "--strict".to_owned(),
+            "demo.md".to_owned(),
+        ])?;
+        let after = Options::parse([
+            "preflight".to_owned(),
+            "demo.md".to_owned(),
+            "--strict".to_owned(),
+            "--links".to_owned(),
+        ])?;
+
+        assert_eq!(before.command, after.command);
+        let Command::Preflight { links, strict, .. } = before.command else {
+            panic!("expected Preflight");
+        };
+        assert!(links && strict);
         Ok(())
     }
 
@@ -2617,9 +2968,58 @@ mod tests {
         "check",
         "mark-ready",
         "humanize",
-        "cards",
         "mark-published",
     ];
+
+    /// `cards` 带一个 `--png`，不再属于上面的零 flag 名单，但它必须守住同一条底线：
+    /// 前导开关绝不能被当成文章路径（`mark-ready --bogus` 曾经退 0 并写脏 status.jsonl）。
+    #[test]
+    fn cards_keeps_a_leading_switch_from_becoming_the_article_path() {
+        let err = Options::parse(["cards".to_owned(), "--bogus".to_owned()])
+            .expect_err("a leading switch must not become the article path");
+        // 没有位置参数时先报用法缺失，usage 串里带着 `[--png]`，比 unknown option 更可行动。
+        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+
+        let err = Options::parse([
+            "cards".to_owned(),
+            "--bogus".to_owned(),
+            "demo.md".to_owned(),
+        ])
+        .expect_err("stray flag must not be silently ignored");
+        assert!(
+            matches!(err, AppError::UnknownOption(ref flag) if flag == "--bogus"),
+            "{err:?}"
+        );
+
+        let err = Options::parse([
+            "cards".to_owned(),
+            "demo.md".to_owned(),
+            "extra.md".to_owned(),
+        ])
+        .expect_err("a second positional must not be silently ignored");
+        assert!(
+            matches!(err, AppError::UnknownCommand(ref v) if v == "extra.md"),
+            "{err:?}"
+        );
+
+        // --png 前后放置都要等价。
+        for argv in [
+            vec!["cards".to_owned(), "demo.md".to_owned(), "--png".to_owned()],
+            vec!["cards".to_owned(), "--png".to_owned(), "demo.md".to_owned()],
+        ] {
+            let opts = Options::parse(argv.clone()).unwrap();
+            let Command::Cards { article, png } = opts.command else {
+                panic!("expected Cards");
+            };
+            assert_eq!(article, PathBuf::from("demo.md"), "{argv:?}");
+            assert!(png, "{argv:?}");
+        }
+        let opts = Options::parse(["cards".to_owned(), "demo.md".to_owned()]).unwrap();
+        let Command::Cards { png, .. } = opts.command else {
+            panic!("expected Cards");
+        };
+        assert!(!png, "--png must default off");
+    }
 
     #[test]
     fn zero_flag_positional_commands_reject_stray_flags() {
@@ -2858,6 +3258,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能 静止 不动 吗？");
                 assert!(source.is_none());
@@ -2876,6 +3277,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能 静止不动吗？");
                 assert_eq!(source.as_deref(), Some("《智慧的觉醒》"));
@@ -2891,6 +3293,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "心能静止吗？");
                 assert_eq!(source.as_deref(), Some("克里希那穆提"));
@@ -2912,6 +3315,7 @@ mod tests {
                 text,
                 source,
                 photos,
+                ..
             } => {
                 assert_eq!(text, "一句话");
                 assert_eq!(source.as_deref(), Some("《书》"));
@@ -2944,6 +3348,63 @@ mod tests {
             Options::parse(argv(
                 "quote",
                 &["一句话", "--photos", "/a", "--photos", "/b"]
+            )),
+            Err(AppError::UnknownOption(_))
+        ));
+    }
+
+    #[test]
+    fn quote_accepts_cover_and_the_two_book_lines_on_either_side() {
+        let parsed = Options::parse(argv(
+            "quote",
+            &[
+                "--cover",
+                "/pics/book.jpg",
+                "一句话",
+                "--heading",
+                "人生智慧录",
+                "--subheading",
+                "［德］叔本华　著",
+                "--source",
+                "《人生智慧录》",
+            ],
+        ))
+        .expect("cover flags must parse");
+        match parsed.command {
+            Command::Quote {
+                text,
+                source,
+                cover,
+                heading,
+                subheading,
+                ..
+            } => {
+                // 只有非选项的裸词进正文：五个 flag 的值都不许混进引文。
+                assert_eq!(text, "一句话");
+                assert_eq!(source.as_deref(), Some("《人生智慧录》"));
+                assert_eq!(
+                    cover.as_deref(),
+                    Some(PathBuf::from("/pics/book.jpg").as_path())
+                );
+                assert_eq!(heading.as_deref(), Some("人生智慧录"));
+                assert_eq!(subheading.as_deref(), Some("［德］叔本华　著"));
+            }
+            other => panic!("expected Quote, got {other:?}"),
+        }
+
+        // 每个新 flag 都要有自己的缺失值与重复值报错，而不是静默吞掉。
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--cover"])),
+            Err(AppError::MissingValue("--cover"))
+        ));
+        assert!(matches!(
+            Options::parse(argv("quote", &["一句话", "--heading"])),
+            Err(AppError::MissingValue("--heading"))
+        ));
+        assert!(matches!(
+            Options::parse(argv(
+                "quote",
+                &["一句话", "--heading", "甲", "--heading", "乙"]
             )),
             Err(AppError::UnknownOption(_))
         ));
@@ -4397,11 +4858,17 @@ mod tests {
             "--strict".to_owned(),
             "Articles/ready/demo.md".to_owned(),
         ])?;
-        let Command::Preflight { article, strict } = options.command else {
+        let Command::Preflight {
+            article,
+            strict,
+            links,
+        } = options.command
+        else {
             panic!("expected Preflight");
         };
         assert_eq!(article, PathBuf::from("Articles/ready/demo.md"));
         assert!(strict);
+        assert!(!links, "--strict 不该顺手把联网探测打开");
         Ok(())
     }
 
@@ -4665,11 +5132,50 @@ mod tests {
     #[test]
     fn parses_cards_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["cards".to_owned(), "ready/post.md".to_owned()])?;
-        let Command::Cards { article } = options.command else {
+        let Command::Cards { article, png } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
+        assert!(!png, "默认只出计划，不截图");
         Ok(())
+    }
+
+    /// `--png` 在路径前还是后都必须生效：项目已统一允许 flag 前置，
+    /// 只认后缀位置的写法会让 `cards --png a.md` 报「unknown command」。
+    #[test]
+    fn cards_png_flag_works_before_and_after_the_path() -> Result<(), Box<dyn std::error::Error>> {
+        for argv in [
+            [
+                "cards".to_owned(),
+                "ready/post.md".to_owned(),
+                "--png".to_owned(),
+            ],
+            [
+                "cards".to_owned(),
+                "--png".to_owned(),
+                "ready/post.md".to_owned(),
+            ],
+        ] {
+            let options = Options::parse(argv.clone())?;
+            let Command::Cards { article, png } = options.command else {
+                panic!("expected Cards: {argv:?}");
+            };
+            assert_eq!(article, PathBuf::from("ready/post.md"), "{argv:?}");
+            assert!(png, "--png 必须被认出来: {argv:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cards_rejects_an_unknown_flag() {
+        // 拼错的 flag 不能当路径吞掉。
+        let err = Options::parse([
+            "cards".to_owned(),
+            "ready/post.md".to_owned(),
+            "--pngg".to_owned(),
+        ])
+        .expect_err("--pngg 应该报错");
+        assert!(format!("{err}").contains("--pngg"), "{err}");
     }
 
     #[test]
@@ -4679,10 +5185,11 @@ mod tests {
             "ready/post.md".to_owned(),
             "--json".to_owned(),
         ])?;
-        let Command::Cards { article } = options.command else {
+        let Command::Cards { article, png } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
+        assert!(!png);
         assert!(options.json);
         Ok(())
     }
@@ -4778,6 +5285,23 @@ mod tests {
         assert_eq!(
             options.command,
             Command::WechatHealth {
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_channels_doctor_with_browser_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-doctor".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsHealth {
                 headed: true,
                 temporary_profile: true,
             }

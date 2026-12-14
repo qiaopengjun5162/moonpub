@@ -18,4 +18,30 @@ extend-ignore-re = [
   # misspelling of "on". `src/media_meta.rs` emits it as a marker label and the mutants
   # excludes name it, so an auto-fix would silently change what the code prints.
   "\\bAPPn\\b",
+  # 2026-12-14：这三个是 `docs/wiki/` 生成物里的 mermaid 节点 id。它们本身已被
+  # 下面的 [files] extend-exclude 排除，但**记录这件事的那段文档**也要写出这三个
+  # token，于是 pre-commit 的 typos 钩子把 PROGRESS 与 ENGINEERING_LESSONS_ZH 里的
+  # `THM` 自动改成了 `THEM`——一份说「生成物里写的是 THM」的证据被改成了错的那个。
+  # 与上面 pn / serch / APPn 同一类：字典把标识符当成拼错的散文。这三个只出现在
+  # 大写形式，普通散文里不会靠它们表意。
+  # 2026-12-14 同一类的第五次：`PNGs` 被字典纠成 `ONGs`。触发点是本轮新写的
+  # docs/RECOMMENDED_WORKFLOWS.md，正文里 `PNG` 单用本来不红，红的是复数形态。
+  # 第一版修法是改措辞（`PNG files` / `PNG output`），没有动白名单。但记录这次
+  # 误伤的 PROGRESS 与 writing/operations 必须原样写出这个 token 才算可复算证据，
+  # 于是同一个词第二次回来——同日 `THM` 那条（`36e15df`）预言的「记录误伤的文档自身也要
+  # 写出该 token」当场兑现，所以按先例整类放行这一个复数形态，不放开 `PNG`。
+  # 另注：extend-ignore-re 是大小写敏感的，上面的 \bpn\b 盖不住它的大写形态，
+  # 所以文档里描述这个 typo 时用「前两个字母」而不是裸写那两个字母。
+  "\\bPNGs\\b",
+  "\\bTHM\\b",
+  "\\bSTRAT\\b",
+  "\\bOT\\b",
 ]
+
+[files]
+# `docs/wiki/` 是 `moonpub wiki import` 逐字复制 IDE repowiki 导出的生成物，不是本仓库
+# 手写交付物：命中的 11 处全是 mermaid 节点 id（`THM` / `STRAT` / `OT`），手改它会在
+# 下一次导入时被整体覆盖。同一个边界已经写在 `.markdownlint-cli2.yaml` 的 ignores 里
+# （`docs/wiki/**`，理由同上），这里照抄，免得两道文档门禁对「什么是生成物」给出不同答案。
+# 要真修得改导出方，不是改这份输出。
+extend-exclude = ["docs/wiki/"]

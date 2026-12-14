@@ -24,7 +24,7 @@ use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
 use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
-use crate::preflight::{PreflightReport, preflight_article};
+use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
 use crate::protocol::{
     DoctorReport, check_json, doctor_json, doctor_text, evidence_status_json, evidence_status_text,
     layout_audit_json, layout_recipes_json, layout_recipes_text, preflight_json, preflight_text,
@@ -37,6 +37,7 @@ use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
+use crate::wiki::run_wiki;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -129,8 +130,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 check_article(&options.articles, article)
             }
         }
-        Command::Preflight { article, strict } => {
-            let report = preflight_article(&options.articles, article)?;
+        Command::Preflight {
+            article,
+            strict,
+            links,
+        } => {
+            let report = preflight_article_with(
+                &options.articles,
+                article,
+                &PreflightOptions {
+                    check_links: *links,
+                },
+            )?;
             if *strict {
                 ensure_preflight_passed(&report)?;
             }
@@ -242,6 +253,15 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ip_hint: None,
             }
         }),
+        Command::ChannelsHealth {
+            headed,
+            temporary_profile,
+        } => crate::publish::channels_health(*headed, *temporary_profile, options.json).map_err(
+            |e| AppError::PushFailed {
+                message: e,
+                ip_hint: None,
+            },
+        ),
         Command::Configure {
             steps,
             headed,
@@ -314,9 +334,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             delete_draft(media_id, &cfg)
         }
         Command::Humanize { article } => run_humanize_command(&options.articles, article),
-        Command::Cards { article } => {
+        Command::Cards { article, png } => {
             let cfg = load_config(options)?;
-            run_cards_command(&options.articles, &cfg, article, options.json)
+            run_cards_command(&options.articles, &cfg, article, *png, options.json)
         }
         Command::Fetch { url } => match crate::fetch::fetch_article(url) {
             Ok(article) => Ok(format!(
@@ -522,17 +542,34 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::New { title } => new_article(&options.articles, title),
         Command::Quote {
             text,
+            title,
             source,
             photos,
+            cover,
+            heading,
+            subheading,
         } => {
+            let meta = crate::quote::QuoteMeta {
+                title: title.clone(),
+                heading: heading.clone(),
+                subheading: subheading.clone(),
+                header_image: None,
+            };
             let output = match photos {
-                Some(dir) => crate::quote::generate_quote_with_photos(
+                Some(dir) => crate::quote::generate_quote_with_photos_and_cover(
                     &options.articles,
                     text,
                     source.as_deref(),
                     dir,
+                    cover.as_deref(),
                 )?,
-                None => crate::quote::generate_quote(&options.articles, text, source.as_deref())?,
+                None => crate::quote::generate_quote_with_cover(
+                    &options.articles,
+                    text,
+                    source.as_deref(),
+                    cover.as_deref(),
+                    &meta,
+                )?,
             };
             let shown = crate::human_path::display_path(&options.articles, &output.path);
             let mut message = format!(
@@ -549,6 +586,18 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 message.push_str(&format!(
                     "\n  {} 张照片，按年月分组，只记录可确认的事实",
                     output.photos
+                ));
+            }
+            if let Some(path) = &output.cover {
+                message.push_str(&format!(
+                    "\n  封面：{}（1175×500，push 会自动当草稿缩略图）",
+                    crate::human_path::display_path(&options.articles, path)
+                ));
+            }
+            if let Some(path) = &output.header_image {
+                message.push_str(&format!(
+                    "\n  题头图：{}（480×480，排在书名上方）",
+                    crate::human_path::display_path(&options.articles, path)
                 ));
             }
             if !output.skipped.is_empty() {
@@ -612,6 +661,13 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Wiki(command) => {
+            let repo_root = std::env::current_dir().map_err(|source| AppError::Io {
+                path: std::path::PathBuf::from("."),
+                source,
+            })?;
+            run_wiki(command, &repo_root)
+        }
         Command::Bili(command) => run_bili(command),
         Command::PhotoArticle {
             srcs,
@@ -686,6 +742,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             fit,
             max_images,
             bg,
+            cards,
+            allow_terms,
         } => {
             let opts = crate::xhs_package::XhsPackageOptions {
                 src: src.clone(),
@@ -698,6 +756,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 fit: fit.clone(),
                 max_images: *max_images,
                 bg: bg.clone(),
+                cards: cards.clone(),
+                allow_terms: allow_terms.clone(),
             };
             let compliance = crate::xhs_package::build_package(&opts)
                 .map_err(|m| AppError::AutomationFailed { message: m })?;
@@ -709,13 +769,62 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     })?,
                 )
             } else {
+                // 卡片包里的图是排版页，说「张」和「逐张看图」会把人往照片流程上带。
+                let (unit, review_word) = if compliance["source_kind"] == "cards" {
+                    ("页卡片", "逐页")
+                } else {
+                    ("张", "逐张")
+                };
+                // 红的时候必须把「拦住的是什么、下一步改什么」一并打出，
+                // 只给一个 false 等于让用户自己开 checks.json 反推。
+                let why = match compliance["failure_hint"].as_str() {
+                    Some(hint) if !hint.is_empty() => format!("\n原因：{hint}"),
+                    _ => String::new(),
+                };
+                let waived = compliance["allowed_terms"]
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .map(|a| {
+                        let words: Vec<&str> =
+                            a.iter().filter_map(serde_json::Value::as_str).collect();
+                        format!(
+                            "\n已豁免禁词：{}（发布前请确认无站外导流含义）",
+                            words.join("/")
+                        )
+                    })
+                    .unwrap_or_default();
                 Ok(format!(
-                    "合规包已生成：{}\n共 {} 张，拆成 {} 篇；整体通过：{}\n\n本包不会自动发布。请在小红书 App 内人工上传、逐张确认后再发。",
+                    "合规包已生成：{}\n共 {} {unit}，拆成 {} 篇；整体通过：{}{why}{waived}\n\n本包不会自动发布。请在小红书 App 内人工上传、{review_word}确认后再发。",
                     out.display(),
                     compliance["source_image_count"],
                     compliance["note_count"],
                     compliance["overall_passed"],
                 ))
+            }
+        }
+        Command::ChannelsPackage {
+            video,
+            out,
+            copy_file,
+            allow_terms,
+        } => {
+            let opts = crate::channels_package::ChannelsPackageOptions {
+                video: video.clone(),
+                out: out.clone(),
+                copy_file: copy_file.clone(),
+                allow_terms: allow_terms.clone(),
+            };
+            let compliance = crate::channels_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::channels_package::render_text(&compliance, out))
             }
         }
         Command::XhsPublish {
@@ -762,6 +871,54 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 } else {
                     Ok(xhs_report_text(&report))
                 }
+            }
+        }
+        Command::XhsAnalyze {
+            limit,
+            headed,
+            temporary_profile,
+        } => {
+            let opts = crate::xhs_analyze::AnalyzeOptions {
+                limit: *limit,
+                headed: *headed,
+                temporary_profile: *temporary_profile,
+            };
+            let report = crate::xhs_analyze::run_xhs_analyze(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_analyze::report_text(&report))
+            }
+        }
+        Command::XhsKeywords {
+            seed,
+            depth,
+            headless,
+        } => {
+            let opts = crate::xhs_keywords::KeywordsOptions {
+                seed: seed.clone(),
+                depth: *depth,
+                headless: *headless,
+                // --json 时不往 stdout 打进度，否则结构化输出会被污染。
+                quiet: options.json,
+            };
+            let report = crate::xhs_keywords::run_xhs_keywords(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+                        path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::xhs_keywords::report_text(&report))
             }
         }
         Command::Capabilities => {
@@ -1091,7 +1248,9 @@ fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
     if !report.receipts.is_empty() {
         lines.push(String::new());
         for r in &report.receipts {
-            let status = if r.published {
+            // 状态行走中立契约的 `published()`：跟台账入账、`report.mode` 用同一份判据
+            // （见 `crate::xhs::PublishReceipt::neutral`），终端文案与内部判定不会分叉。
+            let status = if r.neutral().published() {
                 "已发布"
             } else {
                 "未确认（请到小红书后台核实，勿盲目重发）"
@@ -1127,11 +1286,98 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use crate::app::{ensure_release_evidence_complete, run, wechat_auth_status_with};
+    use crate::app::{
+        ensure_release_evidence_complete, run, wechat_auth_status_with, xhs_report_text,
+    };
     use crate::cli::{Command, Options};
     use crate::config::Config;
     use crate::evidence::evidence_status_from;
     use crate::test_helpers::{create_file, temp_root};
+    use crate::xhs::{NotePlan, PublishReceipt, SkippedNote, XhsReport};
+
+    /// 状态行的「算不算已发布」现在读的是中立契约 `neutral().published()`，不是裸字段。
+    /// 这段文本是 `xhs publish` 唯一的非 JSON 出口，也是人决定是否补发的依据，所以
+    /// 三种状态（已发布 / 未确认 / 台账跳过）加上警告必须在这里各钉一条——整函数替换
+    /// 的变异体只有靠内容断言才打得死。
+    #[test]
+    fn xhs_report_text_renders_every_state_the_contract_distinguishes() {
+        let report = XhsReport {
+            package: "output/xhs/demo".to_owned(),
+            mode: "execute",
+            notes: vec![NotePlan {
+                name: "note-01".to_owned(),
+                title: "第一篇".to_owned(),
+                body: String::new(),
+                images: Vec::new(),
+                image_count: 3,
+                passed: false,
+            }],
+            receipts: vec![
+                PublishReceipt {
+                    note: "note-01".to_owned(),
+                    url_after: "https://www.xiaohongshu.com/explog/abc".to_owned(),
+                    screenshot: PathBuf::from("publish-log/note-01.png"),
+                    published: true,
+                },
+                PublishReceipt {
+                    note: "note-02".to_owned(),
+                    url_after: String::new(),
+                    screenshot: PathBuf::from("publish-log/note-02.png"),
+                    published: false,
+                },
+            ],
+            skipped: vec![SkippedNote {
+                note: "note-03".to_owned(),
+                code: "already_published".to_owned(),
+                reason: "24 小时内同一篇已发过".to_owned(),
+            }],
+            warnings: vec!["源指纹无法复核：包里没有 fingerprint".to_owned()],
+            risk_notice: "真发前请确认账号风险".to_owned(),
+            passed: true,
+        };
+
+        let text = xhs_report_text(&report);
+
+        assert!(text.starts_with("小红书发布报告 · execute"), "{text}");
+        assert!(text.contains("合规包：output/xhs/demo"), "{text}");
+        // 预检门禁与发布状态是两件事：`passed: false` 的篇目照样要印「门禁 未过」。
+        assert!(
+            text.contains("note-01：第一篇（3 张图，门禁 未过）"),
+            "{text}"
+        );
+        assert!(
+            text.contains("已发布 note-01：https://www.xiaohongshu.com/explog/abc（截图 publish-log/note-01.png）"),
+            "{text}"
+        );
+        // 未确认的那条必须把人需要的两件事都说清：去哪核实、以及别盲目重发。
+        assert!(
+            text.contains("未确认（请到小红书后台核实，勿盲目重发） note-02：页面未跳转"),
+            "{text}"
+        );
+        assert!(
+            text.contains("跳过 note-03（already_published）：24 小时内同一篇已发过"),
+            "{text}"
+        );
+        assert!(text.contains("⚠ 源指纹无法复核"), "{text}");
+        assert!(text.contains("⚠ 真发前请确认账号风险"), "{text}");
+        // 两行状态不能互换：扫一眼的人只看得到行首那两个词，读反的代价是直接重发。
+        let published_line = text
+            .lines()
+            .find(|l| l.contains("note-01：https"))
+            .unwrap_or_default();
+        let unconfirmed_line = text
+            .lines()
+            .find(|l| l.contains("note-02"))
+            .unwrap_or_default();
+        assert!(published_line.trim_start().starts_with("已发布 "), "{text}");
+        assert!(
+            unconfirmed_line
+                .trim_start()
+                .starts_with("未确认（请到小红书后台核实，勿盲目重发）"),
+            "{text}"
+        );
+        assert!(!unconfirmed_line.contains("已发布 "), "{unconfirmed_line}");
+    }
 
     #[test]
     fn doctor_wechat_auth_reports_the_channel_push_will_use() {
@@ -1681,6 +1927,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1709,6 +1956,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,
@@ -1736,6 +1984,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: true,
+                links: false,
             },
             json: true,
             config: None,
@@ -1763,6 +2012,7 @@ mod tests {
             command: Command::Preflight {
                 article: article.strip_prefix(&root)?.to_path_buf(),
                 strict: false,
+                links: false,
             },
             json: true,
             config: None,

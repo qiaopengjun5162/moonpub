@@ -576,6 +576,33 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 
 `cover` 和 `ship` 共用同一条解析链：标题 `cover_title` → `title` → 正文第一个 `#` 标题 → 第一行有效正文 → 文件名；风格 `--style` → `cover_style` → `theme` → `editorial`。两条命令对同一篇文章出同一张封面。即使标题最终为空，也会把摘要提到主标题位置，不再渲染 `无标题` 这种占位字样。
 
+## 引文/书摘版式（`layout: quote`）
+
+一句话、一段书摘这类「内容本身不能动、只要排干净」的短文，`moonpub quote` 生成**纯文字**文章时会自动带上 `layout: quote`。这套版式把排版从主题里摘出来写进渲染器：正文 20px、行高 1.8、深灰 `rgb(62,62,62)`、两端对齐；书名 24px 蓝字居中，作者/译者 20px 同色；正文前一张 23% 宽的墨枝饰图；出处 16px 灰字。它**不吃 `theme` 的配色，也不挂页脚**——这类读书号文末本来就没有推广尾巴。
+
+配套 frontmatter 字段（只在这个版式下生效）：
+
+```yaml
+layout: quote                           # 开启引文版式，必须逐字为 quote
+heading: 人生智慧录                      # 文内大字（通常是书名）；留空不输出
+subheading: ［德］叔本华　著　胡百华　译      # 文内副行；留空不输出
+header_image: head-book.png             # 题头图（本文目录下的相对路径），push 时自动上传图床
+ornament: my-branch.png                 # 饰图覆盖；留空用内置墨枝图（渲染时落盘为 quote-ornament.png）
+```
+
+三条边界：`heading` / `subheading` 不会被 `title` 自动顶替（书名是用户给的，不是推导出来的）；正文里一旦出现图片会**回落普通主题并打印提示**（引文版式没有照片分段的位置）；`layout` 只认精确的 `quote`，拼错按普通文章渲染，不会悄悄换掉整篇排版。
+
+日常最短路径只要两样东西——文字和一张封面图：
+
+```bash
+moonpub quote '<原文>' --source '<出处>' --cover book.jpg \
+  --heading '<书名>' --subheading '<作者/译者>'
+moonpub render Articles/drafts/<slug>.md
+moonpub push   Articles/drafts/<slug>.md
+```
+
+`--cover` 用那一张图派生两份产物：`<slug>.cover.png`（1175×500，`push` 当草稿缩略图）和 `<slug>.头图.png`（480×480，书名上方的题头图，自动写进 `header_image:`）。派生只做「等比放大到盖住目标框再居中裁切」这件确定性的事，选哪一块构图由你那张图决定；想换构图就换图，或事后 `moonpub cover` 重做。
+
 ## 飞书发布流程
 
 对于已经进入“生成草稿”这条链路的飞书内容，推荐固定区分成两种后续模式：
@@ -640,16 +667,18 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | --- | --- |
 | `moonpub render` | 生成 HTML 和 draft.json |
 | `moonpub check` | 检查文章包 md / html / draft.json 三件套 |
-| `moonpub preflight` | 发布前本地只读质量门（`--strict` 让失败非零退出） |
+| `moonpub preflight` | 发布前本地只读质量门（`--strict` 让失败非零退出；`--links` 额外探外链可达性，只警告不拦，默认关以保证离线） |
 | `moonpub health` | 一次巡检全部文章并列出草稿箱待发稿（`--strict` 有硬伤才非零） |
 | `moonpub layout-audit` | 检查微信 HTML 编辑器兼容风险 |
 | `moonpub layout-recipes` | 列出排版配方和推荐主题 |
 | `moonpub preview` | 浏览器打开本地 HTML 预览 |
 | `moonpub cover` | 从 frontmatter 生成封面 |
-| `moonpub cards` | 拆成小红书式竖版卡片 |
+| `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
-| `moonpub xhs-package` | 本地把照片归档打成小红书合规包（图片统一转 jpg、日期/标签硬守卫，不登录不上传） |
+| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、语境类禁词可用 `--allow-terms` 豁免并留痕，不登录不上传） |
+| `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视频号合规包（规格 + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
+| `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 
 ### 发布与微信后台
 
@@ -657,6 +686,7 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | --- | --- |
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
+| `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub update-draft` | 更新已有微信草稿 |
@@ -680,6 +710,14 @@ cover: ./my-cover.jpg                 # 直接指定封面图，设置后 ship �
 | `moonpub intake` | 导入飞书秒记 / 妙记或照片到 Inbox |
 | `moonpub radar` | 存储并分析平台热点样本 |
 | `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频或发图文动态（默认预演） |
+| `moonpub xhs-keywords` | 读小红书搜索下拉词：从一个种子词出发读联想词；只读、不登录，默认开真实浏览器窗口，跑在一次性 Chrome profile 上；按句式给每个词打本地意图标签，判不出的留在 `unknown` |
+| `moonpub wiki import` | 把 IDE 的 repowiki 导出导入 `docs/wiki/`，变成可提交的 Markdown |
+
+`moonpub wiki import` 读 IDE 仓库 wiki 的 Markdown 那半（`.qoder/repowiki/zh/content`；
+它被 gitignore 是因为导出里带托管索引和一个会过期的 `last_commit_id`），按导出页
+逐篇写到 `docs/wiki/`。每篇都记下它引用的每个文件的 blake3 哈希，`file://` 链接会
+被改写成仓库相对链接，你写在 `<!-- wiki:end -->` 标记之后的内容下次导入不会被覆盖。
+`--from <dir>` / `--out <dir>` 换输入输出位置，`--dry-run` 只出报告不写盘。
 
 `moonpub bili` 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，
 而第三方 B 站 API 文档项目已在 2026-01 被下架。公开只读不需要任何凭证；

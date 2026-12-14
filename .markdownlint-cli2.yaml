@@ -24,3 +24,7 @@ ignores:
   # README.md 来自 xhs-package。末尾的 `#夜拍 #星空` 是小红书话题行、不是标题，
   # 按手写文档规则卡它只会得到一堆假阳性。
   - "writing/photos-2026-select"
+  # `moonpub wiki import` 逐字复制 IDE 的 repowiki 导出（见 docs/COMMANDS*.md 的
+  # wiki import 行为说明）。样式问题属于导出本身：重跑导入会覆盖任何手改，所以在
+  # 生成物上打补丁是假的修法——要修就修导出方，或者把规则改成生成器写出的内容。
+  - "docs/wiki/**"
