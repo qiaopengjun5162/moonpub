@@ -242,3 +242,52 @@ test("BRAT install docs stay consistent with plugin manifest", async () => {
   assert.equal(enableName, manifest.name, "README 启用名必须与 manifest.name 一致");
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/, "manifest.version 必须是三段语义化版本");
 });
+
+// The plugin hardcodes CLI subcommand names at its dispatch sites and in
+// response-shape checks. If the CLI renames/removes a command, those buttons
+// silently stop working. Mirror the discipline of tests/readme_commands.rs
+// for the plugin: truth comes from src/help.rs::COMMANDS (read-only), and
+// used commands are extracted by call-site shape from both plugin .ts files
+// — NOT from a hardcoded list, which would go stale on a legitimate refactor.
+const PLUGIN_TS_SOURCES = ["./main.ts", "./workflow-ui.ts"];
+const COMMAND_SITE_RES = [
+  /buildJsonArgs\(\[["']([a-z][\w-]*)/g,
+  /runStructuredIntakeCommand\(\[["']([a-z][\w-]*)/g,
+  /(?:parsed|payload)\.command\s*(?:===|!==)\s*["']([a-z][\w-]*)/g,
+  /runCmdForPath\(\s*\w+\s*,\s*["']([a-z][\w-]*)/g,
+  /\.runCmd\(\s*["']([a-z][\w-]*)/g,
+  /const subcmd = [\s\S]*?:\s*["']([\w-]+)/g,
+  /--json",\s*["']([a-z][\w-]*)/g,
+  /\bcommand:\s*["']([a-z][\w-]*)/g,
+  // Only command returns carrying a flag; bare `return "dark"` is a theme.
+  /return\s+["']([a-z][\w-]*)\s+--[\w-]+/g,
+];
+const MIN_EXTRACTED_COMMANDS = 12;
+const MIN_REGISTERED_COMMANDS = 40;
+
+test("plugin-dispatched CLI commands all exist in the registry", async () => {
+  const help = await readFile(new URL("../src/help.rs", import.meta.url), "utf8");
+  const registered = new Set(
+    [...help.matchAll(/\bname:\s*"([a-z][a-z0-9-]*)"/g)].map((m) => m[1]),
+  );
+  assert.ok(
+    registered.size >= MIN_REGISTERED_COMMANDS,
+    `没能从 src/help.rs 解析出命令注册表（只解析到 ${registered.size} 个，解析漂移会让守卫恒真）`,
+  );
+
+  const used = new Set();
+  for (const rel of PLUGIN_TS_SOURCES) {
+    const src = await readFile(new URL(rel, import.meta.url), "utf8");
+    for (const re of COMMAND_SITE_RES) {
+      for (const m of src.matchAll(re)) used.add(m[1]);
+    }
+  }
+  assert.ok(
+    used.size >= MIN_EXTRACTED_COMMANDS,
+    `只从插件提取到 ${used.size} 个命令（期望 >=${MIN_EXTRACTED_COMMANDS}；提取正则漂移会让守卫恒真）`,
+  );
+
+  for (const cmd of used) {
+    assert.ok(registered.has(cmd), `插件调用的 moonpub ${cmd} 不在 CLI 注册表里`);
+  }
+});
