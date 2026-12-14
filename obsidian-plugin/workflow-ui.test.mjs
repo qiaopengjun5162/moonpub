@@ -173,3 +173,45 @@ test("preview_to persistence is best-effort when root is empty", async () => {
     await ui.persistPreviewTo("", "my-wxid");
   });
 });
+
+// The plugin persists exactly MoonPubPluginSettings via saveData(this.settings).
+// Guard the two structures that define that on-disk shape rather than grepping
+// the whole source (a future comment mentioning "token" must not trip this).
+const SETTINGS_IFACE_MARKER = "interface MoonPubPluginSettings";
+const DEFAULT_SETTINGS_MARKER = "const DEFAULT_SETTINGS";
+const SAFE_SETTINGS_FIELDS = ["moonpubPath", "articlesRoot", "wechatPreviewTo"];
+const SECRET_FIELD_RE =
+  /(app[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|credential|bearer|private[_-]?key|token)/i;
+
+function blockAfter(source, marker, label) {
+  const at = source.indexOf(marker);
+  assert.notEqual(at, -1, `找不到 ${label}（marker: ${marker}）`);
+  const open = source.indexOf("{", at + marker.length);
+  assert.notEqual(open, -1, `${label} 之后找不到左花括号`);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, i);
+    }
+  }
+  assert.fail(`${label} 的花括号未闭合`);
+}
+
+test("plugin settings never persist credential fields", async () => {
+  const source = await readFile(new URL("./main.ts", import.meta.url), "utf8");
+  const blocks = [
+    ["MoonPubPluginSettings interface", blockAfter(source, SETTINGS_IFACE_MARKER, "settings interface")],
+    ["DEFAULT_SETTINGS", blockAfter(source, DEFAULT_SETTINGS_MARKER, "default settings")],
+  ];
+
+  for (const [label, body] of blocks) {
+    // Anti-hollow: the sentinel fields must stay so deleting the interface
+    // (or emptying it) cannot turn this guard into a vacuous pass.
+    for (const field of SAFE_SETTINGS_FIELDS) {
+      assert.match(body, new RegExp(`\\b${field}\\b`), `${label} 缺少已知安全字段 ${field}`);
+    }
+    assert.doesNotMatch(body, SECRET_FIELD_RE, `${label} 不得包含任何凭据类字段`);
+  }
+});
