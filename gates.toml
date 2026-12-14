@@ -77,3 +77,13 @@ coverage = "selftest"
 name = "xhs-evidence-selftest"
 script = "scripts/xhs-evidence.sh"
 why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒：某篇没截图、只有 diag 过程截图、截图早于代码、没有 publish-log；判据落在每一篇上，不落在「最新那张」上。同时验证 published 子命令：旧截图仍判发过、只有 diag/无目录判无、孤儿截图如实标注"
+
+# 进链的是变异测试的**判读逻辑**，不是变异轮本身（实测每个变异体约 100 秒，绝不可能
+# 进 just check）。这道门禁守的是一个已经真实发生过的假绿：2026-12-14 两轮 cargo-mutants
+# 被 SIGINT 打断，mutants.out/ 存在、四个 .txt 全空、outcomes.json 没写出，旧脚本却报
+# 「全部被抓住」并退出 0。
+[[gate]]
+coverage = "selftest"
+name = "mutants-selftest"
+script = "scripts/mutants.sh"
+why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。场景数与预期退出码由脚本自己打印，不在这写死"

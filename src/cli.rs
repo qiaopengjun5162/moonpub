@@ -498,6 +498,11 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 视频号只读诊断：只读后台 URL 路径与平台壳菜单，不登录自动化、不发布。
+    ChannelsHealth {
+        headed: bool,
+        temporary_profile: bool,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -626,6 +631,13 @@ pub enum Command {
         /// `compliance.json.allowed_terms`；隐私/联系方式类词会被打包器直接拒。
         allow_terms: Option<String>,
     },
+    /// 视频号离线合规包：只出待上传目录，不登录不上传不发布。
+    ChannelsPackage {
+        video: PathBuf,
+        out: PathBuf,
+        copy_file: Option<PathBuf>,
+        allow_terms: Option<String>,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -690,6 +702,7 @@ impl Command {
                 | Self::LayoutRecipes
                 | Self::LayoutAudit { .. }
                 | Self::WechatHealth { .. }
+                | Self::ChannelsHealth { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -707,6 +720,7 @@ impl Command {
                 | Self::XhsAnalyze { .. }
                 | Self::XhsKeywords { .. }
                 | Self::XhsPackage { .. }
+                | Self::ChannelsPackage { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1312,6 +1326,13 @@ fn parse_command(
                 temporary_profile,
             }
         }
+        "channels-doctor" => {
+            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
+            Command::ChannelsHealth {
+                headed,
+                temporary_profile,
+            }
+        }
         "configure" => {
             let mut headed = false;
             let mut temporary_profile = false;
@@ -1458,6 +1479,7 @@ fn parse_command(
         }
         "photo-article" => parse_photo_article(rest)?,
         "xhs-package" => parse_xhs_package(rest)?,
+        "channels-package" => parse_channels_package(rest)?,
         "xhs-publish" => parse_xhs_publish(rest)?,
         "xhs-analyze" => {
             let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
@@ -1662,6 +1684,32 @@ fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+/// `channels-package`：把视频号合规包的素材与文案收进一个离线目录。
+fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
+    let (video, tokens) = path_and_flags_with_values(
+        rest,
+        "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        &["--out", "--copy-file", "--allow-terms"],
+    )?;
+    let mut out = None;
+    let mut copy_file = None;
+    let mut allow_terms = None;
+    // 只有 `--out` 只许给一次，`--allow-terms` 重复是后值覆盖 —— 这个不对称是上游原样，
+    // 基准表里 `--allow-terms a --allow-terms b` 那条钉的就是它，别顺手改成 `_once`。
+    Tokens::from_tokens(&tokens)
+        .path_once("--out", &mut out)
+        .path("--copy-file", &mut copy_file)
+        .text("--allow-terms", &mut allow_terms)
+        .run()?;
+    let out = out.ok_or(AppError::MissingValue("channels-package 需要 --out <dir>"))?;
+    Ok(Command::ChannelsPackage {
+        video,
+        out,
+        copy_file,
+        allow_terms,
+    })
+}
+
 /// `xhs-publish`：把发布包推到小红书后台（默认 probe/预检，`--execute` 才真发）。
 fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
@@ -1760,6 +1808,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "layout-recipes",
     "layout-audit",
     "wechat-health",
+    "channels-doctor",
+    "channels-package",
     "capabilities",
     "status",
     "check",
@@ -2855,6 +2905,68 @@ mod tests {
             "Err(UnknownOption(\"--note (repeated)\"))",
         ),
         ("bogus", "Err(UnknownCommand(\"bogus\"))"),
+        (
+            "channels-package",
+            "Err(MissingValue(\"channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]\"))",
+        ),
+        (
+            "channels-package v.mp4",
+            "Err(MissingValue(\"channels-package 需要 --out <dir>\"))",
+        ),
+        (
+            "channels-package v.mp4 --out d",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None })",
+        ),
+        (
+            "channels-package v.mp4 --out d --copy-file c.txt --allow-terms a|b",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: Some(\"c.txt\"), allow_terms: Some(\"a|b\") })",
+        ),
+        (
+            "channels-package v.mp4 --out d1 --out d2",
+            "Err(UnknownOption(\"--out (repeated)\"))",
+        ),
+        (
+            "channels-package v.mp4 --out d --copy-file",
+            "Err(MissingValue(\"--copy-file\"))",
+        ),
+        (
+            "channels-package v.mp4 --out d --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "channels-package v.mp4 --out d extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "channels-package --out d v.mp4",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None })",
+        ),
+        (
+            "channels-package v.mp4 --allow-terms a --allow-terms b",
+            "Err(MissingValue(\"channels-package 需要 --out <dir>\"))",
+        ),
+        (
+            "channels-package v.mp4 --out",
+            "Err(MissingValue(\"--out\"))",
+        ),
+        (
+            "channels-doctor",
+            "Ok(ChannelsHealth { headed: false, temporary_profile: false })",
+        ),
+        (
+            "channels-doctor --headed",
+            "Ok(ChannelsHealth { headed: true, temporary_profile: false })",
+        ),
+        (
+            "channels-doctor --temporary-profile",
+            "Ok(ChannelsHealth { headed: false, temporary_profile: true })",
+        ),
+        (
+            "channels-doctor --headed --temporary-profile",
+            "Ok(ChannelsHealth { headed: true, temporary_profile: true })",
+        ),
+        ("channels-doctor --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        ("channels-doctor x", "Err(UnknownCommand(\"x\"))"),
     ];
 
     /// 把一行 argv 交给 `parse_command`，连错误一起返回成可比较的字符串。
@@ -3452,6 +3564,37 @@ mod tests {
             "a".to_owned(),
         ])
         .unwrap_err();
+        assert!(format!("{err:?}").contains("out"), "{err:?}");
+    }
+
+    #[test]
+    fn parses_channels_package_all_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let opts = Options::parse([
+            "channels-package".to_owned(),
+            "clip.mp4".to_owned(),
+            "--out".to_owned(),
+            "pkg".to_owned(),
+            "--copy-file".to_owned(),
+            "note.txt".to_owned(),
+            "--allow-terms".to_owned(),
+            "微信|抖音".to_owned(),
+        ])?;
+        assert_eq!(
+            opts.command,
+            Command::ChannelsPackage {
+                video: PathBuf::from("clip.mp4"),
+                out: PathBuf::from("pkg"),
+                copy_file: Some(PathBuf::from("note.txt")),
+                allow_terms: Some("微信|抖音".to_owned()),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn channels_package_requires_out() {
+        let err =
+            Options::parse(["channels-package".to_owned(), "clip.mp4".to_owned()]).unwrap_err();
         assert!(format!("{err:?}").contains("out"), "{err:?}");
     }
 
@@ -6135,6 +6278,23 @@ mod tests {
         assert_eq!(
             options.command,
             Command::WechatHealth {
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_channels_doctor_with_browser_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-doctor".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsHealth {
                 headed: true,
                 temporary_profile: true,
             }

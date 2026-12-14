@@ -348,6 +348,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-package",
+        group: Group::Publish,
+        usage: "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels upload package from an existing video (never publishes)",
+        notes: &[
+            "Offline and login-free: copies the video, writes copy.txt, compliance.json and README.md. Never uploads, never publishes; --json returns compliance.json.",
+            "Runs ffprobe for real specs and checks them against official Channels limits (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265 and low resolution are warnings). Upload and publish stay manual on channels.weixin.qq.com.",
+            "Scans the copy for off-platform steering / contact red lines (same rule family as xhs-package). Privacy and contact terms are never waivable; use --allow-terms only for contextual words, recorded in compliance.json.",
+            "Exit code 0 means only 'package ready', never 'published'. The README carries a manual upload SOP and the spec source date; review every field with your own account before publishing.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -392,6 +404,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "wechat-health [--headed] [--temporary-profile]",
         summary: "Check whether the saved browser session is reusable",
         notes: &["Run this before configure or a backend preview-send."],
+    },
+    CommandSpec {
+        name: "channels-doctor",
+        group: Group::Publish,
+        usage: "channels-doctor [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels diagnostics; never uploads or publishes",
+        notes: &[
+            "Opens channels.weixin.qq.com in an isolated profile; detects login state from URL path and shell menus only.",
+            "Reads no cookie, fills no field, clicks no button, replays no private API. Stops at the QR login page.",
+            "Uploading and publishing stay manual on the official page; video accounts have no public write API.",
+            "Use --headed once to scan the QR code in the visible browser.",
+        ],
     },
     CommandSpec {
         name: "push",
@@ -1081,13 +1105,13 @@ mod tests {
         // Kept as a soft ceiling, not an exact count: adding a real command
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
-        // `xhs-keywords` (2026-12-13) pushed it to 82, so it is 83 now — three
-        // lines past a strict 80-row terminal. The guard is
-        // here to catch accidental duplication or runaway prose, not to freeze
-        // the command set; bump it again only for a real command, and say
-        // which one.
+        // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
+        // (2026-12-14) to 84, and `channels-package` (2026-12-14) to 85 — five
+        // lines past a strict 80-row terminal. The guard is here to catch
+        // accidental duplication or runaway prose, not to freeze the command
+        // set; bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 83, "overview grew to {lines} lines");
+        assert!(lines <= 85, "overview grew to {lines} lines");
     }
 
     #[test]

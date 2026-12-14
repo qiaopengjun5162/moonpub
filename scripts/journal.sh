@@ -15,7 +15,7 @@ OPS_DIR="writing/operations"
 mkdir -p "$OPS_DIR"
 
 if [[ "${1:-}" == "--list" || "${1:-}" == "-l" ]]; then
-  echo "已有记录（$OPS_DIR）："
+  echo "已有记录（${OPS_DIR}）："
   found=0
   for f in "$OPS_DIR"/*.md; do
     [[ -e "$f" ]] || continue

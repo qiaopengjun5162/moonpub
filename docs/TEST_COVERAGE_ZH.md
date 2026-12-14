@@ -171,14 +171,24 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 ### 怎么跑
 
 ```bash
-./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（默认）
+./scripts/mutants.sh                     # 只测相对 origin/main 改动的行（默认，差量按 merge-base 取）
 ./scripts/mutants.sh --module cover      # 只测一个模块
 ./scripts/mutants.sh --lib --module cover    # 快速档：只跑单元测试（测试阶段快 7 倍）
 ./scripts/mutants.sh --list --module theme   # 只列变异体，不跑
 ./scripts/mutants.sh --all               # 全量（约 4200 个变异体，100 小时以上）
+./scripts/mutants.sh --selftest          # 只验判读逻辑本身会红（不跑 cargo-mutants，秒级）
 ```
 
-退出码：`0` 全被抓住 / `1` 有存活（要看） / `2` 用法错 / `3` 工具版本不符 / `4` 没有可测改动 / `5` 工具自身失败。
+退出码：`0` 全被抓住 / `1` 有存活（要看） / `2` 用法错 / `3` 工具版本不符 / `4` 没有可测改动 / `5` 工具自身失败 / `6` 跑不完整（结论数 < 计划数，或 `outcomes.json` 缺失）。
+
+### 差量档的范围是「两个提交之间」，所以它有时效
+
+`--in-diff` 测的不是「我关心的行」，而是**基点与 HEAD 之间的差量**。两件事由此推出：
+
+- **基点取 merge-base，不取两点差。** `origin/main` 会被并行会话推进，而 `git diff origin/main HEAD` 在分支落后时会把**别人改动的反向**算成我的改动（实测：180 个改动块、src `+168/-3702`、`--list` 列出 32 个不属于本分支的变异体并以 0 退出）。脚本现在先 `git merge-base "$BASE" HEAD` 再算差量，并在 `$BASE` 不是祖先时打一行提示；祖先成立时两者相等，行为不变。
+- **合并之后旧范围归零。** squash 合并把改动送进 main、把提交留在图外，于是「相对 main 的差量」为空，脚本诚实报 exit 4。要补跑上一次的范围，得**连基线一起重现**：`git checkout <那次的 squash 提交> && ./scripts/mutants.sh --base <它的父提交>`。
+
+所以挂「以后补跑 diff 档」这件事时，必须同时记下当时的 `--list` 输出或两个 SHA，否则范围无法复原。契约类代码想问的是「这个模块现在有没有人守」，那用 `--module <name>`，不要依赖差量档。另有一条已知错位本脚本不解决：差量来自提交、cargo-mutants 匹配的却是**工作树**文件，所以「树上有未提交的 src 改动且差量非空」仍会报 `Diff content doesn't match source file`（rc=5，会红，不是静默）。
 
 ### 为什么不做成全量门禁（实测成本）
 
@@ -197,6 +207,15 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 - **季度**：`--all` 做大盘点——那是天级投入，别随手按。
 
 单片上限是刻意的取舍：一周改动超过 40 个变异体时，那一周只覆盖其中一片，其余几片不会补跑。要让任务时长可预测，只能这样；不设上限的定时任务迟早超时。
+
+### 进 `just check` 的是判读逻辑，不是变异轮
+
+`./scripts/mutants.sh --selftest` 已进 `just fast` / `just check` / CI test job（登记在 `gates.toml` 的 `mutants-selftest`）。它用合成 `mutants.out/` 残留证明「被打断的一轮会被判红（exit 6）」而不是被报成「全部被抓住」——这是 2026-12-14 修过的一个真实假绿，当时只在一份真残留加几份手工目录上验过，结论只存在于终端输出里，之后没人能重放。
+
+两道不要混为一谈的边界：
+
+- 自测证明的是**判读**，不是「这一轮真跑了变异」。cargo-mutants 自身、`--in-diff` 选行对不对、`exclude_re` 是否与代码同步，都不在这 9 个场景里。
+- 「9/9 全绿」不说明自测在测东西。它的充分性靠 7 个受控变异逐个改坏 `verdict_from` 的单条核对，看**哪个场景红**（分布而非红本身）；完整表与取舍见 [ENGINEERING_LESSONS_ZH.md](ENGINEERING_LESSONS_ZH.md) 的「自测『9/9 全绿』不说明它在测东西」。
 
 ### 存活了怎么办
 
@@ -230,6 +249,9 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 ./scripts/coverage.sh              # 跑测试 + 逐文件报告 + 卡门槛
 ./scripts/coverage.sh --report     # 复用上次结果，不重跑
 ./scripts/coverage.sh --html       # 额外产出 target/llvm-cov/html/index.html
+./scripts/mutants.sh --selftest    # 变异判读逻辑自测（不需要 cargo-mutants，不跑变异）
+/bin/bash ./scripts/mutants.sh --selftest    # 同一件事在 macOS 系统 bash 3.2 上再跑一遍
+cargo nextest run --all-features --test shell_portability   # 脚本可移植性守卫（字节扫描 + bash -n）
 ```
 
 **CI 实测（Ubuntu，run `45099112559`，2026-11-23）**：行覆盖 `84.95%`（26639 行，未覆盖 4010），`Coverage floor OK (lines >= 78%)`；本机 macOS 清掉旧插桩产物后行覆盖同为 `84.95%`（未覆盖 4008）。未覆盖行差 2 行，来自 `cfg(target_os)` 覆盖差异；门禁的 78% 因此有约 7 点余量。

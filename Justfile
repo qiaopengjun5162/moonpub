@@ -44,18 +44,25 @@ clean:
 xhs-evidence-selftest:
     ./scripts/xhs-evidence.sh selftest
 
+# 变异测试判读逻辑的自测（合成 mutants.out 残留，不需要 cargo-mutants、不跑任何变异）
+# 它证明的是「被打断的一轮会被判红」而不是被报成「全部被抓住」；真正的变异轮
+# 本身太慢（实测每个约 100 秒），绝不能进这条链，进链的只是它的判读。
+mutants-selftest:
+    ./scripts/mutants.sh --selftest
+
 # 安装到本地
 install:
     cargo install --path . --quiet
 
 # 快速验收：改完 src 想立刻知道有没有搞坏，跑这条。
 # 唯一刻意跳过的是 deny——它只查 Cargo.lock 的依赖漏洞/许可证，改 src 永远不影响结论，
-# 留在全量档即可。其余 9 道全跑，含 test/invariants/clean，快速档不会退化成「只查格式就报绿」。
-# fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions
+# 留在全量档即可。除 deny 外其余全跑（这里不写「几道」：成员数写在注释里就一定会过期，
+# 真实成员由 check-gates 对账 Justfile 与 gates.toml）；含 test 与 invariants，
+# 快速档不会退化成「只查格式就报绿」。fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
+fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions
+check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:

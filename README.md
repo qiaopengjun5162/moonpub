@@ -736,6 +736,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub cards` | Split an article into Xiaohongshu-style vertical cards + publish copy; `--png` screenshots them at 1080x1440 with the local Chrome |
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package locally from a photo archive or from `cards --png` output (`--cards`); jpeg/png/webp → jpg, date/tag guards, `--allow-terms` for context-dependent words, no login |
+| `moonpub channels-package` | Build an offline WeChat Channels upload package from an existing video via ffprobe (spec + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
@@ -745,6 +746,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | --- | --- |
 | `moonpub login` | One-time WeChat backend login by QR scan |
 | `moonpub wechat-health` | Check whether the saved browser session is reusable |
+| `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |

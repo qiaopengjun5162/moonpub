@@ -295,6 +295,12 @@ fn progress_summary_never_hardcodes_live_facts() {
 /// 数字从文档里解析、真值从红线文件里数，两边都不硬编码：新增/删除一条红线、
 /// 新开一节、或只改了其中一份，这里就红。索引存在的意义是「我知道还有几节没看」，
 /// 一旦数字是抄的，它就退化成一个会误导人的装饰。
+///
+/// 它同时收编了 `origin/main` 上 #390 落的 `agents_redline_numbers_match_source_doc`：
+/// 那条不比数字，而是钉住 `AGENTS.md` 里两个**精确短语**。两种口径互相补位——
+/// 按解析比对管的是「节名 / 逐节条数 / 副本」，但措辞一改就解析不到而整段静默失效；
+/// 精确短语正好补这个洞。合成一条而不是并存两条，因为它们钉的是同一份账，
+/// 两份迟早分叉（见本仓 `AGENTS.md`「唯一真源」那条）。
 #[test]
 fn agents_boundary_index_matches_the_boundaries_file() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -319,6 +325,11 @@ fn agents_boundary_index_matches_the_boundaries_file() {
     let bytes = fs::metadata(root.join(rel))
         .expect("boundaries file must be measurable")
         .len();
+
+    // 塌成 0 的自检：解析条件漂了、真值算成很小的数时，不能让守卫变成「两边都空所
+    // 以一致」的恒真。下界取自实测口径（红线文件量级 10 万字节 / 170 条）。
+    assert!(total > 100, "红线条数解析异常，数出 {total} 条");
+    assert!(bytes > 50_000, "红线文档字节数解析异常，数出 {bytes} 字节");
 
     // 索引只在 `## 架构边界` 那一节里，别处的「（N 条）」不算。
     let index = agents
@@ -429,6 +440,19 @@ fn agents_boundary_index_matches_the_boundaries_file() {
     if claimed_bytes != bytes as usize {
         drift.push(format!(
             "索引写 {claimed_bytes} 字节，`wc -c` 实测 {bytes} 字节"
+        ));
+    }
+
+    // 精确短语兼顾：上面的表头行是按 ` 条、` 切词解析的，措辞一改就整段解析不到；
+    // 这两句直接要求两个固定说法真的存在于 AGENTS.md。
+    if !agents.contains(&format!("共 {total} 条、{bytes} 字节")) {
+        drift.push(format!(
+            "AGENTS.md 里没有「共 {total} 条、{bytes} 字节」这个短语"
+        ));
+    }
+    if !agents.contains(&format!("共 {total} 条、按模块分节")) {
+        drift.push(format!(
+            "AGENTS.md 里没有「共 {total} 条、按模块分节」这个短语（`## 文档同步点` 里那句）"
         ));
     }
 

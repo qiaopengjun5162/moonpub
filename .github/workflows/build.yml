@@ -73,6 +73,12 @@ jobs:
       - name: XHS evidence checker selftest
         run: ./scripts/xhs-evidence.sh --selftest
 
+      # 同理：这里不跑变异测试（要装 cargo-mutants 且每个变异体约 100 秒），只用合成
+      # mutants.out 残留证明「被打断的一轮」不会被判成通过。真正的变异轮在 mutants.yml
+      # 的每周定时任务里跑。
+      - name: Mutation verdict selftest
+        run: ./scripts/mutants.sh --selftest
+
       - name: Lint commit messages
         run: ./scripts/check-commits.sh
 
