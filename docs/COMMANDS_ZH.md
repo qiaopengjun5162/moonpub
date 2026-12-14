@@ -245,6 +245,8 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
 moonpub login [--temporary-profile]   一次性扫码登录微信后台
 moonpub wechat-health [--headed] [--temporary-profile]
                                       检查已保存的浏览器会话是否可复用
+moonpub channels-doctor [--headed] [--temporary-profile]
+                                      只读检查视频号登录态，绝不上传或发布
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -621,6 +623,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub layout-recipes --json` → `command`、`schema_version: "layout-recipes/v1"`、`guide`、`theme_groups[]`、`theme_spotlights[]`、`recipes[]`；配方含 `id`、`title`、`best_for`、`themes[]`、`blocks[]`
 - `moonpub --json layout-audit <html>` → `command`、`schema_version: "layout-audit/v1"`、`html_path`、`passed`、`errors[]`、`warnings[]`、`next_step`
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`
+- `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`

@@ -236,6 +236,14 @@ YouTube 的接口事实（2026-12-13 查官方文档，写进实现时仍需逐�
 - 2026-11-02 起，未验证 API 项目上传的视频不再强制 private；配额成本此前已从约 1600 单位降到约 100（<https://developers.google.com/youtube/data/revision_history>）。
 - 用户侧前置：Google Cloud 建项目、启用 API v3、配 OAuth 同意屏幕、拿 client id/secret——这一步 Agent 不能代劳，属于人类守判断的环节。
 
+视频号只读诊断（2026-12-14 落地，`moonpub channels-doctor`）：
+
+- **2026-12-14 复核**：视频号仍无面向普通开发者的对外发布 API。开放能力目录只有直播 / 橱窗 / 留资 / 罗盘等运营能力，没有"发布视频/动态"的写接口；网页端定时发布需实名 + 近 30 天 3 条原创，企业服务商通道不自助。上表视频号行的可达性判断不变，仍为 `Reachability::PackageOnly`。
+- **只读不豁免**：《微信视频号运营规范》4.3 禁止使用外挂 / 插件等受限方式接入；市面"批量发视频号"工具均走浏览器自动化，**"只读"不自动豁免**——是否构成受限接入需微信书面许可。因此 `channels-doctor` 只诊断"平台今天还让不让发、登录态是否可用"，不上传、不发布、不重放任何私有接口。
+- **登录态是短生命周期的人工资源**：官方口径 4 小时需有操作、最多 24 小时（第三方实测约 12 小时）。诊断停在登录页就提示本人扫码，不自动登录 / 刷新 / 重试续期；不把 cookie / 二维码 / storage state 写进报告、日志或截图。
+- **判定判据（纯函数 `src/channels.rs::classify_login_state`）**：URL 路径进入 `/platform/` 且只读看到平台壳菜单（内容管理 / 数据中心 等）才算 `ready`；否则一律 `needs_login`。误报 needs_login 只是多扫一次码，误报 ready 会让人以为能发却发不出去，代价不对称。报告里的 URL 先去掉 query（防 code / token 泄漏），判据函数再归一一次 path，双保险。
+- **本期边界**：只做只读诊断；"已有 mp4 → 发布"与"文章 → 视频"（架构文档列为第二期）都还没做，图文动态与视频两种内容形态留待后续按 `PackageOnly` 分批收编。
+
 ## 六、收编顺序（每步单独可验证，任何一步停下系统都可用）
 
 1. **立回执契约**（已完成 2026-12-14，形状与草案有两处出入）：`Execution` / `PublishReceipt` / `Skipped` 进 `src/receipt.rs`。⚠ **`Risk` 不在这一步搬**——它已在 `src/bili/mod.rs` 用着，而 `invariants.toml` id=48 的三条守卫符号钉在 `src/bili/mod.rs::` 路径上；抬它得连 `PublishCapability` 一起做，即本节步骤 2。⚠ 草案说「先只让 xhs 的 `PublishReceipt` 别名过去」也做不到：xhs 那张是「一篇笔记」粒度（`note` / `screenshot` / `url_after: String`），中立类型是「一次平台发布动作」粒度，做类型别名必然改 xhs 的 JSON。实际做法是 `xhs::PublishReceipt::neutral()` 做**转换**，并把原本散在三处的裸 `published` 判断（台账入账、`report.passed`/`mode`、终端状态行）改成只认 `Execution::Published`。验证：全量 nextest 绿；「字节级不变」不再靠人眼看，由 `src/xhs.rs::xhs_receipt_wire_shape_is_never_renamed_by_the_contract` 钉住完整 JSON 字面量（登记于 `invariants.toml` id=57）。

@@ -12,10 +12,11 @@ use chromiumoxide::Page;
 
 use crate::cdp::{
     BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
-    login_wait_secs, open_browser, readline, retry_click, run, save_session_and_report,
-    setup_editor, setup_editor_for_draft, setup_editor_for_title, shot, sleep_ms, wait_enter,
-    wait_url, with_retained_resource,
+    login_wait_secs, open_browser, probe_channels_health, readline, retry_click, run,
+    save_session_and_report, setup_editor, setup_editor_for_draft, setup_editor_for_title, shot,
+    sleep_ms, wait_enter, wait_url, with_retained_resource,
 };
+use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
     step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang, step_yulan,
@@ -202,6 +203,30 @@ pub fn health(headed: bool, temporary_profile: bool, json: bool) -> Result<Strin
             Ok(wechat_health_json(&report))
         } else {
             Ok(wechat_health_text(&report))
+        }
+    })
+}
+
+/// 视频号只读诊断。只读 URL 路径与平台壳菜单，不填、不点、不发、不重放私有接口。
+/// 无头模式下不替用户扫码——检测登录页就软停并给出 `channels-doctor --headed` 下一步。
+pub fn channels_health(
+    headed: bool,
+    temporary_profile: bool,
+    json: bool,
+) -> Result<String, String> {
+    run(async move {
+        let mode = browser_profile_mode(temporary_profile);
+        let profile_mode = if temporary_profile {
+            "temporary"
+        } else {
+            "persistent"
+        };
+        let (current_url, menus_seen) = probe_channels_health(headed, &mode).await?;
+        let report = ChannelsHealthReport::from_observation(profile_mode, current_url, menus_seen);
+        if json {
+            Ok(channels_health_json(&report))
+        } else {
+            Ok(channels_health_text(&report))
         }
     })
 }

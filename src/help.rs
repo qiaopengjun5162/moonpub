@@ -394,6 +394,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &["Run this before configure or a backend preview-send."],
     },
     CommandSpec {
+        name: "channels-doctor",
+        group: Group::Publish,
+        usage: "channels-doctor [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels diagnostics; never uploads or publishes",
+        notes: &[
+            "Opens channels.weixin.qq.com in an isolated profile; detects login state from URL path and shell menus only.",
+            "Reads no cookie, fills no field, clicks no button, replays no private API. Stops at the QR login page.",
+            "Uploading and publishing stay manual on the official page; video accounts have no public write API.",
+            "Use --headed once to scan the QR code in the visible browser.",
+        ],
+    },
+    CommandSpec {
         name: "push",
         group: Group::Publish,
         usage: "push <article.md> [--render] [--temporary-profile]",
@@ -1081,13 +1093,13 @@ mod tests {
         // Kept as a soft ceiling, not an exact count: adding a real command
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
-        // `xhs-keywords` (2026-12-13) pushed it to 82, so it is 83 now — three
-        // lines past a strict 80-row terminal. The guard is
-        // here to catch accidental duplication or runaway prose, not to freeze
-        // the command set; bump it again only for a real command, and say
-        // which one.
+        // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
+        // (2026-12-14) to 84 — four lines past a strict 80-row terminal. The
+        // guard is here to catch accidental duplication or runaway prose, not
+        // to freeze the command set; bump it again only for a real command,
+        // and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 83, "overview grew to {lines} lines");
+        assert!(lines <= 84, "overview grew to {lines} lines");
     }
 
     #[test]
