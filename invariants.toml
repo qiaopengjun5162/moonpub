@@ -652,3 +652,15 @@ id = 60
 kind = "auto"
 title = "脚本里紧贴全角标点的变量必须写 ${var}，否则 /bin/bash 3.2 会在报错行先崩"
 why = "2026-12-14 给 `mutants.sh` 写 --selftest 时用 stripped PATH 撞出来的：本仓每个脚本的 shebang 都是 `#!/usr/bin/env bash`，在没装 Homebrew bash 的 macOS 上就是系统自带的 /bin/bash 3.2.57，而它把双引号里 `$name` 紧跟的多字节首字节算进变量名。三条实测：`/bin/bash -c 'set -u; n=x; echo \"$n：\"'` 报 unbound variable 退出 127；同写法加括号正常；bash 5.3.20 两种都正常；`$1：`（数字位置参数）不受影响，所以扫描只针对字母/下划线开头的名字。真正严重点的是命中的位置：全仓 20 处（按出现次数算，涉及 17 行 / 4 个脚本，`git ls-tree origin/main` 重算）有 17 处在 FAIL 或报错文案上，门禁恰好在「要解释自己为什么红」的那一行先崩，把设计好的 exit 5/6 换成无人能读的 127。守卫是字节级扫描（不看 locale、不跟踪引号状态，单引号里的 `$n：` 会被过近似误报），注释行跳过；另外两条自检分别钉「模式能分辨对错」与「扫描器真的读到了树」（文件数与总行数下界），防的是扫描条件漂成恒真。边界：只覆盖「变量紧贴非 ASCII」这一种 3.2 陷阱，`local -n` / 关联数组 / `&>` 都能绕过它；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——3.2 的真实覆盖只有 macOS 本地。本轮修复覆盖 `scripts/` 下 4 个脚本的存量 20 处（`evidence.sh` 6 / `release-pr-check.sh` 10 / `mutants.sh` 3 / `journal.sh` 1）；`.githooks/` 实测零命中，扫描器仍把它列入范围是因为钩子同样只在失败时说话。"
+
+[[invariant]]
+also = [
+  "src/image_frame.rs::dims_ok_keeps_the_three_contracts_distinct",
+  "src/xhs_package.rs::fit_spec_interpolates_the_frame_instead_of_a_second_copy",
+]
+gate = "test"
+guard = "src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build"
+id = 61
+kind = "auto"
+title = "画框重编码只有一份判据，抽层不许改变对外字节"
+why = "2026-12-14 落地多平台路线 B 的第一步：`transcode` / `dims_ok` / `parse_hex` 从 `src/xhs_package.rs` 抽到 `src/image_frame.rs`（与 `media_meta` 同层的 LEAVES 底座）。新平台（抖音图文合规包那类）过来时只有两个坏选择——抄一份重编码（两份阈值迟早各自漂移），或让新平台 `use crate::xhs_package`（把平台耦合塞进别人的发布链）。抽层的验收口径因此不是「diff 为零」而是「产物逐字节不变」，而只有 hash 守得住这句：把 quality 从 88 改成 90、把 Lanczos3 改成 Triangle，`(1080, 1440)` 照样成立，用户已经发到平台上的图却悄悄变了。七枚期望值全部取自 `origin/main` 上一次性探针的实测输出（探针同时断言参数化副本与当时的私有 `transcode` 六组全等，用完即删），不是在新代码上现算的——后者只能防未来，证不了搬这一刀没改变行为。边界：成本是实测的（同批串行 debug 构建：六个组合按小画框合计 23.85 秒、按生产画框合计 165.66 秒，本测试单跑 60.04 秒；输入同为 1150x900 时小画框下 `keep` 只 0.69 秒而 `fill` 要 12.46 秒，所以「画框小就便宜」是错的，省下的是「不按生产画框编码那三枚」），而 `scripts/mutants.sh` 会为落在改动行上的每个变异体重跑它，所以六枚用小画框（240x320）钉「算法没变」，只留 `big`/`fill` 一枚按生产画框 + 生产质量钉「对外产物没变」；它钉不住「生产画框下三条路径全都正确」，那一半靠 `transcode_png_to_jpeg_strips_metadata_and_fits_frame` 的尺寸/格式/EXIF 行为断言。`fit_spec` 的文案改从 `FRAME.label()` 拼，是为了消掉同一个尺寸的第二份手抄；那条守卫只保证措辞逐字不变，尺寸真值仍以 `FRAME` 为准。"

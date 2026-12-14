@@ -18,6 +18,7 @@ pub mod health;
 pub mod help;
 mod http_client;
 mod image_dedup;
+mod image_frame;
 pub mod init;
 pub mod intake;
 pub mod intake_video;
