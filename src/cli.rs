@@ -395,6 +395,9 @@ pub enum Command {
         /// Without it the gate is advisory: the report always exits 0 so
         /// plugins can read `passed` without treating a failed check as a crash.
         strict: bool,
+        /// Probe outbound links. Off by default because every other preflight
+        /// check is a local pure function; this one needs the network.
+        links: bool,
     },
     /// Sweep every article under `dir` through `preflight` and list drafts
     /// sitting in the WeChat draft box. Read-only: never renders or calls the API.
@@ -935,16 +938,22 @@ fn parse_command(
         "preflight" => {
             let (article, flags) = path_and_flags(rest, "preflight <article.md>")?;
             let mut strict = false;
+            let mut links = false;
             for flag in &flags {
                 match flag.as_str() {
                     "--strict" => strict = true,
+                    "--links" => links = true,
                     v if v.starts_with('-') => {
                         return Err(AppError::UnknownOption(v.to_owned()));
                     }
                     v => return Err(AppError::UnknownCommand(v.to_owned())),
                 }
             }
-            Command::Preflight { article, strict }
+            Command::Preflight {
+                article,
+                strict,
+                links,
+            }
         }
         // `health` 的目录是可选的（省略就走配置里的文章根），所以不能用
         // `path_and_flags`——它要求必须有一个位置参数。这里手写扫描，但
@@ -2369,6 +2378,7 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: false,
+                links: false,
             }
         );
         Ok(())
@@ -2683,6 +2693,7 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: true,
+                links: false,
             }
         );
         Ok(())
@@ -2705,8 +2716,54 @@ mod tests {
             Command::Preflight {
                 article: PathBuf::from("demo.md"),
                 strict: true,
+                links: false,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_preflight_links_flag() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "preflight".to_owned(),
+            "demo.md".to_owned(),
+            "--links".to_owned(),
+        ])?;
+
+        assert_eq!(
+            options.command,
+            Command::Preflight {
+                article: PathBuf::from("demo.md"),
+                strict: false,
+                links: true,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_links_and_strict_are_order_independent() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // #168/#171 之后的口径：flag 前置与后置必须得到同一个命令，否则「换个顺序
+        // 产物就不一样」只能靠人肉发现。
+        let before = Options::parse([
+            "preflight".to_owned(),
+            "--links".to_owned(),
+            "--strict".to_owned(),
+            "demo.md".to_owned(),
+        ])?;
+        let after = Options::parse([
+            "preflight".to_owned(),
+            "demo.md".to_owned(),
+            "--strict".to_owned(),
+            "--links".to_owned(),
+        ])?;
+
+        assert_eq!(before.command, after.command);
+        let Command::Preflight { links, strict, .. } = before.command else {
+            panic!("expected Preflight");
+        };
+        assert!(links && strict);
         Ok(())
     }
 
@@ -4572,11 +4629,17 @@ mod tests {
             "--strict".to_owned(),
             "Articles/ready/demo.md".to_owned(),
         ])?;
-        let Command::Preflight { article, strict } = options.command else {
+        let Command::Preflight {
+            article,
+            strict,
+            links,
+        } = options.command
+        else {
             panic!("expected Preflight");
         };
         assert_eq!(article, PathBuf::from("Articles/ready/demo.md"));
         assert!(strict);
+        assert!(!links, "--strict 不该顺手把联网探测打开");
         Ok(())
     }
 

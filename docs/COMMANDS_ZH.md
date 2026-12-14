@@ -94,7 +94,7 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       生成 <slug>.html 和 <slug>.draft.json
 moonpub check <article.md>            检查文章包 md / html / draft.json 三件套
-moonpub preflight <article.md> [--strict]
+moonpub preflight <article.md> [--strict] [--links]
                                       发布前本地只读质量门：三件套 + 排版审计 + 下一步
 moonpub health [<目录>] [--strict]    一次巡检全部文章；列出「推过但没记发表」的草稿
 moonpub layout-audit <html>           检查微信 HTML 的编辑器兼容风险
@@ -179,7 +179,8 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   `theme:` 与 `[wechat].theme` 一样校验。拼错（如 `blu-print`）在 `render` 和
   `check --json` 上都会报 `invalid_theme_name`，**不会静默降级成 `default`**；
   `check --json` 也不会对无效主题谎报 `publishable: true`。
-- `preflight` 不触发微信 API、不打开 Chrome。它检查 Markdown / HTML /
+- `preflight` 不触发微信 API、不打开 Chrome，不加 `--links` 时**一个出站请求都不发**。
+  它检查 Markdown / HTML /
   `draft.json` 三件套，HTML 存在时跑排版审计，并拿 HTML 对照 `<slug>.render.json`
   记录（`render` 写出：Markdown 的 blake3、HTML 的 blake3、以及写它的 moonpub
   版本），缺 `.media_id` 只算警告（只代表还没推到微信草稿），最后返回下一步安全命令。
@@ -189,6 +190,15 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
   招聘歧视和平台诱导用语，跳过 frontmatter、围栏代码块、行内代码、链接目标和
   HTML 注释。它**只警告不拦**——序数「第一步」和代码注释都不是违规，把文案风险
   做成硬门禁只会让真问题被噪音淹掉。
+- `preflight --links` 会额外探一遍渲染后 HTML 里的 `http(s)` 外链。每条链接先发
+  `HEAD`，只在服务器拒绝这个方法（`400 / 405 / 501`）时才回退 `GET`；`404` 是明确
+  答复而不是误解，不再重试。结果分成 `ok` / `dead(code)` / `timeout` / `unreachable` /
+  `excluded` 五档，而不是塌成一个布尔——「服务器说 404」和「我这边连不上」的处置动作
+  完全不同。`x.com`、`twitter.com`、`t.co` 和回环地址直接跳过且不访问：前三家对脚本请求必然返回
+  JS 挑战页，探它们等于批量造伪死链。单篇最多探 50 条，被跳过的条数会写进报告，
+  否则长文会把 `preflight` 变成一个跑不完的命令。这一格**只警告不拦**——可达性受对端
+  限流和本机出口影响，误报率不可能为零，一个喊狼来的门禁会被整体忽略。结论按文档
+  顺序输出，报告能直接对上文章。
 - `preflight` 默认**即使 `passed` 为 false 也返回退出码 0**：报告是「建议性」的，
   插件和 Agent 必须自己读 `passed`。加 `--strict` 才变成进程级门禁，供脚本 / CI
   串联（`moonpub preflight a.md --strict && moonpub push a.md`）：任一项 fail 就非零

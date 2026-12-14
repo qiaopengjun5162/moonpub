@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 自建 HTTP 夹具的「绿」可以是假的：继承的 `O_NONBLOCK` 与被短路的探测分支
+
+**现象：** 给 `preflight --links`（`src/linkcheck.rs`）写本地 HTTP 夹具时，`head_rejected_falls_back_to_get` 报 `fixture: Resource temporarily unavailable (os error 35)` 失败，而同一份夹具在其它测试里全绿。同时还有更安静的一件事：`capped_links_are_reported_not_dropped` 断言「只探 2 条、其余报为跳过」并 `assert!(report.problems().is_empty())`，**实际一个请求都没发出去**——它绿着，但什么都没测。
+
+**根因：** 三层，都不在业务代码里。① **macOS/BSD 上 `accept()` 返回的 socket 继承 listener 的 `O_NONBLOCK`**（Linux 不继承），于是 `set_read_timeout` 被忽略、首次 `read` 直接返回 `EAGAIN`；测试是否通过取决于「客户端字节到得够不够快」，是 flaky by construction。② **策略写进了机制层**：`is_excluded` 在 `probe_url` 内部判定，而本地夹具必然监听 `127.0.0.1`，每条链接都被短路成 `Excluded`——HEAD/GET 回退、超时分类这些探测分支**从来没被执行过**。③ 单线程 `accept` 循环：`HttpReply::hang()` 要在服务端 sleep 制造读超时，会把后面的连接全堵住（把 `404` 误判成 `timeout`），而且被串行化的完成顺序等于到达顺序，「按文档顺序输出」的测试彻底失去判别力。
+
+**修复：** ① accept 出的连接显式 `stream.set_nonblocking(false)`；② 「谁不探」上移到 `check_links`（先按排除表分区，再对可探集合按 `max_links` 截断），`probe_url` 只管「怎么探」，并把回环排除做成 `LinkCheckOptions.exclude_loopback` 开关（生产默认 `true`，测试传 `false`）；③ 每连接一个 `thread::spawn`。夹具从 `linkcheck::tests` 上提到 `src/lib.rs::test_helpers::HttpFixture` 共用，避免下一个需要打网络的测试再抄一份简化版（抄一份就会把这三个坑重踩一遍）。
+
+**防复发：** 夹具的断言必须包含「请求真的发出去了」：`assert_eq!(fixture.hits().len(), 2, "cap 必须真的只发 2 次；这里为空意味着整个探测被悄悄短路了")`，反向也要：`assert!(fixture.hits().is_empty(), "排除必须是「不发请求」，而不是发了再说跳过")`。**只看报告结构的断言对「发了但结果被丢」和「根本没发」两种漏网都是盲的**。报告里的计数也一样：`N link(s) probed` 必须是 `findings.len() - excluded`，否则同一行会自相矛盾（「3 条已探 …… 1 条未访问」），而这一行是唯一会被用户读到的东西。契约已写进 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的「外链可达性探测（linkcheck）」节，零出站与 warn-only 两条守卫登记 `invariants.toml`（id=58/59）。登记表本身还有一条：手工解 `invariants.toml` 的合并冲突时，**只有 `check-invariants` 会红**——`taplo fmt --check` 不查重复键，漏掉一个 `[[invariant]]` 头得到的仍是「格式正确但解析失败」的文件（本轮报 `duplicate key \`also\` in table \`invariant\``）。所以变基后必须真跑一次`check-invariants`，不能拿`taplo`绿当结论；上游若已把某个 id 用掉，本分支两条下移时要同步改完所有引用（`ARCHITECTURE_BOUNDARIES_ZH` / 本文件 / `PROGRESS` / 提交信息）。
+
+**证据：** 变异对照三次全部「只有目标红」：把 `"warn"` 改成 `"fail"` 只红 `link_checks_warn_but_never_fail_the_gate`；把 `if options.check_links` 改成 `if true` 只红 `preflight_without_links_stays_offline`；把 `exclude_loopback: true` 改成 `false` 红 3 条（含 preflight 层）；把 probed 计数改回 `findings.len()` 只红 `preflight_links_check_needs_the_flag_and_never_blocks`。修 ① 前该失败在本机可稳定复现；修后 `silence_becomes_timeout_not_unreachable` 靠 `hang()` + 700ms 读超时稳定得到 `Timeout` 而不是 `Unreachable`。本批次测试数量与行覆盖见 `PROGRESS.md` 的 2026-12-14 条目（`./scripts/coverage.sh` 实测）。
+
 ### 恢复登录态时把瞬时 `/login` 判成「未登录」：等状态，不等域名
 
 **现象：** 2026-12-13 真实账号上，`moonpub xhs-publish /tmp --probe` 与新加的 `moonpub xhs-analyze` 都报「小红书登录态不可用」，而 `~/.config/moonpub/xhs-session.json` 里的 16 条 cookie 明明没过期（`web_session` 有效到 2027）。用户视角是「昨天还能发，今天什么都没改就说我没登录」——照提示重新扫码，扫完还是同一份 cookie，等于白扫。

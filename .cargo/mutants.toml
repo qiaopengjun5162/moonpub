@@ -236,6 +236,18 @@ exclude_re = [
   # `if content_end > content_start` 放宽成 `>=` 只多进一个空内容分支：inner 是空串，
   # normalize / strip 后仍空，is_good_title 不收空标题 → 输出不变。
   "scrape.rs:871:28: replace > with >= in extract_from_html",
+
+  # extract_http_links 的前进量 `cursor = value_start + rel_end + 1`（`+ 1` 是跳过收尾
+  # 引号）。改成 `- 1` 或 `* 1` 只是把下一次搜索的起点挪到收尾引号那一格或它前一格，
+  # 而模式 `href=<引号>` 不可能从那里起匹配：引号位上的字符是引号不是 `h`，前一格要
+  # 匹配则要求引号位上是 `r`；值本身也容不下这个模式（它在第一个引号处就结束）。所以
+  # 三种写法找到的下一条完全相同，且游标仍单调前进（不会退回已扫过的区间死循环）。
+  # 前提由 `linkcheck::tests::adjacent_attributes_do_not_reuse_the_closing_quote` 钉住：
+  # 紧贴属性（`href="a"href="b"`）各取一次、不重复也不漏。
+  # 只排 169:44：同一行的 `value_start + rel_end`（169:34）改成减法 / 乘法会真的截断
+  # 下一个属性，两个变异体都被测抓住了。
+  "linkcheck.rs:169:44: replace [+] with [-] in extract_http_links",
+  "linkcheck.rs:169:44: replace [+] with [*] in extract_http_links",
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
