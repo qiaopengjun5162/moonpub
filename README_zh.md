@@ -709,6 +709,13 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub radar` | 存储并分析平台热点样本 |
 | `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频或发图文动态（默认预演） |
 | `moonpub xhs-keywords` | 读小红书搜索下拉词：从一个种子词出发读联想词；只读、不登录，默认开真实浏览器窗口，跑在一次性 Chrome profile 上；按句式给每个词打本地意图标签，判不出的留在 `unknown` |
+| `moonpub wiki import` | 把 IDE 的 repowiki 导出导入 `docs/wiki/`，变成可提交的 Markdown |
+
+`moonpub wiki import` 读 IDE 仓库 wiki 的 Markdown 那半（`.qoder/repowiki/zh/content`；
+它被 gitignore 是因为导出里带托管索引和一个会过期的 `last_commit_id`），按导出页
+逐篇写到 `docs/wiki/`。每篇都记下它引用的每个文件的 blake3 哈希，`file://` 链接会
+被改写成仓库相对链接，你写在 `<!-- wiki:end -->` 标记之后的内容下次导入不会被覆盖。
+`--from <dir>` / `--out <dir>` 换输入输出位置，`--dry-run` 只出报告不写盘。
 
 `moonpub bili` 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，
 而第三方 B 站 API 文档项目已在 2026-01 被下架。公开只读不需要任何凭证；

@@ -328,6 +328,8 @@ moonpub bili <search|popular|view|whoami|stat|submit|images> ...
                                       读取 B 站；只有 --execute 才真的投稿
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
                                       读小红书搜索下拉词；只读、不登录
+moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
+                                      把 IDE 的 repowiki 导出导入 docs/wiki
 ```
 
 xhs-keywords 行为说明：
@@ -514,6 +516,22 @@ bili 行为说明：
   上传失败会直接停，不会带着残缺图片去发动态。
 - `images` 成功只代表动态建出来了，不等于已发布。输出里的
   `https://t.bilibili.com/<id>` 是按返回的 id 拼的，**未在真实账号上验证过**。
+
+wiki import 行为说明：
+
+- 读 IDE 仓库 wiki 的 Markdown 那半（`<from>/zh/content`，默认 `.qoder/repowiki`），
+  按导出页逐篇写到 `<out>`（默认 `docs/wiki`）。只搬正文：导出里的托管索引和
+  `last_commit_id` 恰恰是最容易过期的部分，不导入。
+- 命令写下的内容全部夹在 `<!-- wiki:begin -->` 与 `<!-- wiki:end -->` 之间；
+  结束标记之后是人写的内容，每次重导入都原样保留。所以重复导入安全且幂等。
+- 每篇都记下它引用的每个文件的 blake3 哈希，以及已经不存在了的引用路径
+  （`missing_sources`）。过期与否按**内容**判，不按 mtime——新 clone 出来的
+  mtime 没有意义。
+- `](file://路径)` 会被改写成仓库相对链接，页面离开 IDE 也能用。引用了
+  `docs/*.md` 的页面会在报告里列为 `docs overlap`：那几篇最容易和手写文档分叉，
+  而手写文档才是真源。
+- 必须在仓库根目录跑：引用路径和相对链接都按当前工作目录解析。`--dry-run`
+  输出同一份报告但一个文件都不写。
 
 ## 集成与发布门禁
 

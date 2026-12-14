@@ -768,6 +768,16 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub radar` | Store and analyze platform trend samples |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video or post an image dynamic (dry-run by default) |
 | `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
+| `moonpub wiki import` | Import the IDE repowiki export into `docs/wiki/` as committable Markdown |
+
+`moonpub wiki import` reads the Markdown half of the IDE's repository wiki
+(`.qoder/repowiki/zh/content`, gitignored because the export carries a managed
+index and a `last_commit_id` that goes stale) and writes one page per export
+page under `docs/wiki/`. Every page records the blake3 hash of each file it
+cites, `file://` links are rewritten to repo-relative links, and anything you
+write after the `<!-- wiki:end -->` marker survives the next import. Pass
+`--from <dir>` / `--out <dir>` to move either side, `--dry-run` to print the
+report without writing.
 
 `moonpub bili` talks to bilibili's **web** endpoints, not the official open
 platform: the official submission API needs a company account, and a third-party

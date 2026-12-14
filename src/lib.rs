@@ -60,6 +60,7 @@ mod theme;
 mod timefmt;
 mod url_util;
 mod wechat;
+mod wiki;
 mod xhs;
 mod xhs_analyze;
 mod xhs_intent;

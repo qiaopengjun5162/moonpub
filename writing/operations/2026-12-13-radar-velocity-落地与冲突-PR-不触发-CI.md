@@ -192,7 +192,7 @@ git ls-remote origin 'refs/pull/<N>/*'
 
 上面五条逐条核过，现状如下：
 
-- **跳小时实测**：仍没做，这一轮也做不了（要真实网络加两小时墙钟）。已把复现命令与判据写进 `docs/TEST_COVERAGE_ZH.md` 的「无法自动验证的部分」，从「只在聊天记录里」变成「文档里有入口」。
+- **跳小时实测**：仍没做，这一轮也做不了（要真实网络加两小时墙钟）。已把复现命令与判据写进 `docs/TEST_COVERAGE_ZH.md` 的「无法自动验证的部分」，从「只在聊天记录里」变成「文档里有入口」。**（2026-12-13 后续已做，两组各跨 2 小时，见 `writing/operations/2026-12-13-radar-velocity-隔2小时复扫实测.md`；那条记录也写明「减速」仍需第三次快照。）**
 - **「已减速」不做**：确认是**已记录的设计边界**而不是遗漏——`src/radar/velocity.rs` 的模块文档、`docs/COMMANDS_ZH.md` 与 `docs/COMMANDS.md` 的 `radar velocity` 行为说明都写了「只做两点比较、不判减速」。
 - **48 小时时效做不到**：同样是已记录边界，中英两份 `COMMANDS` 都写了 `publishedTimeText` 只有月/年粒度。
 - **#355 的 lessons 缺口**：已补正——`docs/ENGINEERING_LESSONS_ZH.md` 那条改成脚本版命令并写明脚本把 `--module` 展开成 `--file`；顺带纠正了旧条目「以 0 退出」的错误（实测自身 exit=1，危险的是接管道后 `wc -l` 拿到 0 且管道退出码为 0）。

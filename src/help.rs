@@ -547,6 +547,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "wiki",
+        group: Group::Import,
+        usage: "wiki import [--from <dir>] [--out <dir>] [--dry-run]",
+        summary: "Import the IDE repowiki export into docs/wiki",
+        notes: &[
+            "Reads <from>/zh/content (default .qoder/repowiki) and writes one Markdown page per export page under <out> (default docs/wiki).",
+            "Every page records the blake3 hash of each file it cites, so staleness is decidable without reading the prose.",
+            "file:// links are rewritten to repo-relative links; text after the wiki end marker is human-written and survives a re-import.",
+            "--dry-run prints the report without writing anything.",
+            "Run it from the repository root: cited paths are resolved against the working directory.",
+        ],
+    },
+    CommandSpec {
         name: "bili",
         group: Group::Import,
         usage: "bili <search|popular|view|whoami|stat|submit|images> ...",
