@@ -96,7 +96,7 @@ fn runbook_rows_point_at_evidence() {
     assert!(
         rows.len() >= 10,
         "只扫到 {} 行带「证据」表头的数据行，可疑 —— 检查 verified_section / \
-         evidence_table_rows 是否还能定位到 §1 的表格（现在应有 1.1–1.4 四张表）",
+         evidence_table_rows 是否还能定位到 §1 的表格（现在应有 1.1–1.5 五张表）",
         rows.len()
     );
 

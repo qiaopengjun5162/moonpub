@@ -41,7 +41,13 @@ pub enum ErrorCode {
     NoDraftJson,
     NoHtml,
     StaleRender,
+    /// 卡片文字超出 1080×1440 画布（浏览器实测）。与 `IoError` 分开：它是内容问题，
+    /// 下一步是改文章，不是查磁盘。
+    CardOverflow,
     AutomationFailed,
+    /// 本地构建环节（打包 / 切卡 / 照片成文）失败。与 `AutomationFailed` 分开：
+    /// 这些路径上根本没开浏览器，合在一起会把人支去查 Chrome。
+    BuildFailed,
     CookieSessionRequired,
     EvidenceMissing,
     ReleaseGateIncomplete,
@@ -78,7 +84,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -98,7 +104,9 @@ impl ErrorCode {
         Self::NoDraftJson,
         Self::NoHtml,
         Self::StaleRender,
+        Self::CardOverflow,
         Self::AutomationFailed,
+        Self::BuildFailed,
         Self::CookieSessionRequired,
         Self::EvidenceMissing,
         Self::ReleaseGateIncomplete,
@@ -135,7 +143,9 @@ impl ErrorCode {
             Self::NoDraftJson => "no_draft_json",
             Self::NoHtml => "no_html",
             Self::StaleRender => "stale_render",
+            Self::CardOverflow => "card_overflow",
             Self::AutomationFailed => "automation_failed",
+            Self::BuildFailed => "build_failed",
             Self::CookieSessionRequired => "cookie_session_required",
             Self::EvidenceMissing => "evidence_missing",
             Self::ReleaseGateIncomplete => "release_gate_incomplete",
@@ -175,7 +185,11 @@ impl ErrorCode {
             Self::NoDraftJson => "The article bundle has no <slug>.draft.json.",
             Self::NoHtml => "The article bundle has no <slug>.html.",
             Self::StaleRender => "The rendered HTML predates the Markdown or the current renderer.",
+            Self::CardOverflow => "Card text spills past the 1080x1440 canvas.",
             Self::AutomationFailed => "Browser automation did not complete.",
+            Self::BuildFailed => {
+                "A local build step failed; no browser was opened and nothing was uploaded."
+            }
             Self::CookieSessionRequired => "A fresh WeChat login cookie is required.",
             Self::EvidenceMissing => "Required release evidence files are missing.",
             Self::ReleaseGateIncomplete => "Release checks did not all pass.",
@@ -237,6 +251,10 @@ impl ErrorCode {
             // 再手动重跑一遍少一次往返。这条文案与 `--render` 的实现绑死——
             // 它必须真的在 draft 已存在时也重渲，否则照做等于白做。
             Self::StaleRender => "moonpub push <article.md> --render",
+            // 切段后从原地重跑：卡片是 `cards --png` 一次生成一张，没有「只重截第 N 张」。
+            Self::CardOverflow => "moonpub cards <article.md> --png",
+            // 具体下一步看 `classify()`：它拿得到是哪个 step 红的。这里给最常见的一条。
+            Self::BuildFailed => "moonpub cards <article.md> --png",
             Self::CookieSessionRequired => "moonpub login",
             Self::CookieAuthUnsupported => "moonpub doctor",
             Self::EvidenceMissing => "moonpub evidence-status",
@@ -257,6 +275,9 @@ impl ErrorCode {
             }
             Self::InvalidArticlePath | Self::NoDraftJson | Self::NoHtml | Self::StaleRender => {
                 "先确认文章路径与 render 产物存在、且产物比源新，再怀疑渲染逻辑。"
+            }
+            Self::CardOverflow => {
+                "先读报错里的 px：那是浏览器实测的溢出量，不是字符数估算；超 0 就是真裁字，先切段，别去调字号阶梯。"
             }
             Self::InvalidMediaId => {
                 "先确认 id 的来源：`moonpub push` 输出里的 `media_id:`、或 `moonpub list-drafts` 列出的才是草稿 AppMsgId；带字母的通常是素材/封面 id，不是草稿。"
@@ -284,6 +305,9 @@ impl ErrorCode {
             }
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
+            }
+            Self::BuildFailed => {
+                "先读消息里的路径与步骤名：这一类失败发生在开浏览器之前，查 Chrome 不会得到任何结果。"
             }
             Self::EvidenceMissing | Self::ReleaseGateIncomplete | Self::PreflightGateFailed => {
                 "先读门禁报告里失败的具体项，按 next_step 补证据/产物，不要跳过门禁。"
@@ -327,6 +351,12 @@ impl ErrorCode {
             Self::StaleRender => lesson("产物存在不等于产物是新的：`push` 一直在推上一版 HTML"),
             Self::CookieSessionRequired => lesson("持久 Chrome profile 被占用不是 token 失效"),
             Self::AutomationFailed => lesson("后台配置的 ✅ 必须读落库状态，不能信点击日志"),
+            Self::BuildFailed => {
+                lesson("本地构建失败借了 `browser automation failed`：报错文案把排障支去了 Chrome")
+            }
+            Self::CardOverflow => {
+                lesson("卡片排版模型按 0.62em 折算 CJK 字宽：386 字的一节它选 40px 说「装得下」")
+            }
             Self::EvidenceMissing | Self::ReleaseGateIncomplete => {
                 lesson("本地有真实凭据，测出来的是「本机能跑」，不是「CI 能跑」")
             }
@@ -356,7 +386,9 @@ impl ErrorCode {
     /// 这一层只看得到 `ErrorCode`，看不到成因，给专属码等于骗调用方去重试或改
     /// 配置。已知的不精确：`invalid_article_path` 同时承载「路径参数不是 .md」
     /// （用法错）与 frontmatter 的 date 写错（数据错），因为 `classify()` 有意
-    /// 不为后者单开一个码；两者都是「改输入、别重试」，处置方向一致。
+    /// 不为后者单开一个码；两者都是「改输入、别重试」，处置方向一致。同理
+    /// `build_failed`：`photo-article --group` 写错值也是用法错，但现在搭在 65 上
+    /// ——它至少把「开浏览器之前」这件事说对了，那才是本轮真正要修的方向。
     ///
     /// 借鉴 OpenCLI（Apache-2.0）`src/errors.ts` 的 `EXIT_CODES` 表；`75`
     /// （临时失败）与 `130`（被 Ctrl-C 打断）本项目没有能无歧义归类的失败，不启用。
@@ -374,6 +406,8 @@ impl ErrorCode {
             | Self::InvalidMediaId
             | Self::PhotoVisionInputInvalid
             | Self::ImagePrepFailed
+            | Self::CardOverflow
+            | Self::BuildFailed
             | Self::StaleRender => 65,
             Self::NoDraftJson | Self::NoHtml | Self::EvidenceMissing => 66,
             Self::CoverGalleryFailed => 69,
@@ -563,6 +597,13 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::StaleRender,
             "moonpub render <article.md>".to_owned(),
         ),
+        // 内容超长不是磁盘故障：挂 `io_error` 会把人送去 `moonpub doctor`，而那里什么
+        // 也查不出。这里确实要新增对外码：它换掉的是 `next_step` 与 `exit_code`
+        // （1 → 65），不只是「分得更细」。
+        AppError::CardOverflow { .. } => (
+            ErrorCode::CardOverflow,
+            "moonpub cards <article.md> --png".to_owned(),
+        ),
         // `.render.json` 坏了 = 产物状态不可验证，处理方式与 stale 完全一样：重渲。
         // 不新增 `ErrorCode`：那是给调用方机器读的对外协议，为一个内部产物记录
         // 加一个码会逼所有消费者跟着升级，收益只有「分得更细」。
@@ -573,6 +614,10 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::AutomationFailed { .. } => (
             ErrorCode::AutomationFailed,
             "moonpub wechat-health".to_owned(),
+        ),
+        AppError::BuildFailed { step, .. } => (
+            ErrorCode::BuildFailed,
+            build_failed_next_step(step).to_owned(),
         ),
         AppError::CookieSessionRequired { .. } => {
             (ErrorCode::CookieSessionRequired, "moonpub login".to_owned())
@@ -604,6 +649,19 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::YoutubeAuth { .. } => (ErrorCode::YoutubeAuth, "moonpub youtube auth".to_owned()),
     };
     (code, next_step)
+}
+
+/// 本地构建失败按失败的 step 给出下一步：`classify()` 看得到 step，
+/// `example_next_step()` 看不到，所以单独收在这里。
+fn build_failed_next_step(step: &str) -> &'static str {
+    match step {
+        "photo-article" => "moonpub photo-article <photo-dir> --dry-run",
+        "xhs-package" | "cards" => "moonpub cards <article.md> --png",
+        // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
+        // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
+        "xhs-publish" => "moonpub xhs-publish <package> --all",
+        _ => "moonpub help <command>",
+    }
 }
 
 #[cfg(test)]
@@ -854,6 +912,15 @@ mod tests {
                 reason: "the Markdown is newer than the rendered HTML".into(),
             }
             .into(),
+            AppError::CardOverflow {
+                details: "card 05 spills 313px past the canvas (text is cut off)".into(),
+            }
+            .into(),
+            AppError::BuildFailed {
+                step: "xhs-package",
+                message: "manifest 指向的卡片图不存在：a.cards/03.png".into(),
+            }
+            .into(),
             AppError::AutomationFailed {
                 message: "timeout".into(),
             }
@@ -995,6 +1062,55 @@ mod tests {
         // 分不清成因的必须留在通用码，不能乱给。
         assert_eq!(ErrorCode::PushFailed.exit_code(), 1);
         assert_eq!(ErrorCode::IoError.exit_code(), 1);
+    }
+
+    /// 「本地构建失败」不许借用浏览器的排障剧本。
+    ///
+    /// 2026-12-14 的原始症状就是这个：一个纯本地的台账拒绝，`first_check` 与
+    /// `next_step` 都让人去跑 `wechat-health`（查凭证 / IP 白名单 / 登录态），而
+    /// Chrome 从头到尾没启动。拆两个码不是为了粒度，是为了这两行不再指错方向；
+    /// 这条测试钉的就是「真的分开了」，不是「消息写得长」。
+    #[test]
+    fn a_local_build_failure_never_borrows_the_browser_playbook() {
+        let build = ErrorCode::BuildFailed;
+        let auto = ErrorCode::AutomationFailed;
+        assert_ne!(build.summary(), auto.summary());
+        assert_ne!(build.first_check(), auto.first_check());
+        assert_ne!(build.example_next_step(), auto.example_next_step());
+
+        for step in ["photo-article", "xhs-package", "xhs-publish", "brand-new"] {
+            let error: anyhow::Error = AppError::BuildFailed {
+                step,
+                message: "boom".into(),
+            }
+            .into();
+            let (code, next) = classify(&error, None);
+            assert_eq!(code.as_str(), "build_failed", "{step} 不该被归成别的码");
+            assert!(
+                !next.contains("wechat-health") && !next.contains("doctor"),
+                "{step} 的本地失败被支去查通道/配置：{next}"
+            );
+        }
+
+        // 已登记的 step 各有专属下一步；没登记的名字退回「看 help」，而不是编一条。
+        let next_of = |step| {
+            let error: anyhow::Error = AppError::BuildFailed {
+                step,
+                message: "boom".into(),
+            }
+            .into();
+            classify(&error, None).1
+        };
+        assert_eq!(
+            next_of("photo-article"),
+            "moonpub photo-article <photo-dir> --dry-run"
+        );
+        assert_eq!(next_of("xhs-package"), "moonpub cards <article.md> --png");
+        assert_eq!(
+            next_of("xhs-publish"),
+            "moonpub xhs-publish <package> --all"
+        );
+        assert_eq!(next_of("brand-new"), "moonpub help <command>");
     }
 
     /// 失败对象里的 `exit_code` 必须与进程实际退出的那个数同源（同一个

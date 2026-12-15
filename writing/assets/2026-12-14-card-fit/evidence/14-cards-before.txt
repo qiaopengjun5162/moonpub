@@ -1,0 +1,21 @@
+$ moonpub --articles . cards de-ruodian.md --png    # BIN=../../target-before/debug/moonpub = main 9286076（修前）
+cards generated
+  title:    把「读得懂」变成「用得上」的三步
+  accent:   #2563EB
+  cards:    4
+  plan:     ./de-ruodian.card-plan.md
+  copy:     ./de-ruodian.publish-copy.md
+  png:      ./de-ruodian.cards (5 files, 01 is the cover)
+rc=0
+$ ls de-ruodian.cards
+01.html
+01.png
+02.html
+02.png
+03.html
+03.png
+04.html
+04.png
+05.html
+05.png
+manifest.json

@@ -1,0 +1,7 @@
+cards generated
+  title:    读《人性的弱点》三个处世密码
+  accent:   #2563EB
+  cards:    7 (cover + 6 sections)
+  plan:     ./renxing-cards.card-plan.md
+  copy:     ./renxing-cards.publish-copy.md
+  png:      ./renxing-cards.cards (7 files, 01 is the cover)

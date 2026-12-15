@@ -89,6 +89,18 @@ const PUBLISH_SUCCESS_TEXTS: &[&str] = &["发布成功", "发布完成", "笔记
 /// 只有落在这些路径上才算成功：光「离开了发布页」不算——点中「暂存离开」
 /// 同样会跳走，那只是存了草稿。
 const PUBLISH_SUCCESS_URL_MARKERS: &[&str] = &["/success"];
+/// 小红书风控会在点「发布」后弹「扫码验证」遮罩（真机 2026-12-15 实测：标题「扫码验证」，
+/// 正文「为保护账号安全，请使用已登录该账号的「小红书 APP」扫码验证身份」）。
+/// 它不是失败，是等真人用 App 扫码；旧轮询只等约 15 秒就关浏览器，二维码跟着窗口消失。
+const PUBLISH_VERIFY_TEXTS: &[&str] = &["扫码验证", "扫码验证身份"];
+/// 看见扫码验证遮罩后愿意等的上限（秒）。遮罩写着「二维码1分钟失效」，留出重复刷新余量。
+const PUBLISH_VERIFY_WAIT_SECS: u64 = 180;
+/// 发布后轮询默认轮数（约 15 秒），没看见扫码验证时到这个数就收工。
+const PUBLISH_POLL_ROUNDS: u32 = 12;
+/// 发布后轮询是否该收工：默认轮数用完，且当前没有正在等待的扫码验证。
+pub(crate) fn publish_poll_done(polls: u32, verify_pending: bool) -> bool {
+    polls >= PUBLISH_POLL_ROUNDS && !verify_pending
+}
 /// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
 /// 文本匹配仅作最后兜底。
 const PUBLISH_XPATH: &[&str] = &[
@@ -240,9 +252,9 @@ impl PublishReceipt {
     }
 }
 
-/// 被台账拦下的篇目。`code` 是稳定原因码（`already_published` / `daily_cap`），
-/// 供脚本分支；`reason` 是给人看的一句话，含出路。两者都留，是因为自动化与
-/// 人看的东西不该共用一种格式。
+/// 被台账拦下的篇目。`code` 是稳定原因码（`already_published` /
+/// `already_published_from_source` / `daily_cap`），供脚本分支；`reason` 是给人看的
+/// 一句话，含出路。两者都留，是因为自动化与人看的东西不该共用一种格式。
 #[derive(Debug, Clone, Serialize)]
 pub struct SkippedNote {
     pub note: String,
@@ -505,6 +517,18 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
     })
+}
+
+/// 读合规包里打包那一刻的源指纹（`compliance.json` 的 `source_fingerprint`）。
+/// 缺失或为空（旧版包）返回 `None`：源级去重跳过，由 `plan_package` 的警告提示。
+pub(crate) fn package_source_fingerprint(package: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(package.join("compliance.json")).ok()?;
+    let compliance: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    compliance["source_fingerprint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) struct BrowserGuard {
@@ -1534,17 +1558,108 @@ fn dismiss_onboarding_js() -> String {
     )
 }
 
-/// 构造发布落地探测 JS：只读，返回 URL + 是否出现成功文案。
+/// 构造发布落地探测 JS：只读，返回 URL + 是否出现成功文案 + 是否弹出扫码验证。
 fn publish_state_js() -> String {
     let texts = serde_json::to_string(PUBLISH_SUCCESS_TEXTS).unwrap_or_else(|_| "[]".to_owned());
+    let verify_texts =
+        serde_json::to_string(PUBLISH_VERIFY_TEXTS).unwrap_or_else(|_| "[]".to_owned());
     format!(
         r#"(() => {{
           const texts = {texts};
+          const verifyTexts = {verify_texts};
           const body = document.body ? (document.body.innerText || '') : '';
           const success = texts.some(t => body.includes(t));
-          return JSON.stringify({{ url: location.href, success: success }});
+          const verify = verifyTexts.some(t => body.includes(t));
+          return JSON.stringify({{ url: location.href, success: success, verify: verify }});
         }})()"#
     )
+}
+
+/// 探测「原创声明」开关：只读，返回是否已开 + 开关中心坐标。
+///
+/// 真机 2026-12-15 的 DOM（发布页「内容设置」）：
+/// `<span class="has-tips">原创声明</span>` 旁边是 `.custom-switch-switch`，里面是
+/// `.d-switch-simulator unchecked`（开后会变成 `checked`）包着 `<input type=checkbox>`。
+/// 只认 `.d-switch-simulator` / `.d-switch` / checkbox / role=switch，**不能用**
+/// `[class*=switch]` 模糊匹配：「custom-switch-text-content」「custom-switch-text-desc」
+/// 也含该子串，第一版就命中了文案容器，点在了字上（2026-12-15 实测坐标 359,332），
+/// 开关纹丝不动。找不到才退回点行右端（截图里开关贴在整行最右）。
+/// 滚动必须用 `behavior: 'instant'`：页面若开了平滑滚动，量完坐标后元素还在动，
+/// 点击就落到空处了。
+/// 只返回坐标，点击由 Rust 侧发 CDP 可信鼠标事件，JS 不调 .click()。
+fn original_switch_js() -> String {
+    r#"(() => {
+      const vis = (e) => e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
+      const cls = (e) => {
+        const c = e.className;
+        return typeof c === 'string' ? c : (c && c.baseVal ? c.baseVal : '');
+      };
+      const isOn = (e) => !!(e.checked || e.getAttribute('aria-checked') === 'true'
+        || /(^|[-_ ])(checked|active|on|open)($|[-_ ])/i.test(cls(e)));
+      const all = [...document.querySelectorAll('*')];
+      const label = all.find(e => e.children.length === 0
+        && (e.textContent || '').trim() === '原创声明' && vis(e));
+      if (!label) return JSON.stringify({ found: false, reason: '页面上没有「原创声明」这行字' });
+      let node = label;
+      let row = null;
+      for (let depth = 0; depth < 6 && node && node.parentElement; depth++) {
+        node = node.parentElement;
+        let sw = node.querySelector('.d-switch-simulator');
+        if (!vis(sw)) sw = node.querySelector('.d-switch,input[type=checkbox],[role=switch]');
+        if (!vis(sw)) sw = [...node.querySelectorAll('.d-switch')].filter(vis).pop();
+        if (vis(sw)) {
+          sw.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const r = sw.getBoundingClientRect();
+          return JSON.stringify({ found: true, way: 'switch', checked: isOn(sw), x: r.left + r.width / 2, y: r.top + r.height / 2 });
+        }
+        if (!row) {
+          const rr = node.getBoundingClientRect();
+          if (rr.height < 120) row = node;
+        }
+      }
+      if (!row) return JSON.stringify({ found: false, reason: '找不到开关或同行容器' });
+      row.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r2 = row.getBoundingClientRect();
+      return JSON.stringify({ found: true, way: 'row-right', checked: false, x: r2.right - 24, y: r2.top + r2.height / 2 });
+    })()"#.to_owned()
+}
+
+async fn probe_original_switch(page: &Page) -> Result<serde_json::Value, String> {
+    let raw = page
+        .evaluate(original_switch_js().as_str())
+        .await
+        .map_err(|e| format!("探测原创声明开关失败：{e}"))?
+        .value()
+        .and_then(|x| x.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Err("探测原创声明开关没有返回".to_owned());
+    }
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+/// 打开「原创声明」开关；已开就原样返回。失败只报原因，由调用方决定不拦发布。
+async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result<String, String> {
+    let state = probe_original_switch(page).await?;
+    if state["found"].as_bool() != Some(true) {
+        return Err(state["reason"].as_str().unwrap_or("没找到开关").to_owned());
+    }
+    if state["checked"].as_bool() == Some(true) {
+        return Ok("已开启".to_owned());
+    }
+    let x = state["x"].as_f64().ok_or("开关没有坐标")?;
+    let y = state["y"].as_f64().ok_or("开关没有坐标")?;
+    let way = state["way"].as_str().unwrap_or("?").to_owned();
+    cdp::sleep_ms(jitter.between(300, 700)).await;
+    human_click_point(page, Point { x, y }, jitter).await;
+    cdp::sleep_ms(jitter.between(600, 1_200)).await;
+    let after = probe_original_switch(page).await?;
+    if after["checked"].as_bool() == Some(true) {
+        return Ok(format!("已开启（{way} @ {x:.0},{y:.0}）"));
+    }
+    Err(format!(
+        "点了开关（{way} @ {x:.0},{y:.0}），读回来仍是关（可能弹了确认框/协议）"
+    ))
 }
 
 /// 找一个输入框并填入文本：真人点击 → 真人逐段输入。
@@ -1608,6 +1723,118 @@ async fn publish_one(
     upload_images(page, &staged_files).await?;
     // 即时诊断（2026-12-12）：上传刚完成时页面还活着，先抓一次存活状态，
     // 并把每个 file input 的 accept / files.length 记下来——钉死「图片塞给了谁」。
+    let UploadProbe {
+        url: url_now,
+        alive: alive_now,
+        upload_hits: upload_hits_now,
+        inputs_brief,
+        ..
+    } = log_after_upload_probe(page, log_dir, &plan.name).await;
+
+    // 等进入图文编辑态：标题框出现才算图片上传完成（真机：上传后才有标题/正文框）。
+    // 等待期间密集采样页面存活状态，失联时立刻抓现场并把时间线写进 <note>.watch.json。
+    if let Err(e) = wait_editor_ready(page, log_dir, &plan.name, &events, 30_000).await {
+        return Err(format!(
+            "{e}（上传后即时 url={url_now} JS存活={alive_now} 上传框命中={upload_hits_now} file input：{inputs_brief}）"
+        ));
+    }
+    // 诊断开关：已进编辑态但只想看现场时，到此为止（不填、不发）。
+    if stop_after_upload_requested(std::env::var("MOONPUB_XHS_STOP_AFTER_UPLOAD").ok()) {
+        let shot = log_dir.join(format!("{}.uploaded.png", plan.name));
+        let _ = cdp_with_timeout(cdp::shot(page, &shot), CDP_CALL_TIMEOUT_MS).await;
+        return Err(format!(
+            "已按 MOONPUB_XHS_STOP_AFTER_UPLOAD 停在图文编辑态；未填、未发布。截图：{}",
+            shot.display()
+        ));
+    }
+    cdp::sleep_ms(jitter.between(800, 1_800)).await;
+
+    let title_ok = fill_field(page, TITLE_SELECTORS, &plan.title, &mut jitter).await;
+    if !title_ok {
+        return Err("找不到标题输入框（页面结构可能已变化）".to_owned());
+    }
+    cdp::sleep_ms(jitter.between(400, 900)).await;
+
+    let body_ok = fill_field(page, CONTENT_SELECTORS, &plan.body, &mut jitter).await;
+    if !body_ok {
+        return Err("找不到正文输入框（页面结构可能已变化）".to_owned());
+    }
+    // 填完再「检查一遍」才点发布。
+    cdp::sleep_ms(jitter.between(1_000, 2_200)).await;
+
+    // 真机常见：图片/正文未就绪时发布按钮置灰，先等它可点再行动。
+    if !wait_publish_ready(page, &mut jitter).await {
+        return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
+    }
+    // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
+    // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
+    let dismissed = page
+        .evaluate(dismiss_onboarding_js().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !dismissed.is_empty() {
+        println!("  · 关闭引导弹窗：{dismissed}");
+        cdp::sleep_ms(jitter.between(400, 900)).await;
+    }
+    // 内容设置里的「原创声明」默认关着（真机 2026-12-15 截图）；先打开再发。
+    // 它是平台附加能力，找不到/点不动只提示、不拦整篇发布。
+    match toggle_original_declaration(page, &mut jitter).await {
+        Ok(note) => println!("  · 原创声明：{note}"),
+        Err(e) => println!("  ⚠ 原创声明未设上（不拦发布）：{e}"),
+    }
+    // 排障后门：MOONPUB_XHS_DUMP_DOM=<path> 把发布前的页面 HTML 落盘，看清设置项真实 DOM。
+    dump_dom_if_requested(page).await;
+
+    let url_before = page.url().await.unwrap_or(None).unwrap_or_default();
+    // 发布按钮优先按自定义元素 <xhs-publish-btn> 的 JS 坐标点击（真机铁证：文本/XPath
+    // 会误命中左上角「发布笔记」入口 tab）；旧版红按钮退回 XPath。不模拟任何互动。
+    let clicked = click_publish_button(page, &mut jitter, &url_before).await
+        || find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
+    if !clicked {
+        return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
+    }
+    // 关键修复：点了 ≠ 发出去了。轮询落地状态，只有拿到明确证据才确认成功。
+    let (outcome, url_after) = wait_for_publish_outcome(page, &url_before, &mut jitter).await;
+    let screenshot = log_dir.join(format!("{}.png", plan.name));
+    cdp::shot(page, &screenshot).await;
+    if outcome == PublishOutcome::LoginExpired {
+        return Err(format!(
+            "点击发布后登录态失效（被踢回登录页），可能未发布；请到小红书后台确认。截图：{}",
+            screenshot.display()
+        ));
+    }
+    let published = outcome == PublishOutcome::Succeeded;
+    if !published {
+        let where_to = if url_after == url_before {
+            "仍停在发布页".to_owned()
+        } else {
+            format!("已跳转到 {url_after}，但没有发布成功标志（可能存成了草稿）")
+        };
+        println!(
+            "  ⚠ 已点击发布，{where_to}；按「未确认」处理，请到小红书后台核实（截图：{}）",
+            screenshot.display()
+        );
+    }
+    Ok(PublishReceipt {
+        note: plan.name.clone(),
+        url_after,
+        screenshot,
+        published,
+    })
+}
+
+/// 上传完成瞬间的页面快照：等待编辑态失败时把它带进错误信息。
+struct UploadProbe {
+    url: String,
+    alive: bool,
+    upload_hits: usize,
+    inputs_brief: String,
+}
+
+/// 上传刚完成时抓一次页面现场并落 `<name>.immediate.json`（2026-12-12 即时诊断）。
+async fn log_after_upload_probe(page: &Page, log_dir: &Path, name: &str) -> UploadProbe {
     let url_now = cdp_with_timeout(page.url(), CDP_CALL_TIMEOUT_MS)
         .await
         .and_then(Result::ok)
@@ -1665,7 +1892,7 @@ async fn publish_one(
         println!("  · file input 现场：{inputs_brief}");
     }
     let _ = std::fs::write(
-        log_dir.join(format!("{}.immediate.json", plan.name)),
+        log_dir.join(format!("{name}.immediate.json")),
         format!(
             "{}\n",
             serde_json::json!({
@@ -1676,67 +1903,54 @@ async fn publish_one(
             })
         ),
     );
+    UploadProbe {
+        url: url_now,
+        alive: alive_now,
+        upload_hits: upload_hits_now,
+        inputs_brief,
+    }
+}
 
-    // 等进入图文编辑态：标题框出现才算图片上传完成（真机：上传后才有标题/正文框）。
-    // 等待期间密集采样页面存活状态，失联时立刻抓现场并把时间线写进 <note>.watch.json。
-    if let Err(e) = wait_editor_ready(page, log_dir, &plan.name, &events, 30_000).await {
-        return Err(format!(
-            "{e}（上传后即时 url={url_now} JS存活={alive_now} 上传框命中={upload_hits_now} file input：{inputs_brief}）"
-        ));
-    }
-    // 诊断开关：已进编辑态但只想看现场时，到此为止（不填、不发）。
-    if stop_after_upload_requested(std::env::var("MOONPUB_XHS_STOP_AFTER_UPLOAD").ok()) {
-        let shot = log_dir.join(format!("{}.uploaded.png", plan.name));
-        let _ = cdp_with_timeout(cdp::shot(page, &shot), CDP_CALL_TIMEOUT_MS).await;
-        return Err(format!(
-            "已按 MOONPUB_XHS_STOP_AFTER_UPLOAD 停在图文编辑态；未填、未发布。截图：{}",
-            shot.display()
-        ));
-    }
-    cdp::sleep_ms(jitter.between(800, 1_800)).await;
-
-    let title_ok = fill_field(page, TITLE_SELECTORS, &plan.title, &mut jitter).await;
-    if !title_ok {
-        return Err("找不到标题输入框（页面结构可能已变化）".to_owned());
-    }
-    cdp::sleep_ms(jitter.between(400, 900)).await;
-
-    let body_ok = fill_field(page, CONTENT_SELECTORS, &plan.body, &mut jitter).await;
-    if !body_ok {
-        return Err("找不到正文输入框（页面结构可能已变化）".to_owned());
-    }
-    // 填完再「检查一遍」才点发布。
-    cdp::sleep_ms(jitter.between(1_000, 2_200)).await;
-
-    // 真机常见：图片/正文未就绪时发布按钮置灰，先等它可点再行动。
-    if !wait_publish_ready(page, &mut jitter).await {
-        return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
-    }
-    // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
-    // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
-    let dismissed = page
-        .evaluate(dismiss_onboarding_js().as_str())
+/// 排障后门：`MOONPUB_XHS_DUMP_DOM=<path>` 在发布前落盘页面 HTML。
+async fn dump_dom_if_requested(page: &Page) {
+    let Some(path) = std::env::var_os("MOONPUB_XHS_DUMP_DOM") else {
+        return;
+    };
+    let html = page
+        .evaluate("document.documentElement.outerHTML")
         .await
         .ok()
         .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
         .unwrap_or_default();
-    if !dismissed.is_empty() {
-        println!("  · 关闭引导弹窗：{dismissed}");
-        cdp::sleep_ms(jitter.between(400, 900)).await;
+    if !html.is_empty() {
+        std::fs::write(&path, &html).ok();
+        println!("  · 页面 DOM 已写到 {}", Path::new(&path).display());
     }
+}
 
-    let url_before = page.url().await.unwrap_or(None).unwrap_or_default();
-    // 发布按钮优先按自定义元素 <xhs-publish-btn> 的 JS 坐标点击（真机铁证：文本/XPath
-    // 会误命中左上角「发布笔记」入口 tab）；旧版红按钮退回 XPath。不模拟任何互动。
-    let clicked = click_publish_button(page, &mut jitter, &url_before).await
-        || find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
-    if !clicked {
-        return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
-    }
-    // 关键修复：点了 ≠ 发出去了。轮询落地状态，只有拿到明确证据才确认成功。
+/// 点发布后轮询落地状态，直到拿到明确结果、轮询预算用完，或扫码验证超时。
+///
+/// 只有看见「扫码验证」遮罩才延长等待：人是此刻才知道要扫码，默认 15 秒不够掏手机。
+/// 验证通过后遮罩消失，但刚才那下「发布」被验证拦掉了、并没发出去：必须再点一次发布
+/// （真机 2026-12-15 截图：验完回到发布页，「暂存离开 / 发布」都在）。
+async fn wait_for_publish_outcome(
+    page: &Page,
+    url_before: &str,
+    jitter: &mut Jitter,
+) -> (PublishOutcome, String) {
     let mut outcome = PublishOutcome::Unconfirmed;
-    let mut url_after = url_before.clone();
-    for _ in 0..12 {
+    let mut url_after = url_before.to_owned();
+    let mut polls = 0u32;
+    let mut verify_deadline: Option<std::time::Instant> = None;
+    let mut verify_seen = false;
+    let mut verify_cleared_polls = 0u8;
+    let mut reposts = 0u8;
+    loop {
+        let verify_pending = verify_deadline.is_some_and(|at| std::time::Instant::now() < at);
+        if publish_poll_done(polls, verify_pending) {
+            break;
+        }
+        polls += 1;
         cdp::sleep_ms(jitter.between(900, 1_600)).await;
         let raw = page
             .evaluate(publish_state_js().as_str())
@@ -1748,42 +1962,48 @@ async fn publish_one(
             continue;
         }
         let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-        url_after = state["url"].as_str().unwrap_or(&url_before).to_owned();
+        url_after = state["url"].as_str().unwrap_or(url_before).to_owned();
         outcome = classify_publish(
-            &url_before,
+            url_before,
             &url_after,
             state["success"].as_bool() == Some(true),
         );
         if outcome != PublishOutcome::Unconfirmed {
             break;
         }
+        if state["verify"].as_bool() == Some(true) {
+            verify_seen = true;
+            verify_cleared_polls = 0;
+            if verify_deadline.is_none() {
+                println!(
+                    "  ⚠ 平台弹出「扫码验证」：请在浏览器窗口里用小红书 App 扫码，最多等 {PUBLISH_VERIFY_WAIT_SECS} 秒…"
+                );
+                verify_deadline = Some(
+                    std::time::Instant::now()
+                        + std::time::Duration::from_secs(PUBLISH_VERIFY_WAIT_SECS),
+                );
+            }
+            continue;
+        }
+        if verify_seen && reposts < 2 {
+            verify_cleared_polls += 1;
+            // 遮罩消失后留一拍再点，避免点在关闭动画里的残留遮罩上。
+            if verify_cleared_polls >= 2 {
+                let now_url = page.url().await.unwrap_or(None).unwrap_or_default();
+                let again = click_publish_button(page, jitter, &now_url).await
+                    || find_and_human_click(page, PUBLISH_XPATH, jitter).await;
+                println!(
+                    "  · 扫码验证已通过，重新点击发布：{}",
+                    if again { "已点" } else { "没点到按钮" }
+                );
+                reposts += 1;
+                verify_deadline = None;
+                verify_cleared_polls = 0;
+                polls = 0; // 重新给一轮默认轮询预算
+            }
+        }
     }
-    let screenshot = log_dir.join(format!("{}.png", plan.name));
-    cdp::shot(page, &screenshot).await;
-    if outcome == PublishOutcome::LoginExpired {
-        return Err(format!(
-            "点击发布后登录态失效（被踢回登录页），可能未发布；请到小红书后台确认。截图：{}",
-            screenshot.display()
-        ));
-    }
-    let published = outcome == PublishOutcome::Succeeded;
-    if !published {
-        let where_to = if url_after == url_before {
-            "仍停在发布页".to_owned()
-        } else {
-            format!("已跳转到 {url_after}，但没有发布成功标志（可能存成了草稿）")
-        };
-        println!(
-            "  ⚠ 已点击发布，{where_to}；按「未确认」处理，请到小红书后台核实（截图：{}）",
-            screenshot.display()
-        );
-    }
-    Ok(PublishReceipt {
-        note: plan.name.clone(),
-        url_after,
-        screenshot,
-        published,
-    })
+    (outcome, url_after)
 }
 
 /// 构造一次性 DOM 探测脚本：选择器与上面的常量表共用同一来源，避免漂移。
@@ -2214,11 +2434,28 @@ pub fn run_xhs_probe(opts: &XhsPublishOptions) -> Result<XhsProbeReport, String>
     })
 }
 
+/// `run_xhs_publish` 的失败分两段，段名决定报错该指向哪里去修。
+///
+/// 混成一条 `String` 的代价在 2026-12-14 真机撞到了：台账拒绝发布（Chrome 根本没启动）
+/// 被上层打印成 `browser automation failed`，于是整轮排障都花在浏览器上。这里把两段
+/// 拆开：`Preflight` 只在 `cdp::run` 之前产生，`Browser` 只在之后产生——这条边界由函数
+/// 体里 `cdp::run` 的调用位置保证，不靠口头约定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XhsPublishError {
+    /// 开浏览器之前的本地阶段：包预检、合规门禁、台账指纹与拒绝。
+    Preflight(String),
+    /// cdp 会话里的阶段：启动 Chrome、登录态、上传、填表、点发布。
+    Browser(String),
+}
+
 /// 执行入口：先预检（纯本地、无副作用），通过后才碰浏览器。
-pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
-    let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)?;
+pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublishError> {
+    let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)
+        .map_err(XhsPublishError::Preflight)?;
     if !report.passed {
-        return Err("合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned());
+        return Err(XhsPublishError::Preflight(
+            "合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned(),
+        ));
     }
     if !opts.execute {
         report.mode = "preflight-only";
@@ -2251,9 +2488,22 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
     }
     let mut pending: Vec<(NotePlan, String)> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
+    // 源级去重：同一份源素材重新分批、改标题正文后内容指纹全变，但合规包里的
+    // source_fingerprint 不变。2026-12-15 真机就是在这里漏掉了 12-11 已发过的
+    // 同一批照片。注意在预循环里只查「本次运行之前」的台账：同一个包里的多篇
+    // 共享同一个源指纹，不能互相拦。
+    let source_fp = package_source_fingerprint(&opts.package);
     for plan in &notes {
-        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)?;
-        if !bypass && let Some(reason) = ledger.decide(&fingerprint, xhs_ledger::unix_now(), cap) {
+        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)
+            .map_err(XhsPublishError::Preflight)?;
+        if !bypass
+            && let Some(reason) = ledger.decide(
+                &fingerprint,
+                source_fp.as_deref(),
+                xhs_ledger::unix_now(),
+                cap,
+            )
+        {
             let reason_text = reason.text();
             println!("⏭ 跳过 {}：{reason_text}", plan.name);
             report.skipped.push(SkippedNote {
@@ -2269,10 +2519,10 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
     if pending.is_empty() {
         // 一篇都没发：不是「成功」，必须让调用方拿到非零结果，否则调度器
         // 会以为发过了。原因逐条带出去，不吞掉。
-        return Err(format!(
+        return Err(XhsPublishError::Preflight(format!(
             "台账拒绝发布，本次未打开发布页：\n  {}",
             refusals.join("\n  ")
-        ));
+        )));
     }
 
     cdp::run(async move {
@@ -2294,6 +2544,7 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
             if receipt.neutral().published() {
                 ledger.record(LedgerEntry {
                     fingerprint: fingerprint.clone(),
+                    source_fingerprint: source_fp.clone(),
                     note: plan.name.clone(),
                     title: plan.title.clone(),
                     url: receipt.url_after.clone(),
@@ -2322,6 +2573,7 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, String> {
         };
         Ok(report)
     })
+    .map_err(XhsPublishError::Browser)
 }
 
 #[cfg(test)]
@@ -2331,15 +2583,17 @@ mod tests {
         IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS,
         MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan,
         ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS,
-        PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS,
-        PUNCT_PAUSE_MIN_MS, PathBuf, ProbeHit, PublishOutcome, PublishReceipt, RestoreFailure,
-        SAVE_LABEL_MARKERS, TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport,
-        cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line, file_inputs_js,
-        fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js, is_pause_punct,
-        mark_image_upload_js, note_plan_passes, open_browser, parse_note_md, plan_publish_clicks,
-        probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_state_js,
-        restore_wait_secs_from, stop_after_upload_requested, temporary_profile_note, title_len,
-        upload_images, xhs_logged_in,
+        PUBLISH_POLL_ROUNDS, PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS,
+        PUBLISH_VERIFY_TEXTS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, PathBuf,
+        ProbeHit, PublishOutcome, PublishReceipt, RestoreFailure, SAVE_LABEL_MARKERS,
+        TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport, XhsPublishError,
+        XhsPublishOptions, cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line,
+        file_inputs_js, fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js,
+        is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_switch_js,
+        package_source_fingerprint, parse_note_md, plan_publish_clicks, probe_script,
+        probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
+        publish_state_js, restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
+        temporary_profile_note, title_len, upload_images, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -2916,8 +3170,40 @@ mod tests {
         for text in PUBLISH_SUCCESS_TEXTS {
             assert!(js.contains(text), "应含成功文案 {text}: {js}");
         }
+        for text in PUBLISH_VERIFY_TEXTS {
+            assert!(js.contains(text), "应含扫码验证文案 {text}: {js}");
+        }
         for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
             assert!(!js.contains(bad), "落地探测应只读，不应含 {bad}: {js}");
+        }
+    }
+
+    #[test]
+    fn publish_poll_extends_only_while_verify_modal_is_pending() {
+        // 默认 12 轮就该收工；看见扫码验证遮罩时轮数用完也得继续等。
+        assert!(!publish_poll_done(11, false));
+        assert!(publish_poll_done(PUBLISH_POLL_ROUNDS, false));
+        assert!(!publish_poll_done(PUBLISH_POLL_ROUNDS, true));
+        assert!(!publish_poll_done(PUBLISH_POLL_ROUNDS + 5, true));
+    }
+
+    #[test]
+    fn original_switch_js_is_read_only_and_targets_the_original_label() {
+        // 原创声明探测只读：按「原创声明」标签找开关，返回坐标，不自己点。
+        let js = original_switch_js();
+        assert!(js.contains("原创声明"), "应按标签定位: {js}");
+        assert!(
+            js.contains(".d-switch-simulator"),
+            "应认 d-switch 开关: {js}"
+        );
+        assert!(js.contains("behavior: 'instant'"), "滚动要用 instant: {js}");
+        assert!(
+            !js.contains("[class*=switch]"),
+            "不能模糊匹配带 switch 字样的文案容器: {js}"
+        );
+        assert!(js.contains("getBoundingClientRect"), "应取真实坐标: {js}");
+        for bad in [".click()", "insertText", "setFileInputFiles", ".submit("] {
+            assert!(!js.contains(bad), "开关探测应只读，不应含 {bad}: {js}");
         }
     }
 
@@ -3279,5 +3565,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 包不存在这种失败必须归到 `Preflight`：它发生在 `cdp::run` 之前，Chrome 根本没
+    /// 启动。归错臂的后果就是把「路径写错」印成 `browser automation failed`（见
+    /// `docs/ENGINEERING_LESSONS_ZH.md` 同名条目）。这条测试不需要浏览器，也正是因为它
+    /// 必须永远走不到浏览器那一段。
+    #[test]
+    fn a_missing_package_is_a_preflight_failure_not_a_browser_one() {
+        let opts = XhsPublishOptions {
+            package: PathBuf::from("/definitely/not/a/package"),
+            note: None,
+            all: true,
+            headed: false,
+            temporary_profile: false,
+            execute: true,
+            probe: false,
+        };
+        let err = run_xhs_publish(&opts).expect_err("包不存在必须失败");
+        let XhsPublishError::Preflight(message) = err else {
+            panic!("预检阶段的失败被归成了浏览器失败：{err:?}");
+        };
+        assert!(
+            message.contains("找不到合规包"),
+            "预检失败没把路径说出来：{message}"
+        );
+    }
+
+    #[test]
+    fn package_source_fingerprint_reads_compliance_and_tolerates_old_packages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            package_source_fingerprint(dir.path()),
+            None,
+            "没有 compliance.json 时没有源指纹"
+        );
+
+        let path = dir.path().join("compliance.json");
+        std::fs::write(&path, r#"{"source_fingerprint":"  src-a  "}"#).expect("write");
+        assert_eq!(
+            package_source_fingerprint(dir.path()).as_deref(),
+            Some("src-a"),
+            "两边空白要去掉"
+        );
+
+        std::fs::write(&path, r#"{"source_fingerprint":"   "}"#).expect("write");
+        assert_eq!(package_source_fingerprint(dir.path()), None, "空串等于没有");
+
+        std::fs::write(&path, r#"{"overall_passed":true}"#).expect("write");
+        assert_eq!(
+            package_source_fingerprint(dir.path()),
+            None,
+            "旧包没这个字段也不能报错"
+        );
+
+        std::fs::write(&path, "not json").expect("write");
+        assert_eq!(
+            package_source_fingerprint(dir.path()),
+            None,
+            "坏 JSON 在预检阶段已经报错，这里不应 panic"
+        );
     }
 }

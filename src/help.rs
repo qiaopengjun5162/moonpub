@@ -316,7 +316,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Without --png this is a planning step only: it writes <slug>.card-plan.md (cover plus inner-card numbering) and <slug>.publish-copy.md (title, alt titles, body, tags). No HTML and no images are produced on that path.",
             "--png typesets the same plan through the built-in card templates and screenshots every card at 1080x1440 with the local Chrome, writing <slug>.cards/NN.html, NN.png and manifest.json. It draws no artwork and calls no image API: the pixels come from text the article already has.",
             "Numbering is publish order and there is only one of it: 01 is the cover, 02 upward are inner cards, and the card-plan heading, the PNG file name and the manifest index are derived from the same counter. Downstream packaging must not renumber.",
-            "A section carrying more text than the smallest fitted font fails the run instead of silently clipping words; split that section and rerun. A missing Chrome or a single failed screenshot is reported per card, and asking for --png that yields no image at all exits non-zero.",
+            "Fitting is decided by the browser, not by the estimate: the same headless Chrome launch that screenshots each card reports how far its content spills past 1080x1440, and any card that spills fails the whole run (exit code 65) naming each card and how many pixels it is over. The text model only picks the font size and words the warning; it can no longer wave a clipped card through.",
+            "On that hard failure the truncated card's PNG and the previous run's manifest.json are both removed, because `xhs-package --cards` reads manifest.json and ignores the exit code — leaving either behind hands a partial set to the next step.",
+            "A missing Chrome or a single failed screenshot is reported per card, and asking for --png that yields no image at all exits non-zero.",
         ],
     },
     CommandSpec {
@@ -424,8 +426,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--temporary-profile isolates only the Chrome user-data-dir: a QR login that succeeds there still writes cookies to xhs-session.json, and session restore is attempted even on a temporary profile, so one scan is not wasted.",
             "A rejected session reports which of four causes it was (no session file, unreadable file, cookie injection failed, creator SPA not settled in time) instead of one generic 'login unavailable' message; MOONPUB_XHS_RESTORE_WAIT_SECS (default 25) tunes the last one. Read the cause before deleting cookies.",
             "--probe is a READ-ONLY DOM check: log in, open the publish page and report which upload/title/body/publish selectors actually match. It never fills, clicks or publishes. Conflicts with --execute/--note/--all; run it with --headed to scan the QR first.",
-            "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks notes that were already published (same title+body+image sizes) and enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
+            "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks two kinds of repeats: the same note content (title+body+image sizes, code already_published) and the same source material repackaged with a new title or split (compliance.json source_fingerprint, code already_published_from_source). It also enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
             "--json returns a structured report with plans, receipts, skipped notes and the risk notice.",
+            "Failures are labelled by which stage produced them: everything decided before the browser opens (package preflight, compliance gate, ledger fingerprint and ledger reject) reports as a local build failure — exit 65, `--json` code `build_failed`, and the message says no browser was involved — while only a failure inside the publish session is a browser automation error. Read the stage before debugging Chrome or the login.",
         ],
     },
     CommandSpec {

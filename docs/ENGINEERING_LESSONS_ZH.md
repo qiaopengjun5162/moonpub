@@ -16,6 +16,42 @@
 
 ## 高优先级经验
 
+### 台账只拦「同一篇」：同一批照片改了标题重新分批，又发了一遍
+
+**现象：** 2026-12-15 晚上把 2025-09-06 夜行照片重新 `xhs-package` 成两篇（11+11 张）、重写标题和正文后 `xhs-publish --all --execute`，两篇都报 published。核对 `~/.config/moonpub/xhs-publish-ledger.json` 才发现同一批照片早在 2026-12-11 11:44 / 11:45 UTC 已作为旧包的两篇（18+5 张，标题《月亮、虫子和花｜9月6日夜18个瞬间》《9月6日夜｜花、虫和两块小石头》）发过：账号里出现了同批素材的两套笔记。
+
+**根因：** 台账的内容指纹是「标题 + 正文 + 每张图文件名与字节数」，设计时把「改过文案或换过图指纹自然变，属于新笔记照发」写成预期行为。但同一份源文章重新分批（18→11+11）、改标题正文后，内容指纹全新而 `compliance.json` 的 `source_fingerprint`（源文章 + 图集 blake3）不变。台账条目此前不存源指纹，`source_fingerprint` 又只在 `plan_package` 里用于「打包后源有没有变」的复核，于是同源二次发布完全没被拦住；日常流程里也没人在打包前查台账，这是漏掉的双保险。
+
+**修复：** `src/xhs_ledger.rs` 的 `LedgerEntry` 新增可选字段 `source_fingerprint`（`serde(default, skip_serializing_if)`，旧台账条目反序列化为 `None` 只参与内容级去重）；`SkipReason` 新增 `AlreadyPublishedFromSource`（稳定原因码 `already_published_from_source`，提示仍带 `MOONPUB_XHS_IGNORE_LEDGER=1` 出路）；`Ledger::decide` 接收可选源指纹，判定顺序为「内容指纹精确命中 → 源指纹命中 → 24h 配额」。`src/xhs.rs::run_xhs_publish` 用 `package_source_fingerprint` 读 `compliance.json`，在开浏览器之前的预循环里对「本次运行之前」的台账做判定（同一个合规包的多篇共享同一源指纹，预检在入账前完成，不会互相拦），并把源指纹写进成功条目。旧台账条目与旧版合规包（无 `source_fingerprint`）保持兼容。
+
+**防复发：** `xhs_ledger` 单测钉住「同源改标题必拦」「内容命中优先于源命中」「旧条目无源指纹不参与源级去重」「保存 / 读取保留源指纹」；属性测试 `property_tests::xhs_ledger_source_fingerprint_blocks_repackaged_notes` 对 2,000 组随机台账钉两条：没记过的源只能因额度被拦，记过的源换任何内容指纹都必须报 `already_published_from_source`。真实二进制端到端验证（临时台账 + 真合规包）：`MOONPUB_XHS_LEDGER=… moonpub xhs-publish … --all --execute` 在开浏览器前把两篇都跳过，打印 `同一份源素材已在 2026-12-11 11:44 UTC 发布过`，exit 65。
+
+**证据：** `src/xhs_ledger.rs`、`src/xhs.rs::package_source_fingerprint`、`src/property_tests.rs::xhs_ledger_source_fingerprint_blocks_repackaged_notes`；`cargo nextest run --all-features -E 'test(~xhs)'` 151 passed；`docs/XHS_PUBLISH_ZH.md` 失败模式表新增一行。边界：旧台账里 2026-12-11 与 2026-12-15 的 4 条历史记录原本没有 `source_fingerprint`，已在本地台账补录该源指纹；换机器 / 换账号 / 不带 `source_fingerprint` 的旧合规包仍只能靠内容指纹与配额。
+
+### 本地构建失败借了 `browser automation failed`：报错文案把排障支去了 Chrome
+
+**现象：** `moonpub xhs-publish <pkg> --all --execute` 在台账把唯一篇目摘掉之后，打印的是 `Error: browser automation failed: 台账拒绝发布，本次未打开发布页：…`，退出码 1（2026-12-14 用 `main`（`9286076`）单独编出的二进制实测，命令与输出见证据）。这句话里三个词全是错的：没启动 Chrome、不是自动化、也不是「发布失败」。`--json` 更坏：它给 `code:"automation_failed"`、`first_check` 与 `next_step` 都是 `moonpub wechat-health`——一台机器可读的代理照做，会去查**微信**后台的健康度来排**小红书**台账的拒绝，连平台都错。同一张 `AutomationFailed` 标签当时还压在另外三条纯本地路径上：`photo-article` 的 `--group` 取值不合法、`photo_article::build` 读不到照片目录、`xhs_package::build_package` 找不到台账里的卡片图。
+
+**根因：** `AppError::AutomationFailed` 被当成「其余错误的兜底」在用。`src/app.rs` 六处 `map_err(|m| AppError::AutomationFailed { message: m })` 里四处根本没开浏览器。往契约层看，`automation_failed` 的 `first_check` 是「先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态」，`next_step` 也是它，退出码归 1——**这一整套建议都是从「这是浏览器/通道问题」这个前提推出来的**，前提错了，用户照做就是白跑一轮。根子在一个类型上：`xhs::run_xhs_publish` 返回 `Result<XhsReport, String>`，一个 `String` 同时装「预检拒绝」和「会话内失败」两段完全不同的成因，调用方无从分辨，只能全贴同一个标签。
+
+**修复：** ① 新增 `AppError::BuildFailed { step, message }` 与 `ErrorCode::BuildFailed`（`build_failed`，退出码 65）：文本自带「this is a local build step — no browser was involved」，`first_check` 明说「查 Chrome 不会得到任何结果」，`classify()` 按 `step` 给不同的下一步（`photo-article` → `--dry-run` 重跑；`xhs-package` / `cards` → `moonpub cards <article.md> --png`；`xhs-publish` → 不带 `--execute` 的纯本地预检）。② `run_xhs_publish` 的返回类型改成 `Result<XhsReport, XhsPublishError>`，`XhsPublishError::{Preflight, Browser}` 两臂——**分界点不是约定，是函数体里 `cdp::run` 的调用位置**：`Preflight` 只在它之前产生（包预检、合规门禁、台账指纹、台账拒绝四段），`Browser` 只在它之后产生。③ `src/app.rs` 按臂分派回两个错误码；真浏览器路径（`run_xhs_probe` / `run_xhs_analyze` / 发布会话内部）保留 `AutomationFailed` 不动。
+
+**防复发：** 凡是「先本地预检、再碰外部通道」的命令，返回类型必须自带阶段标签（enum），不许 `Result<T, String>` 两段混装——这条写在类型上，编译器替我记着，不靠 review 眼神。新增 `ErrorCode` 必须同时补 `all_failures()` 里能产生它的样本和本文档的真实标题（见「新增错误码必须同时补一条能产生它的失败样本」），否则注册表双向对账与 `every_lesson_reference_points_at_a_real_heading` 会红。**已知的不精确**：`--group` 写错值是用法错（该 2），现在搭在 65（数据错）上——两者处置方向一致（改输入、别重试），不为它单开一个码，已写进 `ErrorCode::exit_code()` 的不精确清单。
+
+**证据：** 同一台机器、同一份输入，复算脚本 `writing/assets/2026-12-14-card-fit/collect-evidence.sh`（合规包由 `smoke/demo-cards.md` 现场生成，台账用 `MOONPUB_XHS_LEDGER=<临时文件>` + `MOONPUB_XHS_DAILY_CAP=1` 强制拒绝，全程不碰真实账号，也进不了 `cdp::run`）。修前（`main` `9286076` 的 worktree 二进制，`evidence/12-13-*.txt`）：`Error: browser automation failed: 台账拒绝发布…`，`rc=1`，`--json` 是 `automation_failed` + `first_check`/`next_step` 指向 `moonpub wechat-health`。修后（`evidence/04-05-*.txt`）：`Error: xhs-publish failed: 台账拒绝发布…` + `this is a local build step — no browser was involved`，`rc=65`；`--json` 给 `code:"build_failed"`、`exit_code:65`、`next_step:"moonpub xhs-publish <package> --all"`。两次都在 `cdp::run` 之前返回——该 `return Err` 在修改前后源码里都位于 `cdp::run(async move {` 之前，可复算。还有一条反例被一起钉住：不带 `--execute` 时台账根本不参与判定（`rc=0` 什么也没拦，`evidence/03-publish-no-execute.txt`），所以复现必须带 `--execute`。
+
+### 卡片排版模型按 0.62em 折算 CJK 字宽：386 字的一节它选 40px 说「装得下」
+
+**现象：** `moonpub cards <article.md> --png` 的溢出提醒对纯中文正文系统性漏报。一节 386 字的正文，`card_html::overflows()` 判 `false`，命令退出码 0、HTML 照写、PNG 照截；而 `.card` 是固定 1080×1440 的盒子，超出的部分落在画布外，截图只截画布——少掉的那几段不会报错，只会出现在手机上。把修前二进制（`main` `9286076`）吐出的那张 `04.html` 拿去给 Chrome 量：`.card` 实际溢出 **734px**（`main` 高 1536px），而 `04.png` 就躺在那里，和四张正常的卡长得一样。更麻烦的是下游：`xhs-package --cards` 只读 `manifest.json`，不看 `cards --png` 的退出码，残目录会被当成成品打包发出去。
+
+**根因：** 排版模型和浏览器对「一行放几个字」的理解差了 1.57 倍，而且是两处同时乐观。① 宽度：`chars_per_line = floor(840 / (font * 0.62))`，0.62 是给中英混排取的折中系数，但纯中文正文的 CJK 字宽就是 1.0em——40px 时真实每行 840/40 = 21 字，模型算成 33 字。于是 `fit_font(386 字)`（`need = 386 + 386/12 = 418`）试到 40px：容量 `33 × floor(980/(40×1.6)) = 33 × 15 = 495 ≥ 418` → 报「装得下」；按真实字宽要 19 行 × 40 × 1.6 = **1216px**。② 高度：`TEXT_HEIGHT = 980` 是拍出来的，既没扣标题占的行数也没扣页眉页脚——实测一张 1 行标题的内页卡，`main` 只有 **791.77px**（2 行标题的封面卡 679.53px）。**但真正的根因是判据选错了**：拿估算值当放行条件。估算永远可能错，而「文字有没有掉到画布外」是一个浏览器就能回答的问题。
+
+**修复：** 两件事，缺一不可。① **让模型按真实排版算**：`char_em` 区分 CJK 1.0em / ASCII 0.55em，`break_units` 按 `word-break: keep-all` 的断行单元（中文逐字、英文整词、数字串成块）排布，`overflow-wrap: break-word` 兜超长词，`available_height(head_px, head_lines)` 按标题行数扣真实预算；并且**先把 Markdown 渲染成实际文本再量宽度**（`rendered_text`：`render_inline` → 摘标签 → 还原 `&amp;` `&lt;` `&gt;` `&quot;` `&#39;` 五个实体），否则 `**` 和 `&#39;` 会被算成幽灵宽度——同一段 73 字带粗体的正文，渲染后 Chrome 排 5 行，按原文量排 6 行。② **让浏览器说了算**：`cover::capture_html_png_measured` 在同一次 headless Chrome launch 里注入探针、`--dump-dom` 顺带回传 `.card` 的 `scrollHeight - clientHeight`（零额外耗时），超出画布就是硬错误 `AppError::CardOverflow`，逐张印出卡号与溢出像素，并把上一轮成功留下的 `manifest.json` 一起删掉。估算从此只用来选字号，不再当放行判据。
+
+**防复发：** 三个口径钉死在注释与测试里。(a) 溢出量 `.card` 自己的 `scrollHeight - clientHeight`，不能量 `documentElement`——健康的卡也有固定 87px 的假溢出。(b) 行数用 `getBoundingClientRect().height / computed line-height`，不能用 `Range.getClientRects().length`：实测它对 `text-align: justify` 的段落虚高（真 2 行报 5 行、真 5 行报 11 行）。(c) 单测期望值必须是 Chrome 实测字面量或手算常量，不许从被测常量推导——`src/card_html.rs::MEASURED` 那 13 行是从 `--dump-dom` 输出直接抄进来的，改 `TEXT_WIDTH` 或改字号阶梯只会让它说「模型与浏览器不再折在同一行」，不会变绿。浏览器截图部分按项目纪律不进单测假装覆盖，靠真跑 `moonpub cards <md> --png` + `writing/assets/2026-12-14-card-fit/lines.py` 复核。
+
+**证据：** 全部可复算，脚本与日志在 `writing/assets/2026-12-14-card-fit/`（`bash verify-fit.sh`）。**修前（`main` `9286076` 的 worktree 二进制，`evidence/14-15-*.txt`）**：同一条 `moonpub --articles . cards de-ruodian.md --png` 给 `rc=0`，摘要印 `cards: 4` 而下一行印 `5 files, 01 is the cover`（两套数并存），`04.png` 与 `manifest.json` 都在；拿这批旧 HTML 跑 `lines.py` → `04.html` 是 `over=734 main=1536`。**修后**本机真跑好文章（`moonpub cards renxing-cards.md --png`）：`rc=0`、7 张 PNG、零警告；`lines.py` 逐张复核 12 张卡其中 11 张 `over=0`，`main=791.77`（内页 1 行标题）/ `679.53`（封面 2 行标题），13 个元素模型与实测不一致数为 **0**（`compare.py` 输出 `# 不一致元素数: 0`）。第二份夹具 `de-ruodian.md`（含 `:::intro`、引文、`---`、列表、粗体）同样 13 个元素 0 不一致，两组合计 26 个——其中包括 3 个 `li`（实测可用宽 796px）与封面 38px 的 `.sub`，都是模型原先没建模的形状。把第 4 节扩到 386 字后重跑：`rc=65`，打印 `card 04 spills 170px past the canvas (text is cut off)`；目录里预先留一份上一轮成功的 `manifest.json` 再跑，同一条错误多出一行 `removed the stale manifest.json so no downstream step packages this partial set`，`04.png` 与 `manifest.json` 双双消失（`01/02/03/05.png` 保留）。同一份 `04.html` 用 `lines.py` 复核 `over=170 main=972.56`、`p` 19 行 @32px，与新模型预测 19 行一致（旧模型是 40px 判装得下、1216px 真实需求，新模型降到 32px 仍差 170px——同一节字就是装不进一张卡，现在会说出来）。`cargo nextest run --all-features card_html` 全绿（含实测驱动的新测试，替换掉原先从字号阶梯自推的旧断言）。
+
 ### 写进门禁理由的秒数是谎话：墙钟量的是 CPU 争用，不是代码
 
 **现象：** `image_frame` 抽取那轮（PR #396）为了证明「为什么只留一枚生产画框 golden、其余六枚用小画框」，在 `PROGRESS.md`、`docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`invariants.toml` id=63 的 `why`、`src/xhs_package.rs` 注释四处写下了一组成本数字：小画框六枚 23.85 秒 / 生产画框六枚 165.66 秒 / 单条 golden 60.04 秒 / `keep` 0.69 秒 vs `fill` 12.46 秒。下一轮在同一条测试上掐表得到 **11.449 秒**，同一段端到端重编码独占跑 **3.687 秒**、四条并发跑 **20.281 秒**。四处数字与实测差 5 倍上下，且互相不自洽（`fill` 12.46 秒比 `keep` 贵 18 倍，而两者滤波差异撑不起这个比）。

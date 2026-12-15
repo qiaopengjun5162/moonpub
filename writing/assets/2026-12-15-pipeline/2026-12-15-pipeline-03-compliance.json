@@ -1,0 +1,68 @@
+{
+  "allowed_terms": [
+    "微信"
+  ],
+  "blocking_reasons": [],
+  "built_at": "2026-12-14T05:07:27+00:00",
+  "failure_hint": "",
+  "image_spec": "等比缩放到 1080x1440 以内，不裁剪不加边（默认）",
+  "manual_visual_review": {
+    "checked_for": [
+      "卡片文字里的绝对化表述",
+      "站外导流（微信/二维码/外链）",
+      "真实姓名与头像",
+      "第三方截图内容",
+      "贴边被裁的文字"
+    ],
+    "result": "程序不判断版面观感，人工终审未完成",
+    "status": "打包器只做确定性检查；发布前仍需用户逐页看卡片确认"
+  },
+  "max_images_per_note": 18,
+  "note_count": 1,
+  "notes": [
+    {
+      "all_exif_gps_stripped": true,
+      "all_images_within_spec": true,
+      "allowed_terms": [
+        "微信"
+      ],
+      "copy_check": {
+        "forbidden_hits": [],
+        "passed": true
+      },
+      "copy_dates_all_from_facts": true,
+      "copy_risk": {
+        "blocking": false,
+        "hits": [],
+        "summary": ""
+      },
+      "image_count": 4,
+      "image_count_within_limit": true,
+      "image_fit": "keep",
+      "note": 1,
+      "passed": true,
+      "time_source": "文章正文（卡片无拍摄时间）",
+      "title": "三个查词工具，救了我三次卡壳",
+      "title_within_limit": true
+    }
+  ],
+  "overall_passed": true,
+  "publish_action": "none",
+  "source_archive": "/Users/qiaopengjun/Code/Rust/moonpub/target/wt-syndicate/smoke/timing",
+  "source_article": "demo-cards.md",
+  "source_cards": "/Users/qiaopengjun/Code/Rust/moonpub/target/wt-syndicate/smoke/timing/demo-cards.cards",
+  "source_fingerprint": "0a9b47e05231a6b00c1f14f8091d3e37bf6e946932757e8762f3b6bf72f7d889",
+  "source_image_count": 4,
+  "source_input_formats": [
+    ".png"
+  ],
+  "source_kind": "cards",
+  "title_limit": 20,
+  "topic_tags": [
+    "写作",
+    "工具"
+  ],
+  "transcoded_to_jpeg": [
+    ".png"
+  ]
+}
