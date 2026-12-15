@@ -187,6 +187,7 @@ moonpub kuaishou-package <assets-dir> --out <pkg> --title '标题' --tags '生�
 moonpub douyin-package <assets-dir> --out <pkg> --title '标题' --tags '城市漫步|随手拍'  # offline Douyin image-text package; human publishes
 moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
 moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
+moonpub douyin-publish <pkg> --execute --confirm-publish    # public action: click publish, wait for SMS/verify, check content manager
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
@@ -744,7 +745,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub channels-image-post` | Build an offline WeChat Channels image-post package from `cards --png` output or an image dir (count/aspect/GIF + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + third-party-labelled copy guards; fully offline, human publishes on creator.douyin.com |
-| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills but STOPS before publish; `--confirm-publish` still never claims Published without platform proof (RISK: selectors need on-machine calibration, see `help douyin-publish`) |
+| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, cover, music, hot topic, collection, topic tags) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`) |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 

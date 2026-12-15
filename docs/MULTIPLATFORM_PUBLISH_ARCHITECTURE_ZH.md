@@ -608,3 +608,30 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **边界（诚实写在这里，不藏在聊天里）**：本环境**没有真机登录态、未访问过抖音页面、未验证选择器**，所以 `douyin-publish` 的 CDP 填表路径只做到"打开投稿页 + 登录态判定 + 填表计划 + 发布按钮文案硬闸 + 中立回执"，真机上首次使用必须先 `--probe` 校准常量；回执刻意不宣称 `Published`。这是与 xhs 不一样的地方——xhs 那条有真机证据清单（`docs/XHS_PUBLISH_ZH.md`），抖音目前没有，不得据本实现宣称"抖音自动发布已跑通"。
 
 **选项 B 已落实**：`douyin-package` 的图片重编码复用 `src/image_frame::transcode`（Frame 1080×1440 / Fit::Keep / 同一 JPEG 质量），没有自建第二份判据；抖音包只持有平台事实参数，`xhs_package` 的逐字节不变量（`id=61`）不受影响。
+
+### 补记（2026-12-15）：从「骨架」补齐为真机填表 + 可选真发链路
+
+上一节记录的 `douyin-publish` 当时是**骨架**——`--execute` 只打开投稿页、判登录态、做 DOM 自检就返回 `filled`，`SELECTOR_*` 常量被 `let _ =` 引用后并不真正填表。本轮由人明确要求「真跑、和公众号/小红书一样」，把填表本体补齐：
+
+- **选择器来源升级**：发现 Obsidian `scripts/platforms/douyin.py`（2026-08-28 真机发布成功，有 `01_after_goto`～`06_verify_content` 截图与三份成功日志，含一次短信/设备验证等待）。`IMAGE_INPUT_SELECTORS`/`TITLE_SELECTORS`/`BODY_SELECTORS`/`NOTE_MODE_LABELS`/`CONFIRM_BUTTON_LABELS`/`VERIFICATION_KEYWORDS` 全部来自它的真机校准，不再是"未实测"的社区记录。按钮用可见文本匹配（Playwright 的 `:has-text()` 在 CDP 里不可用）。
+- **补齐的 CDP 链路**：切图文 tab → CDP `SetFileInputFiles` 上传图片 → `InsertText` 填标题/正文 → 每步截图进 `<包>/publish-log/`。未登录时有头浏览器停留等扫码（`MOONPUB_LOGIN_TIMEOUT_SECS`）。`--confirm-publish` 才进发布分支：发布按钮文案硬闸 → 可信坐标点击 → 短信/设备验证等人（最多 5 分钟、绝不自动喂码）→ 内容管理页按标题核验。
+- **诚实边界不变**：回执仍**永不输出 `Execution::Published`**——内容管理页看到标题只作为 detail 里的现场描述，不是平台公开证据。`classify_verification`/`neutral` 的纯函数测试锁住这条（即便现场判 `published`，回执也只到 `PackageReady`）。
+- **真机状态**：本轮实现先在本地模拟页与单测通过；**真机扫码登录 + 真发一条仍待执行**，不得据本段宣称「抖音自动发布已跑通」。真机结果出来后再补证据清单（对齐 `docs/XHS_PUBLISH_ZH.md` 的做法）。
+
+### 补记（2026-12-16）：真机真发成功 + 发布设置补齐（声明/封面/音乐/热点/合集/话题标签）
+
+**真机结果**：2026-12-16 00:50，用 `aleo` 合规包（18 图）在独立 profile 真发。内容管理页作品数 **4 → 5**，最新一条标题「Rust 跑通 Aleo ZK 交易上链」、日期 2026-12-16 00:50、状态「审核中」（现场截图 `<包>/publish-log/05_verify_content.png`）；回执 `execution` 仍为 `package_ready`（detail 记「现场判定 reviewing」），**仍不宣称 `Published`**。
+
+**本轮补齐的发布设置**（`apply_post_settings`，全部软失败并逐项打印结果，不硬选/不替内容定性）：
+
+- 自主声明：选「内容为个人观点或见解」（`SELF_DECLARATION_TARGET`），确认后等待弹窗关闭动画。
+- 封面：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
+- 音乐：`set_music` 搜 `MUSIC_QUERY = 科技感纯音乐`（`MOONPUB_DOUYIN_MUSIC` 可覆盖）→ 点精确匹配歌名（真机是 `div[class*='song-name']`）→ 抽屉内「使用」。
+- 关联热点：`set_hot_topic` 输入 `HOT_TOPIC_QUERY = Web3`（`MOONPUB_DOUYIN_HOT_TOPIC` 可覆盖）；真机热点库无匹配（页面显示「没有找到」）→ 清空输入框留空。
+- 添加合集：`set_collection` 操作合集区第二个下拉；本账号暂无已建合集（只有「不选择合集」）→ 保持默认不硬选；单个合集自动选，多个需 `MOONPUB_DOUYIN_COLLECTION` 指名。
+- 话题标签：`confirm_topic` 按 `BODY_SELECTORS` 候选优先级定位编辑器（`focus_body_editor_js`），分步输入 `#` + 话题名并点联想候选 `.tag-hash-view-name`；5 个话题（#Aleo #Rust #snarkVM #零知识证明 #Web3）全部「已成标签」（`02_after_body.png`）。
+- 上传：`upload_with_retry` 以正向完成标志（`已添加N张图片` / `继续添加` 且当前无 `上传失败`）为准；失败点「重新上传」最多 2 次；未完成直接报错，不进入发布。
+
+**真机校准（踩坑 → 修法）**：视口 1440×900 而投稿页高 1665px，`scrollIntoView` 统一加 `behavior:'instant'`（否则同帧取到旧坐标、CDP 点击点空且返回 `is_ok`）；自声明点「确定」后留 900ms（否则下一次点击被残留遮罩吞掉）；封面确定后必须轮询离开封面页；热点输入框点击占位文案展开后才渲染；歌名行是 `div` 不是 `span`。
+
+**诚实边界**：① 00:50 那次真发发生在 `confirm_topic` 修复之前——旧选择器 `[contenteditable=true][data-placeholder*="描述"]` 匹配不到正文编辑器而静默返回，被 `strip_tag_line` 剥掉的话题没有补回，**那条已公开作品当前没有话题标签**；修复后已用 `--execute`（停在发布前）验证 5 个话题全成标签，未重发、未改已发作品。② 抖音有内容审核，作品状态「审核中」不等于公开可见，最终以创作者中心为准。③ 关联热点与合集受账号/热点库状态限制，本账号当前都无可选项，保持留空。

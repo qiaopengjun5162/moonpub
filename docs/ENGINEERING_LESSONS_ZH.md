@@ -3436,6 +3436,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **可迁移的部分：** 任何「有两份内容状态」的工具链（pre-commit、`git stash` 后跑的检查、lint 的 `--fix` 与被提交内容、格式化写模式与 `--check`）都要先问一句：「它读的是哪棵树？」。同族的前车是本文 2026-12-13 那批「所有 nextest 数字都是混合工作区树的数字，不是某棵提交树的证据」——同一件事的另一个方向：数字绿不绿，取决于量的是哪个状态，而不是量具准不准。
 
+## 2026-12-16 真机补齐抖音发布链路：CDP 点空也返回 `is_ok`，滚到视口外、等弹窗动画、话题被剥掉后静默丢失
+
+**现象：** 把 `douyin-publish` 从骨架补成真机链路（`src/douyin_publish.rs`）时，五类静默失败轮流出现，每一类在日志里都显示成功或根本没日志：① 页面高 1665px、视口 900px，「选择音乐 / 关联热点」在首屏外，`scrollIntoView()` 后同帧取到旧坐标，`page.click(Point)` 返回 `is_ok()` 却点在屏幕外；② 自主声明点「确定」后立即继续，下一次点「选择音乐」被关闭中的弹窗遮罩吞掉；③ 封面点「确定」后按钮转圈（平台异步处理），900ms 后仍在「设置封面」页，代码却按 `still_in_cover` 反过来打印了「已退出」；④ `strip_tag_line` 把正文末尾的 `#话题` 行剥掉、改由 `confirm_topic` 逐个联想成真标签，但 `confirm_topic` 只认 `[contenteditable=true][data-placeholder*="描述"]`——真机编辑器没有该属性，focus 失败直接 `return`，5 个话题全部丢失且没有任何输出；⑤ 图片上传偶发「01.jpg 上传失败，重新上传」，原 `wait_upload_done` 不等失败重试，等满 120s 还报「可能未完成」继续往下点发布。
+
+**根因：** 都是把「调用没报错」当成「效果已发生」。CDP 坐标点击不校验命中目标（点空、点到遮罩都 `is_ok()`）；`scrollIntoView` 在平滑滚动/异步布局下同帧 `getBoundingClientRect()` 还是旧值；声明弹窗关闭、封面保存、图片上传都是异步状态迁移，没有轮询「出现目标控件 / 离开旧页 / 正向完成标志」；剥离与补回分在两条路径上，补回失败没有可见日志也没有回填。另有两个真机事实与探查假设不符：歌名行是 `div[class*='song-name']` 不是 `span`；热点输入框要在点开「点击输入热点词」占位文案后才渲染。
+
+**修复：** ① 文件里所有 `scrollIntoView` 统一 `behavior:'instant'`（`click_exact_visible_text_in` / `click_first_visible_text` / 发布按钮定位 / 抽屉与下拉）；② 声明确认后 `sleep_ms(900)` 等动画，`set_music` 对「选择音乐」入口最多点两次并轮询抽屉搜索框；③ `set_cover` 点确定后轮询最多 20s 等离开「设置封面」页，仍卡住才点取消并复验，按真实结果打印「已确定 / 仍在设置封面页」；④ `confirm_topic` 改用 `focus_body_editor_js(BODY_SELECTORS)` 按 `fill_first` 相同候选优先级定位编辑器，分两步输入 `#` 与话题名并轮询候选 `TOPIC_SUGGESTION_SELECTOR`，focus 失败也打印；⑤ 新增 `upload_progress_done` 纯函数（`已添加N张图片` 或 `继续添加`，且不能含 `上传失败`）与 `upload_with_retry`（失败点「重新上传」最多 2 次），未完成直接返回 `Err` 不点发布；⑥ 音乐/热点/合集/声明/封面做成软失败并打印结果，环境变量用 `env_or` 覆盖（`MOONPUB_DOUYIN_MUSIC` / `MOONPUB_DOUYIN_HOT_TOPIC` / `MOONPUB_DOUYIN_COLLECTION`）。
+
+**防复发：** 坐标点击后必须断言状态已迁移（离开旧页 / 出现目标控件 / 正向完成标志），不能把 `page.click` 的 `is_ok()` 当成功；`scrollIntoView` 后立即取坐标一律加 `behavior:'instant'`；异步保存/上传/弹窗关闭必须轮询可观测标志；「剥离 + 补回」这类两段式改写，补回失败要有日志且有回退，不能让中间态悄悄落盘；真机探查结论写进常量/测试（`focus_body_editor_js`、`upload_progress_done`、`music_hot_topic_and_collection_constants_are_real_device_values`）。
+
+**证据：** 2026-12-16 真机：内容管理页作品数 4→5，最新「Rust 跑通 Aleo ZK 交易上链」2026-12-16 00:50 审核中（截图 `<包>/publish-log/05_verify_content.png`）；回执 `execution` 仍 `package_ready`（不虚报 `Published`）；自主声明「内容为个人观点或见解」、音乐「科技感纯音乐」、封面第一张、热点 `Web3` 无匹配清空留空、合集保持「不选择合集」（账号暂无合集）；修复后 `--execute`（停发布前）5 个话题打印「已成标签」（`02_after_body.png` 可见正文含 #Aleo #Rust #snarkVM #零知识证明 #Web3）；`check-clean` 2031 个生产函数 / 40 笔债，16 个抖音单测通过，合并 `origin/main`（`471491f`）后全量 `nextest` 2425 passed / 2 skipped。**诚实边界**：00:50 那次真发在 `confirm_topic` 修复前，已公开作品当前没有话题标签（未重发/未改），修复只经下一轮 `--execute` 验证；热点库与合集选项取决于账号状态，本账号当前都没有可选项。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
