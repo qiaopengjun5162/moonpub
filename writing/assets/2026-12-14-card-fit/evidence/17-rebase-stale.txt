@@ -1,0 +1,56 @@
+$ git log --oneline -1
+f7421c6 fix(cards): 卡片溢出改由浏览器实测判定；本地构建失败不再借 browser automation failed
+
+$ ./scripts/xhs-evidence.sh check --package target/cards-run/pkg-renxing   # 卡片包（§1.5）
+代码覆盖范围:   src/xhs.rs src/xhs_analyze.rs src/xhs_intent.rs src/xhs_keywords.rs src/xhs_ledger.rs src/xhs_package.rs (glob 'src/xhs*.rs')
+证据目录:       target/cards-run/pkg-renxing/publish-log
+xhs 代码改动:   2026-12-15T00:13:59  (f7421c6 fix(cards): 卡片溢出改由浏览器实测判定；本地构建失败不再借 browser automation failed)
+
+  note-01.png            2026-12-14T18:52:09  早 5小时21分
+
+逐篇核对:
+  note-01    note-01.png        2026-12-14T18:52:09  ✗ 早 5小时21分
+
+  f7421c6 2026-12-15T00:13:59+08:00 fix(cards): 卡片溢出改由浏览器实测判定；本地构建失败不再借 browser automation failed
+  7dc6868 2026-12-14T23:00:22+08:00 refactor(image-frame): 把画框重编码从 xhs 抽成底座，并用 main 实测 hash 钉住对外字节 (#396)
+  3dd44ba 2026-12-14T22:38:08+08:00 chore(wip): 保全多平台发布收编 WIP（bili/xhs/wechat/门禁/文档） (#382)
+STALE: 1 篇的截图早于 xhs 代码最后一次改动，这些截图证明不了当前实现。
+
+证据之后有这些 xhs 代码改动（必须重新真机跑一遍才算数）:
+rc=1  # STALE 的退出码（0=FRESH / 1=STALE / 3=没有发布截图 / 4=没有发布事实）
+
+$ ./scripts/xhs-evidence.sh check --package /Users/qiaopengjun/Code/Rust/moonpub/writing/photos-2026-select/20250807/xhs   # 照片包（§1.4）
+代码覆盖范围:   src/xhs.rs src/xhs_analyze.rs src/xhs_intent.rs src/xhs_keywords.rs src/xhs_ledger.rs src/xhs_package.rs (glob 'src/xhs*.rs')
+证据目录:       /Users/qiaopengjun/Code/Rust/moonpub/writing/photos-2026-select/20250807/xhs/publish-log
+xhs 代码改动:   2026-12-15T00:13:59  (f7421c6 fix(cards): 卡片溢出改由浏览器实测判定；本地构建失败不再借 browser automation failed)
+
+  note-01.png            2026-12-12T20:55:43  早 2天3小时
+  note-01.uploaded.png   2026-12-12T20:54:07  过程截图（不算发布证据）
+
+逐篇核对:
+  note-01    note-01.png        2026-12-12T20:55:43  ✗ 早 2天3小时
+
+  f7421c6 2026-12-15T00:13:59+08:00 fix(cards): 卡片溢出改由浏览器实测判定；本地构建失败不再借 browser automation failed
+  7dc6868 2026-12-14T23:00:22+08:00 refactor(image-frame): 把画框重编码从 xhs 抽成底座，并用 main 实测 hash 钉住对外字节 (#396)
+  3dd44ba 2026-12-14T22:38:08+08:00 chore(wip): 保全多平台发布收编 WIP（bili/xhs/wechat/门禁/文档） (#382)
+  a285338 2026-12-14T17:15:47+08:00 feat(cards): 文章一步到卡片包（cards --png / xhs-package --cards / --allow-terms） (#376)
+  f2e63a2 2026-12-14T16:16:54+08:00 feat(receipt): 立中立回执契约，把 xhs 裸 published 收成 Execution::Published（附 mutants.sh 假绿修复） (#374)
+  36e15df 2026-12-14T12:40:28+08:00 feat: 出站链路脱敏与 bili 轮落地，附 invariants 重编号和变异排除第四次重钉 (#372)
+  fe3c2de 2026-12-13T11:32:23+08:00 feat(xhs): xhs-keywords 给每个下拉词打本地意图标签
+  d8b7305 2026-12-13T10:55:45+08:00 feat(xhs): read-only search suggestions with `xhs-keywords`
+  0a1195f 2026-12-13T10:02:22+08:00 feat(xhs): read-only account diagnosis with `xhs-analyze`
+  cd9d30b 2026-12-13T00:37:32+08:00 feat(xhs): surface copy_risk in the package checks without blocking
+STALE: 1 篇的截图早于 xhs 代码最后一次改动，这些截图证明不了当前实现。
+
+证据之后有这些 xhs 代码改动（必须重新真机跑一遍才算数）:
+rc=1
+
+## 两个结论（从上面的提交列表直接读）
+
+- 卡片包（§1.5）：把它刷成 STALE 的第一个提交是本分支自己（f7421c6，改 `src/xhs.rs` 的错误
+  归属），更早的 #382 / #396 也动了 `src/xhs*.rs`。所以「曾经 FRESH」只对 `a285338` 成立，
+  在本树里已不成立。
+- 照片包（§1.4）：把它刷成 STALE 的第一个提交是 `cd9d30b`（12-13 00:37，copy_risk 接进
+  xhs_package），上面累计 10 个碰 `src/xhs*.rs` 的提交（含本分支）。也就是说 §1.4 标题上那个「（FRESH）」
+  在 main 上已经假了两天，没人发现——契约测试只查「这一节出现了 FRESH/STALE 哪个词」，不查
+  这个词还对不对得上当前树。
