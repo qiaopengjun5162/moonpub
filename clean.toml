@@ -1,0 +1,208 @@
+# 阈值口径见 src/bin/check-clean.rs 顶部注释：行级花括号配平，不等于 clippy 的计数。
+# 只扫生产代码，#[cfg(test)] 区间豁免。
+[limits]
+max_lines = 100
+max_nesting = 4
+max_params = 6
+min_functions = 1500
+scan = ["src"]
+
+# 历史债清单（39 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 实测不等于账面就会红，所以这张表只会随重构往下减。
+# 新增一笔必须改写 why，说明为什么允许它存在。
+
+[[debt]]
+fn = "src/ai_flavor.rs::mask_non_prose"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/app.rs::run"
+lines = 974
+why = "历史债，但本轮四次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+
+[[debt]]
+fn = "src/bin/check-gates.rs::selftest"
+lines = 176
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/check-invariants.rs::selftest"
+lines = 133
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/landed-check.rs::run"
+lines = 104
+why = "随 origin/main #381 落地进入本轮对账，不是本轮写坏的：`run` 是「三向 blob 比对」的一次顺序流程（取 merge-base/分支尖/base 三处 blob → 逐文件判读 → 分类输出），4 个阶段共用一份状态。只超 4 行，拆它要连着改它的判据分类口径，属另一轮以 landed-check 为对象的改动"
+
+[[debt]]
+fn = "src/bin/landed-check.rs::selftest"
+lines = 324
+why = "随 origin/main #381 落地进入本轮对账：这是一条负向自测，8 个合成仓库场景逐条断言「该红的会红」，写成表驱动会丢掉每步的现场断言上下文。324 行里绝大多数是场景构造与期望值，本轮不重构别人刚落地的守卫，只登记进棘轮让它可见"
+
+[[debt]]
+fn = "src/bin/moonpub-mcp.rs::build_args"
+lines = 163
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/xhs-evidence.rs::evaluate"
+lines = 168
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/bin/xhs-evidence.rs::selftest"
+lines = 162
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cards.rs::render_card_pngs"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cdp.rs::setup_editor_for_draft"
+lines = 116
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cli.rs::parse_command"
+lines = 386
+why = "885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in）→ 478（合并 origin/main 四轮，涨的 11 行全部来自上游：`channels-doctor` 分支 7 行走已有的 `browser_flags`，`channels-package` / `channels-image-post` / `kuaishou-package` / `channels-publish` 四条内联循环原长 36 / 43 / 52 / 27 行已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package` / `parse_channels_publish`，各留 1 行 dispatch）→ 429（按域切分的第一刀：`cover` / `cover-gallery` / `cover-safe-zone` 三条 arm 共 52 行收进 `parse_cover` / `parse_cover_gallery` / `parse_cover_safe_zone`，各留 1 行 dispatch，净减 49 行）→ 386（第二刀：xhs 域两条 arm —— `xhs-analyze` 23 行 / `xhs-keywords` 22 行 —— 收进 `parse_xhs_analyze` / `parse_xhs_keywords`，净减 43 行）。剩下的 386 行仍是命令分支的 match 本体，最长的几条是 `draft-from-inbox` 30 / `test-yulan` 27 / `configure` 27 / `init` 22 / `render` 18 行，按域继续切"
+
+[[debt]]
+fn = "src/copy_risk.rs::mask_non_prose"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cover/ai.rs::derive_art_direction"
+lines = 146
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/cover/styles.rs::render_aurora_cover"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/footer.rs::render_footer"
+lines = 110
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/illustrate.rs::xcode_highlight"
+lines = 124
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/init.rs::init_config_with"
+lines = 174
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/intake_video.rs::build_inbox"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/kuaishou_package.rs::build_package"
+lines = 112
+why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 写 manifest 与文案」的一次顺序流程，前一步的产物直接喂下一步，拆开要引入中间结构体。本轮不重构别人刚落地的模块，只让它进棘轮可见"
+
+[[debt]]
+fn = "src/main.rs::load_dotenv"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/blocks.rs::render_fence_block"
+lines = 147
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/inline.rs::inline_md_with_refs"
+lines = 160
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/markdown/plain.rs::render_segment_body"
+lines = 205
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/photo_article.rs::render_group"
+lines = 136
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/preflight.rs::extract_local_image_refs"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/preflight.rs::preflight_article_with"
+lines = 449
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/protocol/check.rs::intake_draft_preview_json"
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/publish.rs::auto_configure"
+params = 8
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/publish.rs::step_test"
+lines = 189
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push.rs::push_wechat_draft_with_client"
+lines = 113
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push_browser.rs::push_wechat_draft_cookie"
+lines = 150
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/push_browser.rs::upload_local_images_cookie"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/radar/suggest.rs::extract_real_numbers"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/render.rs::render_article"
+lines = 126
+params = 7
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::parse_note_md"
+nesting = 5
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::plan_package"
+lines = 108
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs.rs::publish_one"
+lines = 190
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+
+[[debt]]
+fn = "src/xhs_package.rs::build_package"
+lines = 314
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"

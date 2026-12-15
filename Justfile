@@ -34,6 +34,11 @@ invariants:
 ci-actions:
     ./scripts/check-actions.sh
 
+# 代码形态棘轮：函数长度 / 控制流嵌套 / 参数个数对账 clean.toml 的账面
+# 拆完代码跑 ./scripts/check-clean.sh --bless 降账；--selftest 证明门禁本身会红
+clean:
+    ./scripts/check-clean.sh
+
 # 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）
 # 真正的核对 `./scripts/xhs-evidence.sh check --package <合规包>` 在仓库外，属发布前第 0 步
 xhs-evidence-selftest:
@@ -54,10 +59,10 @@ install:
 # 留在全量档即可。除 deny 外其余全跑（这里不写「几道」：成员数写在注释里就一定会过期，
 # 真实成员由 check-gates 对账 Justfile 与 gates.toml）；含 test 与 invariants，
 # 快速档不会退化成「只查格式就报绿」。fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt taplo-fmt clippy test typos invariants xhs-evidence-selftest ci-actions mutants-selftest
+fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt taplo-fmt clippy test deny typos invariants xhs-evidence-selftest ci-actions mutants-selftest
+check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:
