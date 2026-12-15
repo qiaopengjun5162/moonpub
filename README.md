@@ -6,9 +6,46 @@
 ![Rust Version](https://img.shields.io/badge/rust-%3E%3D1.88-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Write in Markdown, one command turns it into a WeChat Official Account draft.**
+**A local-first multi-platform publishing workbench: write once, ship everywhere you own.**
 
-It will not publish for you — the last click stays yours, in the WeChat backend.
+One Rust binary on your own machine takes Markdown, Feishu Minutes, photo sets, or video and
+turns them into finished posts for WeChat Official Account, Xiaohongshu, WeChat Channels,
+Douyin, Kuaishou, bilibili, YouTube, and your Zola blog — covers, cards, compliance packages,
+receipts included. It will not publish for you: the last click stays yours.
+
+## What MoonPub Is (And Isn't)
+
+MoonPub is a **local-first multi-platform publishing workbench** — not a hosted SaaS, and not
+another content platform. Everything runs on your machine: drafts, configuration, cookies and
+tokens stay local; there is no server, no account, no upload.
+
+- **Not a "self-media platform"**: those are the places content ends up (WeChat, Xiaohongshu,
+  Douyin, …). MoonPub sits upstream of them, on your side of the publish button.
+- **Not an unattended publish bot**: writes are dry-run by default; browser automation stops
+  before the final publish button unless you explicitly opt in, and the last click is yours.
+- **A workbench**: one content pipeline — input → draft → format (themes, covers, card images,
+  platform compliance packages) → publish or hand off → receipt — shared across platforms
+  through one publishing protocol, one error contract, and one JSON surface for plugins,
+  scripts, and agents.
+
+Supported destinations today (each with its own documented risk level — see
+[docs/COMMANDS.md](docs/COMMANDS.md)):
+
+| Destination | What MoonPub does |
+| --- | --- |
+| WeChat Official Account | Render, cover, API draft push, assisted backend settings (original / reward / comments / source), mobile preview send, image-post messages |
+| Xiaohongshu | Card split + `--png` screenshots, offline compliance package, `--probe` DOM check, opt-in `--execute` post, read-only account diagnosis and keyword suggestions |
+| WeChat Channels (视频号) | Offline upload / image-post packages, login doctor, `--probe` / offline plan / opt-in `--execute` publish |
+| Douyin | Offline image-text package; `douyin-publish --probe` / `--execute` fills the creator form and stops before publish |
+| Kuaishou | Offline compliance package (EXIF/GPS stripped, SHA-256 manifest); you publish by hand |
+| bilibili | Search / popular / video detail / creator stats; `bili submit` and `bili images` dry-run by default |
+| YouTube | Official Data API v3 when OAuth credentials exist; Studio upload automation otherwise — dry-run by default |
+| Zola blog | Local file export |
+
+Also in the box: intake from Feishu Minutes, photo sets and video; `radar` / `wiki` / `fetch`
+for sourcing and research; optional AI writing commands (`write` / `expand` / `polish` /
+`humanize`); an Obsidian plugin and an MCP server; 31 themes, 22 cover styles and 20 block
+templates.
 
 ## See It Work (30 Seconds, No WeChat Account)
 
@@ -63,13 +100,14 @@ Homebrew support is planned, but no public tap is available yet. For the longer-
 
 ```mermaid
 flowchart LR
-    A[Markdown] --> B[Render & Cover]
-    B --> C[Local Preview]
-    C --> D{WeChat credentials?}
-    D -->|No| E[Polish locally]
-    D -->|Yes| F[Push WeChat draft]
-    F --> G[Backend assist]
-    G --> H[Mobile preview]
+    A[Markdown / Feishu Minutes / Photos / Video] --> B[Draft & Intake]
+    B --> C[Render, covers, cards, compliance packages]
+    C --> D[Local preview & dry-run]
+    D --> E{Which destination?}
+    E -->|WeChat credentials| F[Push WeChat draft]
+    E -->|Other platforms| G[Compliance package / preview plan / explicit execute]
+    F --> H[Backend assist / mobile preview]
+    G --> H
     H --> I[User confirms publish]
 ```
 
@@ -110,9 +148,9 @@ Cookie sessions expire; when you see `session not ready`, just run `moonpub logi
 
 MoonPub is currently **Beta / early adopter ready**.
 
-It is ready for technical users who can configure WeChat Official Account credentials and are comfortable checking generated drafts before publishing. The local Markdown → HTML preview path works without any WeChat credentials, so you can try the renderer first. Real `push` / `ship` commands call the WeChat API and may open or control Chrome for backend draft configuration.
+It is ready for technical users who can configure platform credentials and are comfortable checking generated drafts before publishing. The local Markdown → HTML preview path works without any credentials, so you can try the renderer first. Real `push` / `ship` commands call the WeChat API and may open or control Chrome for backend draft configuration; the other destinations are API-first or offline-package-first with explicit opt-in before any write.
 
-MoonPub is **not** positioned as an unattended publishing bot. The stable core is API-first draft creation and local rendering; browser automation is an assisted mode that reduces repeated clicks in the WeChat backend while keeping final publishing under user control.
+MoonPub is **not** positioned as an unattended publishing bot. The stable core is local rendering, offline compliance packages / dry-run plans, and API-first WeChat draft creation; browser automation is an assisted mode that reduces repeated clicks in platform backends while keeping final publishing under user control. Beyond WeChat, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube and Zola export are wired in — see [docs/COMMANDS.md](docs/COMMANDS.md) for each destination's capabilities and risk level.
 
 ## Pick Your Entry Path
 
@@ -173,7 +211,7 @@ Current limits:
 
 ## What It Does
 
-Write an article in Markdown, render it locally, push it to WeChat drafts, then let MoonPub assist with repetitive backend settings:
+Write an article in Markdown, render it locally, then ship it to the destinations you own — WeChat drafts with assisted backend settings, or per-platform compliance packages and opt-in publishes:
 
 ```bash
 moonpub render article.md

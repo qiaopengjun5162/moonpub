@@ -6,9 +6,9 @@
 
 ## In one sentence
 
-MoonPub is a **local-first publishing copilot**. It turns scattered material into editable drafts, lets you preview and refine locally, and only then explicitly pushes to a WeChat Official Account draft.
+MoonPub is a **local-first multi-platform publishing workbench**. It turns scattered material into editable drafts, lets you preview and refine locally, and only then explicitly ships to the destinations you own: WeChat Official Account drafts, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, or your Zola blog.
 
-It is not an unattended publishing bot, and it does not confirm the final publish step for you.
+It is not an unattended publishing bot, and it does not confirm the final publish step for you; writes are dry-run by default and the last click is yours.
 
 ## Step 1: Install the CLI
 
