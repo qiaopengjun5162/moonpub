@@ -68,8 +68,9 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 430
-why = "885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in）→ 478（合并 origin/main 四轮，涨的 11 行全部来自上游：`channels-doctor` 分支 7 行走已有的 `browser_flags`，`channels-package` / `channels-image-post` / `kuaishou-package` / `channels-publish` 四条内联循环原长 36 / 43 / 52 / 27 行已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package` / `parse_channels_publish`，各留 1 行 dispatch）→ 429（按域切分的第一刀：`cover` / `cover-gallery` / `cover-safe-zone` 三条 arm 共 52 行收进 `parse_cover` / `parse_cover_gallery` / `parse_cover_safe_zone`，各留 1 行 dispatch，净减 49 行）→ 430（本轮 youtube 再抬 1 行，涨的同样是一行 dispatch：`youtube => Command::Youtube(parse_youtube_command(&rest[1..])?)`，与 `radar` / `wiki` / `bili` 三条同形；子命令解析本体在 `src/youtube/cli.rs::parse_youtube_command`）。剩下的 430 行仍是命令分支的 match 本体，最长的几条是 `draft-from-inbox` 30 / `test-yulan` 27 / `configure` 27 / `xhs-analyze` 23 行，按域继续切是下一轮的事"
+lines = 387
+why = "885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in）→ 478（合并 origin/main 四轮，涨的 11 行全部来自上游：`channels-doctor` 分支 7 行走已有的 `browser_flags`，`channels-package` / `channels-image-post` / `kuaishou-package` / `channels-publish` 四条内联循环原长 36 / 43 / 52 / 27 行已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package` / `parse_channels_publish`，各留 1 行 dispatch）→ 429（按域切分的第一刀：`cover` / `cover-gallery` / `cover-safe-zone` 三条 arm 共 52 行收进 `parse_cover` / `parse_cover_gallery` / `parse_cover_safe_zone`，各留 1 行 dispatch，净减 49 行）→ 386（第二刀：xhs 域两条 arm —— `xhs-analyze` 23 行 / `xhs-keywords` 22 行 —— 收进 `parse_xhs_analyze` / `parse_xhs_keywords`，净减 43 行）→ 387（合并 origin/main 后本分支 youtube 再抬 1 行，涨的是一行 dispatch：`youtube => Command::Youtube(parse_youtube_command(&rest[1..])?)`，与 `radar` / `wiki` / `bili` 三条同形；子命令解析本体在 `src/youtube/cli.rs::parse_youtube_command`）。账面 387 是合并后 check-clean 实测值（430 与 386 是合并前两侧各自的账面，都不是合并树的真值）。剩下的 387 行仍是命令分支的 match 本体，最长的几条是 `draft-from-inbox` 30 / `test-yulan` 27 / `configure` 27 / `init` 22 / `render` 18 行，按域继续切"
+
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"

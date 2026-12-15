@@ -1464,51 +1464,8 @@ fn parse_command(
         "channels-image-post" => parse_channels_image_post(rest)?,
         "xhs-publish" => parse_xhs_publish(rest)?,
         "kuaishou-package" => parse_kuaishou_package(rest)?,
-        "xhs-analyze" => {
-            let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
-            let mut headed = false;
-            let mut temporary_profile = false;
-            Tokens::args(&rest[1..])
-                .val("--limit", "--limit", |value| {
-                    limit = value
-                        .parse::<usize>()
-                        .map_err(|_| AppError::MissingValue("--limit 必须是正整数（默认 50）"))?;
-                    if limit == 0 {
-                        return Err(AppError::MissingValue("--limit 至少为 1"));
-                    }
-                    Ok(())
-                })
-                .flag("--headed", &mut headed)
-                .flag("--temporary-profile", &mut temporary_profile)
-                .run()?;
-            Command::XhsAnalyze {
-                limit,
-                headed,
-                temporary_profile,
-            }
-        }
-        "xhs-keywords" => {
-            let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
-            let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
-            let mut headless = false;
-            Tokens::args(&rest[2..])
-                .val("--depth", "--depth", |value| {
-                    depth = value
-                        .parse::<usize>()
-                        .map_err(|_| AppError::MissingValue("--depth 必须是 1 或 2（默认 1）"))?;
-                    if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
-                        return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
-                    }
-                    Ok(())
-                })
-                .flag("--headless", &mut headless)
-                .run()?;
-            Command::XhsKeywords {
-                seed,
-                depth,
-                headless,
-            }
-        }
+        "xhs-analyze" => parse_xhs_analyze(rest)?,
+        "xhs-keywords" => parse_xhs_keywords(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
@@ -1664,6 +1621,61 @@ fn parse_photo_article(rest: &[String]) -> Result<Command, AppError> {
         no_hour_headings,
         compact_caption,
         dry_run,
+    })
+}
+
+/// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
+///
+/// `--limit` 的两个校验分开写：「不是正整数」与「是 0」的报错文案不同，各由
+/// GOLDEN 表里 `xhs-analyze --limit x` / `--limit 0` 两行钉着，合成一条会把其中一种文案泛化掉。
+fn parse_xhs_analyze(rest: &[String]) -> Result<Command, AppError> {
+    let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    Tokens::args(&rest[1..])
+        .val("--limit", "--limit", |value| {
+            limit = value
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--limit 必须是正整数（默认 50）"))?;
+            if limit == 0 {
+                return Err(AppError::MissingValue("--limit 至少为 1"));
+            }
+            Ok(())
+        })
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    Ok(Command::XhsAnalyze {
+        limit,
+        headed,
+        temporary_profile,
+    })
+}
+
+/// `xhs-keywords`：由种子词展开关键词矩阵。
+///
+/// 位置参数只有一个（种子词），所以取 `rest[2..]` 扫 flag；`depth` 的上限
+/// 取 `crate::xhs_keywords::MAX_DEPTH` 而不是字面量 2，改了常量时这里不会说谎。
+fn parse_xhs_keywords(rest: &[String]) -> Result<Command, AppError> {
+    let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
+    let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
+    let mut headless = false;
+    Tokens::args(&rest[2..])
+        .val("--depth", "--depth", |value| {
+            depth = value
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--depth 必须是 1 或 2（默认 1）"))?;
+            if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
+                return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
+            }
+            Ok(())
+        })
+        .flag("--headless", &mut headless)
+        .run()?;
+    Ok(Command::XhsKeywords {
+        seed,
+        depth,
+        headless,
     })
 }
 
