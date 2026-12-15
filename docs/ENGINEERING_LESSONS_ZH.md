@@ -3356,6 +3356,22 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **可迁移的部分：** 任何「已知坏样本清单」（脱敏键名、敏感词、被拒的扩展名、风控域名）都有一份隐含假设：世界不会长出新形状。清单必须与「新增一类输入」这个动作绑在同一个检查点里，否则它只在历史上成立。同族的前车是本文 2026-12-14「新增错误码必须同时补一条能产生它的失败样本」那条——同样是「登记动作」与「事实来源」分头生长。
 
+## 2026-12-15 手工 check 全绿而 `taplo-format` 钩子连红两次：pre-commit 跑的是**暂存内容**，不是工作区内容
+
+**现象：** 合并 `origin/main` 后 8 处冲突全部解完并 `git add`，`git diff --name-only --diff-filter=U` 为空、`git grep` 零冲突标记，`taplo fmt --option reorder_keys=true --check invariants.toml` 在工作区手工跑 `rc=0`。但 `git commit` 连续两次被 `taplo-format` 拦下，报 `the file is not properly formatted path=".../invariants.toml"`。更迷惑的是同一条命令换两种文件顺序手工跑都是绿的，钩子里那份文件列表却把 `invariants.toml` 排在前面——一开始我把怀疑放在「多文件一起 check 会互相污染」和「基线本来就不合规」上，两条都是错的（`git show HEAD:invariants.toml` 与 `git show origin/main:invariants.toml` 单独 check 都 `rc=0`）。
+
+**根因：** 三条独立事实叠在一起。① 编辑工具给 TOML 追加块时顺手把**全文**多行数组的元素缩进从仓库口径的 2 空格重排成 4 空格——`git diff --stat invariants.toml` 报 `119 insertions / 119 deletions`，而本轮语义改动只有抬号那几行；② 那份 4 空格的树被 `git add` 进了暂存区，此后工作区又被 taplo 写模式规范化回 2 空格，**但没有重新 `git add`**，于是暂存区与工作区对同一个文件持有两种内容；③ pre-commit 默认 `stash: true`，跑钩子前先把**未暂存**改动 stash 走（失败日志末尾那行 `[INFO] Restored changes from ~/.cache/pre-commit/patch1797301175-73723.` 就是它做过替换的直接证据），所以钩子看到的是暂存区那份 4 空格版本。两边都没算错：我 check 的是工作区，钩子 check 的是暂存区。
+
+**修复：** 先证明两者只差空白再动暂存区：`diff <(git show :invariants.toml | sed 's/^[[:space:]]*//') <(sed 's/^[[:space:]]*//' invariants.toml)` 零输出（去前导空格后逐行相同，119 对 119 全是缩进），确认没有「工作区顺手改了语义」的风险后 `git add invariants.toml`，第三次提交全钩子通过（`46b85d1`）。不手工 sed 缩进（判据本身就是 formatter），也不用 `--no-verify` 换绿灯。
+
+**防复发：** ① 解完受格式门禁约束的文件冲突后，收尾顺序固定为「写模式格式化 → `git add` → `git diff --name-only` 必须为空 → 才 commit」，那条空输出就是「工作区 == 暂存区」的证明，比任何一次 `--check` 都便宜。② 只要出现「我手工验过是绿的、钩子却红」，第一动作是比对**暂存内容与工作区内容**（`git diff --name-only`、`git show :<file>`），而不是先怀疑基线或工具串扰——`[INFO] Restored changes from ...patch...` 这行日志出现，就等于宣告钩子看的不是你现在改的那棵树。③ 这条不限于 taplo：pre-commit stash 的是未暂存改动，所以 `cargo fmt --all` / `cargo clippy` 这类全仓库钩子同样在暂存内容的树上跑。
+
+**证据：** 两次失败的钩子输出（`ERROR taplo:format_files: the file is not properly formatted`，文件列表 `total=2`）；`git diff --stat invariants.toml` = `119 insertions(+), 119 deletions(-)`；去空白逐行 diff 零命中；`git show HEAD:invariants.toml` 与 `git show origin/main:invariants.toml` 单独 `taplo --check` 均 `rc=0`；提交 `46b85d1` 的钩子记录里 `taplo-format.....Passed`。
+
+**边界：** 它只证明「钩子与手工验的不是同一份内容」这一类失败可这样定位；证明不了工作区那份一定是更好的那份（本例恰好是，因为 2 空格是 `.editorconfig` 与既有提交的口径）。反向情形同样存在：若未暂存的改动才是坏的，钩子会给你绿的假象——所以顺序里那条 `git diff --name-only` 为空才是关键，不是 taplo 绿。
+
+**可迁移的部分：** 任何「有两份内容状态」的工具链（pre-commit、`git stash` 后跑的检查、lint 的 `--fix` 与被提交内容、格式化写模式与 `--check`）都要先问一句：「它读的是哪棵树？」。同族的前车是本文 2026-12-13 那批「所有 nextest 数字都是混合工作区树的数字，不是某棵提交树的证据」——同一件事的另一个方向：数字绿不绿，取决于量的是哪个状态，而不是量具准不准。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
