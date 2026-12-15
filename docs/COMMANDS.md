@@ -166,7 +166,8 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
                                       Images -> jpg with EXIF/GPS stripped; videos copied with
                                       SHA-256, never transcoded. --ai adds an AI-declaration
                                       reminder. Off-platform links / contacts / coordinates
-                                      fail checks; dates are flagged for human review only.
+                                      (including numeric lat/long pairs) fail checks; dates
+                                      are flagged for human review only.
 ```
 
 ### Douyin compliance package (offline)

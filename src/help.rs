@@ -379,7 +379,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[
             "Offline only: no login, no upload, no publish request of any kind. Writes manifest.json (publish_action is always \"none\"), caption.txt, checks.json, README.md and cleaned assets/.",
             "Images are re-encoded to jpg with EXIF/GPS stripped; videos are copied byte-for-byte with SHA-256 recorded, never transcoded. Accepts jpg/jpeg/png/webp images and mp4/mov videos.",
-            "Hard gate: off-platform links, contact details and coordinate terms in the copy fail checks.json. Dates are only flagged for human review — this builder has no fact source and never judges them.",
+            "Hard gate: off-platform links, contact details, coordinate words and numeric lat/long pairs (e.g. 39.xxxx,116.xxxx) fail checks.json. Dates are only flagged for human review — this builder has no fact source and never judges them.",
             "--title / --caption-file / --tags carry human or model written copy; the builder never invents dates, places or stories. --ai forces an AI-declaration reminder in the checklist, which Kuaishou requires.",
             "The final publish stays with a human. Kuaishou's official publish API needs an enterprise entity plus offline permission from platform operations, so this package path is the compliant default.",
         ],
