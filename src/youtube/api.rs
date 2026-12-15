@@ -903,6 +903,17 @@ mod tests {
         match &upload.readback {
             Readback::Unconfirmed(reason) => {
                 assert!(reason.contains("quotaExceeded"), "{reason}");
+                // 降级成 `Unconfirmed` 不等于这段文本没人看：它就是用户唯一能看到的
+                // 一句话。`path_of` 换成 `""` 或 `"xyzzy"` 两个变异体实测存活，因为原来
+                // 只断了 body 里的 `quotaExceeded`——端点在不在、query 有没有漏进消息，
+                // 全都没人管。后者是红线：`videos.list` 的 `?part=&id=` 会随渠道变化，
+                // 而同一族的 URL 出口（`start_resumable`）带的是可能被网关日志抓走的
+                // 参数，消息里只该出现路径。
+                assert!(reason.contains("/youtube/v3/videos"), "{reason}");
+                assert!(
+                    !reason.contains('?'),
+                    "错误消息带出了 query，`path_of` 没生效: {reason}"
+                );
             }
             other => panic!("expected Unconfirmed, got {other:?}"),
         }
@@ -911,6 +922,12 @@ mod tests {
     }
 
     /// 空 `items` 是最终一致窗口，不是「不存在」。
+    ///
+    /// 断言必须落在**措辞**上，不能只落到变体：空数组如果漏过这道守卫，会掉进下面的
+    /// `Some(list)` 分支，`list.first()` 是 `None`，同样得到 `Readback::Unconfirmed`——
+    /// 于是「守卫被写成恒假」这个变异体实测存活（2026-12-15）。用户读到的却是
+    /// 「响应形状变了」，那会把人推去查 API 版本，而真相是记录还在传播。两句措辞因此
+    /// 是契约的一部分：正向钉住传播那句，反向钉住「不许被合并成 shape changed 那句」。
     #[test]
     fn an_empty_item_list_reads_as_unconfirmed_not_failed() {
         let (base, handle) = mock(vec![
@@ -922,11 +939,16 @@ mod tests {
             .upload(&checked("propagating.mp4", &mp4_bytes()))
             .expect("upload");
 
-        assert!(
-            matches!(upload.readback, Readback::Unconfirmed(_)),
-            "{:?}",
-            upload.readback
-        );
+        match &upload.readback {
+            Readback::Unconfirmed(reason) => {
+                assert!(reason.contains("no item yet"), "{reason}");
+                assert!(
+                    !reason.contains("shape changed"),
+                    "空 items 被回答成「形状变了」，说明 match 守卫已失效: {reason}"
+                );
+            }
+            other => panic!("expected Unconfirmed, got {other:?}"),
+        }
         assert_eq!(handle.join().expect("mock"), 0);
     }
 

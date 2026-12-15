@@ -684,6 +684,7 @@ also = [
   "src/youtube/api.rs::a_cross_origin_location_is_refused_before_the_token_leaves",
   "src/youtube/api.rs::resumable_upload_chains_init_then_put_then_verify",
   "src/youtube/api.rs::a_failed_readback_downgrades_instead_of_failing_the_upload",
+  "src/youtube/api.rs::an_empty_item_list_reads_as_unconfirmed_not_failed",
   "src/youtube/cli.rs::api_receipt_only_claims_published_on_a_readback",
 ]
 gate = "test"
@@ -691,7 +692,7 @@ guard = "src/youtube/api.rs::a_failed_put_is_not_retried"
 id = 67
 kind = "auto"
 title = "YouTube 写请求失败不自动重试；resumable 的 Location 必须同源才跟；`Published` 只能来自回读"
-why = "三条同一个主题：改平台状态的动作只能做一次。重试的代价不是「慢一点」而是「多出一个视频」——PUT 半途中断时重发与续传不是一回事，重发会造出第二个 session，而默认配额一天只有 100 单位、一次上传就吃满，重试等于把当天额度烧在重复内容上。守卫是 mock 服务器的计数断言（`handle.join()` 必须为 0），比「看返回码」强在它能证明第二次请求根本没发出。跨 host 的 `Location` 会把 `Authorization: Bearer` 送给第三方，所以 `resolve_location` 先比 origin（端口敏感、host 大小写不敏感）再发，且报错文案只打 origin、不打令牌——测试里令牌值是 `SECRET-TOKEN`，断言它不出现在错误里。「有 id ≠ 已发布」是回执侧的同一件事：`videos.insert` 回 201 只代表平台收下了，`Published` 必须等 `videos.list` 回读说转码完成，回读失败则降级 `package_ready` 而不是把命令判成失败（视频已经传上去了，报失败只会诱导用户重传）。边界：本条只管「不重发」与「同源」，**不涉及断点续传**——当前实现是单次 PUT 传完整个文件，没有 `Content-Range` / 308 / `X-Goog-Upload` 分块协议，大文件中断只能整体重跑，不得据本条声称支持续传。mock 是本机造的响应，证明不了真 Google 的错误体形状。"
+why = "三条同一个主题：改平台状态的动作只能做一次。重试的代价不是「慢一点」而是「多出一个视频」——PUT 半途中断时重发与续传不是一回事，重发会造出第二个 session，而默认配额一天只有 100 单位、一次上传就吃满，重试等于把当天额度烧在重复内容上。守卫是 mock 服务器的计数断言（`handle.join()` 必须为 0），比「看返回码」强在它能证明第二次请求根本没发出。跨 host 的 `Location` 会把 `Authorization: Bearer` 送给第三方，所以 `resolve_location` 先比 origin（端口敏感、host 大小写不敏感）再发，且报错文案只打 origin、不打令牌——测试里令牌值是 `SECRET-TOKEN`，断言它不出现在错误里。「有 id ≠ 已发布」是回执侧的同一件事：`videos.insert` 回 201 只代表平台收下了，`Published` 必须等 `videos.list` 回读说转码完成，回读失败则降级 `package_ready` 而不是把命令判成失败（视频已经传上去了，报失败只会诱导用户重传）。回读的两类「没结论」必须分得开：空 `items` 是最终一致窗口（「还没可见」），有 item 却缺 `uploadStatus` 是响应形状变了——两者都返 `Unconfirmed`，所以只断言变体的测试挡不住「match 守卫被写成恒假」（2026-12-15 变异实测存活），`an_empty_item_list_reads_as_unconfirmed_not_failed` 因此钉措辞而不是钉变体。边界：本条只管「不重发」与「同源」，**不涉及断点续传**——当前实现是单次 PUT 传完整个文件，没有 `Content-Range` / 308 / `X-Goog-Upload` 分块协议，大文件中断只能整体重跑，不得据本条声称支持续传。mock 是本机造的响应，证明不了真 Google 的错误体形状。"
 
 [[invariant]]
 also = [
@@ -712,13 +713,14 @@ also = [
   "src/youtube/auth.rs::debug_never_prints_the_secret_fields",
   "src/youtube/auth.rs::saved_token_file_round_trips_at_mode_600",
   "src/youtube/api.rs::the_failure_body_is_scrubbed",
+  "src/youtube/api.rs::a_failed_readback_downgrades_instead_of_failing_the_upload",
 ]
 gate = "test"
 guard = "src/youtube/auth.rs::refresh_puts_the_credentials_in_the_body_never_the_url"
 id = 69
 kind = "auto"
 title = "YouTube 的长期凭据（refresh_token / client_secret）不进 URL、不进 Debug 输出、令牌文件必须 0600"
-why = "加 OAuth 通道时撞到的真实缺口：`SECRET_QUERY_KEYS` 原本只有 `accesstoken`，而那份清单的匹配是**整键相等、不是子串**——所以已有的 `secret` 覆盖不到 `client_secret`、`token` 覆盖不到 `refresh_token`。后果与 access_token 不是一个量级：后者 5 分钟自愈，前者是能反复换新令牌的长期凭据（未验证应用 7 天过期，验证后长期有效），而报错正是用户会复制贴进 issue 的东西。修法用「正钉 + 反钉」一对：`refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，那会把 `?refresh_rate=5` 这种正常参数抹成星号。请求行断言（`POST /token ` 且行内无令牌值）与 `Debug` 脱敏（client_id 只露前 8 位辨认项目，短到露不出特征的整个遮）管的是另外两条泄露路径：stderr 与 `--json` 输出。0600 与 id=47 的 B 站 session 文件同源。边界：`mode & 0o777 == 0o600` 只在 unix 断言（`#[cfg(unix)]` 包的是那一**条断言**而不是整个守卫，否则条件编译会把守卫判成永不运行）；Windows 上继承 ACL、靠路径在用户目录内，本轮未测；清单外的新凭据键名仍需人工补。"
+why = "加 OAuth 通道时撞到的真实缺口：`SECRET_QUERY_KEYS` 原本只有 `accesstoken`，而那份清单的匹配是**整键相等、不是子串**——所以已有的 `secret` 覆盖不到 `client_secret`、`token` 覆盖不到 `refresh_token`。后果与 access_token 不是一个量级：后者 5 分钟自愈，前者是能反复换新令牌的长期凭据（未验证应用 7 天过期，验证后长期有效），而报错正是用户会复制贴进 issue 的东西。修法用「正钉 + 反钉」一对：`refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，那会把 `?refresh_rate=5` 这种正常参数抹成星号。请求行断言（`POST /token ` 且行内无令牌值）与 `Debug` 脱敏（client_id 只露前 8 位辨认项目，短到露不出特征的整个遮）管的是另外两条泄露路径：stderr 与 `--json` 输出。报错消息里的路径也走同一道门：`api_failure` 用 `path_of(url)` 只留路径不带 query，那两个被换成常量（空串与 `xyzzy`）的变异体实测存活，因为旧测试只断 body 里的错误码，所以同一测试现在还要断「端点在、`?` 不在」。0600 与 id=47 的 B 站 session 文件同源。边界：`mode & 0o777 == 0o600` 只在 unix 断言（`#[cfg(unix)]` 包的是那一**条断言**而不是整个守卫，否则条件编译会把守卫判成永不运行）；Windows 上继承 ACL、靠路径在用户目录内，本轮未测；清单外的新凭据键名仍需人工补。"
 
 [[invariant]]
 also = [
