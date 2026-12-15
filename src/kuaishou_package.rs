@@ -72,7 +72,12 @@ const FORBIDDEN: &[&str] = &[
     "GPS",
     "坐标",
     "经纬度",
+    "经度",
+    "纬度",
 ];
+
+/// 数值坐标命中的统一标签，避免把用户原文（可能是隐私）写进 checks。
+const COORDINATE_NUMBERS_HIT: &str = "坐标数值";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KuaishouPackageOptions {
@@ -118,13 +123,85 @@ pub fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
 }
 
 /// 大小写不敏感的子串命中；返回命中的词（原文常量）。
+/// 数值经纬度另走 `numeric_coordinates_in_copy`，命中时归一成 `COORDINATE_NUMBERS_HIT`，
+/// 不把用户原文里的精确位置写进 checks.json。
 pub fn forbidden_hits(text: &str) -> Vec<&'static str> {
     let lower = text.to_lowercase();
-    FORBIDDEN
+    let mut hits: Vec<&'static str> = FORBIDDEN
         .iter()
         .copied()
         .filter(|word| lower.contains(&word.to_lowercase()))
-        .collect()
+        .collect();
+    if !numeric_coordinates_in_copy(text).is_empty() {
+        hits.push(COORDINATE_NUMBERS_HIT);
+    }
+    hits
+}
+
+/// 扫一个十进制小数：整数 1..=3 位、小数点后至少 4 位（坐标精度）。
+fn scan_coordinate_number(bytes: &[u8], start: usize) -> Option<(f64, usize)> {
+    if start >= bytes.len() || !bytes[start].is_ascii_digit() {
+        return None;
+    }
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i - start > 3 || i >= bytes.len() || bytes[i] != b'.' {
+        return None;
+    }
+    i += 1;
+    let frac_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i - frac_start < 4 {
+        return None;
+    }
+    let raw = std::str::from_utf8(&bytes[start..i]).ok()?;
+    Some((raw.parse::<f64>().ok()?, i))
+}
+
+/// 识别「纬度,经度」式的裸坐标：两者都至少 4 位小数、之间有分隔符，
+/// 纬度 <=90、经度 <=180。`3.14, 2.71` 这类低精度数字不算坐标，避免误伤。
+pub fn numeric_coordinates_in_copy(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        // 不能从一长串数字的中间起算，否则「999.1234」会被截成「99.1234」误命中。
+        if i > 0 && bytes[i - 1].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        if let Some((lat, after_lat)) = scan_coordinate_number(bytes, i) {
+            let mut j = after_lat;
+            while j < bytes.len() {
+                let next = match bytes[j] {
+                    b' ' | b'\t' | b'\n' | b',' => j + 1,
+                    // 全角逗号 U+FF0C = EF BC 8C，按字节认，避免 b'，' 非法。
+                    0xEF if j + 2 < bytes.len() && bytes[j + 1] == 0xBC && bytes[j + 2] == 0x8C => {
+                        j + 3
+                    }
+                    _ => break,
+                };
+                j = next;
+            }
+            if j > after_lat
+                && let Some((lon, after_lon)) = scan_coordinate_number(bytes, j)
+                && lat <= 90.0
+                && lon <= 180.0
+            {
+                out.push(text[i..after_lon].to_owned());
+                i = after_lon;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// 只认两种写法的日期：`2026-12-14` / `2026年12月14日`。
@@ -446,6 +523,61 @@ mod tests {
         assert!(hits.contains(&"二维码"));
         assert!(hits.contains(&"电话"));
         assert!(forbidden_hits("今天天气不错").is_empty());
+    }
+
+    #[test]
+    fn bare_coordinate_numbers_are_hard_gate_without_leaking_the_numbers() {
+        let hits = forbidden_hits("位置 39.9042,116.4074，欢迎来跑");
+        assert!(hits.contains(&COORDINATE_NUMBERS_HIT), "{hits:?}");
+        // 命中标签必须是归一常量，不能把精确坐标回写进机器可读产物。
+        assert!(!hits.iter().any(|h| h.contains("39.9042")), "{hits:?}");
+        assert!(forbidden_hits("位置 39.9042，116.4074").contains(&COORDINATE_NUMBERS_HIT));
+        assert_eq!(
+            numeric_coordinates_in_copy("39.9042,116.4074 和 39.9042,116.4074"),
+            vec!["39.9042,116.4074".to_owned()]
+        );
+    }
+
+    #[test]
+    fn low_precision_and_out_of_range_numbers_are_not_coordinates() {
+        // 版本 / 比分这类两位小数极易误伤，必须放过。
+        assert!(forbidden_hits("版本 3.14, 2.71").is_empty());
+        // 整数三位但超出纬度/经度范围，不是坐标。
+        assert!(forbidden_hits("编号 999.1234,116.4074").is_empty());
+        assert!(forbidden_hits("编号 91.1234,116.4074").is_empty());
+        assert!(forbidden_hits("编号 39.9042,181.4074").is_empty());
+        // 只有一个小数，不构成坐标对；但「纬度/经度」这类位置词仍单独命中。
+        assert!(forbidden_hits("坐标 39.9042").contains(&"坐标"));
+        assert!(forbidden_hits("纬度 39.9042").contains(&"纬度"));
+        assert!(forbidden_hits("经度 116.4074").contains(&"经度"));
+    }
+
+    #[test]
+    fn coordinate_numbers_fail_package_checks_but_keep_reviewable_package()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-coordinate")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([10, 20, 30]),
+        ));
+        img.save(src.join("01.png"))?;
+        let note = root.join("note.txt");
+        fs::write(&note, "位置 39.9042,116.4074")?;
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(note.to_string_lossy().into_owned());
+        let result = build_package(&o)?;
+        assert_eq!(result["overall_passed"], false);
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks["passed"], false);
+        let hits = checks["forbidden_hits"].as_array().unwrap();
+        assert!(hits.iter().any(|h| h == COORDINATE_NUMBERS_HIT), "{hits:?}");
+        let raw = fs::read_to_string(out.join("checks.json"))?;
+        assert!(!raw.contains("39.9042"), "精确坐标不许写进 checks");
+        Ok(())
     }
 
     #[test]
