@@ -61,11 +61,11 @@ cargo nextest run --all-features
 `mutants.sh` 的差量档按 **merge-base** 取基点，不取两点差：`origin/main` 被并行会话推进后，`git diff origin/main HEAD` 会把别人改动的反向算成我的改动（实测 180 个改动块、src `+168/-3702`、`--list` 列出 32 个不属于那条分支的变异体**并以 0 退出**——静默错范围比报错坏，报错有人会看，0 退出码没人复核）。「相对基线的差量」是一份快照，squash 合并后必然归零：要补跑上一次的范围，`git checkout <那次的 squash 提交>` 再 `--base <它的父提交>` 连基线一起重现；想问「这个模块现在有没有人守」用 `--module <name>`，别依赖差量档。仍有一类本脚本不解决：差量来自提交而 cargo-mutants 匹配的是工作树文件，所以「树上有未提交的 src 改动且差量非空」会报 `Diff content doesn't match source file`（rc=5，会红）。详见 `docs/TEST_COVERAGE_ZH.md` 与 `docs/ENGINEERING_LESSONS_ZH.md` 的 2026-12-14 条。
 `./scripts/mutants.sh --selftest` 用合成 `mutants.out/` 残留证明「被打断的一轮会被判红」而不是被报成「全部被抓住」，已进 `just fast` / `just check`（登记在 `gates.toml` 的 `mutants-selftest`）和 CI test job。进链的只是判读逻辑（秒级）；变异轮本身实测每个变异体约 100 秒，绝不要挂进 check。
 `scripts/*.sh` 与 `.githooks/*` 里，变量紧贴全角标点必须写成 `${var}`：macOS 自带的 `/bin/bash` 是 3.2.57（shebang 是 `#!/usr/bin/env bash`，没装 Homebrew bash 的机器正好命中它），它会把多字节首字节算进变量名，让门禁在**要报错的那一行**先崩成 127、把设计好的退出码吞掉。由 `tests/shell_portability.rs` 字节级扫描守住（invariants id=60），它不追踪引号状态、宁可过近似误报；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——那半只能靠 macOS 本地。
-`invariants.toml` + `./scripts/check-invariants.sh` 把可机器守的红线逐条对齐到「守卫文件::符号 → `just check` 依赖链」：删守卫、改守卫函数名、或把门禁从 check 摘出去都会红，`--selftest` 用合成仓库证明检查器本身会红（9 个破坏场景）。新增一条机器可守的红线时同步登记，`kind=manual` 的条目必须写 `why`/`review` 且受 `max_manual` 上限约束——没有门禁可以是事实，但不能是默认。**边界**：它只证明凭据存在、符号在、门禁挂在 check 上，证明不了守卫充分（守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测和变异测试）；不要把「登记表通过」当成「红线已被证明」。
+`invariants.toml` + `./scripts/check-invariants.sh` 把可机器守的红线逐条对齐到「守卫文件::符号 → `just check` 依赖链」：删守卫、改守卫函数名、或把门禁从 check 摘出去都会红，`--selftest` 用合成仓库证明检查器本身会红（11 个破坏场景，个数以 `./scripts/check-invariants.sh --selftest` 自己输出的那行为准，别在这里手抄）。新增一条机器可守的红线时同步登记，`kind=manual` 的条目必须写 `why`/`review` 且受 `max_manual` 上限约束——没有门禁可以是事实，但不能是默认。**边界**：它只证明凭据存在、符号在、门禁挂在 check 上，证明不了守卫充分（守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测和变异测试）；不要把「登记表通过」当成「红线已被证明」。
+
+`gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 14 场景按预期（个数同样以 `./scripts/check-gates.sh --selftest` 的输出为准）。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
 
 `clean.toml` + `./scripts/check-clean.sh` 把**代码形态**记成可降账的预算：函数行数、控制流嵌套、参数个数三条阈值逐函数实测生产代码（豁免 `#[cfg(test)]`），账面值必须等于实测值——写胖不登记会红，拆短了不同步降账也会红，所以这张表只会随重构下降。存量超标记成 `[[debt]]`（每笔必须写 why），`--bless` 按实测重写账面，`--selftest` 用合成仓库证明 16 个场景会红。计数是行级花括号配平的启发式，不等于 clippy 口径：`unsafe` 块、`match` 分支的 `=> {}`、结构体字面量和闭包体不算认知嵌套层。**边界**：它只证明「没有变脏」，证明不了代码已经整洁——后者靠 reviewer 和拆函数本身。
-
-`gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 8 场景按预期。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
 
 `./scripts/lint-docs.sh --changed` 会 lint 相对 `origin/main...HEAD` 的 Markdown 改动、当前未提交工作区中的 Markdown 改动，以及**未跟踪的新 Markdown**（隐藏目录除外，`.qoder/` 这类工具缓存天然出局）；本地改完文档后可以直接用它复查。不带参数的全量模式只 lint「已跟踪 + 未跟踪且未被 `.gitignore` 忽略」的 Markdown —— markdownlint 自带的 `**/*.md` glob 不认 `.gitignore`，会把 `output/` / `ready/` / `.workbuddy/memory/` 这些生成物与本机缓存一起扫进来（2026-12-13 实测 964 个错误里没有一个来自仓库文档）。
 
@@ -79,7 +79,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 **按模块分节的完整红线段落已移到 [`docs/ARCHITECTURE_BOUNDARIES_ZH.md`](docs/ARCHITECTURE_BOUNDARIES_ZH.md)，改规则改那份，别在这里加副本。**
 
-共 175 条、130876 字节（`wc -c`），按下面的标题定位：
+共 188 条、139361 字节（`wc -c`），按下面的标题定位：
 
 - 入口、路由与 HTTP 铁律（4 条）
 - 字符串、编码与字符口径（6 条）
@@ -96,6 +96,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - 小红书账号诊断（xhs-analyze）（6 条）
 - 小红书搜索下拉词（xhs-keywords）（12 条）
 - 外链可达性探测（linkcheck）（8 条）
+- YouTube 发布（youtube）（13 条）
 - 画框重编码底座（image_frame）（2 条）
 
 ## 微信发布约束
@@ -110,7 +111,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - 后台配置完成后必须显式点"保存为草稿"（`step_baocun`），设置只存在页面内存里，不保存不落库；保存后必须 `location.reload()` 复核（`step_fucha`）：原创 / 赞赏 / 留言 / 创作来源逐项按可见性读真实落库状态，重载后的页面状态是唯一成功标准。
 - API push 的 HTML 优先使用微信更稳定的 `<section>` / `<p>` / `<table>` 和 inline CSS；避免依赖会被编辑器剥离的标签样式。
 - 微信公众号后台预览发送 (`configure` / `ship` / `test-yulan`) 走同域 `fetch` 直调后端接口，必须显式提供接收微信号（`--to <wxid>` / `WECHAT_PREVIEW_TO` / `.moonpub/preview_to` 持久化文件）。首次成功后自动保存到 `.moonpub/preview_to`，后续运行不再需要输入；未配置接收人时 preview-send 步骤应提示一次并软跳过，不能阻断整个 configure 流程；`ship` 通过 push 步骤继承 configure/preview-send，实现一键到手机预览。
-- `MOONPUB_DEBUG_PROXY=1` 打印请求实际选中的代理：微信 API、封面 CDN、AI 共用 `http_client` 的同一份代理策略，所以这三类请求都会打出 `proxy=<addr>` 或 `proxy=<none>`。控制台 cookie 通道走 `http_client::agent_direct`（恒定直连，见该函数注释）因此没有这行日志。日志必须使用脱敏 URL，不能打印 `access_token` query。
+- `MOONPUB_DEBUG_PROXY=1` 打印请求实际选中的代理：微信 API、封面 CDN、AI、YouTube 上传共用 `http_client` 的同一份代理策略，所以这四类请求都会打出 `proxy=<addr>` 或 `proxy=<none>`。控制台 cookie 通道走 `http_client::agent_direct`（恒定直连，见该函数注释）因此没有这行日志。日志必须使用脱敏 URL，不能打印 `access_token` query。
 - 微信 API 返回 `40164 invalid ip` 时，以本次错误中的 `current IP` 为准；若多次执行出现不同 IP，先判断系统代理、移动网络或 ISP 公网出口是否漂移，固定稳定出口后再加白名单，不要建议用户无限累积历史 IP。
 - 配置里的资产路径（如 qrcode、cover）按 articles root 解析；文章内相对封面路径按文章所在目录解析。
 - `Context/assets/qrcode.png` 只能作为不可扫码占位图保留，不能提交真实群二维码或个人二维码；真实二维码应放在本地未跟踪路径后再由 `qrcode` 配置引用，或留空隐藏二维码图片。
@@ -133,7 +134,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 ## 文档同步点
 
-- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 175 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
+- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 188 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
 - 封面风格当前为 22 种：`dark` / `geek-black` / `blueprint` / `ai-lab` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest` / `workflow` / `editorial` / `ai-art` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus`（以 `moonpub layout-recipes` 与 `src/cover/mod.rs` 的 `STYLE_NAMES` 为准）。`geek-black` / `blueprint` / `ai-lab` 分别用于极客黑终端感、系统设计图纸感和 AI 实验室工程笔记；`workflow` 用于产品介绍和自动化流程文章，固定表达 Markdown / 飞书秒记 / 照片素材进入 MoonPub 后到达手机预览，不要退化成只有标题和背景的文字海报。`editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是内容驱动、少文字的封面（分类小标 + 大标题 + 小作者，配色构图由标题与摘要确定性推导）。修改封面时不能只看 900×500 原图，还要检查中央 900×383 横版裁切、500×500 方形裁切和约 360px 缩略图；标题、产品核心和主要结果必须留在裁切安全区内。跑 `moonpub cover-safe-zone <article.md>` 可自动把三种裁切框叠到现有封面上、写出 `<slug>.cover-safe-zone.png` 并逐个视图报越界比例（`--json` 给结构化结论）；判定是像素启发式、不是文字识别，`preflight` 只把它当 warn 不硬拦发布，渐变背景封面必须肉眼核对预览图。
 - 渲染主题当前为 31 种：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
 - **配色红线（禁用黄色系）只有一份判据**：正文在 `src/theme.rs::YELLOWISH_THEMES`，封面在 `src/cover/mod.rs::YELLOWISH_STYLES`（`warm` / `serif` / `editorial` 是米黄·暖褐底；`literary` 是近黑底 + 金色细线，不在内）。四个消费者都从它取：安装向导的「偏黄」标注、`moonpub layout-recipes` 的推荐位（含单独的「⚠ 偏黄（不推荐）」行）、`cover` / `ship` 的隐式回退提示，以及 AI 草稿提示的守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`，扫提示里引导的主题名）。改清单时对应的闸门是 `no_recipe_recommends_a_disabled_yellow_theme`（配方数据）、`layout_recipes_doc_never_suggests_a_disabled_theme`（文档可抄示例）、`yellow_hint_only_fires_when_the_user_did_not_pick_a_style`（提示边界），以及上面那两条 AI 提示守卫。别在文档或 SKILL 里另抄一份新清单。

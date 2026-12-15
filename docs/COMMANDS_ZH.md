@@ -310,6 +310,8 @@ moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       视频号发表页只读 DOM 探测，不填不点不发
 moonpub channels-publish <package-dir> [--json]
                                       从 channels-package/channels-image-post 合规包派生离线发布计划（不打开浏览器）
+moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--json]
+                                      显式 opt-in 自动发布：先探测校准，再上传/填表/安全闸点击；未校准则拒绝
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -336,6 +338,12 @@ moonpub mark-ready <article.md>       把文章包移动到 Articles/ready
 moonpub mark-published <article.md>   把文章包移动到 Articles/published
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
+moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值
+moonpub youtube auth                  在本机回调上跑 Google 授权页，存下 refresh token
+moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a --tag b]
+                                    [--privacy private|unlisted|public] [--via auto|api|browser]
+                                    [--kids yes|no] [--execute]
+                                      默认预演；--execute 才真的上传
 ```
 
 行为说明：
@@ -406,6 +414,72 @@ moonpub export <article.md> [--target zola]
   那一行逐条点名（带原因码和一条可直接粘贴的下一步），这一轮就不会再打 `✓ done`。
   重跑命令只点名上面那六个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
 - 最终发布始终由人工在微信后台确认，这是设计边界。
+
+youtube 子命令签名：
+
+```
+moonpub youtube status
+moonpub youtube auth
+moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--execute]
+```
+
+youtube 行为说明：
+
+- **两条车道，一份判据。** `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` + 一个
+  refresh token（来自 `YOUTUBE_REFRESH_TOKEN` 或 `auth` 写的文件）三样齐了就走官方
+  YouTube Data API v3，缺任何一样退到 Studio 上传页。`videos.insert` 只接受 OAuth、
+  不接受 API key，所以对一个不愿去 Google Cloud 建项目的写作者来说，自动化是**主路径**，
+  不是一句「请先配置 YOUTUBE_CLIENT_ID」。
+- 选车道的是一个纯函数，预演与真跑共用，所以 `lane:` 行不会与实际走的那条不一致。
+  `--via api` 在凭据不齐时是**拒绝**而不是静默降级（预演讲的是 API、实际却开了浏览器，
+  两边报的风险等级就不是同一回事）；`--via browser` 即使有凭据也不碰 API。
+  `cdp` 作为 `browser` 的别名接受。
+- `status` 全程离线：每个变量只打 `set` / `unset`，令牌文件分三种状态
+  （`absent` / `present, refresh token usable` / `present but unreadable or without a
+  usable refresh_token`——文件坏了被当成「没文件」，用户就会去重跑 `auth` 覆盖自己
+  手改的那一行），再说清 `--via auto` 会选哪条车道与下一步。全空白的值不算凭据。
+  缺 client 对时提示指向 Google Cloud Console，**不指向** `moonpub youtube auth`
+  ——那条命令正好需要这两个值，指过去就是死循环。
+- `auth` 监听 `http://localhost:8765`（Cloud Console 里必须登记同一个 redirect URI），
+  最多等 120 秒。回调内容是本机任何进程都能构造的，所以先验 `state` 再转达
+  用户自己点的「拒绝」。refresh token 写入 `~/.config/moonpub/youtube-oauth.json`
+  （权限 0600），换 token 的凭据只进 POST body，不进 query。
+- 校验在选车道之前完成，所以预演讲的错与真跑一模一样：文件必须存在且是非空普通文件；
+  标题必填（没给就用文件名去后缀）且按**字符**计数（上限 100，中文一字算一个）；
+  描述上限 5000。容器格式看**魔数**（`mp4` / `mov` / `mkv` / `webm` / `avi`），
+  认不出按 `application/octet-stream` 上传并提示，不硬拦；扩展名与魔数不一致时以魔数
+  为准并提示。重复的 `--tag` 按首次出现顺序合并、忽略大小写去重；标签总长超过 500
+  字符只提示不拦——那个平台口径本轮没有真机复核。
+- API 车道：`videos.insert` 走 Google 的 resumable 上传协议（init → 一次整体 PUT 流进返回的
+  `Location` → `videos.list` 回读 `status.uploadStatus`），但**客户端不做断点续传**：
+  不落盘会话、PUT 失败不接着传，重跑就是新开一次上传（「可断点续传」是这个协议名
+  的直译，不是本项目的能力）。文件只读句柄不整体进内存。
+  **写请求一个重试都没有**：重发 init 就是开第二次上传，还要再占掉当天那 100 次上传额度里的一次。
+  Bearer 令牌只发往与 API 根地址同源的主机：`Location` 指向别的域名直接失败而不追随。
+  回读失败**不推翻**「平台已经收到字节」这个事实，结果是 `package_ready` 并说明原因，
+  绝不会是 `published`。
+- 自动化车道：用**独立**的 Chrome profile（`~/.config/moonpub/youtube-chrome-profile`），
+  与微信 / 小红书 / B 站都不共用；文件通过 CDP `DOM.setFileInputFiles` 注入，
+  不走原生对话框。它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮；只要
+  发布无法确认（包括报错时）就保留浏览器窗口——关掉浏览器会打断正在上传的任务，
+  重跑就会多出一条重复视频。`MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件输入
+  与等发布后视频 id 的时长；`MOONPUB_YOUTUBE_CDP_TIMEOUT_MS`（默认 15000）给单次 CDP
+  调用设上限，因为页面崩溃后 CDP 调用**永不返回**。
+- 每一次运行都以中立回执收尾（`src/receipt.rs`）：`status:` 那一行的措辞**由
+  `execution` 派生**而不是另设判据，再加一行给机器的 `receipt:`，字段是 `platform` /
+  `execution`（`previewed`|`package_ready`|`published`）/ `url` / `skipped`
+  （`dry_run` | `publish_held`）/ `detail`。错误对外是 `youtube_api` 与
+  `youtube_auth`；`MOONPUB_DEBUG_PROXY=1` 同样会打这两条链路的代理选择（共用
+  `http_client` 策略），且只打脱敏 URL。
+- 影响重试策略的平台事实（2026-12-14 对 `developers.google.com/youtube/v3/determine_quota_cost` 复核）：
+  **未验证**（testing 状态）的 OAuth 应用授权 7 天过期；`videos.insert` 有自己的配额桶——
+  默认每天 100 次调用、每次 1 点，其余端点共用每天 10,000 单位。所以 `quotaExceeded`
+  绝不能循环重试：重试不会把额度变多，只会更快烧完当天那 100 次。
+- 验证边界：API 车道已经对着本地 mock 端到端跑过（init / PUT / 回读、中途碰到登录页、
+  `invalid_grant`、OAuth token 端点），自动化车道的几个判定函数（候选 file input 怎
+  么选、字段回读算不算写进去、发布闸门、能否确认）有单测。但自动化车道的 **CDP 调用
+  序列没有任何测试覆盖，也从未在真实 YouTube 账号上跑过**——那些选择器是未验证的猜测，
+  口径与 `src/xhs.rs` 模块头写明的相同。
 
 ## 导入与研究
 
@@ -693,7 +767,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`
 - `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
-- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发；自动填写/发布尚未实现。
+- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
+- `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
@@ -708,7 +783,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 ## 排障
 
 - 出站请求网络不通、代理不确定时，临时加 `MOONPUB_DEBUG_PROXY=1` 查看实际选择的代理。
-  微信 API、封面 CDN、AI 三类共用 `src/http_client.rs` 的同一份代理策略；控制台 cookie
+  微信 API、封面 CDN、AI、YouTube 两条车道共用 `src/http_client.rs` 的同一份代理策略；控制台 cookie
   通道走 `http_client::agent_direct` 恒定直连，因此不会打出这行日志。
   调试日志只输出脱敏后的 URL，不打印 `access_token` query。
 - `errcode=40164` 里 `current IP` 反复变化时，先关闭旋转代理或固定稳定公网出口，

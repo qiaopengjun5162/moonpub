@@ -397,33 +397,7 @@ fn render_card_pngs(
     if !clipped.is_empty() {
         // 一次报全部，不报第一个就停：让人改一轮撞一张、七八张卡跑七八遍，
         // 是这条链路最贵的一种浪费（用户要的是「一次输入、多平台快发」）。
-        //
-        // 上一轮成功留下的 manifest.json 必须一起删：它记的还是「七张全部就绪」，
-        // 而 `xhs-package --cards` 只认这个台账、不看 `cards --png` 的退出码，
-        // 残目录会被当成成品打包发出去（2026-12-14 真机上撞到的）。
-        let stale_manifest = dir.join("manifest.json");
-        let stale_note = match fs::remove_file(&stale_manifest) {
-            Ok(()) => Some(
-                "removed the stale manifest.json so no downstream step packages this partial set"
-                    .to_owned(),
-            ),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
-            Err(source) => Some(format!(
-                "could not remove the stale manifest {}: {source} — it describes an older, complete set; delete it before running xhs-package",
-                stale_manifest.display()
-            )),
-        };
-        let mut details = clipped
-            .iter()
-            .map(|(index, px)| {
-                format!("card {index:02} spills {px}px past the canvas (text is cut off)")
-            })
-            .collect::<Vec<_>>();
-        if let Some(note) = stale_note {
-            details.push(note);
-        }
-        let details = details.join("\n  ");
-        return Err(AppError::CardOverflow { details });
+        return Err(card_overflow_error(dir, &clipped));
     }
     if !entries.is_empty() {
         // manifest.json 把「哪张号对应哪一节」写在地盘上：下游打包不用猜，
@@ -444,6 +418,38 @@ fn render_card_pngs(
         fs::write(&path, format!("{json}\n")).map_err(|source| AppError::Io { path, source })?;
     }
     Ok((pngs, warnings))
+}
+
+/// 实测到文字溢出画布时构造硬错；顺手删掉上一轮的 `manifest.json`，避免下游
+/// 把残卡当成品打包（2026-12-14 真机撞到过）。
+fn card_overflow_error(dir: &Path, clipped: &[(usize, i64)]) -> AppError {
+    // 上一轮成功留下的 manifest.json 必须一起删：它记的还是「七张全部就绪」，
+    // 而 `xhs-package --cards` 只认这个台账、不看 `cards --png` 的退出码，
+    // 残目录会被当成成品打包发出去。
+    let stale_manifest = dir.join("manifest.json");
+    let stale_note = match fs::remove_file(&stale_manifest) {
+        Ok(()) => Some(
+            "removed the stale manifest.json so no downstream step packages this partial set"
+                .to_owned(),
+        ),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => Some(format!(
+            "could not remove the stale manifest {}: {source} — it describes an older, complete set; delete it before running xhs-package",
+            stale_manifest.display()
+        )),
+    };
+    let mut details = clipped
+        .iter()
+        .map(|(index, px)| {
+            format!("card {index:02} spills {px}px past the canvas (text is cut off)")
+        })
+        .collect::<Vec<_>>();
+    if let Some(note) = stale_note {
+        details.push(note);
+    }
+    AppError::CardOverflow {
+        details: details.join("\n  "),
+    }
 }
 
 /// 封面固定占 1 号，内页从 2 号起。

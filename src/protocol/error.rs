@@ -60,6 +60,14 @@ pub enum ErrorCode {
     /// B 站 Web 接口失败。与 `PushFailed` 分开：两个平台没有共用任何凭据或
     /// 诊断路径，合并会把人引去跑 `moonpub wechat-health` 查一个完全无关的通道。
     BiliApi,
+    /// YouTube Data API / OAuth 端点失败。同理不并入 `PushFailed` / `BiliApi`。
+    YoutubeApi,
+    /// `moonpub youtube auth` 的本地授权回路没走通（端口 / 超时 / state）。
+    ///
+    /// 与 `YoutubeApi` 分开：那一段是 Google 拒了请求（该改凭据或等配额），这一段是
+    /// 根本没拿到 code（该看本机端口与浏览器里的授权页）。合并会让调用方去重试一个
+    /// 重试不成功的失败。
+    YoutubeAuth,
     InternalError,
 }
 
@@ -76,7 +84,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -109,6 +117,8 @@ impl ErrorCode {
         Self::CoverGalleryFailed,
         Self::CookieAuthUnsupported,
         Self::BiliApi,
+        Self::YoutubeApi,
+        Self::YoutubeAuth,
         Self::InternalError,
     ];
 
@@ -146,6 +156,8 @@ impl ErrorCode {
             Self::CoverGalleryFailed => "cover_gallery_failed",
             Self::CookieAuthUnsupported => "cookie_auth_unsupported",
             Self::BiliApi => "bili_api",
+            Self::YoutubeApi => "youtube_api",
+            Self::YoutubeAuth => "youtube_auth",
             Self::InternalError => "internal_error",
         }
     }
@@ -196,6 +208,8 @@ impl ErrorCode {
                 "The selected auth method has no implementation for this command."
             }
             Self::BiliApi => "A Bilibili web endpoint rejected the request.",
+            Self::YoutubeApi => "A YouTube Data API or Google OAuth endpoint rejected the request.",
+            Self::YoutubeAuth => "The local YouTube OAuth callback flow did not complete.",
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -217,6 +231,10 @@ impl ErrorCode {
             | Self::ImagePrepFailed
             | Self::CoverGalleryFailed
             | Self::BiliApi => "moonpub help <command>",
+            // 授权回路失败时下一步是重跑它本身（换端口 / 完成浏览器里那一步），不是去读 help；
+            // API 失败时先跑 status 看清「凭据到不到位」，再决定重试还是重新授权。
+            Self::YoutubeApi => "moonpub youtube status",
+            Self::YoutubeAuth => "moonpub youtube auth",
             // 名字清单只有 `layout-recipes` 印得全（22 个正名 + 各自配哪套主题），
             // 让它当下一步比让人翻文档快。
             Self::InvalidCoverStyle => "moonpub layout-recipes",
@@ -278,6 +296,12 @@ impl ErrorCode {
             }
             Self::BiliApi => {
                 "先读报错里的 code：-101 是没登录、-412 是被限流、v_voucher 是 wbi 签名被拒；不要直接重试或改代码。"
+            }
+            Self::YoutubeApi => {
+                "先读报错里的 error 短码：invalid_grant 是 refresh token 失效（重跑 auth，不是重试请求）、accessNotConfigured 是 API 没启用、quotaExceeded 是当日配额用尽（循环重试只会烧得更快）。"
+            }
+            Self::YoutubeAuth => {
+                "先确认 Console 登记的 redirect URI 与命令打印的端口逐字符一致，再看浏览器是否真到达了 127.0.0.1；报「没拿到 code」之前先排除「用户点了拒绝」。"
             }
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
@@ -400,6 +424,8 @@ impl ErrorCode {
             | Self::PreflightGateFailed
             | Self::ImageGenerationFailed
             | Self::BiliApi
+            | Self::YoutubeApi
+            | Self::YoutubeAuth
             | Self::InternalError => 1,
         }
     }
@@ -545,6 +571,12 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::InvalidCsv(_) => (ErrorCode::InvalidCsv, help_step()),
         AppError::InvalidMediaId { .. } => (ErrorCode::InvalidMediaId, help_step()),
         AppError::MissingEnvVar(_) => (ErrorCode::MissingEnvVar, "moonpub doctor".to_owned()),
+        // 缺 YouTube 凭据本质仍是「必需的环境变量没设」，不另开对外码：调用方已经能
+        // 从 `missing_env_var` 分支出「去配环境」；具体缺哪几个键与补齐顺序在 message 里。
+        AppError::YoutubeCredentials { .. } => (
+            ErrorCode::MissingEnvVar,
+            "moonpub youtube status".to_owned(),
+        ),
         AppError::PhotoVisionProviderUnsupported => (
             ErrorCode::PhotoVisionProviderUnsupported,
             "moonpub doctor".to_owned(),
@@ -583,19 +615,9 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::AutomationFailed,
             "moonpub wechat-health".to_owned(),
         ),
-        // 本地构建失败的下一步只能从「哪个 step 红的」推：`classify()` 看得到 step，
-        // `example_next_step()` 看不到，所以两边文案本来就不该共用一个码。
         AppError::BuildFailed { step, .. } => (
             ErrorCode::BuildFailed,
-            match *step {
-                "photo-article" => "moonpub photo-article <photo-dir> --dry-run",
-                "xhs-package" | "cards" => "moonpub cards <article.md> --png",
-                // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
-                // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
-                "xhs-publish" => "moonpub xhs-publish <package> --all",
-                _ => "moonpub help <command>",
-            }
-            .to_owned(),
+            build_failed_next_step(step).to_owned(),
         ),
         AppError::CookieSessionRequired { .. } => {
             (ErrorCode::CookieSessionRequired, "moonpub login".to_owned())
@@ -621,8 +643,25 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         }
         // B 站没有专属诊断命令，下一步给 help；具体 code 含义在 message 里。
         AppError::BiliApi { .. } => (ErrorCode::BiliApi, help_step()),
+        // YouTube 的两个新码与 BiliApi 同一条理由：不并入 `push_failed`，否则 next_step
+        // 会把人送去 `moonpub wechat-health` 查一个完全无关的通道。
+        AppError::YoutubeApi { .. } => (ErrorCode::YoutubeApi, "moonpub youtube status".to_owned()),
+        AppError::YoutubeAuth { .. } => (ErrorCode::YoutubeAuth, "moonpub youtube auth".to_owned()),
     };
     (code, next_step)
+}
+
+/// 本地构建失败按失败的 step 给出下一步：`classify()` 看得到 step，
+/// `example_next_step()` 看不到，所以单独收在这里。
+fn build_failed_next_step(step: &str) -> &'static str {
+    match step {
+        "photo-article" => "moonpub photo-article <photo-dir> --dry-run",
+        "xhs-package" | "cards" => "moonpub cards <article.md> --png",
+        // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
+        // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
+        "xhs-publish" => "moonpub xhs-publish <package> --all",
+        _ => "moonpub help <command>",
+    }
 }
 
 #[cfg(test)]
@@ -937,6 +976,18 @@ mod tests {
                 code: 0,
                 message: "wbi signature rejected".into(),
                 voucher: true,
+            }
+            .into(),
+            // YouTube 两个码必须各自被构造一次：一个是「Google 拒了请求」（改凭据 /
+            // 等配额），一个是「本地授权回路没走通」（重跑 auth），处置不同所以码不同；
+            // 只登记不构造，注册表里就是一段谁也给不出的死码。
+            AppError::YoutubeApi {
+                status: 403,
+                message: "quotaExceeded: daily upload quota exhausted".into(),
+            }
+            .into(),
+            AppError::YoutubeAuth {
+                message: "no callback arrived on localhost:8765 within 120s".into(),
             }
             .into(),
             io::Error::other("raw io").into(),

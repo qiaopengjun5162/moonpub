@@ -39,6 +39,7 @@ use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
 use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
+use crate::youtube::run_youtube;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -279,6 +280,20 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 }
             })
         }
+        Command::ChannelsPublishExecute {
+            package,
+            headed,
+            temporary_profile,
+        } => crate::publish::channels_publish_execute_cmd(
+            package,
+            *headed,
+            *temporary_profile,
+            options.json,
+        )
+        .map_err(|e| AppError::PushFailed {
+            message: e,
+            ip_hint: None,
+        }),
         Command::Configure {
             steps,
             headed,
@@ -710,6 +725,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             run_wiki(command, &repo_root)
         }
         Command::Bili(command) => run_bili(command),
+        Command::Youtube(command) => run_youtube(command),
         Command::PhotoArticle {
             srcs,
             out,
@@ -729,10 +745,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             use crate::photo_article::{self, GroupMode, PhotoArticleOptions};
             // 这一段从头到尾不开浏览器：扫照片、读 EXIF、写 Markdown。以前失败印
             // `browser automation failed`，等于把排障方向整个指反。
-            let mode = GroupMode::parse(group).map_err(|message| AppError::BuildFailed {
-                step: "photo-article",
-                message,
-            })?;
+            let mode = GroupMode::parse(group).map_err(|m| build_failed("photo-article", m))?;
             let opts = PhotoArticleOptions {
                 srcs: srcs.clone(),
                 out: out.clone(),
@@ -749,10 +762,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 compact_caption: *compact_caption,
                 dry_run: *dry_run,
             };
-            let summary = photo_article::build(&opts).map_err(|message| AppError::BuildFailed {
-                step: "photo-article",
-                message,
-            })?;
+            let summary =
+                photo_article::build(&opts).map_err(|m| build_failed("photo-article", m))?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&summary).map_err(|e| AppError::Io {
@@ -806,12 +817,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 cards: cards.clone(),
                 allow_terms: allow_terms.clone(),
             };
-            let compliance = crate::xhs_package::build_package(&opts).map_err(|message| {
-                AppError::BuildFailed {
-                    step: "xhs-package",
-                    message,
-                }
-            })?;
+            let compliance = crate::xhs_package::build_package(&opts)
+                .map_err(|m| build_failed("xhs-package", m))?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
@@ -1035,15 +1042,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     Ok(xhs_probe_text(&report))
                 }
             } else {
-                let report = crate::xhs::run_xhs_publish(&opts).map_err(|stage| match stage {
-                    crate::xhs::XhsPublishError::Browser(message) => {
-                        AppError::AutomationFailed { message }
-                    }
-                    crate::xhs::XhsPublishError::Preflight(message) => AppError::BuildFailed {
-                        step: "xhs-publish",
-                        message,
-                    },
-                })?;
+                let report = crate::xhs::run_xhs_publish(&opts).map_err(map_xhs_publish_error)?;
                 if options.json {
                     Ok(
                         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
@@ -1260,6 +1259,19 @@ fn shell_quote_path(path: &std::path::Path) -> String {
         value
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// 本地构建失败（未开浏览器）：从「步骤 + 消息」构造，分发里不用反复展开错误结构。
+fn build_failed(step: &'static str, message: String) -> AppError {
+    AppError::BuildFailed { step, message }
+}
+
+/// 小红书发布失败按阶段归因：预检拒绝是本地构建问题，浏览器阶段才算自动化失败。
+fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppError {
+    match stage {
+        crate::xhs::XhsPublishError::Browser(message) => AppError::AutomationFailed { message },
+        crate::xhs::XhsPublishError::Preflight(message) => build_failed("xhs-publish", message),
     }
 }
 

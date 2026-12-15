@@ -2,6 +2,45 @@
 
 All notable changes to MoonPub.
 
+## [0.4.54](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.53...v0.4.54) (2026-12-15)
+
+
+### Features
+
+* **cards:** 文章一步到卡片包（cards --png / xhs-package --cards / --allow-terms） ([#376](https://github.com/qiaopengjun5162/moonpub/issues/376)) ([a285338](https://github.com/qiaopengjun5162/moonpub/commit/a285338493bad0356b734e7e4de7c18bf64cef0b))
+* **channels:** 从合规包派生视频号离线发布计划（门禁+中立回执） ([#408](https://github.com/qiaopengjun5162/moonpub/issues/408)) ([fa75933](https://github.com/qiaopengjun5162/moonpub/commit/fa75933928aab65ed78d46b96e3693e956b5489d))
+* **channels:** 新增视频号只读诊断 channels-doctor ([#387](https://github.com/qiaopengjun5162/moonpub/issues/387)) ([a44feab](https://github.com/qiaopengjun5162/moonpub/commit/a44feaba1cc9bcfe7d9005c32251fe60c45aada6))
+* **channels:** 新增视频号图文动态离线合规包 channels-image-post ([#397](https://github.com/qiaopengjun5162/moonpub/issues/397)) ([dd25cb1](https://github.com/qiaopengjun5162/moonpub/commit/dd25cb145213f21dd218fe5e057e412d93626a63))
+* **channels:** 新增视频号离线合规包 channels-package ([#391](https://github.com/qiaopengjun5162/moonpub/issues/391)) ([33c5e83](https://github.com/qiaopengjun5162/moonpub/commit/33c5e83c30840f9f3f5a96b2726a7634f53ec0ee))
+* **channels:** 视频号发表页只读 DOM 探测 channels-publish --probe ([#400](https://github.com/qiaopengjun5162/moonpub/issues/400)) ([629f9f8](https://github.com/qiaopengjun5162/moonpub/commit/629f9f80bc7b1880e9cfe8aa23bf6502f641f4c0))
+* **douyin:** 抖音图文合规包 + 浏览器自动填表（停在发布前） ([#401](https://github.com/qiaopengjun5162/moonpub/issues/401)) ([5d20d1d](https://github.com/qiaopengjun5162/moonpub/commit/5d20d1d564f6b4d33b082e331a655ac7c0aa6994))
+* **kuaishou:** 新增离线合规包生成器，不登录不上传不发布 ([#394](https://github.com/qiaopengjun5162/moonpub/issues/394)) ([24ad3a8](https://github.com/qiaopengjun5162/moonpub/commit/24ad3a8f389496064485e776f8397e494a710ef8))
+* **preflight:** `--links` 外链可达性探测（默认零出站、只 warn 不拦） ([#375](https://github.com/qiaopengjun5162/moonpub/issues/375)) ([8ee65ed](https://github.com/qiaopengjun5162/moonpub/commit/8ee65edae1f9271293f0e9101b1ccbd384131d80))
+* **quote:** 一张封面图 + 一句原文就够（--cover / --title / --heading / --subheading） ([#368](https://github.com/qiaopengjun5162/moonpub/issues/368)) ([a290624](https://github.com/qiaopengjun5162/moonpub/commit/a290624418b22fc1b37ac0047fe793e8284c4ad3))
+* **quote:** 把参考号的引文版式固化成 `layout: quote` ([#364](https://github.com/qiaopengjun5162/moonpub/issues/364)) ([7f1fbc5](https://github.com/qiaopengjun5162/moonpub/commit/7f1fbc5bcf09596484bbfffd2891eebddef6c717))
+* **receipt:** 立中立回执契约，把 xhs 裸 published 收成 Execution::Published（附 mutants.sh 假绿修复） ([#374](https://github.com/qiaopengjun5162/moonpub/issues/374)) ([f2e63a2](https://github.com/qiaopengjun5162/moonpub/commit/f2e63a296d74658b16e90e4fa67a453a24e275f7))
+* **tools:** 新增 landed-check 分支落地判据（三向 blob 比对，squash 后仍可判） ([#381](https://github.com/qiaopengjun5162/moonpub/issues/381)) ([7079eeb](https://github.com/qiaopengjun5162/moonpub/commit/7079eeb7a664d5543e4ba9c98df6629b2b5672ce))
+* **wechat-image:** 一条命令把本地图片发成公众号贴图消息 ([#402](https://github.com/qiaopengjun5162/moonpub/issues/402)) ([5820a00](https://github.com/qiaopengjun5162/moonpub/commit/5820a001b89563ab90a0f9b35b536f01faab2542))
+* **wiki:** add moonpub wiki import ([#369](https://github.com/qiaopengjun5162/moonpub/issues/369)) ([77c8636](https://github.com/qiaopengjun5162/moonpub/commit/77c86366d9b4f07d9ea275843e55291ef5061ccb))
+* **youtube:** 两条发布车道 — 有 OAuth 走 Data API v3，缺凭据落 Studio 自动化（默认不发布） ([#405](https://github.com/qiaopengjun5162/moonpub/issues/405)) ([d428990](https://github.com/qiaopengjun5162/moonpub/commit/d42899031a5e113c6f8224e264eb92b0427ec38e))
+* 出站链路脱敏与 bili 轮落地，附 invariants 重编号和变异排除第四次重钉 ([#372](https://github.com/qiaopengjun5162/moonpub/issues/372)) ([36e15df](https://github.com/qiaopengjun5162/moonpub/commit/36e15dff58a7bc7bca2b71bbad5fcc3fac033585))
+
+
+### Bug Fixes
+
+* **gates:** bind verification evidence to the commit, not the checkout ([#366](https://github.com/qiaopengjun5162/moonpub/issues/366)) ([2301b91](https://github.com/qiaopengjun5162/moonpub/commit/2301b917101f3b2f91dfd40db9dde7caf8111c6b))
+* **images:** 快手包改为复用 image_frame 底座，并补上「不许有第二处编码器」的机检 ([#403](https://github.com/qiaopengjun5162/moonpub/issues/403)) ([88cc037](https://github.com/qiaopengjun5162/moonpub/commit/88cc0376c7ffef6469d08777613e3510434f6dba))
+* **quote:** 引文短文补回标准结尾，只去掉入群二维码 ([#370](https://github.com/qiaopengjun5162/moonpub/issues/370)) ([0ce2494](https://github.com/qiaopengjun5162/moonpub/commit/0ce24940c70e4a7bacc0d6831e362c673810e098))
+* **scripts:** 变异差量档按 merge-base 取，堵住静默错范围（附变异轮 7 个变异体完整取证） ([#380](https://github.com/qiaopengjun5162/moonpub/issues/380)) ([1a1f429](https://github.com/qiaopengjun5162/moonpub/commit/1a1f429d093b9ca70eb5e64f4356172eaca42b1a))
+
+
+### Refactoring
+
+* **cli:** parse_command 按域切分第一刀，cover 族收进独立函数（478→429 行） ([#406](https://github.com/qiaopengjun5162/moonpub/issues/406)) ([5885a63](https://github.com/qiaopengjun5162/moonpub/commit/5885a633c1da360270640554b80d2985ea7661be))
+* **cli:** parse_command 按域切分第二刀，xhs 族收进独立函数（429→386 行） ([#407](https://github.com/qiaopengjun5162/moonpub/issues/407)) ([683d5f4](https://github.com/qiaopengjun5162/moonpub/commit/683d5f41459a0d989976c0cbb49974115754d257))
+* **cli:** 代码形态棘轮门禁 + parse_command 声明式扫描（885→467 行） ([#392](https://github.com/qiaopengjun5162/moonpub/issues/392)) ([9260037](https://github.com/qiaopengjun5162/moonpub/commit/92600376aa3d7251da3bb8e8e082cbd3822b1945))
+* **image-frame:** 把画框重编码从 xhs 抽成底座，并用 main 实测 hash 钉住对外字节 ([#396](https://github.com/qiaopengjun5162/moonpub/issues/396)) ([7dc6868](https://github.com/qiaopengjun5162/moonpub/commit/7dc6868598a73de7c2fe5b94a16909874cea340f))
+
 ## [0.4.53](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.52...v0.4.53) (2026-12-13)
 
 

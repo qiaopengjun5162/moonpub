@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::error::AppError;
 use crate::radar::{RadarCommand, parse_radar_command};
 use crate::wiki::{WikiCommand, parse_wiki_command};
+use crate::youtube::{YoutubeCommand, parse_youtube_command};
 
 const DEFAULT_CONFIG: &str = "moonpub.toml";
 
@@ -521,6 +522,12 @@ pub enum Command {
     ChannelsPublish {
         package: PathBuf,
     },
+    /// 视频号：真机自动发布（--execute 才真填真点，默认 dry-run 只自检）。
+    ChannelsPublishExecute {
+        package: PathBuf,
+        headed: bool,
+        temporary_profile: bool,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -731,6 +738,8 @@ pub enum Command {
     Bili(BiliCommand),
     /// 仓库 wiki：把 IDE 的 repowiki 导出导入 `docs/wiki/`，可提交、可重跑。
     Wiki(WikiCommand),
+    /// YouTube：有 OAuth 凭据走官方 Data API，没有就落到浏览器自动化；一律默认预演。
+    Youtube(YoutubeCommand),
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -758,6 +767,7 @@ impl Command {
                 | Self::ChannelsHealth { .. }
                 | Self::ChannelsPublishProbe { .. }
                 | Self::ChannelsPublish { .. }
+                | Self::ChannelsPublishExecute { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -1594,6 +1604,7 @@ fn parse_command(
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
+        "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
         "intake" => {
             let source = rest
                 .get(1)
@@ -1881,12 +1892,14 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
     let mut probe = false;
+    let mut execute = false;
     let mut positional: Option<PathBuf> = None;
     let mut extra_positional = false;
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
         .flag("--probe", &mut probe)
+        .flag("--execute", &mut execute)
         .free(|tok| {
             if positional.is_none() {
                 positional = Some(PathBuf::from(tok));
@@ -1901,11 +1914,12 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
             "channels-publish 只接受一个包目录".to_owned(),
         ));
     }
-    // 两种模式互斥：`--probe` 只读探测；位置参数是合规包目录，派生离线计划。
+    // 三种模式互斥：`--probe` 只读探测；`<package-dir>` 派生离线计划（默认 dry-run）；
+    // `<package-dir> --execute` 才真机填表点发表。
     if probe {
-        if positional.is_some() {
+        if positional.is_some() || execute {
             return Err(AppError::UnknownCommand(
-                "channels-publish --probe 不接受包目录".to_owned(),
+                "channels-publish --probe 不接受包目录或 --execute".to_owned(),
             ));
         }
         return Ok(Command::ChannelsPublishProbe {
@@ -1913,20 +1927,32 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
             temporary_profile,
         });
     }
-    // 没有 --probe 时必须给包目录；`--headed`/`--temporary-profile` 只对探测有意义。
     let Some(package) = positional else {
+        if execute {
+            return Err(AppError::MissingValue(
+                "channels-publish --execute 需要 <package-dir>",
+            ));
+        }
         if headed || temporary_profile {
             return Err(AppError::MissingValue(
-                "channels-publish 的 --headed/--temporary-profile 只用于 --probe",
+                "channels-publish 的 --headed/--temporary-profile 只用于 --probe 或 --execute",
             ));
         }
         return Err(AppError::MissingValue(
-            "channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）",
+            "channels-publish 需要 --probe 或 <package-dir>（可加 --execute 真发）",
         ));
     };
+    if execute {
+        // 真发才接受浏览器 flag：--headed 供本人扫码，--temporary-profile 隔离 profile。
+        return Ok(Command::ChannelsPublishExecute {
+            package,
+            headed,
+            temporary_profile,
+        });
+    }
     if headed || temporary_profile {
         return Err(AppError::UnknownCommand(
-            "channels-publish <package-dir> 不接受浏览器 flag".to_owned(),
+            "channels-publish <package-dir> 的浏览器 flag 只用于 --execute".to_owned(),
         ));
     }
     Ok(Command::ChannelsPublish { package })
@@ -3480,7 +3506,7 @@ mod tests {
         ),
         (
             "channels-publish",
-            "Err(MissingValue(\"channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）\"))",
+            "Err(MissingValue(\"channels-publish 需要 --probe 或 <package-dir>（可加 --execute 真发）\"))",
         ),
         (
             "channels-publish --probe",
@@ -3508,19 +3534,31 @@ mod tests {
         ),
         (
             "channels-publish --execute",
-            "Err(UnknownOption(\"--execute\"))",
+            "Err(MissingValue(\"channels-publish --execute 需要 <package-dir>\"))",
+        ),
+        (
+            "channels-publish pkg --execute",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", headed: false, temporary_profile: false })",
+        ),
+        (
+            "channels-publish pkg --execute --headed --temporary-profile",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", headed: true, temporary_profile: true })",
+        ),
+        (
+            "channels-publish --probe --execute",
+            "Err(UnknownCommand(\"channels-publish --probe 不接受包目录或 --execute\"))",
         ),
         (
             "channels-publish --temporary-profile",
-            "Err(MissingValue(\"channels-publish 的 --headed/--temporary-profile 只用于 --probe\"))",
+            "Err(MissingValue(\"channels-publish 的 --headed/--temporary-profile 只用于 --probe 或 --execute\"))",
         ),
         (
             "channels-publish pkg --headed",
-            "Err(UnknownCommand(\"channels-publish <package-dir> 不接受浏览器 flag\"))",
+            "Err(UnknownCommand(\"channels-publish <package-dir> 的浏览器 flag 只用于 --execute\"))",
         ),
         (
             "channels-publish --probe pkg",
-            "Err(UnknownCommand(\"channels-publish --probe 不接受包目录\"))",
+            "Err(UnknownCommand(\"channels-publish --probe 不接受包目录或 --execute\"))",
         ),
         (
             "channels-publish p1 p2",
@@ -6982,9 +7020,41 @@ mod tests {
 
     #[test]
     fn channels_publish_requires_mode() {
-        // 必须二选一：--probe 只读探测，或 <package-dir> 离线计划；--execute 仍不被接受。
+        // 必须二选一：--probe 只读探测，或 <package-dir>（可加 --execute 真发）。
         assert!(Options::parse(["channels-publish".to_owned()]).is_err());
+        // --execute 单独给（无包目录）必须拒绝，避免误以为能直接发。
         assert!(Options::parse(["channels-publish".to_owned(), "--execute".to_owned()]).is_err());
+        // --probe 与 --execute 互斥。
+        assert!(
+            Options::parse([
+                "channels-publish".to_owned(),
+                "--probe".to_owned(),
+                "--execute".to_owned(),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_channels_publish_execute_with_browser_flags() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "/tmp/channels-pkg".to_owned(),
+            "--execute".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublishExecute {
+                package: PathBuf::from("/tmp/channels-pkg"),
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        assert!(options.command.has_structured_json_output());
+        Ok(())
     }
 
     #[test]

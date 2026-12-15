@@ -246,6 +246,68 @@ fn documented_command_count_lower_bound_matches_registry() {
     }
 }
 
+/// 外部平台的数字是本轮真实翻车过的手抄点：初稿把 `videos.insert` 的配额写成「一次上传吃
+/// 100 单位 / 默认每天 1000 单位」，`src/help.rs` 与两份 `docs/COMMANDS*` 三处一起跟着错；
+/// 2026-12-14 对官方 `determine_quota_cost` 页复核后改成「默认每天 100 次调用、每次 1 点，
+/// 其余端点共用每天 10,000 单位」。闸门只做两件机器能判的事：
+///
+/// ① 已被推翻的写法不许在任何对外表面复活；
+/// ② 谁写了配额数字，谁必须在同一份文件里给出来源页名——没有来源的数字，下一个人无法
+///    区分「查过的」和「抄的」，而抄的那份会一直被抄下去。
+///
+/// 历史叙述文档（`ARCHITECTURE_BOUNDARIES_ZH.md` / `ENGINEERING_LESSONS_ZH.md`）故意不在
+/// 扫描范围：它们的职责是记录「当时写错过什么」，禁掉那些字符串等于删掉证据本身。
+#[test]
+fn youtube_quota_facts_are_sourced_and_never_hand_copied() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    const SURFACES: &[&str] = &[
+        "src/help.rs",
+        "docs/COMMANDS.md",
+        "docs/COMMANDS_ZH.md",
+        "README.md",
+        "README_zh.md",
+    ];
+    // ① 被官方页推翻的口径，任何形态都不许复活。
+    const DEBUNKED: &[&str] = &[
+        "1000/day",
+        "1000 单位",
+        "100 units of",
+        "100-unit",
+        "1000-unit",
+    ];
+    // ② 「说了配额数字」的判据：这些形态出现时，来源页名必须同文件出现。
+    const QUOTA_CLAIMS: &[&str] = &["10,000", "100 calls per day", "每天 100 次调用"];
+    const SOURCE: &str = "determine_quota_cost";
+
+    let mut violations = Vec::new();
+    let mut sourced_claims = 0usize;
+    for rel in SURFACES {
+        let text = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|_| panic!("{rel} must exist to guard its quota claims"));
+        for needle in DEBUNKED {
+            if text.contains(needle) {
+                violations.push(format!("{rel} 复活了被推翻的配额口径 `{needle}`"));
+            }
+        }
+        if QUOTA_CLAIMS.iter().any(|claim| text.contains(claim)) {
+            sourced_claims += 1;
+            if !text.contains(SOURCE) {
+                violations.push(format!(
+                    "{rel} 写了配额数字却没写来源页 `{SOURCE}`：要么把数字删掉只留行为结论，\
+                     要么去官方页复核后带上来源与复核日期"
+                ));
+            }
+        }
+    }
+
+    // 自检：一条 needle 都没命中说明判据失效（文件被改名/重写），空循环会让闸门恒真。
+    assert!(
+        sourced_claims >= 2,
+        "至少该有两份 COMMANDS 文档带配额数字，实测 {sourced_claims}——判据本身失效了"
+    );
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
 #[test]
 fn progress_summary_never_hardcodes_live_facts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

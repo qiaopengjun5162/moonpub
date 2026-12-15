@@ -386,6 +386,8 @@ moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       Read-only DOM probe of the Channels post/create page; fills/clicks/publishes nothing
 moonpub channels-publish <package-dir> [--json]
                                       Derive an offline publish plan from a channels-package/channels-image-post bundle (no browser)
+moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--json]
+                                      Opt-in auto-publish: probe/calibrate, upload, fill, gate-checked click; refuses if uncalibrated
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -412,6 +414,12 @@ moonpub mark-ready <article.md>       Move a bundle to Articles/ready
 moonpub mark-published <article.md>   Move a bundle to Articles/published
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
+moonpub youtube status                Which OAuth pieces are present; zero requests, zero credential values
+moonpub youtube auth                  Google consent flow on a localhost callback, saves the refresh token
+moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b]
+                                    [--privacy private|unlisted|public] [--via auto|api|browser]
+                                    [--kids yes|no] [--execute]
+                                      Dry run by default; --execute really uploads
 ```
 
 Behavior notes:
@@ -496,6 +504,95 @@ Behavior notes:
   commands only ever name the six selectable steps above — `baocun` / `fucha` rerun
   the whole pipeline instead.
 - Final WeChat publication stays manual by design.
+
+youtube subcommand signatures:
+
+```
+moonpub youtube status
+moonpub youtube auth
+moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--execute]
+```
+
+youtube behavior notes:
+
+- **Two lanes, one predicate.** With `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET`
+  - a refresh token (from `YOUTUBE_REFRESH_TOKEN` or the file `auth` writes) the
+  upload goes through the official YouTube Data API v3; with anything missing it
+  falls back to the Studio upload page. `videos.insert` accepts OAuth only and
+  never an API key, so the fallback is the main path for a writer who will not
+  create a Google Cloud project, not an error message.
+- The choice is made by one pure function shared by the preview and the run, so
+  the `lane:` line cannot describe a different route than the one taken.
+  `--via api` **refuses** instead of quietly downgrading (a preview that promised
+  an API call and delivered a browser session would be reporting a different
+  risk level than what happened), and `--via browser` never touches the API even
+  when credentials exist. `cdp` is accepted as an alias of `browser`.
+- `status` is fully offline: it prints `set` / `unset` per variable, the token
+  file state (`absent` / `present, refresh token usable` / `present but unreadable
+  or without a usable refresh_token` — a broken file must not read as "absent",
+  or the user re-runs `auth` over their own typo), the lane `--via auto` would
+  pick, and a next step. A blank or whitespace-only value is never treated as a
+  credential. When the client pair is missing, the hint points at Google Cloud
+  Console and **not** at `moonpub youtube auth`, which needs exactly those two
+  values — pointing at it would be a loop.
+- `auth` listens on `http://localhost:8765` (that exact redirect URI must be
+  registered in Cloud Console) and waits 120 seconds. It validates `state`
+  before it relays the user's own `error=access_denied`, because the callback is
+  anything a local process can forge. The refresh token goes to
+  `~/.config/moonpub/youtube-oauth.json` with mode 0600. Credentials go in the
+  POST body, never in a query string.
+- Local validation runs before the lane is chosen, so a dry run reports the same
+  error a real run would: the file must exist, be a non-empty regular file;
+  title is required (falls back to the file stem) and counted in **characters**
+  (100 max, Chinese counts one per glyph); description 5000 max. The container is
+  detected from magic bytes (`mp4` / `mov` / `mkv` / `webm` / `avi`); an
+  unrecognised container is uploaded as `application/octet-stream` with a warning
+  rather than refused, and where the extension disagrees with the magic bytes the
+  magic wins and a warning is printed. Repeated `--tag` values merge in
+  first-seen order, deduplicated case-insensitively; a tag total above 500
+  characters is a warning only, since that platform number was not re-measured.
+- API lane: `videos.insert` over Google's resumable upload protocol (init → one
+  PUT streaming the file into the returned `Location` → `videos.list` readback of
+  `status.uploadStatus`). The client does **not** resume an interrupted upload:
+  the session is not persisted, a failed PUT is not continued, and a rerun starts
+  a fresh upload. The file is streamed from a handle, never read whole
+  into memory. **Write requests are never retried** — a retried init starts a
+  second upload and spends one of the day's `videos.insert` calls on it. The bearer token is only sent
+  to the origin of the API root: a `Location` pointing at another host fails
+  instead of following it. A failed readback does **not** overturn "the platform
+  has the bytes": it yields `package_ready` with the reason, never `published`.
+- Browser lane: a **dedicated** Chrome profile
+  (`~/.config/moonpub/youtube-chrome-profile`), never shared with the WeChat,
+  Xiaohongshu or bilibili profiles, and the file is injected with CDP
+  `DOM.setFileInputFiles` rather than a native dialog. It never presses Publish
+  for `--privacy public` even with `--execute`, and it keeps the window open
+  whenever publication cannot be confirmed (including on error): dropping the
+  browser would abort an in-flight upload, and a re-run would then create a
+  duplicate video. `MOONPUB_YOUTUBE_WAIT_SECS` (default 180) stretches the wait
+  for the file input and for the post-publish video id;
+  `MOONPUB_YOUTUBE_CDP_TIMEOUT_MS` (default 15000) caps a single CDP call, since
+  a crashed page makes CDP calls never return.
+- Every run ends with the neutral receipt contract (`src/receipt.rs`): a `status:`
+  line whose wording is derived from `execution` rather than judged separately,
+  and a machine `receipt:` line with `platform` / `execution` /
+  (`previewed`|`package_ready`|`published`), `url`, `skipped`
+  (`dry_run` | `publish_held`) and `detail`. Errors surface as `youtube_api` and
+  `youtube_auth`; `MOONPUB_DEBUG_PROXY=1` prints the selected proxy for these
+  requests too (same `http_client` policy), with sanitized URLs only.
+- Platform facts that constrain retrying (re-checked against
+  `developers.google.com/youtube/v3/determine_quota_cost` on 2026-12-14): an
+  **unverified** (testing-status) OAuth app loses its grants after 7 days, and
+  `videos.insert` has its own quota bucket — 100 calls per day at 1 unit each by
+  default, while the other endpoints share 10,000 units per day. A `quotaExceeded`
+  reply must therefore never be retried in a loop: retrying cannot raise the cap,
+  it only spends the day's 100 uploads faster.
+- Verification boundary: the API lane is covered end-to-end against a local mock
+  (init / PUT / readback, an HTML login page mid-flow, `invalid_grant`, the
+  OAuth token endpoint), and the browser lane's decision functions (file-input
+  candidate choice, field readback, publish gate, confirmation) are unit-tested.
+  The browser lane's **CDP call sequence is covered by no test and has never been
+  run against a real YouTube account** — those selectors are unverified guesses,
+  the same disclosure `src/xhs.rs` makes.
 
 ## Import & research
 
@@ -850,7 +947,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`
 - `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
-- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes. Auto-fill/publish are not implemented.
+- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
+- `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
@@ -865,7 +963,8 @@ A parseable stdout object is not a success signal — always check the exit code
 ## Debugging
 
 - `MOONPUB_DEBUG_PROXY=1` prints which proxy MoonPub selected for the WeChat API,
-  cover CDN and AI requests — all three share one policy (`src/http_client.rs`).
+  cover CDN, AI requests and the YouTube lanes — all four share one policy
+  (`src/http_client.rs`).
   The console cookie path stays direct (`http_client::agent_direct`), so it prints
   no proxy line. The log only shows sanitized URLs and never prints the
   `access_token` query.

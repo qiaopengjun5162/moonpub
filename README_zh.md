@@ -710,7 +710,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
-| `moonpub channels-publish` | 视频号：`--probe` 发表页只读 DOM 探测，或 `<package-dir>` 从合规包派生离线发布计划（两者都不填不点不发） |
+| `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按钮安全闸） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |
@@ -726,6 +726,16 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub mark-ready` | 移动文章包到 Articles/ready |
 | `moonpub mark-published` | 移动文章包到 Articles/published |
 | `moonpub export` | 通用导出入口 |
+| `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演） |
+
+`moonpub youtube` 自己选路线：`YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` +
+一个 refresh token 三样齐了就走官方 YouTube Data API v3，缺任何一样就退到 Studio
+上传页。`youtube status` 一个请求都不发，也不打印任何凭据值；`youtube auth` 在本机
+监听回调跑完 Google 授权页，把 refresh token 存到
+`~/.config/moonpub/youtube-oauth.json`（权限 0600）。`youtube upload` 不加
+`--execute` 一个请求都不发，`--privacy` 默认 `private`。自动化车道即使带了
+`--execute`，对 `--privacy public` 也不会按发布按钮——Studio 页面结构未在真实账号上
+度量过，所以它只填好字段、停在按钮之前。
 
 ### 导入与研究
 
