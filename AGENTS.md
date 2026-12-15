@@ -1,6 +1,6 @@
 # AGENTS.md
 
-MoonPub 是纯 Rust CLI，用于把 Obsidian/Markdown 文章发布到微信公众号草稿，并自动完成封面、渲染、微信 API 推送、CDP 浏览器配置和 Zola 博客导出。
+MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台）：把 Obsidian/Markdown 文章、飞书秒记、照片和视频做成可发布的成品，覆盖微信公众号、小红书、视频号、抖音、快手、B 站、YouTube 与 Zola 博客——本地渲染、封面、卡片、各平台离线合规包、API 推送与 CDP 浏览器辅助；所有写操作默认预演，最后一下发表由用户确认。
 
 ## 编程 Agent 协作护栏
 

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="MoonPub — Markdown to WeChat Official Account publishing copilot.">
-<title>MoonPub — Markdown → 微信公众号发布副驾驶</title>
+<meta name="description" content="MoonPub — local-first multi-platform publishing workbench: write once, ship everywhere you own.">
+<title>MoonPub — 本地优先的多平台发布工作台</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,'PingFang SC','Noto Sans SC',sans-serif;background:#09090b;color:#e4e4e7;line-height:1.6}
@@ -68,7 +68,7 @@ a{color:#60a5fa;text-decoration:none}a:hover{text-decoration:underline}
 
 <div class="hero">
   <h1>MoonPub</h1>
-  <p>Markdown 写完，一行命令推进到微信后台可确认发布。<br>封面、排版、原创声明、留言、赞赏 — 本地辅助完成。</p>
+  <p>写一次，发到每个你自己的渠道 —— 公众号、小红书、视频号、抖音、快手、B 站、YouTube 与 Zola 博客。<br>封面、排版、合规包、预演与回执 — 全部在本地完成，最后一下由你点。</p>
   <div class="badges">
     <span class="badge">Rust</span><span class="badge">macOS</span><span class="badge">Linux</span><span class="badge">Windows</span><span class="badge">MIT</span>
   </div>
@@ -114,7 +114,7 @@ digest: 一个普通人的阅读实验
       <div class="step-content">
         <h3>推到可确认发布</h3>
         <pre><code><b>moonpub ship article.md</b></code></pre>
-        辅助完成：封面截图 → 排版渲染 → API 推送 → 浏览器配置 → 博客导出
+        辅助完成：封面截图 → 排版渲染 → API 推送 → 浏览器配置 → 博客导出；其它平台走离线合规包或显式发布
       </div>
     </div>
     <div class="step">
@@ -125,6 +125,21 @@ digest: 一个普通人的阅读实验
       </div>
     </div>
   </div>
+</div>
+
+<div class="section">
+  <h2>多平台分发</h2>
+  <p style="text-align:center;color:#a1a1aa;font-size:14px;margin:-16px auto 24px;max-width:640px">一条内容流水线，一套发布协议、一份错误契约、一份给插件/脚本/Agent 的 JSON 接口。写操作默认预演，浏览器自动化停在最终发布前。</p>
+  <table class="cmd-table">
+    <tr><td>微信公众号</td><td>渲染、封面、API 推草稿、后台辅助设置（原创 / 赞赏 / 留言 / 创作来源）、手机预览发送、图片消息</td></tr>
+    <tr><td>小红书</td><td>卡片拆分 + --png 截图、离线合规包、--probe DOM 检查、显式 --execute 发布、只读账号诊断与关键词建议</td></tr>
+    <tr><td>视频号</td><td>离线上传包 / 图片消息包、登录体检、--probe / 离线计划 / 显式 --execute 发布</td></tr>
+    <tr><td>抖音</td><td>离线图文合规包；douyin-publish --probe / --execute 填表并停在发表前</td></tr>
+    <tr><td>快手</td><td>离线合规包（剥离 EXIF/GPS、SHA-256 清单）；由你手动发布</td></tr>
+    <tr><td>B 站</td><td>搜索 / 热门 / 视频详情 / UP 主数据；bili submit 与 bili images 默认预演</td></tr>
+    <tr><td>YouTube</td><td>有 OAuth 凭据走官方 Data API v3；否则走 Studio 上传自动化 —— 默认预演</td></tr>
+    <tr><td>Zola 博客</td><td>本地文件导出</td></tr>
+  </table>
 </div>
 
 <div class="section">
@@ -233,7 +248,7 @@ digest: 一个普通人的阅读实验
     <a href="https://github.com/qiaopengjun5162/moonpub/releases">Releases</a>
     <a href="https://github.com/qiaopengjun5162/moonpub/blob/main/CONTRIBUTING.md">贡献</a>
   </div>
-  <p>MoonPub — Markdown → 微信公众号发布副驾驶。MIT License.</p>
+  <p>MoonPub — 本地优先的多平台发布工作台。MIT License.</p>
 </div>
 
 </div>

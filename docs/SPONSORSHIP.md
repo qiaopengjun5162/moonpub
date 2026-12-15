@@ -30,7 +30,7 @@ Users hand this local tool their articles, credentials, and accounts because the
 - **No SLA.** This is an open-source tool; uptime, response time, and dedicated support are not promised. Sponsorship does not change that.
 - **No monetizing user content.** Articles, Feishu material, photos, and drafts are never collected, uploaded, or used for any data business.
 
-These boundaries are also part of the product identity: MoonPub is a local publishing copilot, not a managed publishing platform.
+These boundaries are also part of the product identity: MoonPub is a local-first multi-platform publishing workbench, not a managed publishing platform.
 
 ## 3. What support is, and is not
 
@@ -86,4 +86,4 @@ What MoonPub needs most is not money, but real usage feedback and sustainable ma
 
 ## One-line external summary
 
-**MoonPub is an MIT-licensed local publishing copilot. The core is free forever; support is optional and buys nothing; no credential hosting, no cloud auto-publishing, no platform bypass.**
+**MoonPub is an MIT-licensed local-first multi-platform publishing workbench. The core is free forever; support is optional and buys nothing; no credential hosting, no cloud auto-publishing, no platform bypass.**

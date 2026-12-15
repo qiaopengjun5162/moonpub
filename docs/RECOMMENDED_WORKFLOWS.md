@@ -364,7 +364,7 @@ MoonPub is currently not an "auto-publishing robot".
 
 The most reasonable way to understand it now is:
 
-**A local-first content publishing copilot.**
+**A local-first multi-platform publishing workbench: write once, ship everywhere you own.**
 
 It is good at:
 

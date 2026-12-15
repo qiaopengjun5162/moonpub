@@ -570,7 +570,7 @@ This protocol shows that MoonPub is no longer just a "collection of commands".
 
 It already has:
 
-- A local publishing kernel
+- A local-first multi-platform publishing workbench
 - Input workflows
 - A user entry protocol
 

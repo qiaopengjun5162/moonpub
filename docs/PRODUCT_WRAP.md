@@ -8,9 +8,9 @@ It is not a vision doc and not an implementation spec. The goal is to wrap the c
 
 ## One-sentence positioning
 
-**MoonPub is a local-first content publishing kernel.**
+**MoonPub is a local-first multi-platform publishing workbench.**
 
-It ingests various source materials, turns them into drafts, completes local preview, WeChat draft push, and assisted backend configuration, and leaves the "what to do next" decision to the upper-level entry point.
+It ingests various source materials, turns them into drafts, completes local preview plus cover/layout/compliance-package generation, then distributes to WeChat Official Account, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, and a Zola blog — and leaves the "what to do next" decision to the upper-level entry point. The final publish click is always the user's.
 
 ## What it is not yet
 
@@ -18,12 +18,12 @@ Do not currently understand MoonPub as any of the following:
 
 - Not an unattended auto-publishing bot
 - Not a single command that only pushes WeChat drafts
+- Not a hosted SaaS, and not another "self-media platform" — it sits upstream of the destinations content ends up on
 - Not a one-off script only for Feishu Minutes
-- Not a fully productized multi-platform SaaS
 
 A more accurate description is:
 
-- A local kernel that can actually run the main content publishing pipeline
+- A local workbench that can actually run the main multi-platform content publishing pipeline
 - A workflow system that has already started to support multiple input sources
 - A low-level runtime suitable for further wrapping by plugins, apps, and agents
 
@@ -33,15 +33,17 @@ To avoid continuing to mix all capabilities into "many commands", MoonPub is now
 
 ### Layer 1: MoonPub Core
 
-Role: local publishing kernel.
+Role: local publishing workbench core.
 
 Responsible for:
 
 - Markdown / Obsidian article rendering
 - WeChat-compatible HTML and draft JSON generation
-- Cover image generation
+- Cover image generation, card images, and per-platform offline compliance packages
+- One shared publishing protocol for all destinations (dry-run / credentials / execute / receipt)
 - WeChat API draft push
 - WeChat backend browser automation assistance
+- Platform adapters for Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, and YouTube (API, browser automation, or offline package)
 - Article stage management
 - Blog export
 - Structured JSON protocol
@@ -80,15 +82,15 @@ Role: user entry-point layer.
 
 Responsible for exposing MoonPub's capabilities to real users or upper-level systems through different entry points.
 
-Two formal entry points currently exist:
+Three formal entry points currently exist:
 
 1. CLI
 2. Obsidian plugin
+3. MCP server / agent protocol
 
-Two entry points are forming:
+One entry point is forming:
 
 1. Local app
-2. Agent wrapper
 
 This layer solves:
 
@@ -116,6 +118,18 @@ In product terms, MoonPub is no longer "just a push command". It now has at leas
 - `Existing Markdown article`
 - `Feishu Minutes`
 - `Photo material`
+- `Video link` (`intake video`, reusing an already-processed transcript via vkh)
+
+### Formal publish destinations
+
+- `WeChat Official Account` (API draft + browser assist)
+- `Xiaohongshu` (compliance package + probe / explicit publish + read-only diagnosis)
+- `WeChat Channels` (offline upload / image-post package + probe / explicit publish)
+- `Douyin` (offline image-text package + probe / explicit publish)
+- `Kuaishou` (offline compliance package, human publishes)
+- `bilibili` (read-only queries + dry-run-by-default submission)
+- `YouTube` (official API lane / Studio automation lane, dry-run by default)
+- `Zola blog` (local export)
 
 ### Recorded but not yet enabled input workflows
 
@@ -125,6 +139,7 @@ In product terms, MoonPub is no longer "just a push command". It now has at leas
 
 - `moonpub` CLI
 - `obsidian-plugin/`
+- `mcp/` (MCP server)
 
 ### Protocol layer stable enough for upper layers to reuse
 
@@ -150,7 +165,7 @@ The reason is not "never split", but that the strongest value still depends on t
 
 - The value of Feishu is not just importing text, but turning the import directly into a publishable draft
 - What is actually missing now is user entry and product expression, not repository splitting
-- Input sources and the publishing kernel still need to iterate together frequently
+- Input sources and the publishing workbench still need to iterate together frequently
 
 The same judgment applies to the photo workflow: first make it a formal input workflow, rather than rushing to make it an independent project.
 
@@ -160,7 +175,7 @@ Currently it is also not recommended to understand an agent as "building another
 
 A more reasonable direction is:
 
-**Wrap MoonPub as an agent-ready local publishing kernel.**
+**Wrap MoonPub as an agent-ready local multi-platform publishing workbench.**
 
 That means:
 
@@ -203,7 +218,7 @@ To avoid further scattering, the following are explicitly not main-line prioriti
 
 - Do not wrap MoonPub as an unattended auto-publishing bot first
 - Do not split the Feishu workflow into a separate repository just because it has potential
-- Do not expand to many new platforms while ignoring the current entry-point convergence
+- Do not sacrifice the shared publishing protocol or the "dry-run by default, the last click is yours" boundary just to add more platforms
 - Do not add many new commands while users still do not know which path to run first
 
 ## Relationship to other documents
@@ -220,4 +235,4 @@ If you are trying to solve a problem at a different level, continue here:
 
 If only one sentence is kept:
 
-**MoonPub should currently be understood as: a local publishing kernel that has started to grow formal input workflows and a formal user entry-point layer.**
+**MoonPub should currently be understood as: a local-first multi-platform publishing workbench — write once, ship everywhere you own, and the last click is yours.**

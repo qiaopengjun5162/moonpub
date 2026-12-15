@@ -1,12 +1,12 @@
 # MoonPub 用户使用说明书
 
-> **MoonPub——写完文章跑一下，先本地渲染预览；配置微信凭证后，可以把文章推到公众号草稿箱，并尝试自动配置原创、赞赏、留言和创作来源。发表前仍建议打开微信后台检查草稿。**
+> **MoonPub——本地优先的多平台发布工作台：写完文章跑一下，先本地渲染预览；配置对应平台的凭据或生成离线合规包后，可以推到微信公众号草稿箱，也可以面向小红书、视频号、抖音、快手、B 站、YouTube 和 Zola 博客准备可发布的成品。发表前仍建议打开平台后台检查草稿。**
 
 ---
 
 ## MoonPub 是什么
 
-MoonPub 是一个小工具，帮你把 Markdown 文章变成微信公众号草稿。它可以本地完成排版、封面和预览；配置微信凭证后，可以调用微信 API 推送草稿，并通过 Chrome 自动配置部分后台选项。
+MoonPub 是一个本地优先的多平台发布工作台。它把 Markdown 文章或素材变成可发布的成品：本地完成排版、封面、卡片、合规包和预览；配置微信凭证后可调用微信 API 推送草稿，并通过 Chrome 自动配置部分后台选项；也支持小红书、视频号、抖音、快手、B 站、YouTube 与 Zola 博客等发布目的地。所有写操作默认预演，最后一下发表由你点。
 
 当前状态：**Beta / 技术用户可试用**。本地渲染不需要任何凭证；真实推送会触达微信 API；AI 写作相关命令需要你自己的 AI provider key，默认 DeepSeek，也支持 OpenAI。
 
@@ -16,7 +16,7 @@ MoonPub 是一个小工具，帮你把 Markdown 文章变成微信公众号草�
 - 飞书秒记 → 草稿 → 预览 → 微信草稿
 - 照片素材 → 草稿 → 预览 → 微信草稿
 
-如果你现在更想先解决“MoonPub 到底应该被理解成一个什么产品，而不是一堆命令”，再看 [PRODUCT_WRAP_ZH.md](PRODUCT_WRAP_ZH.md)。那份文档把本地发布内核、输入工作流层和用户入口层拆开了。
+如果你现在更想先解决“MoonPub 到底应该被理解成一个什么产品，而不是一堆命令”，再看 [PRODUCT_WRAP_ZH.md](PRODUCT_WRAP_ZH.md)。那份文档把本地工作台核心、输入工作流层和用户入口层拆开了。
 
 如果你现在其实更在意“第一次到底怎么走最不容易迷路”，直接看 [FIRST_RUN_WALKTHROUGH_ZH.md](FIRST_RUN_WALKTHROUGH_ZH.md)。那份文档把插件首页、飞书、照片和当前文章三种首次入口收成了一条最短体验路径。
 
@@ -35,6 +35,7 @@ MoonPub 是一个小工具，帮你把 Markdown 文章变成微信公众号草�
 | 本地体验 | `init` / `new` / `render` / `preview` / `cover` / `cover-gallery` / `cover-safe-zone` / `health` | 否 | 只读写本地文件；`preview` 打开本机浏览器；`cover --screenshot` 与 `cover-gallery` 需要本机 Chrome；`cover-safe-zone` 只读 PNG、不需要 Chrome |
 | 微信推送 | `push` / `update-draft` / `list-drafts` / `delete-draft` | 是，微信 API | 需要 `WECHAT_APPID` / `WECHAT_SECRET`，本机 IP 需在微信白名单 |
 | 浏览器自动化 | `login` / `configure` / `ship` | 是，微信后台 + Chrome | 依赖微信后台页面；UI 变化时可能软失败 |
+| 多平台发布 | `xhs-package` / `xhs-publish` / `xhs-analyze` / `xhs-keywords` / `channels-package` / `channels-image-post` / `channels-doctor` / `channels-publish` / `douyin-package` / `douyin-publish` / `kuaishou-package` / `bili` / `youtube` | 离线包默认不触网；探针 / 显式执行才会 | 离线合规包不登录、不发布；所有写操作默认预演，`--execute` 才真正执行 |
 | 博客导出 | `export` | 否 | 写入本地 Zola 博客目录 |
 | AI 写作 | `write` / `expand` / `polish` / `ship --ai` | 是，按配置调用 DeepSeek / OpenAI | 默认需要 `DEEPSEEK_API_KEY`；切到 OpenAI 时需要 `OPENAI_API_KEY` |
 
@@ -656,5 +657,5 @@ moonpub configure --headed
 
 ---
 
-> MoonPub — Markdown → 微信公众号发布副驾驶。
+> MoonPub — 本地优先的多平台发布工作台。
 插件现在还会把 `moonpub --json doctor`、`moonpub --json workflow-registry` 和 `moonpub --json workspace` 结果继续展开成一个卡片化的工作台弹窗（`moonpub-card` + `moonpub-action-row`），从上到下依次展示“当前文件”“工作区概览”“推荐下一步 + 首次建议”“工作流”“v0.4.2 证据/门禁”“操作入口”“触达微信提醒”，而不是只留一条压缩 Notice。这样用户在 Obsidian 里能更直观看到：
