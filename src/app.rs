@@ -898,6 +898,68 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ))
             }
         }
+        Command::DouyinPackage {
+            src,
+            out,
+            title,
+            caption_file,
+            tags,
+            max_images,
+            ai_generated,
+        } => {
+            let opts = crate::douyin_package::DouyinPackageOptions {
+                src: src.clone(),
+                out: out.clone(),
+                title: title.clone(),
+                caption_file: caption_file.clone(),
+                tags: tags.clone(),
+                max_images: *max_images,
+                ai_generated: *ai_generated,
+            };
+            let compliance = crate::douyin_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                    path: out.clone(),
+                    source: std::io::Error::other(e),
+                })
+            } else {
+                Ok(format!(
+                    "抖音图文合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在 creator.douyin.com 人工上传，逐项终审后由你自己点发布。",
+                    out.display(),
+                    compliance["asset_count"],
+                    compliance["image_count"],
+                    compliance["video_count"],
+                    compliance["overall_passed"],
+                ))
+            }
+        }
+        Command::DouyinPublish {
+            package,
+            execute,
+            confirm_publish,
+            probe,
+        } => {
+            let report = crate::douyin_publish::run_douyin_publish(
+                package,
+                *execute,
+                *confirm_publish,
+                *probe,
+            )
+            .map_err(|m| AppError::AutomationFailed { message: m })?;
+            let neutral = report.neutral();
+            if options.json {
+                serde_json::to_string_pretty(&neutral).map_err(|e| AppError::Io {
+                    path: package.clone(),
+                    source: std::io::Error::other(e),
+                })
+            } else {
+                Ok(format!(
+                    "抖音填表：{}\n模式：{}\n{}\n\n提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断；最后一下「发布」由你本人点。",
+                    report.plan.title, report.mode, neutral.detail,
+                ))
+            }
+        }
         Command::XhsPublish {
             package,
             note,
