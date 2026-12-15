@@ -1014,6 +1014,44 @@ pub async fn probe_channels_health(
     Ok((current_url, menus))
 }
 
+/// 视频号发表页**只读探测**：独立 profile → 打开官方发表页 → 执行只读 DOM 描述脚本。
+///
+/// 只 `evaluate` 读 DOM 描述（tag/id/class/placeholder、file input 的 accept、可见按钮文本），
+/// 不读输入值、不读 cookie / storage state。返回 `(脱敏 URL, 原始 probe JSON 字符串)`，
+/// 由 `channels_publish` 层解析成报告并做登录态判定。
+///
+/// 未登录时服务端会把发表页重定向到 `/login.html`，判据交给上层纯函数，不在浏览器层猜。
+pub async fn probe_channels_publish_page(
+    headed: bool,
+    mode: &BrowserProfileMode,
+) -> Result<(String, String), String> {
+    let BrowserSession {
+        browser,
+        page,
+        _temporary_profile,
+    } = open_browser(!headed, mode).await?;
+
+    page.goto("https://channels.weixin.qq.com/platform/post/create")
+        .await
+        .map_err(|e| format!("channels publish nav: {e}"))?;
+    // 发表页是异步渲染的 SPA；登录页二维码 iframe 与 Wujie 子应用都需要时间挂载。
+    sleep_ms(2_500).await;
+
+    let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+    // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+    let current_url = sanitize_wechat_url(&raw_url);
+
+    let raw: String = page
+        .evaluate(crate::channels_publish::probe_script().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+        .unwrap_or_default();
+
+    drop(browser);
+    Ok((current_url, raw))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{

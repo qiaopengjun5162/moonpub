@@ -503,6 +503,11 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 视频号发表页只读探测：量出上传框/标题/描述/封面/按钮的 DOM 命中，不填不点不发。
+    ChannelsPublishProbe {
+        headed: bool,
+        temporary_profile: bool,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -721,6 +726,7 @@ impl Command {
                 | Self::LayoutAudit { .. }
                 | Self::WechatHealth { .. }
                 | Self::ChannelsHealth { .. }
+                | Self::ChannelsPublishProbe { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -1353,6 +1359,7 @@ fn parse_command(
                 temporary_profile,
             }
         }
+        "channels-publish" => parse_channels_publish(rest)?,
         "configure" => {
             let mut headed = false;
             let mut temporary_profile = false;
@@ -1706,6 +1713,35 @@ fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+/// `channels-publish`：第一步只支持 `--probe`（只读探测），自动填写/点击尚未实现，
+/// 不接受 `--execute` 等参数，避免误以为能真发。
+///
+/// 上游原本是 arm 里的 27 行（一条 `for flag in &rest[1..]` 内联循环），收进 `Tokens` 时两处形状保留原样：
+/// 一是它**没有位置路径**（不像 `channels-package` 要先挑出 `<video.mp4>`），所以直接
+/// `Tokens::args(&rest[1..])`，命令名靠下标跳过；二是 `--probe` 不是循环里就地报错的必填
+/// flag，而是扫完全部 token 后统一检查的门槛 —— 于是 `channels-publish --execute` 报
+/// `UnknownOption`，`channels-publish --temporary-profile` 报 `MissingValue`，基准表里这两条
+/// 钉的就是这个优先级。
+fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
+    let mut headed = false;
+    let mut temporary_profile = false;
+    let mut probe = false;
+    Tokens::args(&rest[1..])
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .flag("--probe", &mut probe)
+        .run()?;
+    if !probe {
+        return Err(AppError::MissingValue(
+            "channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现",
+        ));
+    }
+    Ok(Command::ChannelsPublishProbe {
+        headed,
+        temporary_profile,
+    })
+}
+
 /// `channels-package`：把视频号合规包的素材与文案收进一个离线目录。
 fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
     let (video, tokens) = path_and_flags_with_values(
@@ -1910,6 +1946,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "layout-audit",
     "wechat-health",
     "channels-doctor",
+    "channels-publish",
     "channels-package",
     "channels-image-post",
     "capabilities",
@@ -3165,6 +3202,39 @@ mod tests {
         (
             "kuaishou-package a --ai --out d",
             "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: true })",
+        ),
+        (
+            "channels-publish",
+            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
+        ),
+        (
+            "channels-publish --probe",
+            "Ok(ChannelsPublishProbe { headed: false, temporary_profile: false })",
+        ),
+        (
+            "channels-publish --probe --headed --temporary-profile",
+            "Ok(ChannelsPublishProbe { headed: true, temporary_profile: true })",
+        ),
+        (
+            "channels-publish --headed --probe",
+            "Ok(ChannelsPublishProbe { headed: true, temporary_profile: false })",
+        ),
+        (
+            "channels-publish --probe --probe",
+            "Ok(ChannelsPublishProbe { headed: false, temporary_profile: false })",
+        ),
+        (
+            "channels-publish --probe --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        ("channels-publish extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "channels-publish --execute",
+            "Err(UnknownOption(\"--execute\"))",
+        ),
+        (
+            "channels-publish --temporary-profile",
+            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
         ),
     ];
 
@@ -6546,6 +6616,33 @@ mod tests {
                 temporary_profile: true,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn channels_publish_requires_probe_flag() {
+        // 自动发布尚未实现，缺 --probe 必须拒绝，避免误以为能真发。
+        assert!(Options::parse(["channels-publish".to_owned()]).is_err());
+        assert!(Options::parse(["channels-publish".to_owned(), "--execute".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parses_channels_publish_probe_with_browser_flags() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "--probe".to_owned(),
+            "--headed".to_owned(),
+            "--temporary-profile".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublishProbe {
+                headed: true,
+                temporary_profile: true,
+            }
+        );
+        assert!(options.command.has_structured_json_output());
         Ok(())
     }
 

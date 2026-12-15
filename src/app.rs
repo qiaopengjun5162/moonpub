@@ -262,6 +262,14 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ip_hint: None,
             },
         ),
+        Command::ChannelsPublishProbe {
+            headed,
+            temporary_profile,
+        } => crate::publish::channels_publish_probe(*headed, *temporary_profile, options.json)
+            .map_err(|e| AppError::PushFailed {
+                message: e,
+                ip_hint: None,
+            }),
         Command::Configure {
             steps,
             headed,

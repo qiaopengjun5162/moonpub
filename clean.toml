@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 966
-why = "历史债，但本轮三次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 974
+why = "历史债，但本轮四次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
@@ -68,8 +68,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 477
-why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 三轮后实测 477：多的 10 行是 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
+lines = 478
+why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 四轮后实测 478：涨的 11 行里 10 行是前三轮的 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`），1 行是第四轮 #400 的 `channels-publish` dispatch（它 arm 里原本 27 行 `for flag in &rest[1..]` 内联循环已收进 `parse_channels_publish`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"
