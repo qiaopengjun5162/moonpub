@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 1069
-why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（#402 合入 main 的 wechat-image `Command::WechatImage` arm 24 行）→ 1069（本分支 youtube 一行 dispatch `Command::Youtube(command) => run_youtube(command)`，与 `Command::Bili(command) => run_bili(command)` 同形，执行体在 `src/youtube/cli.rs::run_youtube`）。账面 1069 是合并树 check-clean 实测值（1045 / 1068 是合并前两侧各自账面，都不是合并树真值）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 1083
+why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（wechat-image `Command::WechatImage` arm 24 行，执行体在 `src/wechat_image.rs::run_image_post`）→ 1069（#405 youtube 一行 dispatch `Command::Youtube`，执行体在 `src/youtube/cli.rs::run_youtube`）→ 1083（本轮 `Command::ChannelsPublishExecute` arm 14 行：package/headed/temporary_profile 三参分发到 `publish::channels_publish_execute_cmd`，与 run 里其它命令分发同形，执行体在 `src/channels_publish.rs::execute_once`）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"

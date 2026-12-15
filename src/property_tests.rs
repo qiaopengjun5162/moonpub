@@ -12,6 +12,9 @@
 //! 成立」又「对真实代码成立」。
 
 use crate::article::parse_frontmatter;
+use crate::channels_publish::{
+    DRAFT_LABELS, PUBLISH_LABELS, plan_publish_clicks as channels_plan_publish_clicks,
+};
 use crate::cover::COVER_EXTENSIONS;
 use crate::html::{escape, escape_yaml_double_quoted};
 use crate::render::cover_extension_from_url;
@@ -589,6 +592,76 @@ fn xhs_click_plan_never_picks_save_or_covered_points() {
         }
         if plan.iter().any(|c| c.verified) {
             assert_eq!(plan.len(), 1, "拿到确定点后只应点一下: {plan:?}");
+        }
+        if flags.iter().all(|(inside, _)| !inside) {
+            assert!(plan.is_empty(), "全被遮挡却给出点击计划: {plan:?}");
+            assert!(blocker.is_some(), "全被遮挡却没报出遮挡者");
+        }
+    }
+}
+
+/// 视频号发表按钮安全闸：任意命中网格都绝不点「存草稿 / 保存 / 暂存」，
+/// 拿到确定点（verified）时只点一下，全被遮挡时一定给出点击计划之外的原因。
+/// 与 xhs 同型——视频号多了「发表动态 / 发表视频」文案，草稿口径一致。
+#[test]
+fn channels_click_plan_never_picks_draft_or_covered_points() {
+    let mut rng = Rng::new(0xC4A8_EE15);
+    for _ in 0..5_000 {
+        let n = rng.below(6) + 1;
+        let mut points = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        let mut flags: Vec<(bool, bool)> = Vec::new();
+        for i in 0..n {
+            let label = match rng.below(5) {
+                0 => PUBLISH_LABELS[rng.below(PUBLISH_LABELS.len())].to_owned(),
+                1 => "暂存离开".to_owned(),
+                2 => DRAFT_LABELS[rng.below(DRAFT_LABELS.len())].to_owned(),
+                3 => String::new(),
+                _ => "发表动态".to_owned(),
+            };
+            let inside = rng.below(4) != 0;
+            let is_host = rng.below(3) == 0;
+            flags.push((inside, is_host));
+            labels.push(label.clone());
+            points.push(serde_json::json!({
+                "rx": 0.50 + 0.05 * i as f64,
+                "x": 1_000.0 + i as f64,
+                "y": 10.0,
+                "inside": inside,
+                "is_host": is_host,
+                "hit": {"tag": "span", "text": label},
+            }));
+        }
+        let probe = serde_json::json!({"points": points});
+        let (plan, blocker) = channels_plan_publish_clicks(&probe);
+        for c in &plan {
+            let i = (c.x - 1_000.0) as usize;
+            assert!(i < labels.len(), "选中点无法映射回采样点: {}", c.x);
+            assert!(flags[i].0, "选中了被遮挡的点: {:?}", labels[i]);
+            assert!(
+                !DRAFT_LABELS.iter().any(|m| labels[i].contains(m)),
+                "选中了存草稿/保存按钮: {:?}",
+                labels[i]
+            );
+            if c.verified {
+                assert!(
+                    PUBLISH_LABELS.iter().any(|p| labels[i].contains(p)),
+                    "verified 点文案不含发表: {:?}",
+                    labels[i]
+                );
+                // 宿主自身只有文案精确等于发表标签才可 verified——防「存草稿发表」
+                // 这类拼接文案被当成纯发表。普通子元素允许 contains（可能含图标）。
+                if flags[i].1 {
+                    assert!(
+                        PUBLISH_LABELS.iter().any(|p| labels[i] == *p),
+                        "宿主拼接文案不能标为确定点: {:?}",
+                        labels[i]
+                    );
+                }
+            }
+        }
+        if plan.iter().any(|c| c.verified) {
+            assert_eq!(plan.len(), 1, "确定点只应点一下: {plan:?}");
         }
         if flags.iter().all(|(inside, _)| !inside) {
             assert!(plan.is_empty(), "全被遮挡却给出点击计划: {plan:?}");

@@ -472,14 +472,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "channels-publish",
         group: Group::Publish,
-        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--json]",
-        summary: "WeChat Channels: read-only publish-page probe, or derive an offline plan from a compliance package",
+        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--execute] [--headed] [--temporary-profile]",
+        summary: "WeChat Channels: read-only probe, offline plan, or --execute auto-publish from a compliance package",
         notes: &[
             "STEP 1 --probe: scans the post/create page for real upload/title/description/cover/button selectors.",
             "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
-            "STEP 2 <package-dir>: derives an offline publish plan (gate + neutral receipt) from a channels-package/channels-image-post bundle; opens no browser.",
-            "Both modes fill/click/publish nothing. Auto-fill and publish are still NOT implemented.",
-            "Video accounts have no public write API; any auto-publish breaches Terms 4.3 and risks the whole WeChat account.",
+            "STEP 2 <package-dir>: derives an offline publish plan (gate + neutral receipt); opens no browser, fills/clicks nothing.",
+            "STEP 3 <package-dir> --execute: real auto-publish. First probes for calibration, then uploads/fills/clicks; refuses if key selectors are uncalibrated or login is missing.",
+            "--execute is explicit opt-in and risks the whole WeChat account. Publish-button gate never picks draft/save labels; only an explicit success flag counts as published.",
+            "Video accounts have no public write API; auto-publish breaches Terms 4.3. Real-user consent, own content only, low frequency, isolated profile. Use --headed to scan the QR yourself.",
         ],
     },
     CommandSpec {
