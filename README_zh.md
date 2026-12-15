@@ -230,6 +230,25 @@ moonpub push Articles/drafts/我的第一篇文章.md --render
 moonpub ship Articles/drafts/我的第一篇文章.md --style literary
 ```
 
+### 只发一张图：公众号「贴图」
+
+微信把纯图片消息叫「贴图」（newspic）：正文是纯文本，最多 20 张图，首张自动当封面。
+不需要写文章，直接把图片发到草稿箱并预览到手机：
+
+```bash
+moonpub wechat-image 图片.jpg --title 周末随手拍 --text 走上山顶，风很大
+```
+
+默认**只建草稿 + 发手机预览，不群发**；确认样式后再决定发布。接收人取自 `--to`、
+`WECHAT_PREVIEW_TO` 或 `.moonpub/preview_to`。要真正群发（需认证号）才显式加 `--publish`：
+
+```bash
+moonpub wechat-image 图片.jpg --title 周末随手拍 --publish
+```
+
+此命令走 appsecret 通道（需要 `WECHAT_APPID` + `WECHAT_SECRET` 与 IP 白名单），
+和 cookie 模式的文章推送不同。
+
 ### 绕开 IP 白名单：cookie 会话模式
 
 默认 `push` 用 `WECHAT_SECRET` 换 `access_token`，而微信要求调用 IP 在公众号后台的
@@ -679,6 +698,8 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视频号合规包（规格 + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
+| `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标注来源的文案守卫；全程离线，由人在 creator.douyin.com 发布 |
+| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好但**停在发布前**；`--confirm-publish` 在没有平台侧证据时也不宣称已发布（有风险：选择器需真机校准，见 `help douyin-publish`） |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 
@@ -689,9 +710,10 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
-| `moonpub channels-publish` | 视频号发表页只读 DOM 探测：报告上传框/标题/描述/封面/按钮选择器（仅 `--probe`，不填不点不发） |
+| `moonpub channels-publish` | 视频号：`--probe` 发表页只读 DOM 探测，或 `<package-dir>` 从合规包派生离线发布计划（两者都不填不点不发） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
+| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |
 | `moonpub update-draft` | 更新已有微信草稿 |
 | `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出 |
 | `moonpub configure` | 自动配置后台设置并预览发送 |

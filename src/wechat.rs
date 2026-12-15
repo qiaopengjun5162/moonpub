@@ -114,6 +114,7 @@ const DRAFT_DELETE_PATH: &str = "/cgi-bin/draft/delete";
 const MATERIAL_ADD_PATH: &str = "/cgi-bin/material/add_material";
 const UPLOADIMG_PATH: &str = "/cgi-bin/media/uploadimg";
 const FREE_PUBLISH_PATH: &str = "/cgi-bin/freepublish/submit";
+const MASS_PREVIEW_PATH: &str = "/cgi-bin/message/mass/preview";
 
 pub struct DraftSummary {
     pub media_id: String,
@@ -303,6 +304,33 @@ impl WechatClient {
             .as_str()
             .map(String::from)
             .ok_or_else(|| api_err("free_publish", "missing publish_id", None))
+    }
+
+    /// Send one permanent-media image to a wxname as a preview ("贴图消息").
+    ///
+    /// This is the mass-preview API with `msgtype=image`, not the browser-console
+    /// preview used by `ship`: newspic drafts have no HTML for that editor path.
+    /// `media_id` must be a permanent material id (`add_material`), not a CDN URL.
+    pub fn preview_image(
+        &self,
+        token: &str,
+        to_wxname: &str,
+        media_id: &str,
+    ) -> Result<(), AppError> {
+        let body = serde_json::json!({
+            "towxname": to_wxname,
+            "image": { "media_id": media_id },
+            "msgtype": "image",
+        })
+        .to_string();
+        self.call_with_retry(token, |token| {
+            let url = format!("{}?access_token={token}", self.endpoint(MASS_PREVIEW_PATH));
+            let resp = post_json(&url, &body)?;
+            let v: Value = parse_response("preview_image", &resp)?;
+            check_errcode_value(&v, "preview_image")?;
+            Ok(v)
+        })?;
+        Ok(())
     }
 
     /// Fetch a page of draft summaries (title + media_id). Returns (items, total_count).
@@ -1138,6 +1166,34 @@ mod tests {
 
             let err = client(&mock)
                 .free_publish("TOK", "MEDIA_1")
+                .expect_err("48001");
+
+            assert!(err.to_string().contains("48001"));
+        }
+
+        #[test]
+        fn preview_image_sends_image_msgtype_with_wxname_and_media_id() {
+            let mock = MockWechat::start([r#"{"errcode":0,"errmsg":"ok"}"#]);
+
+            client(&mock)
+                .preview_image("TOK", "wxid_123", "MEDIA_1")
+                .expect("preview");
+
+            let request = &mock.wait_for(1)[0];
+            assert_eq!(request.path(), "/cgi-bin/message/mass/preview");
+            assert!(request.query().contains("access_token=TOK"));
+            let body: Value = serde_json::from_str(&request.body_text()).expect("json body");
+            assert_eq!(body["msgtype"], "image");
+            assert_eq!(body["towxname"], "wxid_123");
+            assert_eq!(body["image"]["media_id"], "MEDIA_1");
+        }
+
+        #[test]
+        fn preview_image_unauthorized_is_an_error() {
+            let mock = MockWechat::start([r#"{"errcode":48001,"errmsg":"api unauthorized"}"#]);
+
+            let err = client(&mock)
+                .preview_image("TOK", "wxid_123", "MEDIA_1")
                 .expect_err("48001");
 
             assert!(err.to_string().contains("48001"));
