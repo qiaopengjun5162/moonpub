@@ -64,6 +64,7 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 若继续参考 `mrbear1024/ai-content-kb`，先看 `docs/AI_CONTENT_KB_REFERENCE_ZH.md`：只吸收 review-first、原始素材可信、来源追溯和候选稿人工提升原则；不要复制其完整知识库目录、图谱、向量检索或迁移系统，不让 AI 自动推进到 `ready` / `published`。
 - 当前 CLI 实际入口是全局 `--articles <path>`，不是 `--vault`；插件和脚本仍推荐把 `--json` 放在子命令前面，但结构化工作流 / 发现命令也兼容后置 `--json`，例如 `workspace --json`。2026-07-01 已用真实 `intake feishu --latest --draft --preview --no-open` 和 `intake feishu --latest --draft --push` 实证跑通到微信公众号后台预览发送成功。
 - `src/bin/moonpub-mcp.rs` 是手写 JSON-RPC 的 MCP server（stdio 传输，纯 Rust、零额外依赖、不依赖 moonpub lib），把 `moonpub` 子命令包成可被 Claude Desktop / Cursor / 任意 MCP client 直接调用的 tool（诊断、发布闭环、浏览器自动化、创作、素材 intake、通用 `run` escape hatch 共 21 个）。所有调用统一在全局位追加 `--json`，结构化命令返回对象、非结构化返回 `{"output": "..."}`；执行器捕获 stdout/stderr/exit_code 一并返回，便于调用方判断失败。它是「执行」层，与 `moonpub-wechat-publish` skill（「知识/流程」层）互补。运行与接入方式见 `mcp/README.md`。
+- `src/cli.rs` 里「未知 token 按契约报错」只有一份实现：`unknown_token`（带 `-` 的是 `UnknownOption`，裸词是 `UnknownCommand`）和声明式扫描器 `Tokens`。新增带 flag 的命令必须声明形状（`.flag` / `.text` / `.path` / `.string` / `.val` / `.once` / `.free`）再 `run()`，不得重新手写 `while let Some(flag) = extra.next()` 加 `match` 尾巴——本轮把 25 份 `UnknownOption`、24 份 `UnknownCommand`、14 份循环收成一份，正是为了让「任何命令都不得静默丢掉用户给的 token」这条铁律没有抄漏的机会。只读命令同理走 `one_path` / `bare` / `flag_in`。确实塞不进声明式模型时可以保留手写循环，但必须在原地写明理由：`xhs-publish` 的 `--note`/`--all` 与 `--execute`/`--probe` 是两条方向不同的顺序依赖，为一条命令引入通用冲突机制属于投机通用性。改这条链路的形状必须同步 `src/cli.rs` 的 `GOLDEN` 基准表（303 条 argv 到 `parse_command` 结果的 Debug 字符串，含错误形状）：重构时这张表一个字节都不该动，跑绿才是行为不变的证据。
 
 ## 产品定位与首次使用文档
 

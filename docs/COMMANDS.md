@@ -169,6 +169,37 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
                                       fail checks; dates are flagged for human review only.
 ```
 
+### Douyin compliance package (offline)
+
+```
+moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]
+                                     Build a local Douyin image-text package: manifest.json with
+                                     publish_action=none, caption.txt, checks.json, README.md and
+                                     cleaned assets/. No login, no upload, no publish. Images -> jpg
+                                     with EXIF/GPS stripped; videos copied with SHA-256, never
+                                     transcoded. Image count/size come from Douyin's official
+                                     create_image_text spec (<=30 / <=20MB); title/caption/tag limits
+                                     are third-party publisher intersections, labelled as such in
+                                     checks.json. Off-platform links/contacts fail checks; dates are
+                                     flagged for human review only.
+```
+
+### Douyin browser fill (stops before publish)
+
+```
+moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish]
+                                     Only accepts a douyin-package/v1 package whose checks passed.
+                                     Default: plan only, no browser. --probe: read-only login/layout
+                                     diagnostic, fills and clicks nothing. --execute: independent
+                                     Chrome profile, opens creator.douyin.com, fills the form and
+                                     STOPS before publish. --confirm-publish (requires --execute)
+                                     enables the publish branch, but the receipt never claims
+                                     Published without platform-side proof. Draft button texts are
+                                     hard-gated; captcha/rate-limit stops and keeps the scene.
+                                     Selectors are centralised constants from device-tested notes (2026-10/12)
+                                     and need on-machine calibration — run --probe first.
+```
+
 Behavior notes:
 
 - `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
