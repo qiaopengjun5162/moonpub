@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 台账只拦「同一篇」：同一批照片改了标题重新分批，又发了一遍
+
+**现象：** 2026-12-15 晚上把 2025-09-06 夜行照片重新 `xhs-package` 成两篇（11+11 张）、重写标题和正文后 `xhs-publish --all --execute`，两篇都报 published。核对 `~/.config/moonpub/xhs-publish-ledger.json` 才发现同一批照片早在 2026-12-11 11:44 / 11:45 UTC 已作为旧包的两篇（18+5 张，标题《月亮、虫子和花｜9月6日夜18个瞬间》《9月6日夜｜花、虫和两块小石头》）发过：账号里出现了同批素材的两套笔记。
+
+**根因：** 台账的内容指纹是「标题 + 正文 + 每张图文件名与字节数」，设计时把「改过文案或换过图指纹自然变，属于新笔记照发」写成预期行为。但同一份源文章重新分批（18→11+11）、改标题正文后，内容指纹全新而 `compliance.json` 的 `source_fingerprint`（源文章 + 图集 blake3）不变。台账条目此前不存源指纹，`source_fingerprint` 又只在 `plan_package` 里用于「打包后源有没有变」的复核，于是同源二次发布完全没被拦住；日常流程里也没人在打包前查台账，这是漏掉的双保险。
+
+**修复：** `src/xhs_ledger.rs` 的 `LedgerEntry` 新增可选字段 `source_fingerprint`（`serde(default, skip_serializing_if)`，旧台账条目反序列化为 `None` 只参与内容级去重）；`SkipReason` 新增 `AlreadyPublishedFromSource`（稳定原因码 `already_published_from_source`，提示仍带 `MOONPUB_XHS_IGNORE_LEDGER=1` 出路）；`Ledger::decide` 接收可选源指纹，判定顺序为「内容指纹精确命中 → 源指纹命中 → 24h 配额」。`src/xhs.rs::run_xhs_publish` 用 `package_source_fingerprint` 读 `compliance.json`，在开浏览器之前的预循环里对「本次运行之前」的台账做判定（同一个合规包的多篇共享同一源指纹，预检在入账前完成，不会互相拦），并把源指纹写进成功条目。旧台账条目与旧版合规包（无 `source_fingerprint`）保持兼容。
+
+**防复发：** `xhs_ledger` 单测钉住「同源改标题必拦」「内容命中优先于源命中」「旧条目无源指纹不参与源级去重」「保存 / 读取保留源指纹」；属性测试 `property_tests::xhs_ledger_source_fingerprint_blocks_repackaged_notes` 对 2,000 组随机台账钉两条：没记过的源只能因额度被拦，记过的源换任何内容指纹都必须报 `already_published_from_source`。真实二进制端到端验证（临时台账 + 真合规包）：`MOONPUB_XHS_LEDGER=… moonpub xhs-publish … --all --execute` 在开浏览器前把两篇都跳过，打印 `同一份源素材已在 2026-12-11 11:44 UTC 发布过`，exit 65。
+
+**证据：** `src/xhs_ledger.rs`、`src/xhs.rs::package_source_fingerprint`、`src/property_tests.rs::xhs_ledger_source_fingerprint_blocks_repackaged_notes`；`cargo nextest run --all-features -E 'test(~xhs)'` 151 passed；`docs/XHS_PUBLISH_ZH.md` 失败模式表新增一行。边界：旧台账里 2026-12-11 与 2026-12-15 的 4 条历史记录原本没有 `source_fingerprint`，已在本地台账补录该源指纹；换机器 / 换账号 / 不带 `source_fingerprint` 的旧合规包仍只能靠内容指纹与配额。
+
 ### 本地构建失败借了 `browser automation failed`：报错文案把排障支去了 Chrome
 
 **现象：** `moonpub xhs-publish <pkg> --all --execute` 在台账把唯一篇目摘掉之后，打印的是 `Error: browser automation failed: 台账拒绝发布，本次未打开发布页：…`，退出码 1（2026-12-14 用 `main`（`9286076`）单独编出的二进制实测，命令与输出见证据）。这句话里三个词全是错的：没启动 Chrome、不是自动化、也不是「发布失败」。`--json` 更坏：它给 `code:"automation_failed"`、`first_check` 与 `next_step` 都是 `moonpub wechat-health`——一台机器可读的代理照做，会去查**微信**后台的健康度来排**小红书**台账的拒绝，连平台都错。同一张 `AutomationFailed` 标签当时还压在另外三条纯本地路径上：`photo-article` 的 `--group` 取值不合法、`photo_article::build` 读不到照片目录、`xhs_package::build_package` 找不到台账里的卡片图。

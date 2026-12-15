@@ -153,7 +153,7 @@ moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--t
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
-                                      Re-published content or >2 notes/24h is refused by the local ledger
+                                      Re-published content, the same source repackaged, or >2 notes/24h is refused by the local ledger
 
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       Read-only diagnosis of your own account's notes: views / likes /

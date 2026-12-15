@@ -155,6 +155,8 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 
 台账（防「跑两遍重复发」）在 `--execute` 前生效，环境变量可调：
 
+台账记两层指纹：**内容指纹**（标题 + 正文 + 每张图名与字节数）拦「同一篇」；**源指纹**（`compliance.json` 的 `source_fingerprint`）拦「同一份源素材重新分批 / 改标题正文」——同一源只要发过一次，换个标题再打一个包也会报 `already_published_from_source`。同一个合规包里的多篇共享同一个源指纹，它们在开浏览器之前一次性预检，不会互相拦；旧台账条目与旧版合规包没有源指纹时只走内容级去重。
+
 ```bash
 MOONPUB_XHS_DAILY_CAP=3        # 滚动 24 小时上限，默认 2，下限硬卡 1
 MOONPUB_XHS_IGNORE_LEDGER=1    # 绕过台账（明确要重发同一条时才用，会打印警告）
@@ -183,6 +185,7 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 | 点了发布、跳走了，但小红书里是草稿 | 点中同一宿主里的「暂存离开」按钮 | 判据要求正向证据（成功文案或 `/success`），跳到 draft / note-manage 一律 `Unconfirmed`；选点阶段已按文案排除「暂存/草稿/保存」 |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
 | 命令跑了两遍，同一篇在账号里出现两次 | 发布是不可幂等的外部副作用，而「发过没有」只存在于账号侧，代码里没有任何地方记得 | 台账 `~/.config/moonpub/xhs-publish-ledger.json`：同一指纹（标题+正文+每张图名与字节数）拒绝重发，滚动 24 小时配额默认 2 篇；真要重发设 `MOONPUB_XHS_IGNORE_LEDGER=1`（见 `invariants.toml` id=15） |
+| 同一批素材改了标题、重新分批又发了一遍 | 旧台账只比「标题+正文+图名+字节数」，重新打包后内容指纹全新，源却还是同一份 | 台账条目新增 `source_fingerprint`（来自 `compliance.json`）；同一源指纹已发过报 `already_published_from_source`，提示里仍带 `MOONPUB_XHS_IGNORE_LEDGER=1` 出路；旧条目无此字段只参与内容级去重 |
 | 编辑器弹「不支持连续空行输入」 | ①把 `\n` 当文本塞进 `insertText` ②正文里本来就有空行（含只由 `*` 组成的行 trim 后变空） | 输入用真回车；**解析侧**必须断掉空行：`parse_note_md` 丢空行/纯 `*` 行，性质测试 `xhs_body_never_has_consecutive_blank_lines` 锁死（`invariants.toml` id=13） |
 | 上传图片后约 1 秒页面崩溃，命令报「上传图片后未进入图文编辑态」，`note-*.diag.json` 是 `null`、截图没生成 | CDP 把 workspace 里的原路径（`~/Code/...`）直接喂给 `setFileInputFiles`，页面建 `blob:` URL 后渲染进程回读不到该文件：`log.entryAdded net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` → `targetCrashed` | 已内建 `UploadStaging`：上传前复制到系统临时目录、**活到整篇发布结束**才删。排查时看 `note-*.watch.json` 的 `cdp_events`；对照实验＝同一张图分别放 workspace / `~/Downloads` / `/tmp` 各跑一次，配 `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`（§3）避免把笔记发出去 |
 | 页面崩溃后整条流程挂死、什么都不落盘 | 崩溃后 `url()` / `evaluate()` / `find_element()` 可能**永不返回**，没有超时就是永远等，事件日志也没机会写 | 所有 CDP 调用套 `cdp_with_timeout`（`CDP_CALL_TIMEOUT_MS = 5_000`）；`wait_editor_ready` 失联或超时时**先 `write_watch` 落盘再 dump** |

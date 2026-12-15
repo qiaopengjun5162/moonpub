@@ -89,3 +89,12 @@ docs/*.html
 # nested runs like smoke/timing/pkg/.
 /smoke/*
 !/smoke/demo-cards.md
+
+# Generated card-package outputs written next to a tracked article by
+# `moonpub cards` (`<slug>.card-plan.md`, `<slug>.publish-copy.md`, `<slug>.cards/`).
+# They are re-derived on every run (the publish-copy topic line `#写作 #工具` also
+# reads as a malformed ATX heading to markdownlint), so keep them out of git and
+# out of `lint-docs.sh --changed`; the article itself stays tracked.
+writing/articles/*.card-plan.md
+writing/articles/*.publish-copy.md
+writing/articles/*.cards/

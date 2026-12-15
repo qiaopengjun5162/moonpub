@@ -138,7 +138,7 @@ moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.tx
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
-                                      同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
+                                      同一份内容或同一份源素材发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
 
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
