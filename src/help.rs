@@ -505,6 +505,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "wechat-image",
+        group: Group::Publish,
+        usage: "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]",
+        summary: "Post local images as a WeChat image message (贴图)",
+        notes: &[
+            "Builds a newspic draft (plain-text body, up to 20 images, first is the cover).",
+            "Default: draft + phone preview only; --publish really mass-publishes the draft.",
+            "Images must be jpg/jpeg/png; uploaded as permanent material, EXIF is not stripped.",
+            "Preview recipient: --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
+        ],
+    },
+    CommandSpec {
         name: "update-draft",
         group: Group::Publish,
         usage: "update-draft <article.md> [--media-id <id>]",
@@ -1194,12 +1206,13 @@ mod tests {
         // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
         // (2026-12-14) to 87, `channels-publish` (2026-12-14) to 88,
         // `douyin-package` (2026-12-14) to 89, `douyin-publish`
-        // (2026-12-14) to 90, and `youtube` (2026-12-14) to 91 —
+        // (2026-12-14) to 90, `wechat-image` (2026-12-14) to 91, and
+        // `youtube` (2026-12-14) to 92 —
         // eleven lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 91, "overview grew to {lines} lines");
+        assert!(lines <= 92, "overview grew to {lines} lines");
     }
 
     #[test]

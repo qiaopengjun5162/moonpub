@@ -230,6 +230,25 @@ moonpub push Articles/drafts/我的第一篇文章.md --render
 moonpub ship Articles/drafts/我的第一篇文章.md --style literary
 ```
 
+### 只发一张图：公众号「贴图」
+
+微信把纯图片消息叫「贴图」（newspic）：正文是纯文本，最多 20 张图，首张自动当封面。
+不需要写文章，直接把图片发到草稿箱并预览到手机：
+
+```bash
+moonpub wechat-image 图片.jpg --title 周末随手拍 --text 走上山顶，风很大
+```
+
+默认**只建草稿 + 发手机预览，不群发**；确认样式后再决定发布。接收人取自 `--to`、
+`WECHAT_PREVIEW_TO` 或 `.moonpub/preview_to`。要真正群发（需认证号）才显式加 `--publish`：
+
+```bash
+moonpub wechat-image 图片.jpg --title 周末随手拍 --publish
+```
+
+此命令走 appsecret 通道（需要 `WECHAT_APPID` + `WECHAT_SECRET` 与 IP 白名单），
+和 cookie 模式的文章推送不同。
+
 ### 绕开 IP 白名单：cookie 会话模式
 
 默认 `push` 用 `WECHAT_SECRET` 换 `access_token`，而微信要求调用 IP 在公众号后台的
@@ -694,6 +713,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub channels-publish` | 视频号：`--probe` 发表页只读 DOM 探测，或 `<package-dir>` 从合规包派生离线发布计划（两者都不填不点不发） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
+| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |
 | `moonpub update-draft` | 更新已有微信草稿 |
 | `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出 |
 | `moonpub configure` | 自动配置后台设置并预览发送 |

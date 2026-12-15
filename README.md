@@ -758,6 +758,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub channels-publish` | Channels: `--probe` read-only post/create DOM probe, or `<package-dir>` offline publish plan from a compliance package (neither fills, clicks nor publishes) |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
+| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
 | `moonpub ship` | Cover + render + push + configure + export in one go |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |

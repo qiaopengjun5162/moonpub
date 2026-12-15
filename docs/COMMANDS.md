@@ -373,6 +373,8 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+                                      Post local images as a WeChat image message (贴图); draft + phone preview only unless --publish
 moonpub update-draft <article.md> [--media-id <id>]
                                       Re-push updated HTML to an existing WeChat draft
 moonpub ship <article.md> [--style <name>] [--ai]
