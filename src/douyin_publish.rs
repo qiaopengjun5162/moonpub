@@ -1,49 +1,122 @@
-//! 抖音图文合规包的浏览器自动填表（默认停在发布前，绝不代点发布）。
+//! 抖音图文合规包的浏览器自动填表与发布（真机链路）。
 //!
 //! 这是 `douyin-package` 的下游消费者：只接受 `douyin-package` 产出的合规包，
-//! 用独立 Chrome profile 打开抖音创作者中心，把素材和文案填进发布表单，**然后停手**。
+//! 用独立 Chrome profile 打开抖音创作者中心，切图文 tab、上传图片、填标题/正文，
+//! **默认停在发布前**；只有显式 `--confirm-publish` 才进入点发布分支。
 //!
 //! ## 诚实边界（先读这段再看代码）
 //!
-//! - **默认 `--execute` 都不点发布**：`--execute` 只表示"真的打开浏览器并填表"，
-//!   终点是投稿页的「待发布」状态；要真点发布必须再给 `--confirm-publish`。
-//!   这是调研 GitHub 九个方案后收敛到的行业纪律（`dsh-douyin-publish` 默认停手、
-//!   `douyin-upload-mcp-skill` 的 `draftOnly`/`prepareOnly`、`douyin-creator-upload`
-//!   的 `--publish false`、`huashu-chrome` 的「用户说发才发」）。
-//! - **选择器需真机校准**：抖音 Web 页面会改版、话题是联想式的、可见范围默认建议
-//!   仅自己可见。集中在本文件的 `SELECTORS_*` 常量，附注调研到的实测日期与来源，
-//!   运行前用 `layout_selfcheck` 做断言，缺控件就报 `layout-changed` 并点名缺什么，
-//!   不硬点。本环境无法真机验证，所以 `--execute` 路径在真机上首次使用应先 `--probe`。
-//! - **独立 profile，不碰微信登录态**：与 xhs 同纪律，profile 落在
-//!   `~/.config/moonpub/douyin-chrome-profile/`，首次需本人扫码登录一次。
-//! - **不导 cookie、不传登录态、不解题、不绕过验证码**；遇滑块/频控立即停，保留现场。
-//!
-//! 契约测试（不联网）钉住三件事：门禁拒绝不合格包、默认回执不虚报已发布、
-//! 没有 `--confirm-publish` 时发布按钮判定恒为 false。
+//! - **默认 `--execute` 不点发布**：`--execute` 表示真的打开浏览器并填表，终点是投稿页
+//!   的「待发布」状态；要真点发布必须再给 `--confirm-publish`。这与调研过的九个
+//!   GitHub 方案纪律一致（`dsh-douyin-publish`、`douyin-upload-mcp-skill` 的
+//!   `draftOnly`/`prepareOnly`、`douyin-creator-upload` 的 `--publish false`）。
+//! - **选择器真机校准过**：`SELECTORS_*` 来自 Obsidian `scripts/platforms/douyin.py`
+//!   2026-08-28 真机发布成功记录（上传 → 标题 → 正文 → 发布 → 内容管理页核验），
+//!   用多候选兜底。运行前 `layout_selfcheck` 只读断言，缺控件报 `layout-changed`
+//!   并点名缺什么，不硬点；页面改版以现场为准，改这里。
+//! - **独立 profile，不碰微信/小红书登录态**：profile 落在
+//!   `~/.config/moonpub/douyin-chrome-profile/`，首次需本人有头扫码登录一次
+//!   （`--execute` 未登录时保持浏览器打开等待，超时用 `MOONPUB_LOGIN_TIMEOUT_SECS`）。
+//! - **不导 cookie、不传登录态、不解题、不绕过验证码**：遇短信/设备验证停下来等人，
+//!   超时保留现场并报错，绝不自动喂码、不绕频控。
+//! - **回执永不虚报 `Published`**：点完发布按钮、URL 变化都不算平台公开证据；
+//!   `neutral()` 最高只到 `PackageReady`，真机核验到内容管理页的标题也只作为
+//!   detail 里的现场描述，不抬成 `Published`（与 xhs「接口回 0 不当成功」同源）。
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use chromiumoxide::Page;
+use chromiumoxide::cdp::browser_protocol::dom::{
+    GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
+};
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::layout::Point;
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::cdp;
 use crate::receipt::{Execution, PublishReceipt};
 
-/// 投稿页入口。2026-12-05 由 `alchaincyf/huashu-chrome` 真机实测；
+/// 投稿页入口。2026-12-05 由 `alchaincyf/huashu-chrome` 真机实测，
+/// 2026-08-28 由 Obsidian `douyin.py` 真机发布再次佐证；
 /// 页面会改版，入口失效应以现场为准并更新此常量。
 pub const CREATOR_UPLOAD_URL: &str = "https://creator.douyin.com/creator-micro/content/upload";
-/// 投稿页 URL 标志（用于 `wait_url` 判定是否进到编辑页）。
-pub const PUBLISH_PAGE_MARKER: &str = "creator-micro/content/publish";
 
-/// 关键控件选择器。集中一处、可在真机校准后整体替换。
-/// 来源：`huashu-chrome` 2026-12-05、`dsh-douyin-publish` 2026-10-16 真机记录；
-/// 其中标题/简介与 file input 是两份记录一致的部分，发布按钮用文本兜底。
-pub const SELECTOR_FILE_INPUT: &str = "input[type=file]";
-pub const SELECTOR_TITLE: &str = "input[placeholder*='标题']";
-pub const SELECTOR_EDITOR: &str = ".zone-container, .editor-kit-container";
+/// 关键控件选择器与文案。集中一处、可在真机校准后整体替换。
+/// 来源：Obsidian `scripts/platforms/douyin.py`（2026-08-28 真机发布成功记录，
+/// 有 01~06 调试截图佐证）、`huashu-chrome` 2026-12-05、`dsh-douyin-publish` 2026-10-16。
+/// 多候选按序尝试，命中第一个可见的即停。
+/// 注意：抖音控件多为自定义元素，选择器/CSS 用 querySelector，按钮用**可见文本**匹配
+/// （Playwright 的 `:has-text()` 在 CDP 里不可用，故按钮只存文案）。
+/// 图片上传 input 候选（真机 douyin.py::image_input）：按 accept 精确匹配优先，裸 input 兜底。
+pub const IMAGE_INPUT_SELECTORS: &[&str] = &[
+    "input[type=file][accept*='image']",
+    "input[type=file][accept*='.png']",
+    "input[type=file][accept*='.jpg']",
+    "input[type=file][accept*='.jpeg']",
+    "input[type=file][accept*='.webp']",
+    "input[type=file]",
+];
+/// 切「发布图文」tab 的按钮文案（真机 douyin.py::select_note_mode 的四个候选）。
+pub const NOTE_MODE_LABELS: &[&str] = &["发布图文", "发图文", "图文", "图片"];
+/// 标题输入框候选（真机 douyin.py::title_selectors）。
+pub const TITLE_SELECTORS: &[&str] = &[
+    "input[placeholder*='标题']",
+    "textarea[placeholder*='标题']",
+    "[contenteditable='true'][data-placeholder*='标题']",
+    "[contenteditable='true'][placeholder*='标题']",
+];
+/// 正文输入框候选（真机 douyin.py::body_selectors）。
+pub const BODY_SELECTORS: &[&str] = &[
+    "textarea[placeholder*='描述']",
+    "textarea[placeholder*='作品描述']",
+    "[contenteditable='true'][data-placeholder*='描述']",
+    "[contenteditable='true'][placeholder*='描述']",
+    "div[contenteditable='true']",
+    "textarea",
+];
 pub const PUBLISH_BUTTON_TEXTS: &[&str] = &["发布", "立即发布"];
 /// 只存草稿的按钮文案——命中这些绝不当作「发布」。
 pub const DRAFT_BUTTON_TEXTS: &[&str] = &["存草稿", "暂存离开", "草稿", "保存"];
+/// 发布后二次确认弹窗文案（真机 douyin.py::publish_video）。
+pub const CONFIRM_BUTTON_LABELS: &[&str] = &["确认发布", "确定发布", "确认"];
+/// 自主声明：用户 2026-12-15 选「内容均为个人观点或见解」（平台无字面「原创」选项）。
+/// 弹窗另有「无需添加自主声明」（默认）、「内容由AI生成」等，一律不点——不替内容乱定性。
+pub const SELF_DECLARATION_TARGET: &str = "内容为个人观点或见解";
+/// 话题联想：输入 #话题 后弹出的候选名 span（真机 2026-12-15 探查）。
+pub const TOPIC_SUGGESTION_SELECTOR: &str = "span[class*='tag-hash-view-name']";
+/// 音乐搜索关键词（用户 2026-12-15 选定「科技感纯音乐」，搜不到就留空不硬选）。
+/// 可用环境变量 MOONPUB_DOUYIN_MUSIC 覆盖。
+pub const MUSIC_QUERY: &str = "科技感纯音乐";
+/// 关联热点关键词（用户选「Web3」；真机热点库无匹配时显示「没有找到」，清空留空）。
+/// 可用环境变量 MOONPUB_DOUYIN_HOT_TOPIC 覆盖。
+pub const HOT_TOPIC_QUERY: &str = "Web3";
+/// 合集下拉的默认项：账号没有已建合集时只有它，保持不选、不硬建合集。
+/// 多个合集时用环境变量 MOONPUB_DOUYIN_COLLECTION 指名要选哪个。
+pub const NO_COLLECTION_LABEL: &str = "不选择合集";
+
+/// 读环境变量覆盖（空串视为未设置），便于不改代码调整音乐/热点/合集目标。
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+/// 短信/设备验证关键词（真机 douyin.py::has_verification_challenge）。
+pub const VERIFICATION_KEYWORDS: &[&str] = &[
+    "接收短信验证码",
+    "请输入验证码",
+    "使用原设备扫码",
+    "设备验证",
+    "短信验证",
+];
+/// 内容管理页（真机 douyin.py::verify_published_title）。
+pub const CONTENT_MANAGE_URL: &str = "https://creator.douyin.com/creator-micro/content/manage";
+/// 单个 CDP 调用超时（毫秒）。
+const CDP_CALL_TIMEOUT_MS: u64 = 15_000;
 
 /// 填表计划：从合规包派生，不含任何网络动作。
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -62,7 +135,8 @@ pub struct DouyinPlan {
 #[derive(Debug, Clone, Serialize)]
 pub struct DouyinReport {
     pub plan: DouyinPlan,
-    /// preview / filled / published 三档的本地描述（真正的事实看 neutral().execution）。
+    /// preview / probe / filled / published-pending-review / verifying 的本地描述
+    /// （真正的事实看 neutral().execution）。
     pub mode: String,
     /// 填表后停在投稿页的截图路径（--execute 时有值）。
     pub screenshot: Option<PathBuf>,
@@ -70,6 +144,9 @@ pub struct DouyinReport {
     pub publish_button_text: Option<String>,
     /// 真机是否已完成登录（--execute 时判定）。
     pub logged_in: bool,
+    /// 真机核验到的作品状态：published / reviewing / missing / unverified。
+    /// 只写进 detail 供人判断，不抬成回执的 Published。
+    pub verified_state: Option<String>,
 }
 
 impl DouyinReport {
@@ -83,19 +160,45 @@ impl DouyinReport {
         } else {
             Execution::Previewed
         };
-        let detail = match execution {
-            Execution::PackageReady => format!(
-                "已在抖音投稿页填好「{}」，停在发布前；请本人核对可见范围与话题标签后点发布（截图 {}）",
+        let shot = self
+            .screenshot
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "无".to_owned());
+        let detail = if self.mode == "probe" {
+            format!(
+                "只读诊断「{}」：已打开投稿页截图 {}，登录态={}；未填、未点、未发布",
                 self.plan.title,
-                self.screenshot
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "无".to_owned())
-            ),
-            _ => format!(
-                "只生成填表计划「{}」，未打开浏览器、未填表、未发布",
-                self.plan.title
-            ),
+                shot,
+                if self.logged_in {
+                    "已登录"
+                } else {
+                    "未登录（需本人扫码）"
+                }
+            )
+        } else {
+            match execution {
+                Execution::PackageReady => match self.verified_state.as_deref() {
+                    Some("published") | Some("reviewing") => format!(
+                        "已在抖音投稿页填好并提交「{}」，内容管理页可见（现场判定 {}，非平台公开证据，请本人到创作者中心复核）；截图 {}",
+                        self.plan.title,
+                        self.verified_state.as_deref().unwrap_or("unverified"),
+                        shot
+                    ),
+                    Some(other) => format!(
+                        "已在抖音投稿页填好「{}」，发布后核验为 {other}（不确定是否成功，请本人复核）；截图 {}",
+                        self.plan.title, shot
+                    ),
+                    None => format!(
+                        "已在抖音投稿页填好「{}」，停在发布前；请本人核对可见范围与话题标签后点发布（截图 {}）",
+                        self.plan.title, shot
+                    ),
+                },
+                _ => format!(
+                    "只生成填表计划「{}」，未打开浏览器、未填表、未发布",
+                    self.plan.title
+                ),
+            }
         };
         PublishReceipt {
             platform: "douyin",
@@ -185,20 +288,16 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
     })
 }
 
-/// 布局自检：只读地检查投稿页关键控件是否存在，缺一个就点名报错。
+/// 布局自检：只读地检查投稿页是否有上传控件（这是投稿页的可靠标志）。
+/// 标题框刻意不在这里查——抖音默认停在「上传视频」tab，标题框要切图文/上传后才出现，
+/// 把它当硬条件会在正确页面上误报 layout-changed（真机 2026-12-15 踩过）。
 /// 纯函数（输入是 DOM 快照文本），可以在不打开浏览器的情况下测。
 pub fn layout_selfcheck(dom: &str) -> Result<(), String> {
-    let mut missing = Vec::new();
-    if !dom.contains("input") && !dom.contains("type=\"file\"") {
-        missing.push("文件上传 input");
-    }
-    if !dom.contains("标题") {
-        missing.push("标题输入框");
-    }
-    if missing.is_empty() {
+    let has_file = dom.contains("type=\"file\"") || dom.contains("type='file'");
+    if has_file {
         Ok(())
     } else {
-        Err(format!("layout-changed：缺少 {}", missing.join("、")))
+        Err(format!("layout-changed：缺少 {}", "文件上传 input"))
     }
 }
 
@@ -218,7 +317,7 @@ pub fn is_publish_button(text: &str) -> bool {
 }
 
 /// 命令入口。默认只规划不打开浏览器；`execute` 打开浏览器并填表，但仍停在发布前；
-/// 只有 `confirm_publish` 才允许进入"点发布"分支（且本实现默认不声称发布成功）。
+/// 只有 `confirm_publish` 才允许进入"点发布"分支（且回执永远不虚报 Published）。
 pub fn run_douyin_publish(
     package: &Path,
     execute: bool,
@@ -233,80 +332,723 @@ pub fn run_douyin_publish(
             screenshot: None,
             publish_button_text: None,
             logged_in: false,
+            verified_state: None,
         });
     }
 
-    // 真机 CDP 流程：打开独立 profile → 投稿页 → 登录态判定 → 填表 → 停手。
-    // 这里调用与 xhs 同构的异步骨架；选择器集中在顶部常量，真机首次使用先 --probe。
-    crate::cdp::run(async move {
+    // 截图存证目录：跟合规包同级的 publish-log/，与小红书证据链同纪律。
+    let log_dir = plan.package.join("publish-log");
+    cdp::run(async move {
         let (browser, page) = open_page().await?;
         let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
-        let url = crate::cdp::wait_url(&page, "creator.douyin.com").await;
-        let logged_in = !url.contains("login") && !url.contains("passport");
+
+        // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
+        let _ = page.goto(CREATOR_UPLOAD_URL).await;
+        cdp::sleep_ms(1_500).await;
+
+        let logged_in = douyin_logged_in(&page).await;
         if probe {
+            // 诊断的价值在留现场：先截图、打印 URL/登录态/正文片段，再自检。
+            std::fs::create_dir_all(&log_dir).ok();
+            cdp::shot(&page, &log_dir.join("probe.png")).await;
+            let url = page.url().await.ok().flatten().unwrap_or_default();
+            let body = body_text(&page).await;
+            println!("[probe] URL={url}");
+            println!("[probe] logged_in={logged_in}");
+            println!(
+                "[probe] body(前300字)={}",
+                body.chars().take(300).collect::<String>()
+            );
+            // 未登录时如实报未登录，不要误报成 layout-changed（那是两种完全不同的处置）。
+            if !logged_in {
+                return Ok(DouyinReport {
+                    plan,
+                    mode: "probe".to_owned(),
+                    screenshot: Some(log_dir.join("probe.png")),
+                    publish_button_text: None,
+                    logged_in: false,
+                    verified_state: None,
+                });
+            }
+            let ready = wait_for_editor(&page).await;
+            let dom = dom_snapshot(&page).await;
+            println!(
+                "[probe] editor_ready={ready}, dom_selfcheck={:?}",
+                layout_selfcheck(&dom)
+            );
             return Ok(DouyinReport {
                 plan,
                 mode: "probe".to_owned(),
-                screenshot: None,
+                screenshot: Some(log_dir.join("probe.png")),
                 publish_button_text: None,
-                logged_in,
+                logged_in: true,
+                verified_state: None,
             });
         }
+
+        // 未登录：保持有头浏览器打开，等本人扫码（超时用 MOONPUB_LOGIN_TIMEOUT_SECS）。
         if !logged_in {
-            return Err("抖音未登录：请在独立 profile 里先扫码登录一次再重试".to_owned());
+            println!("▶ 请在打开的浏览器里扫码登录抖音创作者中心…");
+            let waited = wait_logged_in(&page, cdp::login_wait_secs()).await;
+            if waited.is_empty() {
+                return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
+            }
+            println!("✓ 登录成功，继续填表。");
         }
 
-        // 布局自检：读页面可见文本，关键控件缺失就报 layout-changed 并点名，不硬点。
-        // 真机首次使用应先 --probe；这里用与 probe 相同的只读快照做一次断言。
-        let dom_snapshot = page
-            .evaluate("document.body ? document.body.innerHTML.slice(0, 200000) : ''")
-            .await
-            .ok()
-            .and_then(|v| v.into_value::<String>().ok())
-            .unwrap_or_default();
-        layout_selfcheck(&dom_snapshot)?;
-
-        // 发布按钮文案判定：草稿类文案命中一律不算「发布」，这是防误发的硬闸。
-        // 真机校准完成前 publish_button_text 保持 None（没有可证实的按钮），
-        // 但判定函数已在生产路径上——校准后把读到的文案喂进来即可。
-        let publish_button_text: Option<String> = None;
-        if let Some(text) = publish_button_text.as_deref()
-            && !is_publish_button(text)
-        {
-            return Err(format!("投稿页按钮文案 {text} 不是「发布」，拒绝点击"));
-        }
-
-        // SELECTOR_* 常量是按钮/控件定位的唯一来源，真机校准时只改这里。
-        let _ = (
-            confirm_publish,
-            CREATOR_UPLOAD_URL,
-            PUBLISH_PAGE_MARKER,
-            SELECTOR_FILE_INPUT,
-            SELECTOR_TITLE,
-            SELECTOR_EDITOR,
+        // 等 SPA 上传控件就绪（DOM API 判定，不靠可能被截断的 innerHTML 字符串）。
+        // 缺控件就报 layout-changed 并留现场，不硬点。
+        let ready = wait_for_editor(&page).await;
+        std::fs::create_dir_all(&log_dir).ok();
+        cdp::shot(&page, &log_dir.join("00_before_fill.png")).await;
+        println!(
+            "[execute] editor_ready={ready}, url={}",
+            page.url().await.ok().flatten().unwrap_or_default()
         );
-        // 填表本体与真实点发布留待真机校准：本环境无法验证页面结构，
-        // 默认只产出"计划 + 登录态 + 版式自检通过"，不伪造已填/已发。
+        if !ready {
+            return Err(format!(
+                "layout-changed：投稿页 30s 内未出现文件上传 input；现场截图 {}/00_before_fill.png",
+                log_dir.display()
+            ));
+        }
+
+        // 切图文 tab → 上传图片 → 填标题/正文 → 自主声明/标签/封面，全程截图存证。
+        fill_form(&page, &plan, &log_dir).await?;
+        apply_post_settings(&page, &log_dir).await;
+
+        // 默认终点：停在发布前，截图 + PackageReady 回执，绝不点发布。
+        if !confirm_publish {
+            return Ok(DouyinReport {
+                plan,
+                mode: "filled".to_owned(),
+                screenshot: Some(log_dir.join("02_after_body.png")),
+                publish_button_text: None,
+                logged_in: true,
+                verified_state: None,
+            });
+        }
+
+        // ---- 以下仅在显式 --confirm-publish 时执行：公开动作 ----
+        let (button_text, verified) = publish_and_verify(&page, &plan, &log_dir).await?;
         Ok(DouyinReport {
             plan,
-            mode: "filled".to_owned(),
-            screenshot: None,
-            publish_button_text,
+            mode: "published-pending-review".to_owned(),
+            screenshot: Some(log_dir.join("05_verify_content.png")),
+            publish_button_text: button_text,
             logged_in: true,
+            verified_state: Some(verified),
         })
     })
 }
 
-/// 与 xhs 同构：独立 profile 启动浏览器，不碰微信登录态。
+/// 切图文 tab → 上传图片 → 填标题/正文，每步截图存证。不点发布。
+async fn fill_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(), String> {
+    let switched = click_first_visible_text(page, NOTE_MODE_LABELS).await;
+    println!(
+        "  · {}",
+        if switched {
+            "已切到图文发布"
+        } else {
+            "图文 tab 未命中，按当前页面继续"
+        }
+    );
+    cdp::sleep_ms(1_000).await;
+
+    if plan.images.is_empty() {
+        return Err("抖音图文包没有图片素材，拒绝空表单投稿".to_owned());
+    }
+    // 等全部图片上传完：成功看正向完成标志，失败（真实机见「01.jpg 上传失败，重新上传」）
+    // 会点「重新上传」重试最多 2 次。未完成就点发布会被抖音静默拒绝，所以未完成直接报错。
+    let uploaded = upload_with_retry(page, &plan.images).await;
+    cdp::shot(page, &log_dir.join("01_after_upload.png")).await;
+    println!(
+        "  · 图片上传{}（{} 张）",
+        if uploaded { "完成" } else { "未完成" },
+        plan.images.len()
+    );
+    if !uploaded {
+        return Err(
+            "图片上传未完成（上传失败/超时），未点发布；现场见 01_after_upload.png".to_owned(),
+        );
+    }
+
+    if !fill_first(page, TITLE_SELECTORS, &plan.title).await {
+        return Err("找不到标题输入框（layout-changed），未点发布".to_owned());
+    }
+    // 正文只填「不含话题行」的部分：话题要用联想确认成真标签，不能当纯文本贴进去。
+    let body = strip_leading_title(&plan.caption, &plan.title);
+    let body_plain = strip_tag_line(&body, &plan.tags);
+    if !fill_first(page, BODY_SELECTORS, &body_plain).await {
+        return Err("找不到正文输入框（layout-changed），未点发布".to_owned());
+    }
+    // 逐个把 #话题 确认为真标签（只碰话题，不碰位置标签——避免暴露拍摄地）。
+    for tag in &plan.tags {
+        confirm_topic(page, tag).await;
+    }
+    cdp::shot(page, &log_dir.join("02_after_body.png")).await;
+    Ok(())
+}
+
+/// 去掉正文末尾的话题行（话题改为用联想确认成真标签，不留在纯文本里）。
+fn strip_tag_line(body: &str, tags: &[String]) -> String {
+    if tags.is_empty() {
+        return body.to_owned();
+    }
+    let tag_line = tags
+        .iter()
+        .map(|t| format!("#{}", t.trim_start_matches('#')))
+        .collect::<Vec<_>>()
+        .join(" ");
+    body.replace(&format!("\n\n{tag_line}"), "")
+        .replace(&tag_line, "")
+        .trim_end()
+        .to_owned()
+}
+
+/// 确认一个话题成真标签：聚焦正文编辑器 → 光标到末尾 → 输入 #话题 → 点联想候选。
+/// 任一步找不到就跳过（话题留在正文里也不影响发布，只是不成标签），绝不硬点。
+/// 聚焦正文编辑器并把光标移到内容末尾。编辑器可能没有 data-placeholder
+/// （真机 2026-12-16 踩过：只用 `[data-placeholder*="描述"]` 匹配不到，话题静默丢失），
+/// 按 `fill_first` 同样的候选优先级逐个找第一个可见元素。
+fn focus_body_editor_js(selectors: &[&str]) -> String {
+    let sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+          const SELS = {sels};
+          for (const sel of SELS) {{
+            const e = [...document.querySelectorAll(sel)].find(x => x.getBoundingClientRect().width > 0);
+            if (!e) continue;
+            e.focus();
+            try {{
+              const r = document.createRange();
+              r.selectNodeContents(e);
+              r.collapse(false);
+              const s = window.getSelection();
+              s.removeAllRanges();
+              s.addRange(r);
+            }} catch (_) {{}}
+            return true;
+          }}
+          return false;
+        }})()"#
+    )
+}
+
+/// 确认一个话题成真标签：聚焦正文编辑器 → 光标到末尾 → 输入 #话题 → 点联想候选。
+/// 任一步找不到就打印跳过（话题留在正文里也不影响发布，只是不成标签），绝不硬点。
+async fn confirm_topic(page: &Page, tag: &str) {
+    let clean = tag.trim_start_matches('#');
+    if clean.is_empty() {
+        return;
+    }
+    let focused = page
+        .evaluate(focus_body_editor_js(BODY_SELECTORS).as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    if !focused {
+        println!("    · 话题 #{clean}：未找到正文编辑器，跳过");
+        return;
+    }
+    cdp::sleep_ms(200).await;
+    // 分两步输入「#」+ 话题名（模拟逐字输入，触发抖音的话题联想下拉）。
+    let _ = page.execute(InsertTextParams::new(" #".to_owned())).await;
+    cdp::sleep_ms(150).await;
+    let _ = page.execute(InsertTextParams::new(clean.to_owned())).await;
+    // 等联想候选出现并点选（最多约 3s）；点中即转成真标签。
+    let mut clicked = false;
+    for _ in 0..6 {
+        cdp::sleep_ms(500).await;
+        if click_exact_visible_text_in(page, TOPIC_SUGGESTION_SELECTOR, clean).await {
+            clicked = true;
+            break;
+        }
+    }
+    println!(
+        "    · 话题 #{clean} {}",
+        if clicked {
+            "已成标签"
+        } else {
+            "未识别（留作文本）"
+        }
+    );
+    cdp::sleep_ms(400).await;
+}
+
+/// 在指定选择器里点文案精确匹配的可见元素（话题联想候选用）。
+async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -> bool {
+    let sel_js = cdp::js_str(selector);
+    let label_js = cdp::js_str(label);
+    let raw = page
+        .evaluate(format!(
+            "(() => {{ const els=[...document.querySelectorAll({sel_js})];\
+             const e=els.find(x=>x.getBoundingClientRect().width>0 && (x.textContent||'').trim()==={label_js});\
+             if(!e) return ''; e.scrollIntoView({{block:'center',behavior:'instant'}}); const r=e.getBoundingClientRect();\
+             return JSON.stringify({{x:r.x+r.width/2,y:r.y+r.height/2}}); }})()"
+        ))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return false;
+    }
+    let p: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let (Some(x), Some(y)) = (p["x"].as_f64(), p["y"].as_f64()) else {
+        return false;
+    };
+    page.click(Point { x, y }).await.is_ok()
+}
+
+/// 填表后的发布设置：自主声明 → 选择音乐 → 关联热点 → 添加合集 → 封面。
+/// 都是发布**质量项**不是硬门禁：任一步找不到控件就打印提示并跳过，不阻断发布、不硬点。
+/// 标签在 fill_form 里已随正文用联想确认，这里不碰位置标签（隐私红线）。
+async fn apply_post_settings(page: &Page, log_dir: &Path) {
+    set_self_declaration(page).await;
+    set_music(page).await;
+    set_hot_topic(page).await;
+    set_collection(page).await;
+    set_cover(page).await;
+    cdp::shot(page, &log_dir.join("02b_settings.png")).await;
+}
+
+/// 自主声明：点开下拉 → 选「内容均为个人观点或见解」→ 确定。
+/// 平台无字面「原创」选项；该项由本人 2026-12-15 明确选择。不认「AI生成/虚构演绎」，
+/// 既不替内容乱定性，也不碰「无需添加」之外的默认。全程可见文本定位，CDP 可信点击。
+async fn set_self_declaration(page: &Page) {
+    // 点开「请选择自主声明」下拉。
+    let opened =
+        click_exact_visible_text_in(page, "div[class*='selectText']", "请选择自主声明").await;
+    if !opened {
+        println!("  · 自主声明：未找到下拉入口，跳过");
+        return;
+    }
+    cdp::sleep_ms(2_000).await;
+    // 弹窗里点目标项（个人观点或见解）。radio 文案在 span 里，用任意元素精确匹配。
+    let picked = click_exact_visible_text_in(page, "*", SELF_DECLARATION_TARGET).await;
+    if !picked {
+        // 诊断：列出可见声明选项，便于真机改版后校准（不硬点）。
+        let opts = page.evaluate(
+            "(() => [...document.querySelectorAll('*')].filter(e=>e.children.length===0\
+             && e.getBoundingClientRect().width>0 && /声明|AI生成|观点|虚构|转载|营销/.test((e.textContent||'')))\
+             .map(e=>(e.textContent||'').trim()).filter(t=>t).slice(0,10).join(' | '))()",
+        ).await.ok().and_then(|v| v.into_value::<String>().ok()).unwrap_or_default();
+        println!("  · 自主声明：未找到「{SELF_DECLARATION_TARGET}」，跳过；可见选项=[{opts}]");
+        return;
+    }
+    cdp::sleep_ms(500).await;
+    // 点弹窗「确定」（限定 primary 按钮，避免误点别的确定）。
+    let confirmed = click_exact_visible_text_in(page, "button", "确定").await;
+    // 等弹窗关闭动画结束，否则紧接着的下一次点击会被残留遮罩吞掉（真机 2026-12-16 踩过）。
+    cdp::sleep_ms(900).await;
+    println!(
+        "  · 自主声明：{SELF_DECLARATION_TARGET} {}",
+        if confirmed {
+            "已选"
+        } else {
+            "选中但未确认"
+        }
+    );
+}
+
+/// 封面：点「编辑封面」→ 设置封面页（第一张默认已选中）→ 点「确定」或「取消」退出。
+/// 真机 2026-12-15/16 探查：进设置封面页后第一张已带红框选中；再点缩略图反而取消选中、
+/// 让「确定」变灰并把人卡在这一页。所以这里**不点缩略图**，只确认默认选中的第一张。
+async fn set_cover(page: &Page) {
+    if !click_exact_visible_text_in(page, "*", "编辑封面").await {
+        println!("  · 封面：未找到「编辑封面」，跳过");
+        return;
+    }
+    cdp::sleep_ms(2_500).await;
+    // 第一张默认已选中，直接点确定；确定后平台要处理封面（按钮转圈），
+    // 必须轮询等真的离开「设置封面」页（真机 2026-12-16 踩过：900ms 就走、其实还在封面页）。
+    let _ = click_exact_visible_text_in(page, "button", "确定").await;
+    let mut left = false;
+    for _ in 0..20 {
+        cdp::sleep_ms(1_000).await;
+        if !body_text(page).await.contains("设置封面") {
+            left = true;
+            break;
+        }
+    }
+    if !left {
+        let _ = click_exact_visible_text_in(page, "button", "取消").await;
+        for _ in 0..10 {
+            cdp::sleep_ms(1_000).await;
+            if !body_text(page).await.contains("设置封面") {
+                left = true;
+                break;
+            }
+        }
+    }
+    println!(
+        "  · 封面：第一张图默认选中，{}",
+        if left {
+            "已确定"
+        } else {
+            "仍在设置封面页"
+        }
+    );
+}
+
+/// 解析 JS 返回的 `{x,y}` JSON 坐标。
+fn parse_xy(raw: &str) -> Option<(f64, f64)> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    Some((v["x"].as_f64()?, v["y"].as_f64()?))
+}
+
+/// 点当前下拉里可见的 `.semi-select-option`（exact=true 精确匹配，否则包含 needle）。
+async fn click_select_option(page: &Page, needle: &str, exact: bool) -> bool {
+    let n = cdp::js_str(needle);
+    let raw = page
+        .evaluate(format!(
+            r#"(() => {{
+              const n = {n};
+              const exact = {exact};
+              const opts = [...document.querySelectorAll('.semi-select-option')].filter(e => {{
+                if (e.getBoundingClientRect().width <= 0) return false;
+                const t = (e.textContent||'').trim();
+                return exact ? t === n : t.includes(n);
+              }});
+              if (!opts.length) return '';
+              const hit = opts[0];
+              hit.scrollIntoView({{block:'center',behavior:'instant'}});
+              const r = hit.getBoundingClientRect();
+              return JSON.stringify({{x:r.x+r.width/2, y:r.y+r.height/2}});
+            }})()"#
+        ))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        return false;
+    };
+    page.click(Point { x, y }).await.is_ok()
+}
+
+/// 定位音乐搜索结果里与关键词精确匹配的歌名行（否则取第一个可见项）。
+/// 真机歌名是 `div[class*='song-name']`（2026-12-16 实测，不是 span）。
+async fn locate_music_result(page: &Page, query: &str) -> Option<(String, f64, f64)> {
+    let q = cdp::js_str(query);
+    let js = format!(
+        r#"(() => {{
+          const q = {q};
+          const names = [...document.querySelectorAll("div[class*='song-name'],span[class*='song-name']")]
+            .filter(e => e.getBoundingClientRect().width > 0);
+          if (!names.length) return '';
+          const pick = names.find(e => (e.textContent||'').trim() === q) || names[0];
+          pick.scrollIntoView({{block:'center',behavior:'instant'}});
+          const r = pick.getBoundingClientRect();
+          return JSON.stringify({{name:(pick.textContent||'').trim(), x:r.x+r.width/2, y:r.y+r.height/2}});
+        }})()"#
+    );
+    let raw = page
+        .evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some((
+        v["name"].as_str().unwrap_or_default().to_owned(),
+        v["x"].as_f64()?,
+        v["y"].as_f64()?,
+    ))
+}
+
+/// 关闭音乐侧抽屉（还开着时点右上角关闭按钮）；已经关了则 no-op。
+async fn close_sidesheet(page: &Page) {
+    let raw = page
+        .evaluate(
+            r#"(() => {
+              const b = document.querySelector('.semi-sidesheet-inner button.semi-sidesheet-close');
+              if (!b || b.getBoundingClientRect().width === 0) return '';
+              b.scrollIntoView({block:'center',behavior:'instant'});
+              const r = b.getBoundingClientRect();
+              return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+            })()"#,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if let Some((x, y)) = parse_xy(&raw) {
+        let _ = page.click(Point { x, y }).await;
+        cdp::sleep_ms(600).await;
+    }
+}
+
+/// 等音乐抽屉的搜索框出现并聚焦（抽屉打开后异步渲染）。最多等约 6 秒。
+async fn focus_music_search_input(page: &Page) -> bool {
+    for _ in 0..12 {
+        cdp::sleep_ms(500).await;
+        let ready = page
+            .evaluate(
+                "(() => { const e=[...document.querySelectorAll(\"input[placeholder*='搜索音乐']\")]\
+                 .find(e=>e.getBoundingClientRect().width>0); if(!e) return false; e.focus(); return true; })()",
+            )
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if ready {
+            return true;
+        }
+    }
+    false
+}
+
+/// 选择音乐：点「选择音乐」→ 抽屉搜索关键词 → 点最匹配歌名 → 点「使用」。
+/// 搜不到就留空关闭抽屉，不硬选（用户 2026-12-15 明确「搜不到就留空」）。
+async fn set_music(page: &Page) {
+    let query = env_or("MOONPUB_DOUYIN_MUSIC", MUSIC_QUERY);
+    // 弹窗关闭动画/遮罩可能吞掉第一次点击——最多再点一次入口。
+    let mut input_ready = false;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            cdp::sleep_ms(800).await;
+        }
+        if !click_exact_visible_text_in(page, "span[class*='action']", "选择音乐").await {
+            if attempt == 0 {
+                println!("  · 音乐：未找到「选择音乐」入口，跳过");
+                return;
+            }
+            break;
+        }
+        input_ready = focus_music_search_input(page).await;
+        if input_ready {
+            break;
+        }
+    }
+    if !input_ready {
+        println!("  · 音乐：抽屉搜索框未出现，跳过");
+        return;
+    }
+    let _ = page.execute(InsertTextParams::new(query.clone())).await;
+    let mut found = None;
+    for _ in 0..20 {
+        cdp::sleep_ms(1_000).await;
+        if let Some(t) = locate_music_result(page, &query).await {
+            found = Some(t);
+            break;
+        }
+    }
+    let Some((name, x, y)) = found else {
+        println!("  · 音乐：搜索「{query}」无结果，留空");
+        close_sidesheet(page).await;
+        return;
+    };
+    let _ = page.click(Point { x, y }).await;
+    cdp::sleep_ms(1_500).await;
+    let used = click_exact_visible_text_in(page, ".semi-sidesheet-inner *", "使用").await;
+    cdp::sleep_ms(1_500).await;
+    close_sidesheet(page).await;
+    println!(
+        "  · 音乐：已选「{name}」{}",
+        if used {
+            ""
+        } else {
+            "（未点中「使用」）"
+        }
+    );
+}
+
+/// 聚焦「关联热点」输入框：优先 placeholder 含「热点」的可见 input；
+/// 未展开时输入框还没渲染——退而找「关联热点」同行里的 input。
+async fn focus_hot_topic_input(page: &Page) -> bool {
+    page.evaluate(
+        r#"(() => {
+          let inp = [...document.querySelectorAll('input')].find(e => e.getBoundingClientRect().width > 0 && /热点/.test(e.getAttribute('placeholder')||''));
+          if (!inp) {
+            const label = [...document.querySelectorAll('*')].find(e => e.children.length === 0 && (e.textContent||'').trim() === '关联热点');
+            if (label) {
+              let p = label;
+              for (let i = 0; i < 6 && p; i++) {
+                p = p.parentElement;
+                if (!p) break;
+                const c = [...p.querySelectorAll('input')].find(e => e.getBoundingClientRect().width > 0);
+                if (c) { inp = c; break; }
+              }
+            }
+          }
+          if (!inp) return false;
+          inp.scrollIntoView({block:'center',behavior:'instant'});
+          inp.focus();
+          return true;
+        })()"#,
+    )
+    .await
+    .ok()
+    .and_then(|v| v.value().and_then(|b| b.as_bool()))
+    .unwrap_or(false)
+}
+
+/// 关联热点：在「关联热点」输入框输入关键词；有匹配项就点选，没有就清空留空
+/// （用户 2026-12-15 选「Web3」；真机搜不到显示「没有找到？换个词试试」）。
+async fn set_hot_topic(page: &Page) {
+    let query = env_or("MOONPUB_DOUYIN_HOT_TOPIC", HOT_TOPIC_QUERY);
+    if !focus_hot_topic_input(page).await {
+        // 未展开的热点下拉：输入框可能还没渲染，先点占位文案展开再找。
+        let _ = click_exact_visible_text_in(page, "*", "点击输入热点词").await;
+        cdp::sleep_ms(800).await;
+    }
+    if !focus_hot_topic_input(page).await {
+        println!("  · 热点：未找到「关联热点」输入框，跳过");
+        return;
+    }
+    let _ = page.execute(InsertTextParams::new(query.clone())).await;
+    cdp::sleep_ms(2_000).await;
+    if click_select_option(page, &query, false).await {
+        println!("  · 热点：已关联「{query}」");
+        return;
+    }
+    // 没匹配：清空受控 input（原生 setter + input 事件），失焦收起下拉，留空。
+    let _ = page
+        .evaluate(
+            r#"(() => {
+              const e = document.activeElement;
+              if (!e || e.tagName !== 'INPUT') return false;
+              const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+              set.call(e, '');
+              e.dispatchEvent(new Event('input', { bubbles: true }));
+              e.blur();
+              return true;
+            })()"#,
+        )
+        .await;
+    cdp::sleep_ms(400).await;
+    // 点一下无副作用的表单标题「基础信息」让下拉收起。
+    let _ = click_exact_visible_text_in(page, "*", "基础信息").await;
+    println!("  · 热点：热点库无「{query}」匹配，已清空留空");
+}
+
+/// 添加合集：合集区有两个下拉（类型「合集」+ 实际合集选择，默认「不选择合集」）。
+/// 账号有 1 个合集就选它；多个合集需 MOONPUB_DOUYIN_COLLECTION 指名；没有就保持默认。
+async fn set_collection(page: &Page) {
+    let raw = page
+        .evaluate(
+            r#"(() => {
+              const area = document.querySelector("div[class*='sel-area']");
+              if (!area) return '';
+              const sels = [...area.querySelectorAll('.semi-select')].filter(e => e.getBoundingClientRect().width > 0);
+              if (sels.length < 2) return '';
+              const sel = sels[1];
+              sel.scrollIntoView({block:'center',behavior:'instant'});
+              const r = sel.getBoundingClientRect();
+              return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+            })()"#,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        println!("  · 合集：未找到合集下拉，跳过");
+        return;
+    };
+    let _ = page.click(Point { x, y }).await;
+    cdp::sleep_ms(1_200).await;
+    let opts_raw = page
+        .evaluate(
+            r#"(() => JSON.stringify([...document.querySelectorAll('.semi-select-option')].filter(e => e.getBoundingClientRect().width > 0).map(e => (e.textContent||'').trim())))()"#,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let opts: Vec<String> = serde_json::from_str(&opts_raw).unwrap_or_default();
+    let candidates: Vec<&String> = opts
+        .iter()
+        .filter(|o| !o.is_empty() && o.as_str() != NO_COLLECTION_LABEL)
+        .collect();
+    let wanted = env_or("MOONPUB_DOUYIN_COLLECTION", "");
+    let picked = if !wanted.is_empty() {
+        candidates
+            .iter()
+            .copied()
+            .find(|o| o.as_str() == wanted.as_str() || o.contains(&wanted))
+    } else if candidates.len() == 1 {
+        Some(candidates[0])
+    } else {
+        None
+    };
+    match picked {
+        Some(name) => {
+            let clicked = click_select_option(page, name, true).await;
+            println!(
+                "  · 合集：{}「{name}」",
+                if clicked { "已选" } else { "未点中" }
+            );
+        }
+        None if candidates.is_empty() => {
+            // 没有已建合集：保持默认并收起下拉（点默认项，不硬建合集）。
+            let _ = click_select_option(page, NO_COLLECTION_LABEL, true).await;
+            println!("  · 合集：账号暂无已建合集，保持「{NO_COLLECTION_LABEL}」");
+        }
+        None => {
+            let names = candidates
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let _ = click_select_option(page, NO_COLLECTION_LABEL, true).await;
+            println!(
+                "  · 合集：有多个合集（{names}），未指定 MOONPUB_DOUYIN_COLLECTION，保持「{NO_COLLECTION_LABEL}」"
+            );
+        }
+    }
+}
+
+/// 公开动作：文案硬闸 → 点发布 → 等人完成验证 → 内容管理页核验。
+/// 返回（发布按钮文案，现场核验状态）。回执是否 Published 由 neutral() 决定，这里永不虚报。
+async fn publish_and_verify(
+    page: &Page,
+    plan: &DouyinPlan,
+    log_dir: &Path,
+) -> Result<(Option<String>, String), String> {
+    let button_text = read_publish_button_text(page).await;
+    if let Some(text) = button_text.as_deref()
+        && !is_publish_button(text)
+    {
+        return Err(format!("投稿页按钮文案 {text} 不是「发布」，拒绝点击"));
+    }
+    if !click_publish(page).await {
+        return Err("找不到可点的发布按钮（layout-changed），未发布；现场见截图".to_owned());
+    }
+    cdp::shot(page, &log_dir.join("03_after_publish_click.png")).await;
+
+    if let Err(e) = wait_for_manual_verification(page).await {
+        cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
+        return Err(format!("{e}；现场截图已保留，未确认发布"));
+    }
+    cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
+
+    // 二次确认弹窗（真机 douyin.py::publish_video）。
+    let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+    cdp::sleep_ms(3_000).await;
+
+    let verified = verify_published(page, &plan.title).await;
+    cdp::shot(page, &log_dir.join("05_verify_content.png")).await;
+    Ok((button_text, verified))
+}
+
+/// 与 xhs 同构：独立 profile 启动有头浏览器，不碰微信/小红书登录态。
 async fn open_page() -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
-    // cdp.rs 的 profile_dir 是微信专用；抖音用独立子目录。
     let profile = std::env::var("HOME")
         .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
         .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"));
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    // 有头是扫码登录的前提；抖音以行为检测著称，也不用 headless 发。
+    // 窗口必须 1440×900：真机 douyin.py 用这个 viewport，窄屏下投稿区不渲染。
     let config = chromiumoxide::browser::BrowserConfig::builder()
         .no_sandbox()
         .with_head()
+        .window_size(1440, 900)
         .user_data_dir(profile);
     let (browser, mut handler) =
         chromiumoxide::Browser::launch(config.build().map_err(|e| e.to_string())?)
@@ -320,10 +1062,387 @@ async fn open_page() -> Result<(chromiumoxide::Browser, chromiumoxide::Page), St
         }
     });
     let page = browser
-        .new_page(CREATOR_UPLOAD_URL)
+        .new_page("about:blank")
         .await
         .map_err(|e| e.to_string())?;
     Ok((browser, page))
+}
+
+/// 登录态判定：URL 不含 login/passport/sso，且完整正文无登录表单字样。
+/// 注意登录框可能排在宣传文案后面——必须看整段 body，不能只看前 300 字（真机踩过）。
+async fn douyin_logged_in(page: &Page) -> bool {
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    if ["login", "passport", "sso"].iter().any(|k| url.contains(k)) {
+        return false;
+    }
+    let body = body_text(page).await;
+    ![
+        "扫码登录",
+        "登录/注册",
+        "验证码登录",
+        "密码登录",
+        "获取验证码",
+    ]
+    .iter()
+    .any(|k| body.contains(k))
+}
+
+/// 等待本人扫码登录：连续 3 次（间隔 2s）都判定已登录才算成功，避免弹窗消失瞬间的误判
+/// （真机 douyin.py::run_login 同款 stable>=3）；成功后重新导航回投稿页。超时返回空串。
+async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let mut stable = 0;
+    loop {
+        if douyin_logged_in(page).await {
+            stable += 1;
+            if stable >= 3 {
+                // 登录后通常停在首页，重新导航到投稿页。
+                let _ = page.goto(CREATOR_UPLOAD_URL).await;
+                cdp::sleep_ms(2_000).await;
+                return page.url().await.ok().flatten().unwrap_or_default();
+            }
+        } else {
+            stable = 0;
+        }
+        if std::time::Instant::now() >= deadline {
+            return String::new();
+        }
+        cdp::sleep_ms(2_000).await;
+    }
+}
+
+/// DOM 快照（只读，截断到 200KB）。
+async fn dom_snapshot(page: &Page) -> String {
+    page.evaluate("document.body ? document.body.innerHTML.slice(0,200000) : ''")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .unwrap_or_default()
+}
+
+/// 等投稿页上传控件就绪（SPA 加载慢，真机 douyin.py 等 60s）。最多 30s。
+/// 只等 file input：抖音默认停在「上传视频」tab，标题框要切图文/上传后才出现，
+/// 不能在这里要求标题框（那是 xhs 踩过的坑）。
+async fn wait_for_editor(page: &Page) -> bool {
+    for _ in 0..30 {
+        let has_file = page
+            .evaluate("(() => document.querySelectorAll('input[type=file]').length>0)()")
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if has_file {
+            return true;
+        }
+        cdp::sleep_ms(1_000).await;
+    }
+    false
+}
+
+/// 图片上传完成判据：必须有正向完成标志（「已添加N张图片」或「继续添加」），
+/// 且当前没有「上传失败」提示（真机 2026-12-15 见「01.jpg 上传失败，重新上传」）。
+fn upload_progress_done(body: &str, expected: usize) -> bool {
+    if body.contains("上传失败") {
+        return false;
+    }
+    body.contains(&format!("已添加{expected}张图片")) || body.contains("继续添加")
+}
+
+/// 上传图片并等完成：检测到失败就点「重新上传」（最多 2 次），最多等 120s。
+/// 成功态以正向完成标志为准（真机 18 图远超 5s；只看「取消上传」消失会误判）。
+async fn upload_with_retry(page: &Page, images: &[PathBuf]) -> bool {
+    if upload_images(page, images).await.is_err() {
+        return false;
+    }
+    let mut retried = 0u32;
+    for _ in 0..120 {
+        cdp::sleep_ms(1_000).await;
+        let body = body_text(page).await;
+        if upload_progress_done(&body, images.len()) {
+            return true;
+        }
+        if body.contains("上传失败") && retried < 2 {
+            retried += 1;
+            println!("  · 检测到图片上传失败，第 {retried} 次点「重新上传」");
+            let _ = click_exact_visible_text_in(page, "*", "重新上传").await;
+            cdp::sleep_ms(2_000).await;
+        }
+    }
+    false
+}
+
+/// 可见正文文本（只读）。
+async fn body_text(page: &Page) -> String {
+    page.evaluate("document.body ? (document.body.innerText||'') : ''")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .unwrap_or_default()
+}
+
+/// 递归可见元素、按文案精确命中点击（CDP 可信事件）。用于图文 tab / 弹窗确认。
+async fn click_first_visible_text(page: &Page, labels: &[&str]) -> bool {
+    let labels_js = serde_json::to_string(labels).unwrap_or_else(|_| "[]".to_owned());
+    let js = format!(
+        r#"(() => {{
+          const labels = {labels_js};
+          const els = [...document.querySelectorAll('button,span,div,a')];
+          for (const label of labels) {{
+            // 文本精确匹配 + 可见 + 面积合理。不强制 children.length===0：
+            // 发布图文 tab 含子元素，强过滤会漏（真机 2026-12-16 踩过）。
+            // 取面积最小的命中元素，避免点到包住整块的大容器。
+            const hits = els.filter(e => (e.textContent||'').trim() === label
+              && e.getBoundingClientRect().width > 0
+              && e.getBoundingClientRect().height > 0
+              && e.getBoundingClientRect().width < 400);
+            hits.sort((a,b) => {{
+              const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+              return (ra.width*ra.height)-(rb.width*rb.height);
+            }});
+            if (hits.length) {{ const el=hits[0];
+              el.scrollIntoView({{block:'center',behavior:'instant'}}); // 元素可能在视口外——先滚动再取坐标
+              const r=el.getBoundingClientRect();
+              return JSON.stringify({{x:r.x+r.width/2, y:r.y+r.height/2}}); }}
+          }}
+          return '';
+        }})()"#
+    );
+    let raw = page
+        .evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return false;
+    }
+    let point: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
+        return false;
+    };
+    page.click(Point { x, y }).await.is_ok()
+}
+
+/// 给可见的图片 input 打标记（只读标记，不设置 files、不提交），返回是否命中。
+/// 候选选择器由 `IMAGE_INPUT_SELECTORS` 注入——真机校准只改那一处常量。
+fn mark_image_upload_js(selectors: &[&str]) -> String {
+    let sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+      const IMAGE = /image\/|\.(jpg|jpeg|png|webp|gif)/i;
+      const SELS = {sels};
+      const roots = [];
+      const walk = (r) => {{ roots.push(r); let a; try {{ a = r.querySelectorAll('*'); }} catch(e){{ return; }}
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); }};
+      walk(document);
+      let best = null;
+      for (const r of roots) {{
+        for (const sel of SELS) {{
+          for (const el of r.querySelectorAll(sel)) {{
+            if (el.offsetParent === null) continue;
+            const acc = el.getAttribute('accept') || '';
+            if (acc && !IMAGE.test(acc)) continue;
+            el.setAttribute('data-moonpub-upload', '1');
+            if (!best) best = acc;
+          }}
+        }}
+      }}
+      return best === null ? '' : ('ok:' + best);
+    }})()"#
+    )
+}
+
+/// 上传图片：JS 标记图片 input → CDP DOM.setFileInputFiles（与 xhs 同构）。
+async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
+    let mark = page
+        .evaluate(mark_image_upload_js(IMAGE_INPUT_SELECTORS))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !mark.starts_with("ok:") {
+        return Err(format!(
+            "发布页没有可见的图片上传 input（标记={mark}）；未填、未发布"
+        ));
+    }
+    let doc = page
+        .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
+        .await
+        .map_err(|e| format!("DOM.getDocument: {e}"))?;
+    let query = page
+        .execute(QuerySelectorParams::new(
+            doc.result.root.node_id,
+            "input[data-moonpub-upload='1']",
+        ))
+        .await
+        .map_err(|e| format!("查询图片 file input: {e}"))?;
+    let files: Vec<String> = files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let params = SetFileInputFilesParams::builder()
+        .files(files)
+        .node_id(query.result.node_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(params),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!("上传图片: {e}")),
+        Err(_) => Err("上传图片超时（页面可能已崩溃）；未填、未发布".to_owned()),
+    }
+}
+
+/// 找到第一个可见输入框并填入文本：JS focus 命中框 → CDP InsertText 上屏。
+/// 与真机 douyin.py::fill_first 同构：多候选按序，取第一个可见的。
+async fn fill_first(page: &Page, selectors: &[&str], text: &str) -> bool {
+    for sel in selectors {
+        // 遍历所有匹配，只 focus 第一个可见的（隐藏的同名 input 不算）。
+        let focused = page
+            .evaluate(format!(
+                "(() => {{ const els=[...document.querySelectorAll({})];\
+                 const e=els.find(x=>x.getBoundingClientRect().width>0);\
+                 if(!e) return false; e.focus(); return true; }})()",
+                cdp::js_str(sel)
+            ))
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if !focused {
+            continue;
+        }
+        cdp::sleep_ms(150).await;
+        if page
+            .execute(InsertTextParams::new(text.to_owned()))
+            .await
+            .is_ok()
+        {
+            cdp::sleep_ms(300).await;
+            return true;
+        }
+    }
+    false
+}
+
+/// caption.txt 首行是标题（build_caption 写入），正文框要剥掉它，避免标题重复两遍。
+/// 只在首行精确等于标题时剥，不匹配就原样返回（不猜、不乱删用户正文）。
+fn strip_leading_title(caption: &str, title: &str) -> String {
+    let mut lines = caption.lines();
+    if lines
+        .next()
+        .is_some_and(|first| first.trim() == title.trim())
+    {
+        lines.collect::<Vec<_>>().join("\n").trim().to_owned()
+    } else {
+        caption.to_owned()
+    }
+}
+
+/// 找真正的「发布」按钮：文案必须**精确**等于「发布」/「立即发布」——
+/// 页面上有「发布视频」「发布图文」tab 和「作品发布」侧栏，用 `/发布/` 模糊匹配会
+/// 命中第一个 tab（真机 2026-12-15 踩过：点成了侧栏，根本没发布）。取匹配里 y 最大的
+/// （页面底部的发布按钮），返回 {text,x,y}。
+const FIND_PUBLISH_BUTTON_JS: &str = r#"(() => {
+  const exact = ['发布', '立即发布'];
+  const all = [...document.querySelectorAll('button')]
+    .filter(e => e.getBoundingClientRect().width > 0)
+    .map(e => ({ e, text: (e.textContent||'').trim(), r: e.getBoundingClientRect() }))
+    .filter(o => exact.includes(o.text));
+  if (!all.length) return '';
+  all.sort((a,b) => b.r.y - a.r.y);
+  const o = all[0];
+  o.e.scrollIntoView({block:'center',behavior:'instant'});
+  const r = o.e.getBoundingClientRect();
+  return JSON.stringify({text:o.text, x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 只读定位发布按钮，返回 {text,x,y}（不点击）。
+async fn locate_publish_button(page: &Page) -> Option<serde_json::Value> {
+    let raw = page
+        .evaluate(FIND_PUBLISH_BUTTON_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        None
+    } else {
+        serde_json::from_str(&raw).ok()
+    }
+}
+
+/// 读发布按钮文案（只读）：精确匹配「发布」/「立即发布」，不认「发布视频」等 tab。
+async fn read_publish_button_text(page: &Page) -> Option<String> {
+    locate_publish_button(page)
+        .await
+        .and_then(|v| v["text"].as_str().map(str::to_owned))
+}
+
+/// 点真正的发布按钮：文案硬闸已在外层做过；CDP 可信坐标点击底部发布按钮。
+async fn click_publish(page: &Page) -> bool {
+    let Some(v) = locate_publish_button(page).await else {
+        return false;
+    };
+    let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) else {
+        return false;
+    };
+    let ok = page.click(Point { x, y }).await.is_ok();
+    cdp::sleep_ms(3_000).await;
+    ok
+}
+
+/// 短信/设备验证：检测关键词，停等人完成，最多 5 分钟。绝不自动喂码。
+async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
+    let body = body_text(page).await;
+    if !VERIFICATION_KEYWORDS.iter().any(|k| body.contains(k)) {
+        return Ok(());
+    }
+    println!("▶ 抖音要求短信/设备验证，请在浏览器完成后等待（最多 5 分钟）…");
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        cdp::sleep_ms(2_000).await;
+        let now = body_text(page).await;
+        if !VERIFICATION_KEYWORDS.iter().any(|k| now.contains(k)) {
+            cdp::sleep_ms(3_000).await;
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("短信/设备验证 5 分钟内未完成".to_owned());
+        }
+    }
+}
+
+/// 发布后核验：必须确认真的跳到内容管理页，再按标题与状态词判现场状态。
+/// 若仍停在投稿编辑页（导航失败/被拦），正文里本来就有标题——绝不能据此判成功。
+/// 只返回现场描述（published/reviewing/unverified），绝不作为 Published 回执证据。
+async fn verify_published(page: &Page, title: &str) -> String {
+    let _ = page.goto(CONTENT_MANAGE_URL).await;
+    cdp::sleep_ms(5_000).await;
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    if !url.contains("content/manage") {
+        return "unverified".to_owned(); // 没到管理页，编辑页的标题不算证据
+    }
+    let body = body_text(page).await;
+    classify_verification(title, &body)
+}
+
+/// 纯函数：按标题是否出现 + 状态词判现场状态，便于单测。
+fn classify_verification(title: &str, body: &str) -> String {
+    if title.is_empty() || !body.contains(title) {
+        return "unverified".to_owned();
+    }
+    if body.contains("审核中") || body.contains("审核") {
+        "reviewing".to_owned()
+    } else if body.contains("未通过") || body.contains("违规") {
+        "rejected".to_owned()
+    } else {
+        "published".to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +1468,7 @@ mod tests {
                 screenshot: None,
                 publish_button_text: None,
                 logged_in: false,
+                verified_state: None,
             };
             // 抖音在当前可达性下永远不会输出 Published。
             assert_ne!(report.neutral().execution, Execution::Published);
@@ -367,9 +1487,13 @@ mod tests {
 
     #[test]
     fn layout_selfcheck_names_missing_controls() {
-        assert!(layout_selfcheck("input[type=file] 标题").is_ok());
+        // 上传控件是投稿页可靠标志；标题框刻意不查（视频 tab 没有，会误报）。
+        assert!(layout_selfcheck("<input type='file'> 上传视频").is_ok());
+        assert!(layout_selfcheck("input[type=\"file\"]").is_ok());
         let err = layout_selfcheck("<div>改版了</div>").unwrap_err();
         assert!(err.contains("layout-changed") && err.contains("文件上传"));
+        // 视频 tab 正文无「标题」也算通过——这是真机默认页。
+        assert!(layout_selfcheck("<input type='file'> 上传视频 点击上传").is_ok());
     }
 
     #[test]
@@ -415,5 +1539,182 @@ mod tests {
         assert_eq!(plan.visibility_suggestion, "self");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    // ---- 真机链路纯函数守卫 ----
+
+    #[test]
+    fn strip_leading_title_only_removes_exact_match() {
+        assert_eq!(strip_leading_title("标题\n\n正文", "标题"), "正文");
+        assert_eq!(strip_leading_title(" 标题 \n正文", "标题"), "正文");
+        // 首行不是标题就原样保留，绝不猜着删用户正文。
+        assert_eq!(
+            strip_leading_title("正文首行\n标题", "标题"),
+            "正文首行\n标题"
+        );
+    }
+
+    #[test]
+    fn strip_tag_line_removes_topic_line_for_label_confirmation() {
+        let tags = vec!["#Aleo".to_owned(), "Rust".to_owned()];
+        // 话题行整行剥掉，正文保留——话题改用联想确认成真标签。
+        assert_eq!(strip_tag_line("正文段落\n\n#Aleo #Rust", &tags), "正文段落");
+        // 没有话题就原样返回。
+        assert_eq!(strip_tag_line("正文段落", &[]), "正文段落");
+        // 话题嵌在正文中间也去掉（保守：可能有副作用，但话题本就该是标签）。
+        assert_eq!(
+            strip_tag_line("正文 #Aleo #Rust 末尾", &tags),
+            "正文  末尾".trim()
+        );
+    }
+
+    #[test]
+    fn declaration_and_cover_constants_are_real_device_values() {
+        // 自主声明：平台无字面「原创」，选个人观点；封面：第一张图（靠设置页默认选中+确定）。
+        assert_eq!(SELF_DECLARATION_TARGET, "内容为个人观点或见解");
+        assert_eq!(
+            TOPIC_SUGGESTION_SELECTOR,
+            "span[class*='tag-hash-view-name']"
+        );
+    }
+
+    #[test]
+    fn classify_verification_needs_title_presence() {
+        // 标题没出现一律 unverified——杜绝"点完按钮就报成功"。
+        assert_eq!(
+            classify_verification("目标标题", "别的作品 已发布"),
+            "unverified"
+        );
+        assert_eq!(classify_verification("", "任意"), "unverified");
+        let with = |extra: &str| format!("我的列表 目标标题 {extra} 其它");
+        assert_eq!(
+            classify_verification("目标标题", &with("审核中")),
+            "reviewing"
+        );
+        assert_eq!(
+            classify_verification("目标标题", &with("未通过")),
+            "rejected"
+        );
+        assert_eq!(
+            classify_verification("目标标题", &with("已发布")),
+            "published"
+        );
+    }
+
+    #[test]
+    fn neutral_never_claims_published_even_when_verified() {
+        // 即便现场核验到 published，回执也只到 PackageReady——平台公开证据才配 Published。
+        let plan = DouyinPlan {
+            package: PathBuf::from("/tmp/pkg"),
+            title: "测试".to_owned(),
+            caption: "正文".to_owned(),
+            tags: vec![],
+            images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
+            videos: vec![],
+            visibility_suggestion: "self",
+        };
+        for state in ["published", "reviewing", "unverified", "missing"] {
+            let report = DouyinReport {
+                plan: plan.clone(),
+                mode: "published-pending-review".to_owned(),
+                screenshot: None,
+                publish_button_text: None,
+                logged_in: true,
+                verified_state: Some(state.to_owned()),
+            };
+            let neutral = report.neutral();
+            assert_ne!(neutral.execution, Execution::Published, "state={state}");
+            assert!(neutral.detail.contains(state));
+        }
+    }
+
+    #[test]
+    fn mark_image_upload_js_only_marks_visible_image_inputs() {
+        let js = mark_image_upload_js(IMAGE_INPUT_SELECTORS);
+        assert!(
+            js.contains("image\\/") && js.contains("jpg"),
+            "识别图片 input"
+        );
+        assert!(js.contains("offsetParent"), "只看可见 input");
+        assert!(js.contains("shadowRoot"), "递归 shadow DOM");
+        assert!(js.contains("data-moonpub-upload"), "打标记给后续 CDP 定位");
+        assert!(
+            js.contains("input[type=file][accept*='image']"),
+            "注入真机候选"
+        );
+        // 绝不设置 files / 触发点击 / 提交——上传只走 CDP SetFileInputFiles。
+        for bad in ["setFileInputFiles", ".files =", ".click(", ".submit("] {
+            assert!(!js.contains(bad), "标记脚本不应含 {bad}");
+        }
+    }
+
+    #[test]
+    fn publish_button_js_uses_exact_label_and_bottom_most() {
+        // 真机 2026-12-15：模糊 /发布/ 会命中「发布视频」tab，点下去只是切 tab，没发布。
+        let js = FIND_PUBLISH_BUTTON_JS;
+        assert!(js.contains("exact.includes"), "必须精确匹配文案");
+        assert!(js.contains("'发布'") && js.contains("'立即发布'"));
+        assert!(!js.contains("/发布/"), "绝不能用模糊正则");
+        assert!(js.contains("b.r.y - a.r.y"), "取最靠底部的发布按钮");
+        assert!(js.contains("querySelectorAll('button')"));
+    }
+
+    #[test]
+    fn selector_candidates_cover_real_device_variants() {
+        // 真机 douyin.py 的多候选：标题含 textarea/contenteditable，正文含描述占位。
+        assert!(TITLE_SELECTORS.iter().any(|s| s.contains("textarea")));
+        assert!(
+            TITLE_SELECTORS
+                .iter()
+                .any(|s| s.contains("contenteditable"))
+        );
+        assert!(BODY_SELECTORS.iter().any(|s| s.contains("描述")));
+        assert!(IMAGE_INPUT_SELECTORS.iter().any(|s| s.contains("image")));
+        assert!(
+            IMAGE_INPUT_SELECTORS
+                .last()
+                .is_some_and(|s| *s == "input[type=file]")
+        );
+        assert!(VERIFICATION_KEYWORDS.iter().any(|k| k.contains("短信")));
+    }
+
+    #[test]
+    fn upload_done_requires_positive_marker_and_no_failure() {
+        // 真机完成态：出现「已添加N张图片 / 继续添加」。
+        assert!(upload_progress_done("已添加18张图片 继续添加", 18));
+        assert!(upload_progress_done("继续添加", 18));
+        // 失败态即便有「继续添加」也不算完成（真机见「01.jpg 上传失败，重新上传」）。
+        assert!(!upload_progress_done(
+            "01.jpg 上传失败，重新上传 继续添加",
+            18
+        ));
+        // 上传中（只有进度文案）和数量不符都不算完成。
+        assert!(!upload_progress_done("0/18 取消上传", 18));
+        assert!(!upload_progress_done("已添加17张图片", 18));
+    }
+
+    #[test]
+    fn music_hot_topic_and_collection_constants_are_real_device_values() {
+        // 用户 2026-12-15 选定：音乐关键词「科技感纯音乐」、热点词「Web3」；
+        // 合集默认项真机文案是「不选择合集」（账号暂无合集时只有它）。
+        assert_eq!(MUSIC_QUERY, "科技感纯音乐");
+        assert_eq!(HOT_TOPIC_QUERY, "Web3");
+        assert_eq!(NO_COLLECTION_LABEL, "不选择合集");
+        // 未设置环境变量时回落到默认值（唯一测试键，避免污染其它测试）。
+        assert_eq!(
+            env_or("MOONPUB_TEST_ENV_OR_UNSET_KEY_9F3A", "fallback"),
+            "fallback"
+        );
+    }
+
+    #[test]
+    fn focus_body_editor_js_tries_candidates_in_priority_order() {
+        // 真机 2026-12-16：只认 [data-placeholder*="描述"] 匹配不到正文编辑器，
+        // 话题被剥掉后静默丢失；改为按 BODY_SELECTORS 候选优先序找可见编辑器。
+        let js = focus_body_editor_js(BODY_SELECTORS);
+        assert!(js.contains("textarea[placeholder*='描述']"));
+        assert!(js.contains("div[contenteditable='true']"));
+        assert!(js.contains("for (const sel of SELS)"), "按候选优先级逐个找");
+        assert!(js.contains("collapse(false)"), "光标移到内容末尾");
     }
 }
