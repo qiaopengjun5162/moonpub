@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::error::AppError;
 use crate::radar::{RadarCommand, parse_radar_command};
 use crate::wiki::{WikiCommand, parse_wiki_command};
+use crate::youtube::{YoutubeCommand, parse_youtube_command};
 
 const DEFAULT_CONFIG: &str = "moonpub.toml";
 
@@ -731,6 +732,8 @@ pub enum Command {
     Bili(BiliCommand),
     /// 仓库 wiki：把 IDE 的 repowiki 导出导入 `docs/wiki/`，可提交、可重跑。
     Wiki(WikiCommand),
+    /// YouTube：有 OAuth 凭据走官方 Data API，没有就落到浏览器自动化；一律默认预演。
+    Youtube(YoutubeCommand),
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -1594,6 +1597,7 @@ fn parse_command(
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
+        "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
         "intake" => {
             let source = rest
                 .get(1)

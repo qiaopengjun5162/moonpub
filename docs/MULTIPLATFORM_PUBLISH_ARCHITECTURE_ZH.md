@@ -588,7 +588,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 
 **已落地第一步**：新模块是 `src/image_frame.rs`（`Frame` / `Fit` / `parse_hex` / `transcode(src, dst, frame, quality, fit, bg)`），已登记为 LEAVES 底座；`xhs_package` 只留平台事实 `FRAME = 1080×1440` 与 `JPEG_QUALITY = 88`，画框尺寸与 `--fit` 文案只能作参数传入。**抖音包本身尚未开工**，下一刀才是它 + 能力声明。
 
-**抽层只交付了能力，没交付约束**（2026-12-14 补）：上面那句「两平台共用一份判据」当时只是意图，不是事实。#396 合入后紧跟落地的 #394 `kuaishou_package` 自带了一份 `transcode_image`——同样 1080×1440、同样 q88、同样 `thumbnail`、同样那条 `w <= FRAME_W && h <= FRAME_H`，只是没走底座。当时的机检只覆盖了一半：`tests/module_boundaries.rs` 的 LEAVES 清单禁「底座反向 import 业务」，不禁「业务模块自己再写一份底座」，所以 id=63 标题里「只有一份判据」这句话**落地当天就是假的**。修法见 `invariants.toml` id=66 与守卫 `only_one_module_owns_the_framed_jpeg_encoder`：全仓 `src/` 只允许 `image_frame`（底座）与 `image_prep`（另一条契约——压进 1 MB 上传预算的迭代缩小，产出字节而非固定画框）各有一处 `JpegEncoder::new_with_quality`。教训是普适的：**新建一个共享模块时，同一次改动里必须配一条「不许有第二处」的反向守卫**，否则抽象只是一次代码搬家，下一个人照样自己写一份，而文档里那句「共用一份判据」会一直绿着骗人。
+**抽层只交付了能力，没交付约束**（2026-12-14 补）：上面那句「两平台共用一份判据」当时只是意图，不是事实。#396 合入后紧跟落地的 #394 `kuaishou_package` 自带了一份 `transcode_image`——同样 1080×1440、同样 q88、同样 `thumbnail`、同样那条 `w <= FRAME_W && h <= FRAME_H`，只是没走底座。当时的机检只覆盖了一半：`tests/module_boundaries.rs` 的 LEAVES 清单禁「底座反向 import 业务」，不禁「业务模块自己再写一份底座」，所以 id=63 标题里「只有一份判据」这句话**落地当天就是假的**。修法见 `invariants.toml` id=73 与守卫 `only_one_module_owns_the_framed_jpeg_encoder`：全仓 `src/` 只允许 `image_frame`（底座）与 `image_prep`（另一条契约——压进 1 MB 上传预算的迭代缩小，产出字节而非固定画框）各有一处 `JpegEncoder::new_with_quality`。教训是普适的：**新建一个共享模块时，同一次改动里必须配一条「不许有第二处」的反向守卫**，否则抽象只是一次代码搬家，下一个人照样自己写一份，而文档里那句「共用一份判据」会一直绿着骗人。
 
 ### 补记（2026-12-14 晚）：抖音落地为「合规包 + 浏览器自动填表」双命令，并解除"不做自动化"的旧决定
 

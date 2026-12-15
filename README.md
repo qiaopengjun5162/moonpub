@@ -771,6 +771,18 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub mark-ready` | Move a bundle to Articles/ready |
 | `moonpub mark-published` | Move a bundle to Articles/published |
 | `moonpub export` | Generic export entrypoint |
+| `moonpub youtube` | Publish a video to YouTube: the official Data API v3 when the OAuth credentials exist, the Studio upload page on a dedicated Chrome profile otherwise (DRY RUN by default) |
+
+`moonpub youtube` picks its own route: with `YOUTUBE_CLIENT_ID` +
+`YOUTUBE_CLIENT_SECRET` + a refresh token it uses the official YouTube Data API
+v3, without them it falls back to the Studio upload page. `youtube status` makes
+no request at all and never prints a credential value; `youtube auth` runs the
+consent flow against a localhost callback and saves the refresh token to
+`~/.config/moonpub/youtube-oauth.json` (mode 0600). `youtube upload` is a dry
+run until `--execute`, and `--privacy` defaults to `private`. The browser lane
+never presses Publish for `--privacy public`, even with `--execute` — the Studio
+page structure has not been measured on a real account, so it fills the fields
+and stops before the button.
 
 ### Import & research
 

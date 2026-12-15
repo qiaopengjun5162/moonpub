@@ -34,7 +34,7 @@
 
 **根因：** 机检只覆盖了一半。`tests/module_boundaries.rs` 的 `LEAVES` 清单禁的是「底座反向 import 业务模块」这个方向，不禁「业务模块自己再写一份底座」。新平台包不 import `image_frame` 也能全绿，于是那条红线**从头到尾无人机检**，登记进 `invariants.toml` 只能证明「有一条守卫符号存在」，证明不了它守的是标题那句话。另外两个候选者靠甄别排除：`channels_package.rs` 只 `fs::copy` 视频、`channels_image_post.rs` 只读尺寸做探针，都不算重复；`image_prep.rs` 有第三处 `JpegEncoder::new_with_quality`，但它做的是「把图压进 1 MB 上传预算」（迭代缩小 + 质量梯度 + PNG 回退，产出 `Vec<u8>` 而非固定画框文件），是**另一条契约**，合法保留。
 
-**修复：** `kuaishou_package` 改为消费底座（`image_frame::transcode(src, dst, FRAME, JPEG_QUALITY, Fit::Keep, BG)`），删自带的 `JpegEncoder` / `GenericImageView` 导入、`FRAME_W`/`FRAME_H` 与那条手写 `dims_ok` 谓词（改用 `Fit::Keep.dims_ok`）。新增反向守卫 `tests/module_boundaries.rs::only_one_module_owns_the_framed_jpeg_encoder`，扫 `src/` 非测试代码里的编码器构造点，白名单只有 `image_frame` + `image_prep`（附简要理由），登记 `invariants.toml` id=66。
+**修复：** `kuaishou_package` 改为消费底座（`image_frame::transcode(src, dst, FRAME, JPEG_QUALITY, Fit::Keep, BG)`），删自带的 `JpegEncoder` / `GenericImageView` 导入、`FRAME_W`/`FRAME_H` 与那条手写 `dims_ok` 谓词（改用 `Fit::Keep.dims_ok`）。新增反向守卫 `tests/module_boundaries.rs::only_one_module_owns_the_framed_jpeg_encoder`，扫 `src/` 非测试代码里的编码器构造点，白名单只有 `image_frame` + `image_prep`（附简要理由），登记 `invariants.toml` id=73（合入 #405 时由 66 抬号，YouTube 占下 66）。
 
 **防复发：** **新建共享模块时，同一次改动里必须配一条「不许有第二处」的反向守卫**，并且它得能因「真违规」和「匹配模式失效」两种情况都红（双注入验证）。只写「底座不得依赖业务」这种单向约束，等价于只修了向上的楼梯、不管旁边的房子。区分**纯重复**与**分叉**才能定修复风险：本轮四种输入形状（1150×900 / 1080×1440 / 2000×400 / 100×80）产物 blake3 与底座 `Fit::Keep` **全等**，所以是纯重复（维护成本），不是分叉（用户可见漂移），可零产物风险合并——这个结论必须实测，读代码推不出来（我推错了：以为底座 `Keep` 是 `resize(Lanczos3)` 与 `thumbnail` 滤波不同所以字节已漂，实际底座里 `Fit::Keep => img.thumbnail(...)` 就是同一个调用）。顺带撞出一个底座既有行为：`Fit::Keep` 会把 100×80 **放大**到 1080×864（`thumbnail` 并非只缩不放），xhs 与 kuaishou 同时继承，是否期望语义属产品判断，本轮不改。
 
@@ -169,6 +169,8 @@
 **修复：** 往 `all_failures()` 补两条 `AppError::BiliApi`（业务码失败 + `v_voucher` 假成功），把两种形态都盖住。
 
 **防复发：** 改 `ErrorCode` 时三处一起改：`ALL`（含数组长度）、`classify()` 的 match、`all_failures()` 的样本。这条测试本身就是防复发机制——漏一处会当场红，而且会连带挡住同一工作区里别人的门禁。
+
+**复发记录（2026-12-14）：** 同一条坑在加 YouTube 车道时又踩了一次（`youtube_api` / `youtube_auth` 只登记不构造），而且仍然是在**全量** `cargo nextest run --all-features` 里才红的——局部过滤 `youtube::` 什么都看见不了，因为守卫住在 `src/protocol/error.rs` 的测试模块里。改共享注册表（`ErrorCode::ALL` / `help::COMMANDS` / `cli` 分支）必须跑全量，这不是谨慎是必需。
 
 **证据：** `src/protocol/error.rs`；修复后全量 `cargo nextest run --all-features` 1627 passed / 1 skipped。
 
@@ -466,6 +468,14 @@ fn classify_url(url: &str) -> SourceKind { WeChat | Twitter | Unsupported }
 **边界：** 这条只说明「并行 + 共享 target 的 MISSED 不可信」，不说明串行就绝对正确——串行时若工作树被别的进程改写，结论同样作废，所以判据始终是「日志里有没有 `Compiling`」加「跑之前有没有遗留进程」。它不负责解释 2026-11-30 那批「16 个存活」到底有多少是真的——那一轮的 job 配置没有留档，所以它的结论只能当成「当时那台机器上看到的结果」，不能当成跨轮可比的基线（要可比，就得把 `--jobs` 与 target dir 一起记进报告）。
 
 **证据：** `mutants.out/log/src__radar__scrape.rs_line_47_col_5.log` 与 `..._line_379_col_9.log` 的对照（同一轮、同一种 job 配置，只差一个 `Compiling` 行）；`grep -l "Compiling moonpub" log/*.log | wc -l` = 15 / 54；`scripts/mutants.sh` 的 `CARGO_TARGET_DIR` 检测；新增测试见 `src/radar/scrape.rs` 的 `scrape_radar_*` / `decode_entities_resolves_every_named_entity` / `decode_entities_leaves_malformed_numeric_refs_literal` / `split_curl_status_needs_a_bare_three_digit_tail` / `looks_like_feed_accepts_each_marker_on_its_own`。串行重跑那一轮报的 6 个存活 + 2 个超时对应 `extract_from_feed_survives_an_item_without_a_title` / `extract_from_feed_skips_a_tag_prefix_that_is_not_an_item` / `looks_like_date_stops_at_twelve_chars` 三条测试与 `extract_from_feed` 的前进守卫，两条等价变异记在 `.cargo/mutants.toml` 的 `exclude_re`。紧接着的第二轮（同一跑法，改动行撑到 159 个变异体）报 **16 存活 + 4 超时**，而 `grep -l "Compiling moonpub" log/*.log | wc -l` = **160 / 160** —— 这一轮的存活是真结论。逐条处置后：`exclude_re` 从 2 条涨到 9 条，`radar::scrape` 的测试从 32 涨到 37（新增 `default_search_url_pins_every_registered_platform` / `is_good_title_counts_visible_chars_on_both_sides_of_the_minimum` / `strip_html_tags_drops_tags_and_keeps_the_text_between_them` / `floor_char_boundary_walks_back_without_overshooting_start` / `excluded_equivalent_mutants_keep_their_premises`），`extract_from_html` 改 `match_indices`、`floor_char_boundary` 改有界循环。第三轮定向复跑：144 个变异体 / 37 分钟 = **139 抓住 / 0 存活 / 0 超时 / 5 无法变异**，145 份日志全含 `Compiling moonpub`，`./scripts/mutants.sh` 退出码 0。三轮的逐条对位表见 `writing/operations/2026-12-13-12个热点站实测与radar接入.md`。
+
+**2026-12-15 补：Timeout 的第四种成因——同一台机器上别的会话的变异轮，而且它只伪造「超时」，不伪造「存活」。** 给 `src/youtube/cli.rs` 收口那一轮（91 个变异体，`./scripts/mutants.sh --lib --module youtube/cli`）报 **抓住 67 / 存活 0 / 超时 6 / 无法变异 18**，脚本 exit 1。6 条超时逐条按 `outcomes.json` 里那条自己的 `log_path` 打开（`250:5` 有两个整函数替换，第二个起的日志文件名带 `_001` 后缀，按「行:列」自己拼就会读到别人的），**六份日志都同时含 `Compiling moonpub` 与 `test result: FAILED`**：`merge_tags` 的三条红在 `repeated_tags_merge_in_first_seen_order`，`Chosen::label -> ""` 红在 `chosen_labels_are_wired_to_the_matrix`，`is_dry_run` 的两条红在 `the_execute_guard_only_runs_when_both_halves_agree`。断言一直在工作，`Timeout` 是记账错误。
+
+慢下来不是本轮的事：那一晚同时有 3 个 `cargo-mutants` 在跑（不同 worktree、不同会话），`uptime` 的 load average 到 **344**，`--lib` 的基线 build 从上一轮的 156 秒涨到 **579 秒**，`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 单条测试跑了 24 分钟（`ps -o etime`，空载时不到 1 秒）。工具按基线自动设的测试超时**反而更宽**（上一轮 120 秒且 0 超时，这一轮 165 秒却超了 6 条）——阈值变松而结果变差，就只能是争用，不是断言变慢。所以 `--jobs 4` 那个上限**只约束单个 run，不约束这台机器**；跨 worktree 的并发它看不见，`pgrep -f cargo-mutants` 也只看得见进程、看不见它们的负载归属。
+
+处置不是放宽 `timeout_multiplier` 把红灯调成绿灯（那会让真正的死循环变异体一并变成「通过」），而是**同范围定向复跑**：`cargo mutants --test-tool nextest --jobs 2 --file src/youtube/cli.rs --re 'merge_tags|Chosen::label|is_dry_run' --timeout-multiplier 12 --minimum-test-timeout 600 -o target/mut-yt-cli-3 -- --lib`。三个细节都是刻意的：`--re` 选的是这三条函数名下的**全部 10 个**变异体，不是只挑超时那 6 个——只补红的那几条，等于把「剩下 4 个为什么不用重跑」留给下一位读者猜；`--minimum-test-timeout` 是给争用留余量，与「变异体永不返回」那种超时是两回事，复跑若还超时就该怀疑代码而不是怀疑机器；`-o` 让复跑写进自己的目录，否则它会把第一轮的 `mutants.out/`（74 MB、92 份逐条日志）整个盖掉——**被覆盖的那一轮就没法再对账**。
+
+边界：这条只说明「Timeout 可能是记账错误」，不提供反向保证——日志里没有 FAILED 的 Timeout 仍然是真缺口或真死循环。开跑前 `uptime` 与 `pgrep -fl cargo-mutants` 两个都要看：只有自己的 pid 在、load 在本机核数量级，这一轮的数字才可以写进进度表。
 
 ### 「我这能跑」不等于「部署机能跑」：SVG 里的文字在 Linux 上是整段消失的
 
@@ -3336,6 +3346,59 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 **边界：** 守卫证明的是「索引与全文所有『共 N 条』副本都等于文件当前的条数与字节数」，**不证明红线内容写得对**；按行首 `##` 与顶层 `-` 计数是启发式，有人把一条红线写成有序列表或缩进续行，计数会静默变化，而守卫只会要求把副本跟着改 —— 它可以靠改数字来满足，不靠人复查内容。把字节数纳入比对会让「只改一个标点」也变红，这是有意的取舍：换来的是「索引与文件同源」不必每人重新约定怎么数。**而本轮真正的错误（把上下文快照当现状）没有任何机器门禁**：它落在写作纪律层，`invariants.toml` 那条索引守卫（当时 id=61，现 id=65）守的是「守卫存在且挂在 check 链上」，守不住「证据段里的数字是不是现取的」—— 那条只能靠「证据必须附取法」的人工约定，成本是一次 grep。
 
 **可迁移的部分：** 上下文注入的文件内容是**缓存**，不是**当前状态**；它不带 revision，无法自证新鲜度 —— 凡要拿它和磁盘做「声称 vs 实际」的比较，两边都得重新取。「我记得上次修过」是同一种没有 revision 的缓存，唯一验证方式是 grep。文档里凡是自指的规模数字（「共 N 条」「N+ commands」「22 种封面」「31 个主题」）都是负债，写下它的那一刻同时回答「**谁在我改错它的时候变红**」，并 grep 一遍它有几分副本；答不出来就删掉数字、改成指向真源的链接。最后一条最反直觉：给一件「以为存在的 bug」加守卫也是有价值的 —— 守卫没抓到那个 bug（它不存在），但它在写的当天抓到了两个我从没打算去找的东西。
+
+## 2026-12-14 模块头写着「这条由 `tests/module_boundaries.rs` 守着」，而那条规则根本不存在
+
+**现象：** 写 `src/youtube/browser.rs` 时在模块头填了一句「`tests/module_boundaries.rs` 把「youtube 不依赖 cdp/wechat/xhs/bili」写成结构约束」。轮到登记架构边界时去读那个文件，`RULES` 里的模块只有 provenance / error / markdown / card_html / cover / wechat / http_client / protocol / status / bili **十条**，youtube 一条都没有——那句话在描述一个不存在的工件。同一轮里还有两处同族漂移：`ErrorCode::ALL` 登记了 `youtube_api` / `youtube_auth` 但没有任何失败路径能构造它们；`parse_kids` 除了对外文案承诺的 `yes|no` 还接受 `true|false`。三处的共同点是：**声明与实现各自生长，而只有一个方向有工具在看着。**
+
+**根因：** 三层。① 人写注释时是**向前声明**（「这段代码应当被这样守」），而不是向后报告（「这个测试此刻确实存在」），两者在写下的那一刻可能一致，其中一边改动时不会提醒另一边。② 现有守卫只做单方向对账：`every_classified_code_is_in_the_registry_and_vice_versa` 恰好是**双向**的，所以它逗出了死码；而「注释里提到的测试名 / 规则名」没有任何检查会因为指向的工件不存在而变红——`check-invariants.sh` 只验「登记表里的 guard 符号在不在」，不验「文档声称有守卫的地方真有没有」。③ 局部过滤会掩盖反向守卫：只跑 `cargo nextest run youtube::` 时，`--kids` 与错误码那两处漂移动不会红（守卫分别住在 `src/protocol/error.rs` 与 `tests/`）。改共享注册表必须跑全量，不是谨慎是必需（死码那条在本文「高优先级经验」里已有同名条目，本轮是同一条坑复发）。
+
+**修复：** 三处都补齐事实而不是改口径摘守卫。① `tests/module_boundaries.rs` 新增 `Rule { module: "youtube", forbidden: [app, cdp, cover, markdown, publish*, push*, render, ship, status, wechat, xhs*, bili] }`，`why` 里点名「为什么 `cli` 不禁」（`youtube::cli` 依赖 `cli::flag_value`，`bili::cli` / `radar::cli` 是同一先例），并在扫描器自检的已知边清单里补 `youtube->http_client` / `youtube->receipt`——自检那条不能省，删了整组规则会变成恒真。② `src/protocol/error.rs::all_failures()` 补构造两个变体（403 quotaExceeded 与回调超时），而不是把码从 `ALL` 摘掉。③ `parse_kids` 只收 `yes|no`，测试改名为 `kids_only_accepts_the_documented_words`，反例清单补成 `1/0/on/true/false/true-ish/空串/maybe`——**`true|false` 必须反例里在列**，否则下一个人又会「顺手加一个」。
+
+**防复发：**
+
+- **模块头凡是写「X 由 `tests/Y.rs` 的某条规则守着」，同一次提交里必须真的动 `tests/Y.rs`。** 这句话不能比代码先到。
+- **新增一条结构约束必须配负向自证**：临时造一个违规文件跑一次，确认它红、报出越界项，删掉再确认回绿。没有这一步，没人知道那条规则是不是恒真装饰。
+- **对外契约窄于解析器时，改解析器**（而不是把文档放宽）：调用方是按文档写的，解析器多收一个词就是文档在说谎。
+- **改共享注册表跑全量**，局部过滤只证明被改模块绿，证明不了反向守卫与跨文件对账绿。
+
+**证据：** 探针实测：在 `src/youtube/` 放一个 `zz_boundary_probe.rs`（`use crate::cdp;` + `use crate::wechat;`）后 `cargo nextest run --all-features --test module_boundaries` 报 `FAIL … 架构边界被打破（2 处）` 并逐条指名 `cdp` 与 `wechat`；删探针后 6/6 全绿（含 `every_rule_names_a_module_that_exists`）。死码守卫的原始报错：`ErrorCode::ALL lists codes no failure can produce: ["youtube_api","youtube_auth"]`。收拢后全量 `cargo nextest run --all-features` 2216 passed / 6 slow / 1 skipped，`just fast` 全绿（含 fmt / clippy -D warnings / typos / `check-invariants` 66 条 / `check-actions` / `mutants.sh --selftest` 9 场景），`./scripts/check-gates.sh` 10 道门禁一致，`./scripts/lint-docs.sh --changed` 5 份文档 0 issues。
+
+**边界：** 负向自证只证明「这条规则此刻会红」，证明不了它**充分**（漏禁一个模块它不会提醒）；`module_boundaries` 是源码文本扇描，只认 `crate::` 前缀，`super::` 与 re-export 能绕过。`invariants.toml` 同样只证明「凭据存在、符号在、门禁挂在 check 上」，不证明守卫不空壳——本轮 id=61–66 六条新登记的可信度靠的是守卫自带的可视自测与负向探针，不是登记表本身。
+
+**可迁移的部分：** 任何「注释 / 文档指向一个具名工件」的写法，都要先问一句：「有没有工具会因为那个工件不存在而变红？」没有，这句话就是负债——它比不写更坏，因为它会让下一个人以为隔离已经存在。同族的正向例子是 `every_classified_code_is_in_the_registry_and_vice_versa`：它把「登记了」和「能产生」做成双向对账，所以本轮那处死码不是被人看出来的，是机器逗出来的。
+
+## 2026-12-14 凭据脱敏清单是整键相等匹配，新通道不补键名就等于没脱敏：`refresh_token` / `client_secret`
+
+**现象：** 接 YouTube OAuth 时检查 `src/http_client.rs::SECRET_QUERY_KEYS`，发现表里只有 `accesstoken`（短效、5 分钟自愈），而 Google 长期有效的 `refresh_token` 与 `client_secret` 都不在列。也就是说：只要某个 URL 里带上它们（拼错、日志、`--json` 输出、用户复制贴进 issue），密钥会原样出现在那行文字里。更坑的是这张表的匹配是**整键相等，不是子串**，所以已有的 `secret` 盖不住 `client_secret`、`token` 盖不住 `refresh_token`——看上去表里「已经有 secret 了」，实际一个字符都没抹。
+
+**根因：** 清单是 2026-12-13 那轮按**当时已存在的凭据种类**枚举出来的（前 15 个采自 Agent-Reach，`csrf` / `auth` 是本仓自己补的），它的正确性完全依赖「有人开新通道时记得回来补一行」，而**没有任何测试会因为漏补而红**。整键相等是**刻意**的（避免 `?refresh_rate=5` 这类正常参数被误伤），代价就是把「近义键名」的覆盖责任从匹配规则转给了人——这个取舍是对的，但它必须配套一条「新增凭据即新增键名」的纪律，否则它是一个只包已知形状的清单。
+
+**修复：** ① 清单补 `refreshtoken` / `clientsecret`，并在常量上方写清「匹配是整键相等不是子串」与为什么。② 新测试 `long_lived_credentials_are_scrubbed_too` 用**一对正反钉**：`?refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `?refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，而那会把 `?refresh_rate=5` 抹成星号。③ YouTube 侧三条泄露路径各自钉住：`refresh_puts_the_credentials_in_the_body_never_the_url`（请求行必须是 `POST /token` 且行内无令牌值）、`debug_never_prints_the_secret_fields` + `a_short_client_id_is_fully_masked`（`Debug` 与 `redacted()` 遮值，client_id 只露前 8 位辨认项目）、`saved_token_file_round_trips_at_mode_600`（`~/.config/moonpub/youtube-oauth.json` 必须 0600）；错误体预览走 `the_failure_body_is_scrubbed`。
+
+**防复发：** 把「新增一个平台的凭据」当成一次**清单变更**而不是一次局部改动：新通道的第一件事是回答「它的密钥键名在不在 `SECRET_QUERY_KEYS` 里」，并把答案写进该通道的不变量条目（本轮登记在 `invariants.toml` id=64，`docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的 youtube 小节也逐条点名）。新增正钉必须配反钉；平台相关的断言（0600）只包那**一条**而不是整个守卫——`#[cfg(unix)]` 挂在 `fn` 上方会被 `check-invariants` 判成「永不运行」。
+
+**证据：** `src/http_client.rs` 的 `SECRET_QUERY_KEYS` 与 `long_lived_credentials_are_scrubbed_too`；`src/youtube/auth.rs` 与 `src/youtube/api.rs` 的对应断言；`just fast` 全绿（含 66 条不变量对齐）。本轮**没有**用真实 Google 凭据跑过任何请求，全部断言在本地 mock 与构造文本上完成。
+
+**边界：** 清单仍需人工补——没有任何机器判据能说「这张表已经盖住了全部会碰到的凭据」；反钉只能防「放宽成子串」，防不了「出现了一个全新键名」。Windows 上令牌文件权限继承 ACL、靠路径在用户目录内，本轮未测。
+
+**可迁移的部分：** 任何「已知坏样本清单」（脱敏键名、敏感词、被拒的扩展名、风控域名）都有一份隐含假设：世界不会长出新形状。清单必须与「新增一类输入」这个动作绑在同一个检查点里，否则它只在历史上成立。同族的前车是本文 2026-12-14「新增错误码必须同时补一条能产生它的失败样本」那条——同样是「登记动作」与「事实来源」分头生长。
+
+## 2026-12-15 手工 check 全绿而 `taplo-format` 钩子连红两次：pre-commit 跑的是**暂存内容**，不是工作区内容
+
+**现象：** 合并 `origin/main` 后 8 处冲突全部解完并 `git add`，`git diff --name-only --diff-filter=U` 为空、`git grep` 零冲突标记，`taplo fmt --option reorder_keys=true --check invariants.toml` 在工作区手工跑 `rc=0`。但 `git commit` 连续两次被 `taplo-format` 拦下，报 `the file is not properly formatted path=".../invariants.toml"`。更迷惑的是同一条命令换两种文件顺序手工跑都是绿的，钩子里那份文件列表却把 `invariants.toml` 排在前面——一开始我把怀疑放在「多文件一起 check 会互相污染」和「基线本来就不合规」上，两条都是错的（`git show HEAD:invariants.toml` 与 `git show origin/main:invariants.toml` 单独 check 都 `rc=0`）。
+
+**根因：** 三条独立事实叠在一起。① 编辑工具给 TOML 追加块时顺手把**全文**多行数组的元素缩进从仓库口径的 2 空格重排成 4 空格——`git diff --stat invariants.toml` 报 `119 insertions / 119 deletions`，而本轮语义改动只有抬号那几行；② 那份 4 空格的树被 `git add` 进了暂存区，此后工作区又被 taplo 写模式规范化回 2 空格，**但没有重新 `git add`**，于是暂存区与工作区对同一个文件持有两种内容；③ pre-commit 默认 `stash: true`，跑钩子前先把**未暂存**改动 stash 走（失败日志末尾那行 `[INFO] Restored changes from ~/.cache/pre-commit/patch1797301175-73723.` 就是它做过替换的直接证据），所以钩子看到的是暂存区那份 4 空格版本。两边都没算错：我 check 的是工作区，钩子 check 的是暂存区。
+
+**修复：** 先证明两者只差空白再动暂存区：`diff <(git show :invariants.toml | sed 's/^[[:space:]]*//') <(sed 's/^[[:space:]]*//' invariants.toml)` 零输出（去前导空格后逐行相同，119 对 119 全是缩进），确认没有「工作区顺手改了语义」的风险后 `git add invariants.toml`，第三次提交全钩子通过（`46b85d1`）。不手工 sed 缩进（判据本身就是 formatter），也不用 `--no-verify` 换绿灯。
+
+**防复发：** ① 解完受格式门禁约束的文件冲突后，收尾顺序固定为「写模式格式化 → `git add` → `git diff --name-only` 必须为空 → 才 commit」，那条空输出就是「工作区 == 暂存区」的证明，比任何一次 `--check` 都便宜。② 只要出现「我手工验过是绿的、钩子却红」，第一动作是比对**暂存内容与工作区内容**（`git diff --name-only`、`git show :<file>`），而不是先怀疑基线或工具串扰——`[INFO] Restored changes from ...patch...` 这行日志出现，就等于宣告钩子看的不是你现在改的那棵树。③ 这条不限于 taplo：pre-commit stash 的是未暂存改动，所以 `cargo fmt --all` / `cargo clippy` 这类全仓库钩子同样在暂存内容的树上跑。
+
+**证据：** 两次失败的钩子输出（`ERROR taplo:format_files: the file is not properly formatted`，文件列表 `total=2`）；`git diff --stat invariants.toml` = `119 insertions(+), 119 deletions(-)`；去空白逐行 diff 零命中；`git show HEAD:invariants.toml` 与 `git show origin/main:invariants.toml` 单独 `taplo --check` 均 `rc=0`；提交 `46b85d1` 的钩子记录里 `taplo-format.....Passed`。
+
+**边界：** 它只证明「钩子与手工验的不是同一份内容」这一类失败可这样定位；证明不了工作区那份一定是更好的那份（本例恰好是，因为 2 空格是 `.editorconfig` 与既有提交的口径）。反向情形同样存在：若未暂存的改动才是坏的，钩子会给你绿的假象——所以顺序里那条 `git diff --name-only` 为空才是关键，不是 taplo 绿。
+
+**可迁移的部分：** 任何「有两份内容状态」的工具链（pre-commit、`git stash` 后跑的检查、lint 的 `--fix` 与被提交内容、格式化写模式与 `--check`）都要先问一句：「它读的是哪棵树？」。同族的前车是本文 2026-12-13 那批「所有 nextest 数字都是混合工作区树的数字，不是某棵提交树的证据」——同一件事的另一个方向：数字绿不绿，取决于量的是哪个状态，而不是量具准不准。
 
 ## 相关记录
 

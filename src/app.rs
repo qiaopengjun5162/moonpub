@@ -39,6 +39,7 @@ use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
 use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
+use crate::youtube::run_youtube;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -710,6 +711,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             run_wiki(command, &repo_root)
         }
         Command::Bili(command) => run_bili(command),
+        Command::Youtube(command) => run_youtube(command),
         Command::PhotoArticle {
             srcs,
             out,

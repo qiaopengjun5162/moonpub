@@ -222,6 +222,37 @@ pub enum AppError {
         "cannot build the cover gallery: {reason}\n  the sheet is rendered by a local Chrome/Chromium screenshot; `moonpub cover <article.md> --style <name>` still works on its own"
     )]
     CoverGalleryFailed { reason: String },
+
+    /// YouTube 的 OAuth 凭据不完整。
+    ///
+    /// 必须把「缺的是哪几个键」和「下一步做哪一件事」一起交出去：`videos.insert`
+    /// 不接受 API key，三个键少一个都到不了平台；而缺 id/secret 时让人去跑
+    /// `moonpub youtube auth` 是死循环（那条命令正是需要这两个值才能起授权页）。
+    #[error(
+        "YouTube OAuth is not configured: missing {}\n  {hint}",
+        .missing.join(", ")
+    )]
+    YoutubeCredentials {
+        missing: Vec<&'static str>,
+        hint: String,
+    },
+
+    /// `moonpub youtube auth` 的授权回路本身没走通（端口没监听、等不到回调、state 不符）。
+    ///
+    /// 不复用 `AutomationFailed`：那条的 `next_step` 是 `moonpub wechat-health`，照做等于
+    /// 让人去查一个完全无关的通道（与 `BiliApi` 不并入 `PushFailed` 同一条理由）。
+    #[error("YouTube authorization flow failed: {message}")]
+    YoutubeAuth { message: String },
+
+    /// YouTube Data API / OAuth 端点返回了非 2xx，或 2xx 但缺必需字段。
+    ///
+    /// `status` 保留原始 HTTP 码：它是 Google 侧唯一的分类依据（401 凭据失效、
+    /// 403 quotaExceeded、400 参数非法……），丢了就只能靠猜。
+    #[error(
+        "YouTube API failed (HTTP {status}): {message}{hint}",
+        hint = youtube_hint(*status, message.as_str())
+    )]
+    YoutubeApi { status: u16, message: String },
 }
 
 /// `push` 之前的整条链（`init` / `new` / `render` / `preview`）都不碰微信后台，
@@ -261,6 +292,28 @@ fn bili_hint(code: i64, voucher: bool) -> String {
         -412 => "\n  request blocked (rate limit / risk control): slow down, and stop retrying in a loop".to_owned(),
         -403 => "\n  no permission for this endpoint with the current account".to_owned(),
         -400 => "\n  bad request: a required parameter is missing or malformed".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// YouTube / Google OAuth 的常见错误码对应处置。
+///
+/// 只看 `status` 不够：401 既可能是「refresh token 被吊销」也可能是「access token 拼错了
+/// 请求头」，而 Google 把区分信息放在 body 的 `error` 里，所以 `message` 已经带上了那个
+/// 短码。这里只补「人下一步该做什么」，不猜成因。
+fn youtube_hint(status: u16, message: &str) -> String {
+    if message.contains("invalid_grant") {
+        return "\n  the refresh token is expired, revoked, or was issued to a different OAuth client\n  re-run `moonpub youtube auth` to mint a new one; if you rotated the client secret, re-enter YOUTUBE_CLIENT_SECRET too".to_owned();
+    }
+    if message.contains("accessNotConfigured") {
+        return "\n  the YouTube Data API v3 is not enabled for this Google Cloud project\n  enable it in Google Cloud Console > APIs & Services, then retry".to_owned();
+    }
+    if message.contains("quotaExceeded") {
+        return "\n  daily upload quota exhausted: uploads get their own quota bucket (100/day by default)\n  do not retry in a loop — it burns the bucket further; wait for the reset (Pacific midnight) or raise the quota in Console".to_owned();
+    }
+    match status {
+        401 => "\n  the access token was rejected: check the OAuth consent screen publishing status (an unverified app's tokens expire in 7 days)".to_owned(),
+        403 => "\n  forbidden: the consenting Google account may not upload to this project, or the scope requested is missing".to_owned(),
         _ => String::new(),
     }
 }

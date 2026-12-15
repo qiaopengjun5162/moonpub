@@ -91,8 +91,6 @@ fn outbound_http_only_goes_through_the_shared_factory() {
 }
 
 /// 发起请求的那一行：只有这些形状会产生带 URL 的 `ureq::Error`。
-///
-/// 不收裸 `.send(`（`mpsc::Sender::send` / `tx.send(scan(..))` 都是它）。
 const REQUEST_CALLS: &[&str] = &[
     ".call()",
     ".send_string(",
@@ -100,6 +98,40 @@ const REQUEST_CALLS: &[&str] = &[
     ".send_bytes(",
     ".send_form(",
 ];
+
+/// 需要看上下文才算数的请求形状：裸 `.send(` 同时是 ureq 的通用发送和
+/// `mpsc::Sender::send`（`media_meta.rs` 与 `http_client.rs` 里的 `tx.send(..)` 就是后者），
+/// 直接收进 `REQUEST_CALLS` 会让通道发送也被要求「10 行内出现 error_text」，
+/// 那只会逼人给守卫让路。ureq 的 `Request::send` 只存在于以 HTTP 方法开头的
+/// 链式调用里，所以往上看几行找链头就能区分。
+///
+/// 不这么做的代价是真实的：`youtube/api.rs` 的 resumable 上传就是 `.send(&mut file)`，
+/// 不收它等于「视频上传那一行的凭据泄露」没人管——而它恰恰是整条链里 URL 最长的一处。
+const CONTEXT_REQUEST_CALLS: &[&str] = &[".send("];
+
+/// 往回找链头时算作「这是一次 HTTP 请求」的形状。
+const CHAIN_OPENERS: &[&str] = &[
+    ".get(",
+    ".post(",
+    ".put(",
+    ".patch(",
+    ".delete(",
+    ".head(",
+    "agent_for",
+    "http_client::",
+];
+
+/// 往回看这么多行找链头。rustfmt 会把长链拆行，但 `agent.put(url)?` 到
+/// `.send(reader)` 之间一般不会超过三行，留一点余量。
+const CHAIN_WINDOW: usize = 6;
+
+/// 这一行的 `.send(` 是不是 ureq 的发送。
+fn is_http_send(lines: &[&str], index: usize) -> bool {
+    let start = index.saturating_sub(CHAIN_WINDOW);
+    lines[start..index]
+        .iter()
+        .any(|earlier| CHAIN_OPENERS.iter().any(|opener| earlier.contains(opener)))
+}
 
 /// 请求行往后看这么多行，必须出现一个安全出口。
 const ERROR_WINDOW: usize = 10;
@@ -128,7 +160,19 @@ fn unscrubbed_error_sites(sources: &[(PathBuf, String)]) -> Vec<String> {
         }
         let lines: Vec<&str> = text.lines().collect();
         for (index, line) in lines.iter().enumerate() {
-            let Some(pattern) = REQUEST_CALLS.iter().find(|p| line.contains(*p)) else {
+            let pattern = if REQUEST_CALLS.iter().any(|p| line.contains(*p)) {
+                REQUEST_CALLS.iter().find(|p| line.contains(*p)).copied()
+            } else if CONTEXT_REQUEST_CALLS.iter().any(|p| line.contains(*p))
+                && is_http_send(&lines, index)
+            {
+                CONTEXT_REQUEST_CALLS
+                    .iter()
+                    .find(|p| line.contains(*p))
+                    .copied()
+            } else {
+                None
+            };
+            let Some(pattern) = pattern else {
                 continue;
             };
             let end = (index + ERROR_WINDOW).min(lines.len());
@@ -167,8 +211,20 @@ fn the_error_scanner_catches_an_unscrubbed_call_site() {
     let sites = sources
         .iter()
         .filter(|(path, _)| !path.to_string_lossy().ends_with(FACTORY))
-        .flat_map(|(_, text)| text.lines())
-        .filter(|line| REQUEST_CALLS.iter().any(|p| line.contains(p)))
+        .flat_map(|(_, text)| {
+            let lines: Vec<&str> = text.lines().collect();
+            (0..lines.len()).filter_map(move |index| {
+                let line = lines[index];
+                if REQUEST_CALLS.iter().any(|p| line.contains(*p))
+                    || (CONTEXT_REQUEST_CALLS.iter().any(|p| line.contains(*p))
+                        && is_http_send(&lines, index))
+                {
+                    Some(())
+                } else {
+                    None
+                }
+            })
+        })
         .count();
     assert!(
         sites >= 15,
@@ -193,6 +249,42 @@ fn the_error_scanner_catches_an_unscrubbed_call_site() {
     assert!(
         unscrubbed_error_sites(&safe).is_empty(),
         "接了 error_text 的调用点被误报成违规"
+    );
+
+    // `.send(` 靠上下文区分，两个方向都要钉：它必须能抓到 HTTP 链式发送（否则
+    // youtube 的上传行就是守卫盲区），也必须对通道发送保持静音（否则守卫只会
+    // 逼人把 `tx.send` 改名来绕它）。
+    let unscrubbed_send = vec![(
+        PathBuf::from("src/not_a_real_module.rs"),
+        "fn f() {\n    let agent = http_client::agent_for(url)?;\n    let _ = agent.put(upload_url)\n        .send(&mut file)\n        .map_err(|e| AppError::X(format!(\"boom: {e}\")))?;\n}"
+            .to_owned(),
+    )];
+    assert!(
+        unscrubbed_error_sites(&unscrubbed_send)
+            .iter()
+            .any(|violation| violation.contains(".send(")),
+        "违规检测对 ureq 的 .send(reader) 毫无反应：上传那一行没人守"
+    );
+
+    let channel_send = vec![(
+        PathBuf::from("src/not_a_real_module.rs"),
+        "fn f() {\n    let (tx, rx) = mpsc::channel();\n    for item in items {\n        let _ = tx.send(scan(item));\n    }\n    drop(rx);\n}"
+            .to_owned(),
+    )];
+    assert!(
+        unscrubbed_error_sites(&channel_send).is_empty(),
+        "mpsc 的 tx.send(..) 被误报成 HTTP 调用点：{}",
+        unscrubbed_error_sites(&channel_send).join(" / ")
+    );
+
+    let scrubbed_send = vec![(
+        PathBuf::from("src/not_a_real_module.rs"),
+        "fn f() {\n    let agent = http_client::agent_for(url)?;\n    let _ = agent.put(upload_url)\n        .send(&mut file)\n        .map_err(|e| X(error_text(&e)))?;\n}"
+            .to_owned(),
+    )];
+    assert!(
+        unscrubbed_error_sites(&scrubbed_send).is_empty(),
+        "接了 error_text 的 .send(reader) 被误报成违规"
     );
 }
 

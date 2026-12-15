@@ -692,6 +692,25 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "youtube",
+        group: Group::Publish,
+        usage: "youtube <status|auth|upload> ...",
+        summary: "Publish a video: official API when credentialed, browser fallback otherwise",
+        notes: &[
+            "youtube status — prints which OAuth pieces are present and which lane --via auto would pick; it makes no network request at all and never prints a credential value",
+            "youtube auth — opens the Google consent page against a localhost callback and saves the refresh token to ~/.config/moonpub/youtube-oauth.json (mode 600); it needs YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET first, so a missing client pair points at Cloud Console instead of at this command",
+            "youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] — DRY RUN by default; --execute really uploads",
+            "Lane choice: with all three OAuth pieces present the upload goes through the official YouTube Data API v3 (videos.insert resumable upload, then a videos.list readback of status.uploadStatus); without them it falls back to the Studio upload page on a dedicated Chrome profile (~/.config/moonpub/youtube-chrome-profile, separate from the WeChat, Xiaohongshu and bilibili profiles).",
+            "--via api refuses instead of falling back, and --via browser never uses the API even when credentials exist: the two lanes have different risk shapes, so switching one into the other silently is not an option.",
+            "--privacy defaults to private: a mistyped flag must not put a video on a public channel page. --title omitted falls back to the file stem, and the preview prints the title it settled on.",
+            "--kids accepts only yes or no, and omitting it writes no madeForKids field at all: whether a video is made for children is a COPPA judgement, not something a CLI should guess from a default.",
+            "The browser lane never presses Publish for --privacy public, even with --execute: it uploads and fills the fields, then stops before the button, because publishing is irreversible and the Studio page structure has not been measured on a real account.",
+            "The browser lane keeps the window open whenever publication cannot be confirmed (including on error): dropping the browser would abort an in-flight upload, and a re-run would then create a duplicate video.",
+            "Two platform facts constrain retrying: an unverified (testing-status) OAuth app loses its grants after 7 days, and videos.insert has its own daily call bucket separate from the shared per-project quota. A quotaExceeded reply must therefore never be retried in a loop — retrying cannot raise the cap, it only spends the day's allowance faster. Current numbers: docs/COMMANDS.md, section youtube.",
+            "MOONPUB_YOUTUBE_WAIT_SECS raises the browser lane's wait for the file input and for the post-publish video id (default 180); MOONPUB_YOUTUBE_CDP_TIMEOUT_MS caps a single CDP call (default 15000), because a crashed page makes CDP calls never return.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-keywords",
         group: Group::Import,
         usage: "xhs-keywords <seed> [--depth 1|2] [--headless]",
@@ -1187,12 +1206,13 @@ mod tests {
         // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
         // (2026-12-14) to 87, `channels-publish` (2026-12-14) to 88,
         // `douyin-package` (2026-12-14) to 89, `douyin-publish`
-        // (2026-12-14) to 90, and `wechat-image` (2026-12-14) to 91 —
+        // (2026-12-14) to 90, `wechat-image` (2026-12-14) to 91, and
+        // `youtube` (2026-12-14) to 92 —
         // eleven lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 91, "overview grew to {lines} lines");
+        assert!(lines <= 92, "overview grew to {lines} lines");
     }
 
     #[test]

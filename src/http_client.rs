@@ -136,8 +136,16 @@ pub(crate) fn error_text(error: &ureq::Error) -> String {
 /// `_URL_QUERY_SECRET_RE`；`csrf` 与 `auth` 是 moonpub 自己的凭据——B 站投稿 URL 带
 /// `csrf=<bili_jct>`、upos 带 `auth`，`src/bili/client.rs` 的 `redact` 注释早就点名过
 /// 它们，通用清单里没有就得自己补。
+///
+/// `refreshtoken` / `clientsecret` 同理，是加 YouTube OAuth 通道时补的：清单里原本只有
+/// `accesstoken`（短效、5 分钟自愈），而 Google 那条长期有效的刷新令牌与客户端密钥的键名
+/// 归一化后是 `refreshtoken` / `clientsecret`——**匹配是整键相等，不是子串**，所以
+/// `secret` 覆盖不到 `client_secret`。这两值泄露的后果与 `access_token` 不是一个量级。
 const SECRET_QUERY_KEYS: &[&str] = &[
     "accesstoken",
+    // 长期有效的凭据，与 accesstoken 不是一回事，见上。
+    "refreshtoken",
+    "clientsecret",
     "authtoken",
     "token",
     "bearer",
@@ -744,6 +752,25 @@ mod tests {
         assert_eq!(
             scrub_url_credentials("https://h/p?Access-Token=a&API_KEY=b&SessionID=c#token=d"),
             "https://h/p?Access-Token=***&API_KEY=***&SessionID=***#token=***"
+        );
+    }
+
+    /// 长期有效的凭据必须与短效的一起被抹掉。
+    ///
+    /// 这条同时钉住「匹配是整键相等，不是子串」：若有人以为 `secret` 能覆盖
+    /// `client_secret` 而删掉后者，下面两句会红——一句正钉、一句反钉，缺任何一句
+    /// 都可以被「把匹配改成 contains」糊过去。
+    #[test]
+    fn long_lived_credentials_are_scrubbed_too() {
+        assert_eq!(
+            scrub_url_credentials(
+                "https://oauth2.googleapis.com/token?refresh_token=1//a-b&client_secret=GOCSPX-c"
+            ),
+            "https://oauth2.googleapis.com/token?refresh_token=***&client_secret=***"
+        );
+        assert_eq!(
+            scrub_url_credentials("https://h/p?refresh=1&secretless=1"),
+            "https://h/p?refresh=1&secretless=1"
         );
     }
 

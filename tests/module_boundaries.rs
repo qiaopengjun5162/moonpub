@@ -196,6 +196,31 @@ const RULES: &[Rule] = &[
         ],
         why: "B 站是独立平台适配层：登录态、wbi 签名和端点只该认识 http_client / error / media_meta / 自己的子模块；一旦它看见微信或小红书的发布链，两条互不相干的链路就会一起漂",
     },
+    // 2026-12-14 新增：youtube 的模块头（`src/youtube/browser.rs`）公开承诺「与微信/小红书/B 站
+    // 的浏览器通道隔离」，那句承诺只有挂在这里才是约束，写在注释里只是意图。两条车道各自
+    // 踩过坑才定下 profile 目录与 CDP 超时，共享依赖会让它们跟着别的平台一起漂。
+    Rule {
+        module: "youtube",
+        forbidden: &[
+            "app",
+            "cdp",
+            "cover",
+            "markdown",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "wechat",
+            "xhs",
+            "xhs_ledger",
+            "xhs_package",
+            "bili",
+        ],
+        why: "YouTube 是独立平台适配层：OAuth、resumable 上传和 Studio 页面只该认识 http_client / error / receipt 与 cli::flag_value（`cli` 不禁，因为 bili::cli 与 radar::cli 同样依赖它）。禁 `cdp` 是因为那是微信的浏览器通道——profile 目录和 CDP 超时各自是被真机坑逼出来的判据，共一条依赖就等于共一份漂移",
+    },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
@@ -484,6 +509,8 @@ fn the_scanner_actually_sees_dependencies() {
         "protocol->theme",
         "bili->http_client",
         "bili->media_meta",
+        "youtube->http_client",
+        "youtube->receipt",
         "xhs_package->image_frame",
     ] {
         assert!(
