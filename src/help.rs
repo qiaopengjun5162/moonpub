@@ -472,12 +472,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "channels-publish",
         group: Group::Publish,
-        usage: "channels-publish --probe [--headed] [--temporary-profile]",
-        summary: "Read-only WeChat Channels publish-page DOM probe; fills/clicks/publishes nothing",
+        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--json]",
+        summary: "WeChat Channels: read-only publish-page probe, or derive an offline plan from a compliance package",
         notes: &[
-            "STEP 1 of the channels publish workflow: scans the post/create page for real upload/title/description/cover/button selectors.",
+            "STEP 1 --probe: scans the post/create page for real upload/title/description/cover/button selectors.",
             "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
-            "--probe only; auto-fill and publish are NOT implemented. Run --headed once to scan the QR, then rerun.",
+            "STEP 2 <package-dir>: derives an offline publish plan (gate + neutral receipt) from a channels-package/channels-image-post bundle; opens no browser.",
+            "Both modes fill/click/publish nothing. Auto-fill and publish are still NOT implemented.",
             "Video accounts have no public write API; any auto-publish breaches Terms 4.3 and risks the whole WeChat account.",
         ],
     },

@@ -755,7 +755,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub login` | One-time WeChat backend login by QR scan |
 | `moonpub wechat-health` | Check whether the saved browser session is reusable |
 | `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
-| `moonpub channels-publish` | Read-only DOM probe of the Channels post/create page: reports upload/title/description/cover/button selectors (`--probe` only; fills/clicks/publishes nothing) |
+| `moonpub channels-publish` | Channels: `--probe` read-only post/create DOM probe, or `<package-dir>` offline publish plan from a compliance package (neither fills, clicks nor publishes) |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
