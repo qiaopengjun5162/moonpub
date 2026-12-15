@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 1036
-why = "历史债，历次涨红均非形态写坏：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）→ 1036（#401 抖音图文包 DouyinPackage 36 行 + 自动填表 DouyinPublish 26 行两条分发 arm，非重复、与 run 现有内联分发同形态）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 1044
+why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划分发 arm）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
