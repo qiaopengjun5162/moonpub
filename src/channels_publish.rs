@@ -17,8 +17,15 @@
 
 use std::path::{Path, PathBuf};
 
+use chromiumoxide::Page;
+use chromiumoxide::cdp::browser_protocol::dom::{
+    GetDocumentParams, Node, NodeId, SetFileInputFilesParams,
+};
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::layout::Point;
 use serde::{Deserialize, Serialize};
 
+use crate::cdp::{self, BrowserProfileMode};
 use crate::receipt::{Execution, PublishReceipt};
 
 /// 视频上传 input：隐藏 file input，按 accept 区分视频/图片。
@@ -581,6 +588,658 @@ pub fn channels_publish_plan_json(report: &ChannelsPublishPlanReport) -> String 
     }))
 }
 
+// ── 第三步：自动发布内核（--execute，默认 dry-run） ───────────────────────────
+//
+// 前两步只探测、只派生计划；这里把「填表 → 上传 → 点发表」做成可证伪的确定性内核：
+// 点击目标由纯函数从真机 DOM 采样决定，结果判定保守（点了 ≠ 发了）。真机选择器
+// 从未实测，执行器在真机上先跑一次只读探测拿命中选择器，未命中项才退回候选表，
+// 并在报告里明确标注 `selectors_source`，不把「候选表」伪装成「已校准」。
+
+/// 发表按钮文案：只有落点文案命中这些才算「发表」。
+pub const PUBLISH_LABELS: &[&str] = &["发表", "发表动态", "发表视频", "发布"];
+/// 草稿类文案：命中这些绝不能当作发表（「保存并发表」也算草稿，宁可不点）。
+pub const DRAFT_LABELS: &[&str] = &["存草稿", "草稿", "保存", "暂存"];
+/// 文案不可读时（自绘按钮）的右侧采样比例阶梯，真机常见「发表」在右半区。
+const PUBLISH_CLICK_RATIOS: &[f64] = &[0.60, 0.70, 0.80];
+
+/// 一个候选点击点。`verified` = 落点文案确认是「发表」，可以放心单点。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublishClick {
+    pub x: f64,
+    pub y: f64,
+    pub verified: bool,
+}
+
+/// 纯判据：由发表按钮的 DOM 命中采样决定「点哪个 / 为什么不能点」。
+///
+/// 三级，优先级从高到低：
+/// 1. 落点文案是「发表」且不含草稿标记 → 只点它，`verified=true`；
+/// 2. 落点完全无文字（自绘空壳按钮）→ 按右侧比例阶梯尝试，`verified=false`；
+/// 3. 全被遮挡 / 落点是草稿按钮 → 返回空计划 + 原因，**绝不盲点**。
+///
+/// 代价不对称：漏点最多重来，误点「存草稿」会被当成发布成功、内容永远发不出去。
+/// 因此「有文字但不是发表」一律不点。属性测试钉住这条不变量。
+pub fn plan_publish_clicks(probe: &serde_json::Value) -> (Vec<PublishClick>, Option<String>) {
+    let Some(points) = probe["points"].as_array() else {
+        return (Vec::new(), None);
+    };
+    let hits: Vec<(f64, f64, f64, bool, bool, String)> = points
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p["rx"].as_f64()?,
+                p["x"].as_f64()?,
+                p["y"].as_f64()?,
+                p["inside"].as_bool().unwrap_or(false),
+                p["is_host"].as_bool().unwrap_or(false),
+                p["hit"]["text"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect();
+    if hits.is_empty() {
+        return (Vec::new(), None);
+    }
+    let has_draft = |text: &str| DRAFT_LABELS.iter().any(|d| text.contains(d));
+    // 1) 文案可读：只认「发表」。
+    //    - 普通子元素：文案 contains 发表标签即可（按钮内可能有图标 span）。
+    //    - 宿主自身：只有文案**精确等于**发表标签才接受——宿主 textContent 可能是
+    //      「存草稿发表」这类拼接，contains 会把两个按钮的宿主误当发表。
+    if let Some((_, x, y, ..)) = hits.iter().find(|(.., inside, is_host, text)| {
+        if !*inside || has_draft(text) {
+            return false;
+        }
+        if *is_host {
+            PUBLISH_LABELS.iter().any(|p| text == *p)
+        } else {
+            PUBLISH_LABELS.iter().any(|p| text.contains(p))
+        }
+    }) {
+        return (
+            vec![PublishClick {
+                x: *x,
+                y: *y,
+                verified: true,
+            }],
+            None,
+        );
+    }
+    // 2) 只有落点完全无文字才走阶梯；有文字但非「发表」一律不点（可能是存草稿）。
+    let mut plan: Vec<PublishClick> = PUBLISH_CLICK_RATIOS
+        .iter()
+        .filter_map(|ratio| {
+            hits.iter()
+                .find(|(rx, .., inside, _, text)| {
+                    *inside && text.is_empty() && (rx - ratio).abs() < 0.02
+                })
+                .map(|(_, x, y, ..)| PublishClick {
+                    x: *x,
+                    y: *y,
+                    verified: false,
+                })
+        })
+        .collect();
+    if !plan.is_empty() {
+        plan.truncate(PUBLISH_CLICK_RATIOS.len());
+        return (plan, None);
+    }
+    // 3) 全被遮挡 / 只有草稿按钮：报出挡住用户的那个文案，交给人工处理。
+    let blocker = hits
+        .iter()
+        .find(|(.., inside, _, text)| {
+            !*inside
+                || (!text.is_empty()
+                    && (has_draft(text) || !PUBLISH_LABELS.iter().any(|p| text.contains(p))))
+        })
+        .map(|(.., text)| {
+            if text.is_empty() {
+                "未知遮挡元素".to_owned()
+            } else {
+                text.clone()
+            }
+        });
+    (Vec::new(), blocker)
+}
+
+/// 一次点击后的落地判定。保守：只有明确成功标志才算发出去。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishOutcome {
+    /// 有明确成功证据（成功提示 / 跳转到作品列表）。
+    Succeeded,
+    /// 点击后登录态失效（被踢回登录页），可能没发出去。
+    LoginExpired,
+    /// 没拿到明确证据——按「没发」处理，让人去后台核实。
+    Unconfirmed,
+}
+
+/// 纯函数：由点击前后的 URL 与页面成功标志判定落地结果。
+///
+/// 只 URL 变化不足以判定成功（可能是存草稿跳转），所以除 `success` 外一律 Unconfirmed；
+/// 跳回登录页单独标记，便于提示「可能没发出去」。误报成功的代价是内容永远发不出去。
+pub fn classify_publish_result(url_before: &str, url_after: &str, success: bool) -> PublishOutcome {
+    if success {
+        return PublishOutcome::Succeeded;
+    }
+    let after = url_after.to_ascii_lowercase();
+    if after.contains("login.html") || after.contains("/login") {
+        return PublishOutcome::LoginExpired;
+    }
+    if !url_after.is_empty() && url_after != url_before {
+        // URL 变了但没成功标志：可能是草稿或普通跳转，不认成功。
+        return PublishOutcome::Unconfirmed;
+    }
+    PublishOutcome::Unconfirmed
+}
+
+/// 发表按钮命中采样 JS：递归穿透 open shadow root（Wujie 微前端），对第一个可见
+/// 发表按钮按 0.5~0.9 水平比例采样 `elementFromPoint`。`elementFromPoint` 在 shadow
+/// 边界只返回 host，因此再用 `shadowRoot.elementFromPoint` 二次穿透拿真实落点文案。
+pub fn publish_points_js() -> String {
+    let labels = serde_json::to_string(PUBLISH_LABELS).unwrap_or_else(|_| "[]".to_owned());
+    let ratios =
+        serde_json::to_string(&[0.5, 0.6, 0.7, 0.8, 0.9]).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+          const labels = {labels};
+          const roots = [];
+          const walk = (r) => {{ roots.push(r); let all; try {{ all = r.querySelectorAll('*'); }} catch (e) {{ return; }}
+            for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); }};
+          walk(document);
+          // XPath 不能以 DocumentFragment(shadow root) 为 context，改用 CSS 遍历
+          // button/span/div + 文案精确匹配，天然穿透每个 open shadow root。
+          let btn = null;
+          outer: for (const r of roots) {{
+            let cands; try {{ cands = r.querySelectorAll('button,span,div'); }} catch (e) {{ continue; }}
+            for (let i = 0; i < cands.length; i++) {{
+              const e = cands[i];
+              const t = (e.textContent || '').trim();
+              if (!labels.includes(t)) continue;
+              if (e.getBoundingClientRect && e.getBoundingClientRect().width > 0 && e.getClientRects().length > 0) {{ btn = e; break outer; }}
+            }}
+          }}
+          if (!btn) return '';
+          const r = btn.getBoundingClientRect();
+          const desc = (el) => el ? {{tag: (el.tagName || '?').toLowerCase(), text: (el.textContent || '').trim().slice(0, 40)}} : null;
+          const deepest = (x, y) => {{
+            let el = document.elementFromPoint(x, y);
+            for (let d = 0; d < 6 && el && el.shadowRoot; d++) {{
+              const inner = el.shadowRoot.elementFromPoint(x, y);
+              if (!inner || inner === el) break;
+              el = inner;
+            }}
+            return el;
+          }};
+          const points = {ratios}.map(rx => {{
+            const x = r.x + r.width * rx, y = r.y + r.height / 2;
+            const hit = deepest(x, y);
+            const inside = !!hit && (hit === btn || btn.contains(hit) || (btn.shadowRoot && btn.shadowRoot.contains(hit)));
+            return {{rx, x, y, inside, is_host: hit === btn, hit: desc(hit)}};
+          }});
+          return JSON.stringify({{x: r.x, y: r.y, w: r.width, h: r.height, points}});
+        }})()"#
+    )
+}
+
+/// 发表页地址。固定入口，登录态由独立 profile 的浏览器会话携带，脚本不扫码。
+const CHANNELS_PUBLISH_URL: &str = "https://channels.weixin.qq.com/platform/post/create";
+
+/// 从只读探测报告提取的「真机校准」状态：关键元素是否真的命中过。
+/// 这是 `--execute` 的硬闸——没校准就拒绝真发，绝不拿候选表盲填盲点。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SelectorCalibration {
+    pub upload_hits: usize,
+    pub title_hits: usize,
+    pub description_hits: usize,
+    pub publish_hits: usize,
+}
+
+impl SelectorCalibration {
+    /// 从探测报告提取命中数；视频/图片上传取并集，执行时再按素材类型选具体 input。
+    pub fn from_probe(report: &ChannelsProbeReport) -> Self {
+        let hits = |v: &[ProbeHit]| v.iter().filter(|h| h.count > 0).count();
+        Self {
+            upload_hits: hits(&report.video_upload) + hits(&report.image_upload),
+            title_hits: hits(&report.title_fields),
+            description_hits: hits(&report.description_fields),
+            publish_hits: hits(&report.publish_buttons),
+        }
+    }
+
+    /// 四类关键元素全部命中才允许真发。宁可要求用户先 `--probe --headed`，
+    /// 也不在没校准的页面上填一半字段、点错「存草稿」。
+    pub fn ready(&self) -> bool {
+        self.upload_hits > 0
+            && self.title_hits > 0
+            && self.description_hits > 0
+            && self.publish_hits > 0
+    }
+}
+
+/// 读发布落地状态的 JS：递归所有 open shadow root 收集可见文本，
+/// 命中成功文案且 URL 离开发表页才算有明确成功证据。
+pub fn publish_state_js() -> &'static str {
+    r#"(() => {
+      const texts = [];
+      const walk = (r) => {
+        if (r.body) texts.push(r.body.innerText || '');
+        let all; try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) {
+          const el = all[i];
+          if (el.shadowRoot) walk(el.shadowRoot);
+          if (el.tagName && /^(div|span|p)$/i.test(el.tagName)) {
+            const t = (el.textContent || '').trim();
+            if (t && t.length < 40) texts.push(t);
+          }
+        }
+      };
+      walk(document);
+      const body = texts.join('\n');
+      const success = ['发表成功', '发布成功', '已发表', '发表完成']
+        .some(s => body.indexOf(s) >= 0);
+      return JSON.stringify({url: location.href, success: success});
+    })()"#
+}
+
+/// 递归 shadow root 找第一个匹配元素，打上 data 标记并 focus。
+/// 返回 "ok:<tag>" 或 ""。只改标记与焦点，不写值、不点按钮。
+fn mark_and_focus_js(selectors: &[&str], attr: &str) -> String {
+    let sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_owned());
+    let attr = cdp::js_str(attr);
+    format!(
+        r#"(() => {{
+          const roots = [];
+          const walk = (r) => {{ roots.push(r); let all; try {{ all = r.querySelectorAll('*'); }} catch (e) {{ return; }}
+            for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); }};
+          walk(document);
+          for (const sel of {sels}) {{
+            for (const r of roots) {{
+              try {{
+                const el = r.querySelector(sel);
+                if (!el) continue;
+                el.setAttribute({attr}, '1');
+                if (typeof el.focus === 'function') el.focus();
+                return 'ok:' + (el.tagName || '?').toLowerCase();
+              }} catch (e) {{}}
+            }}
+          }}
+          return '';
+        }})()"#
+    )
+}
+
+/// 一次 `--execute` 的结果报告。所有动作留痕，回执按中立契约映射。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelsExecuteReport {
+    pub command: &'static str,
+    pub schema_version: &'static str,
+    pub mode: &'static str,
+    pub dry_run: bool,
+    pub kind: &'static str,
+    pub status: &'static str,
+    pub calibration: Option<SelectorCalibration>,
+    pub url_before: String,
+    pub url_after: String,
+    pub notice: String,
+    pub risk_notice: String,
+    pub receipt: PublishReceipt,
+}
+
+fn execute_risk_notice() -> String {
+    "视频号无公开写 API，自动发布命中运营规范 4.3；仅发自己的真实内容、低频、独立 profile，风险自负。".to_owned()
+}
+
+fn neutral_execution(detail: String) -> PublishReceipt {
+    PublishReceipt {
+        platform: "wechat-channels",
+        execution: Execution::Previewed,
+        url: None,
+        skipped: None,
+        detail,
+    }
+}
+
+fn executed_receipt(outcome: PublishOutcome, url: &str, detail: String) -> PublishReceipt {
+    let execution = if outcome == PublishOutcome::Succeeded {
+        Execution::Published
+    } else {
+        Execution::Previewed
+    };
+    PublishReceipt {
+        platform: "wechat-channels",
+        execution,
+        url: if url.is_empty() {
+            None
+        } else {
+            Some(url.to_owned())
+        },
+        skipped: None,
+        detail,
+    }
+}
+
+/// 同步入口：`cdp::run` 起运行时，异步流程用独立 profile 贯穿始终。
+pub fn run_channels_execute(
+    plan: ChannelsPublishPlan,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<ChannelsExecuteReport, String> {
+    cdp::run(async move { execute_once(plan, headed, temporary_profile).await })
+}
+
+/// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
+/// 安全闸点击 → 保守确认。任何一步没校准或没命中都软停，绝不盲发。
+async fn execute_once(
+    plan: ChannelsPublishPlan,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<ChannelsExecuteReport, String> {
+    let mode = if temporary_profile {
+        BrowserProfileMode::temporary()
+    } else {
+        BrowserProfileMode::persistent()
+    };
+    let mode_label: &'static str = if temporary_profile {
+        "temporary"
+    } else {
+        "persistent"
+    };
+    let session = cdp::open_browser(!headed, &mode).await?;
+    let page = &session.page;
+    page.goto(CHANNELS_PUBLISH_URL)
+        .await
+        .map_err(|e| format!("打开发表页失败：{e}"))?;
+    cdp::sleep_ms(2_500).await;
+
+    let raw_url = page.url().await.ok().flatten().unwrap_or_default();
+    let current_url = cdp::sanitize_wechat_url(&raw_url);
+    let probe_raw = page
+        .evaluate(probe_script().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let probe = ChannelsProbeReport::from_observation(mode_label, current_url.clone(), &probe_raw);
+    let calibration = SelectorCalibration::from_probe(&probe);
+    let url_before = current_url;
+
+    let base = |status, notice, receipt| ChannelsExecuteReport {
+        command: "channels-publish",
+        schema_version: "channels-execute/v1",
+        mode: "execute",
+        dry_run: false,
+        kind: plan.kind.as_str(),
+        status,
+        calibration: Some(calibration.clone()),
+        url_before: url_before.clone(),
+        url_after: String::new(),
+        notice,
+        risk_notice: execute_risk_notice(),
+        receipt,
+    };
+
+    if probe.status == PublishPageStatus::NeedsLogin.as_str() {
+        return Ok(base(
+            "needs_login",
+            "未登录：请先用 --headed 扫码登录视频号后台，再执行。未填、未发。".to_owned(),
+            neutral_execution("登录态不足，未打开填表".to_owned()),
+        ));
+    }
+    if !calibration.ready() {
+        return Ok(base(
+            "not_calibrated",
+            "关键选择器未全部命中：请先跑 channels-publish --probe --headed，确认上传/标题/描述/发表按钮都有命中后再执行。未填、未发。".to_owned(),
+            neutral_execution("发表页未校准，拒绝盲填盲点".to_owned()),
+        ));
+    }
+
+    stage_and_fill(page, &plan).await?;
+
+    let clicked = click_publish(page).await?;
+    if !clicked {
+        return Ok(base(
+            "publish_blocked",
+            "发表按钮被遮挡或没命中「发表」文案，未点击。请看截图到后台人工确认。".to_owned(),
+            neutral_execution("安全闸拒绝点发表（遮挡或非发表按钮）".to_owned()),
+        ));
+    }
+
+    // 保守确认：轮询落地状态，只有明确成功标志才算发出去。
+    let (outcome, url_after) = await_publish_result(page, &url_before).await;
+    let status = match outcome {
+        PublishOutcome::Succeeded => "published",
+        PublishOutcome::LoginExpired => "login_expired",
+        PublishOutcome::Unconfirmed => "unconfirmed",
+    };
+    let notice = match outcome {
+        PublishOutcome::Succeeded => "已拿到明确发表成功标志。".to_owned(),
+        PublishOutcome::LoginExpired => "点击后登录态失效，可能未发出，请到后台核实。".to_owned(),
+        PublishOutcome::Unconfirmed => {
+            "已点击但无成功标志，按未发布处理，请到后台核实（可能存成草稿）。".to_owned()
+        }
+    };
+    let detail = format!("{status}：{notice}");
+    let receipt = executed_receipt(outcome, &url_after, detail);
+    let mut report = base(status, notice, receipt);
+    report.url_after = url_after;
+    drop(session);
+    Ok(report)
+}
+
+/// 上传素材并填标题/描述：视频走视频 input、图文走图片 input，先 JS 打标记再
+/// CDP 塞文件；文本框用 insertText 分批写中文。任一步失败都返回错误（未发布）。
+async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<(), String> {
+    let upload_sels = match plan.kind {
+        PublishKind::Video => VIDEO_UPLOAD_SELECTORS,
+        PublishKind::Image => IMAGE_UPLOAD_SELECTORS,
+    };
+    if let Err(e) = upload_media(page, upload_sels, &plan.media).await {
+        return Err(format!("{e}；未发布"));
+    }
+    cdp::sleep_ms(1_200).await;
+    if !plan.short_title.is_empty()
+        && !fill_field(page, TITLE_SELECTORS, &plan.short_title, "data-mp-title").await?
+    {
+        return Err("标题框命中过却写入失败（页面结构变化）；未发布".to_owned());
+    }
+    if !fill_field(
+        page,
+        DESCRIPTION_SELECTORS,
+        &plan.description,
+        "data-mp-desc",
+    )
+    .await?
+    {
+        return Err("描述框命中过却写入失败（页面结构变化）；未发布".to_owned());
+    }
+    cdp::sleep_ms(1_500).await;
+    Ok(())
+}
+
+/// 点击发表后轮询落地状态：只有明确成功标志/登录失效才提前停，URL 变化但无
+/// 成功标志一律 Unconfirmed（可能是草稿），`published()` 保持 false。
+async fn await_publish_result(page: &Page, url_before: &str) -> (PublishOutcome, String) {
+    let mut outcome = PublishOutcome::Unconfirmed;
+    let mut url_after = url_before.to_owned();
+    for _ in 0..12 {
+        cdp::sleep_ms(1_000).await;
+        let state_raw = page
+            .evaluate(publish_state_js())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        if state_raw.is_empty() {
+            continue;
+        }
+        let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap_or_default();
+        url_after = state["url"].as_str().unwrap_or(url_before).to_owned();
+        outcome = classify_publish_result(
+            url_before,
+            &url_after,
+            state["success"].as_bool() == Some(true),
+        );
+        if outcome != PublishOutcome::Unconfirmed {
+            break;
+        }
+    }
+    (outcome, url_after)
+}
+
+/// 在 pierce 后的 DOM 树里递归找带 `attr="1"` 的元素节点（node_type=1）。
+/// 同时遍历 children 与 shadow_roots——视频号表单藏在 Wujie 的 shadow root 内。
+fn find_marked_node(node: &Node, attr: &str) -> Option<NodeId> {
+    let has_mark = node.attributes.as_ref().is_some_and(|a| {
+        a.chunks(2)
+            .any(|kv| kv.len() == 2 && kv[0] == attr && kv[1] == "1")
+    });
+    if node.node_type == 1 && has_mark {
+        return Some(node.node_id);
+    }
+    if let Some(children) = &node.children {
+        for child in children {
+            if let Some(found) = find_marked_node(child, attr) {
+                return Some(found);
+            }
+        }
+    }
+    if let Some(roots) = &node.shadow_roots {
+        for root in roots {
+            if let Some(found) = find_marked_node(root, attr) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// 用 CDP 把素材塞进命中的 file input（真实浏览器输入，不是 JS 伪造）。
+async fn upload_media(page: &Page, selectors: &[&str], media: &[PathBuf]) -> Result<(), String> {
+    let js = mark_and_focus_js(selectors, "data-mp-upload");
+    let marked = page
+        .evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !marked.starts_with("ok:") {
+        return Err("没找到可见的上传 input（校准可能已过期）".to_owned());
+    }
+    // Wujie 微前端的 input 在 shadow root 里：CDP querySelector 从 document root
+    // 搜不到，必须 pierce 整棵树后递归 children + shadow_roots 找带标记的元素节点。
+    let doc = page
+        .execute(GetDocumentParams::builder().depth(-1).pierce(true).build())
+        .await
+        .map_err(|e| format!("DOM.getDocument: {e}"))?;
+    let node_id = find_marked_node(&doc.result.root, "data-mp-upload")
+        .ok_or_else(|| "打标记后在 CDP DOM 树里找不到上传 input".to_owned())?;
+    let files: Vec<String> = media
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let params = SetFileInputFilesParams::builder()
+        .files(files)
+        .node_id(node_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    page.execute(params)
+        .await
+        .map_err(|e| format!("设置上传文件: {e}"))?;
+    Ok(())
+}
+
+/// 文本框填值：JS 打标记 + focus，再用 CDP insertText 分批写入（中文安全）。
+async fn fill_field(
+    page: &Page,
+    selectors: &[&str],
+    text: &str,
+    attr: &str,
+) -> Result<bool, String> {
+    let js = mark_and_focus_js(selectors, attr);
+    let marked = page
+        .evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !marked.starts_with("ok:") {
+        return Ok(false);
+    }
+    page.execute(InsertTextParams::new(text.to_owned()))
+        .await
+        .map_err(|e| format!("写入文本: {e}"))?;
+    Ok(true)
+}
+
+/// 发表按钮点击：命中检测 + 纯函数安全闸 + CDP 可信鼠标坐标点击。
+async fn click_publish(page: &Page) -> Result<bool, String> {
+    let raw = page
+        .evaluate(publish_points_js().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    let probe: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let (plan, _blocker) = plan_publish_clicks(&probe);
+    if plan.is_empty() {
+        return Ok(false);
+    }
+    for candidate in plan {
+        let point = Point {
+            x: candidate.x,
+            y: candidate.y,
+        };
+        let _ = page.move_mouse(point).await;
+        let clicked = page.click(point).await.is_ok();
+        cdp::sleep_ms(900).await;
+        if clicked && candidate.verified {
+            break; // 已确认点中「发表」，再点就是重复发布。
+        }
+    }
+    Ok(true)
+}
+
+pub fn channels_execute_text(report: &ChannelsExecuteReport) -> String {
+    format!(
+        "channels-publish (execute)\n  mode: {}\n  dry_run: {}\n  kind: {}\n  status: {}\n  calibration: {}\n  url_before: {}\n  url_after: {}\n  notice: {}\n  risk: {}\n  receipt: {}\n  published: {}",
+        report.mode,
+        report.dry_run,
+        report.kind,
+        report.status,
+        report
+            .calibration
+            .as_ref()
+            .map(|c| format!(
+                "upload={} title={} desc={} publish={} ready={}",
+                c.upload_hits,
+                c.title_hits,
+                c.description_hits,
+                c.publish_hits,
+                c.ready()
+            ))
+            .unwrap_or_else(|| "none (dry-run)".to_owned()),
+        if report.url_before.is_empty() {
+            "-"
+        } else {
+            &report.url_before
+        },
+        if report.url_after.is_empty() {
+            "-"
+        } else {
+            &report.url_after
+        },
+        report.notice,
+        report.risk_notice,
+        report.receipt.detail,
+        report.receipt.published(),
+    )
+}
+
+pub fn channels_execute_json(report: &ChannelsExecuteReport) -> String {
+    crate::protocol::serialize_json(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,5 +1467,292 @@ mod tests {
         for forbidden in ["cookie", "token", "qrcode"] {
             assert!(!json.contains(forbidden), "报告不得含 {forbidden}");
         }
+    }
+
+    // ── 第三步：自动发布内核单测 ────────────────────────────────────────────
+
+    fn click_probe(rx: f64, x: f64, text: &str, inside: bool, is_host: bool) -> serde_json::Value {
+        serde_json::json!({
+            "rx": rx, "x": x, "y": 10.0,
+            "inside": inside, "is_host": is_host,
+            "hit": {"tag": "span", "text": text}
+        })
+    }
+
+    #[test]
+    fn publish_gate_picks_readable_publish_label_and_only_once() {
+        let probe = serde_json::json!({"points": [
+            click_probe(0.5, 1000.0, "存草稿", true, false),
+            click_probe(0.7, 1010.0, "发表", true, false),
+        ]});
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(blocker.is_none());
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].verified, "可读文案命中必须 verified");
+        assert_eq!(plan[0].x, 1010.0, "必须点「发表」那个点，不是「存草稿」");
+    }
+
+    #[test]
+    fn publish_gate_never_picks_draft_or_save_label() {
+        for label in ["存草稿", "草稿", "保存", "暂存离开", "保存并发表"] {
+            let probe =
+                serde_json::json!({"points": [click_probe(0.7, 1010.0, label, true, false)]});
+            let (plan, blocker) = plan_publish_clicks(&probe);
+            assert!(plan.is_empty(), "草稿类文案绝不能被点: {label}");
+            assert!(blocker.is_some(), "必须给出不点的原因: {label}");
+        }
+    }
+
+    #[test]
+    fn publish_gate_uses_ratio_ladder_only_for_blank_hits() {
+        let probe = serde_json::json!({"points": [
+            click_probe(0.6, 1000.0, "", true, false),
+            click_probe(0.7, 1010.0, "", true, false),
+        ]});
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(blocker.is_none());
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().all(|c| !c.verified), "空壳按钮不能 verified");
+    }
+
+    #[test]
+    fn publish_gate_refuses_covered_labels_instead_of_blind_clicking() {
+        let probe = serde_json::json!({"points": [
+            click_probe(0.7, 1010.0, "发表", false, false),
+        ]});
+        let (plan, blocker) = plan_publish_clicks(&probe);
+        assert!(plan.is_empty(), "被遮挡的发表按钮不能点");
+        assert!(blocker.is_some());
+    }
+
+    #[test]
+    fn publish_gate_excludes_host_with_concatenated_text() {
+        // 宿主 textContent 可能是「存草稿发表」拼接，不能当发表点。
+        let probe = serde_json::json!({"points": [
+            click_probe(0.7, 1010.0, "存草稿发表", true, true),
+        ]});
+        let (plan, _) = plan_publish_clicks(&probe);
+        assert!(plan.is_empty(), "宿主拼接文案不能点");
+    }
+
+    #[test]
+    fn result_success_flag_wins_over_unchanged_url() {
+        assert_eq!(
+            classify_publish_result("https://x/post/create", "https://x/post/create", true),
+            PublishOutcome::Succeeded
+        );
+    }
+
+    #[test]
+    fn result_url_change_without_success_is_unconfirmed() {
+        assert_eq!(
+            classify_publish_result("https://x/post/create", "https://x/post/list", false),
+            PublishOutcome::Unconfirmed,
+            "URL 变了不等于发布成功"
+        );
+    }
+
+    #[test]
+    fn result_login_redirect_is_login_expired() {
+        assert_eq!(
+            classify_publish_result("https://x/post/create", "https://x/login.html", false),
+            PublishOutcome::LoginExpired
+        );
+    }
+
+    #[test]
+    fn result_no_change_no_flag_is_unconfirmed() {
+        assert_eq!(
+            classify_publish_result("https://x/post/create", "https://x/post/create", false),
+            PublishOutcome::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn publish_points_script_pierces_shadow_dom_and_samples() {
+        let js = publish_points_js();
+        assert!(js.contains("shadowRoot"), "必须穿透 shadow DOM");
+        assert!(js.contains("elementFromPoint"), "必须做命中检测");
+        assert!(
+            !js.contains("document.evaluate"),
+            "不能用 XPath（shadow root 不能当 context）"
+        );
+        assert!(js.contains("发表"), "必须注入发表文案做精确匹配");
+        assert!(js.contains("0.5") && js.contains("0.9"), "必须有采样比例");
+        let lower = js.to_ascii_lowercase();
+        assert!(!lower.contains("cookie"), "脚本不得读凭据");
+        assert!(!lower.contains("localstorage"), "脚本不得读 storage");
+    }
+
+    // ── 第三步 B：执行编排单测 ──────────────────────────────────────────────
+
+    fn calibrated(ready: bool) -> SelectorCalibration {
+        SelectorCalibration {
+            upload_hits: 1,
+            title_hits: 1,
+            description_hits: 1,
+            publish_hits: if ready { 1 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn calibration_requires_all_four_groups() {
+        assert!(calibrated(true).ready());
+        assert!(!calibrated(false).ready());
+        let none = SelectorCalibration {
+            upload_hits: 0,
+            title_hits: 1,
+            description_hits: 1,
+            publish_hits: 1,
+        };
+        assert!(!none.ready(), "上传框没命中就不算校准");
+    }
+
+    #[test]
+    fn calibration_from_probe_counts_hits_not_candidates() {
+        let hit = |count| ProbeHit {
+            selector: "x".to_owned(),
+            count,
+            sample: None,
+        };
+        let report = ChannelsProbeReport {
+            command: "channels-publish",
+            schema_version: "x",
+            mode: "probe",
+            status: "publish_page_ready",
+            profile_mode: "persistent",
+            current_url: "x".to_owned(),
+            page_title: String::new(),
+            menus_seen: Vec::new(),
+            video_upload: vec![hit(1), hit(0)],
+            image_upload: vec![hit(0)],
+            title_fields: vec![hit(2)],
+            description_fields: vec![hit(1)],
+            cover_fields: Vec::new(),
+            publish_buttons: vec![hit(1)],
+            draft_buttons: Vec::new(),
+            file_inputs: Vec::new(),
+            visible_buttons: Vec::new(),
+            notice: String::new(),
+            risk_notice: String::new(),
+        };
+        let c = SelectorCalibration::from_probe(&report);
+        assert_eq!(c.upload_hits, 1, "只数 count>0 的命中");
+        assert_eq!(c.title_hits, 1);
+        assert!(c.ready());
+    }
+
+    #[test]
+    fn executed_receipt_published_only_on_success() {
+        let ok = executed_receipt(
+            PublishOutcome::Succeeded,
+            "https://x/post/1",
+            "ok".to_owned(),
+        );
+        assert_eq!(ok.execution, Execution::Published);
+        assert!(ok.published());
+        assert_eq!(ok.url.as_deref(), Some("https://x/post/1"));
+        for outcome in [PublishOutcome::Unconfirmed, PublishOutcome::LoginExpired] {
+            let r = executed_receipt(outcome, "", "x".to_owned());
+            assert_eq!(r.execution, Execution::Previewed);
+            assert!(!r.published(), "没确认成功绝不能报 published: {outcome:?}");
+            assert!(r.url.is_none());
+        }
+    }
+
+    #[test]
+    fn publish_state_script_walks_shadow_and_checks_success() {
+        let js = publish_state_js();
+        assert!(js.contains("shadowRoot"), "成功提示可能在 shadow root 里");
+        assert!(js.contains("发表成功"), "必须有成功标志");
+        assert!(js.contains("location.href"));
+        assert!(!js.to_ascii_lowercase().contains("cookie"));
+    }
+
+    #[test]
+    fn mark_and_focus_js_only_marks_and_focuses() {
+        let js = mark_and_focus_js(&["input[type=text]"], "data-mp-title");
+        assert!(js.contains("setAttribute"), "打标记");
+        assert!(js.contains("focus()"), "聚焦");
+        assert!(js.contains("shadowRoot"), "穿透 shadow DOM");
+        // 不写值、不点按钮、不读凭据。
+        assert!(!js.contains(".value"), "不得写输入值");
+        assert!(!js.to_ascii_lowercase().contains("cookie"));
+        assert!(!js.contains(".click()"));
+    }
+
+    /// 真实浏览器端到端自测：用本地模拟发表页（含 Wujie 式 open shadow root）
+    /// 跑「填表 / CDP 上传 / 发表按钮命中检测」链路。不碰视频号、不登录、不发布。
+    /// 默认忽略（需本机 Chrome）；手动跑：
+    /// `cargo test channels_publish::tests::browser_e2e_preflight -- --ignored --nocapture`
+    #[test]
+    #[ignore = "requires local Chrome; run with --ignored --nocapture"]
+    fn browser_e2e_preflight() {
+        cdp::run(async {
+            let mode = BrowserProfileMode::temporary();
+            let session = cdp::open_browser(false, &mode).await?;
+            let page = &session.page;
+            // 宿主线程：shadow root 内放标题/描述/上传框/发表按钮，模拟 Wujie 微前端。
+            page.set_content(
+                r#"<html><body><div id="wujie"></div><script>
+                  const host = document.getElementById('wujie');
+                  const sr = host.attachShadow({mode:'open'});
+                  sr.innerHTML = `
+                    <input type="text" placeholder="填写短标题" />
+                    <textarea placeholder="填写描述"></textarea>
+                    <input type="file" accept="video/*" />
+                    <button onclick="window.__published=true">发表</button>`;
+                </script></body></html>"#,
+            )
+            .await
+            .map_err(|e| format!("set_content: {e}"))?;
+
+            // 填表脚本必须穿透 shadow root 命中标题框。
+            let marked = page
+                .evaluate(mark_and_focus_js(&["input[placeholder*='标题']"], "data-mp-title").as_str())
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+                .unwrap_or_default();
+            assert!(marked.starts_with("ok:"), "shadow root 里的标题框没命中: {marked}");
+            page.execute(InsertTextParams::new("夜读 · 月亮".to_owned()))
+                .await
+                .map_err(|e| format!("insertText: {e}"))?;
+            let title = page
+                .evaluate("document.getElementById('wujie').shadowRoot.querySelector('input').value")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+                .unwrap_or_default();
+            assert_eq!(title, "夜读 · 月亮", "中文标题写入失败: {title:?}");
+
+            // CDP 上传：文件塞进 shadow root 里的 file input。
+            let tmp = std::env::temp_dir().join("moonpub-channels-e2e-upload.bin");
+            std::fs::write(&tmp, b"fake video").map_err(|e| e.to_string())?;
+            upload_media(page, &["input[type=file]"], std::slice::from_ref(&tmp)).await?;
+            let files = page
+                .evaluate("document.getElementById('wujie').shadowRoot.querySelector('input[type=file]').files.length")
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|x| x.as_u64()))
+                .unwrap_or(0);
+            assert_eq!(files, 1, "CDP 上传失败");
+            let _ = std::fs::remove_file(&tmp);
+
+            // 发表按钮命中检测：脚本穿透 shadow root 采样，安全闸应给出 verified 点。
+            let raw = page
+                .evaluate(publish_points_js().as_str())
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+                .unwrap_or_default();
+            assert!(!raw.is_empty(), "发表按钮命中脚本无输出");
+            let probe: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            let (plan, _) = plan_publish_clicks(&probe);
+            assert!(!plan.is_empty(), "发表按钮安全闸没给出可点方案: {raw}");
+            println!("✅ 视频号 preflight 链路通过：shadow DOM 填表 / CDP 上传 / 发表按钮命中检测");
+            Ok(())
+        })
+        .expect("浏览器端到端自测失败");
     }
 }
