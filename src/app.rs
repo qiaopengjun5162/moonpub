@@ -37,6 +37,7 @@ use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
+use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
@@ -508,6 +509,30 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     json: false,
                 },
             )
+        }
+        Command::WechatImage {
+            images,
+            title,
+            text,
+            to,
+            publish,
+        } => {
+            let cfg = load_config(options)?;
+            let outcome = run_image_post(
+                &cfg,
+                ImagePostRequest {
+                    images,
+                    title,
+                    text,
+                    to: to.as_deref(),
+                    publish: *publish,
+                },
+            )?;
+            if options.json {
+                Ok(outcome.json_report())
+            } else {
+                Ok(outcome.text_report())
+            }
         }
         Command::UpdateDraft { article, media_id } => {
             let cfg = load_config(options)?;

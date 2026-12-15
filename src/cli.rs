@@ -447,6 +447,15 @@ pub enum Command {
         auto_render: bool,
         temporary_profile: bool,
     },
+    /// Post one or more local images as a WeChat image message (newspic).
+    /// Draft + phone preview by default; mass publish needs explicit --publish.
+    WechatImage {
+        images: Vec<PathBuf>,
+        title: String,
+        text: String,
+        to: Option<String>,
+        publish: bool,
+    },
     UpdateDraft {
         article: PathBuf,
         media_id: Option<String>,
@@ -755,6 +764,7 @@ impl Command {
                 | Self::Health { .. }
                 | Self::Preview { .. }
                 | Self::Push { .. }
+                | Self::WechatImage { .. }
                 | Self::DraftFromInbox { .. }
                 | Self::IntakeFeishu { draft: true, .. }
                 | Self::IntakePhotos { draft: true, .. }
@@ -788,6 +798,87 @@ pub enum FeishuIntakeSource {
 pub struct PreviewOptions {
     pub enabled: bool,
     pub open: bool,
+}
+
+/// Parsed `wechat-image` arguments. A struct instead of a five-tuple keeps the
+/// clippy `type_complexity` gate happy and makes each field self-describing.
+pub(crate) struct WechatImageArgs {
+    pub(crate) images: Vec<PathBuf>,
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) to: Option<String>,
+    pub(crate) publish: bool,
+}
+
+/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish]`.
+///
+/// Images are all positionals before the first flag; a value flag without a
+/// value is rejected instead of swallowing the next image. Flags may not be
+/// repeated — a second --title is almost always a typo, and silently taking
+/// the last one would post the wrong caption.
+fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError> {
+    const USAGE: &str =
+        "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]";
+    let mut images = Vec::new();
+    let mut title: Option<String> = None;
+    let mut text = String::new();
+    let mut to: Option<String> = None;
+    let mut publish = false;
+    let mut index = 1;
+    while index < rest.len() {
+        let arg = &rest[index];
+        match arg.as_str() {
+            "--title" | "--text" | "--to" => {
+                let name: &'static str = match arg.as_str() {
+                    "--title" => "--title",
+                    "--text" => "--text",
+                    _ => "--to",
+                };
+                let value = flag_value(&mut rest[index + 1..].iter(), name)?;
+                index += 2;
+                match name {
+                    "--title" => {
+                        if title.is_some() {
+                            return Err(AppError::UnknownOption("--title (repeated)".to_owned()));
+                        }
+                        title = Some(value);
+                    }
+                    "--text" => {
+                        if !text.is_empty() {
+                            return Err(AppError::UnknownOption("--text (repeated)".to_owned()));
+                        }
+                        text = value;
+                    }
+                    _ => {
+                        if to.is_some() {
+                            return Err(AppError::UnknownOption("--to (repeated)".to_owned()));
+                        }
+                        to = Some(value);
+                    }
+                }
+            }
+            "--publish" => {
+                publish = true;
+                index += 1;
+            }
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => {
+                images.push(PathBuf::from(v));
+                index += 1;
+            }
+        }
+    }
+    let title = title.ok_or(AppError::MissingValue("--title"))?;
+    if images.is_empty() {
+        return Err(AppError::MissingValue(USAGE));
+    }
+    Ok(WechatImageArgs {
+        images,
+        title,
+        text,
+        to,
+        publish,
+    })
 }
 
 impl Options {
@@ -1276,6 +1367,16 @@ fn parse_command(
                 target: target.ok_or(AppError::MissingValue("--target"))?,
                 auto_render,
                 temporary_profile,
+            }
+        }
+        "wechat-image" => {
+            let args = parse_wechat_image_args(rest)?;
+            Command::WechatImage {
+                images: args.images,
+                title: args.title,
+                text: args.text,
+                to: args.to,
+                publish: args.publish,
             }
         }
         "update-draft" => {
@@ -2144,6 +2245,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     // notes advertise `--json` for a structured verdict; neither was listed.
     "cover-gallery",
     "cover-safe-zone",
+    "wechat-image",
 ];
 
 fn supports_subcommand_json(command: &str) -> bool {
@@ -5121,6 +5223,77 @@ mod tests {
         ("export", &["--target", "zola"]),
         ("memoir", &["--name", "回忆录"]),
     ];
+
+    #[test]
+    fn wechat_image_parses_multiple_images_and_flags() {
+        let options = Options::parse(argv(
+            "wechat-image",
+            &[
+                "a.jpg",
+                "b.png",
+                "--title",
+                "周末",
+                "--text",
+                "正文",
+                "--to",
+                "wxid_1",
+                "--publish",
+            ],
+        ))
+        .unwrap();
+        let Command::WechatImage {
+            images,
+            title,
+            text,
+            to,
+            publish,
+        } = options.command
+        else {
+            panic!("expected WechatImage");
+        };
+        assert_eq!(images, vec![PathBuf::from("a.jpg"), PathBuf::from("b.png")]);
+        assert_eq!(title, "周末");
+        assert_eq!(text, "正文");
+        assert_eq!(to.as_deref(), Some("wxid_1"));
+        assert!(publish);
+    }
+
+    #[test]
+    fn wechat_image_defaults_to_draft_and_preview_only() {
+        let options = Options::parse(argv("wechat-image", &["a.jpg", "--title", "T"])).unwrap();
+        let Command::WechatImage {
+            text, to, publish, ..
+        } = options.command
+        else {
+            panic!("expected WechatImage");
+        };
+        assert_eq!(text, "");
+        assert_eq!(to, None);
+        assert!(!publish);
+    }
+
+    #[test]
+    fn wechat_image_requires_title_and_rejects_missing_flag_values() {
+        assert!(Options::parse(argv("wechat-image", &["a.jpg"])).is_err());
+        assert!(Options::parse(argv("wechat-image", &["a.jpg", "--title"])).is_err());
+        assert!(
+            Options::parse(argv("wechat-image", &["a.jpg", "--title", "T", "--text"])).is_err()
+        );
+        assert!(
+            Options::parse(argv("wechat-image", &["a.jpg", "--title", "T", "--bogus"])).is_err()
+        );
+    }
+
+    #[test]
+    fn wechat_image_rejects_repeated_value_flags() {
+        assert!(
+            Options::parse(argv(
+                "wechat-image",
+                &["a.jpg", "--title", "A", "--title", "B"]
+            ))
+            .is_err()
+        );
+    }
 
     fn argv(command: &str, args: &[&str]) -> Vec<String> {
         std::iter::once(command.to_owned())
