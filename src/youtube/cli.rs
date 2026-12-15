@@ -1034,6 +1034,20 @@ mod tests {
             assert!(report.contains(name), "少了 {name}：{report}");
         }
         assert!(report.contains("lane (--via auto): api"), "{report}");
+        // `set` / `unset` 两个词必须逐字对得上：它们是用户判断「我到底配了没有」的
+        // 唯一依据，换成任何占位串（变异测试试出 `xyzzy` / 空串都能绿）等于 status 白跑。
+        assert!(
+            report.contains(&format!("{}: set", auth::CLIENT_ID_ENV)),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{}: set", auth::CLIENT_SECRET_ENV)),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{}: unset", auth::REFRESH_TOKEN_ENV)),
+            "{report}"
+        );
         assert!(report.contains("next: moonpub youtube upload"), "{report}");
         assert!(
             report.contains(Risk::Local.label()),
@@ -1066,6 +1080,17 @@ mod tests {
         assert!(report.contains("Google Cloud Console"), "{report}");
         assert!(report.contains("lane (--via auto): browser"), "{report}");
         assert!(report.contains("absent"), "{report}");
+        // 全空时三个变量都必须写 `unset`，一个都不能被 `yes_no` 的改动糊过去。
+        for name in [
+            auth::CLIENT_ID_ENV,
+            auth::CLIENT_SECRET_ENV,
+            auth::REFRESH_TOKEN_ENV,
+        ] {
+            assert!(
+                report.contains(&format!("{name}: unset")),
+                "{name} 没被说成 unset：{report}"
+            );
+        }
 
         // 只有 client 对：next 才该是 `auth`。
         let pair = Environment {
@@ -1254,24 +1279,49 @@ mod tests {
         };
         let receipt = |readback, privacy| api_receipt(&upload(readback), privacy);
 
-        assert!(receipt(api::Readback::Processed, Privacy::Public).published());
+        let public = receipt(api::Readback::Processed, Privacy::Public);
+        assert!(public.published());
+        // `watchable` 这个 guard 的两个翻转都只改文案不改 execution，所以必须按**分支
+        // 文字**断言：只断 `published()` 的话，「private 也说成别人能看到」照样绿。
+        assert!(
+            public.detail.contains("转码完成且可见性是 public"),
+            "{}",
+            public.detail
+        );
+        assert!(
+            public.detail.contains("平台自述 uploadStatus=processed"),
+            "平台原词必须与人的话同行：{}",
+            public.detail
+        );
         // 转码完成但可见性不是 public：状态是已发布（平台状态确实变了），但文案不能说
         // 「别人能看到」。
         let unlisted = receipt(api::Readback::Processed, Privacy::Unlisted);
         assert!(unlisted.published());
         assert!(
-            !unlisted.detail.contains("公开看到") || unlisted.detail.contains("不能公开看到"),
+            unlisted.detail.contains("不能公开看到"),
             "{}",
+            unlisted.detail
+        );
+        assert!(
+            !unlisted.detail.contains("转码完成且可见性是 public"),
+            "guard 被改成恒真就会落到 public 那一条 arm：{}",
             unlisted.detail
         );
         // 还在转码：已发布（视频记录已在平台），但要说清此刻打不开。
         let processing = receipt(api::Readback::Uploaded, Privacy::Public);
         assert!(processing.published());
         assert!(processing.detail.contains("转码"), "{}", processing.detail);
-        // 平台说转码失败 → 不算已发布。
+        // 平台说转码失败 → 不算已发布。`status == "failed"` 的 guard 被改成恒真/恒假
+        // 都仍返 `PackageReady`，所以要把「哪条 arm」写进断言，而不是只看终态。
         let failed = receipt(api::Readback::Other("failed".to_owned()), Privacy::Public);
         assert!(!failed.published());
         assert_eq!(failed.execution, Execution::PackageReady);
+        assert!(failed.detail.contains("转码失败"), "{}", failed.detail);
+        assert!(
+            failed.detail.contains("平台自述 uploadStatus=failed"),
+            "{}",
+            failed.detail
+        );
         // 回读没结论 → 也不能算已核实。
         let unknown = receipt(
             api::Readback::Unconfirmed("still propagating".to_owned()),
@@ -1279,16 +1329,108 @@ mod tests {
         );
         assert!(!unknown.published());
         assert!(unknown.detail.contains("回读未确认"), "{}", unknown.detail);
-        // 认不出的状态值原样带出来，不翻译成成功。
+        // 认不出的状态值原样带出来，不翻译成成功（也不能被归成「转码失败」）。
         let odd = receipt(api::Readback::Other("zesty".to_owned()), Privacy::Public);
         assert!(!odd.published());
         assert!(odd.detail.contains("zesty"), "{}", odd.detail);
+        assert!(
+            !odd.detail.contains("转码失败"),
+            "未知状态被 `==`→`!=` 归成了失败：{}",
+            odd.detail
+        );
+        assert!(
+            odd.detail.contains("平台自述 uploadStatus=zesty"),
+            "{}",
+            odd.detail
+        );
+        // 回读没结论时**没有**平台原词可带（`Readback::Unconfirmed::wire()` 是 None），
+        // 所以不能凭空写一个——那是把「没读到」洗成「平台说了话」。
+        assert!(!unknown.detail.contains("平台自述"), "{}", unknown.detail);
         // 三条路径都必须带 url：有 id 就有可核对的链接。
         assert!(
             receipt(api::Readback::Uploaded, Privacy::Private)
                 .url
                 .is_some()
         );
+    }
+
+    /// 入口函数本身也要有人测：只测纯函数的话，「路由接错」「入口返个空串」这两类
+    /// 恰好在用户实际敲的那条路径上，而它们在全是纯函数测试的套件里不会变红。
+    /// 这里只走**不发请求也不开浏览器**的两条：`status` 全程离线，`upload` 不带
+    /// `--execute` 停在预演（车道显式写定 browser，所以结果与本机是否配了凭据无关）。
+    #[test]
+    fn the_cli_entry_points_reach_their_offline_reports() {
+        let status = run_youtube(&YoutubeCommand::Status).unwrap();
+        // 只断「与环境无关」的行：本机配没配凭据会换掉 `lane:` 的值与 next/missing 那一段，
+        // 把环境写进断言只会得到一台机器上能过的测试。
+        for needle in [
+            &format!("risk: {}", Risk::Local.label()),
+            "lane (--via auto):",
+            "token file:",
+            "next:",
+        ] {
+            assert!(
+                status.contains(needle),
+                "status 入口少了 {needle}：{status}"
+            );
+        }
+        // 入口返空串 / 返固定串是整函数替换的两个算子，形状断言能同时拦住它们。
+        assert_ne!(status.trim(), "");
+        assert!(
+            status.lines().count() >= 6,
+            "status 只该有一行占位：{status}"
+        );
+
+        let mut only = plan(Lane::Browser, false);
+        only.file = video_fixture();
+        let preview = run_upload(&only, Risk::Mutating).unwrap();
+        assert!(preview.contains("lane: browser"), "{preview}");
+        assert!(preview.contains("status: 未执行（预演）"), "{preview}");
+        assert!(preview.contains(SKIP_DRY_RUN), "{preview}");
+        assert!(
+            preview.contains(&format!("risk: {}", Risk::Mutating.label())),
+            "{preview}"
+        );
+        // 预演路径绝不碰浏览器：真跑了自动化车道就会留下一个 Chrome profile。
+        assert!(!preview.contains("已发布"), "{preview}");
+    }
+
+    /// 真跑完那条路的收尾。`credential:` 那一行是「传到哪个频道」的唯一回看证据
+    /// （API 车道才给），所以它的有无必须被断言，不是只断「输出了点什么」。
+    #[test]
+    fn render_receipt_keeps_the_credential_evidence_line() {
+        let checked = checked_plan(Lane::Api, true);
+        let receipt = api_receipt(
+            &api::Upload {
+                id: "abc123DEF-_".to_owned(),
+                url: "https://youtu.be/abc123DEF-_".to_owned(),
+                readback: api::Readback::Uploaded,
+            },
+            Privacy::Private,
+        );
+        let with_credential = render_receipt(
+            &checked,
+            &Chosen::Api,
+            &receipt,
+            Some("abcdef12… via env"),
+            Risk::Mutating,
+        );
+        for needle in [
+            &format!("risk: {}", Risk::Mutating.label()),
+            "lane: api",
+            "file:",
+            "credential: abcdef12… via env",
+            "status: ",
+            "receipt: ",
+        ] {
+            assert!(
+                with_credential.contains(needle),
+                "收尾输出少了 {needle}：{with_credential}"
+            );
+        }
+        // 自动化车道没有 OAuth 身份，不能凭空多出一行 credential:。
+        let without = render_receipt(&checked, &Chosen::Browser, &receipt, None, Risk::Mutating);
+        assert!(!without.contains("credential:"), "{without}");
     }
 
     /// 自动化车道：三个条件缺一不可（判据本身在 `browser::Staged::confirmed`）。

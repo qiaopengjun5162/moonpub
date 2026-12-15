@@ -248,6 +248,28 @@ exclude_re = [
   # 下一个属性，两个变异体都被测抓住了。
   "linkcheck.rs:169:44: replace [+] with [-] in extract_http_links",
   "linkcheck.rs:169:44: replace [+] with [*] in extract_http_links",
+
+  # 2026-12-14：`src/youtube/cli.rs` 的 `run_auth` 与 `open_in_default_browser` 是执行层，
+  # 不是判据层：前者要在真浏览器里点一次 Google 授权并等本机回调，后者 `spawn` 一个
+  # `open` / `xdg-open` / `cmd /C start`。cargo-mutants 给每个函数生成的「整函数换成常量
+  # 返回」必然存活，这是算子决定的（同 bili/cli.rs 那一条）。
+  #
+  # **不是等价变异**：换成常量后授权不会落盘、浏览器不会自动开，行为确实变了；只是
+  # 单测不可达（AGENTS.md：浏览器那部分不要用单测假装覆盖）。真正被管住的是它们调用的
+  # 判据，且各有独立测试：`consent_plan`（缺 client 对时报错且不把人送回死循环）、
+  # `consent_states_are_not_reused`、`refresh_token_must_be_present_or_say_so`（Google 只回
+  # access_token 必须失败）。
+  #
+  # 代价同 bili 那条：将来 `run_auth` 改成可注入回调的纯函数时，这条会静默盖住它——
+  # 给它补上单测后必须重新核对。放宽成按函数名匹配的前提是「这两个函数名下只有整函数
+  # 替换」，2026-12-15 双向复核过：`cargo mutants --list --file src/youtube/cli.rs` 带配置
+  # 94 → 91（正好 −3），同一命令加 `--no-config` 后 grep 这两个函数名恰好命中 3 条
+  # （`run_auth` 的 `with Ok(String::new())` / `with Ok("xyzzy".into())` 与
+  # `open_in_default_browser` 的 `with ()`），没有第 4 条被连带排掉，函数体内部的算术
+  # 变异也仍在列表里。行号会漂移，所以正则用 `[0-9]+` 通配行列；漂移的失效方向是安全的
+  # （排除静默不生效 → 变异体回到存活 → 下一轮红），但计数差一变就要重看。
+  'cli\.rs:[0-9]+:5: replace run_auth -> Result<String, AppError> with Ok\(',
+  'cli\.rs:[0-9]+:5: replace open_in_default_browser with \(\)',
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
