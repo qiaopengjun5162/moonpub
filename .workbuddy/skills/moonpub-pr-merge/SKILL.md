@@ -136,7 +136,7 @@ cargo test --lib overview_fits_on_one_screen 2>&1 | grep 'overview grew'
 
 ### C. `AGENTS.md` 红线索引 vs `docs/ARCHITECTURE_BOUNDARIES_ZH.md`
 
-条数按 `tests/doc_version_contract.rs` 的算法算（每个 `## ` 节下顶层 `- ` 行计数），字节数 `wc -c`：
+条数按 `tests/doc_version_contract.rs` 的算法算（每个 `##` 标题节下、顶层 `-` 列表行计数），字节数 `wc -c`：
 
 ```python
 doc = 'docs/ARCHITECTURE_BOUNDARIES_ZH.md'

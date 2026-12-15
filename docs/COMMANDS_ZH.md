@@ -150,7 +150,8 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       另出 caption.txt / checks.json / README.md 与清洗后的 assets/
                                       不登录、不上传、不发布；图片转 jpg 并剥掉 EXIF/GPS，
                                       视频只复制并记 SHA-256、绝不转码。--ai 追加 AI 声明提醒。
-                                      外链/联系方式/坐标命中即检查不通过；日期只标注需人工核实。
+                                      外链/联系方式/坐标（含裸经纬度数值对）命中即检查不通过；
+                                      日期只标注需人工核实。
 ```
 
 ### 抖音合规包（离线）
