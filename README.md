@@ -184,6 +184,9 @@ moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run 
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package from photos (no login)
 moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
 moonpub kuaishou-package <assets-dir> --out <pkg> --title '标题' --tags '生活记录|随手拍'  # offline Kuaishou package; human publishes
+moonpub douyin-package <assets-dir> --out <pkg> --title '标题' --tags '城市漫步|随手拍'  # offline Douyin image-text package; human publishes
+moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
+moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
@@ -740,6 +743,8 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub channels-package` | Build an offline WeChat Channels upload package from an existing video via ffprobe (spec + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub channels-image-post` | Build an offline WeChat Channels image-post package from `cards --png` output or an image dir (count/aspect/GIF + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
+| `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + third-party-labelled copy guards; fully offline, human publishes on creator.douyin.com |
+| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills but STOPS before publish; `--confirm-publish` still never claims Published without platform proof (RISK: selectors need on-machine calibration, see `help douyin-publish`) |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
@@ -750,9 +755,10 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub login` | One-time WeChat backend login by QR scan |
 | `moonpub wechat-health` | Check whether the saved browser session is reusable |
 | `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
-| `moonpub channels-publish` | Read-only DOM probe of the Channels post/create page: reports upload/title/description/cover/button selectors (`--probe` only; fills/clicks/publishes nothing) |
+| `moonpub channels-publish` | Channels: `--probe` read-only post/create DOM probe, or `<package-dir>` offline publish plan from a compliance package (neither fills, clicks nor publishes) |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
+| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
 | `moonpub ship` | Cover + render + push + configure + export in one go |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |

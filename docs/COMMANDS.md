@@ -169,6 +169,37 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
                                       fail checks; dates are flagged for human review only.
 ```
 
+### Douyin compliance package (offline)
+
+```
+moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]
+                                     Build a local Douyin image-text package: manifest.json with
+                                     publish_action=none, caption.txt, checks.json, README.md and
+                                     cleaned assets/. No login, no upload, no publish. Images -> jpg
+                                     with EXIF/GPS stripped; videos copied with SHA-256, never
+                                     transcoded. Image count/size come from Douyin's official
+                                     create_image_text spec (<=30 / <=20MB); title/caption/tag limits
+                                     are third-party publisher intersections, labelled as such in
+                                     checks.json. Off-platform links/contacts fail checks; dates are
+                                     flagged for human review only.
+```
+
+### Douyin browser fill (stops before publish)
+
+```
+moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish]
+                                     Only accepts a douyin-package/v1 package whose checks passed.
+                                     Default: plan only, no browser. --probe: read-only login/layout
+                                     diagnostic, fills and clicks nothing. --execute: independent
+                                     Chrome profile, opens creator.douyin.com, fills the form and
+                                     STOPS before publish. --confirm-publish (requires --execute)
+                                     enables the publish branch, but the receipt never claims
+                                     Published without platform-side proof. Draft button texts are
+                                     hard-gated; captcha/rate-limit stops and keeps the scene.
+                                     Selectors are centralised constants from device-tested notes (2026-10/12)
+                                     and need on-machine calibration — run --probe first.
+```
+
 Behavior notes:
 
 - `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
@@ -336,10 +367,14 @@ moonpub channels-doctor [--headed] [--temporary-profile]
                                       Read-only WeChat Channels login-state diagnostics; never uploads or publishes
 moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       Read-only DOM probe of the Channels post/create page; fills/clicks/publishes nothing
+moonpub channels-publish <package-dir> [--json]
+                                      Derive an offline publish plan from a channels-package/channels-image-post bundle (no browser)
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+                                      Post local images as a WeChat image message (贴图); draft + phone preview only unless --publish
 moonpub update-draft <article.md> [--media-id <id>]
                                       Re-push updated HTML to an existing WeChat draft
 moonpub ship <article.md> [--style <name>] [--ai]
@@ -797,7 +832,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub --json layout-audit <html>` → `command`, `schema_version: "layout-audit/v1"`, `html_path`, `passed`, `errors[]`, `warnings[]`, `next_step`
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`
 - `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
-- `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens. `--probe` is the only supported mode; auto-fill/publish are not implemented.
+- `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
+- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes. Auto-fill/publish are not implemented.
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`

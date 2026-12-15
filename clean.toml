@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 974
-why = "历史债，但本轮四次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 1068
+why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（本分支 wechat-image 的 `Command::WechatImage` arm 24 行：load_config + run_image_post + json/text report，与 run 里其它命令分发同形，执行体在 `src/wechat_image.rs::run_image_post`）。本分支分叉自 clean.toml 引入棘轮之前的 main，原始提交从未登记这笔债，合进带棘轮的新 main 才暴露；账面 1068 是合并树 check-clean 实测值（1044 是 #408 main 账面、1060 是上一轮合并实测，都不是最新合并树真值）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
@@ -68,8 +68,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 478
-why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 四轮后实测 478：涨的 11 行里 10 行是前三轮的 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`），1 行是第四轮 #400 的 `channels-publish` dispatch（它 arm 里原本 27 行 `for flag in &rest[1..]` 内联循环已收进 `parse_channels_publish`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
+lines = 398
+why = "885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in）→ 478（合并 origin/main 四轮，涨的 11 行全部来自上游：`channels-doctor` 分支 7 行走已有的 `browser_flags`，`channels-package` / `channels-image-post` / `kuaishou-package` / `channels-publish` 四条内联循环原长 36 / 43 / 52 / 27 行已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package` / `parse_channels_publish`，各留 1 行 dispatch）→ 429（按域切分的第一刀：`cover` / `cover-gallery` / `cover-safe-zone` 三条 arm 共 52 行收进 `parse_cover` / `parse_cover_gallery` / `parse_cover_safe_zone`，各留 1 行 dispatch，净减 49 行）→ 386（第二刀：xhs 域两条 arm —— `xhs-analyze` 23 行 / `xhs-keywords` 22 行 —— 收进 `parse_xhs_analyze` / `parse_xhs_keywords`，净减 43 行）→ 388（#401 合并 origin/main 后接抖音两条 dispatch，各 1 行）→ 398（合并 origin/main 后本分支 wechat-image 的 dispatch arm 10 行：`parse_wechat_image_args(rest)` 返回结构体后逐字段构造 `Command::WechatImage`，解析体已收进 `parse_wechat_image_args`，不是内联循环）。本分支分叉自 clean.toml 引入棘轮之前的 main，原始提交从未登记这笔债；账面 398 是合并树 check-clean 实测值（388 是 main 账面、387 是分叉点账面，都不是合并树真值）。剩下的 398 行仍是命令分支的 match 本体，最长的几条是 `draft-from-inbox` 30 / `test-yulan` 27 / `configure` 27 / `init` 22 / `render` 18 行，按域继续切"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"
@@ -110,6 +110,11 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 fn = "src/kuaishou_package.rs::build_package"
 lines = 112
 why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 写 manifest 与文案」的一次顺序流程，前一步的产物直接喂下一步，拆开要引入中间结构体。本轮不重构别人刚落地的模块，只让它进棘轮可见"
+
+[[debt]]
+fn = "src/douyin_package.rs::build_package"
+lines = 144
+why = "随 #401 抖音图文包落地登记：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 禁词/日期硬门 → 转码剥 EXIF/GPS 并算 SHA-256 → 写 caption/checks/manifest/README」的一次顺序流程，与 kuaishou_package::build_package 同形态，前一步产物直接喂下一步，拆开要引入中间结构体。本轮登记进棘轮让它可见，不重构刚落地的模块"
 
 [[debt]]
 fn = "src/main.rs::load_dotenv"

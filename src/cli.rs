@@ -447,6 +447,15 @@ pub enum Command {
         auto_render: bool,
         temporary_profile: bool,
     },
+    /// Post one or more local images as a WeChat image message (newspic).
+    /// Draft + phone preview by default; mass publish needs explicit --publish.
+    WechatImage {
+        images: Vec<PathBuf>,
+        title: String,
+        text: String,
+        to: Option<String>,
+        publish: bool,
+    },
     UpdateDraft {
         article: PathBuf,
         media_id: Option<String>,
@@ -507,6 +516,10 @@ pub enum Command {
     ChannelsPublishProbe {
         headed: bool,
         temporary_profile: bool,
+    },
+    /// 视频号：从合规包派生离线发布计划（门禁+安全闸+中立回执），不打开浏览器。
+    ChannelsPublish {
+        package: PathBuf,
     },
     Configure {
         steps: Vec<String>,
@@ -661,6 +674,23 @@ pub enum Command {
         max_images: usize,
         ai_generated: bool,
     },
+    /// 抖音图文合规包：从素材目录生成可人工上传的图文包（离线，不登录不上传不发布）。
+    DouyinPackage {
+        src: PathBuf,
+        out: PathBuf,
+        title: Option<String>,
+        caption_file: Option<String>,
+        tags: Option<String>,
+        max_images: usize,
+        ai_generated: bool,
+    },
+    /// 抖音图文合规包浏览器自动填表：只接受合规包，默认只规划，--execute 打开浏览器填表并停在发布前，--confirm-publish 才允许点发布。
+    DouyinPublish {
+        package: PathBuf,
+        execute: bool,
+        confirm_publish: bool,
+        probe: bool,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -727,12 +757,14 @@ impl Command {
                 | Self::WechatHealth { .. }
                 | Self::ChannelsHealth { .. }
                 | Self::ChannelsPublishProbe { .. }
+                | Self::ChannelsPublish { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
                 | Self::Health { .. }
                 | Self::Preview { .. }
                 | Self::Push { .. }
+                | Self::WechatImage { .. }
                 | Self::DraftFromInbox { .. }
                 | Self::IntakeFeishu { draft: true, .. }
                 | Self::IntakePhotos { draft: true, .. }
@@ -747,6 +779,8 @@ impl Command {
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
                 | Self::KuaishouPackage { .. }
+                | Self::DouyinPackage { .. }
+                | Self::DouyinPublish { .. }
                 | Self::PhotoArticle { .. }
         )
     }
@@ -764,6 +798,87 @@ pub enum FeishuIntakeSource {
 pub struct PreviewOptions {
     pub enabled: bool,
     pub open: bool,
+}
+
+/// Parsed `wechat-image` arguments. A struct instead of a five-tuple keeps the
+/// clippy `type_complexity` gate happy and makes each field self-describing.
+pub(crate) struct WechatImageArgs {
+    pub(crate) images: Vec<PathBuf>,
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) to: Option<String>,
+    pub(crate) publish: bool,
+}
+
+/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish]`.
+///
+/// Images are all positionals before the first flag; a value flag without a
+/// value is rejected instead of swallowing the next image. Flags may not be
+/// repeated — a second --title is almost always a typo, and silently taking
+/// the last one would post the wrong caption.
+fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError> {
+    const USAGE: &str =
+        "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]";
+    let mut images = Vec::new();
+    let mut title: Option<String> = None;
+    let mut text = String::new();
+    let mut to: Option<String> = None;
+    let mut publish = false;
+    let mut index = 1;
+    while index < rest.len() {
+        let arg = &rest[index];
+        match arg.as_str() {
+            "--title" | "--text" | "--to" => {
+                let name: &'static str = match arg.as_str() {
+                    "--title" => "--title",
+                    "--text" => "--text",
+                    _ => "--to",
+                };
+                let value = flag_value(&mut rest[index + 1..].iter(), name)?;
+                index += 2;
+                match name {
+                    "--title" => {
+                        if title.is_some() {
+                            return Err(AppError::UnknownOption("--title (repeated)".to_owned()));
+                        }
+                        title = Some(value);
+                    }
+                    "--text" => {
+                        if !text.is_empty() {
+                            return Err(AppError::UnknownOption("--text (repeated)".to_owned()));
+                        }
+                        text = value;
+                    }
+                    _ => {
+                        if to.is_some() {
+                            return Err(AppError::UnknownOption("--to (repeated)".to_owned()));
+                        }
+                        to = Some(value);
+                    }
+                }
+            }
+            "--publish" => {
+                publish = true;
+                index += 1;
+            }
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => {
+                images.push(PathBuf::from(v));
+                index += 1;
+            }
+        }
+    }
+    let title = title.ok_or(AppError::MissingValue("--title"))?;
+    if images.is_empty() {
+        return Err(AppError::MissingValue(USAGE));
+    }
+    Ok(WechatImageArgs {
+        images,
+        title,
+        text,
+        to,
+        publish,
+    })
 }
 
 impl Options {
@@ -1254,6 +1369,16 @@ fn parse_command(
                 temporary_profile,
             }
         }
+        "wechat-image" => {
+            let args = parse_wechat_image_args(rest)?;
+            Command::WechatImage {
+                images: args.images,
+                title: args.title,
+                text: args.text,
+                to: args.to,
+                publish: args.publish,
+            }
+        }
         "update-draft" => {
             let (article, tokens) =
                 path_and_flags_with_values(rest, "update-draft <article.md>", &["--media-id"])?;
@@ -1281,58 +1406,9 @@ fn parse_command(
         "mark-ready" => Command::MarkReady {
             article: one_path(rest, "mark-ready <article.md>")?,
         },
-        "cover" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
-            let mut style = None;
-            let mut screenshot = false;
-            let mut square = false;
-            Tokens::from_tokens(&tokens)
-                .text("--style", &mut style)
-                .flag("--screenshot", &mut screenshot)
-                .flag("--square", &mut square)
-                .run()?;
-            Command::Cover {
-                article,
-                style,
-                screenshot,
-                square,
-            }
-        }
-        "cover-gallery" => {
-            let (article, tokens) = path_and_flags_with_values(
-                rest,
-                "cover-gallery <article.md>",
-                &["--out", "--styles", "--cols"],
-            )?;
-            let mut out = None;
-            let mut styles = None;
-            let mut cols = None;
-            Tokens::from_tokens(&tokens)
-                .path("--out", &mut out)
-                .text("--styles", &mut styles)
-                .val("--cols", "--cols", |value| {
-                    cols = Some(value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
-                        flag: "--cols",
-                        value: value.clone(),
-                    })?);
-                    Ok(())
-                })
-                .run()?;
-            Command::CoverGallery {
-                article,
-                out,
-                styles,
-                cols,
-            }
-        }
-        "cover-safe-zone" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
-            let mut out = None;
-            Tokens::from_tokens(&tokens).path("--out", &mut out).run()?;
-            Command::CoverSafeZone { article, out }
-        }
+        "cover" => parse_cover(rest)?,
+        "cover-gallery" => parse_cover_gallery(rest)?,
+        "cover-safe-zone" => parse_cover_safe_zone(rest)?,
         "humanize" => Command::Humanize {
             article: one_path(rest, "humanize <article.md>")?,
         },
@@ -1504,57 +1580,17 @@ fn parse_command(
             let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
             Command::Memoir { dir, name, out }
         }
+
         "photo-article" => parse_photo_article(rest)?,
         "xhs-package" => parse_xhs_package(rest)?,
         "channels-package" => parse_channels_package(rest)?,
         "channels-image-post" => parse_channels_image_post(rest)?,
         "xhs-publish" => parse_xhs_publish(rest)?,
         "kuaishou-package" => parse_kuaishou_package(rest)?,
-        "xhs-analyze" => {
-            let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
-            let mut headed = false;
-            let mut temporary_profile = false;
-            Tokens::args(&rest[1..])
-                .val("--limit", "--limit", |value| {
-                    limit = value
-                        .parse::<usize>()
-                        .map_err(|_| AppError::MissingValue("--limit 必须是正整数（默认 50）"))?;
-                    if limit == 0 {
-                        return Err(AppError::MissingValue("--limit 至少为 1"));
-                    }
-                    Ok(())
-                })
-                .flag("--headed", &mut headed)
-                .flag("--temporary-profile", &mut temporary_profile)
-                .run()?;
-            Command::XhsAnalyze {
-                limit,
-                headed,
-                temporary_profile,
-            }
-        }
-        "xhs-keywords" => {
-            let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
-            let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
-            let mut headless = false;
-            Tokens::args(&rest[2..])
-                .val("--depth", "--depth", |value| {
-                    depth = value
-                        .parse::<usize>()
-                        .map_err(|_| AppError::MissingValue("--depth 必须是 1 或 2（默认 1）"))?;
-                    if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
-                        return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
-                    }
-                    Ok(())
-                })
-                .flag("--headless", &mut headless)
-                .run()?;
-            Command::XhsKeywords {
-                seed,
-                depth,
-                headless,
-            }
-        }
+        "douyin-package" => parse_douyin_package(rest)?,
+        "douyin-publish" => parse_douyin_publish(rest)?,
+        "xhs-analyze" => parse_xhs_analyze(rest)?,
+        "xhs-keywords" => parse_xhs_keywords(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
@@ -1580,6 +1616,70 @@ fn parse_command(
         value => return Err(AppError::UnknownCommand(value.to_owned())),
     };
     Ok(command)
+}
+
+/// `cover`：生成封面。先由 `path_and_flags_with_values` 挑出位置里的 `<article.md>`
+/// 并声明哪些 flag 带值（这里只有 `--style`），剩下的 token 才交给 `Tokens` 扫。
+/// 两步不能合并：`Tokens` 不知道哪个未知 token 该当成路径。
+fn parse_cover(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
+    let mut style = None;
+    let mut screenshot = false;
+    let mut square = false;
+    Tokens::from_tokens(&tokens)
+        .text("--style", &mut style)
+        .flag("--screenshot", &mut screenshot)
+        .flag("--square", &mut square)
+        .run()?;
+    Ok(Command::Cover {
+        article,
+        style,
+        screenshot,
+        square,
+    })
+}
+
+/// `cover-gallery`：一次出多种风格的封面对照。
+///
+/// `--cols` 走 `.val` 而不是 `.text` 后统一转，是为了保住两种不同的报错形状：
+/// 值不是数字报 `InvalidNumber { flag, value }`，缺值报 `MissingValue("--cols")`，
+/// 两者由 GOLDEN 表里那两行分别钉着，拢成一个就会悄悄改掉其中一种。
+fn parse_cover_gallery(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        "cover-gallery <article.md>",
+        &["--out", "--styles", "--cols"],
+    )?;
+    let mut out = None;
+    let mut styles = None;
+    let mut cols = None;
+    Tokens::from_tokens(&tokens)
+        .path("--out", &mut out)
+        .text("--styles", &mut styles)
+        .val("--cols", "--cols", |value| {
+            cols = Some(value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
+                flag: "--cols",
+                value: value.clone(),
+            })?);
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::CoverGallery {
+        article,
+        out,
+        styles,
+        cols,
+    })
+}
+
+/// `cover-safe-zone`：把三种裁切框叠到已有封面上。只吃一个 `--out`，
+/// 剩下多出的位置参数仍由 `path_and_flags_with_values` 判 `UnknownCommand`。
+fn parse_cover_safe_zone(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) =
+        path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
+    let mut out = None;
+    Tokens::from_tokens(&tokens).path("--out", &mut out).run()?;
+    Ok(Command::CoverSafeZone { article, out })
 }
 
 /// `photo-article`：把若干相册目录合成一篇贴图文章。
@@ -1645,6 +1745,61 @@ fn parse_photo_article(rest: &[String]) -> Result<Command, AppError> {
         no_hour_headings,
         compact_caption,
         dry_run,
+    })
+}
+
+/// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
+///
+/// `--limit` 的两个校验分开写：「不是正整数」与「是 0」的报错文案不同，各由
+/// GOLDEN 表里 `xhs-analyze --limit x` / `--limit 0` 两行钉着，合成一条会把其中一种文案泛化掉。
+fn parse_xhs_analyze(rest: &[String]) -> Result<Command, AppError> {
+    let mut limit = crate::xhs_analyze::DEFAULT_LIMIT;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    Tokens::args(&rest[1..])
+        .val("--limit", "--limit", |value| {
+            limit = value
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--limit 必须是正整数（默认 50）"))?;
+            if limit == 0 {
+                return Err(AppError::MissingValue("--limit 至少为 1"));
+            }
+            Ok(())
+        })
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    Ok(Command::XhsAnalyze {
+        limit,
+        headed,
+        temporary_profile,
+    })
+}
+
+/// `xhs-keywords`：由种子词展开关键词矩阵。
+///
+/// 位置参数只有一个（种子词），所以取 `rest[2..]` 扫 flag；`depth` 的上限
+/// 取 `crate::xhs_keywords::MAX_DEPTH` 而不是字面量 2，改了常量时这里不会说谎。
+fn parse_xhs_keywords(rest: &[String]) -> Result<Command, AppError> {
+    let seed = positional(rest, 1, "xhs-keywords <种子词> [--depth 1|2] [--headless]")?;
+    let mut depth = crate::xhs_keywords::DEFAULT_DEPTH;
+    let mut headless = false;
+    Tokens::args(&rest[2..])
+        .val("--depth", "--depth", |value| {
+            depth = value
+                .parse::<usize>()
+                .map_err(|_| AppError::MissingValue("--depth 必须是 1 或 2（默认 1）"))?;
+            if depth == 0 || depth > crate::xhs_keywords::MAX_DEPTH {
+                return Err(AppError::MissingValue("--depth 只能是 1 或 2"));
+            }
+            Ok(())
+        })
+        .flag("--headless", &mut headless)
+        .run()?;
+    Ok(Command::XhsKeywords {
+        seed,
+        depth,
+        headless,
     })
 }
 
@@ -1726,20 +1881,55 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
     let mut probe = false;
+    let mut positional: Option<PathBuf> = None;
+    let mut extra_positional = false;
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
         .flag("--probe", &mut probe)
+        .free(|tok| {
+            if positional.is_none() {
+                positional = Some(PathBuf::from(tok));
+            } else {
+                extra_positional = true;
+            }
+            Ok(())
+        })
         .run()?;
-    if !probe {
-        return Err(AppError::MissingValue(
-            "channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现",
+    if extra_positional {
+        return Err(AppError::UnknownCommand(
+            "channels-publish 只接受一个包目录".to_owned(),
         ));
     }
-    Ok(Command::ChannelsPublishProbe {
-        headed,
-        temporary_profile,
-    })
+    // 两种模式互斥：`--probe` 只读探测；位置参数是合规包目录，派生离线计划。
+    if probe {
+        if positional.is_some() {
+            return Err(AppError::UnknownCommand(
+                "channels-publish --probe 不接受包目录".to_owned(),
+            ));
+        }
+        return Ok(Command::ChannelsPublishProbe {
+            headed,
+            temporary_profile,
+        });
+    }
+    // 没有 --probe 时必须给包目录；`--headed`/`--temporary-profile` 只对探测有意义。
+    let Some(package) = positional else {
+        if headed || temporary_profile {
+            return Err(AppError::MissingValue(
+                "channels-publish 的 --headed/--temporary-profile 只用于 --probe",
+            ));
+        }
+        return Err(AppError::MissingValue(
+            "channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）",
+        ));
+    };
+    if headed || temporary_profile {
+        return Err(AppError::UnknownCommand(
+            "channels-publish <package-dir> 不接受浏览器 flag".to_owned(),
+        ));
+    }
+    Ok(Command::ChannelsPublish { package })
 }
 
 /// `channels-package`：把视频号合规包的素材与文案收进一个离线目录。
@@ -1844,6 +2034,88 @@ fn parse_kuaishou_package(rest: &[String]) -> Result<Command, AppError> {
         tags,
         max_images,
         ai_generated,
+    })
+}
+
+fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
+    let (src, tokens) = path_and_flags_with_values(
+        rest,
+        "douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        &[
+            "--out",
+            "--title",
+            "--caption-file",
+            "--tags",
+            "--max-images",
+        ],
+    )?;
+    let mut out = None;
+    let mut title = None;
+    let mut caption_file = None;
+    let mut tags = None;
+    let mut max_images = crate::douyin_package::DEFAULT_MAX_IMAGES.to_string();
+    let mut ai_generated = false;
+    let mut extra = tokens.into_iter();
+    while let Some(flag) = extra.next() {
+        match flag.as_str() {
+            "--out" => {
+                if out.is_some() {
+                    return Err(AppError::UnknownOption("--out (repeated)".to_owned()));
+                }
+                out = Some(PathBuf::from(flag_value(&mut extra, "--out")?));
+            }
+            "--title" => title = Some(flag_value(&mut extra, "--title")?),
+            "--caption-file" => caption_file = Some(flag_value(&mut extra, "--caption-file")?),
+            "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
+            "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
+            "--ai" => ai_generated = true,
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => return Err(AppError::UnknownCommand(v.to_owned())),
+        }
+    }
+    let out = out.ok_or(AppError::MissingValue("douyin-package 需要 --out <dir>"))?;
+    let max_images = max_images
+        .parse::<usize>()
+        .map_err(|_| AppError::MissingValue("--max-images 必须是 1..=30 的整数"))?;
+    Ok(Command::DouyinPackage {
+        src,
+        out,
+        title,
+        caption_file,
+        tags,
+        max_images,
+        ai_generated,
+    })
+}
+
+fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
+    let (package, tokens) = path_and_flags_with_values(
+        rest,
+        "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe]",
+        &[],
+    )?;
+    let mut execute = false;
+    let mut confirm_publish = false;
+    let mut probe = false;
+    for flag in tokens {
+        match flag.as_str() {
+            "--execute" => execute = true,
+            "--confirm-publish" => confirm_publish = true,
+            "--probe" => probe = true,
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => return Err(AppError::UnknownCommand(v.to_owned())),
+        }
+    }
+    if confirm_publish && !execute {
+        return Err(AppError::MissingValue(
+            "--confirm-publish 需要同时给 --execute",
+        ));
+    }
+    Ok(Command::DouyinPublish {
+        package,
+        execute,
+        confirm_publish,
+        probe,
     })
 }
 
@@ -1962,6 +2234,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "photo-article",
     "xhs-package",
     "kuaishou-package",
+    "douyin-package",
+    "douyin-publish",
     "xhs-publish",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
@@ -1971,6 +2245,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     // notes advertise `--json` for a structured verdict; neither was listed.
     "cover-gallery",
     "cover-safe-zone",
+    "wechat-image",
 ];
 
 fn supports_subcommand_json(command: &str) -> bool {
@@ -3205,7 +3480,7 @@ mod tests {
         ),
         (
             "channels-publish",
-            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
+            "Err(MissingValue(\"channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）\"))",
         ),
         (
             "channels-publish --probe",
@@ -3227,14 +3502,29 @@ mod tests {
             "channels-publish --probe --bogus",
             "Err(UnknownOption(\"--bogus\"))",
         ),
-        ("channels-publish extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "channels-publish extra",
+            "Ok(ChannelsPublish { package: \"extra\" })",
+        ),
         (
             "channels-publish --execute",
             "Err(UnknownOption(\"--execute\"))",
         ),
         (
             "channels-publish --temporary-profile",
-            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
+            "Err(MissingValue(\"channels-publish 的 --headed/--temporary-profile 只用于 --probe\"))",
+        ),
+        (
+            "channels-publish pkg --headed",
+            "Err(UnknownCommand(\"channels-publish <package-dir> 不接受浏览器 flag\"))",
+        ),
+        (
+            "channels-publish --probe pkg",
+            "Err(UnknownCommand(\"channels-publish --probe 不接受包目录\"))",
+        ),
+        (
+            "channels-publish p1 p2",
+            "Err(UnknownCommand(\"channels-publish 只接受一个包目录\"))",
         ),
     ];
 
@@ -4934,6 +5224,77 @@ mod tests {
         ("memoir", &["--name", "回忆录"]),
     ];
 
+    #[test]
+    fn wechat_image_parses_multiple_images_and_flags() {
+        let options = Options::parse(argv(
+            "wechat-image",
+            &[
+                "a.jpg",
+                "b.png",
+                "--title",
+                "周末",
+                "--text",
+                "正文",
+                "--to",
+                "wxid_1",
+                "--publish",
+            ],
+        ))
+        .unwrap();
+        let Command::WechatImage {
+            images,
+            title,
+            text,
+            to,
+            publish,
+        } = options.command
+        else {
+            panic!("expected WechatImage");
+        };
+        assert_eq!(images, vec![PathBuf::from("a.jpg"), PathBuf::from("b.png")]);
+        assert_eq!(title, "周末");
+        assert_eq!(text, "正文");
+        assert_eq!(to.as_deref(), Some("wxid_1"));
+        assert!(publish);
+    }
+
+    #[test]
+    fn wechat_image_defaults_to_draft_and_preview_only() {
+        let options = Options::parse(argv("wechat-image", &["a.jpg", "--title", "T"])).unwrap();
+        let Command::WechatImage {
+            text, to, publish, ..
+        } = options.command
+        else {
+            panic!("expected WechatImage");
+        };
+        assert_eq!(text, "");
+        assert_eq!(to, None);
+        assert!(!publish);
+    }
+
+    #[test]
+    fn wechat_image_requires_title_and_rejects_missing_flag_values() {
+        assert!(Options::parse(argv("wechat-image", &["a.jpg"])).is_err());
+        assert!(Options::parse(argv("wechat-image", &["a.jpg", "--title"])).is_err());
+        assert!(
+            Options::parse(argv("wechat-image", &["a.jpg", "--title", "T", "--text"])).is_err()
+        );
+        assert!(
+            Options::parse(argv("wechat-image", &["a.jpg", "--title", "T", "--bogus"])).is_err()
+        );
+    }
+
+    #[test]
+    fn wechat_image_rejects_repeated_value_flags() {
+        assert!(
+            Options::parse(argv(
+                "wechat-image",
+                &["a.jpg", "--title", "A", "--title", "B"]
+            ))
+            .is_err()
+        );
+    }
+
     fn argv(command: &str, args: &[&str]) -> Vec<String> {
         std::iter::once(command.to_owned())
             .chain(args.iter().map(|arg| (*arg).to_owned()))
@@ -6620,10 +6981,26 @@ mod tests {
     }
 
     #[test]
-    fn channels_publish_requires_probe_flag() {
-        // 自动发布尚未实现，缺 --probe 必须拒绝，避免误以为能真发。
+    fn channels_publish_requires_mode() {
+        // 必须二选一：--probe 只读探测，或 <package-dir> 离线计划；--execute 仍不被接受。
         assert!(Options::parse(["channels-publish".to_owned()]).is_err());
         assert!(Options::parse(["channels-publish".to_owned(), "--execute".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parses_channels_publish_plan_from_package_dir() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "/tmp/channels-pkg".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublish {
+                package: PathBuf::from("/tmp/channels-pkg"),
+            }
+        );
+        assert!(options.command.has_structured_json_output());
+        Ok(())
     }
 
     #[test]

@@ -153,6 +153,32 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       外链/联系方式/坐标命中即检查不通过；日期只标注需人工核实。
 ```
 
+### 抖音合规包（离线）
+
+```
+moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption-file 文案.txt] [--tags a|b] [--max-images N] [--ai]
+                                     本地打包抖音图文：manifest.json 的 publish_action 恒为 none，
+                                     另出 caption.txt / checks.json / README.md 与清洗后的 assets/。
+                                     不登录、不上传、不发布；图片转 jpg 剥掉 EXIF/GPS，视频只复制记 SHA-256。
+                                     图片张数/大小取抖音一手接口口径（≤30 张 / ≤20MB）；
+                                     标题/正文/话题数取第三方发布商口径交集，checks.json 里逐条标注来源。
+                                     外链/联系方式命中即检查不通过；日期只标注需人工核实。
+```
+
+### 抖音浏览器填表（停在发布前）
+
+```
+moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish]
+                                     只接受 checks 通过的 douyin-package/v1 包。
+                                     默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点；
+                                     --execute 用独立 Chrome profile 打开 creator.douyin.com、填好表单后
+                                     **停在发布前**；--confirm-publish（需同时给 --execute）才允许点发布，
+                                     但无平台侧证据时回执绝不宣称已发布。
+                                     草稿类按钮文案硬拦截；遇验证码/频控立即停并保留现场。
+                                     选择器集中在源码常量、来自真机实测记录（2026-10/12），
+                                     需真机校准——首次使用先跑 --probe。
+```
+
 行为说明：
 
 - `xhs-analyze` 是只读命令：只打开笔记管理页、滚动列表、读后台返回的指标，
@@ -271,10 +297,14 @@ moonpub channels-doctor [--headed] [--temporary-profile]
                                       只读检查视频号登录态，绝不上传或发布
 moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       视频号发表页只读 DOM 探测，不填不点不发
+moonpub channels-publish <package-dir> [--json]
+                                      从 channels-package/channels-image-post 合规包派生离线发布计划（不打开浏览器）
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+                                      把本地图片发成公众号贴图消息；默认只建草稿并发手机预览，--publish 才群发
 moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
 moonpub ship <article.md> [--style <name>] [--ai]
@@ -651,7 +681,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub --json layout-audit <html>` → `command`、`schema_version: "layout-audit/v1"`、`html_path`、`passed`、`errors[]`、`warnings[]`、`next_step`
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`
 - `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
-- `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token；仅支持 `--probe`，自动填写/发布尚未实现。
+- `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
+- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发；自动填写/发布尚未实现。
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`

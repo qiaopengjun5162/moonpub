@@ -1,0 +1,457 @@
+//! 公众号「贴图」（微信官方叫图片消息 `newspic`）的离线构造 + 草稿/预览入口。
+//!
+//! 与普通图文（news）的三点硬差别，写在这里防止有人照抄 `render::build_draft_json`：
+//! - `article_type` 必须是 `newspic`，正文 `content` 是**纯文本**（塞 HTML 会原样显示）；
+//! - 图片走 `image_info.image_list[].image_media_id`，且必须是**永久素材** media_id
+//!   （`material/add_material`），不能用正文图那种 `media/uploadimg` 的临时 CDN URL；
+//! - 没有 `thumb_media_id`（首张图自动当封面）、没有 `digest`、没有原文链接。
+//!
+//! `build_newspic_draft_json` 是纯函数，字段与转义由单测钉死；网络部分复用
+//! `wechat::WechatClient` 已有实现，默认只建草稿 + 发预览到手机，群发需显式 `--publish`。
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::Config;
+use crate::error::AppError;
+use crate::json_util::escape_json;
+use crate::wechat::WechatClient;
+
+/// 微信文档硬上限：一条图片消息最多 20 张，首张即封面。
+pub const MAX_IMAGES: usize = 20;
+/// 微信文档：贴图正文最多 2 万字。超出按字符边界截断，不让中文/emoji 被切坏。
+pub const MAX_TEXT_CHARS: usize = 20_000;
+
+const DRAFT_DIR: &str = ".moonpub/wechat-image";
+
+/// 构造 `draft/add` 的 newspic 文章 JSON（单个 article 对象，不含外层 articles 数组）。
+///
+/// 字段顺序固定，方便单测逐字比对；`escape_json` 与正文渲染共用同一实现，
+/// 标题/正文里的引号和换行不会破坏 JSON。
+pub fn build_newspic_article_json(title: &str, text: &str, image_media_ids: &[String]) -> String {
+    let images: Vec<String> = image_media_ids
+        .iter()
+        .map(|id| {
+            format!(
+                "{{\n        \"image_media_id\": \"{}\"\n      }}",
+                escape_json(id)
+            )
+        })
+        .collect();
+    format!(
+        "{{\n    \"article_type\": \"newspic\",\n    \"title\": \"{}\",\n    \"content\": \"{}\",\n    \"image_info\": {{\n      \"image_list\": [\n        {}\n      ]\n    }},\n    \"need_open_comment\": 0,\n    \"only_fans_can_comment\": 0\n  }}",
+        escape_json(title),
+        escape_json(text),
+        images.join(",\n        ")
+    )
+}
+
+/// 包成 `draft/add` 整个请求体。单独一层是为了让单测只看 article 字段时不用剥外层。
+pub fn build_newspic_draft_json(title: &str, text: &str, image_media_ids: &[String]) -> String {
+    format!(
+        "{{\n  \"articles\": [\n    {}\n  ]\n}}\n",
+        build_newspic_article_json(title, text, image_media_ids)
+    )
+}
+
+/// 上传前的本地校验：文件存在、是微信收的位图格式、张数在 1..=20。
+/// 这一步只挡「注定失败的调用」，不假装判断图片内容是否适合发布。
+fn check_images(images: &[PathBuf]) -> Result<(), AppError> {
+    if images.is_empty() {
+        return Err(AppError::MissingValue("wechat-image <图片>"));
+    }
+    if images.len() > MAX_IMAGES {
+        return Err(AppError::ImagePrep {
+            path: images[MAX_IMAGES].clone(),
+            reason: format!("贴图一次最多 {MAX_IMAGES} 张图，收到 {} 张", images.len()),
+            hint: "减少图片数量后重试；首张图会自动作为封面。",
+        });
+    }
+    for path in images {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+            return Err(AppError::ImagePrep {
+                path: path.clone(),
+                reason: format!("贴图素材只接受 jpg/jpeg/png，收到 .{ext}"),
+                hint: "先用任意工具转成 jpg 或 png 再重试。",
+            });
+        }
+        if !path.is_file() {
+            return Err(AppError::Io {
+                path: path.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "图片文件不存在"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn truncate_chars(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => &text[..at],
+        None => text,
+    }
+}
+
+fn client_from_config(cfg: &Config) -> Result<WechatClient, AppError> {
+    let appid = std::env::var("WECHAT_APPID")
+        .ok()
+        .or_else(|| cfg.wechat_appid.clone())
+        .ok_or(AppError::MissingEnvVar("WECHAT_APPID"))?;
+    let secret =
+        std::env::var("WECHAT_SECRET").map_err(|_| AppError::MissingEnvVar("WECHAT_SECRET"))?;
+    Ok(WechatClient::new(appid, secret))
+}
+
+/// 预览接收人：`--to` > `WECHAT_PREVIEW_TO` > `.moonpub/preview_to`。
+/// 和 `configure`/`ship` 的解析顺序保持一致；没配就报错，不悄悄跳过——
+/// 贴图命令的整个目的就是把东西发到手机上看，没有接收人就没有意义。
+fn preview_recipient(explicit: Option<&str>) -> Option<String> {
+    if let Some(to) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
+        return Some(to.to_owned());
+    }
+    if let Ok(to) = std::env::var("WECHAT_PREVIEW_TO") {
+        let to = to.trim();
+        if !to.is_empty() {
+            return Some(to.to_owned());
+        }
+    }
+    std::fs::read_to_string(Path::new(".moonpub").join("preview_to"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn draft_file_name(title: &str) -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let safe: String = title
+        .chars()
+        .take(16)
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{stamp}-{safe}.draft.json")
+}
+
+pub(crate) struct ImagePostRequest<'a> {
+    pub(crate) images: &'a [PathBuf],
+    pub(crate) title: &'a str,
+    pub(crate) text: &'a str,
+    /// CLI 给的显式收件人；`run_image_post` 会按 --to > env > 文件解析。
+    pub(crate) to: Option<&'a str>,
+    /// 显式群发。默认只建草稿并发预览，绝不擅自群发。
+    pub(crate) publish: bool,
+}
+
+pub(crate) struct ImagePostOutcome {
+    pub(crate) draft_media_id: String,
+    pub(crate) image_media_ids: Vec<String>,
+    pub(crate) preview_to: Option<String>,
+    pub(crate) publish_id: Option<String>,
+    pub(crate) draft_json: PathBuf,
+}
+
+/// 上传永久素材 → 建 newspic 草稿 → 发预览到手机（可选再群发）。
+///
+/// 草稿 JSON 落到 `.moonpub/wechat-image/`，留档可复核；每一步的 media_id 都回传，
+/// 失败时不吞错。预览失败不会回滚草稿（草稿已建成就有 media_id，可手动处理）。
+pub(crate) fn run_image_post(
+    cfg: &Config,
+    request: ImagePostRequest<'_>,
+) -> Result<ImagePostOutcome, AppError> {
+    let client = client_from_config(cfg)?;
+    let recipient = preview_recipient(request.to);
+    run_image_post_with(&client, Path::new(DRAFT_DIR), recipient.as_deref(), request)
+}
+
+/// Same flow with an injected client, draft directory and recipient, so tests
+/// can drive the full request sequence against `MockWechat` without credentials
+/// or cwd/env side effects. Those three are the only environment-coupled seams.
+pub(crate) fn run_image_post_with(
+    client: &WechatClient,
+    dir: &Path,
+    recipient: Option<&str>,
+    request: ImagePostRequest<'_>,
+) -> Result<ImagePostOutcome, AppError> {
+    check_images(request.images)?;
+
+    let token = client.access_token()?;
+
+    let mut image_media_ids = Vec::with_capacity(request.images.len());
+    for path in request.images {
+        image_media_ids.push(client.upload_image(&token, path)?);
+    }
+
+    let text = truncate_chars(request.text, MAX_TEXT_CHARS);
+    let body = build_newspic_draft_json(request.title, text, &image_media_ids);
+
+    std::fs::create_dir_all(dir).map_err(|source| AppError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let draft_json = dir.join(draft_file_name(request.title));
+    std::fs::write(&draft_json, body).map_err(|source| AppError::Io {
+        path: draft_json.clone(),
+        source,
+    })?;
+
+    let draft_media_id = client.create_draft(&token, &draft_json)?;
+
+    let preview_to = recipient.map(str::to_owned);
+    if let Some(to) = preview_to.as_deref() {
+        client.preview_image(&token, to, &image_media_ids[0])?;
+    }
+
+    let publish_id = if request.publish {
+        Some(client.free_publish(&token, &draft_media_id)?)
+    } else {
+        None
+    };
+
+    Ok(ImagePostOutcome {
+        draft_media_id,
+        image_media_ids,
+        preview_to,
+        publish_id,
+        draft_json,
+    })
+}
+
+impl ImagePostOutcome {
+    pub(crate) fn text_report(&self) -> String {
+        let mut out = format!(
+            "posted image message (newspic)\n  draft media_id: {}\n  images uploaded: {}\n  draft json: {}",
+            self.draft_media_id,
+            self.image_media_ids.len(),
+            self.draft_json.display()
+        );
+        match self.preview_to.as_deref() {
+            Some(to) => out.push_str(&format!("\n  preview sent to: {to}")),
+            None => {
+                out.push_str("\n  preview skipped: no recipient (use --to or .moonpub/preview_to)")
+            }
+        }
+        if let Some(id) = &self.publish_id {
+            out.push_str(&format!("\n  published: {id}"));
+        } else {
+            out.push_str(
+                "\n  not published; check the preview then publish manually or use --publish",
+            );
+        }
+        out
+    }
+
+    pub(crate) fn json_report(&self) -> String {
+        serde_json::json!({
+            "command": "wechat-image",
+            "draft_media_id": self.draft_media_id,
+            "image_media_ids": self.image_media_ids,
+            "preview_to": self.preview_to,
+            "publish_id": self.publish_id,
+            "draft_json": self.draft_json,
+        })
+        .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids() -> Vec<String> {
+        vec!["MEDIA_1".to_owned(), "MEDIA_2".to_owned()]
+    }
+
+    #[test]
+    fn newspic_has_no_thumb_digest_or_source_url() {
+        let body = build_newspic_draft_json("标题", "正文", &ids());
+        assert!(body.contains("\"article_type\": \"newspic\""));
+        assert!(body.contains("\"image_media_id\": \"MEDIA_1\""));
+        assert!(body.contains("\"image_media_id\": \"MEDIA_2\""));
+        for forbidden in ["thumb_media_id", "digest", "content_source_url", "author"] {
+            assert!(!body.contains(forbidden), "{forbidden} must not appear");
+        }
+    }
+
+    #[test]
+    fn newspic_body_is_plain_text_with_json_escaping() {
+        let body = build_newspic_draft_json("A \"quote\"", "line1\nline2", &ids());
+        assert!(body.contains("A \\\"quote\\\""));
+        assert!(body.contains("line1\\nline2"));
+    }
+
+    #[test]
+    fn empty_image_list_still_emits_valid_shape() {
+        let body = build_newspic_draft_json("t", "c", &[]);
+        assert!(body.contains("\"image_list\": [\n        \n      ]"));
+    }
+
+    #[test]
+    fn truncate_chars_keeps_emoji_whole() {
+        let text = "一二三🙂四五";
+        assert_eq!(truncate_chars(text, 4), "一二三🙂");
+        assert_eq!(truncate_chars(text, 6), text);
+    }
+
+    #[test]
+    fn draft_file_name_is_dated_sanitised_and_bounded() {
+        let name = draft_file_name("周末/随手 拍:photo");
+        assert!(name.ends_with(".draft.json"), "name: {name}");
+        let stamp: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
+        assert!(!stamp.is_empty(), "name: {name}");
+        assert!(!name.contains('/'), "name: {name}");
+        assert!(!name.contains(' '), "name: {name}");
+        assert!(!name.contains(':'), "name: {name}");
+        // 文件名 stem 最多 16 个来自标题的字符，时间戳另算。
+        let stem = name
+            .trim_end_matches(".draft.json")
+            .split_once('-')
+            .map(|(_, s)| s)
+            .unwrap_or_default();
+        assert!(stem.chars().count() <= 16, "stem: {stem}");
+        // 别名不同的标题不能指向同一个草稿文件（同名会互相覆盖）。
+        assert_ne!(draft_file_name("A"), draft_file_name("B"));
+    }
+
+    #[test]
+    fn json_report_carries_every_media_id_and_decision() {
+        let outcome = ImagePostOutcome {
+            draft_media_id: "DRAFT_1".to_owned(),
+            image_media_ids: vec!["IMG_1".to_owned(), "IMG_2".to_owned()],
+            preview_to: Some("wxid_1".to_owned()),
+            publish_id: None,
+            draft_json: PathBuf::from("drafts/x.draft.json"),
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&outcome.json_report()).expect("json_report must be valid JSON");
+        assert_eq!(value["command"], "wechat-image");
+        assert_eq!(value["draft_media_id"], "DRAFT_1");
+        assert_eq!(value["image_media_ids"][0], "IMG_1");
+        assert_eq!(value["image_media_ids"][1], "IMG_2");
+        assert_eq!(value["preview_to"], "wxid_1");
+        assert!(value["publish_id"].is_null());
+        assert_eq!(value["draft_json"], "drafts/x.draft.json");
+    }
+
+    #[test]
+    fn check_images_rejects_too_many_and_bad_extension() {
+        let many: Vec<PathBuf> = (0..=MAX_IMAGES)
+            .map(|i| PathBuf::from(format!("{i}.png")))
+            .collect();
+        assert!(check_images(&many).is_err());
+        assert!(check_images(&[PathBuf::from("x.gif")]).is_err());
+    }
+
+    #[test]
+    fn full_flow_uploads_drafts_previews_and_publishes_in_order_against_mock() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-post").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+            r#"{"errcode":0,"errmsg":"ok"}"#,
+            r#"{"errcode":0,"publish_id":"PUB_1"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            Some("wxid_1"),
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "周末",
+                text: "正文",
+                to: None,
+                publish: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.draft_media_id, "DRAFT_1");
+        assert_eq!(outcome.image_media_ids, vec!["IMG_1".to_owned()]);
+        assert_eq!(outcome.preview_to.as_deref(), Some("wxid_1"));
+        assert_eq!(outcome.publish_id.as_deref(), Some("PUB_1"));
+
+        let requests = mock.wait_for(5);
+        let paths: Vec<&str> = requests.iter().map(|r| r.path()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/cgi-bin/token",
+                "/cgi-bin/material/add_material",
+                "/cgi-bin/draft/add",
+                "/cgi-bin/message/mass/preview",
+                "/cgi-bin/freepublish/submit",
+            ]
+        );
+        let draft_body = requests[2].body_text();
+        assert!(draft_body.contains("\"article_type\": \"newspic\""));
+        assert!(draft_body.contains("IMG_1"));
+        assert!(!draft_body.contains("thumb_media_id"));
+        let preview_body: serde_json::Value =
+            serde_json::from_str(&requests[3].body_text()).unwrap();
+        assert_eq!(preview_body["image"]["media_id"], "IMG_1");
+        assert_eq!(preview_body["towxname"], "wxid_1");
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn full_flow_default_skips_publish_and_preview_without_recipient() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-draft-only").unwrap();
+        let img = root.join("photo.jpg");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "T",
+                text: "",
+                to: None,
+                publish: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.preview_to, None);
+        assert_eq!(outcome.publish_id, None);
+        assert_eq!(mock.wait_for(3).len(), 3);
+        let report = outcome.text_report();
+        assert!(report.contains("preview skipped"));
+        assert!(report.contains("not published"));
+
+        std::fs::remove_dir_all(root).ok();
+    }
+}

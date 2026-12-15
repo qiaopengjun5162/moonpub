@@ -17,7 +17,11 @@ use crate::cdp::{
     setup_editor_for_title, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
-use crate::channels_publish::{ChannelsProbeReport, channels_publish_json, channels_publish_text};
+use crate::channels_publish::{
+    ChannelsProbeReport, ChannelsPublishPlanReport, channels_publish_json,
+    channels_publish_plan_json, channels_publish_plan_text, channels_publish_text,
+    plan_from_package,
+};
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
     step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang, step_yulan,
@@ -260,6 +264,18 @@ pub fn channels_publish_probe(
             Ok(channels_publish_text(&report))
         }
     })
+}
+
+/// 视频号离线发布计划：只读合规包派生「填什么、传哪些素材」，做硬门禁 + 中立回执。
+/// 不打开浏览器、不登录、不填表、不点发表——真机填表是后续步骤。
+pub fn channels_publish_plan_cmd(package: &Path, json: bool) -> Result<String, String> {
+    let plan = plan_from_package(package)?;
+    let report = ChannelsPublishPlanReport::from_plan(plan);
+    if json {
+        Ok(channels_publish_plan_json(&report))
+    } else {
+        Ok(channels_publish_plan_text(&report))
+    }
 }
 
 /// Configure a draft after it has been pushed via the WeChat API.
