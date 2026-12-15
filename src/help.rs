@@ -348,6 +348,43 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "channels-package",
+        group: Group::Publish,
+        usage: "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels upload package from an existing video (never publishes)",
+        notes: &[
+            "Offline and login-free: copies the video, writes copy.txt, compliance.json and README.md. Never uploads, never publishes; --json returns compliance.json.",
+            "Runs ffprobe for real specs and checks them against official Channels limits (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265 and low resolution are warnings). Upload and publish stay manual on channels.weixin.qq.com.",
+            "Scans the copy for off-platform steering / contact red lines (same rule family as xhs-package). Privacy and contact terms are never waivable; use --allow-terms only for contextual words, recorded in compliance.json.",
+            "Exit code 0 means only 'package ready', never 'published'. The README carries a manual upload SOP and the spec source date; review every field with your own account before publishing.",
+        ],
+    },
+    CommandSpec {
+        name: "channels-image-post",
+        group: Group::Publish,
+        usage: "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
+        summary: "Build an offline WeChat Channels image-post package from cards (never publishes)",
+        notes: &[
+            "Offline and login-free: takes `cards --png` output (or a plain image dir), numbers images NN.ext in publish order, writes copy.txt, compliance.json and README.md. Never uploads or publishes; --json returns compliance.json.",
+            "Hard checks follow official rules: <=18 images (PC auto-converts beyond), aspect 0.33-3.0, no GIF. 20MB / copy / title limits are warnings only because official values are unpublished or conflicting (reviewed 2026-12-14).",
+            "Scans copy and title for off-platform steering / contact red lines (shared rule family with channels-package). Privacy and contact terms are never waivable; image content needs human review per the README checklist.",
+            "Exit code 0 means only 'package ready', never 'published'. Upload manually on channels.weixin.qq.com (phone up to 20 images, PC assistant 18).",
+        ],
+    },
+    CommandSpec {
+        name: "kuaishou-package",
+        group: Group::Publish,
+        usage: "kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        summary: "Build a Kuaishou compliance package from local assets (offline, human publishes)",
+        notes: &[
+            "Offline only: no login, no upload, no publish request of any kind. Writes manifest.json (publish_action is always \"none\"), caption.txt, checks.json, README.md and cleaned assets/.",
+            "Images are re-encoded to jpg with EXIF/GPS stripped; videos are copied byte-for-byte with SHA-256 recorded, never transcoded. Accepts jpg/jpeg/png/webp images and mp4/mov videos.",
+            "Hard gate: off-platform links, contact details and coordinate terms in the copy fail checks.json. Dates are only flagged for human review — this builder has no fact source and never judges them.",
+            "--title / --caption-file / --tags carry human or model written copy; the builder never invents dates, places or stories. --ai forces an AI-declaration reminder in the checklist, which Kuaishou requires.",
+            "The final publish stays with a human. Kuaishou's official publish API needs an enterprise entity plus offline permission from platform operations, so this package path is the compliant default.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -392,6 +429,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "wechat-health [--headed] [--temporary-profile]",
         summary: "Check whether the saved browser session is reusable",
         notes: &["Run this before configure or a backend preview-send."],
+    },
+    CommandSpec {
+        name: "channels-doctor",
+        group: Group::Publish,
+        usage: "channels-doctor [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels diagnostics; never uploads or publishes",
+        notes: &[
+            "Opens channels.weixin.qq.com in an isolated profile; detects login state from URL path and shell menus only.",
+            "Reads no cookie, fills no field, clicks no button, replays no private API. Stops at the QR login page.",
+            "Uploading and publishing stay manual on the official page; video accounts have no public write API.",
+            "Use --headed once to scan the QR code in the visible browser.",
+        ],
+    },
+    CommandSpec {
+        name: "channels-publish",
+        group: Group::Publish,
+        usage: "channels-publish --probe [--headed] [--temporary-profile]",
+        summary: "Read-only WeChat Channels publish-page DOM probe; fills/clicks/publishes nothing",
+        notes: &[
+            "STEP 1 of the channels publish workflow: scans the post/create page for real upload/title/description/cover/button selectors.",
+            "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
+            "--probe only; auto-fill and publish are NOT implemented. Run --headed once to scan the QR, then rerun.",
+            "Video accounts have no public write API; any auto-publish breaches Terms 4.3 and risks the whole WeChat account.",
+        ],
     },
     CommandSpec {
         name: "push",
@@ -761,7 +822,7 @@ pub fn for_command_json(name: &str) -> Option<String> {
 }
 
 /// `moonpub --json help errors`: the same `error_codes[]` slice as the
-/// overview, without repeating all 50+ commands.
+/// overview, without repeating all 60+ commands.
 pub fn error_codes_json() -> String {
     let payload = ErrorCodesPage {
         schema_version: HELP_SCHEMA_VERSION,
@@ -1100,14 +1161,16 @@ mod tests {
         // Kept as a soft ceiling, not an exact count: adding a real command
         // (e.g. `memoir`, 2026-12-08) legitimately adds one line. The ceiling
         // was 80; `xhs-analyze` (2026-12-13) pushed the overview to 81, and
-        // `xhs-keywords` (2026-12-13) pushed it to 82, so it is 83 now — three
-        // lines past a strict 80-row terminal. `youtube` (2026-12-14) is the
-        // next real command and took it to 84. The guard is
-        // here to catch accidental duplication or runaway prose, not to freeze
-        // the command set; bump it again only for a real command, and say
-        // which one.
+        // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
+        // (2026-12-14) to 84, `channels-package` (2026-12-14) to 85,
+        // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
+        // (2026-12-14) to 87, and `channels-publish` (2026-12-14) to 88 —
+        // eight lines past a strict 80-row terminal. `youtube` (2026-12-14) is
+        // the next real command and took it to 89. The guard is here to catch
+        // accidental duplication or runaway prose, not to freeze the command
+        // set; bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 84, "overview grew to {lines} lines");
+        assert!(lines <= 89, "overview grew to {lines} lines");
     }
 
     #[test]

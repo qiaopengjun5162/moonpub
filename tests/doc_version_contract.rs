@@ -6,7 +6,10 @@
 //!    新人照装必拿到旧二进制（2026-11-06 修过一次，漏了 `USER_GUIDE` / `USER_ONBOARDING`）；
 //! ② 入口文档自报的「当前源码版本」与 `Cargo.toml` 脱钩（`ROADMAP.md` 曾滞后一个版本）。
 //!
-//! 这里把两件事变成 CI 能抓的失败，而不是靠发版时想起来。
+//! ③ `AGENTS.md` 给红线总账抄了一份索引（「共 N 条、M 字节」+ 每节「（K 条）」），
+//!    手抄必漂：2026-12-14 实测真值 169 条 / 15 节，索引却写着 141 条并整节漏了三个。
+//!
+//! 这里把这三件事变成 CI 能抓的失败，而不是靠发版时想起来。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -243,133 +246,6 @@ fn documented_command_count_lower_bound_matches_registry() {
     }
 }
 
-/// AGENTS.md 对架构红线真源文件的索引摘要（「共 N 条、M 字节」）是纯手抄数字：本轮改
-/// 了四次边界文档就得回头同步四次，漏一次它就变成一个说谎的目录——而人恰恰是靠这句
-/// 判断「该不该翻这份文档」的。真值从文件本身取：条数 = 顶层 `- ` 开头的行（每条红线一行），
-/// 字节 = 文件长度（与 `wc -c` 同口径）。数字从文档里解出来、真值从文件里数出来，
-/// 两边都不硬编码。
-#[test]
-fn agents_md_boundary_index_matches_the_file_it_points_at() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let boundaries = fs::read(root.join("docs/ARCHITECTURE_BOUNDARIES_ZH.md"))
-        .expect("docs/ARCHITECTURE_BOUNDARIES_ZH.md must exist");
-    let text = String::from_utf8_lossy(&boundaries);
-    let rules = text.lines().filter(|line| line.starts_with("- ")).count();
-    let bytes = boundaries.len();
-    // 自检：扫到 0 条红线只会让「两边都不写」也通过，那不是门禁。
-    assert!(rules > 100, "红线条数只数出 {rules}，判据本身失效了");
-
-    let agents = fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md must exist");
-    // 索引句式是「共 N 条、M 字节（`wc -c`）」：取「条、」后紧跟数字的那一处作为字节行
-    // （AGENTS.md 另有一处「共 182 条、按模块分节」不带字节，不能误命中）。两边都要求
-    // 恰好一处命中：命中 0 处说明索引被人删了或改了句式，命中多处说明抄了两份，都不是好事。
-    let digit_runs: Vec<(usize, usize)> = agents
-        .match_indices("条、")
-        .filter(|(at, sep)| {
-            agents[*at + sep.len()..]
-                .trim_start()
-                .starts_with(|c: char| c.is_ascii_digit())
-        })
-        .map(|(at, sep)| (at, at + sep.len()))
-        .collect();
-    assert_eq!(
-        digit_runs.len(),
-        1,
-        "AGENTS.md 里「条、+ 字节数」的索引句式命中 {} 处（期望恰好 1）：句式改了就要同步闸门",
-        digit_runs.len()
-    );
-    let (rules_at, bytes_at) = digit_runs[0];
-    let digits_before = |head: &str| -> String {
-        head.chars()
-            .rev()
-            .take_while(|c| c.is_ascii_digit())
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect()
-    };
-    let claimed_rules: usize = digits_before(agents[..rules_at].trim_end())
-        .parse()
-        .unwrap_or_else(|_| {
-            let tail: String = agents[..rules_at]
-                .chars()
-                .rev()
-                .take(40)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            panic!("`条、` 前面解不出条数：…{tail}")
-        });
-    let tail: String = agents[bytes_at..]
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    let claimed_bytes: usize = digits_before(&tail)
-        .parse()
-        .unwrap_or_else(|_| panic!("`条、` 后面解不出字节数：{tail}"));
-
-    assert_eq!(
-        claimed_rules, rules,
-        "AGENTS.md 写的红线条数与边界文档不一致（实际 {rules} 条）"
-    );
-    assert_eq!(
-        claimed_bytes, bytes,
-        "AGENTS.md 写的字节数与边界文档不一致（实际 {bytes}，`wc -c` 可复算）"
-    );
-
-    // 分节计数也同样是手抄的：本轮新增 youtube 一节时要同时改「总数」与「16 个分节标题」，
-    // 漏改任何一处都会把人引到一个不存在的节名上。真值：边界文档每个 `## 标题` 下 `- ` 开头的行数。
-    let mut sections: Vec<(String, usize)> = Vec::new();
-    for line in text.lines() {
-        if let Some(title) = line.strip_prefix("## ") {
-            sections.push((title.trim().to_string(), 0));
-        } else if line.starts_with("- ")
-            && let Some(last) = sections.last_mut()
-        {
-            last.1 += 1;
-        }
-    }
-    assert!(
-        sections.len() > 10,
-        "边界文档只分出 {} 节，分节解析本身失效了",
-        sections.len()
-    );
-
-    let index: Vec<&str> = agents
-        .lines()
-        .filter(|line| line.starts_with("- ") && line.ends_with(" 条）"))
-        .collect();
-    assert_eq!(
-        index.len(),
-        sections.len(),
-        "AGENTS.md 的分节索引有 {} 条，边界文档却有 {} 节：新增/改名分节后两边要一起动",
-        index.len(),
-        sections.len()
-    );
-    for entry in &index {
-        let body = entry[2..].trim_end_matches('）'); // 去掉行首的 "- " 与末尾的「）」
-        let open = body
-            .rfind('（')
-            .unwrap_or_else(|| panic!("索引行缺少全角括号：{entry}"));
-        let title = body[..open].trim();
-        let claimed: usize = body[open + '（'.len_utf8()..]
-            .trim_end_matches(" 条")
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("索引行里解不出条数：{entry}"));
-        let (_, actual) = sections
-            .iter()
-            .find(|(name, _)| name == title)
-            .unwrap_or_else(|| panic!("AGENTS.md 索引的节「{title}」在边界文档里不存在"));
-        assert_eq!(
-            claimed, *actual,
-            "AGENTS.md 索引说「{title}」有 {claimed} 条，实际 {actual} 条"
-        );
-    }
-}
-
 /// 外部平台的数字是本轮真实翻车过的手抄点：初稿把 `videos.insert` 的配额写成「一次上传吃
 /// 100 单位 / 默认每天 1000 单位」，`src/help.rs` 与两份 `docs/COMMANDS*` 三处一起跟着错；
 /// 2026-12-14 对官方 `determine_quota_cost` 页复核后改成「默认每天 100 次调用、每次 1 点，
@@ -473,5 +349,178 @@ fn progress_summary_never_hardcodes_live_facts() {
         "PROGRESS.md 摘要区不能写死版本号/测试数/覆盖率，它们每次发版或加测试都会过期；\
          改为引用 GitHub Releases / Cargo.toml / cargo nextest / ./scripts/coverage.sh：\n{}",
         violations.join("\n")
+    );
+}
+
+/// `AGENTS.md` 的架构边界索引必须等于 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的真值。
+///
+/// 数字从文档里解析、真值从红线文件里数，两边都不硬编码：新增/删除一条红线、
+/// 新开一节、或只改了其中一份，这里就红。索引存在的意义是「我知道还有几节没看」，
+/// 一旦数字是抄的，它就退化成一个会误导人的装饰。
+///
+/// 它同时收编了 `origin/main` 上 #390 落的 `agents_redline_numbers_match_source_doc`：
+/// 那条不比数字，而是钉住 `AGENTS.md` 里两个**精确短语**。两种口径互相补位——
+/// 按解析比对管的是「节名 / 逐节条数 / 副本」，但措辞一改就解析不到而整段静默失效；
+/// 精确短语正好补这个洞。合成一条而不是并存两条，因为它们钉的是同一份账，
+/// 两份迟早分叉（见本仓 `AGENTS.md`「唯一真源」那条）。
+#[test]
+fn agents_boundary_index_matches_the_boundaries_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rel = "docs/ARCHITECTURE_BOUNDARIES_ZH.md";
+    let doc = fs::read_to_string(root.join(rel))
+        .unwrap_or_else(|_| panic!("{rel} must exist to guard its index"));
+    let agents = fs::read_to_string(root.join("AGENTS.md"))
+        .expect("AGENTS.md must exist to guard its index");
+
+    // 真源：每个 `## 标题` 下顶层 `- ` 的条数，按出现顺序。
+    let mut real: Vec<(String, usize)> = Vec::new();
+    for line in doc.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            real.push((title.trim().to_owned(), 0));
+        } else if line.starts_with("- ")
+            && let Some(last) = real.last_mut()
+        {
+            last.1 += 1;
+        }
+    }
+    let total: usize = real.iter().map(|(_, count)| count).sum();
+    let bytes = fs::metadata(root.join(rel))
+        .expect("boundaries file must be measurable")
+        .len();
+
+    // 塌成 0 的自检：解析条件漂了、真值算成很小的数时，不能让守卫变成「两边都空所
+    // 以一致」的恒真。下界取自实测口径（红线文件量级 10 万字节 / 170 条）。
+    assert!(total > 100, "红线条数解析异常，数出 {total} 条");
+    assert!(bytes > 50_000, "红线文档字节数解析异常，数出 {bytes} 字节");
+
+    // 索引只在 `## 架构边界` 那一节里，别处的「（N 条）」不算。
+    let index = agents
+        .split("\n## 架构边界")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("AGENTS.md must keep a `## 架构边界` section");
+    let mut claimed: Vec<(String, usize)> = Vec::new();
+    for line in index.lines() {
+        let Some(body) = line
+            .strip_prefix("- ")
+            .and_then(|l| l.strip_suffix(" 条）"))
+        else {
+            continue;
+        };
+        let Some(open) = body.rfind('（') else {
+            continue;
+        };
+        if let Ok(count) = body[open + '（'.len_utf8()..].parse::<usize>() {
+            claimed.push((body[..open].trim().to_owned(), count));
+        }
+    }
+
+    assert!(
+        !claimed.is_empty(),
+        "AGENTS.md 的架构边界索引解析不到任何条目"
+    );
+    let mut drift = Vec::new();
+    if claimed.len() != real.len() {
+        drift.push(format!(
+            "节数不符：索引列了 {} 节，红线文件有 {} 节（索引 {} / 真值 {}）",
+            claimed.len(),
+            real.len(),
+            claimed
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join("、"),
+            real.iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join("、"),
+        ));
+    }
+    for (title, want) in &real {
+        match claimed.iter().find(|(named, _)| named == title) {
+            None => drift.push(format!("索引漏了「{title}」这一节（真值 {want} 条）")),
+            Some((_, got)) if got != want => {
+                drift.push(format!("「{title}」索引写 {got} 条，实测 {want} 条"));
+            }
+            Some(_) => {}
+        }
+    }
+    for (title, got) in &claimed {
+        if !real.iter().any(|(named, _)| named == title) {
+            drift.push(format!("索引里的「{title}」（{got} 条）在红线文件里不存在"));
+        }
+    }
+
+    let header = index
+        .lines()
+        .find(|line| line.contains(" 条、") && line.contains(" 字节"))
+        .expect("AGENTS.md 必须保留「共 N 条、M 字节」的索引行");
+    let mut parts = header.split(" 条、");
+    let claimed_total = parts
+        .next()
+        .and_then(|head| head.rsplit(' ').next()?.parse::<usize>().ok())
+        .expect("索引行的「共 N 条」解析失败");
+    let claimed_bytes = parts
+        .next()
+        .and_then(|tail| tail.split(' ').next()?.parse::<usize>().ok())
+        .expect("索引行的「M 字节」解析失败");
+    if claimed_total != total {
+        drift.push(format!("索引写共 {claimed_total} 条，实测 {total} 条"));
+    }
+
+    // 表头不是唯一抄这个数的地方：`## 文档同步点` 里还有一句「共 N 条、按模块分节」。
+    // 只比对索引那一行，等于给同一份账留下两个可以各抄各的副本 —— 2026-12-14 加一条
+    // 红线时改了索引（169→170）就漏了它，旧版守卫是绿的。所以全文扫「共 <digits> 条」，
+    // 但把表头那一行摘出去 —— 它已经由上面的 `claimed_total` 报过一次，别重复刷屏。
+    let outside_header = agents
+        .lines()
+        .filter(|line| *line != header)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // 注意 `match_indices` 交出的是**匹配到的那一段本身**（std 文档里 `"o"` 那个例子），
+    // 不是从匹配处到结尾的余文。想读后面的数字必须用返回的位置去切原串 —— 第一版按
+    // 「余文」写，`strip_prefix` 拿到空串，整段检查恒真，是扰动 D 当场把它照出来的。
+    let sep = "共 ";
+    let mut stray = Vec::new();
+    for (pos, _) in outside_header.match_indices(sep) {
+        let rest = &outside_header[pos + sep.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() || !rest[digits.len()..].starts_with(" 条") {
+            continue;
+        }
+        let value = digits.parse::<usize>().expect("已确认全是 ASCII 数字");
+        if value != total && !stray.contains(&value) {
+            stray.push(value);
+        }
+    }
+    for value in stray {
+        drift.push(format!(
+            "AGENTS.md 里还有一处写共 {value} 条，红线文件实测 {total} 条"
+        ));
+    }
+
+    if claimed_bytes != bytes as usize {
+        drift.push(format!(
+            "索引写 {claimed_bytes} 字节，`wc -c` 实测 {bytes} 字节"
+        ));
+    }
+
+    // 精确短语兼顾：上面的表头行是按 ` 条、` 切词解析的，措辞一改就整段解析不到；
+    // 这两句直接要求两个固定说法真的存在于 AGENTS.md。
+    if !agents.contains(&format!("共 {total} 条、{bytes} 字节")) {
+        drift.push(format!(
+            "AGENTS.md 里没有「共 {total} 条、{bytes} 字节」这个短语"
+        ));
+    }
+    if !agents.contains(&format!("共 {total} 条、按模块分节")) {
+        drift.push(format!(
+            "AGENTS.md 里没有「共 {total} 条、按模块分节」这个短语（`## 文档同步点` 里那句）"
+        ));
+    }
+
+    assert!(
+        drift.is_empty(),
+        "AGENTS.md 的架构边界索引与 docs/ARCHITECTURE_BOUNDARIES_ZH.md 不一致：\n{}",
+        drift.join("\n")
     );
 }

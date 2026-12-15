@@ -254,6 +254,23 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ip_hint: None,
             }
         }),
+        Command::ChannelsHealth {
+            headed,
+            temporary_profile,
+        } => crate::publish::channels_health(*headed, *temporary_profile, options.json).map_err(
+            |e| AppError::PushFailed {
+                message: e,
+                ip_hint: None,
+            },
+        ),
+        Command::ChannelsPublishProbe {
+            headed,
+            temporary_profile,
+        } => crate::publish::channels_publish_probe(*headed, *temporary_profile, options.json)
+            .map_err(|e| AppError::PushFailed {
+                message: e,
+                ip_hint: None,
+            }),
         Command::Configure {
             steps,
             headed,
@@ -791,6 +808,94 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     out.display(),
                     compliance["source_image_count"],
                     compliance["note_count"],
+                    compliance["overall_passed"],
+                ))
+            }
+        }
+        Command::ChannelsPackage {
+            video,
+            out,
+            copy_file,
+            allow_terms,
+        } => {
+            let opts = crate::channels_package::ChannelsPackageOptions {
+                video: video.clone(),
+                out: out.clone(),
+                copy_file: copy_file.clone(),
+                allow_terms: allow_terms.clone(),
+            };
+            let compliance = crate::channels_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::channels_package::render_text(&compliance, out))
+            }
+        }
+        Command::ChannelsImagePost {
+            images_dir,
+            out,
+            copy_file,
+            title_file,
+            allow_terms,
+        } => {
+            let opts = crate::channels_image_post::ChannelsImagePostOptions {
+                images_dir: images_dir.clone(),
+                out: out.clone(),
+                copy_file: copy_file.clone(),
+                title_file: title_file.clone(),
+                allow_terms: allow_terms.clone(),
+            };
+            let compliance = crate::channels_image_post::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                Ok(
+                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                        path: out.clone(),
+                        source: std::io::Error::other(e),
+                    })?,
+                )
+            } else {
+                Ok(crate::channels_image_post::render_text(&compliance, out))
+            }
+        }
+        Command::KuaishouPackage {
+            src,
+            out,
+            title,
+            caption_file,
+            tags,
+            max_images,
+            ai_generated,
+        } => {
+            let opts = crate::kuaishou_package::KuaishouPackageOptions {
+                src: src.clone(),
+                out: out.clone(),
+                title: title.clone(),
+                caption_file: caption_file.clone(),
+                tags: tags.clone(),
+                max_images: *max_images,
+                ai_generated: *ai_generated,
+            };
+            let compliance = crate::kuaishou_package::build_package(&opts)
+                .map_err(|m| AppError::AutomationFailed { message: m })?;
+            if options.json {
+                serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                    path: out.clone(),
+                    source: std::io::Error::other(e),
+                })
+            } else {
+                Ok(format!(
+                    "快手合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在快手 App 内人工上传，逐项终审后由你自己点发布。",
+                    out.display(),
+                    compliance["asset_count"],
+                    compliance["image_count"],
+                    compliance["video_count"],
                     compliance["overall_passed"],
                 ))
             }

@@ -135,6 +135,18 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
                                       dates must come from caption facts, no login/upload
                                       --cards takes images from `cards --png` output (no assets/ needed)
 
+moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
+                                      Offline WeChat Channels package: ffprobe checks real specs
+                                      (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
+                                      scans copy for steering/contact red lines; never logs in or publishes.
+
+moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]
+                                      Offline WeChat Channels image-post package: takes `cards --png`
+                                      output (manifest order) or an image dir; hard checks <=18 images,
+                                      aspect 0.33-3.0, no GIF; 20MB/copy/title are warnings only (official
+                                      limits unpublished/conflicting). Scans copy+title for red lines;
+                                      never logs in or publishes. Image content needs human review.
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content or >2 notes/24h is refused by the local ledger
@@ -142,6 +154,19 @@ moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe]
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       Read-only diagnosis of your own account's notes: views / likes /
                                       collects / comments / shares, publish hours, title-length buckets
+```
+
+### Kuaishou compliance package (offline)
+
+```
+moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]
+                                      Build a local Kuaishou package: manifest.json with
+                                      publish_action=none, caption.txt, checks.json, README.md
+                                      and cleaned assets/. No login, no upload, no publish.
+                                      Images -> jpg with EXIF/GPS stripped; videos copied with
+                                      SHA-256, never transcoded. --ai adds an AI-declaration
+                                      reminder. Off-platform links / contacts / coordinates
+                                      fail checks; dates are flagged for human review only.
 ```
 
 Behavior notes:
@@ -307,6 +332,10 @@ Behavior notes:
 moonpub login [--temporary-profile]   One-time WeChat backend login by QR scan
 moonpub wechat-health [--headed] [--temporary-profile]
                                       Check whether the saved browser session is reusable
+moonpub channels-doctor [--headed] [--temporary-profile]
+                                      Read-only WeChat Channels login-state diagnostics; never uploads or publishes
+moonpub channels-publish --probe [--headed] [--temporary-profile]
+                                      Read-only DOM probe of the Channels post/create page; fills/clicks/publishes nothing
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -415,6 +444,11 @@ Behavior notes:
 - `configure [<step>..]` accepts only these step names: `yuanzhuang`,
   `zanshang`, `liuyan`, `chuangzuo`, `moban`, `yulan`. No step means all steps.
   An unknown step name exits non-zero instead of being silently skipped.
+- Every `configure` step soft-fails and the exit code stays 0, but a step that was
+  skipped or left unconfirmed is named in the closing line with its reason code and
+  one copy-pasteable follow-up command; such a run no longer ends in `✓ done`. Retry
+  commands only ever name the six selectable steps above — `baocun` / `fucha` rerun
+  the whole pipeline instead.
 - Final WeChat publication stays manual by design.
 
 youtube subcommand signatures:
@@ -857,6 +891,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub layout-recipes --json` → `command`, `schema_version: "layout-recipes/v1"`, `guide`, `theme_groups[]`, `theme_spotlights[]`, `recipes[]`; each recipe includes `id`, `title`, `best_for`, `themes[]`, `blocks[]`
 - `moonpub --json layout-audit <html>` → `command`, `schema_version: "layout-audit/v1"`, `html_path`, `passed`, `errors[]`, `warnings[]`, `next_step`
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`
+- `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
+- `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens. `--probe` is the only supported mode; auto-fill/publish are not implemented.
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
@@ -866,7 +902,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`, `schema_version: "draft-from-inbox/v1"`, `input_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
 - `moonpub intake feishu ... --draft --json` → `command`, `schema_version: "intake-feishu/v1"`, `inbox_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
 - `moonpub intake photos ... --draft --json` → `command: "intake-photos"`, `schema_version: "intake-photos/v1"`, `inbox_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`
-- `moonpub capabilities` (always structured) → top-level `schema_version` / `moonpub_version` plus each target's risk metadata, prerequisites and argv-style `command` template. Callers should check the schema, show missing `required_env` / `required_config`, replace the `"{article}"` placeholder and pass the array directly to the process runner instead of building a shell string.
+- `moonpub capabilities` (always structured) → top-level `schema_version` / `moonpub_version` plus each target's risk metadata, prerequisites and argv-style `command` template. Callers should check the schema, show missing `required_env` / `required_config`, replace the `"{article}"` placeholder and pass the array directly to the process runner instead of building a shell string. Each target also carries `credential` (one sentence; `required_env` cannot express "either of two" or "scan once, cached on disk") and `content_limits[]` with `name` / `max` / `unit` / `source` / `note`. `max` is a JSON number and is read from the same constant the executing code compares against; `source` is one of `platform` (platform docs or our own device evidence), `platform_unverified` (implemented from a known platform rule, not checked with this account) or `local` (our own protective threshold, not a platform rule) — do not collapse those three into "hard platform limit". Advertised templates are dry-run by construction: publish-style commands never include `--execute`, so copying a template cannot cause an external side effect. Five targets ship today: `wechat-draft`, `zola`, `xiaohongshu-package`, `xiaohongshu-publish`, `bilibili-image-post`.
 
 ## Debugging
 

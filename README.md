@@ -183,6 +183,7 @@ moonpub cards article.md --png    # ... or render the cards into <slug>.cards/NN
 moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run  # group photos by capture time (facts-only)
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package from photos (no login)
 moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
+moonpub kuaishou-package <assets-dir> --out <pkg> --title '标题' --tags '生活记录|随手拍'  # offline Kuaishou package; human publishes
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
@@ -407,7 +408,7 @@ moonpub test-yulan --title "Draft Title" --to <your-wechat-id>
 
 Once a Feishu-derived article reaches WeChat drafts, the rest of the flow is the same as any other article: `configure` / `ship` -> WeChat backend preview-send -> manual publish.
 
-For agent or app integration, the workflow/discovery commands return command-specific JSON objects with `--json` instead of the legacy `{"output":"..."}` wrapper (recommended form: `moonpub --json <command>`). Field-by-field contracts for every structured command live in [docs/COMMANDS.md](docs/COMMANDS.md) (English) / [docs/COMMANDS_ZH.md](docs/COMMANDS_ZH.md) (Chinese); `capabilities --json` ships `schema_version` / `moonpub_version` plus per-target risk metadata, prerequisites and argv-style `command` templates — replace the `"{article}"` placeholder and pass the array to the process runner instead of building a shell string.
+For agent or app integration, the workflow/discovery commands return command-specific JSON objects with `--json` instead of the legacy `{"output":"..."}` wrapper (recommended form: `moonpub --json <command>`). Field-by-field contracts for every structured command live in [docs/COMMANDS.md](docs/COMMANDS.md) (English) / [docs/COMMANDS_ZH.md](docs/COMMANDS_ZH.md) (Chinese); `capabilities --json` ships `schema_version` / `moonpub_version` plus per-target risk metadata, prerequisites, a one-line `credential`, the platform's `content_limits[]` (each with `unit` and an evidence-grade `source`) and argv-style `command` templates — replace the `"{article}"` placeholder and pass the array to the process runner instead of building a shell string.
 
 ## Cover Image
 
@@ -736,6 +737,9 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub cards` | Split an article into Xiaohongshu-style vertical cards + publish copy; `--png` screenshots them at 1080x1440 with the local Chrome |
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package locally from a photo archive or from `cards --png` output (`--cards`); jpeg/png/webp → jpg, date/tag guards, `--allow-terms` for context-dependent words, no login |
+| `moonpub channels-package` | Build an offline WeChat Channels upload package from an existing video via ffprobe (spec + copy red-line checks); never logs in, uploads or publishes |
+| `moonpub channels-image-post` | Build an offline WeChat Channels image-post package from `cards --png` output or an image dir (count/aspect/GIF + copy red-line checks); never logs in, uploads or publishes |
+| `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
@@ -745,6 +749,8 @@ for the full reference, behavior notes and `--json` output contracts.
 | --- | --- |
 | `moonpub login` | One-time WeChat backend login by QR scan |
 | `moonpub wechat-health` | Check whether the saved browser session is reusable |
+| `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
+| `moonpub channels-publish` | Read-only DOM probe of the Channels post/create page: reports upload/title/description/cover/button selectors (`--probe` only; fills/clicks/publishes nothing) |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |

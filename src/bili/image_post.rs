@@ -66,7 +66,7 @@ const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif"];
 /// **依据等级**：文档没有给动态正文的字数上限，这个数是本地保护，不是平台
 /// 规则。它的作用是别让一次误操作把整篇文章塞进动态——真超了平台会回
 /// `4100001 参数错误`，那个码比一句「太长了」难懂得多。
-const TEXT_MAX_CHARS: usize = 2000;
+pub(crate) const TEXT_MAX_CHARS: usize = 2000;
 
 /// 一次图文动态的全部输入。
 #[derive(Debug, Clone, PartialEq, Eq)]

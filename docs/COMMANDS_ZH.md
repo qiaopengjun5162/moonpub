@@ -122,6 +122,17 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
                                       --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
 
+moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
+                                      本地视频号合规包：ffprobe 校验真实规格
+                                      （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
+                                      文案扫导流/联系方式红线；不登录不上传不发布。
+
+moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b]
+                                      本地视频号图文动态合规包：吃 `cards --png` 产物（按 manifest 顺序）
+                                      或普通图片目录；硬校验 ≤18 张、宽高比 0.33–3.0、禁 GIF；
+                                      20MB/文案/短标题只提醒（官方未公布或数值冲突）。
+                                      文案与短标题扫导流红线；图片内容需人工复核；不登录不上传不发布。
+
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
@@ -129,6 +140,17 @@ moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe]
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
                                       发布时段分布、标题长度分桶
+```
+
+### 快手合规包（全程离线，由人发布）
+
+```
+moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--caption-file 文案.txt] [--tags a|b] [--max-images N] [--ai]
+                                      本地打包：manifest.json 的 publish_action 恒为 none，
+                                      另出 caption.txt / checks.json / README.md 与清洗后的 assets/
+                                      不登录、不上传、不发布；图片转 jpg 并剥掉 EXIF/GPS，
+                                      视频只复制并记 SHA-256、绝不转码。--ai 追加 AI 声明提醒。
+                                      外链/联系方式/坐标命中即检查不通过；日期只标注需人工核实。
 ```
 
 行为说明：
@@ -245,6 +267,10 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
 moonpub login [--temporary-profile]   一次性扫码登录微信后台
 moonpub wechat-health [--headed] [--temporary-profile]
                                       检查已保存的浏览器会话是否可复用
+moonpub channels-doctor [--headed] [--temporary-profile]
+                                      只读检查视频号登录态，绝不上传或发布
+moonpub channels-publish --probe [--headed] [--temporary-profile]
+                                      视频号发表页只读 DOM 探测，不填不点不发
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -341,6 +367,9 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
 - `configure [<step>..]` 只接受这些步骤名：`yuanzhuang`、`zanshang`、`liuyan`、
   `chuangzuo`、`moban`、`yulan`。不传步骤表示执行全部；拼错的步骤名会非零退出，
   不会被静默跳过。
+- `configure` 的每一步都是软失败，退出码仍为 0；但被跳过或未能确认的步骤会在收尾
+  那一行逐条点名（带原因码和一条可直接粘贴的下一步），这一轮就不会再打 `✓ done`。
+  重跑命令只点名上面那六个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
 - 最终发布始终由人工在微信后台确认，这是设计边界。
 
 youtube 子命令签名：
@@ -693,6 +722,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub layout-recipes --json` → `command`、`schema_version: "layout-recipes/v1"`、`guide`、`theme_groups[]`、`theme_spotlights[]`、`recipes[]`；配方含 `id`、`title`、`best_for`、`themes[]`、`blocks[]`
 - `moonpub --json layout-audit <html>` → `command`、`schema_version: "layout-audit/v1"`、`html_path`、`passed`、`errors[]`、`warnings[]`、`next_step`
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`
+- `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
+- `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token；仅支持 `--probe`，自动填写/发布尚未实现。
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
@@ -702,7 +733,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`、`schema_version: "draft-from-inbox/v1"`、`input_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
 - `moonpub intake feishu ... --draft --json` → `command`、`schema_version: "intake-feishu/v1"`、`inbox_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
 - `moonpub intake photos ... --draft --json` → `command: "intake-photos"`、`schema_version: "intake-photos/v1"`、`inbox_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`
-- `moonpub capabilities`（始终结构化）→ 顶层 `schema_version` / `moonpub_version` 加每个 target 的风险元数据、前置条件和 argv 风格 `command` 模板。调用方应先检查 schema，展示缺失的 `required_env` / `required_config`，替换 `"{article}"` 占位符后用进程参数数组调用，不要拼 shell 字符串、不要存真实 secret。
+- `moonpub capabilities`（始终结构化）→ 顶层 `schema_version` / `moonpub_version` 加每个 target 的风险元数据、前置条件和 argv 风格 `command` 模板。调用方应先检查 schema，展示缺失的 `required_env` / `required_config`，替换 `"{article}"` 占位符后用进程参数数组调用，不要拼 shell 字符串、不要存真实 secret。每条 target 还带 `credential`（一句话说明凭据从哪来——`required_env` 表达不了「二选一」与「扫一次码落盘」这两种形态）与 `content_limits[]`（`name` / `max` / `unit` / `source` / `note`）。`max` 是 JSON 数字，且取自执行侧真正拿来比较的那一个常量；`source` 只有三档：`platform`（平台文档或本仓真机证据）、`platform_unverified`（按已知平台规则实现、未用本账号核对）、`local`（本仓自设的保护阈值，不是平台规则），别把三档并成一档「平台硬限制」。对外广告的模板一律是 dry-run 形态：发布类命令不带 `--execute`，照那个模板跑不会造成外部副作用。当前五条 target：`wechat-draft`、`zola`、`xiaohongshu-package`、`xiaohongshu-publish`、`bilibili-image-post`。
 
 ## 排障
 

@@ -32,11 +32,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
-use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use serde_json::{Value, json};
 
+use crate::image_frame::{self, Fit, Frame};
 use crate::xhs::title_len;
 
 /// 小红书单篇图文上限（平台硬限制）。与 `xhs::MAX_IMAGES` 同值，但这里是**打包期**
@@ -44,8 +42,12 @@ use crate::xhs::title_len;
 const MAX_IMAGES: usize = 18;
 /// 标题预算 20 字（`xhs::title_len` 的尺子）。
 const TITLE_LIMIT: usize = 20;
-const FRAME_W: u32 = 1080;
-const FRAME_H: u32 = 1440;
+/// 小红书图文的竖版画框与 JPEG 质量。重编码判据本身在 [`crate::image_frame`]，
+/// 这里只留「小红书选的是哪个框」这一个平台事实。
+const FRAME: Frame = Frame {
+    width: 1080,
+    height: 1440,
+};
 const JPEG_QUALITY: u8 = 88;
 const NAMES_PER_LINE: usize = 5;
 
@@ -114,47 +116,15 @@ const HAN_YEAR: &[u8] = "年".as_bytes();
 const HAN_MONTH: &[u8] = "月".as_bytes();
 const HAN_DAY: &[u8] = "日".as_bytes();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fit {
-    /// 等比缩到 1080x1440 以内，不裁剪不加边（默认）。
-    Keep,
-    /// 裁切填满 1080x1440（会丢掉超出比例的画面）。
-    Fill,
-    /// 等比缩放后用纯色填满 1080x1440（会出现色带）。
-    Pad,
-}
-
-impl Fit {
-    fn parse(raw: &str) -> Result<Self, String> {
-        match raw {
-            "keep" => Ok(Self::Keep),
-            "fill" => Ok(Self::Fill),
-            "pad" => Ok(Self::Pad),
-            other => Err(format!("--fit 只接受 keep|fill|pad，收到 {other}")),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Keep => "keep",
-            Self::Fill => "fill",
-            Self::Pad => "pad",
-        }
-    }
-
-    fn spec(self) -> &'static str {
-        match self {
-            Self::Keep => "等比缩放到 1080x1440 以内，不裁剪不加边（默认）",
-            Self::Fill => "裁切填满 1080x1440",
-            Self::Pad => "等比缩放后用纯色填满 1080x1440（会出现色带）",
-        }
-    }
-
-    fn dims_ok(self, w: u32, h: u32) -> bool {
-        match self {
-            Self::Keep => w > 0 && h > 0 && w <= FRAME_W && h <= FRAME_H,
-            Self::Fill | Self::Pad => w == FRAME_W && h == FRAME_H,
-        }
+/// 面向用户的 `--fit` 说明文案。画框尺寸从 `FRAME` 拼出来，而不是在这里再抄一份
+/// 数字：`FRAME` 改了而文案没改，用户看到的就是假承诺。文案本身归平台层，
+/// 底座不知道也不该知道小红书对外承诺的是哪个尺寸。
+fn fit_spec(fit: Fit) -> String {
+    let frame = FRAME.label();
+    match fit {
+        Fit::Keep => format!("等比缩放到 {frame} 以内，不裁剪不加边（默认）"),
+        Fit::Fill => format!("裁切填满 {frame}"),
+        Fit::Pad => format!("等比缩放后用纯色填满 {frame}（会出现色带）"),
     }
 }
 
@@ -548,58 +518,13 @@ fn names_block(labels: &[String]) -> String {
         .join("\n")
 }
 
-fn parse_hex(rgb: &str) -> Result<Rgba<u8>, String> {
-    let hex = rgb.strip_prefix('#').unwrap_or(rgb);
-    if hex.len() != 6 {
-        return Err(format!("--bg 要 #rrggbb，收到 {rgb}"));
-    }
-    let channel = |a: usize, b: usize| -> Result<u8, String> {
-        u8::from_str_radix(&hex[a..b], 16).map_err(|_| format!("--bg 不是十六进制：{rgb}"))
-    };
-    Ok(Rgba([channel(0, 2)?, channel(2, 4)?, channel(4, 6)?, 255]))
-}
-
-/// 输入 jpg/jpeg/png/webp → 输出 jpg。重新编码天然剥离 EXIF/GPS（不复制 container），
-/// 这正是下游 `xhs.rs` 要求的「进包即 jpg、无定位」。
-fn transcode(src: &Path, dst: &Path, fit: Fit, bg: Rgba<u8>) -> Result<(u32, u32), String> {
-    let img = image::open(src).map_err(|e| format!("解码 {} 失败：{e}", src.display()))?;
-    let out = match fit {
-        Fit::Keep => img.thumbnail(FRAME_W, FRAME_H),
-        Fit::Fill => img.resize_to_fill(FRAME_W, FRAME_H, FilterType::Lanczos3),
-        Fit::Pad => {
-            let inner = img.resize(FRAME_W, FRAME_H, FilterType::Lanczos3);
-            let mut canvas = DynamicImage::new_rgba8(FRAME_W, FRAME_H);
-            for y in 0..FRAME_H {
-                for x in 0..FRAME_W {
-                    canvas.put_pixel(x, y, bg);
-                }
-            }
-            let (iw, ih) = inner.dimensions();
-            image::imageops::overlay(
-                &mut canvas,
-                &inner,
-                i64::from(FRAME_W.saturating_sub(iw) / 2),
-                i64::from(FRAME_H.saturating_sub(ih) / 2),
-            );
-            canvas
-        }
-    };
-    let (w, h) = out.dimensions();
-    let mut file = fs::File::create(dst).map_err(|e| format!("写 {} 失败：{e}", dst.display()))?;
-    let mut encoder = JpegEncoder::new_with_quality(&mut file, JPEG_QUALITY);
-    encoder
-        .encode_image(&DynamicImage::ImageRgb8(out.to_rgb8()))
-        .map_err(|e| format!("编码 {} 失败：{e}", dst.display()))?;
-    Ok((w, h))
-}
-
 /// 这张图带不带元数据（EXIF / XMP / IPTC / PNG 文本块）。
 ///
 /// 判据在 [`crate::media_meta`] 一处，和 B 站图文动态用的是同一份——两份判据迟早
 /// 分叉，分叉之后没人知道哪份是真的。读不到或读不懂都算「带」（故障关闭）：
 /// 打包器宁可报不过，也不把一张没查清的图当成干净的。
 ///
-/// 打包产物恒为 JPEG（[`transcode`] 用 `JpegEncoder` 重编码），所以这里不会碰到
+/// 打包产物恒为 JPEG（[`crate::image_frame::transcode`] 用 `JpegEncoder` 重编码），所以这里不会碰到
 /// [`crate::media_meta`] 明确标记为「没查过」的格式。换输出格式时回来复核这句。
 fn jpeg_has_exif(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
@@ -749,7 +674,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
     }
     let fit = Fit::parse(&opts.fit)?;
-    let bg = parse_hex(&opts.bg)?;
+    let bg = image_frame::parse_hex(&opts.bg)?;
 
     let src = fs::canonicalize(&opts.src)
         .map_err(|e| format!("找不到来源目录 {}：{e}", opts.src.display()))?;
@@ -873,8 +798,8 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         for (j, src_img) in chunk.iter().enumerate() {
             let name = format!("{:02}.jpg", j + 1);
             let dst = images.join(&name);
-            let (w, h) = transcode(src_img, &dst, fit, bg)?;
-            dims_ok &= fit.dims_ok(w, h);
+            let (w, h) = image_frame::transcode(src_img, &dst, FRAME, JPEG_QUALITY, fit, bg)?;
+            dims_ok &= fit.dims_ok(FRAME, w, h);
             exif_ok &= !jpeg_has_exif(&dst);
             order.push(format!("images/{name}"));
         }
@@ -1065,7 +990,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             .collect::<Vec<_>>(),
         "note_count": note_count,
         "max_images_per_note": opts.max_images,
-        "image_spec": fit.spec(),
+        "image_spec": fit_spec(fit),
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
         "allowed_terms": waived,
@@ -1105,7 +1030,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         sources.len(),
         note_count,
         opts.max_images,
-        fit.spec(),
+        fit_spec(fit),
     );
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
     Ok(compliance)
@@ -1185,7 +1110,11 @@ pub(crate) fn source_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::ImageFormat;
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
+
+    /// `transcode` 搬进 [`crate::image_frame`] 后，本模块非测试代码不再直接碰 `image`
+    /// 的类型；这几个只在造测试图时用，所以放在 `mod tests` 里，免得 lib 构建报未用导入。
+    type RgbaBuf = ImageBuffer<Rgba<u8>, Vec<u8>>;
 
     fn allowed(dates: &[&str]) -> BTreeSet<String> {
         dates.iter().map(|s| (*s).to_owned()).collect()
@@ -1359,6 +1288,144 @@ mod tests {
         assert!(parse_allow_terms(Some("||")).is_err());
     }
 
+    /// 确定性输入图：坐标的多项式混色，没有随机种子，两棵树跑出来逐像素相同。
+    /// 为什么不用纯色或渐变：`Fill` / `Pad` 走 `Lanczos3`，`Keep` 走 `thumbnail`，
+    /// 平滑内容下换重采样算法也可能得到相同字节，hash 就抓不到「换滤波器」这个错。
+    /// 高频锯齿才能让 resample 的选择真正反映到输出上。
+    fn golden_fixture(w: u32, h: u32) -> DynamicImage {
+        let mut buf = RgbaBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 7 + y * 13) % 251) as u8;
+                let g = ((x * 3 + y * 5) % 256) as u8;
+                let b = (((x * y) % 256) as u8) ^ ((x % 17) as u8);
+                buf.put_pixel(x, y, Rgba([r, g, b, 255]));
+            }
+        }
+        DynamicImage::ImageRgba8(buf)
+    }
+
+    /// 文案里的画框尺寸必须跟着 `FRAME` 走，不能是手抄的第二份；同时措辞是对外的，
+    /// 逐字钉住。
+    #[test]
+    fn fit_spec_interpolates_the_frame_instead_of_a_second_copy() {
+        assert_eq!(
+            fit_spec(Fit::Keep),
+            "等比缩放到 1080x1440 以内，不裁剪不加边（默认）"
+        );
+        assert_eq!(fit_spec(Fit::Fill), "裁切填满 1080x1440");
+        assert_eq!(
+            fit_spec(Fit::Pad),
+            "等比缩放后用纯色填满 1080x1440（会出现色带）"
+        );
+        assert!(fit_spec(Fit::Fill).contains(&FRAME.label()));
+    }
+
+    /// 把抽走的 `transcode` 钉在重构前的字节上。
+    ///
+    /// 下面七枚 hash **不是在这份代码上算出来的**：它们在 `origin/main`（1a1f429 那
+    /// 棵树，重编码还是本模块私有 `fn transcode` 时）对同一份输入实测得到，取自一个
+    /// 用完即删的探针（证据见 PROGRESS 2026-12-14 条目）。拿改动后的输出自己算一个
+    /// 值填进来，只能防未来，证不了「搬这一刀没改变行为」。
+    ///
+    /// 为什么钉 hash 而不是只钉尺寸：尺寸断言对「重编码参数被改错」完全无感——
+    /// 把 quality 从 88 改成 90、把 Lanczos3 改成 Triangle，`(1080, 1440)` 照样成立，
+    /// 而用户已经发到平台上的图悄悄变了。期望值写成字面量而不是由常量算出，
+    /// 所以改 `FRAME` / `JPEG_QUALITY` 会红——那是对外产物的真实变化，本该红。
+    ///
+    /// 为什么六枚用小画框（240x320）、只留一枚用生产画框：成本是实测的（同批串行、
+    /// debug 构建）——六枚小画框合计 23.85 秒，同样六个组合按生产画框钉合计 165.66 秒，
+    /// 本测试单跑实测 60.04 秒，而 `scripts/mutants.sh` 会为落在改动行上的每个变异体
+    /// 重跑它。注意成本不只看输出尺寸：输入同为 1150x900 时，小画框下 `keep` 只 0.69 秒，
+    /// `fill` 却要 12.46 秒、`pad` 7.46 秒，所以「小画框就等于便宜」是不成立的直觉，
+    /// 这里省下的主要是生产画框那三枚而不是「小」本身。重编码判据与画框大小无关，
+    /// 所以小画框足以守住「搬动没改算法」；「对外产物也没变」那一半由 `big`/`fill`
+    /// 这一枚生产画框 + 生产质量的字节守住（它是三条路径里参数最敏感的：裁切偏移 + Lanczos + 全尺寸编码）。
+    #[test]
+    fn transcode_bytes_match_the_pre_refactor_build() {
+        const TINY: &[(&str, &str, &str)] = &[
+            (
+                "big",
+                "keep",
+                "b7adf19dbc105088cb4d048033b11f4e67c2b0bcd4bc68d539017a12c85b8d01",
+            ),
+            (
+                "big",
+                "fill",
+                "c53d751530b2bddeed7a004d427e57e70e0284615632390f9ae565534425c1d1",
+            ),
+            (
+                "big",
+                "pad",
+                "edd8ad4031f92cee371171e28145bcca85d003f35d6afe1ac93b556c16623e43",
+            ),
+            (
+                "small",
+                "keep",
+                "c79bbce16134aa96f35b1681d950d6b5807802b5ac2cc4b93f2ecdf68bba1ee2",
+            ),
+            (
+                "small",
+                "fill",
+                "1ec2737e6eca1a2c8a49f4d20fd556d411aca64b913a181c1b30e5a000439054",
+            ),
+            (
+                "small",
+                "pad",
+                "67141a7777b213d6cb0feb61356fbc42dae1b30380314ace4aaac2227dc36e06",
+            ),
+        ];
+        /// 生产画框 + 生产质量下 `big`/`fill` 的字节，守住对外产物。
+        const PRODUCTION: (&str, &str) = (
+            "fill",
+            "4141ae3787280bd8be501ce4f3cf442f1ee86606a8644374c7690e11bd98e305",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let bg = Rgba([30, 77, 66, 255]);
+        let sizes = [("big", 1150u32, 900u32), ("small", 300u32, 200u32)];
+        for (name, w, h) in sizes {
+            let src = dir.path().join(format!("{name}.png"));
+            golden_fixture(w, h)
+                .write_to(&mut fs::File::create(&src).unwrap(), ImageFormat::Png)
+                .unwrap();
+        }
+        let tiny = Frame {
+            width: 240,
+            height: 320,
+        };
+        for (name, fit_name, expected) in TINY {
+            let fit = Fit::parse(fit_name).unwrap();
+            let dst = dir.path().join(format!("{name}-{fit_name}-tiny.jpg"));
+            image_frame::transcode(
+                &dir.path().join(format!("{name}.png")),
+                &dst,
+                tiny,
+                JPEG_QUALITY,
+                fit,
+                bg,
+            )
+            .unwrap();
+            let got = blake3::hash(&fs::read(&dst).unwrap()).to_hex().to_string();
+            assert_eq!(&got, expected, "`{name}` 走 `{fit_name}` 的重编码字节变了");
+        }
+        let (fit_name, expected) = PRODUCTION;
+        let dst = dir.path().join("big-production.jpg");
+        image_frame::transcode(
+            &dir.path().join("big.png"),
+            &dst,
+            FRAME,
+            JPEG_QUALITY,
+            Fit::parse(fit_name).unwrap(),
+            bg,
+        )
+        .unwrap();
+        let got = blake3::hash(&fs::read(&dst).unwrap()).to_hex().to_string();
+        assert_eq!(
+            got, expected,
+            "小红书生产画框下的 `fill` 产物变了，那是用户看得见的图"
+        );
+    }
+
     #[test]
     fn transcode_png_to_jpeg_strips_metadata_and_fits_frame() {
         let dir = tempfile::tempdir().unwrap();
@@ -1367,9 +1434,17 @@ mod tests {
         DynamicImage::new_rgb8(2000, 1500)
             .write_to(&mut fs::File::create(&src).unwrap(), ImageFormat::Png)
             .unwrap();
-        let (w, h) = transcode(&src, &dst, Fit::Keep, Rgba([0, 0, 0, 255])).unwrap();
+        let (w, h) = image_frame::transcode(
+            &src,
+            &dst,
+            FRAME,
+            JPEG_QUALITY,
+            Fit::Keep,
+            Rgba([0, 0, 0, 255]),
+        )
+        .unwrap();
         assert_eq!(image::image_dimensions(&dst).unwrap(), (w, h));
-        assert!(w <= FRAME_W && h <= FRAME_H);
+        assert!(w <= FRAME.width && h <= FRAME.height);
         assert_eq!(
             image::guess_format(&fs::read(&dst).unwrap()).unwrap(),
             ImageFormat::Jpeg
@@ -1377,11 +1452,33 @@ mod tests {
         assert!(!jpeg_has_exif(&dst));
         // fill/pad 必须正好是 1080x1440
         let fill = dir.path().join("fill.jpg");
-        transcode(&src, &fill, Fit::Fill, Rgba([0, 0, 0, 255])).unwrap();
-        assert_eq!(image::image_dimensions(&fill).unwrap(), (FRAME_W, FRAME_H));
+        image_frame::transcode(
+            &src,
+            &fill,
+            FRAME,
+            JPEG_QUALITY,
+            Fit::Fill,
+            Rgba([0, 0, 0, 255]),
+        )
+        .unwrap();
+        assert_eq!(
+            image::image_dimensions(&fill).unwrap(),
+            (FRAME.width, FRAME.height)
+        );
         let pad = dir.path().join("pad.jpg");
-        transcode(&src, &pad, Fit::Pad, Rgba([30, 77, 66, 255])).unwrap();
-        assert_eq!(image::image_dimensions(&pad).unwrap(), (FRAME_W, FRAME_H));
+        image_frame::transcode(
+            &src,
+            &pad,
+            FRAME,
+            JPEG_QUALITY,
+            Fit::Pad,
+            Rgba([30, 77, 66, 255]),
+        )
+        .unwrap();
+        assert_eq!(
+            image::image_dimensions(&pad).unwrap(),
+            (FRAME.width, FRAME.height)
+        );
     }
 
     fn make_archive(dir: &Path, md: &str, n: usize) {
@@ -1776,7 +1873,7 @@ mod tests {
             .enumerate()
             .map(|(i, h)| {
                 let name = format!("{:02}.png", i + 1);
-                DynamicImage::new_rgb8(FRAME_W, FRAME_H)
+                DynamicImage::new_rgb8(FRAME.width, FRAME.height)
                     .write_to(
                         &mut fs::File::create(dir.join(&name)).unwrap(),
                         ImageFormat::Png,
@@ -1795,7 +1892,7 @@ mod tests {
             json!({
                 "article": "demo",
                 "title": title,
-                "canvas": [FRAME_W, FRAME_H],
+                "canvas": [FRAME.width, FRAME.height],
                 "cards": cards,
             })
             .to_string(),

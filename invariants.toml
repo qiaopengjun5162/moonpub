@@ -535,6 +535,7 @@ kind = "auto"
 title = "文案风险扫描的索引推进不得依赖算术表达式：手推 from 会养出永不返回的变异体"
 why = "`src/copy_risk.rs` 是 preflight 与小红书包共用的文案风险扫描（只读，不改文章），靠 `scan_line` / `scan_numeric` 在一行里反复找词。2026-12-12 首轮变异测试（65 个变异体：53 抓住 / 5 存活 / 5 超时 / 2 无法变异）之后补了两轮测试，第三轮是 64 个 → 56 抓住 / 0 存活 / **6 超时** / 2 无法变异，脚本 exit 1——那 6 个超时全在两处手写的索引推进（`let idx = from + rel; from = idx + word.len();` 与 prefix 分支的同款），`+` 换成 `*` / `-` 之后索引不再单调前进，函数永不返回。它们**既不是等价变异也不是单测不可达**：行为确实变了，只是变的方向是死循环，没有任何可断言的中间状态；当时的处理是「cargo-mutants 记 timeout 不记 missed，不阻塞门禁」——但脚本把 timeout 算进失败，门禁实际是红的。修法是改写法而不是加 exclude：两处都换成 `match_indices`（不重叠匹配、按字节位置给出，语义逐字节相同），推进量不再经过算术表达式。K1 / K2 把新写法改回旧写法后全部测试仍绿（等价回验），K3 / K4（新写法留下的 `idx + matched.len()`）各由 `numeric_rules_need_digits` 与 `numeric_rules_need_their_suffix` 抓住——它不再是推进量，改坏了只会算出错误的起始位置。`--list` 复核 64 → 58（消失 8 个死循环算子，新增 2 个值错误算子）。**重跑：58 个 → 56 抓住 / 0 存活 / 0 超时 / 2 无法变异，脚本 exit 0**，这是该模块第一次 exit 0。边界：2 个无法变异是 `Hit` 没有 `Default`（`vec![Box::leak(Box::new(Default::default()))]` 编译不过），不是缺口；等价回验只覆盖这两处重写；本轮没有动 `mask_html_comment` 那条既有的 `exclude_re`；没有真实发布验证。"
 
+
 # 2026-12-14 合并 origin/main 时的编号取舍（只动 id，两侧内容逐字未改）：
 # main 上原 id 26-31（xhs_keywords / xhs_intent / ai_brief / ai_workflow /
 # evidence_contract 两条）挪到表尾 51-56，本分支的 26-50 原位不动。理由是引用
@@ -657,6 +658,13 @@ why = "2026-12-14 给 `mutants.sh` 写 --selftest 时用 stripped PATH 撞出来
 # 背景：「有 API 就用 API，没有就落浏览器自动化」是本轮的产品要求，两条车道同仓共存。
 # 风险不在「能不能传上去」，而在「命令告诉你它走了哪条路、以及它有没有真的停下」——
 # 而这两件事都只能被测试钉住，写在 README 里只是意图。
+#
+# 合并 origin/main（那一批把登记表推到 id 65）后的编号：本分支原 61–66 抬号为 66–71，
+# 原 68（外部平台数字带来源）抬号为 72。原 67（AGENTS.md 红线索引摘要）**删掉而不搬号**：
+# main 的 id=65 已经把同一份账收进
+# `tests/doc_version_contract.rs::agents_boundary_index_matches_the_boundaries_file`，
+# 那条是本分支同名守卫的超集（总数 / 字节 / 逐节条数 / 节名存在 / 全文副本 / 精确短语），
+# 并存两份就是「两份迟早分叉」——本分支那一条测试随之删除，原 68 的 `also` 改指过去。
 
 [[invariant]]
 also = [
@@ -666,7 +674,7 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/cli.rs::the_lane_matrix_is_exhaustive"
-id = 61
+id = 66
 kind = "auto"
 title = "YouTube 车道选择只有一份纯函数判据；显式 `--via api` 缺凭据必须是拒绝，不得静默降级到浏览器"
 why = "用户看不见 OAuth 后台，只看得见命令打印的 `lane:` 行和最终结果，所以「预演说的车道」与「实跑的车道」不一致比选错车道更糟——他会按预演的结论决定要不要去配凭据。`choose_lane(lane, api_ready)` 是唯一的判据，预演与执行都调它（`preview_is_the_same_lane_the_run_would_take` 就是为了让「两处各写一遍」无法通过），矩阵六格全钉：`--via browser` 即使凭据齐备也走浏览器，那是用户显式选择，不是降级。`Chosen::Refused` 单独存在的原因是静默降级会把一个参数错误变成一次没人要求的浏览器操作（打开 Chrome、动他的登录态）。边界：`refusal 早于任何网络` 目前是 `run_upload` 的代码顺序（先 `choose_lane` 再判 `Refused` 再返回），测试只断言判据本身——本轮没有真 Google 凭据，也没有跑过真链路，所以不能声称「已验证不会漏发请求」。"
@@ -680,7 +688,7 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/api.rs::a_failed_put_is_not_retried"
-id = 62
+id = 67
 kind = "auto"
 title = "YouTube 写请求失败不自动重试；resumable 的 Location 必须同源才跟；`Published` 只能来自回读"
 why = "三条同一个主题：改平台状态的动作只能做一次。重试的代价不是「慢一点」而是「多出一个视频」——PUT 半途中断时重发与续传不是一回事，重发会造出第二个 session，而默认配额一天只有 100 单位、一次上传就吃满，重试等于把当天额度烧在重复内容上。守卫是 mock 服务器的计数断言（`handle.join()` 必须为 0），比「看返回码」强在它能证明第二次请求根本没发出。跨 host 的 `Location` 会把 `Authorization: Bearer` 送给第三方，所以 `resolve_location` 先比 origin（端口敏感、host 大小写不敏感）再发，且报错文案只打 origin、不打令牌——测试里令牌值是 `SECRET-TOKEN`，断言它不出现在错误里。「有 id ≠ 已发布」是回执侧的同一件事：`videos.insert` 回 201 只代表平台收下了，`Published` 必须等 `videos.list` 回读说转码完成，回读失败则降级 `package_ready` 而不是把命令判成失败（视频已经传上去了，报失败只会诱导用户重传）。边界：本条只管「不重发」与「同源」，**不涉及断点续传**——当前实现是单次 PUT 传完整个文件，没有 `Content-Range` / 308 / `X-Goog-Upload` 分块协议，大文件中断只能整体重跑，不得据本条声称支持续传。mock 是本机造的响应，证明不了真 Google 的错误体形状。"
@@ -693,7 +701,7 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/browser.rs::public_videos_are_never_published_by_automation"
-id = 63
+id = 68
 kind = "auto"
 title = "YouTube 不带 `--execute` 一律预演；自动化车道即使带 `--execute` 也不代发 `--privacy public`"
 why = "持留只在「不可逆」与「页面结构未真机实测」两个条件同时成立时生效：`publish_gate` 的三档是「没 `--execute` → 停在预览」「`--execute` 但 public → 持留并说理由」「其余 → 允许点发布」。把这条写成判据而不是文案，是因为默认值已经够保守（`--privacy private`），真正会出事的是一个人加了 `--execute` 以为「反正我已经看过预演了」，而 Studio 的选择器（`browser.rs` 的 `*_SELECTORS`）是未经真机验证的猜测——猜中的结果是静默点到分享按钮，不是报错。`the_execute_guard_only_runs_when_both_halves_agree` 钉的是反方向：`is_dry_run` 必须同时看 Risk 与开关，`status`（Local）与 `auth`（Session）不该被要求带 `--execute`——否则纯离线的 `moonpub youtube status` 会变成「不加倍开关就不打印」，那是把保守用错了地方。边界：闸门本身是纯函数、有测试；**CDP 调用序列零测试**，「真机上是否真的停在按钮之前」只有登录后的 Studio 能回答，本轮没有。"
@@ -707,7 +715,7 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/auth.rs::refresh_puts_the_credentials_in_the_body_never_the_url"
-id = 64
+id = 69
 kind = "auto"
 title = "YouTube 的长期凭据（refresh_token / client_secret）不进 URL、不进 Debug 输出、令牌文件必须 0600"
 why = "加 OAuth 通道时撞到的真实缺口：`SECRET_QUERY_KEYS` 原本只有 `accesstoken`，而那份清单的匹配是**整键相等、不是子串**——所以已有的 `secret` 覆盖不到 `client_secret`、`token` 覆盖不到 `refresh_token`。后果与 access_token 不是一个量级：后者 5 分钟自愈，前者是能反复换新令牌的长期凭据（未验证应用 7 天过期，验证后长期有效），而报错正是用户会复制贴进 issue 的东西。修法用「正钉 + 反钉」一对：`refresh_token=1//a-b&client_secret=GOCSPX-c` 必须变 `***`，而 `refresh=1&secretless=1` 必须**不动**——只测正例的话，有人把匹配放宽成 `contains` 也能绿，那会把 `?refresh_rate=5` 这种正常参数抹成星号。请求行断言（`POST /token ` 且行内无令牌值）与 `Debug` 脱敏（client_id 只露前 8 位辨认项目，短到露不出特征的整个遮）管的是另外两条泄露路径：stderr 与 `--json` 输出。0600 与 id=47 的 B 站 session 文件同源。边界：`mode & 0o777 == 0o600` 只在 unix 断言（`#[cfg(unix)]` 包的是那一**条断言**而不是整个守卫，否则条件编译会把守卫判成永不运行）；Windows 上继承 ACL、靠路径在用户目录内，本轮未测；清单外的新凭据键名仍需人工补。"
@@ -719,7 +727,7 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/browser.rs::the_four_browser_profiles_do_not_collide"
-id = 65
+id = 70
 kind = "auto"
 title = "四条浏览器车道各用独立 Chrome profile；youtube 不得依赖 cdp / wechat / xhs / bili"
 why = "共用 profile 的后果不是不优雅，而是「换个平台登录把另一个顶掉」变成常态——微信、小红书、B 站、YouTube 各自的 cookie 域与登录态互相覆盖，用户看到的是「昨天还能发，今天说未登录」。比路径更硬的是依赖方向：`src/youtube/browser.rs` 自己直连 `chromiumoxide`，不复用 `crate::cdp`，因为 profile 目录与 CDP 超时各自是被真机坑逼出来的判据（`src/xhs.rs` 的教训是页面崩溃后 CDP 调用永不返回），共一条依赖等于共一份漂移。**本条是补登记**：`browser.rs` 模块头早就写着「`tests/module_boundaries.rs` 把 youtube 不依赖 cdp/wechat/xhs/bili 写成结构约束」，而 2026-12-14 加 youtube 规则之前那条约束并不存在——声明与约束之间的缝正是本表要抓的形状。负向自证已做：临时放一个 `use crate::cdp;` + `use crate::wechat;` 的探针文件，守卫当场报 2 处，删掉后 6/6 绿。边界：`module_boundaries` 是源码文本扫描，只看 `crate::` 前缀，`super::` 与 re-export 能绕过它（同 id=2 的边界）；profile 互不相同只证明路径不撞，证明不了真机上 Chrome 不会因同用户进程锁互相干扰。"
@@ -732,29 +740,85 @@ also = [
 ]
 gate = "test"
 guard = "src/youtube/plan.rs::title_limit_counts_characters_not_bytes"
-id = 66
+id = 71
 kind = "auto"
 title = "YouTube 的标题/描述长度按字符计（不是字节），且 CLI 只接受对外文案承诺过的那些词"
 why = "平台上限 100 / 5000 写的是 characters；用 `len()`（字节）判会让中文标题在 34 字就被拒（33 字是 99 字节，刚好过关），而报错还说「你超了 100」。守卫刻意让夹具自证「字节≠字符」（`字` × 100 的 `len()` 是 300），并且边界两侧都测：只测超限则 `>` 写成 `>=` 也能过，只测合规则上限被改成 99 也能过。后半句是本轮修掉的**对外契约漂移**：`parse_kids` 除了 `yes|no` 还接受 `true|false`，而 `--kids yes|no`、`moonpub help youtube`、函数注释三处都只承诺两个词——调用方是按文档写的，解析器比文档宽就是文档在说谎；COPPA 是法律判断，宁可拒一个 `--kids true` 也不要让一个人在没想清楚的情况下把「儿童向」写成假。反例清单现在包含 `1/0/on/true/false/true-ish/空串/maybe`，且 `true|false` 必须在列——少一个就挡不住下一次的「顺手加一个」。边界：字符数按 `chars()`（Unicode 标量）算，与平台自己怎么数（是否按 UTF-16 code unit）本轮未真机核对，emoji 标题是否被平台拒绝未知；`check()` 只做长度与魔数判定，不碰网络。"
 
 [[invariant]]
 also = [
-  "tests/doc_version_contract.rs::youtube_quota_facts_are_sourced_and_never_hand_copied",
-]
-gate = "test"
-guard = "tests/doc_version_contract.rs::agents_md_boundary_index_matches_the_file_it_points_at"
-id = 67
-kind = "auto"
-title = "AGENTS.md 的架构红线索引摘要（总条数 / 字节数 / 分节条数与节名）必须等于边界文档本身"
-why = "那组数字是纯手抄的：本轮新增 youtube 一节就要同时改「182 条」「字节数」「16 个分节行」，漏任何一处，AGENTS.md 就变成了一个会说谎的目录——而人正是靠它判断「该不该翻这份文档」。项目口径本来就是这样：对外规模数字必须是门禁而不是手抄（同 `landing_page_catalog_numbers_match_source_registries`）。真值从文件取：条数 = 顶层 `- ` 开头的行，字节 = 文件长度（与 `wc -c` 同口径），分节 = 每个 `## 标题` 下的 `- ` 行数；数字从 AGENTS.md 里解出来，测试不抄一份。防恒真：节数 > 10、红线数 > 100、「条、+数字」句式必须恰好命中 1 处、索引行数必须等于节数。负向自证 4 个场景均红（分节条数 +1 / 字节末位 +1 / 节名改名 / 删一行索引），临时改 AGENTS.md 后从备份恢复。边界：它只证明「摘要与文件当前内容一致」，证明不了分节本身合理；条数口径是「顶层 `- ` 行」，若以后把红线改成编号列表或子项缩进，该判据会红而非默默失效（那是要故意同步解析器的信号）。"
-
-[[invariant]]
-also = [
-  "tests/doc_version_contract.rs::agents_md_boundary_index_matches_the_file_it_points_at",
+  "tests/doc_version_contract.rs::agents_boundary_index_matches_the_boundaries_file",
 ]
 gate = "test"
 guard = "tests/doc_version_contract.rs::youtube_quota_facts_are_sourced_and_never_hand_copied"
-id = 68
+id = 72
 kind = "auto"
 title = "外部平台的数字只能留在带来源的文件里，被推翻的口径不许复活"
 why = "本轮真实翻车过一次：初稿把 YouTube `videos.insert` 的配额写成「一次上传吃 100 单位 / 默认每天 1000 单位」，`src/help.rs` 与两份 `docs/COMMANDS*` 三处一起错——错数字一旦手抄到多个表面，修的时候就会漏，而用户照抄的那份恰恰是错的那份。2026-12-14 对官方 `determine_quota_cost` 页复核后改为「默认每天 100 次调用、每次 1 点，其余端点共用每天 10,000 单位」，并只留在两份 COMMANDS 文档（各自带来源与复核日期），help 只说行为结论并指向文档。闸门只做两件机器能判的事：① 被推翻的写法（`1000/day` / `1000 单位` / `100 units of` …）在任何对外表面复活都红；② 写了配额数字却没写来源页名也红。防恒真：至少两处命中数字（否则是 needle 失效的空循环），历史叙述文档（ENGINEERING_LESSONS / ARCHITECTURE_BOUNDARIES）故意不入扫——它们记的就是「当时写错过什么」。负向自证 3 个场景均红（删来源 / 复活旧口径 / 把数字全删掉造成判据空转），临时改文档后从备份逐字节恢复。边界：它只能证明「写了数字就得有来源」，证明不了那个数字今天仍正确——配额会变，所以必须带复核日期，到期重查仍靠人。"
+# 合并 origin/main 后的编号：main 51-60 原位保留；本分支原 51(render provenance)
+# /52(平台限制契约) 抬号为 61/62 追加到末尾，避免与 main 的 51-60 撞号。
+# check-invariants.sh 只校验 id 从 1 连续、不要求书写顺序，故追加合法。
+[[invariant]]
+also = [
+  "src/render.rs::footer_assets_keep_remote_and_absolute_paths_and_only_join_relative_ones",
+  "src/render.rs::footer_qrcode_warning_only_fires_for_an_unreadable_local_path",
+  "src/render.rs::build_draft_json_escapes_every_field_the_author_controls",
+  "src/render.rs::resolve_cover_thumb_removes_the_temporary_download",
+  "src/render.rs::an_exactly_equal_mtime_does_not_trip_the_staleness_gate",
+]
+gate = "test"
+guard = "src/render.rs::render_writes_the_provenance_record_the_staleness_gate_reads"
+id = 61
+kind = "auto"
+title = "render 必须落下 provenance 记录：没它则新鲜度硬闸退回 mtime 推断，改了正文也没人拦"
+why = "`src/render.rs` 是「Markdown → HTML + draft.json」的总装线，2026-12-14 之前从未跑过变异测试。首轮 48 个 → 31 抓住 / 15 存活 / 1 超时 / 1 无法变异（49 份日志全部含 `Compiling moonpub`）。存活分三簇：① `render_article` 里 footer 资源路径判据的 6 枚 `||`→`&&`（qrcode 与 follow_image 各三份）——同一段逻辑抄了两遍，而夹具只喂「空值」和「相对路径」两种形状，第一个操作数 `is_empty()` 一短路，后三个从未被真正读过；② 二维码缺失提醒的 7 枚（`delete !` 与 `&&`→`||`）——它唯一的效果是往 stderr 写一行，没有任何断言看得见 stderr；③ mtime 判据的 `>`→`>=`——两条现成用例都把时间拨了 ±60 秒，没有「恰好相等」。超时那枚正是 copy_risk 的第三类：`from = at + PROP.len()` 是循环推进量，换成 `-` 后索引倒回去、同一个 `white-space` 被反复找到，SIGTERM 落在 116 秒并连带 392 个测试没跑完。修法：两处路径解析收拢成 `resolve_footer_asset`（本文件里该判据的唯一真源）、提醒判据抽成纯函数 `footer_asset_unreadable`、`declares_pre_wrapping` 的手推 `from` 换成 `match_indices`。然后按四类盲区逐条手动注入（零依赖纯 std 的一次性工具）：删掉 `provenance::write(...)` 那一行、删掉冒号前的 `.trim_start()`、把 title 的 `escape_json` 换成裸值、删掉远程封面的 `remove_file` 清理——四条全部一片绿（改坏没有任何测试会红），补上对应断言后逐条回注全部转红且归属正确；正向对照两条（签名常量 `PROP` 改成不匹配的串、`COVER_EXTENSIONS.contains` 放宽成恒真）首轮即红。**重跑：49 个 → 48 抓住 / 0 存活 / 0 超时 / 1 无法变异，脚本 exit 0**，该文件测试 35 → 42 条。边界：那 1 枚无法变异是 let 链里的 `&&`→`||` 被编译器直接拒收（`||` 在 let 链条件里不受支持），属语言限制不是缺口；本轮零新增 `exclude_re`；`--lib` 只跑单元测试（注入工具用的过滤器另含集成契约）；没有真实微信发布验证。"
+
+[[invariant]]
+also = [
+  "tests/platform_limits_contract.rs::the_tie_breaks_when_the_documented_number_drifts",
+  "tests/platform_limits_contract.rs::the_json_shape_keeps_limits_as_numbers_with_units",
+  "src/plugin.rs::advertised_limits_are_written_facts_not_const_echoes",
+  "src/plugin.rs::the_advertised_number_is_the_number_that_actually_refuses",
+  "src/plugin.rs::advertised_command_templates_are_dry_run",
+]
+gate = "test"
+guard = "tests/platform_limits_contract.rs::documented_platform_numbers_match_the_capability_registry"
+id = 62
+kind = "auto"
+title = "平台内容限制只能有一个真源：注册表引用执行侧常量，文档那一份由机器对账"
+why = "该红线是 2026-12-14 从外部借鉴（多平台系统把 `contentLimits` 做成可查询数据）落地的，但落地的主体不是「新增能力」而是「收敛已有数字」。侦察发现四处手抄：`src/xhs_package.rs` 的 18 / 20 各定一遍且附一条经核对为假的注释理由（它说「避免反向依赖发布器的私有常量」，而 `src/xhs.rs` 那两个常量本来就是 `pub(crate)`）、`src/cli.rs` 的 `--max-images` 默认值与报错文案里的 `1..=18`、`src/preflight.rs` 的裸 64、`src/xhs.rs` 里那个无名的 1000（判据写在函数体里、没名字）。修法：真值留在执行侧（`xhs::MAX_IMAGES` / `xhs::MAX_TITLE_UNITS` / `xhs::BODY_MAX_CHARS` / `wechat::TITLE_MAX_CHARS` / `bili::DYNAMIC_*`），其余位置改为引用或别名，`src/plugin.rs` 的 `content_limits` 只引用常量不重写数字。两层守卫均做了注入验证：（a）将文档 `docs/XHS_PUBLISH_ZH.md` 的 1000 改成 999——`documented_platform_numbers_match_the_capability_registry` 红且输出真值，余两条不被牵连；（b）将 `BODY_MAX_CHARS` 改成 999——同时红 4 条（含 `advertised_limits_are_written_facts_not_const_echoes` 的独立字面量、JSON 形状断言、以及反向自测）。反向自测不是凑数：对账类的 `contains` 期望串写松了会恒绿，它用 `true_max + 1` 证明该短语确实只锁定一个值。同批修掉一处自指测试：`src/bili/image_post.rs` 的张数用例原本用 `vec![one; MAX_IMAGES]` 构造输入、又拿 `MAX_IMAGES + 1` 造越界，常量一动两头跟着漂，改成字面量 9 并钉住 `assert_eq!(MAX_IMAGES, 9)`。**边界**：对账只覆盖登记在 `TIES` 里的五句短语，不是「文档里所有数字」——已知的残留是 B 站视频投稿的 80 字符标题上限（两份文档仍是手抄，该通道本轮无取证故不进注册表）；`source` 三档的取值本身是人写的断言，表格只能保证「文档与代码不漂移」，保证不了「这条限制的证据等级标对了」；且守卫仅证明数字同源，不证明限制值与平台现实相符（那需要真机证据，见 `docs/XHS_PUBLISH_ZH.md` §1.1 的证据表）。没有真实平台发布验证。"
+
+# 再合并 PR #396 后：本分支原 61(画框重编码底座) 抬号为 63 追加到末尾，
+# 避免与 main 已落地的 61(render provenance)/62(平台限制契约) 撞号。
+
+[[invariant]]
+also = [
+  "src/image_frame.rs::dims_ok_keeps_the_three_contracts_distinct",
+  "src/xhs_package.rs::fit_spec_interpolates_the_frame_instead_of_a_second_copy",
+]
+gate = "test"
+guard = "src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build"
+id = 63
+kind = "auto"
+title = "画框重编码只有一份判据，抽层不许改变对外字节"
+why = "2026-12-14 落地多平台路线 B 的第一步：`transcode` / `dims_ok` / `parse_hex` 从 `src/xhs_package.rs` 抽到 `src/image_frame.rs`（与 `media_meta` 同层的 LEAVES 底座）。新平台（抖音图文合规包那类）过来时只有两个坏选择——抄一份重编码（两份阈值迟早各自漂移），或让新平台 `use crate::xhs_package`（把平台耦合塞进别人的发布链）。抽层的验收口径因此不是「diff 为零」而是「产物逐字节不变」，而只有 hash 守得住这句：把 quality 从 88 改成 90、把 Lanczos3 改成 Triangle，`(1080, 1440)` 照样成立，用户已经发到平台上的图却悄悄变了。七枚期望值全部取自 `origin/main` 上一次性探针的实测输出（探针同时断言参数化副本与当时的私有 `transcode` 六组全等，用完即删），不是在新代码上现算的——后者只能防未来，证不了搬这一刀没改变行为。边界：成本是实测的（同批串行 debug 构建：六个组合按小画框合计 23.85 秒、按生产画框合计 165.66 秒，本测试单跑 60.04 秒；输入同为 1150x900 时小画框下 `keep` 只 0.69 秒而 `fill` 要 12.46 秒，所以「画框小就便宜」是错的，省下的是「不按生产画框编码那三枚」），而 `scripts/mutants.sh` 会为落在改动行上的每个变异体重跑它，所以六枚用小画框（240x320）钉「算法没变」，只留 `big`/`fill` 一枚按生产画框 + 生产质量钉「对外产物没变」；它钉不住「生产画框下三条路径全都正确」，那一半靠 `transcode_png_to_jpeg_strips_metadata_and_fits_frame` 的尺寸/格式/EXIF 行为断言。`fit_spec` 的文案改从 `FRAME.label()` 拼，是为了消掉同一个尺寸的第二份手抄；那条守卫只保证措辞逐字不变，尺寸真值仍以 `FRAME` 为准。"
+
+# 再合并 origin/main 到 #394 后：本分支原 61(check-clean)/62(索引守卫)
+# 抬号为 64/65 追加到末尾，避免与 main 已落地的 61(render provenance)/62(平台限制契约)/
+# 63(画框重编码底座) 撞号。check-invariants.sh 只校验 id 从 1 连续、不要求书写顺序。
+[[invariant]]
+also = ["src/bin/check-clean.rs::reconcile", "src/bin/check-clean.rs::scan"]
+gate = "clean"
+guard = "src/bin/check-clean.rs::check"
+id = 64
+kind = "auto"
+title = "生产代码形态不得静默变脏：函数长度/嵌套/参数只能随重构往下减"
+why = "`just check` 原本没有任何形态门禁，clippy 默认也不含 `too_many_lines`，所以 24 个超 100 行的生产函数一路静默绿（24 这笔数来自 `clean.toml` 落地那天起就记着的 `[[debt]]` 条数，本轮回查时发现原先手抄成 32，已按实测改回）——脏不是个人写法问题，是机制上没有人在看。`clean.toml` 把当前实测值记成预算，门禁要求「账面 == 实测」：新写一个超标函数不登记就红，拆短了不同步改表也红，登记指向不存在的函数还红，所以这张表只会随重构下降。计数是行级启发式（只数 if/else/for/while/loop/match 带出的花括号，#[cfg(test)] 区间豁免），不等于 clippy 口径，也不评价写得好不好——它只保证不会更脏。边界：本条只证明门禁挂在 check 链上且符号在；门禁本身会不会红靠 `--selftest` 的合成仓库场景（含「零债且真达标必须放行」，防止退化成恒红或恒绿）。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/doc_version_contract.rs::agents_boundary_index_matches_the_boundaries_file"
+id = 65
+kind = "auto"
+title = "AGENTS.md 的红线索引必须等于 ARCHITECTURE_BOUNDARIES_ZH.md 的真值"
+why = "索引里的「共 N 条、M 字节」和每节「（K 条）」全是手抄，此前没有任何机器检查。两个实测到的失效样本：09abaec / dd77dd6 两笔提交索引写 78029 字节，`git cat-file -s` 实测 79114 / 79177（条数与节数当时都对，属于改了正文没改表头）；2026-12-14 加一条红线时改了索引 169→170，漏改 `## 文档同步点` 里另一句「共 N 条」副本，所以守卫扫 AGENTS.md 全文所有「共 <数字> 条」，不只比对索引表头那一行。真值从红线文件数（行首 `##` 分节 + 节下顶层 `-` 列表项 + 文件 metadata 字节数），声明从文档解析，两边都不硬编码；八种坏法逐个负向扰动（改表头两数 / 表头措辞改成「总计 N 条」/ 顿号改逗号 / 单节条数抄旧 / 删整节 / 节名写错 / 只改副本那一处 / 删掉整个 `## 架构边界` 节 / 把红线文件截到三节测恒真下界），各报各的行，还原后转绿。合并 origin/main 时把 #390 落地的同族守卫（只查「共 N 条、M 字节」与「共 N 条、按模块分节」两个精确短语）合成进本条而不是并排放两条：先证两种计数法在同一棵树上给出同一真值（全文 `^- ` 与 `##` 之后的 `^- ` 都是 173），再证吸收进来的那两条短语分支能独立报红——改表头措辞或把顿号换成逗号时只有那两条红——这才敢说合并版不少于原两条。边界：只证明索引与文件一致，证明不了每条红线本身仍然正确，也不保证按行首 `##` 与顶层 `-` 计数就是想要的口径。"

@@ -166,7 +166,10 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 0. **先跑 `./scripts/xhs-evidence.sh check --package "<合规包目录>"`**。exit 3 说明没有截图，exit 1 说明截图比代码老——两种情况都意味着第 1 节的结论不覆盖当前实现，发布后要按「未验证」重记。
 1. `compliance.json` 的 `overall_passed=true` 且 `publish_action="none"`（否则脚本直接拒绝）。
 2. 每篇 ≤18 张；超过自动拆 `note-01/02/…`，且**场景名按篇偏移**（note-02 从 `names[18]` 起，不是从 0 起）。
-3. 标题 ≤20 字；正文不含二维码 / 微信号 / 外链 / 电话 / 精确坐标 / 反查地址。
+3. 标题 ≤20 字，正文 ≤1000 字（前者按平台规则实现但平台侧未核对，后者是本仓的保护阈值，
+   平台文档未写；超了是发布预检判不过，不是平台拒收。两个数在 `moonpub capabilities --json`
+   的 `content_limits` 里可查，并由 `tests/platform_limits_contract.rs` 与本行对账）；
+   正文不含二维码 / 微信号 / 外链 / 电话 / 精确坐标 / 反查地址。
 4. 图片 EXIF/GPS 已剥离（脚本强制）。
 5. 首次或换号后：`--probe --headed` 看一眼选择器命中，再 `--execute --headed` 扫码。
 6. 发布后**自己打开小红书确认**，不要只信终端输出。

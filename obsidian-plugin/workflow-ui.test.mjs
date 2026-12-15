@@ -173,3 +173,229 @@ test("preview_to persistence is best-effort when root is empty", async () => {
     await ui.persistPreviewTo("", "my-wxid");
   });
 });
+
+// The plugin persists exactly MoonPubPluginSettings via saveData(this.settings).
+// Guard the two structures that define that on-disk shape rather than grepping
+// the whole source (a future comment mentioning "token" must not trip this).
+const SETTINGS_IFACE_MARKER = "interface MoonPubPluginSettings";
+const DEFAULT_SETTINGS_MARKER = "const DEFAULT_SETTINGS";
+const SAFE_SETTINGS_FIELDS = ["moonpubPath", "articlesRoot", "wechatPreviewTo"];
+const SECRET_FIELD_RE =
+  /(app[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|credential|bearer|private[_-]?key|token)/i;
+
+function blockAfter(source, marker, label) {
+  const at = source.indexOf(marker);
+  assert.notEqual(at, -1, `找不到 ${label}（marker: ${marker}）`);
+  const open = source.indexOf("{", at + marker.length);
+  assert.notEqual(open, -1, `${label} 之后找不到左花括号`);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, i);
+    }
+  }
+  assert.fail(`${label} 的花括号未闭合`);
+}
+
+test("plugin settings never persist credential fields", async () => {
+  const source = await readFile(new URL("./main.ts", import.meta.url), "utf8");
+  const blocks = [
+    ["MoonPubPluginSettings interface", blockAfter(source, SETTINGS_IFACE_MARKER, "settings interface")],
+    ["DEFAULT_SETTINGS", blockAfter(source, DEFAULT_SETTINGS_MARKER, "default settings")],
+  ];
+
+  for (const [label, body] of blocks) {
+    // Anti-hollow: the sentinel fields must stay so deleting the interface
+    // (or emptying it) cannot turn this guard into a vacuous pass.
+    for (const field of SAFE_SETTINGS_FIELDS) {
+      assert.match(body, new RegExp(`\\b${field}\\b`), `${label} 缺少已知安全字段 ${field}`);
+    }
+    assert.doesNotMatch(body, SECRET_FIELD_RE, `${label} 不得包含任何凭据类字段`);
+  }
+});
+
+// BRAT is the only recommended install path while the community marketplace
+// is paused. The README hardcodes four anchors that must agree with manifest.json:
+// repo slug, extracted plugin dir, enabled display name, and the zip prefix.
+// If manifest.id/name drift, users following the docs install nothing.
+function bratAnchor(readme, re, label) {
+  const found = readme.match(re);
+  assert.ok(found, `README 的 BRAT 段缺少${label}锚点（删段不能让守卫恒真）`);
+  return found[1];
+}
+
+test("BRAT install docs stay consistent with plugin manifest", async () => {
+  const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  const manifest = JSON.parse(await readFile(new URL("./manifest.json", import.meta.url), "utf8"));
+
+  const repoSlug = bratAnchor(readme, /github\.com\/[\w-]+\/([\w-]+)/, "仓库地址");
+  const extractDir = bratAnchor(readme, /\.obsidian\/plugins\/([\w-]+)\//, "解压目录");
+  const enableName = bratAnchor(readme, /启用\s+`([^`]+)`/, "启用名");
+  const zipPrefix = bratAnchor(readme, /`([\w-]+)-obsidian-plugin-vX\.Y\.Z\.zip`/, "安装包前缀");
+
+  // The extracted directory is the actual plugin id Obsidian looks for.
+  assert.equal(extractDir, manifest.id, "README 解压目录必须与 manifest.id 一致");
+  assert.equal(repoSlug, manifest.id, "README 仓库 slug 必须与 manifest.id 一致");
+  assert.equal(zipPrefix, manifest.id, "README 安装包前缀必须与 manifest.id 一致");
+  assert.equal(enableName, manifest.name, "README 启用名必须与 manifest.name 一致");
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/, "manifest.version 必须是三段语义化版本");
+});
+
+// The plugin hardcodes CLI subcommand names at its dispatch sites and in
+// response-shape checks. If the CLI renames/removes a command, those buttons
+// silently stop working. Mirror the discipline of tests/readme_commands.rs
+// for the plugin: truth comes from src/help.rs::COMMANDS (read-only), and
+// used commands are extracted by call-site shape from both plugin .ts files
+// — NOT from a hardcoded list, which would go stale on a legitimate refactor.
+const PLUGIN_TS_SOURCES = ["./main.ts", "./workflow-ui.ts"];
+const COMMAND_SITE_RES = [
+  /buildJsonArgs\(\[["']([a-z][\w-]*)/g,
+  /runStructuredIntakeCommand\(\[["']([a-z][\w-]*)/g,
+  /(?:parsed|payload)\.command\s*(?:===|!==)\s*["']([a-z][\w-]*)/g,
+  /runCmdForPath\(\s*\w+\s*,\s*["']([a-z][\w-]*)/g,
+  /\.runCmd\(\s*["']([a-z][\w-]*)/g,
+  /const subcmd = [\s\S]*?:\s*["']([\w-]+)/g,
+  /--json",\s*["']([a-z][\w-]*)/g,
+  /\bcommand:\s*["']([a-z][\w-]*)/g,
+  // Only command returns carrying a flag; bare `return "dark"` is a theme.
+  /return\s+["']([a-z][\w-]*)\s+--[\w-]+/g,
+];
+const MIN_EXTRACTED_COMMANDS = 12;
+const MIN_REGISTERED_COMMANDS = 40;
+
+test("plugin-dispatched CLI commands all exist in the registry", async () => {
+  const help = await readFile(new URL("../src/help.rs", import.meta.url), "utf8");
+  const registered = new Set(
+    [...help.matchAll(/\bname:\s*"([a-z][a-z0-9-]*)"/g)].map((m) => m[1]),
+  );
+  assert.ok(
+    registered.size >= MIN_REGISTERED_COMMANDS,
+    `没能从 src/help.rs 解析出命令注册表（只解析到 ${registered.size} 个，解析漂移会让守卫恒真）`,
+  );
+
+  const used = new Set();
+  for (const rel of PLUGIN_TS_SOURCES) {
+    const src = await readFile(new URL(rel, import.meta.url), "utf8");
+    for (const re of COMMAND_SITE_RES) {
+      for (const m of src.matchAll(re)) used.add(m[1]);
+    }
+  }
+  assert.ok(
+    used.size >= MIN_EXTRACTED_COMMANDS,
+    `只从插件提取到 ${used.size} 个命令（期望 >=${MIN_EXTRACTED_COMMANDS}；提取正则漂移会让守卫恒真）`,
+  );
+
+  for (const cmd of used) {
+    assert.ok(registered.has(cmd), `插件调用的 moonpub ${cmd} 不在 CLI 注册表里`);
+  }
+});
+
+// T081 safety boundary: the plugin reaches WeChat API / Chrome only through
+// push/ship. runCmdForPath shows the capability notice ONLY when a capabilityId
+// is passed, and showCapabilityNotice derives warnings from requires_network /
+// requires_browser. If any link breaks, the user hits "publish" with no warning.
+// Guard the whole chain: mutating dispatch -> capabilityId -> warning fields
+// -> notice before execFile. Parse call arguments with bracket balance (not
+// fragile whole-line regex), and resolve a variable subcmd from its nearest
+// `const <name> = ...` assignment.
+function topLevelArgs(body) {
+  const args = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === "\\") { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+    else if (ch === "," && depth === 0) {
+      args.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  args.push(body.slice(start).trim());
+  return args;
+}
+
+function methodCalls(src, name) {
+  const calls = [];
+  const openToken = `this.${name}(`;
+  let at = src.indexOf(openToken);
+  while (at !== -1) {
+    const open = at + openToken.length - 1;
+    let depth = 0;
+    let quote = null;
+    let i = open;
+    for (; i < src.length; i += 1) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) { i += 1; break; }
+      }
+    }
+    calls.push({ at, args: topLevelArgs(src.slice(open + 1, i - 1)) });
+    at = src.indexOf(openToken, i);
+  }
+  return calls;
+}
+
+const MUTATING_CMD_RE = /\b(push|ship)\b/;
+
+function subcmdIsMutating(src, arg, callAt) {
+  const t = arg.trim();
+  const literal = t.match(/^["'](.+?)["']$/);
+  if (literal) return MUTATING_CMD_RE.test(literal[1]);
+  // A bare identifier: resolve from the nearest prior `const <name> = ...;`.
+  if (/^[A-Za-z_$][\w$]*$/.test(t)) {
+    const declRe = new RegExp(`const\\s+${t}\\s*=\\s*([^;]+);`, "g");
+    const before = src.slice(0, callAt);
+    const found = [...before.matchAll(declRe)];
+    if (found.length) return MUTATING_CMD_RE.test(found[found.length - 1][1]);
+  }
+  return false;
+}
+
+test("mutating commands show the WeChat/Chrome risk notice before dispatch", async () => {
+  const src = await readFile(new URL("./main.ts", import.meta.url), "utf8");
+
+  const noticeBody = blockAfter(src, "private async showCapabilityNotice", "showCapabilityNotice");
+  assert.match(noticeBody, /if\s*\(\s*target\.requires_network\s*\)/, "必须按 requires_network 提示触达外部服务");
+  assert.match(noticeBody, /if\s*\(\s*target\.requires_browser\s*\)/, "必须按 requires_browser 提示打开 Chrome");
+
+  const dispatchBody = blockAfter(src, "private async runCmdForPath", "runCmdForPath");
+  const noticeAt = dispatchBody.indexOf("showCapabilityNotice");
+  const execAt = dispatchBody.indexOf("execFile");
+  assert.ok(noticeAt >= 0, "runCmdForPath 必须先调用 showCapabilityNotice");
+  assert.ok(execAt >= 0 && noticeAt < execAt, "风险提示必须在 execFile 之前");
+
+  const capId = '"wechat-draft"';
+  let mutating = 0;
+  for (const name of ["runCmdForPath", "runCmd"]) {
+    const capIdx = name === "runCmdForPath" ? 3 : 2;
+    for (const call of methodCalls(src, name)) {
+      const subcmd = call.args[1];
+      if (!subcmdIsMutating(src, subcmd, call.at)) continue;
+      mutating += 1;
+      assert.equal(
+        call.args[capIdx],
+        capId,
+        `mutating 命令 ${subcmd} 必须传 ${capId}，否则风险提示被静默跳过`,
+      );
+    }
+  }
+  assert.ok(mutating >= 3, `只识别到 ${mutating} 个 mutating 调用（期望 >=3；解析漂移会让守卫恒真）`);
+});
