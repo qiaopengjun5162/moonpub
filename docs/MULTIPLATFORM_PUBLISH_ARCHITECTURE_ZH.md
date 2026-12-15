@@ -594,7 +594,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 
 本节前面写的是「**不做**浏览器自动化上抖音（xhs 那次承担的风险不默认沿用）」。**本轮由人明确改判**：抖音要做成「有 API 用 API、没有就自动化」的形态，并要求吸收 GitHub 上别人的实现。于是新增两个命令，`PackageOnly` 的总判定不变，但执行面从"只出包"扩到"出包 + 可选自动填表（停在发布前）"：
 
-- `moonpub douyin-package`：照 `kuaishou-package` 形状的离线图文包生成器。真值口径分层写进 `checks.json`——图片张数 ≤30 / 单图 ≤20MB 取抖音官方 `create_image_text` 一手规范；标题 20 / 正文 1000 / 话题 5 取第三方发布商两页口径的**交集**，逐条标 `*_source=third_party_intersection_not_douyin_official`，绝不冒充平台数字。`publish_action` 恒为 `none`。
+- `moonpub douyin-package`：照 `kuaishou-package` 形状的离线图文包生成器。真值口径分层写进 `checks.json`——图片张数 ≤30 / 单图 ≤20MB 取抖音官方 `create_image_text` 一手规范；正文 1000 / 话题 5 取第三方发布商两页口径的**交集**，逐条标 `*_source=third_party_intersection_not_douyin_official`，绝不冒充平台数字；**标题 20 字符**后经 2026-12-16 抖音图文编辑器实际提示「标题内容仅支持20 个字符」确认为平台硬限制，`title_limit_source` 标该实测来源，超过 20 字符判 `passed=false`。`publish_action` 恒为 `none`。
 - `moonpub douyin-publish`：只消费本工具产出的 `douyin-package/v1`（校验 schema / publish_action / checks.passed / 素材齐全），默认只规划；`--probe` 只读登录态与版式；`--execute` 用独立 profile 打开 `creator.douyin.com` 填入素材与文案后**停在发布前**；`--confirm-publish` 才进入点发布分支，但中立回执**永不出 `Execution::Published`**——脚本点完按钮、URL 变化都不是平台已公开的证据，与 xhs「接口回 0 不算成功」同源。
 
 **GitHub 调研吸收（一手读 README/文档，2026-12-14）**，收敛出三条写进实现的纪律：
@@ -635,3 +635,5 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **真机校准（踩坑 → 修法）**：视口 1440×900 而投稿页高 1665px，`scrollIntoView` 统一加 `behavior:'instant'`（否则同帧取到旧坐标、CDP 点击点空且返回 `is_ok`）；自声明点「确定」后留 900ms（否则下一次点击被残留遮罩吞掉）；封面确定后必须轮询离开封面页；热点输入框点击占位文案展开后才渲染；歌名行是 `div` 不是 `span`。
 
 **诚实边界**：① 00:50 那次真发发生在 `confirm_topic` 修复之前——旧选择器 `[contenteditable=true][data-placeholder*="描述"]` 匹配不到正文编辑器而静默返回，被 `strip_tag_line` 剥掉的话题没有补回，**那条已公开作品当前没有话题标签**；修复后已用 `--execute`（停在发布前）验证 5 个话题全成标签，未重发、未改已发作品。② 抖音有内容审核，作品状态「审核中」不等于公开可见，最终以创作者中心为准。③ 关联热点与合集受账号/热点库状态限制，本账号当前都无可选项，保持留空。
+
+**补记（2026-12-16）：标题 20 字符上限改为硬闸**：用户反馈平台提示「标题内容仅支持20 个字符」。`douyin-package` 把标题按 `chars().count()` 卡 20（超限 `checks.json` `passed=false`、`title_limit_source` 改为该实测提示），`douyin-publish` 的 `plan_from_package` 在开浏览器前拒绝超长标题（兼容旧包：旧包的 `checks.passed` 可能仍为 true，靠这道闸兜住），不静默截断、不替用户改标题。
