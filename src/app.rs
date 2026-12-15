@@ -271,6 +271,14 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 message: e,
                 ip_hint: None,
             }),
+        Command::ChannelsPublish { package } => {
+            crate::publish::channels_publish_plan_cmd(package, options.json).map_err(|e| {
+                AppError::PushFailed {
+                    message: e,
+                    ip_hint: None,
+                }
+            })
+        }
         Command::Configure {
             steps,
             headed,

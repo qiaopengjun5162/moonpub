@@ -710,7 +710,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
-| `moonpub channels-publish` | 视频号发表页只读 DOM 探测：报告上传框/标题/描述/封面/按钮选择器（仅 `--probe`，不填不点不发） |
+| `moonpub channels-publish` | 视频号：`--probe` 发表页只读 DOM 探测，或 `<package-dir>` 从合规包派生离线发布计划（两者都不填不点不发） |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |

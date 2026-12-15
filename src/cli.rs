@@ -517,6 +517,10 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 视频号：从合规包派生离线发布计划（门禁+安全闸+中立回执），不打开浏览器。
+    ChannelsPublish {
+        package: PathBuf,
+    },
     Configure {
         steps: Vec<String>,
         headed: bool,
@@ -753,6 +757,7 @@ impl Command {
                 | Self::WechatHealth { .. }
                 | Self::ChannelsHealth { .. }
                 | Self::ChannelsPublishProbe { .. }
+                | Self::ChannelsPublish { .. }
                 | Self::Status
                 | Self::Check { .. }
                 | Self::Preflight { .. }
@@ -1876,20 +1881,55 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
     let mut probe = false;
+    let mut positional: Option<PathBuf> = None;
+    let mut extra_positional = false;
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
         .flag("--probe", &mut probe)
+        .free(|tok| {
+            if positional.is_none() {
+                positional = Some(PathBuf::from(tok));
+            } else {
+                extra_positional = true;
+            }
+            Ok(())
+        })
         .run()?;
-    if !probe {
-        return Err(AppError::MissingValue(
-            "channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现",
+    if extra_positional {
+        return Err(AppError::UnknownCommand(
+            "channels-publish 只接受一个包目录".to_owned(),
         ));
     }
-    Ok(Command::ChannelsPublishProbe {
-        headed,
-        temporary_profile,
-    })
+    // 两种模式互斥：`--probe` 只读探测；位置参数是合规包目录，派生离线计划。
+    if probe {
+        if positional.is_some() {
+            return Err(AppError::UnknownCommand(
+                "channels-publish --probe 不接受包目录".to_owned(),
+            ));
+        }
+        return Ok(Command::ChannelsPublishProbe {
+            headed,
+            temporary_profile,
+        });
+    }
+    // 没有 --probe 时必须给包目录；`--headed`/`--temporary-profile` 只对探测有意义。
+    let Some(package) = positional else {
+        if headed || temporary_profile {
+            return Err(AppError::MissingValue(
+                "channels-publish 的 --headed/--temporary-profile 只用于 --probe",
+            ));
+        }
+        return Err(AppError::MissingValue(
+            "channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）",
+        ));
+    };
+    if headed || temporary_profile {
+        return Err(AppError::UnknownCommand(
+            "channels-publish <package-dir> 不接受浏览器 flag".to_owned(),
+        ));
+    }
+    Ok(Command::ChannelsPublish { package })
 }
 
 /// `channels-package`：把视频号合规包的素材与文案收进一个离线目录。
@@ -3440,7 +3480,7 @@ mod tests {
         ),
         (
             "channels-publish",
-            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
+            "Err(MissingValue(\"channels-publish 需要 --probe（只读探测）或 <package-dir>（离线发布计划）\"))",
         ),
         (
             "channels-publish --probe",
@@ -3462,14 +3502,29 @@ mod tests {
             "channels-publish --probe --bogus",
             "Err(UnknownOption(\"--bogus\"))",
         ),
-        ("channels-publish extra", "Err(UnknownCommand(\"extra\"))"),
+        (
+            "channels-publish extra",
+            "Ok(ChannelsPublish { package: \"extra\" })",
+        ),
         (
             "channels-publish --execute",
             "Err(UnknownOption(\"--execute\"))",
         ),
         (
             "channels-publish --temporary-profile",
-            "Err(MissingValue(\"channels-publish 目前只支持 --probe（只读探测）；自动发布尚未实现\"))",
+            "Err(MissingValue(\"channels-publish 的 --headed/--temporary-profile 只用于 --probe\"))",
+        ),
+        (
+            "channels-publish pkg --headed",
+            "Err(UnknownCommand(\"channels-publish <package-dir> 不接受浏览器 flag\"))",
+        ),
+        (
+            "channels-publish --probe pkg",
+            "Err(UnknownCommand(\"channels-publish --probe 不接受包目录\"))",
+        ),
+        (
+            "channels-publish p1 p2",
+            "Err(UnknownCommand(\"channels-publish 只接受一个包目录\"))",
         ),
     ];
 
@@ -6926,10 +6981,26 @@ mod tests {
     }
 
     #[test]
-    fn channels_publish_requires_probe_flag() {
-        // 自动发布尚未实现，缺 --probe 必须拒绝，避免误以为能真发。
+    fn channels_publish_requires_mode() {
+        // 必须二选一：--probe 只读探测，或 <package-dir> 离线计划；--execute 仍不被接受。
         assert!(Options::parse(["channels-publish".to_owned()]).is_err());
         assert!(Options::parse(["channels-publish".to_owned(), "--execute".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parses_channels_publish_plan_from_package_dir() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "/tmp/channels-pkg".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublish {
+                package: PathBuf::from("/tmp/channels-pkg"),
+            }
+        );
+        assert!(options.command.has_structured_json_output());
+        Ok(())
     }
 
     #[test]

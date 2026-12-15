@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 1060
-why = "历史债，历次涨红均非形态写坏：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）→ 1036（#401 抖音图文包 DouyinPackage 36 行 + 自动填表 DouyinPublish 26 行两条分发 arm）→ 1060（合并 origin/main 后本分支 wechat-image 的 `Command::WechatImage` 分发 arm 24 行：load_config + run_image_post + json/text report，与 run 里其它命令分发同形，不含执行体——执行体在 `src/wechat_image.rs::run_image_post`）。本分支分叉自 clean.toml 引入棘轮之前的 main，原始提交从未登记这两笔债，合进带棘轮的新 main 才暴露；账面 1060 是合并树 check-clean 实测值（1036 是 main 账面、974 是分叉点账面，都不是合并树真值）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 1068
+why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（本分支 wechat-image 的 `Command::WechatImage` arm 24 行：load_config + run_image_post + json/text report，与 run 里其它命令分发同形，执行体在 `src/wechat_image.rs::run_image_post`）。本分支分叉自 clean.toml 引入棘轮之前的 main，原始提交从未登记这笔债，合进带棘轮的新 main 才暴露；账面 1068 是合并树 check-clean 实测值（1044 是 #408 main 账面、1060 是上一轮合并实测，都不是最新合并树真值）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
