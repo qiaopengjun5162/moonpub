@@ -587,3 +587,22 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **人已拍板：B（2026-12-14）**。理由与上面的一致：本项目的既有教训是"同一判据抄两遍迟早会漂"，而 diff=0 条的精神是"不让新平台改变旧平台行为"，委托式抽取满足精神。它确实改变了第九节的验收口径：从「对 xhs 的 diff 为 0」降级为**「xhs 产物逐字节不变」**，由 `src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build` 的七枚 blake3 钉住（期望值取自改动前那棵树的实测输出，已登记 `invariants.toml` id=61），而不是靠「看起来没改」。
 
 **已落地第一步**：新模块是 `src/image_frame.rs`（`Frame` / `Fit` / `parse_hex` / `transcode(src, dst, frame, quality, fit, bg)`），已登记为 LEAVES 底座；`xhs_package` 只留平台事实 `FRAME = 1080×1440` 与 `JPEG_QUALITY = 88`，画框尺寸与 `--fit` 文案只能作参数传入。**抖音包本身尚未开工**，下一刀才是它 + 能力声明。
+
+### 补记（2026-12-14 晚）：抖音落地为「合规包 + 浏览器自动填表」双命令，并解除"不做自动化"的旧决定
+
+本节前面写的是「**不做**浏览器自动化上抖音（xhs 那次承担的风险不默认沿用）」。**本轮由人明确改判**：抖音要做成「有 API 用 API、没有就自动化」的形态，并要求吸收 GitHub 上别人的实现。于是新增两个命令，`PackageOnly` 的总判定不变，但执行面从"只出包"扩到"出包 + 可选自动填表（停在发布前）"：
+
+- `moonpub douyin-package`：照 `kuaishou-package` 形状的离线图文包生成器。真值口径分层写进 `checks.json`——图片张数 ≤30 / 单图 ≤20MB 取抖音官方 `create_image_text` 一手规范；标题 20 / 正文 1000 / 话题 5 取第三方发布商两页口径的**交集**，逐条标 `*_source=third_party_intersection_not_douyin_official`，绝不冒充平台数字。`publish_action` 恒为 `none`。
+- `moonpub douyin-publish`：只消费本工具产出的 `douyin-package/v1`（校验 schema / publish_action / checks.passed / 素材齐全），默认只规划；`--probe` 只读登录态与版式；`--execute` 用独立 profile 打开 `creator.douyin.com` 填入素材与文案后**停在发布前**；`--confirm-publish` 才进入点发布分支，但中立回执**永不出 `Execution::Published`**——脚本点完按钮、URL 变化都不是平台已公开的证据，与 xhs「接口回 0 不算成功」同源。
+
+**GitHub 调研吸收（一手读 README/文档，2026-12-14）**，收敛出三条写进实现的纪律：
+
+| 观察 | 证据 | 落到本项目的做法 |
+| --- | --- | --- |
+| 个人无合规纯 API 通道 | 官方能力页只批党政机关/事业单位网站应用、不得对 C 端；入驻 FAQ 个人只能建小玩法；公告 348 企业需注册资本≥50万且满 1 年 | `PackageOnly` 维持，`douyin-package` 是默认成功终态 |
+| 主流全走"接管本人已登录浏览器 + 停在发布前" | `dsh-douyin-publish` 默认停手、`douyin-upload-mcp-skill` 的 `draftOnly`/`prepareOnly`、`douyin-creator-upload --publish false`、`huashu-chrome` 的"用户说发才发" | `--execute` 终点是投稿页待发布；草稿按钮文案硬拦截；可见范围默认建议"仅自己可见" |
+| 发布按钮默认不点、选择器需真机校准 | `huashu-chrome` 2026-12-05、`dsh-douyin-publish` 2026-10-16 都把实测日期写进 README，并"关键控件缺一个就报 layout-changed 而不是硬点" | 选择器集中在 `douyin_publish.rs` 顶部常量并标实测来源；`layout_selfcheck` 缺控件点名报 `layout-changed`；首次使用先 `--probe` |
+
+**边界（诚实写在这里，不藏在聊天里）**：本环境**没有真机登录态、未访问过抖音页面、未验证选择器**，所以 `douyin-publish` 的 CDP 填表路径只做到"打开投稿页 + 登录态判定 + 填表计划 + 发布按钮文案硬闸 + 中立回执"，真机上首次使用必须先 `--probe` 校准常量；回执刻意不宣称 `Published`。这是与 xhs 不一样的地方——xhs 那条有真机证据清单（`docs/XHS_PUBLISH_ZH.md`），抖音目前没有，不得据本实现宣称"抖音自动发布已跑通"。
+
+**选项 B 已落实**：`douyin-package` 的图片重编码复用 `src/image_frame::transcode`（Frame 1080×1440 / Fit::Keep / 同一 JPEG 质量），没有自建第二份判据；抖音包只持有平台事实参数，`xhs_package` 的逐字节不变量（`id=61`）不受影响。

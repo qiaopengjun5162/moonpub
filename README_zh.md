@@ -679,6 +679,8 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视频号合规包（规格 + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
+| `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标注来源的文案守卫；全程离线，由人在 creator.douyin.com 发布 |
+| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好但**停在发布前**；`--confirm-publish` 在没有平台侧证据时也不宣称已发布（有风险：选择器需真机校准，见 `help douyin-publish`） |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 

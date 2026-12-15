@@ -385,6 +385,33 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "douyin-package",
+        group: Group::Publish,
+        usage: "douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        summary: "Build a Douyin image-text compliance package from local assets (offline, human publishes)",
+        notes: &[
+            "Offline only: no login, no upload, no publish request of any kind. Writes manifest.json (publish_action is always \"none\"), caption.txt, checks.json, README.md and cleaned assets/.",
+            "Images are re-encoded to jpg with EXIF/GPS stripped; videos are copied with SHA-256 recorded, never transcoded. Image count/size limits come from Douyin's official create_image_text spec (<=30 images, <=20MB each, reviewed 2026-12-14).",
+            "Hard gate: off-platform links, contact details and coordinate terms in the copy fail checks.json. Title/caption/tag limits are third-party publisher intersections, clearly labelled in checks.json as NOT Douyin official. Dates are only flagged for human review.",
+            "Why no direct publish: Douyin's video.create.bind API only approves government/institution website apps and forbids C-end use; personal developers can only create mini-games. The official CLI removed video publish/upload in 1.0.12 (2026-12-05).",
+            "The final publish stays with a human on creator.douyin.com. Douyin topics are associative - typed #tags must be confirmed as real labels on the page; visible range defaults to self-only for safety.",
+        ],
+    },
+    CommandSpec {
+        name: "douyin-publish",
+        group: Group::Publish,
+        usage: "douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish]",
+        summary: "Fill a Douyin compliance package into the creator form in a browser (RISK: stops before publish)",
+        notes: &[
+            "Only accepts a douyin-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
+            "Default is PLAN ONLY: no browser, no network. --execute opens an independent Chrome profile and checks login on creator.douyin.com; the endpoint is still 'filled, stopped before publish'.",
+            "--probe is a read-only DOM/login diagnostic: opens the page, reports login state and layout self-check, fills nothing and clicks nothing. Run it first on a real machine.",
+            "Publish button detection hard-gates on draft labels: the Chinese save/draft button texts are never treated as publish. --confirm-publish is required before the publish branch; even then the receipt never claims Published without platform-side proof.",
+            "Selectors are centralised constants from community real-device notes (2026-10/12) and need on-machine calibration; layout_selfcheck reports layout-changed by naming missing controls instead of blind-clicking. Captcha / rate-limit must stop and keep the scene; never solves or bypasses.",
+            "Independent profile under ~/.config/moonpub/douyin-chrome-profile: scan-login once, never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
@@ -1164,13 +1191,14 @@ mod tests {
         // `xhs-keywords` (2026-12-13) pushed it to 82, and `channels-doctor`
         // (2026-12-14) to 84, `channels-package` (2026-12-14) to 85,
         // `channels-image-post` (2026-12-14) to 86, `kuaishou-package`
-        // (2026-12-14) to 87, and `channels-publish` (2026-12-14) to 88 —
-        // eight lines past a strict 80-row terminal. `youtube` (2026-12-14) is
-        // the next real command and took it to 89. The guard is here to catch
-        // accidental duplication or runaway prose, not to freeze the command
-        // set; bump it again only for a real command, and say which one.
+        // (2026-12-14) to 87, `channels-publish` (2026-12-14) to 88,
+        // `douyin-package` (2026-12-14) to 89, `douyin-publish`
+        // (2026-12-14) to 90, and `youtube` (2026-12-14) to 91 —
+        // eleven lines past a strict 80-row terminal. This guard catches
+        // accidental duplication or runaway prose, not the command set;
+        // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 89, "overview grew to {lines} lines");
+        assert!(lines <= 91, "overview grew to {lines} lines");
     }
 
     #[test]
