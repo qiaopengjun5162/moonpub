@@ -18,8 +18,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/app.rs::run"
-lines = 974
-why = "历史债，但本轮四次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮"
+lines = 975
+why = "历史债，但本轮四次涨红全部来自上游而非本轮改动：869 → 903（origin/main #381）→ 930（#397 channels-image-post 分发）→ 966（#394 kuaishou-package 分发）→ 974（#400 channels-publish --probe 分发）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮；本轮 youtube 再抬 1 行（974 → 975），涨的是一行 dispatch：`Command::Youtube(command) => run_youtube(command)`，与它上面那行 `Command::Bili(command) => run_bili(command)` 同形；执行体在 `src/youtube/cli.rs::run_youtube`，不在这里，拆 `run` 的分发仍是独立一轮"
 
 [[debt]]
 fn = "src/bin/check-gates.rs::selftest"
@@ -68,8 +68,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 478
-why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 四轮后实测 478：涨的 11 行里 10 行是前三轮的 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`），1 行是第四轮 #400 的 `channels-publish` dispatch（它 arm 里原本 27 行 `for flag in &rest[1..]` 内联循环已收进 `parse_channels_publish`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事"
+lines = 479
+why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 四轮后实测 478：涨的 11 行里 10 行是前三轮的 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`），1 行是第四轮 #400 的 `channels-publish` dispatch（它 arm 里原本 27 行 `for flag in &rest[1..]` 内联循环已收进 `parse_channels_publish`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事；本轮 youtube 再抬 1 行（478 → 479），涨的同样是一行 dispatch：`youtube => Command::Youtube(parse_youtube_command(&rest[1..])?)`，与 `radar` / `wiki` / `bili` 三条同形；子命令解析本体在 `src/youtube/cli.rs::parse_youtube_command`，按域切分 match 仍是下一轮的事"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"
