@@ -68,8 +68,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
-lines = 479
-why = "本轮 885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in），合并 origin/main 四轮后实测 478：涨的 11 行里 10 行是前三轮的 `channels-doctor` 分支（7 行，走已有的 `browser_flags`）与 `channels-package` / `channels-image-post` / `kuaishou-package` 三条 dispatch（各 1 行，它们原来 36 / 43 / 52 行的内联循环已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package`），1 行是第四轮 #400 的 `channels-publish` dispatch（它 arm 里原本 27 行 `for flag in &rest[1..]` 内联循环已收进 `parse_channels_publish`）。剩下的长度是命令分支的 match 本体，按域切分是下一轮的事；本轮 youtube 再抬 1 行（478 → 479），涨的同样是一行 dispatch：`youtube => Command::Youtube(parse_youtube_command(&rest[1..])?)`，与 `radar` / `wiki` / `bili` 三条同形；子命令解析本体在 `src/youtube/cli.rs::parse_youtube_command`，按域切分 match 仍是下一轮的事"
+lines = 430
+why = "885 → 467（重复的 flag 扫描收进 Tokens，只读命令收进 one_path/bare/flag_in）→ 478（合并 origin/main 四轮，涨的 11 行全部来自上游：`channels-doctor` 分支 7 行走已有的 `browser_flags`，`channels-package` / `channels-image-post` / `kuaishou-package` / `channels-publish` 四条内联循环原长 36 / 43 / 52 / 27 行已分别收进 `parse_channels_package` / `parse_channels_image_post` / `parse_kuaishou_package` / `parse_channels_publish`，各留 1 行 dispatch）→ 429（按域切分的第一刀：`cover` / `cover-gallery` / `cover-safe-zone` 三条 arm 共 52 行收进 `parse_cover` / `parse_cover_gallery` / `parse_cover_safe_zone`，各留 1 行 dispatch，净减 49 行）→ 430（本轮 youtube 再抬 1 行，涨的同样是一行 dispatch：`youtube => Command::Youtube(parse_youtube_command(&rest[1..])?)`，与 `radar` / `wiki` / `bili` 三条同形；子命令解析本体在 `src/youtube/cli.rs::parse_youtube_command`）。剩下的 430 行仍是命令分支的 match 本体，最长的几条是 `draft-from-inbox` 30 / `test-yulan` 27 / `configure` 27 / `xhs-analyze` 23 行，按域继续切是下一轮的事"
 
 [[debt]]
 fn = "src/copy_risk.rs::mask_non_prose"

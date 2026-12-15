@@ -1284,58 +1284,9 @@ fn parse_command(
         "mark-ready" => Command::MarkReady {
             article: one_path(rest, "mark-ready <article.md>")?,
         },
-        "cover" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
-            let mut style = None;
-            let mut screenshot = false;
-            let mut square = false;
-            Tokens::from_tokens(&tokens)
-                .text("--style", &mut style)
-                .flag("--screenshot", &mut screenshot)
-                .flag("--square", &mut square)
-                .run()?;
-            Command::Cover {
-                article,
-                style,
-                screenshot,
-                square,
-            }
-        }
-        "cover-gallery" => {
-            let (article, tokens) = path_and_flags_with_values(
-                rest,
-                "cover-gallery <article.md>",
-                &["--out", "--styles", "--cols"],
-            )?;
-            let mut out = None;
-            let mut styles = None;
-            let mut cols = None;
-            Tokens::from_tokens(&tokens)
-                .path("--out", &mut out)
-                .text("--styles", &mut styles)
-                .val("--cols", "--cols", |value| {
-                    cols = Some(value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
-                        flag: "--cols",
-                        value: value.clone(),
-                    })?);
-                    Ok(())
-                })
-                .run()?;
-            Command::CoverGallery {
-                article,
-                out,
-                styles,
-                cols,
-            }
-        }
-        "cover-safe-zone" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
-            let mut out = None;
-            Tokens::from_tokens(&tokens).path("--out", &mut out).run()?;
-            Command::CoverSafeZone { article, out }
-        }
+        "cover" => parse_cover(rest)?,
+        "cover-gallery" => parse_cover_gallery(rest)?,
+        "cover-safe-zone" => parse_cover_safe_zone(rest)?,
         "humanize" => Command::Humanize {
             article: one_path(rest, "humanize <article.md>")?,
         },
@@ -1584,6 +1535,70 @@ fn parse_command(
         value => return Err(AppError::UnknownCommand(value.to_owned())),
     };
     Ok(command)
+}
+
+/// `cover`：生成封面。先由 `path_and_flags_with_values` 挑出位置里的 `<article.md>`
+/// 并声明哪些 flag 带值（这里只有 `--style`），剩下的 token 才交给 `Tokens` 扫。
+/// 两步不能合并：`Tokens` 不知道哪个未知 token 该当成路径。
+fn parse_cover(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(rest, "cover <article.md>", &["--style"])?;
+    let mut style = None;
+    let mut screenshot = false;
+    let mut square = false;
+    Tokens::from_tokens(&tokens)
+        .text("--style", &mut style)
+        .flag("--screenshot", &mut screenshot)
+        .flag("--square", &mut square)
+        .run()?;
+    Ok(Command::Cover {
+        article,
+        style,
+        screenshot,
+        square,
+    })
+}
+
+/// `cover-gallery`：一次出多种风格的封面对照。
+///
+/// `--cols` 走 `.val` 而不是 `.text` 后统一转，是为了保住两种不同的报错形状：
+/// 值不是数字报 `InvalidNumber { flag, value }`，缺值报 `MissingValue("--cols")`，
+/// 两者由 GOLDEN 表里那两行分别钉着，拢成一个就会悄悄改掉其中一种。
+fn parse_cover_gallery(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        "cover-gallery <article.md>",
+        &["--out", "--styles", "--cols"],
+    )?;
+    let mut out = None;
+    let mut styles = None;
+    let mut cols = None;
+    Tokens::from_tokens(&tokens)
+        .path("--out", &mut out)
+        .text("--styles", &mut styles)
+        .val("--cols", "--cols", |value| {
+            cols = Some(value.parse::<u32>().map_err(|_| AppError::InvalidNumber {
+                flag: "--cols",
+                value: value.clone(),
+            })?);
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::CoverGallery {
+        article,
+        out,
+        styles,
+        cols,
+    })
+}
+
+/// `cover-safe-zone`：把三种裁切框叠到已有封面上。只吃一个 `--out`，
+/// 剩下多出的位置参数仍由 `path_and_flags_with_values` 判 `UnknownCommand`。
+fn parse_cover_safe_zone(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) =
+        path_and_flags_with_values(rest, "cover-safe-zone <article.md>", &["--out"])?;
+    let mut out = None;
+    Tokens::from_tokens(&tokens).path("--out", &mut out).run()?;
+    Ok(Command::CoverSafeZone { article, out })
 }
 
 /// `photo-article`：把若干相册目录合成一篇贴图文章。
