@@ -345,8 +345,8 @@ pub(crate) const VIA_CHOICES: &str = "auto|api|browser";
 #[cfg(test)]
 mod tests {
     use super::{
-        DESCRIPTION_MAX_CHARS, Lane, PRIVACY_CHOICES, Privacy, TITLE_MAX_CHARS, VIA_CHOICES,
-        VideoFormat, VideoPlan, detect_format, parse_tags,
+        DESCRIPTION_MAX_CHARS, Lane, PRIVACY_CHOICES, Privacy, TAGS_TOTAL_HINT_CHARS,
+        TITLE_MAX_CHARS, VIA_CHOICES, VideoFormat, VideoPlan, detect_format, parse_tags,
     };
     use std::path::{Path, PathBuf};
 
@@ -416,6 +416,39 @@ mod tests {
             "MIME 有重复，说明某个格式写错了值"
         );
         assert_eq!(VideoFormat::Unknown.mime(), "application/octet-stream");
+    }
+
+    /// 格式短名逐个钉住，且必须互不相同。
+    ///
+    /// `label()` 不是内部标识，它出现在两句用户会读的话里：预演输出的 `format:` 行，
+    /// 和「扩展名写 .x 但魔数是 y，按魔数走」那条 warning。把整个函数换成空串或
+    /// `xyzzy`（2026-12-15 变异实测两个变异体都存活），warning 会变成「魔数是 ，按魔数
+    /// 走」——话还在，但没人能从中看出自己的文件到底是什么。
+    #[test]
+    fn every_container_label_is_a_distinct_short_name() {
+        assert_eq!(VideoFormat::Mp4.label(), "mp4");
+        assert_eq!(VideoFormat::Mov.label(), "mov");
+        assert_eq!(VideoFormat::Matroska.label(), "mkv");
+        assert_eq!(VideoFormat::WebM.label(), "webm");
+        assert_eq!(VideoFormat::Avi.label(), "avi");
+        assert_eq!(VideoFormat::Unknown.label(), "unknown container");
+
+        let labels = [
+            VideoFormat::Mp4,
+            VideoFormat::Mov,
+            VideoFormat::Matroska,
+            VideoFormat::WebM,
+            VideoFormat::Avi,
+            VideoFormat::Unknown,
+        ]
+        .iter()
+        .map(|format| format.label())
+        .collect::<std::collections::BTreeSet<&str>>();
+        assert_eq!(
+            labels.len(),
+            6,
+            "短名有重复，说明某个格式写错了值或者被换成了常量"
+        );
     }
 
     /// 隐私档位的对外值只有一份，且 `is_public` 与它同步——回执文案「别人能不能看到」
@@ -525,6 +558,67 @@ mod tests {
         assert!(p.check().is_err());
     }
 
+    /// 描述上限两侧都要测，理由与标题那条同一条纪律：只测超限，把 `>` 写成 `>=` 也能过。
+    ///
+    /// 更要紧的是这条判据管的是「一次配额 100 单位、传完才发现被拒就白烧」，所以恰好写满
+    /// 5000 字符的描述必须放行——那是用户按平台口径写的合法输入。
+    #[test]
+    fn description_limit_is_tested_on_both_sides() {
+        let path = file_named("desc-boundary.mp4", MP4);
+
+        let mut p = plan(path.clone());
+        p.description = "x".repeat(DESCRIPTION_MAX_CHARS);
+        assert!(
+            p.check().is_ok(),
+            "恰好 {DESCRIPTION_MAX_CHARS} 字符必须放行，否则 `>` 被写成 `>=` 无人发现"
+        );
+
+        let mut p = plan(path);
+        p.description = "x".repeat(DESCRIPTION_MAX_CHARS + 1);
+        // 不用 `expect_err`：它要求 `CheckedPlan: Debug`，而给生产类型加 derive 只是为了
+        // 测试方便，不值当。
+        let error = match p.check() {
+            Ok(_) => panic!("超一个字符就该拦"),
+            Err(error) => error,
+        };
+        let text = error.to_string();
+        assert!(
+            text.contains("描述") && text.contains("超过平台上限"),
+            "报错要说清是哪一段超了：{text}"
+        );
+    }
+
+    /// 标签总长是**提示**而不是拦截，所以两侧都要钉：恰好等于阈值不提示，超一个字符才提示，
+    /// 而且提示之后 `check()` 仍然成功。
+    #[test]
+    fn tags_hint_fires_only_above_the_threshold_and_never_blocks() {
+        let path = file_named("tags.mp4", MP4);
+
+        // 字面量而不是「阈值 / 2」：夹具若由被测常量算出来，常量改小它仍然自洽。
+        assert_eq!(TAGS_TOTAL_HINT_CHARS, 500, "阈值变了要同步文档与本测试");
+        let mut p = plan(path.clone());
+        p.tags = vec!["a".repeat(250), "b".repeat(250)];
+        let checked = p.check().expect("提示不该变成拦截");
+        assert!(
+            !checked.warnings.iter().any(|w| w.contains("标签总长")),
+            "恰好等于阈值不该提示：`>` 被写成 `>=` 会在这里红 {:?}",
+            checked.warnings
+        );
+
+        let mut p = plan(path);
+        p.tags = vec!["a".repeat(250), "b".repeat(250), "c".to_string()];
+        let checked = p.check().expect("提示不该变成拦截");
+        let warning = checked
+            .warnings
+            .into_iter()
+            .find(|w| w.contains("标签总长"))
+            .expect("超阈值必须提示；`>` 写成 `<` 或 `==` 会在这里红");
+        assert!(
+            warning.contains(&format!("{} 字符", TAGS_TOTAL_HINT_CHARS + 1)),
+            "提示要报出实际字符数：{warning}"
+        );
+    }
+
     /// 认不出格式**不拦**，但必须留下一句话。
     ///
     /// 这条守的是分寸：把它改成硬错误，用户的改名文件就再也发不出去；
@@ -555,6 +649,32 @@ mod tests {
             "{:?}",
             checked.warnings
         );
+    }
+
+    /// 每条扩展名 arm 都得被点到一次。
+    ///
+    /// 上面那条只走 `.mp4`，所以把 `"mov"` / `"mkv"` / `"webm"` / `"avi"` 四条 arm 逐条删掉，
+    /// 全量测试仍然是绿的（2026-12-15 变异实测 4 个存活）。删掉一条的后果不是报错而是
+    /// **少一条 warning**：`claimed` 变成 `None`，那行不一致就被默默咽下去。断言因此钉整句
+    /// 文本（含短名），而不是钉「有没有 warning」。
+    #[test]
+    fn extension_conflict_is_named_for_every_supported_extension() {
+        for (ext, magic, detected) in [
+            ("mov", MP4, "mp4"),
+            ("mkv", MOV, "mov"),
+            ("webm", MKV, "mkv"),
+            ("avi", WEBM, "webm"),
+            ("mp4", MKV, "mkv"),
+        ] {
+            let path = file_named(&format!("mismatch.{ext}"), magic);
+            let checked = plan(path).check().expect("冲突只提示不拦");
+            let wanted = format!("扩展名写 .{ext} 但魔数是 {detected}，按魔数走");
+            assert!(
+                checked.warnings.iter().any(|w| w == &wanted),
+                "{ext} 这条 arm 没被走到，或短名不是 {detected}：{:?}",
+                checked.warnings
+            );
+        }
     }
 
     /// 真实大小要进计划：resumable 的 `X-Upload-Content-Length` 与「单请求 PUT」的
