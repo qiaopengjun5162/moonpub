@@ -542,3 +542,48 @@ fn violations_point_at_a_real_line() {
         "测试模块里的 import 不算架构依赖"
     );
 }
+
+/// 画框重编码只许有一处持有 JPEG 编码器。
+///
+/// 理由不是审美。PR #396 把判据抽成 `image_frame`，登记进 `invariants.toml` 的那条红线
+/// 标题写着「画框重编码只有一份判据」；而 #394 的 `kuaishou_package` 紧接着又自带了一份
+/// `thumbnail` + `JpegEncoder::new_with_quality(_, 88)` 副本——常量相同（1080x1440 / 88）、
+/// 产物实测逐字节相同，但两份都得各自维护，将来任一处改错另一处不会红。`LEAVES` 那张
+/// 清单只管「底座不许反向依赖上层」，管不住「业务模块自己再写一份底座」，所以那条红线
+/// 当时实际上无人守。本测试把它变成机检。
+///
+/// `image_prep` 在白名单里是**有意**的，不是漏网：它做的是「把图压进 1 MB 上传预算」——
+/// 迭代缩小 + 质量梯度搜索 + PNG 回退，产出字节而非固定画框文件。那是另一条判据，硬塞
+/// 进 `image_frame` 会把两种契约混成一份。若将来它也要走画框语义，应改成消费底座而不是
+/// 继续留在名单里。
+#[test]
+fn only_one_module_owns_the_framed_jpeg_encoder() {
+    const ALLOWED: &[&str] = &["image_frame", "image_prep"];
+    const NEEDLE: &str = "JpegEncoder::new_with_quality";
+
+    let mut holders = BTreeSet::<String>::new();
+    for (path, _) in scan() {
+        let source =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        if code_only(&source).contains(NEEDLE) {
+            holders.insert(top_level_module(&path));
+        }
+    }
+
+    // 反恒真：模式写错（拼错、依赖升级改了 API 名）会让 holders 空掉，上面那个循环
+    // 变成永不为真，断言就恒绿。先确认扫描器真的看见了底座自己那一个。
+    assert!(
+        holders.contains("image_frame"),
+        "扫描器没在 src/image_frame.rs 里找到 `{NEEDLE}`，本测试的模式已失效而不是通过：{holders:?}",
+    );
+
+    let extra: Vec<&str> = holders
+        .iter()
+        .map(String::as_str)
+        .filter(|module| !ALLOWED.contains(module))
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "多出一处画框 JPEG 编码点：{extra:?}。它绕过 [`image_frame`] 底座自带重编码，\n         两份阈值从此各自漂移而没人知道哪份是真的。修法：把画框尺寸 / 质量 / 底色作参数\n         传给 `image_frame::transcode`，只在本模块留平台事实；若它确实不是「固定画框」而是\n         另一种判据（如按字节预算压缩），再把它加进 ALLOWED 并写明理由。",
+    );
+}
