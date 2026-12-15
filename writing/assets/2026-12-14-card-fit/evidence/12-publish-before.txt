@@ -1,0 +1,6 @@
+$ moonpub xhs-publish pkg --note note-01 --execute    # BIN=../../target-before/debug/moonpub = main 9286076（修前）  MOONPUB_XHS_LEDGER=<temp> MOONPUB_XHS_DAILY_CAP=1
+⚠ 小红书 2026-03 治理公告禁止脚本代替真人操作；本命令会真实登录并自动点击发布，账号风险由操作者自行承担。请只发自己的真实内容、保持低频、不做任何互动。
+⏭ 跳过 note-01：过去 24 小时已发布 1 篇，达到上限 1；今天不再发。确有需要时设 MOONPUB_XHS_DAILY_CAP 调高上限
+Error: browser automation failed: 台账拒绝发布，本次未打开发布页：
+  note-01：过去 24 小时已发布 1 篇，达到上限 1；今天不再发。确有需要时设 MOONPUB_XHS_DAILY_CAP 调高上限
+rc=1

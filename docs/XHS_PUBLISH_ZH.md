@@ -22,7 +22,7 @@
 `publish_action: none` 只是"包自身不自动发布"的声明，不是"未发布"状态——曾因此误判。
 Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 
-**证据新鲜度分两个包看，别混。** 1.1–1.3 来自 2026-12-11 的旧合规包（Obsidian 归档，note-01 18 张 / note-02 5 张）：最新截图 19:45:57，而 `src/xhs*.rs` 在那之后还有改动（`ff63e1d`、`5ed6ffa`、`af00640`），所以**那三块对当前实现是 STALE**。2026-12-12 换了另一个包在当前实现上重跑，结果写在 §1.4，那个包当前是 **FRESH**。这条判定是机械的，不靠谁记得去看：
+**证据新鲜度分两个包看，别混。** 1.1–1.3 来自 2026-12-11 的旧合规包（Obsidian 归档，note-01 18 张 / note-02 5 张）：最新截图 19:45:57，而 `src/xhs*.rs` 在那之后还有改动（`ff63e1d`、`5ed6ffa`、`af00640`），所以**那三块对当前实现是 STALE**。2026-12-12 换了另一个包在当前实现上重跑，结果写在 §1.4；2026-12-15 复跑 `check` → 那个包已是 **STALE**（早 2 天 3 小时，见 §1.4 末段）。这条判定是机械的，不靠谁记得去看：
 
 ```bash
 ./scripts/xhs-evidence.sh check --package "<合规包目录>"
@@ -73,10 +73,12 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 
 **一句话结论：`note-01` / `note-02` 各成功发布过一次，这是真的；那两次跑的都是旧实现。** 当前实现（真回车、命中检测、判据收紧、台账、上传暂存）已在 2026-12-12 的另一个包上真机跑通一次，见 §1.4 —— 但只覆盖那个包的 note-01，不覆盖上面三块。
 
-### 1.4 2026-12-12 真机重跑：当前实现在新包上跑通（FRESH）
+### 1.4 2026-12-12 真机重跑：当前实现在新包上跑通（当时 FRESH，2026-12-15 复跑 → STALE）
 
 包：`writing/photos-2026-select/20250807/xhs`，单篇 note-01「云隙银河」，1 张 `01.jpg`（89,661 字节）；`compliance.json` 的 `overall_passed=true`、`all_exif_gps_stripped=true`、`image_fit="keep"`、`time_source="文件时间（非拍摄时间）"`。
-实现：HEAD `af00640`（只改 `src/xhs.rs`）。判据：`./scripts/xhs-evidence.sh check --package <该包>` → **FRESH**（`publish-log/note-01.png` 2026-12-12T20:55:43 ≥ 代码改动 2026-12-12T20:54:52）；`published` → `PUBLISHED: note-01`。
+实现：HEAD `af00640`（只改 `src/xhs.rs`）。当时的判据：`./scripts/xhs-evidence.sh check --package <该包>` → **FRESH**（`publish-log/note-01.png` 2026-12-12T20:55:43 ≥ 代码改动 2026-12-12T20:54:52）；`published` → `PUBLISHED: note-01`。
+
+**2026-12-15 重跑该判据 → STALE**（早 2 天 3 小时）。把这一节刷过期的第一个提交是 `cd9d30b`（2026-12-13 00:37，`copy_risk` 接进打包器），其后累计 10 个碰 `src/xhs*.rs` 的提交；原标题一直写着「（FRESH）」没人发现 —— 原文与逐次输出见 `writing/assets/2026-12-14-card-fit/evidence/17-rebase-stale.txt`。所以下面这张表证明的是「那一次真的跑通了」，不是「当前实现还会跑通」；要恢复成对当前实现的证据，只能重跑一次真机发布。
 
 | 验证项 | 结果 | 证据 |
 | --- | --- | --- |
@@ -90,6 +92,31 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 
 **这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、长文通道、标题真实计长 —— 仍在 §2。
 
+### 1.5 2026-12-14 卡片图源真机重跑：`cards --png` 的产物端到端发出去（当时 FRESH，本树复跑 → STALE）
+
+§1.4 发的是**照片**包。这一节发的是**卡片**包：图源是 `moonpub cards <article.md> --png` 渲染出的 1080×1440 PNG，经 `moonpub xhs-package --cards` 打进合规包，再 `moonpub xhs-publish … --note note-01 --execute` 真发。包：`target/cards-run/pkg-renxing`（脚本产物、未跟踪，clone 后不在仓库里）；**发布当晚**两条判据都 exit 0：
+
+```bash
+./scripts/xhs-evidence.sh published --package target/cards-run/pkg-renxing   # → PUBLISHED: note-01（仍然 exit 0，发布事实不会过期）
+./scripts/xhs-evidence.sh check    --package target/cards-run/pkg-renxing   # 当晚 → FRESH；rebase 到 #400 后 → STALE
+```
+
+原始 stdout、`compliance.json` 关键字段、台账末条 JSON 与截图 `ls` 一起抄在 `writing/assets/2026-12-14-card-fit/evidence/16-xhs-cards-publish.txt`；截图本体在 `target/` 下未跟踪，所以这一节**不能照脚本复算**，只能照那份抄件复核口径。
+
+| 验证项 | 结果 | 证据 |
+| --- | --- | --- |
+| 图源确实是卡片产物而非照片 | 通过 | `compliance.json` 的 `source_kind` = `cards`、`source_cards` 指向 `…/renxing-cards.cards`、`source_input_formats` 只有 PNG 一项 |
+| 卡片进包被转成 JPEG 且张数对得上 | 通过 | `compliance.json` 的 `transcoded_to_jpeg` 记下了这次转换；`note-01/images/` 恰好 7 个文件，与 `note-01/upload-order.txt` 逐行对应 |
+| 合规门禁在卡片图上照常跑 | 通过 | `note-01/checks.json`：`overall_passed=true`、`all_exif_gps_stripped=true`、`copy_risk.hits=[]`；`time_source` 变成「文章正文（卡片无拍摄时间）」 |
+| 填标题 / 正文 / 点发布 / 落到成功页 | 通过 | `publish-log/note-01.png`（居中「发布成功」，URL 落在 `/publish/success`），标题「读《人性的弱点》三个处世密码」 |
+| 台账落库且与截图同一时刻 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 末条同标题、`at=1797245529`（本地 2026-12-14 18:52:09，与该截图 mtime 同一秒） |
+
+**三条边界，一条都比「跑通了」更重要**：
+
+- 这条 FRESH 只对 `a285338` 成立。本轮又改了 `src/xhs.rs`（把开浏览器之前的失败从 `browser automation failed` 里拆出来），按 §7 的提交绑定，那个提交一落地本节和 §1.4 同时变 STALE —— 2026-12-15 在本树重跑 `check` 实测：**卡片包早 5 小时 21 分**（翻转它的第一个提交就是本分支），刷新的唯一途径是再真发一次，改文档不算。两条输出都落 `writing/assets/2026-12-14-card-fit/evidence/17-rebase-stale.txt`。
+- 成功页只证明「这一次提交成功了」。笔记事后是否公开可见、卡片在手机上是否好看，仍要自己打开小红书看 —— 见 §2「图片/封面观感」。
+- 只覆盖单篇 `note-01`、7 张图。`--all` 多篇、篇间冷却、卡片包超 18 张的拆分路径都没在卡片图源上跑过（§2）。
+
 ## 2. 未验证（禁止当成已确认）
 
 | 项目 | 状态 | 说明 |
@@ -97,7 +124,7 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 | 段落用真回车换行 | 当前实现已真机发布成功（§1.4），**段落形态仍未肉眼确认** | 2026-12-12 那次终端未出现「不支持连续空行输入」，但没有正文编辑态截图。旧版把 `\n` 塞进 `insertText` 会被 ProseMirror 留成字面换行，叠加自身段落分隔后弹「不支持连续空行输入」 |
 | 段落间补一个空行 | 未实现 | 参照 `xiaohongshu-mcp` 的 `<p>…</p><p><br></p>`：**单空行允许，连续空行才被拒**。当前是零空行，手机上段落贴死 |
 | 话题是否为「真话题」 | 未核实 | 新包 note-01 正文最后一行是 `#夜拍 #星空 #银河`。主流开源项目（17.7k★ / 2.1k★）全都只写纯文本，推测平台会自动识别；**没有任何证据**证明能点进话题页 |
-| 图片/封面观感 | 已发布，**观感未确认** | 2026-12-12 note-01 已发成功（§1.4），但成功截图只证明「发出去了」，不证明图好看；需自己打开小红书看 |
+| 图片/封面观感 | 已发布（照片 §1.4、卡片 §1.5），**观感未确认** | 两次的成功截图都只证明「发出去了」，不证明图好看；卡片还没在真机上肉眼看过裁切与字号，需自己打开小红书看 |
 | 长文通道 | 未实现 | 「写长文」是同一发布页的第三个 tab：`写长文` → `新的创作` → `一键排版` → `.template-card` → `下一步` |
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
 | 点选改为命中检测 | 正例已真机（§1.4 点中「发布」并落到 `/publish/success`），**反例仍未真机** | 「被引导弹窗遮挡」「点中暂存离开」两条只有单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次），没有真机点中它们的截图 |
@@ -128,6 +155,8 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 
 台账（防「跑两遍重复发」）在 `--execute` 前生效，环境变量可调：
 
+台账记两层指纹：**内容指纹**（标题 + 正文 + 每张图名与字节数）拦「同一篇」；**源指纹**（`compliance.json` 的 `source_fingerprint`）拦「同一份源素材重新分批 / 改标题正文」——同一源只要发过一次，换个标题再打一个包也会报 `already_published_from_source`。同一个合规包里的多篇共享同一个源指纹，它们在开浏览器之前一次性预检，不会互相拦；旧台账条目与旧版合规包没有源指纹时只走内容级去重。
+
 ```bash
 MOONPUB_XHS_DAILY_CAP=3        # 滚动 24 小时上限，默认 2，下限硬卡 1
 MOONPUB_XHS_IGNORE_LEDGER=1    # 绕过台账（明确要重发同一条时才用，会打印警告）
@@ -156,6 +185,7 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 | 点了发布、跳走了，但小红书里是草稿 | 点中同一宿主里的「暂存离开」按钮 | 判据要求正向证据（成功文案或 `/success`），跳到 draft / note-manage 一律 `Unconfirmed`；选点阶段已按文案排除「暂存/草稿/保存」 |
 | 报告写「已发布」但小红书里没有 | 旧版把「点了按钮」当成功，或把「离开发布页」当成功 | `receipt.published` 只由 `classify_publish()==Succeeded` 置真；见 `invariants.toml` id=10 / 11 / 12 |
 | 命令跑了两遍，同一篇在账号里出现两次 | 发布是不可幂等的外部副作用，而「发过没有」只存在于账号侧，代码里没有任何地方记得 | 台账 `~/.config/moonpub/xhs-publish-ledger.json`：同一指纹（标题+正文+每张图名与字节数）拒绝重发，滚动 24 小时配额默认 2 篇；真要重发设 `MOONPUB_XHS_IGNORE_LEDGER=1`（见 `invariants.toml` id=15） |
+| 同一批素材改了标题、重新分批又发了一遍 | 旧台账只比「标题+正文+图名+字节数」，重新打包后内容指纹全新，源却还是同一份 | 台账条目新增 `source_fingerprint`（来自 `compliance.json`）；同一源指纹已发过报 `already_published_from_source`，提示里仍带 `MOONPUB_XHS_IGNORE_LEDGER=1` 出路；旧条目无此字段只参与内容级去重 |
 | 编辑器弹「不支持连续空行输入」 | ①把 `\n` 当文本塞进 `insertText` ②正文里本来就有空行（含只由 `*` 组成的行 trim 后变空） | 输入用真回车；**解析侧**必须断掉空行：`parse_note_md` 丢空行/纯 `*` 行，性质测试 `xhs_body_never_has_consecutive_blank_lines` 锁死（`invariants.toml` id=13） |
 | 上传图片后约 1 秒页面崩溃，命令报「上传图片后未进入图文编辑态」，`note-*.diag.json` 是 `null`、截图没生成 | CDP 把 workspace 里的原路径（`~/Code/...`）直接喂给 `setFileInputFiles`，页面建 `blob:` URL 后渲染进程回读不到该文件：`log.entryAdded net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` → `targetCrashed` | 已内建 `UploadStaging`：上传前复制到系统临时目录、**活到整篇发布结束**才删。排查时看 `note-*.watch.json` 的 `cdp_events`；对照实验＝同一张图分别放 workspace / `~/Downloads` / `/tmp` 各跑一次，配 `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`（§3）避免把笔记发出去 |
 | 页面崩溃后整条流程挂死、什么都不落盘 | 崩溃后 `url()` / `evaluate()` / `find_element()` 可能**永不返回**，没有超时就是永远等，事件日志也没机会写 | 所有 CDP 调用套 `cdp_with_timeout`（`CDP_CALL_TIMEOUT_MS = 5_000`）；`wait_editor_ready` 失联或超时时**先 `write_watch` 落盘再 dump** |
@@ -188,6 +218,7 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 - `publish-log/` 产物约定：`<note>.png` 是**唯一**算发布证据的截图（`xhs-evidence check` 只认这个名字）；`<note>.uploaded.png` 是进编辑态现场；`<note>.immediate.json` 是上传后立刻抓的 file input / 选择器命中快照；`<note>.watch.json` 是等编辑态期间的采样 + CDP 事件；`<note>.diag.json` 为 `null` 说明 dump 根本没跑到（崩溃或超时）。
 - **证据 FRESH 期间不要动 `src/xhs*.rs`**：`check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻让它变 STALE，而刷新只能靠再真发一次。
 - **证据是否过期不靠人看时间戳**：跑 `./scripts/xhs-evidence.sh check --package <目录>`。它比较截图 mtime 与 `src/xhs.rs` 最后一次提交，截图更老就 exit 1 并列出之后的改动。2026-12-11 那个「拿修复前截图当修复后证据」的错，就是因为这条判定当时只存在于人脑里。
+- **标题里那个 FRESH 是易腐标签，不是一个结论**：§1.4 / §1.5 这种小节标题写着「（FRESH）」，而契约测试只查这一节里出现了 FRESH 还是 STALE 这个词、不查这个词对不对得上当前树。所以每次 `src/xhs*.rs` 有改动合入，都要重跑 `xhs-evidence check` 并把标题措辞改掉（要么重写真机发布刷新成 FRESH，要么改成 STALE + 写明是哪个提交翻的）。2026-12-15 实测：§1.4 的 FRESH 在 main 上已经假了两天、跨了 10 个提交，没被任何闸门拦住。
 - 真机复验后，把结论从「未验证」搬到「已验证」，并写明日期与证据文件名；**截图必须晚于被验证的那次提交**，否则搬了也不算（脚本会拦）。
 - 引用外部项目只借**思路**：`op7418/guizang-social-card-skill` 是 AGPL-3.0，本项目 MIT，**不得复制其代码**；`xpzouying/xiaohongshu-mcp`、`BetaStreetOmnis/xhs_ai_publisher` 为 Apache-2.0，复用需保留声明。
 - `browser-use/browser-use`（MIT）只借了两条判据思路：**点之前先做命中检测**（`_point()` 的 `covered`）和**动作后比对页面前后状态**（`_change()`）。我们的 JS 与 Rust 实现都是自己写的，没有引入它的 Python 运行时，也不装它为依赖（见 `AGENTS.md` 红线）。

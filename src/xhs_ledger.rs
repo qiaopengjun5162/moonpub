@@ -42,6 +42,11 @@ pub(crate) const PATH_ENV: &str = "MOONPUB_XHS_LEDGER";
 pub struct LedgerEntry {
     /// 内容指纹：标题 + 正文 + 图片（名, 字节数）。
     pub fingerprint: String,
+    /// 打包那一刻的源指纹（`compliance.json` 的 `source_fingerprint`）。
+    ///
+    /// 内容指纹管「同一篇」，源指纹管「同一份素材」：同一篇文章重新分批、改标题、 换配文之后内容指纹全变，但源指纹不变——2026-12-15 真机就是靠这个盲区把 12-11 已发过的照片重发了一遍。旧台账条目没有这个字段，反序列化为 `None`：不参与 源级去重，内容级照常工作。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
     /// 篇目目录名，如 `note-01`。
     pub note: String,
     /// 标题，方便人看台账时认出来是哪条。
@@ -63,6 +68,8 @@ pub struct Ledger {
 pub enum SkipReason {
     /// 同样指纹已经成功发布过。
     AlreadyPublished { note: String, at: i64, url: String },
+    /// 同一份源素材已发布过：重新分批/改标题正文让内容指纹变了，但源指纹没变。
+    AlreadyPublishedFromSource { note: String, at: i64, url: String },
     /// 滚动窗口内配额用尽。
     DailyCap { cap: usize, recent: usize },
 }
@@ -76,6 +83,11 @@ impl SkipReason {
                  确实要重发时：改标题/正文或换图（指纹会变），或设 {IGNORE_ENV}=1",
                 stamp(*at)
             ),
+            SkipReason::AlreadyPublishedFromSource { note, at, url } => format!(
+                "同一份源素材已在 {} 发布过（{note}，{url}）；重新分批或改标题/正文不算新内容，不重发。\
+                 确实要重发时设 {IGNORE_ENV}=1",
+                stamp(*at)
+            ),
             SkipReason::DailyCap { cap, recent } => format!(
                 "过去 24 小时已发布 {recent} 篇，达到上限 {cap}；今天不再发。\
                  确有需要时设 {CAP_ENV} 调高上限"
@@ -87,6 +99,7 @@ impl SkipReason {
     pub fn code(&self) -> &'static str {
         match self {
             SkipReason::AlreadyPublished { .. } => "already_published",
+            SkipReason::AlreadyPublishedFromSource { .. } => "already_published_from_source",
             SkipReason::DailyCap { .. } => "daily_cap",
         }
     }
@@ -201,11 +214,31 @@ impl Ledger {
 
     /// 这条能不能发：`None` 表示可以，`Some` 是拒绝理由。
     ///
-    /// 顺序有意为之：先判「发过没有」，再判配额。已经发过的内容应该被告知
-    /// 「这条发过了」（可操作），而不是被一句「今天额度用完了」糊过去。
-    pub fn decide(&self, fingerprint: &str, now: i64, cap: usize) -> Option<SkipReason> {
+    /// 顺序有意为之：先判「这一篇发过没有」，再判「这份源素材发过没有」， 最后才判配额。
+    /// 已经发过的内容应该被告知「这条发过了」（可操作），而不是被一句「今天额度
+    /// 用完了」糊过去；同一份源改个标题也同理。
+    pub fn decide(
+        &self,
+        fingerprint: &str,
+        source_fingerprint: Option<&str>,
+        now: i64,
+        cap: usize,
+    ) -> Option<SkipReason> {
         if let Some(entry) = self.entries.iter().find(|e| e.fingerprint == fingerprint) {
             return Some(SkipReason::AlreadyPublished {
+                note: entry.note.clone(),
+                at: entry.at,
+                url: entry.url.clone(),
+            });
+        }
+        if let Some(source) = source_fingerprint.filter(|s| !s.is_empty())
+            && let Some(entry) = self
+                .entries
+                .iter()
+                .rev()
+                .find(|e| e.source_fingerprint.as_deref() == Some(source))
+        {
+            return Some(SkipReason::AlreadyPublishedFromSource {
                 note: entry.note.clone(),
                 at: entry.at,
                 url: entry.url.clone(),
@@ -270,10 +303,18 @@ mod tests {
     fn entry(fp: &str, at: i64) -> LedgerEntry {
         LedgerEntry {
             fingerprint: fp.to_owned(),
+            source_fingerprint: None,
             note: "note-01".to_owned(),
             title: "月亮、虫子和花".to_owned(),
             url: "https://creator.xiaohongshu.com/publish/success?id=1".to_owned(),
             at,
+        }
+    }
+
+    fn sourced_entry(fp: &str, source: &str, at: i64) -> LedgerEntry {
+        LedgerEntry {
+            source_fingerprint: Some(source.to_owned()),
+            ..entry(fp, at)
         }
     }
 
@@ -318,7 +359,7 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.record(entry("fp-a", 1_700_000_000));
         let decision = ledger
-            .decide("fp-a", 1_700_000_100, DEFAULT_DAILY_CAP)
+            .decide("fp-a", None, 1_700_000_100, DEFAULT_DAILY_CAP)
             .expect("发过的指纹必须被拦下");
         assert_eq!(decision.code(), "already_published");
         let text = decision.text();
@@ -334,8 +375,70 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.record(entry("fp-a", 1_000));
         ledger.record(entry("fp-b", 1_001));
-        let decision = ledger.decide("fp-a", 1_002, 2).expect("应被拦");
+        let decision = ledger.decide("fp-a", None, 1_002, 2).expect("应被拦");
         assert_eq!(decision.code(), "already_published");
+    }
+
+    #[test]
+    fn same_source_repackaged_with_new_copy_is_refused() {
+        // 2026-12-15 真机：同一批 9 月 6 日照片重新分批、改标题正文，内容指纹全新，
+        // 但源指纹没变；这一道必须拦下，否则就会重复发。
+        let mut ledger = Ledger::default();
+        ledger.record(sourced_entry("fp-old", "src-same", 1_700_000_000));
+        let decision = ledger
+            .decide(
+                "fp-repackaged",
+                Some("src-same"),
+                1_700_000_100,
+                DEFAULT_DAILY_CAP,
+            )
+            .expect("同一份源改标题重新分批也必须被拦");
+        assert_eq!(decision.code(), "already_published_from_source");
+        let text = decision.text();
+        assert!(text.contains("同一份源素材"), "{text}");
+        assert!(text.contains("不重发"), "{text}");
+        assert!(text.contains(IGNORE_ENV), "提示里要给重发的出路：{text}");
+    }
+
+    #[test]
+    fn exact_content_match_beats_source_match() {
+        // 内容和源都命中时，先报更具体的「这一篇发过了」。
+        let mut ledger = Ledger::default();
+        ledger.record(sourced_entry("fp-a", "src-a", 1_000));
+        let decision = ledger
+            .decide("fp-a", Some("src-a"), 1_001, 2)
+            .expect("应被拦");
+        assert_eq!(decision.code(), "already_published");
+    }
+
+    #[test]
+    fn old_entries_without_source_do_not_participate_in_source_dedupe() {
+        // 旧台账条目没有 source_fingerprint：反序列化照常，且不能被
+        // 任意 source 当作「同一份源」误拦（拒绝必须有证据）。
+        let legacy = r#"{
+          "fingerprint": "fp-old",
+          "note": "note-01",
+          "title": "旧条目",
+          "url": "https://creator.xiaohongshu.com/publish/success",
+          "at": 100
+        }"#;
+        let parsed: LedgerEntry = serde_json::from_str(legacy).expect("旧条目必须可解析");
+        assert_eq!(parsed.source_fingerprint, None);
+
+        let mut ledger = Ledger::default();
+        ledger.record(parsed);
+        assert!(
+            ledger
+                .decide("fp-new", Some("src-new"), 200, DEFAULT_DAILY_CAP)
+                .is_none(),
+            "无源指纹的旧条目不能匹配新源"
+        );
+        assert!(
+            ledger
+                .decide("fp-new", Some(""), 200, DEFAULT_DAILY_CAP)
+                .is_none(),
+            "空源指纹当作没有"
+        );
     }
 
     #[test]
@@ -346,12 +449,14 @@ mod tests {
         ledger.record(entry("old-2", now - QUOTA_WINDOW_SECS - 5));
         // 两条都在窗口外：额度没被占用。
         assert_eq!(ledger.recent_count(now), 0);
-        assert!(ledger.decide("fresh", now, 2).is_none());
+        assert!(ledger.decide("fresh", None, now, 2).is_none());
 
         ledger.record(entry("new-1", now - 60));
         ledger.record(entry("new-2", now - 10));
         assert_eq!(ledger.recent_count(now), 2);
-        let decision = ledger.decide("fresh", now, 2).expect("额度用尽应被拦");
+        let decision = ledger
+            .decide("fresh", None, now, 2)
+            .expect("额度用尽应被拦");
         assert_eq!(decision.code(), "daily_cap");
         assert!(
             decision.text().contains(CAP_ENV),
@@ -364,7 +469,7 @@ mod tests {
     fn cap_of_zero_still_allows_one_publish() {
         // 环境变量写成 0 时不能把所有发布都拒之门外——上限至少按 1 算。
         let ledger = Ledger::default();
-        assert!(ledger.decide("fp", 100, 0).is_none());
+        assert!(ledger.decide("fp", None, 100, 0).is_none());
     }
 
     #[test]
@@ -403,12 +508,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("nested").join("ledger.json");
         let mut ledger = Ledger::default();
-        ledger.record(entry("fp-a", 42));
+        ledger.record(sourced_entry("fp-a", "src-a", 42));
 
         ledger.save(&path).expect("save");
         let (loaded, warning) = Ledger::load(&path);
         assert!(warning.is_none());
         assert_eq!(loaded.entries, ledger.entries);
+        assert_eq!(
+            loaded.entries[0].source_fingerprint.as_deref(),
+            Some("src-a")
+        );
         assert!(path.exists(), "父目录应被自动创建");
     }
 
@@ -450,6 +559,15 @@ mod tests {
         assert_eq!(
             SkipReason::DailyCap { cap: 2, recent: 2 }.code(),
             "daily_cap"
+        );
+        assert_eq!(
+            SkipReason::AlreadyPublishedFromSource {
+                note: "note-01".to_owned(),
+                at: 0,
+                url: String::new(),
+            }
+            .code(),
+            "already_published_from_source"
         );
     }
 }

@@ -1,0 +1,8 @@
+## de-ruodian.cards/01.html  over=0 main=679.53
+## de-ruodian.cards/02.html  over=0 main=791.77
+## de-ruodian.cards/03.html  over=0 main=894.3
+  li lines=3 font=44 lh=70.4 h=211.17 rects=3
+  li lines=3 font=44 lh=70.4 h=211.17 rects=3
+  li lines=3 font=44 lh=70.4 h=211.17 rects=3
+## de-ruodian.cards/04.html  over=734 main=1536
+## de-ruodian.cards/05.html  over=0 main=791.77

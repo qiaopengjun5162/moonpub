@@ -28,6 +28,10 @@ pub struct CardsResult {
     pub title: String,
     pub theme: Option<String>,
     pub accent_color: String,
+    /// 卡片总张数，**含封面**。以前这个字段记的是内页数，于是 `--png` 的摘要打印
+    /// `cards: 6`，紧下一行又说 `png: … (7 files)`——同一个命令的两行自相矛盾，
+    /// 读者不知道哪个是真的（2026-12-14 真机）。现在它和 `manifest.json` 里的条目数
+    /// 同一个口径：封面就是 `01`。
     pub card_count: usize,
     pub card_plan_path: String,
     pub publish_copy_path: String,
@@ -256,7 +260,7 @@ pub fn generate_cards(
         title,
         theme,
         accent_color: accent,
-        card_count: sections.len(),
+        card_count: sections.len() + 1,
         card_plan_path: card_plan_path.display().to_string(),
         publish_copy_path: publish_copy_path.display().to_string(),
         cards_dir,
@@ -293,7 +297,13 @@ struct CardsManifest {
 /// 两套编号：2026-12-14 就是被这种错位坑到把新卡片覆盖到上一张的 PNG 上，
 /// 事后只能靠 md5 + 肉眼重验。这里只有一个编号，没得错。
 ///
-/// 返回（PNG 路径，警告）。警告包括：Chrome 缺失、单张截图失败、文字装不下最小字号。
+/// 返回（PNG 路径，警告）。警告包括：Chrome 缺失、单张截图失败、排版模型算出装不下、
+/// 某张没被实测到。
+///
+/// 硬错只有一种：浏览器实测到文字溢出画布（`AppError::CardOverflow`）。估算当提醒、
+/// 实测当终审——判据得分工，不然两个信号相互否定的时候没人知道听哪个（2026-12-14
+/// 旧模型按 0.62em 折算字宽，对纯中文乐观 1.57 倍，386 字的一节它选 40px 报「装得下」，
+/// 真实排版要 1216px）。
 fn render_card_pngs(
     dir: &Path,
     title: &str,
@@ -305,34 +315,44 @@ fn render_card_pngs(
 ) -> Result<(Vec<String>, Vec<String>), AppError> {
     let total = sections.len() + 1;
     let mut htmls: Vec<(usize, String, String)> = Vec::with_capacity(total);
+    let mut warnings: Vec<String> = Vec::new();
     htmls.push((
         COVER_CARD,
         title.to_owned(),
         card_html::cover_html(title, subtitle, author, accent),
     ));
+    if card_html::plan_cover(title, subtitle).overflows() {
+        // 封面的副信息来自 `:::intro`，长到顶穿页脚时先提醒，硬不硬由下面的实测定。
+        warnings.push(format!(
+            "card {COVER_CARD:02} (cover): subtitle is too tall for the cover canvas — shorten the `:::intro` block"
+        ));
+    }
     for (i, (heading, body)) in sections.iter().enumerate() {
-        if card_html::overflows(body) {
-            // 不截断、不缩到看不清，只把「这一节得人工切短」说出来。
-            return Err(AppError::Io {
-                path: dir.to_path_buf(),
-                source: std::io::Error::other(format!(
-                    "card {:02} (\"{heading}\") holds more text than the smallest font size fits; \
-                     split this section or shorten it before rendering",
-                    inner_card_index(i)
-                )),
-            });
+        let index = inner_card_index(i);
+        let fit = card_html::plan_inner(heading, body);
+        if fit.overflows() {
+            // 模型只提醒，不硬拦：排版的那份真相是 CSS，估算的作用是让人在不开
+            // Chrome 的时候也能提前听见一句。数字一起给，是因为「超了」两个字
+            // 不告诉人是差 8px 还是差 800px。
+            warnings.push(format!(
+                "card {index:02} (\"{heading}\"): {} chars need {:.0}px of {:.0}px at {:.0}px text — split this section or cut it down",
+                card_html::body_chars(body),
+                fit.need_px,
+                fit.avail_px,
+                fit.body_px
+            ));
         }
         htmls.push((
-            inner_card_index(i),
+            index,
             heading.clone(),
-            card_html::inner_html(inner_card_index(i), total, heading, body, author, accent),
+            card_html::inner_html(index, total, heading, body, author, accent),
         ));
     }
 
     let (width, height) = card_html::canvas();
     let mut pngs: Vec<String> = Vec::with_capacity(htmls.len());
-    let mut warnings: Vec<String> = Vec::new();
     let mut entries: Vec<CardEntry> = Vec::with_capacity(htmls.len());
+    let mut clipped: Vec<(usize, i64)> = Vec::new();
     for (index, label, html) in &htmls {
         let html_name = format!("{index:02}.html");
         let png_name = format!("{index:02}.png");
@@ -342,18 +362,42 @@ fn render_card_pngs(
             source,
         })?;
         let png_path = dir.join(&png_name);
-        match crate::cover::capture_html_png(&html_path, &png_path, width, height) {
-            Some(reason) => warnings.push(format!("card {index:02}: {reason}")),
-            None => {
-                pngs.push(png_path.display().to_string());
-                entries.push(CardEntry {
-                    index: *index,
-                    html: html_name,
-                    png: png_name,
-                    heading: label.clone(),
-                });
+        match crate::cover::capture_html_png_measured(&html_path, &png_path, width, height) {
+            (Some(reason), _) => warnings.push(format!("card {index:02}: {reason}")),
+            (None, over) => {
+                let cut = over.filter(|px| *px > 0);
+                if let Some(px) = cut {
+                    // 实测说溢出，这张 PNG 就是被裁的残卡：删掉它，别让它进下游打包。
+                    if let Err(source) = fs::remove_file(&png_path) {
+                        warnings.push(format!(
+                            "card {index:02}: cannot remove the clipped PNG {}: {source}",
+                            png_path.display()
+                        ));
+                    }
+                    clipped.push((*index, px));
+                }
+                if over.is_none() {
+                    // 「没量到」不等于「没裁」：图照留，但要说清这张没被浏览器核过。
+                    warnings.push(format!(
+                        "card {index:02}: layout was not measured; check this PNG by eye"
+                    ));
+                }
+                if cut.is_none() {
+                    pngs.push(png_path.display().to_string());
+                    entries.push(CardEntry {
+                        index: *index,
+                        html: html_name,
+                        png: png_name,
+                        heading: label.clone(),
+                    });
+                }
             }
         }
+    }
+    if !clipped.is_empty() {
+        // 一次报全部，不报第一个就停：让人改一轮撞一张、七八张卡跑七八遍，
+        // 是这条链路最贵的一种浪费（用户要的是「一次输入、多平台快发」）。
+        return Err(card_overflow_error(dir, &clipped));
     }
     if !entries.is_empty() {
         // manifest.json 把「哪张号对应哪一节」写在地盘上：下游打包不用猜，
@@ -374,6 +418,38 @@ fn render_card_pngs(
         fs::write(&path, format!("{json}\n")).map_err(|source| AppError::Io { path, source })?;
     }
     Ok((pngs, warnings))
+}
+
+/// 实测到文字溢出画布时构造硬错；顺手删掉上一轮的 `manifest.json`，避免下游
+/// 把残卡当成品打包（2026-12-14 真机撞到过）。
+fn card_overflow_error(dir: &Path, clipped: &[(usize, i64)]) -> AppError {
+    // 上一轮成功留下的 manifest.json 必须一起删：它记的还是「七张全部就绪」，
+    // 而 `xhs-package --cards` 只认这个台账、不看 `cards --png` 的退出码，
+    // 残目录会被当成成品打包发出去。
+    let stale_manifest = dir.join("manifest.json");
+    let stale_note = match fs::remove_file(&stale_manifest) {
+        Ok(()) => Some(
+            "removed the stale manifest.json so no downstream step packages this partial set"
+                .to_owned(),
+        ),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => Some(format!(
+            "could not remove the stale manifest {}: {source} — it describes an older, complete set; delete it before running xhs-package",
+            stale_manifest.display()
+        )),
+    };
+    let mut details = clipped
+        .iter()
+        .map(|(index, px)| {
+            format!("card {index:02} spills {px}px past the canvas (text is cut off)")
+        })
+        .collect::<Vec<_>>();
+    if let Some(note) = stale_note {
+        details.push(note);
+    }
+    AppError::CardOverflow {
+        details: details.join("\n  "),
+    }
 }
 
 /// 封面固定占 1 号，内页从 2 号起。
@@ -488,8 +564,11 @@ fn build_publish_copy(
 
 /// Human-readable summary for non-JSON output.
 pub fn cards_text(result: &CardsResult) -> String {
+    // 张数必须说清「含封面」：只印一个数，读者会拿它去对目录里的 PNG 数量，
+    // 而 `card-plan.md` 里内页是从 `02` 开始编的。
+    let inner = result.card_count.saturating_sub(1);
     let mut out = format!(
-        "cards generated\n  title:    {}\n  accent:   {}\n  cards:    {}\n  plan:     {}\n  copy:     {}",
+        "cards generated\n  title:    {}\n  accent:   {}\n  cards:    {} (cover + {inner} sections)\n  plan:     {}\n  copy:     {}",
         result.title,
         result.accent_color,
         result.card_count,
@@ -697,7 +776,7 @@ mod tests {
         let t = cards_text(&r);
         assert!(t.contains("cards generated"));
         assert!(t.contains("T"));
-        assert!(t.contains("3"));
+        assert!(t.contains("cards:    3 (cover + 2 sections)"), "{t}");
         // 没开 --png 时不该假称有图。
         assert!(!t.contains("png:"), "{t}");
     }
@@ -723,6 +802,35 @@ mod tests {
         assert!(t.contains("card 03: screenshot failed"), "{t}");
     }
 
+    /// 张数必须含封面，且与给文件名的那套编号同一个口径。
+    ///
+    /// 真机 2026-12-14：摘要打 `cards: 6`、png 行打 `7 files`，同一个命令的两行
+    /// 自相矛盾。这条测试钉住「封面算一张」，并把 `card_count` 与 `card_indices`
+    /// 对齐——下游 `xhs-package --cards` 认的是文件名编号，不是章节序号。
+    #[test]
+    fn the_summary_counts_the_cover_like_the_file_numbers_do() {
+        let dir = tmp_articles_dir("count");
+        let md = dir.join("article.md");
+        fs::write(
+            &md,
+            "---\ntitle: 计数\n---\n\n## 第一节\n甲\n\n## 第二节\n乙\n",
+        )
+        .unwrap();
+
+        let result =
+            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
+        assert_eq!(result.card_count, 3, "封面就是 01，必须算一张");
+        assert_eq!(
+            card_indices(result.card_count - 1).len(),
+            result.card_count,
+            "card_count 与文件名编号不是同一个口径"
+        );
+        let t = cards_text(&result);
+        assert!(t.contains("cards:    3 (cover + 2 sections)"), "{t}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn tmp_articles_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("moonpub-cards-{tag}"));
         let _ = fs::remove_dir_all(&dir);
@@ -742,7 +850,8 @@ mod tests {
 
         let result =
             generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
-        assert_eq!(result.card_count, 2);
+        // 两节 + 封面 = 3 张，与计划里的 `01 封面 / 02 / 03` 对得上。
+        assert_eq!(result.card_count, 3);
         assert!(fs::metadata(&result.card_plan_path).is_ok());
         assert!(fs::metadata(&result.publish_copy_path).is_ok());
 
@@ -761,7 +870,8 @@ mod tests {
 
         let result =
             generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
-        assert_eq!(result.card_count, 1);
+        // 只有一段正文也要加封面：1 + 1 = 2。
+        assert_eq!(result.card_count, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

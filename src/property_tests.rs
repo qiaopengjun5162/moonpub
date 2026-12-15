@@ -691,6 +691,7 @@ fn xhs_ledger_only_blocks_what_it_recorded() {
             let at = now - rng.below(2 * QUOTA_WINDOW_SECS as usize) as i64;
             ledger.record(LedgerEntry {
                 fingerprint: fp.clone(),
+                source_fingerprint: None,
                 note: format!("note-{i:02}"),
                 title: "标题".to_owned(),
                 url: "https://creator.xiaohongshu.com/publish/success".to_owned(),
@@ -701,7 +702,7 @@ fn xhs_ledger_only_blocks_what_it_recorded() {
 
         // 未记录过的指纹：只允许因额度被拦；一旦放行，额度必然还没用完。
         let probe = format!("fp-{n}");
-        match ledger.decide(&probe, now, cap) {
+        match ledger.decide(&probe, None, now, cap) {
             Some(reason) => {
                 assert_eq!(
                     reason.code(),
@@ -720,7 +721,7 @@ fn xhs_ledger_only_blocks_what_it_recorded() {
         // 记过的指纹：无条件被拦，且理由必须说清「这条发过了」。
         for fp in &recorded {
             let reason = ledger
-                .decide(fp, now, cap)
+                .decide(fp, None, now, cap)
                 .unwrap_or_else(|| panic!("记过的指纹 {fp} 必须被拦"));
             assert_eq!(reason.code(), "already_published", "{reason:?}");
             assert!(reason.text().contains("不重发"), "{}", reason.text());
@@ -729,15 +730,67 @@ fn xhs_ledger_only_blocks_what_it_recorded() {
         // 记录后立刻再判定：同指纹必拦（发完这一秒又跑一遍的主场景）。
         ledger.record(LedgerEntry {
             fingerprint: probe.clone(),
+            source_fingerprint: None,
             note: "note-fresh".to_owned(),
             title: "标题".to_owned(),
             url: "https://creator.xiaohongshu.com/publish/success".to_owned(),
             at: now,
         });
         assert!(
-            ledger.decide(&probe, now, cap).is_some(),
+            ledger.decide(&probe, None, now, cap).is_some(),
             "刚发布的指纹必须立刻被拦"
         );
+    }
+}
+
+/// 源指纹去重的硬性质：同一份源素材重新分批/改文案后内容指纹全新，
+/// 只要源指纹被记过就必须报 `already_published_from_source`；
+/// 没记过的源和内容一样，只能因额度被拦，不能凭空拒发。
+#[test]
+fn xhs_ledger_source_fingerprint_blocks_repackaged_notes() {
+    let mut rng = Rng::new(0xA551_0008);
+    for _ in 0..2_000 {
+        let cap = rng.below(4) + 1;
+        let now = 1_700_000_000 + rng.below(1_000_000) as i64;
+        let n = rng.below(8);
+        let mut ledger = Ledger::default();
+        let mut recorded_sources: Vec<String> = Vec::new();
+        for i in 0..n {
+            // 一半条目带源指纹、一半是老条目（None）。
+            let source = (rng.below(2) == 0).then(|| format!("src-{i}"));
+            let at = now - rng.below(2 * QUOTA_WINDOW_SECS as usize) as i64;
+            if let Some(s) = &source {
+                recorded_sources.push(s.clone());
+            }
+            ledger.record(LedgerEntry {
+                fingerprint: format!("fp-{i}"),
+                source_fingerprint: source,
+                note: format!("note-{i:02}"),
+                title: "标题".to_owned(),
+                url: "https://creator.xiaohongshu.com/publish/success".to_owned(),
+                at,
+            });
+        }
+
+        let probe_fp = format!("fp-fresh-{n}");
+
+        // 没记过的源（含空串）：只能因额度被拦。
+        for fresh_source in [None, Some(""), Some("src-never-seen")] {
+            match ledger.decide(&probe_fp, fresh_source, now, cap) {
+                Some(reason) => {
+                    assert_eq!(reason.code(), "daily_cap", "{reason:?}");
+                }
+                None => assert!(ledger.recent_count(now) < cap),
+            }
+        }
+
+        // 记过的源：换一个全新的内容指纹也必须被拦，理由是源级重复。
+        for s in &recorded_sources {
+            let reason = ledger
+                .decide(&probe_fp, Some(s), now, cap)
+                .unwrap_or_else(|| panic!("记过的源 {s} 必须被拦"));
+            assert_eq!(reason.code(), "already_published_from_source", "{reason:?}");
+        }
     }
 }
 
