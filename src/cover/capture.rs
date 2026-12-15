@@ -27,15 +27,36 @@ pub fn capture_html_png_measured(
     capture_html_inner(html_path, png_path, width, height, 1.0, true)
 }
 
-/// 自测钩子：把「`.card` 溢出多少像素」写成元素属性，等 `--dump-dom` 读回来。
+/// 自测钩子：把「正文压过 `.card` 内容盒底边多少像素」写成元素属性，等 `--dump-dom` 读回来。
 ///
 /// 量 `.card` 而不是 `documentElement`：实测卡片没溢出时文档仍有 87px 的固定溢出
 /// （`.frame` 的 `inset` 与画布高的差），拿文档高度当判据会把每张好卡都报成裁切
 /// （2026-12-14 实测：好卡 `card=0 doc=87`，坏卡 `card=424`、`card=677`）。
+///
+/// 但 `scrollHeight - clientHeight` 只看得到越过**边框盒**的溢出：`.card` 是
+/// `box-sizing: border-box` 的固定高，正文吃进 120px 下内边距时 scrollHeight 仍等于
+/// clientHeight，门禁一路绿灯，而页脚已经被推到 `footer.bottom=1422`（画布 1440），
+/// 压穿 `.frame` 的 56px 内缩线，看上去像图被裁了一半（2026-12-15 实测 06 卡
+/// `over=0 main=899 footBot=1422`，同批 05 卡 `main=792 footBot=1320`）。所以改成量
+/// 直接子元素的最低底边对内容盒底边（`box.bottom - padding-bottom`）；绝对定位的装饰
+/// 层（`.frame`）不算正文，否则每张好卡都会因为它 `inset: 56` 报 64px 假溢出。
 const MEASURE_SCRIPT: &str = r#"<script>
 addEventListener('load', function () {
   var c = document.querySelector('.card');
-  if (c) c.setAttribute('data-moonpub', 'over=' + Math.max(0, c.scrollHeight - c.clientHeight));
+  if (!c) return;
+  var box = c.getBoundingClientRect();
+  var cs = getComputedStyle(c);
+  var limit = box.bottom - (parseFloat(cs.paddingBottom) || 0);
+  var deep = null;
+  Array.prototype.forEach.call(c.children, function (el) {
+    if (getComputedStyle(el).position === 'absolute') return;
+    var b = el.getBoundingClientRect().bottom;
+    if (deep === null || b > deep) deep = b;
+  });
+  var over = deep === null
+    ? Math.max(0, c.scrollHeight - c.clientHeight)
+    : Math.max(0, Math.round(deep - limit));
+  c.setAttribute('data-moonpub', 'over=' + over);
 });
 </script>"#;
 

@@ -46,7 +46,7 @@ addEventListener('load', function () {
   var out = [];
   var h1 = document.querySelector('h1');
   if (h1) out.push(probe(h1));
-  [].forEach.call(document.querySelectorAll('main p, main li'), function (el) {
+  [].forEach.call(document.querySelectorAll('main p, main li, main pre'), function (el) {
     out.push(probe(el));
   });
   var card = document.querySelector('.card');

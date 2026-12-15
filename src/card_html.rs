@@ -55,6 +55,18 @@ const SUB_MARGIN_TOP: f64 = 40.0;
 /// 浮点比较容差：字号候选都是整数 em 的除数，真正的平局按「放得下」处理。
 const WRAP_EPS: f64 = 1e-9;
 
+/// 代码块（`pre`）的排版常量：字号与内边距是写死的，不跟着正文阶梯走——一段
+/// `moonpub cards x.md --png` 的输出缩到 20px 以下就没人读得了，而卡片宁可少放
+/// 一节，也不要一张「看着像图」的放大镜。
+const CODE_FONT: f64 = 26.0;
+const CODE_LINE_HEIGHT: f64 = 1.55;
+const CODE_PAD_Y: f64 = 26.0;
+const CODE_PAD_X: f64 = 30.0;
+/// 左侧竖条宽（`border-left`），它吃的是水平空间，不影响行高。
+const CODE_BAR: f64 = 6.0;
+/// `pre` 里一行真正可排的宽度（px）。
+const CODE_TEXT_WIDTH: f64 = TEXT_WIDTH - 2.0 * CODE_PAD_X - CODE_BAR;
+
 /// `word-break: keep-all` 下允许在其**之后**断行的标点。断行机会只有空白和这里
 /// 列出的字符——中文短语不像英文那样逐词折行，两个标点之间是一整块。
 ///
@@ -64,15 +76,32 @@ const WRAP_EPS: f64 = 1e-9;
 /// 并在测试里用真句子锚住，不假称通用。
 const BREAK_AFTER_PUNCT: &str = "、。，．：；！？）］｝》〉”’·—…・「」『』【】";
 
+/// 码位在 CJK 统一汉字之前、但实测**占满一格**的符号。它们不该跟 ASCII 同口径。
+///
+/// 数值来自 2026-12-15 的逐字符实测（`target/char-width.rs`：PingFang SC 44px 下每个
+/// 字符重复 20 次读 `getBoundingClientRect().width`）：`→` `↑` `↓` `●` `■` `◆` `★` 是
+/// 1.000em，`–` 0.824，`≈` 0.782，`≤` `≥` 0.788，`✓` 0.764——都按整宽记。而 `“` `”` 0.537、
+/// `‘` `’` 0.340、`°` 0.331、`·` 0.500、`€` 0.700、`×` 0.605、`±` 0.605 实测就是窄的，
+/// 不进这张表。宁可把窄的误记成宽（模型变悲观，顶多多降一号字），不可把宽的记成窄——
+/// 2026-12-15 那张 06 卡正是栽在这里：`8.78–33.12` 与 `小时级 → 秒级` 被少算了近半行，
+/// 模型说 40px 装得下，浏览器排出 802px，而旧尺子看不见（见 `cover::capture` 的判据）。
+const FULL_WIDTH_SYMBOLS: &str = "→←↑↓↔≈≤≥–—…●○■□◆◇★☆✓×÷";
+
 /// 一个字符相对 1em 的推进宽度。实测 PingFang SC 44px 下 20 个汉字占 880px，
-/// 即 **1.0em**；ASCII（字母、数字、半角符号）约 0.55em。
+/// 即 **1.0em**；ASCII 小写字母约 0.56em（`a`），大写与数字更宽（`A` 0.657、`0` 0.600、
+/// `W` 0.930），所以上下文里常见的全角大写/数字按 0.62em 记。
 ///
 /// 旧模型不分字符类型，一律按 `font * 0.62` 折算，对纯中文乐观了近 2 倍：
 /// 44px 下它说一行放 30 字，实测 19 字，而真实散文只排到 13 字（差额正是
 /// keep-all 造成的行尾空白，见 `wrapped_lines`）。
 fn char_em(ch: char) -> f64 {
-    if BREAK_AFTER_PUNCT.contains(ch) {
+    if BREAK_AFTER_PUNCT.contains(ch) || FULL_WIDTH_SYMBOLS.contains(ch) {
         1.0
+    } else if ch == ' ' {
+        // 实测 PingFang SC 44px 下一个空格 0.333em，比字母 `a`（0.559）窄一半。
+        0.333
+    } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+        0.62
     } else if (ch as u32) < 0x2E80 {
         0.55
     } else {
@@ -80,26 +109,55 @@ fn char_em(ch: char) -> f64 {
     }
 }
 
+/// 等宽字体下的推进宽度。ASCII 在 SF Mono 里比 PingFang 的 0.55em 宽（等宽就是
+/// 每个字符都占满最宽那个），CJK 仍按整宽。数值取自 2026-12-15 对 `pre` 的
+/// Chrome 实测（`code_block_lines_match_the_measured_pre_box` 钉住），不是抄手册。
+fn mono_em(ch: char) -> f64 {
+    if (ch as u32) < 0x2E80 { 0.62 } else { 1.0 }
+}
+
+/// 一个「不可断行单元」，以及它前面那段空白。
+#[derive(Debug, PartialEq, Eq)]
+struct Unit<'a> {
+    /// 单元前的空白字符数。换行时这段空白被浏览器吞掉，留在同一行时它**占宽**：
+    /// 实测 PingFang SC 下一个空格 0.333em，等宽块里一个空格与一个字母同宽（0.62em）。
+    spaces: usize,
+    text: &'a str,
+}
+
 /// 把文本切成「不可断行单元」：空白是分隔符，标点归属于它前面的单元并在此处开放断行。
-fn break_units(text: &str) -> Vec<&str> {
-    let mut units: Vec<&str> = Vec::new();
+fn break_units(text: &str) -> Vec<Unit<'_>> {
+    let mut units: Vec<Unit<'_>> = Vec::new();
     let mut start = 0usize;
+    let mut spaces = 0usize;
     for (i, ch) in text.char_indices() {
         let end = i + ch.len_utf8();
         if ch.is_whitespace() {
             if start != i {
-                units.push(&text[start..i]);
+                units.push(Unit {
+                    spaces,
+                    text: &text[start..i],
+                });
+                spaces = 0;
             }
+            spaces += 1;
             start = end;
             continue;
         }
         if BREAK_AFTER_PUNCT.contains(ch) {
-            units.push(&text[start..end]);
+            units.push(Unit {
+                spaces,
+                text: &text[start..end],
+            });
+            spaces = 0;
             start = end;
         }
     }
     if start < text.len() {
-        units.push(&text[start..]);
+        units.push(Unit {
+            spaces,
+            text: &text[start..],
+        });
     }
     units
 }
@@ -110,17 +168,31 @@ fn break_units(text: &str) -> Vec<&str> {
 /// 这个函数是整个排版模型的支点，所以它不是「估算」——`tests` 里用真卡句子对着
 /// Chrome 实测行数逐条钉死。
 fn wrapped_lines(text: &str, width_px: f64, font_px: f64) -> usize {
+    wrapped_lines_with(text, width_px, font_px, char_em)
+}
+
+/// 折行本体，字符推进宽度由调用方给：正文用 `char_em`（比例字体），代码块用
+/// `mono_em`（等宽）。同一套「单元放不下就换行、单元本身超宽就硬切」的判据，
+/// 两处各写一份迟早只改一处。
+fn wrapped_lines_with(text: &str, width_px: f64, font_px: f64, em: fn(char) -> f64) -> usize {
     let cap = width_px / font_px;
     if cap <= WRAP_EPS {
         return 1;
     }
+    let space = em(' ');
     let mut lines = 1usize;
     let mut cur = 0.0f64;
     for unit in break_units(text) {
-        let mut w: f64 = unit.chars().map(char_em).sum();
-        if cur > 0.0 && cur + w > cap + WRAP_EPS {
-            lines += 1;
-            cur = 0.0;
+        let gap = unit.spaces as f64 * space;
+        let mut w: f64 = unit.text.chars().map(em).sum();
+        if cur > 0.0 {
+            // 空白只有跟在同一行里才吃宽；换行时它被吸进断行点。
+            if cur + gap + w > cap + WRAP_EPS {
+                lines += 1;
+                cur = 0.0;
+            } else {
+                cur += gap;
+            }
         }
         while w > cap + WRAP_EPS {
             w -= cap;
@@ -193,11 +265,15 @@ fn rendered_text(md: &str) -> String {
     out
 }
 
-/// 段落 / 列表两类块。卡片不需要更丰富的结构：表格式内容留给封面图与正文。
+/// 段落 / 列表 / 代码三类块。卡片不需要更丰富的结构：表格在这里折成列表项，
+/// 真正的表格排版留给公众号正文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Block {
     Para(String),
     Items(Vec<String>),
+    /// 一段围栏代码（``` / ~~~ 之间的行）。整块进 `<pre>`，行与行由 CSS 的
+    /// `white-space: pre-wrap` 分开，不输出 `<br>`（判据 1 对代码块同样成立）。
+    Code(Vec<String>),
 }
 
 /// 把一段 Markdown 切成块：连续的行以 `-`、`*` 或 `1.` 开头时归成一个列表。
@@ -209,8 +285,34 @@ enum Block {
 /// 「---」）。
 fn parse_blocks(md: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
+    // 围栏内的行不参与段落 / 列表判定：一段终端输出里常有 `- xxx` 开头的行，
+    // 当项目符号处理会把日志拆成奇形怪状的列表。
+    let mut fence: Option<Vec<String>> = None;
+    // 连续的表格行攒在一起，整张折成列表项。
+    let mut table: Vec<Vec<String>> = Vec::new();
     for raw in md.lines() {
+        if let Some(lines) = fence.as_mut() {
+            if is_fence_marker(raw) {
+                let code = dedent_lines(lines);
+                if !code.is_empty() {
+                    blocks.push(Block::Code(code));
+                }
+                fence = None;
+                continue;
+            }
+            lines.push(raw.to_owned());
+            continue;
+        }
+        if is_fence_marker(raw) {
+            fence = Some(Vec::new());
+            continue;
+        }
         let line = raw.trim();
+        if let Some(cells) = table_cells(line) {
+            table.push(cells);
+            continue;
+        }
+        flush_table(&mut table, &mut blocks);
         if line.is_empty() || is_thematic_break(line) {
             continue;
         }
@@ -225,7 +327,108 @@ fn parse_blocks(md: &str) -> Vec<Block> {
         }
         blocks.push(Block::Para(line.to_owned()));
     }
+    flush_table(&mut table, &mut blocks);
+    // 没闭合的围栏（人写一半、或上游裁切）也要把代码留在卡上，不能当它不存在。
+    if let Some(lines) = fence {
+        let code = dedent_lines(&lines);
+        if !code.is_empty() {
+            blocks.push(Block::Code(code));
+        }
+    }
     blocks
+}
+
+/// 把攒下的表格行折成列表项接进块序列。空表什么都不留。
+fn flush_table(table: &mut Vec<Vec<String>>, blocks: &mut Vec<Block>) {
+    if table.is_empty() {
+        return;
+    }
+    let rows = std::mem::take(table);
+    let items = table_items(&rows);
+    if !items.is_empty() {
+        blocks.push(Block::Items(items));
+    }
+}
+
+/// 一行是不是表格行：首尾都有 `|`，且至少两个单元格。`| 单列 |` 不算（那是正文
+/// 里的管道符号）。
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let inner = line.strip_prefix('|')?.strip_suffix('|')?;
+    if !inner.contains('|') {
+        return None;
+    }
+    let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_owned()).collect();
+    if cells.iter().all(String::is_empty) {
+        return None;
+    }
+    Some(cells)
+}
+
+/// 分隔线行：`| --- | :-: |`。
+fn is_table_separator(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells
+            .iter()
+            .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')))
+}
+
+/// 卡片没有表格可用：2026-12-15 那张「摘要」卡上全是 `| 项 | 内容 |` 这种管道符
+/// 汤。按 Markdown 的语义收干：表头行与分隔线不上卡，两列的表折成「键：值」，
+/// 其余列用 ` / ` 连起来。
+fn table_items(rows: &[Vec<String>]) -> Vec<String> {
+    let mut rows = rows.to_vec();
+    if rows.len() >= 2 && is_table_separator(&rows[1]) {
+        rows.drain(0..2);
+    }
+    rows.retain(|r| !is_table_separator(r));
+    rows.iter()
+        .map(|cells| match cells.len() {
+            2 => format!("{}：{}", cells[0], cells[1]),
+            _ => cells.join(" / "),
+        })
+        .collect()
+}
+
+/// 把围栏里的行按公共缩进脱齐：终端输出的相对缩进是内容的一部分
+/// （`  cards:` 对 `title:`），整行 `trim` 会把它抹平；而 Markdown 里嵌在列表里的
+/// 代码又确实带了 2–4 格排版缩进。取两者的交集：只脱掉每行都有的那一截。
+fn dedent_lines(lines: &[String]) -> Vec<String> {
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                l[indent.min(l.len() - l.trim_start().len())..].to_owned()
+            }
+        })
+        .collect()
+}
+
+/// 围栏标记行：三个及以上连续的 `` ` `` 或 `~`，后面可带语言名。
+/// 标记本身不进卡片——2026-12-15 那张探针图上，`` ```bash `` 被当成一个词排成
+/// 小灰块、`` ``` `` 排成一个空块，代码块逐行散成一叠不对齐的 chip。
+fn is_fence_marker(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    let head = compact.chars().next().unwrap_or(' ');
+    if head != '`' && head != '~' {
+        return false;
+    }
+    let marks = compact.chars().take_while(|c| *c == head).count();
+    if marks < 3 {
+        return false;
+    }
+    // 围栏字符之后只能跟语言名：` ``` 是三个反引号 ` 这种正文不许被当成围栏。
+    // （head 是 ASCII，它的字节数等于字符数，可以直接切；五个反引号的围栏也要认。）
+    compact[marks..]
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '#'))
 }
 
 /// 纯分隔线：`---` / `***` / `___`（允许中间带空格）。
@@ -284,7 +487,9 @@ fn render_inline(md: &str) -> String {
     if let Some(bold) = &demoted {
         text = bold;
     }
-    let mut out = escape(text);
+    // 图片在卡上没有图可显，只留图注：`![图注](路径)` 先当成 `[图注](路径)`，
+    // 下一行就把 URL 丢干净。不这么做，卡片会显出一个孤零的 `!`。
+    let mut out = escape(text).replace("![", "[");
     out = replace_pairs(&out, "**", "<strong>", "</strong>");
     out = replace_pairs(&out, "`", "<code>", "</code>");
     out = drop_link_urls(&out);
@@ -352,6 +557,7 @@ pub fn body_chars(md: &str) -> usize {
         .map(|block| match block {
             Block::Para(text) => visible_chars(text),
             Block::Items(items) => items.iter().map(|i| visible_chars(i)).sum::<usize>(),
+            Block::Code(lines) => lines.iter().map(|l| visible_chars(l)).sum::<usize>(),
         })
         .sum()
 }
@@ -372,6 +578,8 @@ fn laid_out_blocks(blocks: &[Block]) -> Vec<Block> {
         .map(|block| match block {
             Block::Para(text) => Block::Para(rendered_text(text)),
             Block::Items(items) => Block::Items(items.iter().map(|i| rendered_text(i)).collect()),
+            // 代码块里的字符就是浏览器真正排的那些，不过 `render_inline`。
+            Block::Code(lines) => Block::Code(lines.clone()),
         })
         .collect()
 }
@@ -393,6 +601,15 @@ fn content_height(blocks: &[Block], font: f64) -> f64 {
                         h += ITEM_GAP;
                     }
                     h += wrapped_lines(item, LIST_WIDTH, font) as f64 * font * LINE_HEIGHT;
+                }
+            }
+            Block::Code(lines) => {
+                // 代码块不跟着字号阶梯缩：它在任何一档下都占同一块高度。
+                h += 2.0 * CODE_PAD_Y;
+                for line in lines {
+                    h += wrapped_lines_with(line, CODE_TEXT_WIDTH, CODE_FONT, mono_em) as f64
+                        * CODE_FONT
+                        * CODE_LINE_HEIGHT;
                 }
             }
         }
@@ -533,6 +750,13 @@ main li::before {{
   width: 16px; height: 16px; background: {accent}; opacity: .85;
 }}
 strong {{ font-weight: 700; }}
+pre {{
+  font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-size: {CODE_FONT}px; line-height: {CODE_LINE_HEIGHT};
+  background: rgba(15,23,42,.05); border-left: {CODE_BAR}px solid {accent};
+  padding: {CODE_PAD_Y}px {CODE_PAD_X}px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}}
 code {{
   font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
   font-size: .86em; background: rgba(15,23,42,.06); padding: 2px 10px;
@@ -590,6 +814,10 @@ pub fn inner_html(
     for block in parse_blocks(body_md) {
         match block {
             Block::Para(text) => main.push_str(&format!("<p>{}</p>", render_inline(&text))),
+            Block::Code(lines) => {
+                let body = escape(&lines.join("\n"));
+                main.push_str(&format!("<pre>{body}</pre>"));
+            }
             Block::Items(items) => {
                 let lis = items
                     .iter()
@@ -713,6 +941,86 @@ mod tests {
                 "{font}px / {width}px 宽下实测 {real} 行:\n{text}"
             );
         }
+    }
+
+    /// 2026-12-15 的改动行变异测试在本文件前 9 个变异体上**全部 MISSED**，包括把整个
+    /// `char_em` 换成常量 `1.0`。根因与 `docs/ENGINEERING_LESSONS_ZH.md` 同日「被调用不等于
+    /// 被断言」同族：`MEASURED` 只喂纯中文句子，`0.55em` 那条分支和断行边界的几个操作数一次
+    /// 都没被断言过——函数被调了、结果流进了 HTML，但没人断言它。下面每条注明它拦哪个改动。
+    #[test]
+    fn char_widths_and_break_units_are_asserted_not_just_called() {
+        // 拦「char_em -> 1.0」整函数替换：ASCII 必须是 0.55em。
+        assert!(approx(char_em('a'), 0.55), "ASCII 按 0.55em");
+        assert!(approx(char_em('中'), 1.0), "汉字按 1.0em");
+        assert!(approx(char_em('，'), 1.0), "全角标点按 1.0em");
+        // 拦「(ch as u32) < 0x2E80」的 `-> ==` 与 `-> <=`：0x2E80 是 CJK 部首补充区的起点，
+        // 前一格仍算窄字符。两个变异体都只在「恰好差一格」上现形。
+        let below = char::from_u32(0x2E7F).expect("0x2E7F 是有效码点");
+        let boundary = char::from_u32(0x2E80).expect("0x2E80 是有效码点");
+        assert!(approx(char_em(below), 0.55), "0x2E7F 不算 CJK");
+        assert!(approx(char_em(boundary), 1.0), "0x2E80 起算 CJK");
+
+        // 拦「start != i -> start == i」：连续空白不得造出空单元。
+        assert_eq!(
+            break_units("甲  乙"),
+            vec![
+                Unit {
+                    spaces: 0,
+                    text: "甲"
+                },
+                Unit {
+                    spaces: 2,
+                    text: "乙"
+                },
+            ]
+        );
+        // 拦「start < text.len() -> start <= ...」：以断行标点结尾时不得留下空尾单元。
+        assert_eq!(
+            break_units("甲。"),
+            vec![Unit {
+                spaces: 0,
+                text: "甲。"
+            }]
+        );
+        assert_eq!(
+            break_units("中文 english 混排"),
+            vec![
+                Unit {
+                    spaces: 0,
+                    text: "中文"
+                },
+                Unit {
+                    spaces: 1,
+                    text: "english"
+                },
+                Unit {
+                    spaces: 1,
+                    text: "混排"
+                },
+            ]
+        );
+
+        // 拦 LIST_WIDTH 的 `- -> +` 与 `- -> /`：44px 内缩来自 `li { padding-left: 44px }`。
+        // 796/44 = 18.09em，所以 18 字一行、19 字硬切成两行；把内缩算反或算成除法都会挪动
+        // 这一对边界。
+        assert!(approx(LIST_WIDTH, 796.0), "840 - 44 = {LIST_WIDTH}");
+        assert_eq!(wrapped_lines(&"字".repeat(18), LIST_WIDTH, 44.0), 1);
+        assert_eq!(wrapped_lines(&"字".repeat(19), LIST_WIDTH, 44.0), 2);
+    }
+
+    /// `wrapped_lines` 里两个只有站过边界才分得清的判据：行首不得凭空多算一行，正好填满
+    /// 一行不算溢出。改动行变异测试在这两处各留下一枚存活变异体（`>` 放宽成 `>=`、`+` 换成
+    /// `-`），本文件的行数判据此前只在纯中文整段上锚过。
+    #[test]
+    fn wrapping_counts_no_extra_line_at_the_start_and_fits_an_exact_line() {
+        // cap = 100/100 = 1em：三个汉字按容器硬切成 3 行。若行首也走「放不下就先换行」
+        // 那一支（`cur > 0.0` 放宽成 `>=`），会得到 4 行。
+        assert_eq!(wrapped_lines("甲乙丙", 100.0, 100.0), 3);
+        // cap = 200/100 = 2em：「甲。」正好占满一行，「乙」只能起第二行。
+        // 把 `cur + w` 写成 `cur - w` 就不触发换行，得到 1 行。
+        assert_eq!(wrapped_lines("甲。乙", 200.0, 100.0), 2);
+        // 恰好等于 cap 的单元不得被硬切支多算一行（`w > cap` 放宽成 `>=` 会变 2 行）。
+        assert_eq!(wrapped_lines("甲乙", 200.0, 100.0), 1);
     }
 
     #[test]
@@ -860,6 +1168,50 @@ mod tests {
         assert_eq!(render_inline("数组[0] 取值"), "数组[0] 取值");
         // 未闭合的括号不吞掉整行。
         assert_eq!(render_inline("[半截](https://x"), "半截");
+        // 图片在卡上只剩图注，不许留下孤零的 `!`。
+        assert_eq!(
+            render_inline("![修前的卡片](../assets/x/01.png)"),
+            "修前的卡片"
+        );
+    }
+
+    #[test]
+    fn tables_fold_into_readable_items() {
+        // 2026-12-15 的「摘要」卡在卡上是一锅管道符汤；表头与分隔线都不该上卡。
+        let md = "| 项 | 内容 |\n| --- | --- |\n| 问题 | 慢 |\n| 修法 | 硬停 |\n\n收尾一句";
+        let blocks = parse_blocks(md);
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert_eq!(
+            blocks[0],
+            Block::Items(vec!["问题：慢".into(), "修法：硬停".into()])
+        );
+        assert_eq!(blocks[1], Block::Para("收尾一句".into()));
+    }
+
+    #[test]
+    fn wide_tables_join_cells_and_a_lone_pipe_stays_prose() {
+        // 三列以上没有「键：值」的语义，用斜杠连起来仍读得通。
+        let rows: Vec<Vec<String>> = vec![vec!["a".into(), "b".into(), "c".into()]];
+        assert_eq!(table_items(&rows), vec!["a / b / c".to_owned()]);
+        // `| 单列 |` 是正文里的管道符号，不是表格。
+        assert_eq!(table_cells("| 单列 |"), None);
+        assert_eq!(table_cells("全是正文 | 带个竖线"), None);
+        // 分隔线认得对齐冒号。
+        assert!(is_table_separator(&[
+            "---".into(),
+            ":-:".into(),
+            "---:".into()
+        ]));
+        assert!(!is_table_separator(&["---".into(), "内容".into()]));
+    }
+
+    #[test]
+    fn two_tables_separated_by_prose_do_not_merge() {
+        let md = "| a | 1 |\n\n中间一句\n\n| b | 2 |";
+        let blocks = parse_blocks(md);
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert_eq!(blocks[0], Block::Items(vec!["a：1".into()]));
+        assert_eq!(blocks[2], Block::Items(vec!["b：2".into()]));
     }
 
     #[test]
@@ -912,5 +1264,147 @@ mod tests {
     fn author_is_escaped_in_the_footer() {
         let cover = cover_html("T", "", "</footer><script>x</script>", "#000");
         assert!(!cover.contains("<script>"), "{cover}");
+    }
+
+    /// 2026-12-15 的围栏探针：修前代码块逐行散成一叠不对齐的小灰块，` ```bash `
+    /// 被当成一个词排成叫「bash」的 chip，` ``` ` 排成一个空块。修后整块进一个
+    /// `<pre>`，标记本身不上卡。
+    #[test]
+    fn fenced_code_becomes_one_block_without_its_markers() {
+        let md = "开头一句。\n\n```bash\nmoonpub cards probe.md --png\n```\n\n结论。";
+        assert_eq!(
+            parse_blocks(md),
+            vec![
+                Block::Para("开头一句。".into()),
+                Block::Code(vec!["moonpub cards probe.md --png".into()]),
+                Block::Para("结论。".into()),
+            ],
+        );
+        let html = inner_html(2, 2, "标题", md, "A", "#000");
+        assert_eq!(html.matches("<pre>").count(), 1, "{html}");
+        assert!(!html.contains("```"), "围栏标记不许留在卡上:\n{html}");
+        // 判据 1 对代码块同样成立：行与行靠 `white-space: pre-wrap`，不靠 `<br>`。
+        assert!(!html.to_lowercase().contains("<br"), "{html}");
+        assert!(html.contains("white-space: pre-wrap"), "{html}");
+    }
+
+    #[test]
+    fn fence_markers_are_not_confused_with_prose_or_lists() {
+        // 围栏里的 `- x` 是日志内容，不是项目符号；没闭合的围栏也要把代码留下。
+        assert_eq!(
+            parse_blocks("```text\n- 甲\n- 乙\n```"),
+            vec![Block::Code(vec!["- 甲".into(), "- 乙".into()])],
+        );
+        assert_eq!(
+            parse_blocks("```\n没闭合的一行"),
+            vec![Block::Code(vec!["没闭合的一行".into()])],
+        );
+        // 单/双反引号与中文正文都不算围栏；`~~~` 算。
+        assert!(!is_fence_marker("`单引号`"));
+        assert!(!is_fence_marker("``` 是三个反引号的正文"));
+        assert!(!is_fence_marker("---"));
+        assert!(is_fence_marker("~~~"));
+        assert!(is_fence_marker("```rs"));
+        assert!(is_fence_marker("`````"), "五格围栏也是围栏");
+    }
+
+    /// 代码块的高度模型对着 Chrome 实测钉：两枚真值都来自 `lines.py` 对
+    /// `/tmp/fence-probe/probe{2,3}.cards/02.html` 的输出（2026-12-15，同一份 CSS）。
+    /// `pre` 上下 padding 各 26px，行盒 26 × 1.55 = 40.3px：
+    /// 4 行 = 213.19px，3 行各折一次共 6 行 = 293.78px。
+    #[test]
+    fn code_block_height_matches_the_measured_pre_box() {
+        let four = parse_blocks(
+            "```text\ncards generated\n  title:    围栏探针\n  accent:   #22C55E\n  cards:    2 (cover + 1 sections)\n```",
+        );
+        assert_eq!(four.len(), 1, "{four:?}");
+        let h4 = content_height(&four, 44.0);
+        assert!(
+            (h4 - 213.19).abs() < 0.5,
+            "Chrome 实测 pre 高 213.19px，模型算出 {h4}"
+        );
+
+        let wrapped = parse_blocks(
+            "```text\nmoonpub xhs-package . --cards demo-cards.cards --out pkg --article demo-cards.md --tags 写作\n012345678901234567890123456789012345678901234567890123456789\n中文混排 english 一行里既有汉字也有 ASCII 字符的时候宽度怎么算\n```",
+        );
+        let h6 = content_height(&wrapped, 44.0);
+        assert!(
+            (h6 - 293.78).abs() < 0.5,
+            "Chrome 实测 pre 高 293.78px（三行各折一次），模型算出 {h6}"
+        );
+        // 代码块不跟着正文字号阶梯缩：换一档正文号，它的高度不许变。
+        assert_eq!(content_height(&four, 32.0), h4);
+    }
+
+    #[test]
+    fn mono_wrapping_is_pinned_at_both_boundaries() {
+        // 可用宽 774px / 26px = 29.77em：ASCII 按 0.62em 是 48 字一行，汉字按 1.0em 是 29 字。
+        // 两侧都钉，只钉一边时 `>` 写成 `>=` 也能过。
+        assert_eq!(
+            wrapped_lines_with(&"a".repeat(48), CODE_TEXT_WIDTH, CODE_FONT, mono_em),
+            1
+        );
+        assert_eq!(
+            wrapped_lines_with(&"a".repeat(49), CODE_TEXT_WIDTH, CODE_FONT, mono_em),
+            2
+        );
+        assert_eq!(
+            wrapped_lines_with(&"字".repeat(29), CODE_TEXT_WIDTH, CODE_FONT, mono_em),
+            1
+        );
+        assert_eq!(
+            wrapped_lines_with(&"字".repeat(30), CODE_TEXT_WIDTH, CODE_FONT, mono_em),
+            2
+        );
+        // 等宽与比例字体必须在 ASCII 上分道：同一串 49 个 ASCII，正文（0.55em）还装得下，
+        // 代码（0.62em）已经要折——两者共用一个 `char_em` 就会把代码块判乐观。
+        assert_eq!(wrapped_lines(&"a".repeat(49), TEXT_WIDTH, CODE_FONT), 1);
+        assert!(approx(mono_em('a'), 0.62), "ASCII 等宽按 0.62em");
+        assert!(approx(mono_em('字'), 1.0), "汉字按 1.0em");
+    }
+
+    #[test]
+    fn dedent_keeps_relative_indent_inside_code() {
+        // 只脱掉每行都有的那一截：终端输出的两格缩进是内容，不是排版噪声。
+        assert_eq!(
+            dedent_lines(&["  a".into(), "    b".into()]),
+            vec!["a".to_string(), "  b".to_string()],
+        );
+        assert_eq!(
+            dedent_lines(&["x".into(), "  y".into()]),
+            vec!["x".to_string(), "  y".to_string()],
+        );
+        // 空行不参与取最小值，自己也不留空白。
+        assert_eq!(
+            dedent_lines(&["   ".into(), "  a".into()]),
+            vec![String::new(), "a".to_string()],
+        );
+    }
+
+    #[test]
+    fn full_width_symbols_are_not_counted_as_ascii() {
+        // 逐个字符实测（2026-12-15，`target/char-width.rs`，PingFang SC 44px）。
+        // 箭头与几何图形是 1.000em，旧口径给它们 0.55em，一行「小时级 → 秒级」就差半行。
+        for ch in ['→', '↑', '↓', '●', '■', '◆', '★'] {
+            assert!(approx(char_em(ch), 1.0), "{ch} 实测 1.000em");
+        }
+        // 实测 0.76–0.82em 的那批也按整宽记：宁可悲观，不许假绿灯。
+        for ch in ['–', '≈', '≤', '≥', '✓'] {
+            assert!(approx(char_em(ch), 1.0), "{ch} 实测≥0.76em");
+        }
+        // 而开引号（0.537）、度数（0.331）、欧元（0.700）实测就是窄的，不许顺手抬到 1.0。
+        for ch in ['“', '°', '€'] {
+            assert!(
+                approx(char_em(ch), 0.55),
+                "{ch} 实测窄于 0.75em，未进整宽表"
+            );
+        }
+        // 大写与数字比小写宽（a 0.559 / 0 0.600 / A 0.657）。
+        assert!(approx(char_em('a'), 0.55), "小写 0.55em");
+        assert!(approx(char_em('0'), 0.62), "数字 0.62em");
+        assert!(approx(char_em('W'), 0.62), "大写 0.62em");
+        // 整宽不是只改常量：44px 下一行容 19.09em，20 个箭头必须折。
+        assert_eq!(wrapped_lines(&"→".repeat(19), TEXT_WIDTH, 44.0), 1);
+        assert_eq!(wrapped_lines(&"→".repeat(20), TEXT_WIDTH, 44.0), 2);
     }
 }
