@@ -48,6 +48,7 @@ cargo nextest run --all-features
 ./scripts/mutants.sh          # 改了核心逻辑后跑一次；只测相对 origin/main 的改动行
 ./scripts/check-invariants.sh # 红线→守卫对齐；改 AGENTS.md 红线/守卫测试名/check 依赖链后必跑
 ./scripts/check-gates.sh     # 门禁负向覆盖对账；改 Justfile 的 check 依赖后必跑（也在 CI test job 里）
+./scripts/check-clean.sh     # 代码形态棘轮；拆短了用 --bless 同步降账
 ```
 
 项目约定使用 `cargo nextest`，不是 `cargo test`。
@@ -61,6 +62,8 @@ cargo nextest run --all-features
 `./scripts/mutants.sh --selftest` 用合成 `mutants.out/` 残留证明「被打断的一轮会被判红」而不是被报成「全部被抓住」，已进 `just fast` / `just check`（登记在 `gates.toml` 的 `mutants-selftest`）和 CI test job。进链的只是判读逻辑（秒级）；变异轮本身实测每个变异体约 100 秒，绝不要挂进 check。
 `scripts/*.sh` 与 `.githooks/*` 里，变量紧贴全角标点必须写成 `${var}`：macOS 自带的 `/bin/bash` 是 3.2.57（shebang 是 `#!/usr/bin/env bash`，没装 Homebrew bash 的机器正好命中它），它会把多字节首字节算进变量名，让门禁在**要报错的那一行**先崩成 127、把设计好的退出码吞掉。由 `tests/shell_portability.rs` 字节级扫描守住（invariants id=60），它不追踪引号状态、宁可过近似误报；`/bin/bash -n` 在 Linux runner 上跑的是 5.x，只证明语法能过，证明不了 3.2 兼容——那半只能靠 macOS 本地。
 `invariants.toml` + `./scripts/check-invariants.sh` 把可机器守的红线逐条对齐到「守卫文件::符号 → `just check` 依赖链」：删守卫、改守卫函数名、或把门禁从 check 摘出去都会红，`--selftest` 用合成仓库证明检查器本身会红（9 个破坏场景）。新增一条机器可守的红线时同步登记，`kind=manual` 的条目必须写 `why`/`review` 且受 `max_manual` 上限约束——没有门禁可以是事实，但不能是默认。**边界**：它只证明凭据存在、符号在、门禁挂在 check 上，证明不了守卫充分（守卫被改成恒真空壳它抓不到，那靠守卫自带的可视自测和变异测试）；不要把「登记表通过」当成「红线已被证明」。
+
+`clean.toml` + `./scripts/check-clean.sh` 把**代码形态**记成可降账的预算：函数行数、控制流嵌套、参数个数三条阈值逐函数实测生产代码（豁免 `#[cfg(test)]`），账面值必须等于实测值——写胖不登记会红，拆短了不同步降账也会红，所以这张表只会随重构下降。存量超标记成 `[[debt]]`（每笔必须写 why），`--bless` 按实测重写账面，`--selftest` 用合成仓库证明 16 个场景会红。计数是行级花括号配平的启发式，不等于 clippy 口径：`unsafe` 块、`match` 分支的 `=> {}`、结构体字面量和闭包体不算认知嵌套层。**边界**：它只证明「没有变脏」，证明不了代码已经整洁——后者靠 reviewer 和拆函数本身。
 
 `gates.toml` + `./scripts/check-gates.sh` 做门禁**负向覆盖对账**：`just check` 每道依赖都必须在 `gates.toml` 登记覆盖方式（`selftest`/`tool`/`runner`/`manual`），表与 Justfile 双向一一对应——少登记一道、登记一个 check 里没有的、coverage 非法、声明 selftest 却没 `--selftest` 标志、why 太短都会红，`--selftest` 用合成仓库证明 8 场景按预期。**`check-gates.sh` 自身不进 check 链**：它是 check 的审计者，挂进去就得给自己登记「怎么证明会红」，陷入无限递归；它单独跑并进 CI test job，谁来对账审计者由它自己的 `--selftest` 回答。边界同 invariants：只证明「每道门禁声明了覆盖方式」，不证明覆盖充分。`tests/readme_commands.rs` 从真实 README 抽 `moonpub ...` 命令喂给 `Options::parse`，堵住「命令名还在但 flag 改了导致用户照抄失败」的方向；改 README 命令示例或 CLI 参数规则后它会自动跟。
 
@@ -76,13 +79,13 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 **按模块分节的完整红线段落已移到 [`docs/ARCHITECTURE_BOUNDARIES_ZH.md`](docs/ARCHITECTURE_BOUNDARIES_ZH.md)，改规则改那份，别在这里加副本。**
 
-共 172 条、124482 字节（`wc -c`），按下面的标题定位：
+共 173 条、125626 字节（`wc -c`），按下面的标题定位：
 
 - 入口、路由与 HTTP 铁律（4 条）
 - 字符串、编码与字符口径（6 条）
 - 模块职责与分层（11 条）
 - 素材摄入链路：飞书与照片（8 条）
-- 外部参考与 CLI 入口（12 条）
+- 外部参考与 CLI 入口（13 条）
 - 产品定位与首次使用文档（7 条）
 - Obsidian 插件（17 条）
 - 渲染、封面与发布模块（21 条）
@@ -130,7 +133,7 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 
 ## 文档同步点
 
-- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 172 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
+- 架构红线（模块职责、字符串与渲染契约、输出/错误契约、浏览器自动化）的唯一 真源是 `docs/ARCHITECTURE_BOUNDARIES_ZH.md`，共 173 条、按模块分节。在这里只留索引，**不要抄副本**：两份迟早分叉，分叉之后没人知道哪份是真的。新增或修改红线改那份。该文件保留逐条长句原文（未重排、未断行），是为了让「这条规则原来写的是什么」永远可追溯。
 - 封面风格当前为 22 种：`dark` / `geek-black` / `blueprint` / `ai-lab` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest` / `workflow` / `editorial` / `ai-art` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus`（以 `moonpub layout-recipes` 与 `src/cover/mod.rs` 的 `STYLE_NAMES` 为准）。`geek-black` / `blueprint` / `ai-lab` 分别用于极客黑终端感、系统设计图纸感和 AI 实验室工程笔记；`workflow` 用于产品介绍和自动化流程文章，固定表达 Markdown / 飞书秒记 / 照片素材进入 MoonPub 后到达手机预览，不要退化成只有标题和背景的文字海报。`editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是内容驱动、少文字的封面（分类小标 + 大标题 + 小作者，配色构图由标题与摘要确定性推导）。修改封面时不能只看 900×500 原图，还要检查中央 900×383 横版裁切、500×500 方形裁切和约 360px 缩略图；标题、产品核心和主要结果必须留在裁切安全区内。跑 `moonpub cover-safe-zone <article.md>` 可自动把三种裁切框叠到现有封面上、写出 `<slug>.cover-safe-zone.png` 并逐个视图报越界比例（`--json` 给结构化结论）；判定是像素启发式、不是文字识别，`preflight` 只把它当 warn 不硬拦发布，渐变背景封面必须肉眼核对预览图。
 - 渲染主题当前为 31 种：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
 - **配色红线（禁用黄色系）只有一份判据**：正文在 `src/theme.rs::YELLOWISH_THEMES`，封面在 `src/cover/mod.rs::YELLOWISH_STYLES`（`warm` / `serif` / `editorial` 是米黄·暖褐底；`literary` 是近黑底 + 金色细线，不在内）。四个消费者都从它取：安装向导的「偏黄」标注、`moonpub layout-recipes` 的推荐位（含单独的「⚠ 偏黄（不推荐）」行）、`cover` / `ship` 的隐式回退提示，以及 AI 草稿提示的守卫（`feishu_hint_never_guides_a_yellowish_theme` / `brief_never_names_a_yellowish_theme`，扫提示里引导的主题名）。改清单时对应的闸门是 `no_recipe_recommends_a_disabled_yellow_theme`（配方数据）、`layout_recipes_doc_never_suggests_a_disabled_theme`（文档可抄示例）、`yellow_hint_only_fires_when_the_user_did_not_pick_a_style`（提示边界），以及上面那两条 AI 提示守卫。别在文档或 SKILL 里另抄一份新清单。
