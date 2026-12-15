@@ -584,9 +584,11 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 - **A（零 xhs-diff）**：`douyin` 包**不裁图不重编码**，直接用文章原图 + `media_meta::scan()` 做无损剥离 + `copy_risk` 做文案过滤。优点：不碰 xhs，符合第九节"新增平台对 bili/xhs/wechat 的 diff 为 0"，实现面最小；缺点：尺寸不统一，竖版保证靠人工选图。
 - **B（先抽基础层）**：把 `transcode` 的"重编码到固定框架 + 元数据判据"从 `xhs_package` 抽到 `media_meta` 同层的一个新模块，xhs 与 douyin 都向下依赖它。优点：两平台共用一份判据，不抄代码（抄判据正是 2026-12-14 render 那一轮记下的变异体存活根因）；缺点：**必须改 xhs**，违反字面上的 diff=0，验收得降级成"xhs 输出逐字节不变"。
 
-**人已拍板：B（2026-12-14）**。理由与上面的一致：本项目的既有教训是"同一判据抄两遍迟早会漂"，而 diff=0 条的精神是"不让新平台改变旧平台行为"，委托式抽取满足精神。它确实改变了第九节的验收口径：从「对 xhs 的 diff 为 0」降级为**「xhs 产物逐字节不变」**，由 `src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build` 的七枚 blake3 钉住（期望值取自改动前那棵树的实测输出，已登记 `invariants.toml` id=61），而不是靠「看起来没改」。
+**人已拍板：B（2026-12-14）**。理由与上面的一致：本项目的既有教训是"同一判据抄两遍迟早会漂"，而 diff=0 条的精神是"不让新平台改变旧平台行为"，委托式抽取满足精神。它确实改变了第九节的验收口径：从「对 xhs 的 diff 为 0」降级为**「xhs 产物逐字节不变」**，由 `src/xhs_package.rs::transcode_bytes_match_the_pre_refactor_build` 的七枚 blake3 钉住（期望值取自改动前那棵树的实测输出，已登记 `invariants.toml` id=63；合入时是 id=61，被同期落地的 #382 / #391 撞号后抬到 61→62→63），而不是靠「看起来没改」。
 
 **已落地第一步**：新模块是 `src/image_frame.rs`（`Frame` / `Fit` / `parse_hex` / `transcode(src, dst, frame, quality, fit, bg)`），已登记为 LEAVES 底座；`xhs_package` 只留平台事实 `FRAME = 1080×1440` 与 `JPEG_QUALITY = 88`，画框尺寸与 `--fit` 文案只能作参数传入。**抖音包本身尚未开工**，下一刀才是它 + 能力声明。
+
+**抽层只交付了能力，没交付约束**（2026-12-14 补）：上面那句「两平台共用一份判据」当时只是意图，不是事实。#396 合入后紧跟落地的 #394 `kuaishou_package` 自带了一份 `transcode_image`——同样 1080×1440、同样 q88、同样 `thumbnail`、同样那条 `w <= FRAME_W && h <= FRAME_H`，只是没走底座。当时的机检只覆盖了一半：`tests/module_boundaries.rs` 的 LEAVES 清单禁「底座反向 import 业务」，不禁「业务模块自己再写一份底座」，所以 id=63 标题里「只有一份判据」这句话**落地当天就是假的**。修法见 `invariants.toml` id=66 与守卫 `only_one_module_owns_the_framed_jpeg_encoder`：全仓 `src/` 只允许 `image_frame`（底座）与 `image_prep`（另一条契约——压进 1 MB 上传预算的迭代缩小，产出字节而非固定画框）各有一处 `JpegEncoder::new_with_quality`。教训是普适的：**新建一个共享模块时，同一次改动里必须配一条「不许有第二处」的反向守卫**，否则抽象只是一次代码搬家，下一个人照样自己写一份，而文档里那句「共用一份判据」会一直绿着骗人。
 
 ### 补记（2026-12-14 晚）：抖音落地为「合规包 + 浏览器自动填表」双命令，并解除"不做自动化"的旧决定
 

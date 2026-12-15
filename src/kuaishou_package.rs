@@ -28,18 +28,24 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use image::GenericImageView;
-use image::codecs::jpeg::JpegEncoder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::image_frame::{self, Fit, Frame};
 
 /// 单包图片数上限。这是**本地保守阈值**，不是快手一手平台口径（平台数字会漂），
 /// 取与 xhs-package 相同的 18，让终审清单保持可读。真正发布前由人按平台页面核对。
 pub const MAX_IMAGES: usize = 18;
-/// 图片重编码目标画布（竖版 3:4）。同样是本地口径，不冒充平台要求。
-const FRAME_W: u32 = 1080;
-const FRAME_H: u32 = 1440;
+/// 图片重编码目标画布（竖版 3:4）与 JPEG 质量。同样是**本地口径，不冒充平台要求**。
+/// 重编码判据本身在 [`crate::image_frame`]，本模块只交平台事实——与 `xhs_package` 同形。
+const FRAME: Frame = Frame {
+    width: 1080,
+    height: 1440,
+};
 const JPEG_QUALITY: u8 = 88;
+/// `Fit::Keep` 不读底色，传黑只为满足 [`crate::image_frame::transcode`] 的签名。
+/// 不要据此以为快手包支持 `--bg`：它不支持，也不该支持。
+const BG: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);
 /// 文案长度本地保护阈值，超了只标 `needs_review` 并提示，不冒充平台硬限制。
 const CAPTION_LOCAL_LIMIT: usize = 2000;
 /// 话题数量本地上限。
@@ -207,22 +213,20 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
-/// 重编码为 jpg：EXIF/GPS 不是「删字段」而是整段不写入，输出天然无元数据。
+/// 重编码为 jpg：判据在 [`crate::image_frame::transcode`]，本模块不再自己持有编码器。
+/// EXIF/GPS 不是「删字段」而是整段不写入，输出天然无元数据——那是「解码后重新编码」
+/// 这个形状带来的，不归本模块管，但它是本模块敢称「已剥坐标」的全部依据。
+///
+/// 抽取前这里是一份与底座 `Fit::Keep` 逐字等价的副本（同一个 `thumbnail` + 同一个
+/// `JpegEncoder::new_with_quality(_, 88)`），实测四种输入形状（1150x900 / 1080x1440 /
+/// 2000x400 / 100x80）产物 blake3 全等，所以合并这一刀不改变对外字节。
+///
+/// 唯一有意收敛的行为差异：副本原先在解码后立刻 `w == 0 || h == 0` 硬 `Err`中断整包，
+/// 现在交给下行的 [`Fit::dims_ok`] 累加——退化图变成 `checks.json` 里的一个失败项而不是
+/// 打包炸掉，与 xhs 包保持一致。零尺寸仍然拦得住（`dims_ok` 里就是 `w > 0 && h > 0`），
+/// 只是不再假装它有资格阻止其它素材落盘。
 fn transcode_image(src: &Path, dst: &Path) -> Result<(u32, u32), String> {
-    let img = image::open(src).map_err(|e| format!("解码 {} 失败：{e}", src.display()))?;
-    let (w, h) = img.dimensions();
-    if w == 0 || h == 0 {
-        return Err(format!("{} 尺寸为零", src.display()));
-    }
-    let scaled = img.thumbnail(FRAME_W, FRAME_H);
-    let (out_w, out_h) = scaled.dimensions();
-    let rgb = image::DynamicImage::ImageRgb8(scaled.to_rgb8());
-    let file = fs::File::create(dst).map_err(|e| format!("创建 {} 失败：{e}", dst.display()))?;
-    let mut encoder = JpegEncoder::new_with_quality(file, JPEG_QUALITY);
-    encoder
-        .encode_image(&rgb)
-        .map_err(|e| format!("编码 {} 失败：{e}", dst.display()))?;
-    Ok((out_w, out_h))
+    image_frame::transcode(src, dst, FRAME, JPEG_QUALITY, Fit::Keep, BG)
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<(), String> {
@@ -317,7 +321,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         let name = format!("{:02}.jpg", i + 1);
         let dst = assets.join(&name);
         let (w, h) = transcode_image(src_img, &dst)?;
-        dims_ok &= w > 0 && h > 0 && w <= FRAME_W && h <= FRAME_H;
+        dims_ok &= Fit::Keep.dims_ok(FRAME, w, h);
         manifest_assets.push(json!({
             "path": format!("assets/{name}"),
             "source": src_img.file_name().and_then(|n| n.to_str()).unwrap_or(""),
@@ -555,6 +559,33 @@ mod tests {
         let manifest = fs::read_to_string(out.join("manifest.json"))?;
         assert!(manifest.contains(r#""publish_action": "none""#));
         assert!(!manifest.contains("published"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 字节基准：期望值取自**改动前**那棵树（`transcode_image` 还是自带 `thumbnail` +
+    /// `JpegEncoder` 副本时）的实测输出：1150x900 确定性噪声图经 `build_package` 产出的
+    /// `assets/01.jpg` = (1080, 845)、1174242 字节、blake3 `aca3aad7…de114`。改成消费
+    /// [`crate::image_frame`] 后必须逐字节不变——尺寸断言对「重编码参数被改错」完全无感：
+    /// quality 从 88 改 90、`thumbnail` 改 `resize(Lanczos3)`，`(1080, 845)` 照样成立。
+    #[test]
+    fn packaged_jpeg_matches_the_pre_reuse_build() -> Result<(), Box<dyn std::error::Error>> {
+        const WANT: &str = "aca3aad7bd05c91091650c1faf2bc172458d575ddf9387570ba91da3dc1de114";
+        let root = temp_root("kuaishou-golden")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        // 确定性噪声图：纯色会让重采样差异完全隐形，拿不到「字节没变」这个结论。
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1150, 900, |x, y| {
+            let n = (x * 7 + y * 13 + x * y) % 256;
+            image::Rgb([n as u8, (n as u8) / 2, (255 - n as u8) / 3])
+        }));
+        img.save(src.join("01.png"))?;
+        build_package(&opts(&src, &out))?;
+        let asset = out.join("assets/01.jpg");
+        let bytes = fs::read(&asset)?;
+        assert_eq!(bytes.len(), 1174242, "产物字节数变了");
+        assert_eq!(blake3::hash(&bytes).to_hex().to_string(), WANT);
         fs::remove_dir_all(root)?;
         Ok(())
     }

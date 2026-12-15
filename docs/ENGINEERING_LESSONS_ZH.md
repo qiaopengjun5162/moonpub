@@ -16,6 +16,30 @@
 
 ## 高优先级经验
 
+### 写进门禁理由的秒数是谎话：墙钟量的是 CPU 争用，不是代码
+
+**现象：** `image_frame` 抽取那轮（PR #396）为了证明「为什么只留一枚生产画框 golden、其余六枚用小画框」，在 `PROGRESS.md`、`docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`invariants.toml` id=63 的 `why`、`src/xhs_package.rs` 注释四处写下了一组成本数字：小画框六枚 23.85 秒 / 生产画框六枚 165.66 秒 / 单条 golden 60.04 秒 / `keep` 0.69 秒 vs `fill` 12.46 秒。下一轮在同一条测试上掐表得到 **11.449 秒**，同一段端到端重编码独占跑 **3.687 秒**、四条并发跑 **20.281 秒**。四处数字与实测差 5 倍上下，且互相不自洽（`fill` 12.46 秒比 `keep` 贵 18 倍，而两者滤波差异撑不起这个比）。
+
+**根因：** 这些是墙钟，取自一台 12 核 `Mac14,10`，当时 `uptime` 报 `load averages: 13.85 35.46 73.90`。`ps` 查到**另一个会话的 cargo-mutants 正在跑**（`cargo-mutants` 主进程 + 多个 `moonpub-*` 测试二进制各占 60–75% CPU）。也就是说：同一段代码，负载高的批次测出 60 秒，负载低的批次测出 11 秒，差值几乎全来自争用，与改动无关。更糟的是它被写进了**门禁理由**——「因为生产画框贵到 165 秒所以只留一枚」这句一旦不可复现，后来人既没法复核，也没法判断该不该放宽，只能选择相信。这与本文档另一条「测试通过」是一句会过期的声明，除非它绑定了产生它的源码是同一种病，只是把「源码」换成了「机器状态」。
+
+**修复：** 把「为什么这么设计门禁」的理由从时间换成**结构事实**，四处同步：生产画框 1080×1440 = 1,555,200 像素、小画框 240×320 = 76,800（20 倍面积差），`pad` 另加 1,555,200 次 `put_pixel` 铺画布；`keep` 走 `thumbnail`、`fill` 走 `resize_to_fill(Lanczos3)`，相对贵贱从实现读得出。旧数字不静默删除，而是在 `PROGRESS.md` 与 id=63 的 `why` 里显式留作**作废记录**（写清取自哪台被污染的机器、复测差多少），否则下一个人不知道它曾经存在、会以为从没有人量过。实测的 11.449 / 3.687↔20.281 保留为「墙钟不稳定」的证据，而不是作为新的成本结论。
+
+**防复发：** 门禁理由、注释、文档里**不写墙钟秒数当结论**。要写成本，只允许两类：① 可从代码读出的结构量（像素数、循环次数、复杂度）；② 附带复现条件的实测（机器、并发度、负载）。任何「因为慢所以少测」的论证若只有秒数，先把 `uptime` 的 load average 一起记下来；load 明显高于核数时这个数字不可用。同理，**引用自己上一轮写的数字前必须复测**——本轮的错不是算错，是沿用了一次污染测量。
+
+**证据：** `uptime` → `12` 核 / `Mac14,10` / `load averages: 13.85 35.46 73.90`；`ps` 输出见 `cargo-mutants`（PID 65034）与 `cargo-mutants-mp-imgpost-fxpa59.tmp/.../moonpub-*` 多个进程各 60–75% CPU。同一条 `xhs_package::transcode_bytes_match_the_pre_refactor_build` 在**代码基本未变**的同一棵树上实测三个数字：单跑 **11.449 秒**、八条并发批 **74.860 秒**、全量 2195 条批 **91.574 秒**（原记录 60.04 秒）——**差 8 倍而代码相同**，这一条对照就是本结论最硬的证据。kuaishou 端到端重编码独占 3.687 秒、`cargo nextest -E 'test(kuaishou)'` 四条并发时该 golden 报 20.281 秒（差 5.5 倍）。本轮重跑全量门禁时 `uptime` 已到 `load averages: 114.39 142.84 163.89`。改动见本分支 `PROGRESS.md` 与 `invariants.toml` id=63 的 `why`。
+
+### 「只有一份判据」落地当天就是假的：抽层交付了能力，没交付约束
+
+**现象：** `invariants.toml` id=63 的标题写着「画框重编码只有一份判据」，PR #396 已合并、CI 五道全绿、`check-invariants.sh` 通过。合入后紧接着落地的 #394 `src/kuaishou_package.rs` 自带了一份 `transcode_image`：同样的 1080×1440、同样的 q88、同样的 `thumbnail`、同样的 `w > 0 && h > 0 && w <= FRAME_W && h <= FRAME_H`。`grep -l image_frame origin/main -- src` 只有 `xhs_package` 一个消费者——**抽层的收益一分钱都没兑现在主线上**。
+
+**根因：** 机检只覆盖了一半。`tests/module_boundaries.rs` 的 `LEAVES` 清单禁的是「底座反向 import 业务模块」这个方向，不禁「业务模块自己再写一份底座」。新平台包不 import `image_frame` 也能全绿，于是那条红线**从头到尾无人机检**，登记进 `invariants.toml` 只能证明「有一条守卫符号存在」，证明不了它守的是标题那句话。另外两个候选者靠甄别排除：`channels_package.rs` 只 `fs::copy` 视频、`channels_image_post.rs` 只读尺寸做探针，都不算重复；`image_prep.rs` 有第三处 `JpegEncoder::new_with_quality`，但它做的是「把图压进 1 MB 上传预算」（迭代缩小 + 质量梯度 + PNG 回退，产出 `Vec<u8>` 而非固定画框文件），是**另一条契约**，合法保留。
+
+**修复：** `kuaishou_package` 改为消费底座（`image_frame::transcode(src, dst, FRAME, JPEG_QUALITY, Fit::Keep, BG)`），删自带的 `JpegEncoder` / `GenericImageView` 导入、`FRAME_W`/`FRAME_H` 与那条手写 `dims_ok` 谓词（改用 `Fit::Keep.dims_ok`）。新增反向守卫 `tests/module_boundaries.rs::only_one_module_owns_the_framed_jpeg_encoder`，扫 `src/` 非测试代码里的编码器构造点，白名单只有 `image_frame` + `image_prep`（附简要理由），登记 `invariants.toml` id=66。
+
+**防复发：** **新建共享模块时，同一次改动里必须配一条「不许有第二处」的反向守卫**，并且它得能因「真违规」和「匹配模式失效」两种情况都红（双注入验证）。只写「底座不得依赖业务」这种单向约束，等价于只修了向上的楼梯、不管旁边的房子。区分**纯重复**与**分叉**才能定修复风险：本轮四种输入形状（1150×900 / 1080×1440 / 2000×400 / 100×80）产物 blake3 与底座 `Fit::Keep` **全等**，所以是纯重复（维护成本），不是分叉（用户可见漂移），可零产物风险合并——这个结论必须实测，读代码推不出来（我推错了：以为底座 `Keep` 是 `resize(Lanczos3)` 与 `thumbnail` 滤波不同所以字节已漂，实际底座里 `Fit::Keep => img.thumbnail(...)` 就是同一个调用）。顺带撞出一个底座既有行为：`Fit::Keep` 会把 100×80 **放大**到 1080×864（`thumbnail` 并非只缩不放），xhs 与 kuaishou 同时继承，是否期望语义属产品判断，本轮不改。
+
+**证据：** 探针 `zz_probe_kuaishou_vs_image_frame` 实测输出：`big-1150x900 same=true aca3aad7bd05` / `exact-1080x1440 same=true dad04e477f86` / `wide-2000x400 same=true 72dc81a04b25` / `tiny-100x80 same=true 9e325eb1a83b (1080x864)`；端到端 golden `assets/01.jpg` = (1080, 845) / 1174242 字节 / blake3 `aca3aad7bd05c91091650c1faf2bc172458d575ddf9387570ba91da3dc1de114`，前 12 位与探针交叉吻合。双注入：在 `kuaishou_package` 加一处编码点 → 守卫红且点名 `["kuaishou_package"]`、输出修法；把匹配串改成不存在的 `…_TYPO` → 守卫红并报「本测试的模式已失效而不是通过」。修后 `cargo nextest -E 'test(kuaishou)'` **10/10 PASS**，产物逐字节不变。另：本条本身也是「抽层时没建守卫」的反面教材，所以 `docs/MULTIPLATFORM_PUBLISH_ARCHITECTURE_ZH.md` 末尾补了一节把这句话写进设计文档而不只留在日志里。
+
 ### 自建 HTTP 夹具的「绿」可以是假的：继承的 `O_NONBLOCK` 与被短路的探测分支
 
 **现象：** 给 `preflight --links`（`src/linkcheck.rs`）写本地 HTTP 夹具时，`head_rejected_falls_back_to_get` 报 `fixture: Resource temporarily unavailable (os error 35)` 失败，而同一份夹具在其它测试里全绿。同时还有更安静的一件事：`capped_links_are_reported_not_dropped` 断言「只探 2 条、其余报为跳过」并 `assert!(report.problems().is_empty())`，**实际一个请求都没发出去**——它绿着，但什么都没测。
