@@ -403,6 +403,8 @@ pub struct PublishAllArgs {
     pub article: PathBuf,
     pub platforms: Vec<Platform>,
     pub execute: bool,
+    /// 只输出计划（动作 + 规则码 + 原因），即使同时带 `--execute` 也不产生副作用。
+    pub explain: bool,
     pub headed: bool,
     pub temporary_profile: bool,
     pub xhs_package: Option<PathBuf>,
@@ -2371,7 +2373,7 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
@@ -2403,6 +2405,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         article,
         platforms: Vec::new(),
         execute: false,
+        explain: false,
         headed: false,
         temporary_profile: false,
         xhs_package: None,
@@ -2428,6 +2431,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
     let mut bili_images = Vec::new();
     Tokens::from_tokens(&tokens)
         .flag("--execute", &mut args.execute)
+        .flag("--explain", &mut args.explain)
         .flag("--headed", &mut args.headed)
         .flag("--temporary-profile", &mut args.temporary_profile)
         .flag("--douyin-confirm-publish", &mut args.douyin_confirm_publish)
@@ -4039,6 +4043,29 @@ mod tests {
             Ok(command) => format!("Ok({command:?})"),
             Err(err) => format!("Err({err:?})"),
         }
+    }
+
+    #[test]
+    fn publish_all_explain_defaults_false_and_flag_turns_it_on() {
+        let base = ["publish-all", "demo.md", "--execute"];
+        let owned: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+        let Command::PublishAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert!(!args.explain);
+        assert!(args.execute);
+
+        let mut with_flag = owned.clone();
+        with_flag.push("--explain".to_owned());
+        let Command::PublishAll(args) =
+            parse_command(&with_flag[0], &with_flag, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert!(args.explain);
+        assert!(args.execute);
     }
 
     #[test]

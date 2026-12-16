@@ -243,6 +243,14 @@
 - **相关文章**: PingCAP/Data & AI Meetup 分享实录 — "从古法编程手艺人进化到 AI 软件工厂厂长"
 - **核心观点**: Rust 编译器是 AI 最强的 oracle（判定者），形成短反馈回路
 
+### lakehq/sail（RustChinaConf 2026 演讲：用 Rust 重建 Spark）
+
+- **地址**: <https://github.com/lakehq/sail>
+- **许可证**: Apache-2.0
+- **视频**: <https://www.bilibili.com/video/BV1tSk6zJEme>（Heran Lin，Rust语言中文社区）
+- **对我们启发**: 「计划与执行分离、计划可解释」→ `publish-all` 抽纯计划层 `src/publish_plan.rs` 并新增 `--explain`（`publish-plan/v1`）；对照结论见 `docs/SAIL_REFERENCE_ZH.md`
+- **调研日期**: 2026-12-16（B 站音频本地转写 + 仓库文档核对；只借思想独立实现）
+
 ---
 
 ## 八、相关工具清单（awesome 精选）
@@ -338,4 +346,4 @@
 
 ---
 
-> 最后更新: 2026-06-11
+> 最后更新: 2026-12-16

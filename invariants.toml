@@ -859,3 +859,20 @@ id = 74
 kind = "auto"
 title = "通道失败要报自己那一族的码、带出平台自己写的原因，且指路的那条命令真能回答"
 why = "该红线是 2026-12-14 借鉴 MoneyPrinterTurbo（MIT）的「阶段结果与费用可见」时暴露的本仓缺口，四条一并登记（逐条原文见 ARCHITECTURE_BOUNDARIES「结构化输出与错误契约」）。取证三点：① `[ai] provider` 拼错时 `--json` 报的是 `push_failed`（exit 1、`next_step: moonpub wechat-health`、lesson 指向微信 IP 白名单），而这次请求根本没发出去——`ErrorCode` 在本仓不是标签而是路由表（`summary` / `first_check` / `next_step` / `lesson` / `exit_code` 五件套），借码即借路由；同一条判据早写过（「参数错误与通道错误必须分开」），`bili_api` 也是同一理由分的家，AI 是分家漏掉的第三个通道。② 真 401 时错误路径只有 `format!(\"{e}\")`，`ureq` 的 `Display` 只给状态码，平台在状态体里自己写的那句 `Authentication Fails, Your api key: … is invalid` 整段被丢掉；微信与 B 站两条链路早已统一走 `http_client::error_status_and_body()`，AI 是漏网的那一条。③ `finish_reason` 解析进结构体后没有任何消费者，而 `src/ai_workflow.rs` 六个调用点拿到返回值就 `fs::write` 覆盖用户原文，「截断」因此在业务上成了成品。修法：三码分家（`ai_config_invalid`=78 / `ai_output_truncated`=65 / `ai_request_failed`=1，限流·额度·网络在这层分不开，按退出码契约不许造专属码），缺 key 顺带从 `missing_value`（exit 2、first_check 教人去核 `moonpub help <command>` 的 flag 顺序）改挂已有的 `missing_env_var`（78）——同一 bug 类的第四个漏网；平台原因经纯函数 `provider_failure_reason(status, body)` 带出，并当不可信输入处理（去标签、截 200 字符、过 `scrub_url_credentials`），传输层失败没有状态码就不编一个 HTTP 数字；`finish_reason` 命中已知残缺清单则硬失败、报错里的上限与请求体同源、未知或缺失一律放行；成功调用往 stderr 打一行回执，只印平台真说过的字段；空正文（含只有空白字符）与截断同族，必须在 `parse_chat_response` 拒，并在通道出口 `finish_model_output` 再判一次：`ai_workflow` 六个调用点对应三个落盘函数（`write_article_content` 服务四条命令，`write` / `draft` 走 `src/draft.rs` 的 `write_article_file` 与 `write_or_update_article_file`，后者在草稿已存在时是 `Updated`），`expand` 还会先把正文包进 frontmatter 使空串变得不为空——判据只挂任意一个落盘函数就会漏两条路径（本轮就是这么撞出来的）；落盘闸留作第二道，并要有直连自己的测试。最后一条判据是「指路与被指互为真」：`photo_vision_provider_unsupported` / `image_generation_provider_unsupported` / `ai_config_invalid` 的出路都写着 `moonpub doctor`，所以 doctor 必须真有一条 `ai_status:` 能回答那句话，且 key 出处优先级要和调用侧同源，否则照它改环境反而没效果。**边界**：本表只证明这些守卫在、且挂在 `just check` 上，不证明分码分得合理（那靠 `the_actionable_classes_keep_distinct_exit_codes` 的断言本身与变异测试）；`base_url()` 只有 src/ai.rs:5-6 两条硬编码常量、无环境变量覆盖（不得读成安全设计）；测试接缝 set_test_ai_response 挂在 call_ai / call_ai_with_images 的入口（src/ai.rs:263-266、295-298）、绕过 send_ai_request，所以那一段（含 provider_failure_reason 的调用点与 receipt_line 的打印点）在单测里一行没跑过——回执未在真实 key 上取证，不得宣称「回执已在真实调用上验证」。空正文有两条真端到端（`polish` 经 `write_article_content`、`draft` 经 `write_or_update_article_file`，均断言失败且原文逐字未变），但没有真实 AI 生成链路的端到端验证。"
+
+[[invariant]]
+also = [
+  "src/publish_plan.rs::ledger_skip_rules_win_over_missing_input",
+  "src/publish_plan.rs::previewed_ledger_entry_does_not_block_execution",
+  "src/publish_plan.rs::ignore_ledger_turns_published_into_execute",
+  "src/publish_plan.rs::missing_input_names_the_required_flag_per_platform",
+  "src/publish_plan.rs::bili_accepts_video_or_image_text_pair_only",
+  "src/publish_plan.rs::plan_preserves_platform_order_and_counts_execute_entries",
+  "src/cli.rs::publish_all_explain_defaults_false_and_flag_turns_it_on",
+]
+gate = "test"
+guard = "src/app_syndicate.rs::publish_all_explain_json_reports_rules_and_never_executes"
+id = 75
+kind = "auto"
+title = "publish-all 的计划与执行分层，--explain 输出同一份计划的规则码且零副作用"
+why = "该红线是 2026-12-16 借鉴 Sail 演讲（RustChinaConf 2026，lakehq/sail，Apache-2.0）的「计划与执行分离、计划可解释」时落的移植，逐条原文见 ARCHITECTURE_BOUNDARIES「统一发布台账（publish-ledger）」节。此前 `publish-all` 在 `run_publish_all` 循环里现场判定每个平台跳过还是执行，跳过原因只有自由文本、机器无法稳定判别，也没有零副作用查看计划的办法。修法：把台账/缺输入/就绪的优先级判定搬进纯函数 `src/publish_plan.rs::plan_publish_all`（只读传入的台账快照、台账路径与 `PublishAllArgs`，模块边界由 `tests/module_boundaries.rs` 的 `publish_plan` 规则守着）；`PlanEntry` 带稳定规则码 `already_published` / `already_package_ready` / `missing_input` / `inputs_ready`；`--explain` 直接 return 渲染结果（`--json` 为 `publish-plan/v1`，文本含计数行与规则码），即使同时带 `--execute` 也不调任何平台实现、不改台账；普通运行遍历同一份 plan。守卫 `publish_all_explain_json_reports_rules_and_never_executes` 以 `explain=true` 且 `execute=true`、xhs 包路径指向不存在目录、并比对台账文件前后文本不变，断言 schema/字段/action/rule/reason，证明零副作用与规则码输出。**边界**：该守卫与 also 只证明计划规则与 explain 渲染正确，不证明 `execute_platform` 各平台实现正确（那靠各平台既有测试）；未在真实账号环境重跑 `publish-all --execute`。"

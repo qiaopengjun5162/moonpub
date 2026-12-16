@@ -668,7 +668,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-all",
         group: Group::Publish,
-        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
         summary: "Unified cross-platform publish: skip what is already published, publish the rest",
         notes: &[
             "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
@@ -677,6 +677,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "kuaishou uses --kuaishou-package and fills the creator form via kuaishou-publish, stopping before the final publish click by default; add --kuaishou-confirm-publish to click publish under its own receipt gate (either way it stays PackageReady until mark-published); missing input is reported as missing_input.",
             "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --kuaishou-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
             "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
+            "--explain prints the per-platform plan (action, stable rule code, reason) and exits without executing anything, even when --execute is also present; --json returns a publish-plan/v1 payload. The plan step is shared with normal runs so explain can never diverge from what would execute.",
         ],
     },
     CommandSpec {
