@@ -88,6 +88,8 @@ sortdiff rc=0            # 只是顺序变了，账面内容一字未改
 - 落地后的 checks（`gh api repos/<owner>/<repo>/commits/374baa2/check-runs`）：`test` success（check-run id `153338180641`）、`coverage` `153338181410`、`msrv` `153338181088`、`windows-smoke` `153338181125`、`secret-scan` `153338181204`、`build` `153338185273`、`release-please` `153338181893`
 - 修前红 / 修后绿 / 注入 4 场景：上面的原样输出，日志在 worktree 的 `target/`（不进仓库）
 - 分支上最后一次全量复跑（树 `2c87064` / `04d3730`）：CI `test` job 的 13 个 run 步骤全 rc=0，nextest 2523 passed / 2 skipped
+- 本轮代码树 `9fbf027`：同 13 步全 rc=0，nextest 2531 passed / 2 skipped，`check-clean` 2186 个生产函数 / 37 笔
+- 合并上游后的最终树 `fc6f29a`（第二父 `12ba12b`）：13 步仍全 rc=0，nextest 2557 passed / 2 skipped、`check-clean` 2233 个生产函数 / 35 笔（表头 35 == 行数 35）、invariants 74、gates 11、`lint-docs --changed` 4 files / 0 issues；scoped 变异（base `12ba12b`）18 个 = 抓住 14 / 存活 0 / 超时 0 / 无法变异 4，`mutants.out/missed.txt` 与 `timeout.txt` 均 0 字节
 - 复算命令：`git show 374baa2:clean.toml | grep -c '^\[\[debt\]\]'` → 37；`git show 374baa2:clean.toml | grep 历史债清单` → 38 笔
 
 ## 能写成什么
@@ -98,4 +100,5 @@ sortdiff rc=0            # 只是顺序变了，账面内容一字未改
 
 - 表头规则是可绕的：删掉整行就闭嘴。要不要让「缺表头」也红，本轮没决定（`--bless` 写的表才有这一行，手写表没它不该红）。
 - `AGENTS.md` 里那句「16 个场景」已同步改成「以 `--selftest` 输出为准」，但仓库里同类手抄数字没有总账，靠逐条发现。
-- 上一轮遗留的 AI 通道 operations 记录（补记九）还没写。
+- `--selftest` 本身仍不在 `just check` / CI 里跑：本轮只把 `check-clean` 自己的 `run_selftest()` 接进了 nextest，`check-invariants` / `check-gates` / `check-actions` 的同类缺口未动——那是下一个独立问题。
+- 上一轮遗留的 AI 通道 operations 记录（补记九）仍未写，本轮没碰。
