@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use chromiumoxide::Page;
+use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 
 use crate::cdp::{
     BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
@@ -24,8 +25,8 @@ use crate::channels_publish::{
 };
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
-    step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang, step_yulan,
-    step_zanshang,
+    StepIo, step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang,
+    step_yulan, step_zanshang, step_zanshang_newspic,
 };
 
 // ── Step name constants ──────────────────────────────────────────────────────
@@ -937,6 +938,520 @@ pub fn test_yulan_for_title(
     })
 }
 
+/// 从微信后台预览弹窗的 `<img class="preview_qrcode_img" src="data:image/png;base64,...">`
+/// 里解出 PNG 字节。返回 `None` 表示还没出现二维码（调用方轮询）。
+///
+/// 抽成纯函数是为了单测：贴图预览是扫码制的，抓错元素或解错 base64
+/// 会让用户拿到一张打不开的二维码，属于必须机器守的边界。
+pub(crate) fn parse_preview_qrcode_png(js_result: &str) -> Option<Vec<u8>> {
+    let v: serde_json::Value = serde_json::from_str(js_result).ok()?;
+    let src = v.get("src")?.as_str()?;
+    let b64 = src
+        .strip_prefix("data:image/png;base64,")
+        .or_else(|| src.strip_prefix("data:image/jpeg;base64,"))?;
+    if b64.is_empty() {
+        return None;
+    }
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    // PNG 魔数校验，防止 base64 解出一堆垃圾还写成 .png。
+    let is_png = png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    let is_jpeg = png.starts_with(&[0xff, 0xd8, 0xff]);
+    if png.len() < 64 || (!is_png && !is_jpeg) {
+        return None;
+    }
+    Some(png)
+}
+
+/// 贴图（newspic）预览：走网页后台贴图编辑器自带的 `#js_preview` 按钮，
+/// 弹出「使用微信扫码预览」对话框，抓 `img.preview_qrcode_img` 的 base64
+/// 存成 PNG。贴图预览是扫码制，`message/mass/preview` 发微信号那条路对
+/// 贴图返回 48001/400，不能复用 `test-yulan` 的 type=10 接口。
+/// 发表前准备：预览与发表共用，保证手机扫码看到的就是将要发表的状态。
+async fn eval_in_frame(page: &Page, url_fragment: &str, js: &str) -> Option<String> {
+    for frame in page.frames().await.ok()? {
+        let url = page
+            .frame_url(frame.clone())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if !url.contains(url_fragment) {
+            continue;
+        }
+        let ctx = page.frame_execution_context(frame).await.ok().flatten()?;
+        let params = EvaluateParams::builder()
+            .expression(js)
+            .context_id(ctx)
+            .return_by_value(true)
+            .build()
+            .ok()?;
+        return page
+            .evaluate(params)
+            .await
+            .ok()?
+            .into_value::<String>()
+            .ok();
+    }
+    None
+}
+
+/// 贴图广告设置：只点「留言区广告 / 关键词广告」两个 tab 的“展示”项并确认；
+/// 「文中广告」保持“不开启”，不进入、不修改。
+async fn prepare_newspic_ad_shows(page: &Page) {
+    println!("▶ 广告展示项（贴图）...");
+    for (tab, option) in [
+        ("留言区广告", "展示留言区广告"),
+        ("关键词广告", "展示关键词广告"),
+    ] {
+        let open = page
+            .eval_text(
+                r#"(function(){
+                  var d=document.querySelector('.weui-desktop-dialog');
+                  if(d && d.getClientRects().length>0) return 'already';
+                  var el=document.querySelector('#js_insert_ad_area .js_insert_ad_allow_click');
+                  if(!el) return 'no-opener';
+                  el.scrollIntoView({block:'center'});
+                  el.click();
+                  return 'clicked';
+                })()"#,
+            )
+            .await;
+        if open == "no-opener" {
+            println!("  ⚠ 广告设置入口未找到 — skipping");
+            return;
+        }
+        sleep_ms(1_500).await;
+        let tab_js = format!(
+            r#"(function(){{
+              var ts=document.querySelectorAll('[role=tab]');
+              for(var i=0;i<ts.length;i++){{
+                if((ts[i].innerText||'').replace(/\s+/g,'')==='{tab}'){{ts[i].click();return 'clicked';}}
+              }}
+              return 'not-found';
+            }})()"#
+        );
+        let tab_click = eval_in_frame(page, "daihuo.qq.com", &tab_js).await;
+        sleep_ms(600).await;
+        let opt_js = format!(
+            r#"(function(){{
+              var ls=document.querySelectorAll('.adui-radio-base');
+              for(var i=0;i<ls.length;i++){{
+                if((ls[i].innerText||'').replace(/\s+/g,'')==='{option}'){{ls[i].click();return 'clicked';}}
+              }}
+              return 'not-found';
+            }})()"#
+        );
+        let opt_click = eval_in_frame(page, "daihuo.qq.com", &opt_js).await;
+        let confirm_js = r#"(function(){
+          var bs=document.querySelectorAll('button');
+          for(var i=0;i<bs.length;i++){
+            if((bs[i].innerText||bs[i].textContent||'').replace(/\s+/g,'')==='确认'){bs[i].click();return 'clicked';}
+          }
+          return 'not-found';
+        })()"#;
+        let confirmed = eval_in_frame(page, "daihuo.qq.com", confirm_js).await;
+        println!(
+            "  · {tab}: tab={:?}, {option}={:?}, 确认={confirmed:?}",
+            tab_click, opt_click
+        );
+        sleep_ms(1_000).await;
+    }
+    let state = page
+        .eval_text(
+            r#"(function(){var el=document.querySelector('#js_insert_ad_area');return el?(el.innerText||'').replace(/\s+/g,' ').trim():'';})()"#,
+        )
+        .await;
+    if state.contains("不开启文中广告")
+        && state.contains("展示关键词广告")
+        && state.contains("展示留言区广告")
+    {
+        println!("  ✅ 文中广告保持不开启，关键词/留言区广告均为展示");
+    } else {
+        println!("  ⚠ 广告展示项未核实 — 当前显示「{state}」");
+    }
+}
+
+/// 贴图合集设置：打开合集弹窗，选中指定合集（默认「隐于流光」）并确认。
+async fn prepare_newspic_collection(page: &Page, collection: &str) {
+    println!("▶ 合集（贴图）：选择「{collection}」...");
+    let opened = page
+        .eval_text(
+            r#"(function(){
+              var root=document.getElementById('js_article_tags_area');
+              if(!root) return 'no-root';
+              var el=root.querySelector('.allow_click_opr') || root.querySelector('label');
+              if(!el) return 'no-opener';
+              el.scrollIntoView({block:'center'});
+              el.click();
+              return 'clicked';
+            })()"#,
+        )
+        .await;
+    sleep_ms(1_200).await;
+    let value_js = r#"(function(){
+      var d=document.querySelector('.album-setting-dialog');
+      if(!d || d.getClientRects().length===0) return JSON.stringify({visible:false});
+      var i=d.querySelector('input[placeholder="请选择合集"]');
+      return JSON.stringify({visible:true,value:i?i.value:''});
+    })()"#;
+    let mut state: serde_json::Value =
+        serde_json::from_str(&page.eval_text(value_js).await).unwrap_or_default();
+    if !state["visible"].as_bool().unwrap_or(false) {
+        println!("  ⚠ 合集弹窗未打开 (opened={opened:?}) — skipping");
+        return;
+    }
+    let current = state["value"].as_str().unwrap_or("").to_owned();
+    if current != collection {
+        // 打开下拉。微信编辑器忽略 JS 合成焦点事件，用可信 CDP 坐标点击输入框。
+        let rect = page
+            .eval_text(
+                r#"(function(){
+                  var i=document.querySelector('.album-setting-dialog input[placeholder="请选择合集"]');
+                  if(!i) return '';
+                  i.scrollIntoView({block:'center'});
+                  var r=i.getBoundingClientRect();
+                  return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
+                })()"#,
+            )
+            .await;
+        let v: serde_json::Value = serde_json::from_str(&rect).unwrap_or_default();
+        let click_x = v["x"].as_f64().unwrap_or(0.0);
+        let click_y = v["y"].as_f64().unwrap_or(0.0);
+        if click_x > 0.0 && click_y > 0.0 {
+            page.click(chromiumoxide::layout::Point {
+                x: click_x,
+                y: click_y,
+            })
+            .await
+            .ok();
+        }
+        sleep_ms(900).await;
+        let target_js = serde_json::to_string(collection).unwrap_or_else(|_| "\"\"".to_owned());
+        let option_js = r#"(function(){
+          var vis=function(el){return !!el && el.getClientRects().length>0;};
+          var target=__TARGET__;
+          var d=document.querySelector('.album-setting-dialog');
+          if(!d) return 'no-dialog';
+          var all=d.querySelectorAll('*');
+          for(var i=0;i<all.length;i++){
+            var el=all[i];
+            if(el.children.length!==0 || !vis(el)) continue;
+            var t=(el.textContent||'').replace(/\s+/g,'').trim();
+            if(t===target){ el.scrollIntoView({block:'center'}); el.click(); return 'clicked'; }
+          }
+          for(var j=0;j<all.length;j++){
+            var e2=all[j];
+            if(e2.children.length!==0 || !vis(e2)) continue;
+            var t2=(e2.textContent||'').replace(/\s+/g,'').trim();
+            if(t2.indexOf(target)>=0){ e2.scrollIntoView({block:'center'}); e2.click(); return 'clicked-partial'; }
+          }
+          var box=d.querySelector('.select-opts-con');
+          return 'option-not-found:'+(box?box.innerText.replace(/\s+/g,' ').slice(0,200):'no-box');
+        })()"#
+            .replace("__TARGET__", &target_js);
+        let picked = page.eval_text(&option_js).await;
+        sleep_ms(700).await;
+        state = serde_json::from_str(&page.eval_text(value_js).await).unwrap_or_default();
+        if state["value"].as_str().unwrap_or("") != collection {
+            // JS click 未生效时，再对目标选项发一次可信坐标点击。
+            let opt_rect_js = r#"(function(){
+              var vis=function(el){return !!el && el.getClientRects().length>0;};
+              var target=__TARGET__;
+              var d=document.querySelector('.album-setting-dialog');
+              if(!d) return '';
+              var all=d.querySelectorAll('*');
+              for(var i=0;i<all.length;i++){
+                var el=all[i];
+                if(el.children.length!==0 || !vis(el)) continue;
+                var t=(el.textContent||'').replace(/\s+/g,'').trim();
+                if(t!==target) continue;
+                var r=el.getBoundingClientRect();
+                return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
+              }
+              return '';
+            })()"#
+                .replace("__TARGET__", &target_js);
+            let opt_rect = page.eval_text(&opt_rect_js).await;
+            let ov: serde_json::Value = serde_json::from_str(&opt_rect).unwrap_or_default();
+            let ox = ov["x"].as_f64().unwrap_or(0.0);
+            let oy = ov["y"].as_f64().unwrap_or(0.0);
+            if ox > 0.0 && oy > 0.0 {
+                page.click(chromiumoxide::layout::Point { x: ox, y: oy })
+                    .await
+                    .ok();
+                sleep_ms(700).await;
+            }
+        }
+        println!("  · 合集下拉: {picked:?}");
+    } else {
+        println!("  · 合集已是「{collection}」，无需重选");
+    }
+    let confirm = page
+        .eval_text(
+            r#"(function(){
+              var d=document.querySelector('.album-setting-dialog');
+              if(!d || d.getClientRects().length===0) return 'no-dialog';
+              var b=d.querySelector('.weui-desktop-btn_primary');
+              if(!b) return 'no-confirm';
+              b.click();
+              return 'clicked';
+            })()"#,
+        )
+        .await;
+    sleep_ms(1_000).await;
+    let after = page
+        .eval_text(
+            r#"(function(){var el=document.getElementById('js_article_tags_area');return el?(el.innerText||'').replace(/\s+/g,' ').trim():'';})()"#,
+        )
+        .await;
+    if after.contains(collection) {
+        println!("  ✅ 合集已选择「{collection}」 (确认={confirm:?})");
+    } else {
+        println!("  ⚠ 合集未核实 — 当前显示「{after}」 (确认={confirm:?})");
+    }
+}
+
+async fn prepare_newspic_before_publish(page: &Page) {
+    // 顺序按后台真实发表前流程：赞赏 → 留言 → 合集 → 创作来源 → 广告展示项 → 保存。
+    // 文章现成的步骤直接借用，不另造一套；原创入口在贴图编辑器中隐藏，不强行改 DOM。
+    let _ = step_zanshang_newspic(page).await;
+    let _ = step_liuyan(page).await;
+    prepare_newspic_collection(page, "隐于流光").await;
+    let _ = step_chuangzuo(page).await;
+    prepare_newspic_ad_shows(page).await;
+    let _ = step_baocun(page).await;
+}
+
+pub fn test_yulan_tupian(
+    headed: bool,
+    temporary_profile: bool,
+    draft_title: Option<&str>,
+    output: Option<&str>,
+) -> Result<String, String> {
+    run(async {
+        let mode = browser_profile_mode(temporary_profile);
+        let session =
+            crate::cdp::setup_newspic_editor_for_title(headed, &mode, draft_title).await?;
+        let browser = session.browser;
+        let page = session.page;
+        // 编辑器是 Vue SPA，进页面后按钮事件还没绑定好，立刻点会落空。
+        sleep_ms(3000).await;
+
+        // 预览和发表共用同一套发表前准备：赞赏/留言/合集/创作来源/广告/保存。
+        prepare_newspic_before_publish(&page).await;
+
+        // 触发原生预览按钮。微信编辑器忽略 JS 合成点击(isTrusted=false)，
+        // 所以这里用坐标发可信 CDP 点击（和项目其它弹窗按钮一致）。
+        let rect = page
+            .eval_text(
+                r#"(function(){
+                    var b=document.querySelector('#js_preview');
+                    if(!b) return '';
+                    b.scrollIntoView({block:'center'});
+                    var r=b.getBoundingClientRect();
+                    return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
+                })()"#,
+            )
+            .await;
+        let rect: serde_json::Value = serde_json::from_str(&rect).unwrap_or_default();
+        let x = rect["x"].as_f64().unwrap_or(0.0);
+        let y = rect["y"].as_f64().unwrap_or(0.0);
+        if x <= 0.0 || y <= 0.0 {
+            drop(browser);
+            return Err(
+                "找不到贴图编辑器预览按钮 (#js_preview)，确认 --title 命中的是贴图草稿".to_owned(),
+            );
+        }
+        println!("▶ 贴图预览：点击原生预览按钮，等待二维码...");
+        page.click(chromiumoxide::layout::Point { x, y }).await.ok();
+
+        // 轮询二维码。微信编辑器首次点预览可能先触发自动保存(sub=update)，
+        // 草稿落库后才弹扫码框——所以每隔几秒补点一次，直到二维码出现。
+        let read_js = r#"(function(){
+            var img=document.querySelector('img.preview_qrcode_img');
+            if(!img || !img.src) return JSON.stringify({src:''});
+            return JSON.stringify({src:img.src.substring(0,200000)});
+        })()"#;
+        let mut png: Option<Vec<u8>> = None;
+        for _attempt in 0..8 {
+            sleep_ms(2000).await;
+            let js_result = page.eval_text(read_js).await;
+            if let Some(bytes) = parse_preview_qrcode_png(&js_result) {
+                png = Some(bytes);
+                break;
+            }
+            // 首次点击已在循环前做过；这里只补点，防止 SPA 首次事件没绑定上。
+            page.click(chromiumoxide::layout::Point { x, y }).await.ok();
+        }
+        let png = match png {
+            Some(p) => p,
+            None => {
+                drop(browser);
+                return Err(
+                    "等待二维码超时：贴图编辑器未弹出扫码预览，可能内容未保存或草稿类型不对"
+                        .to_owned(),
+                );
+            }
+        };
+        let out = output.unwrap_or("tupian-preview-qrcode.png");
+        std::fs::write(out, &png).map_err(|e| format!("写二维码文件失败 {out}: {e}"))?;
+        println!("  ✅ 贴图预览二维码已保存: {out} ({} bytes)", png.len());
+        println!("    用手机微信扫码即可在手机上看到这条贴图的真实效果。");
+        println!("    二维码有时效，请尽快扫；扫开后可转发给朋友。");
+        drop(browser);
+        Ok(out.to_owned())
+    })
+}
+
+/// 判断后台首页文本里是否出现「这条标题已经提交发表/发表成功」的证据。
+///
+/// 不能只看整页是否出现「已发表」：首页会列出很多历史文章，任何一条都
+/// 能让恒真的 `body.contains("已发表")` 误报。这里要求标题附近（前后 160
+/// 字符）出现 `审核中` / `已发表` / `发表成功`，把「近期草稿」里的同名项
+/// 和「近期发表」里的其它文章区分开。
+pub(crate) fn newspic_publish_evidence(body: &str, title: &str) -> bool {
+    let target: Vec<char> = title.chars().collect();
+    let chars: Vec<char> = body.chars().collect();
+    if target.is_empty() || target.len() > chars.len() {
+        return false;
+    }
+    for i in 0..=(chars.len() - target.len()) {
+        if chars[i..i + target.len()] != target[..] {
+            continue;
+        }
+        // 后台首页把状态放在标题前面（「审核中 标题」），历史记录也可能
+        // 放在标题后面（「标题 已发表」）；窗口必须小，不能把相邻文章的
+        // 状态误算作这条的证据。
+        let before: String = chars[i.saturating_sub(24)..i].iter().collect();
+        let after_start = i + target.len();
+        let after_end = (after_start + 12).min(chars.len());
+        let after: String = chars[after_start..after_end].iter().collect();
+        if ["审核中", "已发表", "发表成功"]
+            .iter()
+            .any(|s| before.contains(s) || after.contains(s))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 贴图（newspic）发表：网页后台「草稿箱 → 贴图」里打开指定草稿，
+/// 点原生发表按钮，再点确认弹窗主按钮。API `freepublish/submit` 对当前
+/// 个人订阅号返回 48001，所以只能走后台；贴图发表也不需要群发通知。
+pub fn publish_tupian(
+    temporary_profile: bool,
+    draft_title: Option<&str>,
+) -> Result<String, String> {
+    let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
+        return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
+    };
+    run(async {
+        let mode = browser_profile_mode(temporary_profile);
+        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
+        let browser = session.browser;
+        let mut page = session.page;
+        sleep_ms(3_000).await;
+
+        // WeChat 打开草稿可能落在草稿列表旧页 / new-tab-page；按 URL + 标题选编辑器页。
+        if let Ok(pages) = browser.pages().await {
+            for p in pages {
+                let url = p.url().await.unwrap_or(None).unwrap_or_default();
+                if !url.contains("appmsg_edit") || !url.contains("type=77") {
+                    continue;
+                }
+                let body = p.eval_text("(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()").await;
+                if body.contains(title) {
+                    page = p;
+                    break;
+                }
+            }
+        }
+        let url = page.url().await.unwrap_or(None).unwrap_or_default();
+        if !url.contains("appmsg_edit") || !url.contains("type=77") {
+            drop(browser);
+            return Err("没有打开 type=77 贴图编辑器，拒绝发表".to_owned());
+        }
+        let body = page.eval_text("(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()").await;
+        if !body.contains(title) {
+            drop(browser);
+            return Err(format!("贴图编辑器标题不含 {title}，拒绝发表"));
+        }
+
+        // 与 test-yulan --tupian 共用发表前准备，避免预览看到的不是将要发表的状态。
+        prepare_newspic_before_publish(&page).await;
+
+        // 第一次点可能只是自动保存；若确认弹窗未出现，再点一次后立即停。
+        let send_js = r#"(function(){
+            var b=document.querySelector('#js_send');
+            if(!b) return '';
+            b.scrollIntoView({block:'center'});
+            var r=b.getBoundingClientRect();
+            return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
+        })()"#;
+        let send: serde_json::Value =
+            serde_json::from_str(&page.eval_text(send_js).await).unwrap_or_default();
+        let sx = send["x"].as_f64().unwrap_or(0.0);
+        let sy = send["y"].as_f64().unwrap_or(0.0);
+        if sx <= 0.0 || sy <= 0.0 {
+            drop(browser);
+            return Err("找不到贴图编辑器发表按钮 #js_send".to_owned());
+        }
+        println!("▶ 贴图发表：点击原生发表按钮，等待确认弹窗...");
+        page.click(chromiumoxide::layout::Point { x: sx, y: sy })
+            .await
+            .ok();
+        sleep_ms(4_000).await;
+        let confirm_js = r#"(function(){
+            var b=document.querySelector('.new_mass_send_dialog .weui-desktop-btn_primary');
+            if(!b) return '';
+            var r=b.getBoundingClientRect();
+            return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),text:(b.innerText||'').trim()});
+        })()"#;
+        let mut confirm: serde_json::Value =
+            serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
+        if confirm["x"].as_f64().unwrap_or(0.0) <= 0.0 {
+            page.click(chromiumoxide::layout::Point { x: sx, y: sy })
+                .await
+                .ok();
+            sleep_ms(4_000).await;
+            confirm = serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
+        }
+        let cx = confirm["x"].as_f64().unwrap_or(0.0);
+        let cy = confirm["y"].as_f64().unwrap_or(0.0);
+        if confirm["text"].as_str() != Some("发表") || cx <= 0.0 || cy <= 0.0 {
+            drop(browser);
+            return Err(format!("确认按钮未就绪，未发表: {confirm}"));
+        }
+
+        println!("  → 只点一次确认按钮「发表」，不会补点");
+        page.click(chromiumoxide::layout::Point { x: cx, y: cy })
+            .await
+            .ok();
+        let mut result = String::new();
+        let mut evidence = false;
+        for _ in 0..20 {
+            sleep_ms(2_000).await;
+            result = page.eval_text(r#"(function(){return JSON.stringify({url:location.href,body:(document.body&&document.body.innerText||'').replace(/\s+/g,' ').slice(-2400)});})()"#).await;
+            let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
+            evidence = newspic_publish_evidence(v["body"].as_str().unwrap_or(""), title);
+            if evidence {
+                break;
+            }
+        }
+        drop(browser);
+        if evidence {
+            println!("  ✅ 贴图发表已提交: {title}");
+            Ok(result)
+        } else {
+            Err(format!(
+                "贴图发表结果未确认，请到公众号后台核实: {title}; last={result}"
+            ))
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cdp::BrowserProfileMode;
@@ -945,12 +1460,60 @@ mod tests {
 
     use super::{
         ConfigureAction, ConfigureReport, browser_profile_mode, configure_closing_line,
-        configure_plan, is_valid_configure_step, log_url_preview, recorded_step, step_enabled,
-        token_from_home_url, unconfirmed_next_command, xpath_literal,
+        configure_plan, is_valid_configure_step, log_url_preview, newspic_publish_evidence,
+        parse_preview_qrcode_png, recorded_step, step_enabled, token_from_home_url,
+        unconfirmed_next_command, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    // ── 贴图发表成功判据 ────────────────────────────────────────────────────
+    #[test]
+    fn newspic_evidence_requires_status_near_the_title() {
+        let title = "贴图验证-日落-1216";
+        assert!(newspic_publish_evidence(
+            &format!("近期发表 今天 01:06 审核中 {title} 0 0"),
+            title
+        ));
+        assert!(newspic_publish_evidence(
+            &format!("近期发表 {title} 已发表 今天 01:06"),
+            title
+        ));
+        // 只有别的历史文章已发表，不能证明这条贴图发表成功。
+        assert!(!newspic_publish_evidence(
+            &format!("近期草稿 {title} 更新于 01:05 近期发表 别的文章 已发表 昨天"),
+            title
+        ));
+        assert!(!newspic_publish_evidence("近期发表 别的文章 已发表", title));
+        assert!(!newspic_publish_evidence("审核中 别的文章", ""));
+    }
+
+    // ── 贴图预览二维码解析 ──────────────────────────────────────────────────
+    #[test]
+    fn preview_qrcode_decodes_png_data_url() {
+        // PNG 魔数 + 至少 64 字节，尾随任意内容。
+        let mut raw = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        raw.extend(vec![0u8; 80]);
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+        let js = format!(r#"{{"src":"data:image/png;base64,{b64}"}}"#);
+        let out = parse_preview_qrcode_png(&js).expect("应解出 PNG 字节");
+        assert_eq!(out, raw);
+    }
+
+    #[test]
+    fn preview_qrcode_rejects_empty_not_ready_and_garbage() {
+        assert!(parse_preview_qrcode_png(r#"{"src":""}"#).is_none());
+        assert!(parse_preview_qrcode_png(r#"{"src":"data:image/png;base64,"}"#).is_none());
+        assert!(parse_preview_qrcode_png("not json").is_none());
+        assert!(parse_preview_qrcode_png(r#"{}"#).is_none());
+        // base64 解出的不是 PNG/JPEG 魔数 → 拒绝，避免写出打不开的二维码。
+        use base64::Engine;
+        let junk = base64::engine::general_purpose::STANDARD.encode(b"hello world not an image");
+        let js = format!(r#"{{"src":"data:image/png;base64,{junk}"}}"#);
+        assert!(parse_preview_qrcode_png(&js).is_none());
     }
 
     #[test]
