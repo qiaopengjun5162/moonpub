@@ -271,58 +271,71 @@ fn mask_non_prose(line: &str, in_comment: &mut bool) -> String {
 
     while let Some(c) = chars.next() {
         if *in_comment {
-            if c == '-' && chars.peek() == Some(&'>') {
-                chars.next();
-                *in_comment = false;
-                out.push(' ');
-                out.push(' ');
-            } else {
-                out.push(' ');
-            }
-            continue;
-        }
-        if c == '<' && chars.peek() == Some(&'!') && {
-            let mut look = chars.clone();
-            look.next();
-            look.next() == Some('-') && look.next() == Some('-')
-        } {
+            push_comment_char(c, &mut chars, in_comment, &mut out);
+        } else if starts_html_comment(c, &mut chars) {
             *in_comment = true;
             chars.next();
             chars.next();
             chars.next();
             out.push_str("    ");
-            continue;
-        }
-        if c == '`' {
+        } else if c == '`' {
             in_code = !in_code;
             out.push(' ');
-            continue;
-        }
-        if in_code {
+        } else if in_code {
             out.push(' ');
-            continue;
-        }
-        if c == ']' && chars.peek() == Some(&'(') {
+        } else if c == ']' && chars.peek() == Some(&'(') {
             out.push(']');
             out.push(' ');
             chars.next();
-            let mut depth = 1;
-            for next in chars.by_ref() {
-                if next == '(' {
-                    depth += 1;
-                } else if next == ')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                out.push(' ');
-            }
-            continue;
+            push_masked_link_target(&mut out, &mut chars);
+        } else {
+            out.push(c);
         }
-        out.push(c);
     }
     out
+}
+
+/// 注释内部：遇到 `-->` 吃掉 `>` 并结束注释（补两个空格），其余字符换空格。
+fn push_comment_char(
+    c: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    in_comment: &mut bool,
+    out: &mut String,
+) {
+    if c == '-' && chars.peek() == Some(&'>') {
+        chars.next();
+        *in_comment = false;
+        out.push(' ');
+        out.push(' ');
+    } else {
+        out.push(' ');
+    }
+}
+
+/// 当前字符是否是 HTML 注释起始 `<!--`；不消费字符，由调用方吃掉后续三个字符。
+fn starts_html_comment(c: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    if c != '<' || chars.peek() != Some(&'!') {
+        return false;
+    }
+    let mut look = chars.clone();
+    look.next();
+    look.next() == Some('-') && look.next() == Some('-')
+}
+
+/// 吞掉 `](` 之后的链接目标，按括号深度配对，逐字符补空格；最后的 `)` 不补空格。
+fn push_masked_link_target(out: &mut String, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut depth = 1;
+    for next in chars.by_ref() {
+        if next == '(' {
+            depth += 1;
+        } else if next == ')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        out.push(' ');
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +479,55 @@ mod tests {
         assert!(!report.is_clean());
         assert!(report.kind_ids().contains(&"cliche"));
         assert!(report.summary().contains("cliche@body:L2"));
+    }
+
+    #[test]
+    fn mask_non_prose_matches_the_recorded_golden_table() {
+        // 重构前录制的行为表：(输入, 进入时的 in_comment) -> (遮罩输出, 离开时的 in_comment)。
+        let cases: &[(&str, bool, &str, bool)] = &[
+            ("", false, "", false),
+            ("普通正文", false, "普通正文", false),
+            ("<!-- x --> 后", false, "           后", false),
+            ("<!-- 跨行", false, "       ", true),
+            ("继续 comment --> 正文", true, "               正文", false),
+            ("-->", true, "   ", false),
+            ("a --> b --> c", true, "      b --> c", false),
+            (
+                "<!-- <!- --> <!-- x -->",
+                false,
+                "                       ",
+                false,
+            ),
+            ("<!---->", false, "       ", false),
+            ("<!---", false, "     ", true),
+            ("<!- ->", false, "<!- ->", false),
+            ("`code` 正文", false, "       正文", false),
+            ("`a](x)b` 后", false, "         后", false),
+            (
+                "见[文档](https://x.com/a(b)不)后",
+                false,
+                "见[文档]                    后",
+                false,
+            ),
+            ("见[1]正文", false, "见[1]正文", false),
+            ("](", false, "] ", false),
+            ("]()后", false, "] 后", false),
+            ("](a(b)c)后", false, "]      后", false),
+            ("<!-- `x --> y", false, "            y", false),
+            ("a <!-- b --> `c` d", false, "a                d", false),
+        ];
+        for (input, initial, expected, expected_final) in cases {
+            let mut in_comment = *initial;
+            let masked = mask_non_prose(input, &mut in_comment);
+            assert_eq!(
+                masked, *expected,
+                "mask_non_prose({input:?}, init={initial})"
+            );
+            assert_eq!(
+                in_comment, *expected_final,
+                "in_comment({input:?}, init={initial})"
+            );
+        }
     }
 
     #[test]
