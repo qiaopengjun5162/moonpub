@@ -907,3 +907,21 @@ id = 77
 kind = "auto"
 title = "已发布的 release 资产必须被机检对账，且对账名单不得与发布流水线各抄一份"
 why = "用户拿到的是发布后从 `releases/download` 取回的那批资产，而 `release.yml` 的 smoke 跑的是本次构建的 `$RUNNER_TEMP` 打包件——两者不是同一个对象：上传截断、平台漏传、插件包名里的 tag 写错、资产齐但二进制是旧版，全都发生在构建之后。v0.4.14 的 0 资产就是这条路径，而 `docs/RELEASE_CHECKLIST.md` 第 6 步「下载资产跑一次真实 smoke，不要只信 CI success」至今只有人工 runbook。修法：`src/bin/release-smoke.rs` 做纯对账（目录里没有的东西它不去下载），四件事分别可红——名单齐全性/多余 `moonpub-` 前缀文件、每个 `.sha256` 重算比对、`--version` 输出与 tag 一致、三码分家（0 对上 / 1 有不符 / 2 输入错）。期望值必须来自第三方：`--list-assets` 把内部名单打出来，由 `tests/release_smoke_contract.rs` 与 `release.yml` 的 `suffix:` 行对账，否则整个合成矩阵与 `PLATFORMS` 自洽、平台名怎么写错都不会红。9 条注入实测：M7（把 `macos-amd64` 写成 `macos-intel`）与 M9（`--list-assets` 入口失效）都是**自测矩阵仍绿、只有那层对账红**，这就是本条 guard 存在的证据。真实数据取证（v0.4.56 的 11 个资产）：名单逐行 diff 干净、整体绿；假 tag / 篡改 / 删插件包 / 空目录 / 版本不符五类坏形态逐条精准变红。顺带修掉一条 runbook 事实错误：`moonpub-windows-amd64.zip.sha256` 是 PowerShell `Out-File -Encoding ASCII` 写的**大写 hex + CRLF**，`shasum -a 256 -c` 直接失败（报 `: No such file or directory64.zip`，`\r` 把文件名首字符吃掉），文档原话只提了「可能只是大小写差异」。恒红的门禁等于没有门禁，所以对账器认这两种形状（`sha256_lines_accept_the_two_written_shapes` 把大写与 `\\r` 钉成断言），「多出」也只看 `moonpub-` 前缀。**边界**：`--selftest` 只证明合成矩阵会红，不证明真实发布链路上有人跑过它——`release-asset-smoke.yml` 由 `on: release: [published]` 点火，本轮尚未发版、那次 run 还不存在，不得写成「已在 CI 验证」；每 PR 真的会跑的是 `build.yml` 里那道 `./scripts/release-smoke.sh --selftest`（由 `gates.toml` 的调用点对账守着）。它也不证明 `release.yml` 的构建本身正确，只证明发布出来的资产与名单/校验和/版本三件事自洽。"
+
+[[invariant]]
+also = [
+  "src/bin/check-actions.rs::yaml_level_comments_are_not_evaluated",
+  "src/bin/check-actions.rs::block_scalar_ends_when_a_line_dedents",
+  "src/bin/check-actions.rs::ordinary_expressions_are_left_alone",
+  "src/bin/check-actions.rs::block_scalar_detection_ignores_lookalikes",
+  "src/bin/check-actions.rs::the_real_repository_scans_many_expressions_and_reports_nothing",
+  "src/bin/check-actions.rs::both_rules_report_the_same_workflow_file",
+  "src/bin/check-actions.rs::the_scenario_matrix_carries_every_group",
+  "src/bin/check-actions.rs::selftest_scenarios_all_pass",
+]
+gate = "test"
+guard = "src/bin/check-actions.rs::interpolations_inside_a_run_block_are_scanned"
+id = 78
+kind = "auto"
+title = "workflow 里的插值必须能被 GitHub 解析，且判据不得误伤 YAML 注释"
+why = "2026-12-17 的现场：PR #475 新增 `release-asset-smoke.yml`，push 后 GitHub 只留下一个 0 个 job 的失败 run（event=push、耗时 0 秒、`gh run view` 提示 `workflow file issue`），同一 commit 的 check-runs 是空的，`gh pr checks` 报 `no checks reported`——连 `build.yml` 的 pull_request run 也没出现。根因是 run 块里一行 shell 注释写了空的插值花括号：Actions 在把脚本交给 shell 之前会对整个字符串值求值，`#` 在 block scalar 里只是脚本正文，不是被 YAML 剥掉的注释，于是一个空表达式判废整个文件，而本地所有门禁照绿、没人知道这条 workflow 从来没跑过。判据落在 `src/bin/check-actions.rs`（与 `uses:` 清单同一个执行者、同一套文件发现逻辑，两条规则指向不同文件会被 `both_rules_report_the_same_workflow_file` 抓住）：block scalar 内不剥 `#`、YAML 层剥到第一个 `#`，空表达式与未闭合表达式分别上报，退码仍是 0/1/2 三码分家。可证伪性由 7 条注入给出（`target/relsmoke/inject-ca.rs`，逐条按字节还原，末尾复核干净树两层绿）：退回真实缺陷 → 二进制红且报出文件 + 行号 + 原因，同一轮里真实仓库那条断言也红；把同样的空表达式塞进 `build.yml` 的 YAML 注释 → 两层必须都绿，这就是「不误伤」的证据；判据恒空 / 恒红 / 不再剥 YAML 注释 / 认不出块标量 / 不再报未闭合，五条退化全部被合成矩阵或单测抓住（恒空那条还会被 `checked >= 20` 抓住——它证明扫描器确实在看东西，而不是返回空表）。场景矩阵自身的完备另有 `the_scenario_matrix_carries_every_group` 钉住（两组各 4 / 5 条、退码分布、每条插值场景的 body 里真的含 `${{`）——上一版有一条绿场景的 body 经 `format!` 转义后塌成了 `${ }`，等于什么都没测，这个测试就是为了不再靠人眼发现它。因果隔离另有一层第三方印证：把 HEAD 版那个坏文件写进临时目录，`actionlint` 与 `check-actions` 在「原文 / 只拆掉那一个 token / 同样的空插值移到 YAML 层注释」三行上给出完全一致的 1 / 0 / 0。**边界**：这是行级近似，不是完整 YAML 解析——值里含 `#` 的单引号标量会被截断（只会漏报、不会误报），跨行的插值不在范围内；本地判据绿也推不出 GitHub 一定接受该文件（YAML 语义、runner 镜像、secrets 权限都在它之外），首次证据仍是 push 后 `gh pr checks` 真出现那五个 job。"
