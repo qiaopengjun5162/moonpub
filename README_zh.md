@@ -752,7 +752,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub mark-ready` | 移动文章包到 Articles/ready |
 | `moonpub mark-published` | 在指定平台把文章标记为已发布（默认 `wechat`，同时把文章包移动到 Articles/published）并写入统一发布台账 |
 | `moonpub publish-status` | 跨平台发布矩阵（全部文章或单篇）：哪些已发布、包就绪、仅预演、未发布；台账为空时公众号回退读 Articles/published（`--json` 输出 publish-status/v1） |
-| `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目，其余只出计划或 `--execute` 真发，输出各平台结果与台账状态（`--json` 输出 publish-all/v1） |
+| `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目，其余只出计划或 `--execute` 真发，输出各平台结果与台账状态；`--explain` 只打印逐平台计划（动作 + 规则码 + 原因），即使带 `--execute` 也不执行（`--json` 输出 publish-plan/v1，普通模式仍为 publish-all/v1） |
 | `moonpub export` | 通用导出入口 |
 | `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演） |
 

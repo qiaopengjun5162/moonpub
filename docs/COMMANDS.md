@@ -474,8 +474,8 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
-                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
 moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
                                       Build four offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
 moonpub export <article.md> [--target zola]
@@ -605,7 +605,10 @@ Behavior notes:
   `moonpub mark-published <article.md> --platform <id> --url <url>`. Douyin and Kuaishou fill
   the form and stop before publish by default; add `--douyin-confirm-publish` /
   `--kuaishou-confirm-publish` (together with `--execute`) to let publish-all click publish
-  under each platform's own receipt gate. `--json` emits `publish-all/v1`.
+  under each platform's own receipt gate. `--json` emits `publish-all/v1`. `--explain`
+  prints the per-platform plan (action, stable rule code, reason) and exits without executing
+  anything, even when `--execute` is also present (`publish-plan/v1` with `--json`); normal
+  runs consume the same plan step, so explain cannot diverge from what would execute.
 - `package-all <article.md> --out <dir>` builds the four offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`) under `<dir>` from one article's `<slug>.cards`
   directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`

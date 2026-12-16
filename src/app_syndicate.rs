@@ -24,7 +24,8 @@ use crate::bundle::{ArticleStage, move_article_bundle};
 use crate::cli::{Command, PublishAllArgs};
 use crate::config::Config;
 use crate::error::AppError;
-use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus, PublishRecord};
+use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus};
+use crate::publish_plan::{self, PlanAction, PlanEntry, PublishPlan};
 use crate::receipt::{Execution, PublishReceipt, Skipped};
 use crate::status::{add_status, status_report};
 use crate::youtube::{YoutubeCommand, parse_youtube_command, run_youtube_capture};
@@ -325,7 +326,8 @@ fn status_line(status: &PlatformStatus) -> String {
     line
 }
 
-/// `publish-all`：按台账决定每个平台「跳过 / 计划 / 执行」，默认只出计划。
+/// `publish-all`：先由 `publish_plan` 算出显式平台计划，再按计划跳过或执行。
+/// 默认只出计划；`--explain` 只渲染计划，即使同时带 `--execute` 也不产生副作用。
 pub(crate) fn run_publish_all(
     articles_dir: &Path,
     config_path: Option<&Path>,
@@ -339,6 +341,19 @@ pub(crate) fn run_publish_all(
         args.platforms.clone()
     };
     let ledger = load_publish_ledger(articles_dir);
+    let ignore_ledger = publish_ledger::ignore_ledger();
+    let ledger_path = publish_ledger::ledger_path(articles_dir);
+    let plan = publish_plan::plan_publish_all(
+        &slug,
+        &selected,
+        &ledger,
+        &ledger_path,
+        ignore_ledger,
+        args,
+    );
+    if args.explain {
+        return render_publish_plan(args, &plan, ignore_ledger, &ledger_path, json);
+    }
     let ctx = PublishAllCtx {
         articles_dir,
         config_path,
@@ -346,14 +361,24 @@ pub(crate) fn run_publish_all(
         args,
     };
     let mut outcome = PublishAllOutcome::default();
-    for platform in &selected {
-        match publish_one_platform(&ctx, &ledger, *platform) {
-            Ok(mut receipts) => outcome.receipts.append(&mut receipts),
-            Err(err) => {
-                outcome
-                    .failures
-                    .push(format!("{}（{}）：{err}", platform.label(), platform.id()))
+    for entry in &plan.entries {
+        match entry.action {
+            PlanAction::Skip => outcome.receipts.push(skipped_receipt(
+                entry.platform,
+                entry.rule,
+                entry.reason.clone(),
+            )),
+            PlanAction::Execute if !args.execute => {
+                outcome.receipts.push(dry_run_receipt(entry.platform))
             }
+            PlanAction::Execute => match execute_platform(&ctx, entry.platform) {
+                Ok(mut receipts) => outcome.receipts.append(&mut receipts),
+                Err(err) => outcome.failures.push(format!(
+                    "{}（{}）：{err}",
+                    entry.platform.label(),
+                    entry.platform.id()
+                )),
+            },
         }
     }
     finish_publish_all(articles_dir, args, &slug, &selected, outcome, json)
@@ -372,84 +397,76 @@ struct PublishAllOutcome {
     failures: Vec<String>,
 }
 
-fn publish_one_platform(
-    ctx: &PublishAllCtx,
-    ledger: &Ledger,
-    platform: Platform,
-) -> Result<Vec<PublishReceipt>, AppError> {
-    if !publish_ledger::ignore_ledger()
-        && let Some(record) = ledger.get(ctx.slug, platform)
-    {
-        match record.execution {
-            Execution::Published => {
-                return Ok(vec![skipped_receipt(
-                    platform,
-                    "already_published",
-                    already_published_reason(ctx.articles_dir, ctx.slug, record),
-                )]);
-            }
-            Execution::PackageReady => {
-                return Ok(vec![skipped_receipt(
-                    platform,
-                    "already_package_ready",
-                    package_ready_reason(ctx.slug, record),
-                )]);
-            }
-            Execution::Previewed => {}
-        }
-    }
-    if let Some(reason) = missing_input(ctx.args, platform) {
-        return Ok(vec![skipped_receipt(platform, "missing_input", reason)]);
-    }
-    if !ctx.args.execute {
-        let reason = format!(
-            "未带 --execute：只做计划，未打开浏览器也未发请求；下一步：{}",
-            platform.next_step()
-        );
-        return Ok(vec![skipped_receipt(platform, "dry_run", reason)]);
-    }
-    execute_platform(ctx, platform)
+fn dry_run_receipt(platform: Platform) -> PublishReceipt {
+    let reason = format!(
+        "未带 --execute：只做计划，未打开浏览器也未发请求；下一步：{}",
+        platform.next_step()
+    );
+    skipped_receipt(platform, "dry_run", reason)
 }
 
-fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
-    let missing = match platform {
-        Platform::Wechat => return None,
-        Platform::Xhs => args.xhs_package.is_none().then_some("--xhs-package <dir>"),
-        Platform::Channels => args
-            .channels_package
-            .is_none()
-            .then_some("--channels-package <dir>"),
-        Platform::Douyin => args
-            .douyin_package
-            .is_none()
-            .then_some("--douyin-package <dir>"),
-        Platform::Bili => return bili_missing(args),
-        Platform::Youtube => args
-            .youtube_video
-            .is_none()
-            .then_some("--youtube-video <file>"),
-        Platform::Kuaishou => args
-            .kuaishou_package
-            .is_none()
-            .then_some("--kuaishou-package <dir>"),
-    }?;
-    Some(format!("缺少 {missing}；{}", platform.next_step()))
+fn render_publish_plan(
+    args: &PublishAllArgs,
+    plan: &PublishPlan,
+    ignore_ledger: bool,
+    ledger_path: &Path,
+    json: bool,
+) -> Result<String, AppError> {
+    if json {
+        let payload = serde_json::json!({
+            "schema": "publish-plan/v1",
+            "article": args.article.display().to_string(),
+            "slug": plan.slug,
+            "execute_requested": args.execute,
+            "ignore_ledger": ignore_ledger,
+            "entries": plan.entries,
+        });
+        return serde_json::to_string_pretty(&payload).map_err(|e| AppError::Io {
+            path: ledger_path.to_path_buf(),
+            source: std::io::Error::other(e),
+        });
+    }
+    Ok(publish_plan_text(
+        &plan.slug,
+        args.execute,
+        &plan.entries,
+        plan.execute_count(),
+    ))
 }
 
-fn bili_missing(args: &PublishAllArgs) -> Option<String> {
-    if args.bili_video.is_some() {
-        return None;
+fn publish_plan_text(
+    slug: &str,
+    execute_requested: bool,
+    entries: &[PlanEntry],
+    execute_count: usize,
+) -> String {
+    let mode = if execute_requested {
+        "EXPLAIN（仅输出计划；即使带 --execute 也不执行）"
+    } else {
+        "EXPLAIN（仅输出计划，未发请求）"
+    };
+    let mut lines = vec![
+        format!("publish-all 计划 · {slug} · {mode}"),
+        format!(
+            "共 {} 个平台：{execute_count} 个将执行，{} 个跳过",
+            entries.len(),
+            entries.len() - execute_count,
+        ),
+    ];
+    for entry in entries {
+        let verb = match entry.action {
+            PlanAction::Execute => "执行",
+            PlanAction::Skip => "跳过",
+        };
+        lines.push(format!(
+            "  [{verb} · {}] {}（{}）：{}",
+            entry.rule,
+            entry.platform.label(),
+            entry.platform.id(),
+            entry.reason,
+        ));
     }
-    if !args.bili_images.is_empty() {
-        return args
-            .bili_text
-            .is_none()
-            .then(|| "缺少 --bili-text（B 站图文动态必填正文）".to_owned());
-    }
-    Some(
-        "缺少 --bili-video <file>（投稿视频）或 --bili-image <file>... --bili-text <正文>（图文动态）"
-            .to_owned(),
-    )
+    lines.join("\n")
 }
 
 fn skipped_receipt(platform: Platform, code: &'static str, reason: String) -> PublishReceipt {
@@ -460,32 +477,6 @@ fn skipped_receipt(platform: Platform, code: &'static str, reason: String) -> Pu
         skipped: Some(Skipped { code, reason }),
         detail: String::new(),
     }
-}
-
-fn already_published_reason(articles_dir: &Path, slug: &str, record: &PublishRecord) -> String {
-    let link = record
-        .url
-        .as_deref()
-        .filter(|url| !url.is_empty())
-        .map(|url| format!("，链接 {url}"))
-        .unwrap_or_default();
-    format!(
-        "《{slug}》已于 {} 发布到 {}{link}；已发布的内容不重复发布。确需重发请设 {}=1（或核对台账 {}）",
-        publish_ledger::stamp(record.at),
-        record.platform.label(),
-        publish_ledger::IGNORE_ENV,
-        publish_ledger::ledger_path(articles_dir).display(),
-    )
-}
-
-fn package_ready_reason(slug: &str, record: &PublishRecord) -> String {
-    format!(
-        "《{slug}》在 {} 的最近状态是「待人工/待核实」（{}）：为避免重复发布或重复副作用先跳过。去平台确认后用 moonpub mark-published {slug} --platform {} --url <链接> 收口；确需重跑请设 {}=1",
-        record.platform.label(),
-        publish_ledger::stamp(record.at),
-        record.platform.id(),
-        publish_ledger::IGNORE_ENV,
-    )
 }
 
 fn execute_platform(
@@ -1056,6 +1047,7 @@ mod tests {
             article: PathBuf::from(article),
             platforms: Vec::new(),
             execute: false,
+            explain: false,
             headed: false,
             temporary_profile: false,
             xhs_package: None,
@@ -1142,6 +1134,91 @@ mod tests {
     }
 
     #[test]
+    fn publish_all_explain_json_reports_rules_and_never_executes() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        record(
+            articles,
+            "demo",
+            Platform::Wechat,
+            Execution::Published,
+            Some("https://mp/1"),
+        );
+        record(
+            articles,
+            "demo",
+            Platform::Douyin,
+            Execution::PackageReady,
+            None,
+        );
+        let mut args = publish_args("demo.md");
+        args.explain = true;
+        args.execute = true;
+        args.platforms = vec![Platform::Wechat, Platform::Douyin, Platform::Xhs];
+        args.xhs_package = Some(PathBuf::from("missing-dir-never-touched"));
+        let before = std::fs::read_to_string(ledger_path(articles)).unwrap();
+
+        let json = run_publish_all(articles, None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schema"], "publish-plan/v1");
+        assert_eq!(value["article"], "demo.md");
+        assert_eq!(value["slug"], "demo");
+        assert_eq!(value["execute_requested"], true);
+        assert_eq!(value["ignore_ledger"], false);
+        let entries = value["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["platform"], "wechat");
+        assert_eq!(entries[0]["action"], "skip");
+        assert_eq!(entries[0]["rule"], "already_published");
+        assert_eq!(entries[1]["platform"], "douyin");
+        assert_eq!(entries[1]["action"], "skip");
+        assert_eq!(entries[1]["rule"], "already_package_ready");
+        assert_eq!(entries[2]["platform"], "xhs");
+        assert_eq!(entries[2]["action"], "execute");
+        assert_eq!(entries[2]["rule"], "inputs_ready");
+        assert!(
+            entries[2]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("missing-dir-never-touched")
+        );
+
+        // --explain 即使带 --execute 也不能碰包目录（真执行会因包不存在报错）或改台账。
+        assert_eq!(
+            std::fs::read_to_string(ledger_path(articles)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn publish_all_explain_text_lists_actions_rules_and_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.explain = true;
+        args.platforms = vec![Platform::Wechat, Platform::Xhs];
+        args.xhs_package = Some(PathBuf::from("pkg"));
+        let text = run_publish_all(dir.path(), None, &args, false).unwrap();
+        assert!(text.contains("publish-all 计划 · fresh"), "{text}");
+        assert!(text.contains("EXPLAIN（仅输出计划，未发请求）"), "{text}");
+        assert!(text.contains("共 2 个平台：2 个将执行，0 个跳过"), "{text}");
+        assert!(
+            text.contains("[执行 · inputs_ready] 微信公众号（wechat）"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[执行 · inputs_ready] 小红书（xhs）"),
+            "{text}"
+        );
+
+        args.execute = true;
+        let text = run_publish_all(dir.path(), None, &args, false).unwrap();
+        assert!(
+            text.contains("EXPLAIN（仅输出计划；即使带 --execute 也不执行）"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn publish_all_plan_skips_published_package_ready_manual_and_missing_input() {
         let dir = tempfile::tempdir().unwrap();
         let articles = dir.path();
@@ -1213,6 +1290,21 @@ mod tests {
         let row = &value["results"].as_array().unwrap()[0];
         assert_eq!(row["platform"], "douyin");
         assert_eq!(row["skipped"]["code"], "dry_run");
+    }
+
+    #[test]
+    fn publish_all_execute_reaches_platform_instead_of_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.platforms = vec![Platform::Douyin];
+        args.douyin_package = Some(PathBuf::from("missing-douyin-package"));
+        args.execute = true;
+        let err = run_publish_all(dir.path(), None, &args, false).unwrap_err();
+        let AppError::AutomationFailed { message } = err else {
+            panic!("expected AutomationFailed, got {err:?}");
+        };
+        assert!(message.contains("publish-all 有 1 个平台失败"), "{message}");
+        assert!(message.contains("抖音（douyin）"), "{message}");
     }
 
     #[test]
