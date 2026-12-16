@@ -391,6 +391,50 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// 真积压条数的唯一算法：`--json` 里的 `backlog` 和退出码必须出自同一次计数，
+/// 各数一遍迟早给出两个数（场景 9 钉这一点）。
+fn backlog_count(rows: &[Row]) -> usize {
+    rows.iter().filter(|r| r.state == State::Backlog).count()
+}
+
+/// `--json` 的唯一形状。键名与 `state` 的取值是消费者写解析代码时唯一的依据，所以
+/// 它们既写进 `HELP`，也由 `--selftest` 场景 9 钉住：键名一旦改名，按旧键读的消费者
+/// 拿到的是空 `rows`，于是把「有积压」读成「0 个分支 = 没有积压」——最安静的一种假绿
+/// （2026-12-16 实测踩过：按猜的 `total branches` 解析，得出 123 个分支里 0 个）。
+fn json_report(base: &str, rows: &[Row], skipped: usize) -> String {
+    let mut s = String::from("{\"base\":\"");
+    s.push_str(&json_escape(base));
+    s.push_str("\",\"backlog\":");
+    s.push_str(&backlog_count(rows).to_string());
+    s.push_str(",\"skipped\":");
+    s.push_str(&skipped.to_string());
+    s.push_str(",\"rows\":[");
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "{{\"branch\":\"{}\",\"state\":\"{}\",\"ahead\":{},\"unmatched\":{},\"unlanded\":[{}],\"uncertain\":[{}]}}",
+            json_escape(&r.branch),
+            r.state.label(),
+            r.ahead,
+            r.unmatched,
+            r.unlanded
+                .iter()
+                .map(|f| format!("\"{}\"", json_escape(f)))
+                .collect::<Vec<_>>()
+                .join(","),
+            r.uncertain
+                .iter()
+                .map(|f| format!("\"{}\"", json_escape(f)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    s.push_str("]}");
+    s
+}
+
 fn run(root: &Path, base: &str, limit: usize, as_json: bool) -> Result<usize, CheckFail> {
     let idx = index_base(root, base, limit)?;
     let mut rows = Vec::new();
@@ -417,39 +461,9 @@ fn run(root: &Path, base: &str, limit: usize, as_json: bool) -> Result<usize, Ch
         )
     });
 
-    let backlog = rows.iter().filter(|r| r.state == State::Backlog).count();
+    let backlog = backlog_count(&rows);
     if as_json {
-        let mut s = String::from("{\"base\":\"");
-        s.push_str(&json_escape(base));
-        s.push_str("\",\"backlog\":");
-        s.push_str(&backlog.to_string());
-        s.push_str(",\"skipped\":");
-        s.push_str(&skipped.to_string());
-        s.push_str(",\"rows\":[");
-        for (i, r) in rows.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            s.push_str(&format!(
-                "{{\"branch\":\"{}\",\"state\":\"{}\",\"ahead\":{},\"unmatched\":{},\"unlanded\":[{}],\"uncertain\":[{}]}}",
-                json_escape(&r.branch),
-                r.state.label(),
-                r.ahead,
-                r.unmatched,
-                r.unlanded
-                    .iter()
-                    .map(|f| format!("\"{}\"", json_escape(f)))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                r.uncertain
-                    .iter()
-                    .map(|f| format!("\"{}\"", json_escape(f)))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
-        }
-        s.push_str("]}");
-        println!("{s}");
+        println!("{}", json_report(base, &rows, skipped));
     } else {
         println!("base = {base}");
         println!(
@@ -926,11 +940,116 @@ fn selftest() -> Result<(), String> {
         }
     }
 
+    // 场景 9：`--json` 的形状。这份输出没有 schema、也不挂 src/protocol，唯一的守卫
+    //         就是这里；键名/顺序/取值任何一处漂了，消费者会安静地读出空集合。
+    {
+        let rows = vec![
+            Row {
+                branch: "feat/has-backlog".to_owned(),
+                ahead: 3,
+                unmatched: 1,
+                unlanded: vec!["src/x.rs（分支新增，main 没有）".to_owned()],
+                uncertain: vec![],
+                state: State::Backlog,
+            },
+            Row {
+                // 分支名里带引号和反斜杠：转义漏一个臂，后面所有键都会错位
+                branch: "a\"b\\c".to_owned(),
+                ahead: 0,
+                unmatched: 0,
+                unlanded: vec![],
+                uncertain: vec!["docs/y.md".to_owned()],
+                state: State::LandedContent,
+            },
+            Row {
+                branch: "clean/one".to_owned(),
+                ahead: 0,
+                unmatched: 0,
+                unlanded: vec![],
+                uncertain: vec![],
+                state: State::Clean,
+            },
+        ];
+        let s = json_report("origin/main", &rows, 2);
+        for k in [
+            "{\"base\":\"",
+            ",\"backlog\":",
+            ",\"skipped\":",
+            ",\"rows\":[",
+        ] {
+            if !s.contains(k) {
+                failures.push(format!("场景 9 --json 少了顶层键 {k}"));
+            }
+        }
+        // 每行六个键必须齐全：数一遍 `state` 出现次数，漏键就少一次
+        if s.matches(",\"state\":\"").count() != rows.len() {
+            failures.push(format!(
+                "场景 9 期望 {} 行，实际出现 {} 次 state",
+                rows.len(),
+                s.matches(",\"state\":\"").count()
+            ));
+        }
+        for k in [
+            "{\"branch\":\"",
+            ",\"ahead\":",
+            ",\"unmatched\":",
+            ",\"unlanded\":[",
+            ",\"uncertain\":[",
+        ] {
+            if s.matches(k).count() != rows.len() {
+                failures.push(format!(
+                    "场景 9 键 {k} 出现 {} 次，应为 {} 次",
+                    s.matches(k).count(),
+                    rows.len()
+                ));
+            }
+        }
+        // backlog 是数出来的，不是手抄的：只有一条 BACKLOG
+        if !s.contains(",\"backlog\":1,") {
+            failures.push(format!("场景 9 backlog 不是数出来的：{s}"));
+        }
+        if !s.contains(",\"skipped\":2,") {
+            failures.push(format!("场景 9 skipped 没带上：{s}"));
+        }
+        // 转义：期望 `a\"b\\c`，且未转义形态一次都不许出现
+        if !s.contains("\"branch\":\"a\\\"b\\\\c\"") {
+            failures.push(format!("场景 9 分支名里的引号/反斜杠没转义：{s}"));
+        }
+        if s.contains("\"branch\":\"a\"b") {
+            failures.push("场景 9 出现了未转义的分支名，会击穿 JSON".to_owned());
+        }
+        // 零分支时的整串：让消费者能区分「没有分支」和「解析没对上」
+        if json_report("origin/main", &[], 0)
+            != "{\"base\":\"origin/main\",\"backlog\":0,\"skipped\":0,\"rows\":[]}"
+        {
+            failures.push(format!(
+                "场景 9 空表形状变了：{}",
+                json_report("origin/main", &[], 0)
+            ));
+        }
+        // state 取值逐字钉住：消费者按这些串分支处理，改名等于静默失配
+        for (st, want) in [
+            (State::Clean, "CLEAN"),
+            (State::LandedContent, "LANDED(content)"),
+            (State::LandedTitle, "LANDED(title)"),
+            (State::LandedFuzzy, "LANDED(fuzzy)"),
+            (State::Superseded, "SUPERSEDED"),
+            (State::Backlog, "BACKLOG"),
+        ] {
+            if st.label() != want {
+                failures.push(format!(
+                    "场景 9 状态标签从 {want:?} 变成了 {:?}，按旧标签匹配的消费者会静默失配",
+                    st.label()
+                ));
+            }
+        }
+    }
+
     for f in &failures {
         eprintln!("selftest 红：{f}");
     }
     if failures.is_empty() {
-        println!("selftest 通过：8 个场景全部按预期判定（含假阳性与假阴性两道守卫）");
+        println!("selftest 通过：9 个场景全部按预期判定（含假阳性、假阴性与 --json 契约三道守卫）");
         Ok(())
     } else {
         Err(format!("{} 个场景不符", failures.len()))
@@ -943,7 +1062,12 @@ landed-check —— squash 之后回答「这个分支的活到底进 main 没�
   --base <ref>     基准分支（默认 origin/main）
   --history <N>    只对账 base 最近 N 条提交标题（默认 400）
   --json           输出机器可读结果（巡检工具的本地输出，不挂 src/protocol）
-  --selftest       跑合成仓库自测（8 个场景，含假阳性与假阴性两道守卫）
+                   顶层键：base / backlog / skipped / rows
+                   rows 每项：branch / state / ahead / unmatched / unlanded / uncertain
+                   state 取值：CLEAN / LANDED(content) / LANDED(title) /
+                         LANDED(fuzzy) / SUPERSEDED / BACKLOG
+                   读不存在的键会得到空 rows，那是假的「没有积压」；形状由场景 9 钉住
+  --selftest       跑合成仓库自测（9 个场景，含假阳性、假阴性与 --json 契约三道守卫）
 
 退出码：0 = 没有 BACKLOG，1 = 至少一个分支有真积压，2 = 看不懂输入。";
 

@@ -3556,6 +3556,20 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **证据：** `src/youtube/auth.rs`；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features --lib -E 'test(youtube::auth)'` 27 passed（含 `state_is_not_repeatable`）；全量 `cargo nextest run --all-features` 2481 passed / 2 skipped；`cargo fmt --all -- --check` 通过、严格 clippy 无 warning、`./scripts/check-clean.sh` 2126 个生产函数 / 40 笔债、`./scripts/check-invariants.sh` 74 条、`./scripts/check-gates.sh` 11 道一致、`./scripts/lint-docs.sh --changed` 0 issues。边界：state 仍非密码学随机，只保证进程内唯一；未做真实 Google OAuth 回调验证。
 
+## 2026-12-16 机器可读输出没有契约：按猜的键名解析 `landed-check --json`，读出「0 个分支 = 没有积压」
+
+**现象：** 用 `landed-check --json` 做一次改名前后的行为等价对照，解析脚本按 `total branches` / `verdict` 取值，得到 `total branches: 0`、`verdict tally: {}`，于是几乎认定「这个工具对 123 个分支一个都没判出来、大概是恒真的」。真实输出里数据一直都在：顶层键是 `base` / `backlog` / `skipped` / `rows`，`rows` 一个不少。同一个前提错误还往反方向走了一次：带着「这里有个 typos 红灯」的结论去改了无辜的代码（见根因段与证据段）。
+
+**根因：** 两件不同的事，同一个根：**没有可复算的契约，就只能靠猜，而猜错在这里不报错**。① `--json` 的形状只存在于 `run()` 里的一段字符串拼接，`HELP` 只写「输出机器可读结果」，没有列键名；`src/bin/landed-check.rs` 有 0 个 `#[test]`，`--selftest` 的 8 个场景全在验判定逻辑，没有一条验输出形状。消费者按不存在的键解析得到空集合，而空集合在这个工具上的语义恰好是「没有积压」——静默假绿，不是崩溃。② 上一轮记下的「typos 红灯」没有被复现就当成事实：本机 `typos-cli 1.52.2` 与 pre-commit 钉的 `v1.47.2` 都不把 `typ` 判成错拼（先用一个故意写错的英文词校准过：真命中才是 rc=2，非法参数是 rc=64），全仓 `typos` 在 main 尖上 rc=0。
+
+**修复：** ① 把 JSON 拼接抽成 `json_report()`，`backlog` 抽成 `backlog_count()`，`run()` 的退出码与 `--json` 里的数字从此共用同一次计数；`HELP` 逐键列出形状与 `state` 的六个取值，并写明「读不存在的键会得到空 rows，那是假的『没有积压』」。② `--selftest` 增加场景 9：钉顶层键、每行六键齐全、`backlog` 必须是数出来的、空表整串逐字相等、分支名里的 `"` 与 `\` 必须转义、六个状态标签逐字不变。③ 那个不存在的 typos 红灯就地撤销，改成 `obj_type` 的 rename 一步没有进仓（改名前后 JSON 的 md5 全等本来可以证明它无害，但「无害」不是改它的理由）。
+
+**防复发：** ① 任何自称「机器可读」的输出，键名要么进 schema（`src/protocol`），要么由一条守卫钉住，二者必居其一——只在代码里拼接等于没有契约。② 写消费者之前先问「帮助文本能不能列出键名」；列不出来就先补契约，不要用猜的键名跑出一个空结果当结论。③ 空结果是危险值不是失败值：解析类脚本必须能对账（本轮的防线是 `rows` 长度 == 分支数、`backlog` == 数出来的条数，键名猜错当场显形）。④ **跨窗口/摘要里带下来的「已实测红灯」一律先复现再动手**，工具退出码先用一个已知输入校准（故意写错的英文词让 typos rc=2，非法参数让它 rc=64），并确认跑的是哪个版本——同一个 `.cargo/mutants.toml` 在 cargo-deny 0.22 与 0.19 下结论都相反，工具版本同理。
+
+**证据：** `src/bin/landed-check.rs::json_report` / `::backlog_count` / `HELP` / selftest 场景 9。注入回验四条全部红在场景 9，还原后 9 场景 rc=0：顶层键 `skipped` 改名 → 3 行红；`backlog` 写死 `"0"` → 1 行红；删掉裸引号的转义臂 → 2 行红，且输出里分支名退化成 `"branch":"a"b\\c"`（会击穿 JSON）；状态标签改成 `LANDED(blobs)` → 1 行红。行为等价用真实仓库 A/B：`landed-check --base origin/main --json` 在重构前后两个二进制上输出 md5 相同（`bf3ae949c60ded0d62543d0e1a9c0a15`，123 行；`backlog` 具体几条会随 main 前移变化，不引用为不变量）。typos 侧的复算方式：往一个临时文件里写一个故意拼错的英文词，`typos <file>` → rc=2；同一命令换成非法参数 → rc=64（探针词不在本文复现字面量：它是真错拼，写进这份证据会被同一个钩子拦下，而把它加进 `_typos.toml` 等于永久放开这个错拼——`THM` 那条预言的「记录误伤的文档自身也要写出该 token」在这里恰好不成立，因为那两个词本身就是该被拦的）；`git show origin/main:src/bin/landed-check.rs | grep -c '\btyp\b'` → 2，而 `typos src/bin/landed-check.rs` 在同一份内容上 rc=0。`cargo nextest run --all-features` 2481 passed / 2 skipped。
+
+**边界：** 场景 9 只保证 `--json` 的键名、取值与转义不改，不保证判定本身充分（那仍靠原有 8 个场景和它们的变异探测）；这份 JSON 依旧不挂 `src/protocol`，它是仓库巡检的本地输出。typos 那条的边界是词典本身：`typ` 在 1.47.2 / 1.52.2 下都不红，不等于将来某个版本不红——真要防的是「把未复现的红灯写进依据」，不是这一个词。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
