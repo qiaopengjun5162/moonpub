@@ -25,7 +25,7 @@ MoonPub 是一个**本地优先的多平台发布工作台**——不是托管 S
 | 小红书 | 卡片拆分 + `--png` 截图、离线合规包、`--probe` DOM 检查、显式 `--execute` 发布、只读账号诊断与关键词建议 |
 | 视频号 | 离线上传包/图片消息包、登录体检、`--probe` / 离线计划 / 显式 `--execute` 发布 |
 | 抖音 | 离线图文合规包；`douyin-publish --probe` / `--execute` 填表并停在发表前 |
-| 快手 | 离线合规包（剥离 EXIF/GPS、SHA-256 清单）；`kuaishou-publish --probe` / `--execute` 填表并停在发表前（选择器来自第三方开源实现，首次先 `--probe`） |
+| 快手 | 离线合规包（剥离 EXIF/GPS、SHA-256 清单）；`kuaishou-publish --probe` / `--execute` 填表并停在发表前（图文链路已 2026-12-16 真机校准；视频链路选择器仍来自第三方开源实现，首次先 `--probe`） |
 | B 站 | 搜索 / 热门 / 视频详情 / UP 主数据；`bili submit` 与 `bili images` 默认预演 |
 | YouTube | 有 OAuth 凭据时走官方 Data API v3；否则走 Studio 上传自动化——默认预演 |
 | Zola 博客 | 本地文件导出 |
@@ -725,7 +725,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫；全程离线，由人在 creator.douyin.com 发布 |
 | `moonpub package-all` | 一份素材一次出四平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all` 预演命令（xhs/douyin/kuaishou/channels；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布） |
 | `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/封面/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点/合集/话题标签但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。传 `--article` 可过统一发布台账闸门并入账 |
-| `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill），尚未在本仓真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，还可按内容加可选设置——`--music <关键词\|auto>`（搜索并添加第一条结果；`auto`/根据内容 最多按内容试 3 个词，都找不到时回退默认热门音乐第一首）、`--hotspot <关键词\|auto>`（关联第一条匹配热点，平台搜不到时软跳过并打印原因与当前热榜；`auto`/根据内容 按内容最多试 3 次，全不匹配就不关联）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 

@@ -757,6 +757,9 @@ pub enum Command {
         execute: bool,
         confirm_publish: bool,
         probe: bool,
+        music: Option<String>,
+        hotspot: Option<String>,
+        declare: Option<String>,
     },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
@@ -2278,29 +2281,25 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
 fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
-        "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
-        &["--article"],
+        "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]",
+        &["--article", "--music", "--hotspot", "--declare"],
     )?;
     let mut execute = false;
     let mut confirm_publish = false;
     let mut probe = false;
     let mut article: Option<PathBuf> = None;
-    let mut extra = tokens.into_iter();
-    while let Some(flag) = extra.next() {
-        match flag.as_str() {
-            "--execute" => execute = true,
-            "--confirm-publish" => confirm_publish = true,
-            "--probe" => probe = true,
-            "--article" => {
-                if article.is_some() {
-                    return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
-                }
-                article = Some(PathBuf::from(flag_value(&mut extra, "--article")?));
-            }
-            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
-            v => return Err(AppError::UnknownCommand(v.to_owned())),
-        }
-    }
+    let mut music: Option<String> = None;
+    let mut hotspot: Option<String> = None;
+    let mut declare: Option<String> = None;
+    Tokens::from_tokens(&tokens)
+        .flag("--execute", &mut execute)
+        .flag("--confirm-publish", &mut confirm_publish)
+        .flag("--probe", &mut probe)
+        .path_once("--article", &mut article)
+        .text_once("--music", &mut music)
+        .text_once("--hotspot", &mut hotspot)
+        .text_once("--declare", &mut declare)
+        .run()?;
     if confirm_publish && !execute {
         return Err(AppError::MissingValue(
             "--confirm-publish 需要同时给 --execute",
@@ -2312,6 +2311,9 @@ fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
         execute,
         confirm_publish,
         probe,
+        music,
+        hotspot,
+        declare,
     })
 }
 
@@ -3921,23 +3923,23 @@ mod tests {
         ),
         (
             "kuaishou-publish",
-            "Err(MissingValue(\"kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]\"))",
+            "Err(MissingValue(\"kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]\"))",
         ),
         (
             "kuaishou-publish pkg",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --execute",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --probe",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --execute --confirm-publish",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: true, probe: false })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: true, probe: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --confirm-publish",
@@ -3945,15 +3947,43 @@ mod tests {
         ),
         (
             "kuaishou-publish pkg --execute --article a.md",
-            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+        ),
+        (
+            "kuaishou-publish pkg --music 轻快 --hotspot 读书 --declare 个人观点",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, music: Some(\"轻快\"), hotspot: Some(\"读书\"), declare: Some(\"个人观点\") })",
         ),
         (
             "kuaishou-publish deps/pkg --article a --article b",
             "Err(UnknownOption(\"--article (repeated)\"))",
         ),
         (
+            "kuaishou-publish pkg --music a --music b",
+            "Err(UnknownOption(\"--music (repeated)\"))",
+        ),
+        (
+            "kuaishou-publish pkg --hotspot a --hotspot b",
+            "Err(UnknownOption(\"--hotspot (repeated)\"))",
+        ),
+        (
+            "kuaishou-publish pkg --declare a --declare b",
+            "Err(UnknownOption(\"--declare (repeated)\"))",
+        ),
+        (
             "kuaishou-publish pkg --article",
             "Err(MissingValue(\"--article\"))",
+        ),
+        (
+            "kuaishou-publish pkg --music",
+            "Err(MissingValue(\"--music\"))",
+        ),
+        (
+            "kuaishou-publish pkg --hotspot",
+            "Err(MissingValue(\"--hotspot\"))",
+        ),
+        (
+            "kuaishou-publish pkg --declare",
+            "Err(MissingValue(\"--declare\"))",
         ),
         (
             "kuaishou-publish pkg --bogus",
@@ -3965,11 +3995,15 @@ mod tests {
         ),
         (
             "kuaishou-publish --probe pkg",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish --article a.md pkg --execute",
-            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+        ),
+        (
+            "kuaishou-publish --declare 个人观点 pkg --execute",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: Some(\"个人观点\") })",
         ),
         (
             "channels-publish",

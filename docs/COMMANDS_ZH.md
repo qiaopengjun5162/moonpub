@@ -207,20 +207,30 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
 ### 快手浏览器填表（停在发布前）
 
 ```
-moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--article <article.md>]
+moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]
                                      只接受 checks 通过的 kuaishou-package/v1 包
                                      （publish_action=none、passed=true、forbidden_is_hard_gate）。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile
                                      （kuaishou-chrome-profile）打开 cp.kuaishou.com，切图文 tab
                                      （或上传单条视频）、带重试上传素材、填描述（标题 + 正文 +
-                                     最多 3 个话题），**停在发布前**；--confirm-publish（需同时给
+                                     最多 3 个话题），**停在发布前**；填完后可选设置项（各自软失败并
+                                     打印原因）：--music 按关键词搜索音乐并添加第一条结果（`auto` /
+                                     根据内容 / 自动：从标题、话题、正文提取最多 3 个搜索词，全找不到时
+                                     回退到音乐抽屉默认列表第一首热门音乐）；--hotspot 关联第一条匹配热点
+                                     （平台搜不到时打印未匹配与当前热榜并留空；`auto` 按内容最多试 3 个关键词，
+                                     优先匹配当前热榜的话题/ASCII 词/4 字以上公共子串，3 次都无匹配就不关联）；
+                                     --declare 从 内容为AI生成 / 演绎情节，仅供娱乐 / 个人观点，仅供参考 /
+                                     素材来源于网络 中唯一匹配并选作者声明（如 --declare 个人观点）。
+                                     --confirm-publish（需同时给
                                      --execute）才进入发布分支：发布按钮文案硬闸、点发布、最多
                                      5 分钟等短信/设备验证（绝不自动解）、确认 AntD 确认弹窗、
                                      按标题核验视频管理页，但无平台侧证据时回执绝不宣称已发布。
                                      封面/合集/定时发布不自动改。选择器来自第三方开源实现
-                                     （dreammis/social-auto-upload、huiguyy/kuaishou-fill），
-                                     尚未在本仓真机校准——首次使用先跑 --probe。
+                                     （dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 2026-12-16
+                                     真机校准（图文链路：上传 / 填描述 / 点发布 / 视频管理页核验
+                                     已跑通，新版点发布后直接跳管理页、无弹窗时不再盲点确认；视频链路
+                                     未真机校准）——首次使用先跑 --probe。
 ```
 
 行为说明：

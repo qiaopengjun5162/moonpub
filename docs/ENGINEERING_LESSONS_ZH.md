@@ -16,6 +16,24 @@
 
 ## 高优先级经验
 
+### 快手图文真机五连坑：tab 文案、隐藏 input、相对路径、带空格的按钮、无弹窗
+
+**现象：** 2026-12-16 用真实快手创作者账号跑 `moonpub kuaishou-publish <pkg> --execute`，进度一个接一个卡住：① 提示图文 tab 未命中，页面还停在「上传视频」；② 对页面隐藏的 `input[type=file]` 直接调 `DOM.setFileInputFiles`，CDP 返回成功但 `input.files.length=0`，等 120s 判上传超时；③ 改成拦截 file chooser 后 `change` 事件确实收到 2 个文件，页面却弹「文件读取失败 / 保存信息失败」，注入的 `FileReader` 读到 `file:01.jpg:0:image/jpeg` 并抛 `NotReadableError`，网络里 `.../upload/single/finish` 返回 `result:10001 图片上传失败`；④ 填完描述加 `--confirm-publish` 报「找不到可点的发布按钮（layout-changed）」；⑤ 换同一包重跑时 `cp-upload.kuaishouzt.com/api/upload/resume` 回 `existed:true` 后 `finish` 同样 10001。
+
+**根因：** 五处都是「页面事实与旧假设不一致」，不是同一类 bug：
+
+1. tab 实际文案是「上传图文」，精确匹配「图文」命不中；
+2. 页面上有两个 `display:none` 的 file input，未点「上传图片」按钮前直接设 files 不触发 React 上传；真实路径是开启 `Page.setInterceptFileChooserDialog` → 订阅 `Page.fileChooserOpened` → CDP 可信坐标点击 `button[class*="upload-btn"]` → 用事件里的 `backend_node_id` 调 `SetFileInputFiles`（订阅必须在点击之前）；
+3. `plan.images` 是 `package.join(rel)`，CLI 传相对路径 `pkg` 时得到 `pkg/assets/01.jpg`；Chrome 进程 cwd 与 CLI 不同，相对路径让 File 对象 size=0、不可读，页面 toast「文件读取失败 / 保存信息失败」，服务端 finish 也报 10001。`canonicalize` 成绝对路径后同一命令立刻通过；
+4. 底部发布按钮是 `DIV._button_3a3lq_1._button-primary_3a3lq_60`，且 `textContent` 是「发 布」（中间有空格）；旧 JS 只查 `button, [role="button"]` 且精确匹配「发布」，全漏；
+5. 同字节素材重复上传时 CDN 侧 `resume` 判重（`existed:true`），该次 `finish` 返回 10001；换一份新图片内容即成功（同包第 2 次失败、新生成的 `pkg3` 成功）。属平台侧行为，本地路径没坏。
+
+**修复：** `src/kuaishou_publish.rs`：① `IMAGE_TAB_LABELS` 改为 `["上传图文", "图文"]` 并加测试断言；② `upload_files` 改为 fileChooser 拦截 + `click_upload_button` + 事件 `backend_node_id`，旧 marked-input 路径仅作回退；③ 新增 `upload_path_strings` 统一 `canonicalize` 素材路径；④ `FIND_PUBLISH_BUTTON_JS` 候选选择器扩到 `[class*="_button"] / [class*="ant-btn"] / [class*="publish"]` 并用 `norm` 去空白，`is_publish_button` 同步忽略空白（「发 布」→ 发布）并加测试；⑤ 点发布后若已跳到 `article/manage` 则跳过「确认/确定」弹窗盲点（新版直接跳管理页），未跳时保留原弹窗逻辑；新增 `02b_before_publish_click.png` 存证；⑥ 模块头诚实边界改为「第三方实现 + 2026-12-16 图文链路真机校准，视频链路尚未」。
+
+**防复发：** 单测钉住 `upload_path_strings`（存在文件 → canonical 绝对路径、缺失文件原样保留）、`is_publish_button("发 布") == true`、`IMAGE_TAB_LABELS` 含「上传图文」；fileChooser 路径与四条页面事实写进函数注释与模块头，后续改选择器只改顶部常量；重复素材上传失败属平台去重，不当作成功、也不自动改素材，遇到时换新素材重打合规包。
+
+**证据：** 2026-12-16 18:26 本机真实账号跑 `moonpub kuaishou-publish pkg3 --execute --confirm-publish` 退出码 0：「图片上传完成（2 个）」「描述已填：话题 2 个」、模式 `published-pending-review`、现场判定 `reviewing`；截图 `<包>/publish-log/00_before_fill.png`～`05_verify_content.png`（含本人账号信息，不提交仓库）里最后三张停在「视频管理 → 待发布 → 1 个作品『MoonPub 图文发布实测』审核中」。`cargo nextest run --all-features kuaishou_publish` 29 passed、`./scripts/check-clean.sh` 在预算内。边界：视频链路未真机校准；二次确认弹窗分支本次真机未走到（新版直接跳管理页），仅保留原实现。
+
 ### 台账只拦「同一篇」：同一批照片改了标题重新分批，又发了一遍
 
 **现象：** 2026-12-15 晚上把 2025-09-06 夜行照片重新 `xhs-package` 成两篇（11+11 张）、重写标题和正文后 `xhs-publish --all --execute`，两篇都报 published。核对 `~/.config/moonpub/xhs-publish-ledger.json` 才发现同一批照片早在 2026-12-11 11:44 / 11:45 UTC 已作为旧包的两篇（18+5 张，标题《月亮、虫子和花｜9月6日夜18个瞬间》《9月6日夜｜花、虫和两块小石头》）发过：账号里出现了同批素材的两套笔记。

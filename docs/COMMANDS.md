@@ -242,7 +242,7 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
 ### Kuaishou browser fill (stops before publish)
 
 ```
-moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]
+moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <keyword|auto>] [--hotspot <keyword|auto>] [--declare <text>]
                                      Only accepts a kuaishou-package/v1 package whose checks passed
                                      (publish_action=none, passed=true, forbidden_is_hard_gate).
                                      Default: plan only, no browser. --probe: read-only login/layout
@@ -251,7 +251,19 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      (kuaishou-chrome-profile), opens cp.kuaishou.com, switches to
                                      the image-text tab (or uploads the single video), uploads
                                      images/video with retry, fills the description (title + body +
-                                     up to 3 topics) and STOPS before publish. --confirm-publish
+                                     up to 3 topics) and STOPS before publish. Optional post-fill
+                                     settings (each soft-fails with a printed reason): --music
+                                     searches music and adds the first result (`auto` / 根据内容 /
+                                     自动 derives up to 3 keywords from title/topics/body and falls back
+                                     to the first default/popular track when none match); --hotspot
+                                     links the first matching hot topic (prints no match plus the
+                                     current board and leaves it empty when the platform has none;
+                                     `auto` tries up to 3 content-derived keywords, matching the board
+                                     by topic / ASCII token / 4+ char shared substring first, and
+                                     links nothing when all 3 miss); --declare picks the unique
+                                     matching author declaration among 内容为AI生成 /
+                                     演绎情节，仅供娱乐 / 个人观点，仅供参考 / 素材来源于网络
+                                     (e.g. --declare 个人观点). --confirm-publish
                                      (requires --execute) hard-gates draft labels, clicks publish,
                                      waits up to five minutes for SMS/device verification (never
                                      solves it), confirms the AntD confirmation modal and checks the
@@ -259,8 +271,12 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      without platform-side proof. Cover, collection and scheduled
                                      time are NOT changed automatically. Selectors come from
                                      third-party open-source implementations
-                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are not
-                                     yet calibrated against a real account here — run --probe first.
+                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus
+                                     2026-12-16 real-account calibration of the image-text flow
+                                     (upload, description, publish click, video-manager check;
+                                     the new UI jumps straight to the manager page, so no blind
+                                     confirm click); the video flow is not yet calibrated — run
+                                     --probe first.
 ```
 
 Behavior notes:
