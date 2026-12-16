@@ -1,0 +1,1252 @@
+//! 统一发布编排：跨平台状态矩阵、全平台发布，以及各平台命令的统一入账包装。
+//!
+//! 平台能力与边界各不相同，这里不假装它们一样：
+//!
+//! - 公众号只能推草稿，最终群发在后台人工完成，之后 `mark-published`；
+//! - 小红书 / 视频号在 `--execute` 时真发，回执映射为中立 `PublishReceipt`；
+//! - 抖音填表停在发布前，永远只到 `PackageReady`；
+//! - B 站提交成功也只录 `PackageReady`，必须人工核实后再 `mark-published`；
+//! - YouTube 走 `run_youtube_capture` 取回回执，车道自己决定是否 `Published`；
+//! - 快手只能出合规包，统一发布里只提示人工上传。
+//!
+//! 已发布拦截的唯一判据是统一台账里的 `Execution::Published`；`PackageReady`
+//! 不算已发布，但批量重跑会跳过它以避免重复副作用（草稿推两遍、表单填两遍）。
+
+use std::path::Path;
+
+use crate::app_publish_commands::{
+    load_publish_ledger, package_article_slug, publish_ledger_gate, record_publish_execution,
+    record_publish_receipt,
+};
+use crate::article::{article_slug, resolve_article_path};
+use crate::bili::{BiliCommand, parse_bili_command, run_bili};
+use crate::bundle::{ArticleStage, move_article_bundle};
+use crate::cli::{Command, PublishAllArgs};
+use crate::config::Config;
+use crate::error::AppError;
+use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus, PublishRecord};
+use crate::receipt::{Execution, PublishReceipt, Skipped};
+use crate::status::{add_status, status_report};
+use crate::youtube::{YoutubeCommand, parse_youtube_command, run_youtube_capture};
+
+fn automation_failed(message: String) -> AppError {
+    AppError::AutomationFailed { message }
+}
+
+fn push_failed(message: String) -> AppError {
+    AppError::PushFailed {
+        message,
+        ip_hint: None,
+    }
+}
+
+/// `mark-published <article.md> [--platform <id>] [--url <url>]`。
+///
+/// 公众号保持历史行为：把 ready 包的剩余产物搬进 `Articles/published` 并写
+/// status.jsonl，返回 `"<slug>: published"`。其它平台只记统一台账，不动 bundle。
+pub(crate) fn run_mark_published(
+    articles_dir: &Path,
+    article: &Path,
+    platform: Option<Platform>,
+    url: Option<&str>,
+) -> Result<String, AppError> {
+    let platform = platform.unwrap_or(Platform::Wechat);
+    let slug = article_slug(article)?;
+    let detail = match url {
+        Some(url) => format!("人工标记为已发布：{url}"),
+        None => "人工标记为已发布".to_owned(),
+    };
+    if platform != Platform::Wechat {
+        record_publish_execution(
+            articles_dir,
+            &slug,
+            platform,
+            Execution::Published,
+            url.map(str::to_owned),
+            detail,
+        )?;
+        return Ok(format!("{slug}: {} 已标记为已发布", platform.id()));
+    }
+    let article_path = resolve_article_path(articles_dir, article);
+    if let Some(dir) = article_path.parent() {
+        let _ = move_article_bundle(dir, &slug, ArticleStage::Published)?;
+    }
+    record_publish_execution(
+        articles_dir,
+        &slug,
+        platform,
+        Execution::Published,
+        url.map(str::to_owned),
+        detail,
+    )?;
+    add_status(articles_dir, &slug, "published", "published")
+}
+
+/// 独立 `bili submit --execute` / `bili images --execute`：带 `--article` 时过统一台账闸门并入账。
+pub(crate) fn run_bili_command(
+    articles_dir: &Path,
+    command: &BiliCommand,
+) -> Result<String, AppError> {
+    let (article, execute) = match command {
+        BiliCommand::Submit(plan) => (plan.article.as_deref(), plan.execute),
+        BiliCommand::PostImages(plan) => (plan.article.as_deref(), plan.execute),
+        _ => (None, false),
+    };
+    let slug = article.map(article_slug).transpose()?;
+    if execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Bili)?;
+    }
+    let output = run_bili(command)?;
+    if execute && let (Some(slug), Some(article)) = (&slug, article) {
+        let receipt = bili_package_ready_receipt(&output, article);
+        record_publish_receipt(articles_dir, slug, &receipt)?;
+    }
+    Ok(output)
+}
+
+/// 独立 `youtube upload --execute`：带 `--article` 时过统一台账闸门，并按回执入账。
+pub(crate) fn run_youtube_command(
+    articles_dir: &Path,
+    command: &YoutubeCommand,
+) -> Result<String, AppError> {
+    let (article, execute) = match command {
+        YoutubeCommand::Upload(plan) => (plan.article.as_deref(), plan.execute),
+        _ => (None, false),
+    };
+    let slug = article.map(article_slug).transpose()?;
+    if execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Youtube)?;
+    }
+    let (text, receipt) = run_youtube_capture(command)?;
+    if let (Some(slug), Some(receipt)) = (&slug, &receipt) {
+        record_publish_receipt(articles_dir, slug, receipt)?;
+    }
+    Ok(text)
+}
+
+/// 公众号 `ship`：先过已发布闸门，成功推草稿后记 `PackageReady`（不是已发布）。
+pub(crate) fn ship_wechat_article(
+    articles_dir: &Path,
+    config_path: Option<&Path>,
+    article: &Path,
+    style: Option<&str>,
+) -> Result<String, AppError> {
+    let slug = article_slug(article)?;
+    publish_ledger_gate(articles_dir, &slug, Platform::Wechat)?;
+    let art_path = resolve_article_path(articles_dir, article);
+    let output = crate::ship::ship_article(articles_dir, config_path, &art_path, style)?;
+    record_wechat_package_ready(articles_dir, &slug, article)?;
+    Ok(output)
+}
+
+/// 带 AI 润色的 `ship --ai`：入账与拦截口径与 `ship` 相同。
+pub(crate) fn ship_wechat_article_ai(
+    articles_dir: &Path,
+    config_path: Option<&Path>,
+    cfg: &Config,
+    article: &Path,
+    style: Option<&str>,
+) -> Result<String, AppError> {
+    let slug = article_slug(article)?;
+    publish_ledger_gate(articles_dir, &slug, Platform::Wechat)?;
+    let output =
+        crate::ai_workflow::ship_ai_article(articles_dir, config_path, cfg, article, style)?;
+    record_wechat_package_ready(articles_dir, &slug, article)?;
+    Ok(output)
+}
+
+fn record_wechat_package_ready(
+    articles_dir: &Path,
+    slug: &str,
+    article: &Path,
+) -> Result<(), AppError> {
+    record_publish_execution(
+        articles_dir,
+        slug,
+        Platform::Wechat,
+        Execution::PackageReady,
+        None,
+        format!(
+            "微信草稿已推送/文章已 ship；去公众号后台发表后运行 moonpub mark-published {} --url <链接>",
+            article.display()
+        ),
+    )
+}
+
+/// `publish-status`：跨平台只读矩阵，回答「这平台发了没有」。
+pub(crate) fn run_publish_status(
+    articles_dir: &Path,
+    article: Option<&Path>,
+    platforms: &[Platform],
+    json: bool,
+) -> Result<String, AppError> {
+    let ledger = load_publish_ledger(articles_dir);
+    let selected: Vec<Platform> = if platforms.is_empty() {
+        Platform::ALL.to_vec()
+    } else {
+        platforms.to_vec()
+    };
+    let slugs = status_slugs(articles_dir, &ledger, article)?;
+    let published_dir = articles_dir.join("Articles").join("published");
+    let rows: Vec<ArticlePublishStatus> = slugs
+        .iter()
+        .map(|slug| status_row(&ledger, slug, &selected, &published_dir))
+        .collect();
+    if json {
+        let path = publish_ledger::ledger_path(articles_dir);
+        let payload = serde_json::json!({
+            "schema": "publish-status/v1",
+            "ledger": path.display().to_string(),
+            "platforms": selected.iter().map(|p| p.id()).collect::<Vec<_>>(),
+            "articles": rows,
+        });
+        return serde_json::to_string_pretty(&payload).map_err(|e| AppError::Io {
+            path,
+            source: std::io::Error::other(e),
+        });
+    }
+    Ok(publish_status_text(articles_dir, &rows))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct ArticlePublishStatus {
+    slug: String,
+    platforms: Vec<PlatformStatus>,
+}
+
+fn status_slugs(
+    articles_dir: &Path,
+    ledger: &Ledger,
+    article: Option<&Path>,
+) -> Result<Vec<String>, AppError> {
+    if let Some(article) = article {
+        return Ok(vec![article_slug(article)?]);
+    }
+    let mut slugs = ledger.slugs();
+    if let Ok(stages) = status_report(articles_dir) {
+        for stage in stages {
+            for file in stage.files {
+                slugs.push(file.slug);
+            }
+        }
+    }
+    slugs.sort();
+    slugs.dedup();
+    Ok(slugs)
+}
+
+fn status_row(
+    ledger: &Ledger,
+    slug: &str,
+    platforms: &[Platform],
+    published_dir: &Path,
+) -> ArticlePublishStatus {
+    let statuses = platforms
+        .iter()
+        .map(|platform| {
+            inferred_wechat_status(ledger, slug, *platform, published_dir)
+                .unwrap_or_else(|| PlatformStatus::for_platform(ledger, slug, *platform))
+        })
+        .collect();
+    ArticlePublishStatus {
+        slug: slug.to_owned(),
+        platforms: statuses,
+    }
+}
+
+/// 老工作区可能只在 `Articles/published/<slug>.md` 里留下痕迹而统一台账为空：
+/// 公众号的「已发布」以该目录为历史事实回退推断，并在 detail 里明说是推断。
+fn inferred_wechat_status(
+    ledger: &Ledger,
+    slug: &str,
+    platform: Platform,
+    published_dir: &Path,
+) -> Option<PlatformStatus> {
+    if platform != Platform::Wechat || ledger.get(slug, platform).is_some() {
+        return None;
+    }
+    if !published_dir.join(format!("{slug}.md")).exists() {
+        return None;
+    }
+    Some(PlatformStatus {
+        platform,
+        label: platform.label(),
+        state: "published",
+        execution: Some(Execution::Published),
+        url: None,
+        detail: format!(
+            "由 Articles/published/{slug}.md 目录推断（统一台账尚无记录；可运行 moonpub mark-published <article.md> 补录）"
+        ),
+        at: None,
+        at_human: None,
+    })
+}
+
+fn publish_status_text(articles_dir: &Path, rows: &[ArticlePublishStatus]) -> String {
+    let mut lines = vec![format!(
+        "发布台账：{}",
+        publish_ledger::ledger_path(articles_dir).display()
+    )];
+    if rows.is_empty() {
+        lines.push(
+            "（还没有任何文章或发布记录：运行 moonpub publish-all <article.md> 查看各平台计划）"
+                .to_owned(),
+        );
+        return lines.join("\n");
+    }
+    for row in rows {
+        lines.push(String::new());
+        lines.push(format!("== {} ==", row.slug));
+        for status in &row.platforms {
+            lines.push(status_line(status));
+        }
+    }
+    lines.join("\n")
+}
+
+fn status_line(status: &PlatformStatus) -> String {
+    let mut line = format!(
+        "  {}（{}）：{}",
+        status.label,
+        status.platform.id(),
+        status.state_text()
+    );
+    if let Some(at) = &status.at_human {
+        line.push_str(&format!(" · {at}"));
+    }
+    if let Some(url) = &status.url {
+        line.push_str(&format!(" · {url}"));
+    }
+    if !status.detail.is_empty() {
+        line.push_str(&format!("\n    {}", status.detail));
+    } else if status.state == "not_published" {
+        line.push_str(&format!("\n    下一步：{}", status.platform.next_step()));
+    }
+    line
+}
+
+/// `publish-all`：按台账决定每个平台「跳过 / 计划 / 执行」，默认只出计划。
+pub(crate) fn run_publish_all(
+    articles_dir: &Path,
+    config_path: Option<&Path>,
+    args: &PublishAllArgs,
+    json: bool,
+) -> Result<String, AppError> {
+    let slug = article_slug(&args.article)?;
+    let selected: Vec<Platform> = if args.platforms.is_empty() {
+        Platform::ALL.to_vec()
+    } else {
+        args.platforms.clone()
+    };
+    let ledger = load_publish_ledger(articles_dir);
+    let ctx = PublishAllCtx {
+        articles_dir,
+        config_path,
+        slug: &slug,
+        args,
+    };
+    let mut outcome = PublishAllOutcome::default();
+    for platform in &selected {
+        match publish_one_platform(&ctx, &ledger, *platform) {
+            Ok(mut receipts) => outcome.receipts.append(&mut receipts),
+            Err(err) => {
+                outcome
+                    .failures
+                    .push(format!("{}（{}）：{err}", platform.label(), platform.id()))
+            }
+        }
+    }
+    finish_publish_all(articles_dir, args, &slug, &selected, outcome, json)
+}
+
+struct PublishAllCtx<'a> {
+    articles_dir: &'a Path,
+    config_path: Option<&'a Path>,
+    slug: &'a str,
+    args: &'a PublishAllArgs,
+}
+
+#[derive(Default)]
+struct PublishAllOutcome {
+    receipts: Vec<PublishReceipt>,
+    failures: Vec<String>,
+}
+
+fn publish_one_platform(
+    ctx: &PublishAllCtx,
+    ledger: &Ledger,
+    platform: Platform,
+) -> Result<Vec<PublishReceipt>, AppError> {
+    if !publish_ledger::ignore_ledger()
+        && let Some(record) = ledger.get(ctx.slug, platform)
+    {
+        match record.execution {
+            Execution::Published => {
+                return Ok(vec![skipped_receipt(
+                    platform,
+                    "already_published",
+                    already_published_reason(ctx.articles_dir, ctx.slug, record),
+                )]);
+            }
+            Execution::PackageReady => {
+                return Ok(vec![skipped_receipt(
+                    platform,
+                    "already_package_ready",
+                    package_ready_reason(ctx.slug, record),
+                )]);
+            }
+            Execution::Previewed => {}
+        }
+    }
+    if platform == Platform::Kuaishou {
+        return Ok(vec![skipped_receipt(
+            platform,
+            "manual_upload",
+            platform.next_step().to_owned(),
+        )]);
+    }
+    if let Some(reason) = missing_input(ctx.args, platform) {
+        return Ok(vec![skipped_receipt(platform, "missing_input", reason)]);
+    }
+    if !ctx.args.execute {
+        let reason = format!(
+            "未带 --execute：只做计划，未打开浏览器也未发请求；下一步：{}",
+            platform.next_step()
+        );
+        return Ok(vec![skipped_receipt(platform, "dry_run", reason)]);
+    }
+    execute_platform(ctx, platform)
+}
+
+fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
+    let missing = match platform {
+        Platform::Wechat => return None,
+        Platform::Xhs => args.xhs_package.is_none().then_some("--xhs-package <dir>"),
+        Platform::Channels => args
+            .channels_package
+            .is_none()
+            .then_some("--channels-package <dir>"),
+        Platform::Douyin => args
+            .douyin_package
+            .is_none()
+            .then_some("--douyin-package <dir>"),
+        Platform::Bili => return bili_missing(args),
+        Platform::Youtube => args
+            .youtube_video
+            .is_none()
+            .then_some("--youtube-video <file>"),
+        Platform::Kuaishou => None,
+    }?;
+    Some(format!("缺少 {missing}；{}", platform.next_step()))
+}
+
+fn bili_missing(args: &PublishAllArgs) -> Option<String> {
+    if args.bili_video.is_some() {
+        return None;
+    }
+    if !args.bili_images.is_empty() {
+        return args
+            .bili_text
+            .is_none()
+            .then(|| "缺少 --bili-text（B 站图文动态必填正文）".to_owned());
+    }
+    Some(
+        "缺少 --bili-video <file>（投稿视频）或 --bili-image <file>... --bili-text <正文>（图文动态）"
+            .to_owned(),
+    )
+}
+
+fn skipped_receipt(platform: Platform, code: &'static str, reason: String) -> PublishReceipt {
+    PublishReceipt {
+        platform: platform.id(),
+        execution: Execution::Previewed,
+        url: None,
+        skipped: Some(Skipped { code, reason }),
+        detail: String::new(),
+    }
+}
+
+fn already_published_reason(articles_dir: &Path, slug: &str, record: &PublishRecord) -> String {
+    let link = record
+        .url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|url| format!("，链接 {url}"))
+        .unwrap_or_default();
+    format!(
+        "《{slug}》已于 {} 发布到 {}{link}；已发布的内容不重复发布。确需重发请设 {}=1（或核对台账 {}）",
+        publish_ledger::stamp(record.at),
+        record.platform.label(),
+        publish_ledger::IGNORE_ENV,
+        publish_ledger::ledger_path(articles_dir).display(),
+    )
+}
+
+fn package_ready_reason(slug: &str, record: &PublishRecord) -> String {
+    format!(
+        "《{slug}》在 {} 的最近状态是「待人工/待核实」（{}）：为避免重复发布或重复副作用先跳过。去平台确认后用 moonpub mark-published {slug} --platform {} --url <链接> 收口；确需重跑请设 {}=1",
+        record.platform.label(),
+        publish_ledger::stamp(record.at),
+        record.platform.id(),
+        publish_ledger::IGNORE_ENV,
+    )
+}
+
+fn execute_platform(
+    ctx: &PublishAllCtx,
+    platform: Platform,
+) -> Result<Vec<PublishReceipt>, AppError> {
+    match platform {
+        Platform::Wechat => execute_wechat(ctx),
+        Platform::Xhs => execute_xhs(ctx),
+        Platform::Channels => execute_channels(ctx),
+        Platform::Bili => execute_bili(ctx),
+        Platform::Youtube => execute_youtube(ctx),
+        Platform::Douyin => execute_douyin(ctx),
+        Platform::Kuaishou => Ok(vec![skipped_receipt(
+            Platform::Kuaishou,
+            "manual_upload",
+            Platform::Kuaishou.next_step().to_owned(),
+        )]),
+    }
+}
+
+fn execute_wechat(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let art_path = resolve_article_path(ctx.articles_dir, &ctx.args.article);
+    crate::ship::ship_article(ctx.articles_dir, ctx.config_path, &art_path, None)?;
+    let detail = format!(
+        "微信 ship 完成（草稿推送/封面/渲染/导出见命令输出）；去公众号后台发表后运行 moonpub mark-published {} --url <链接>",
+        ctx.args.article.display()
+    );
+    record_publish_execution(
+        ctx.articles_dir,
+        ctx.slug,
+        Platform::Wechat,
+        Execution::PackageReady,
+        None,
+        detail.clone(),
+    )?;
+    Ok(vec![PublishReceipt {
+        platform: Platform::Wechat.id(),
+        execution: Execution::PackageReady,
+        url: None,
+        skipped: None,
+        detail,
+    }])
+}
+
+fn execute_xhs(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let Some(package) = &ctx.args.xhs_package else {
+        return Err(AppError::MissingValue("--xhs-package"));
+    };
+    let opts = crate::xhs::XhsPublishOptions {
+        package: package.clone(),
+        note: None,
+        all: true,
+        headed: ctx.args.headed,
+        temporary_profile: ctx.args.temporary_profile,
+        execute: true,
+        probe: false,
+    };
+    let report = crate::xhs::run_xhs_publish(&opts).map_err(crate::app::map_xhs_publish_error)?;
+    let mut receipts = Vec::new();
+    for receipt in &report.receipts {
+        let neutral = receipt.neutral();
+        record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
+        receipts.push(neutral);
+    }
+    for skipped in &report.skipped {
+        receipts.push(PublishReceipt {
+            platform: Platform::Xhs.id(),
+            execution: Execution::Previewed,
+            url: None,
+            skipped: Some(Skipped {
+                code: skipped_code(&skipped.code),
+                reason: format!("{}：{}", skipped.note, skipped.reason),
+            }),
+            detail: String::new(),
+        });
+    }
+    if receipts.is_empty() {
+        receipts.push(skipped_receipt(
+            Platform::Xhs,
+            "no_notes",
+            "合规包里没有可发布的篇目".to_owned(),
+        ));
+    }
+    Ok(receipts)
+}
+
+fn skipped_code(code: &str) -> &'static str {
+    match code {
+        "already_published" => "already_published",
+        "already_published_from_source" => "already_published_from_source",
+        "daily_cap" => "daily_cap",
+        "no_notes" => "no_notes",
+        _ => "skipped",
+    }
+}
+
+fn execute_channels_report(
+    package: &Path,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<crate::channels_publish::ChannelsExecuteReport, AppError> {
+    let plan = crate::channels_publish::plan_from_package(package).map_err(push_failed)?;
+    crate::channels_publish::run_channels_execute(plan, headed, temporary_profile)
+        .map_err(push_failed)
+}
+
+fn execute_channels(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let Some(package) = &ctx.args.channels_package else {
+        return Err(AppError::MissingValue("--channels-package"));
+    };
+    let report = execute_channels_report(package, ctx.args.headed, ctx.args.temporary_profile)?;
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &report.receipt)?;
+    Ok(vec![report.receipt])
+}
+
+fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let Some(package) = &ctx.args.douyin_package else {
+        return Err(AppError::MissingValue("--douyin-package"));
+    };
+    let report = crate::douyin_publish::run_douyin_publish(package, true, false, false)
+        .map_err(automation_failed)?;
+    let neutral = report.neutral();
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
+    Ok(vec![neutral])
+}
+
+fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
+    let args = ctx.args;
+    if let Some(video) = &args.bili_video {
+        let title = args
+            .bili_title
+            .clone()
+            .unwrap_or_else(|| ctx.slug.to_owned());
+        let mut argv = vec![
+            "submit".to_owned(),
+            "--file".to_owned(),
+            video.display().to_string(),
+            "--title".to_owned(),
+            title,
+            "--execute".to_owned(),
+        ];
+        push_opt(&mut argv, "--desc", args.bili_desc.as_deref());
+        push_opt(&mut argv, "--tag", args.bili_tag.as_deref());
+        push_opt(&mut argv, "--tid", args.bili_tid.as_deref());
+        if let Some(cover) = &args.bili_cover {
+            argv.push("--cover".to_owned());
+            argv.push(cover.display().to_string());
+        }
+        return Ok(argv);
+    }
+    let Some(text) = &args.bili_text else {
+        return Err("缺少 --bili-text（B 站图文动态必填正文）".to_owned());
+    };
+    if args.bili_images.is_empty() {
+        return Err("缺少 --bili-image <file>...".to_owned());
+    }
+    let mut argv = vec!["images".to_owned(), "--text".to_owned(), text.clone()];
+    for image in &args.bili_images {
+        argv.push("--image".to_owned());
+        argv.push(image.display().to_string());
+    }
+    argv.push("--execute".to_owned());
+    Ok(argv)
+}
+
+fn push_opt(argv: &mut Vec<String>, flag: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        argv.push(flag.to_owned());
+        argv.push(value.to_owned());
+    }
+}
+
+fn bili_package_ready_receipt(output: &str, article: &Path) -> PublishReceipt {
+    let url = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("url: "))
+        .map(str::to_owned);
+    PublishReceipt {
+        platform: Platform::Bili.id(),
+        execution: Execution::PackageReady,
+        url,
+        skipped: None,
+        detail: format!(
+            "B 站提交完成（核实前不记为已发布）；请人工核实后运行 moonpub mark-published {} --platform bili --url <链接>",
+            article.display()
+        ),
+    }
+}
+
+fn execute_bili(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let argv = bili_argv(ctx).map_err(AppError::MissingValueString)?;
+    let command = parse_bili_command(&argv)?;
+    let output = run_bili(&command)?;
+    let receipt = bili_package_ready_receipt(&output, &ctx.args.article);
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &receipt)?;
+    Ok(vec![receipt])
+}
+
+fn youtube_argv(ctx: &PublishAllCtx) -> Vec<String> {
+    let args = ctx.args;
+    let mut argv = vec!["upload".to_owned()];
+    if let Some(video) = &args.youtube_video {
+        argv.push(video.display().to_string());
+    }
+    push_opt(&mut argv, "--title", args.youtube_title.as_deref());
+    push_opt(&mut argv, "--desc", args.youtube_desc.as_deref());
+    push_opt(&mut argv, "--privacy", args.youtube_privacy.as_deref());
+    if args.execute {
+        argv.push("--execute".to_owned());
+    }
+    argv
+}
+
+fn execute_youtube(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let command = parse_youtube_command(&youtube_argv(ctx))?;
+    let (text, receipt) = run_youtube_capture(&command)?;
+    let Some(receipt) = receipt else {
+        return Ok(vec![skipped_receipt(
+            Platform::Youtube,
+            "dry_run",
+            format!(
+                "youtube 未产生发布回执（未真正上传）{}",
+                text.lines()
+                    .next()
+                    .map(|line| format!("：{line}"))
+                    .unwrap_or_default()
+            ),
+        )]);
+    };
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &receipt)?;
+    Ok(vec![receipt])
+}
+
+fn finish_publish_all(
+    articles_dir: &Path,
+    args: &PublishAllArgs,
+    slug: &str,
+    selected: &[Platform],
+    outcome: PublishAllOutcome,
+    json: bool,
+) -> Result<String, AppError> {
+    if !outcome.failures.is_empty() {
+        return Err(AppError::AutomationFailed {
+            message: format!(
+                "publish-all 有 {} 个平台失败（成功项已写入台账）：\n  - {}",
+                outcome.failures.len(),
+                outcome.failures.join("\n  - ")
+            ),
+        });
+    }
+    let ledger = load_publish_ledger(articles_dir);
+    let states: Vec<PlatformStatus> = selected
+        .iter()
+        .map(|platform| PlatformStatus::for_platform(&ledger, slug, *platform))
+        .collect();
+    if json {
+        let path = publish_ledger::ledger_path(articles_dir);
+        let payload = serde_json::json!({
+            "schema": "publish-all/v1",
+            "article": args.article.display().to_string(),
+            "slug": slug,
+            "execute": args.execute,
+            "results": outcome.receipts,
+            "states": states,
+        });
+        return serde_json::to_string_pretty(&payload).map_err(|e| AppError::Io {
+            path,
+            source: std::io::Error::other(e),
+        });
+    }
+    Ok(publish_all_text(
+        slug,
+        args.execute,
+        &outcome.receipts,
+        &states,
+    ))
+}
+
+fn publish_all_text(
+    slug: &str,
+    execute: bool,
+    receipts: &[PublishReceipt],
+    states: &[PlatformStatus],
+) -> String {
+    let mode = if execute {
+        "EXECUTE（真发）"
+    } else {
+        "PLAN（仅计划，未发请求）"
+    };
+    let mut lines = vec![format!("publish-all · {slug} · {mode}")];
+    for receipt in receipts {
+        lines.push(receipt_line(receipt));
+    }
+    lines.push(String::new());
+    lines.push("当前台账状态：".to_owned());
+    for status in states {
+        lines.push(format!(
+            "  {}（{}）：{}",
+            status.label,
+            status.platform.id(),
+            status.state_text()
+        ));
+    }
+    lines.join("\n")
+}
+
+fn receipt_line(receipt: &PublishReceipt) -> String {
+    let label = Platform::from_receipt_id(receipt.platform)
+        .map(Platform::label)
+        .unwrap_or(receipt.platform);
+    match &receipt.skipped {
+        Some(skipped) => format!("  [跳过 · {}] {label}：{}", skipped.code, skipped.reason),
+        None => {
+            let state = match receipt.execution {
+                Execution::Published => "已发布",
+                Execution::PackageReady => "待人工/待核实",
+                Execution::Previewed => "仅预演",
+            };
+            let url = receipt
+                .url
+                .as_deref()
+                .map(|url| format!(" {url}"))
+                .unwrap_or_default();
+            format!("  [{state}] {label}：{}{url}", receipt.detail)
+        }
+    }
+}
+
+fn run_xhs_probe_output(
+    package: &Path,
+    opts: &crate::xhs::XhsPublishOptions,
+    json: bool,
+) -> Result<String, AppError> {
+    let report = crate::xhs::run_xhs_probe(opts).map_err(automation_failed)?;
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: package.to_path_buf(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::app::xhs_probe_text(&report))
+    }
+}
+
+/// 独立 `xhs-publish` 命令：包模式执行完把每篇中立回执记进统一台账；
+/// `--execute` 且 slug 已知时先过已发布闸门。
+pub(crate) fn run_xhs_publish_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::XhsPublish {
+        package,
+        article,
+        note,
+        all,
+        headed,
+        temporary_profile,
+        execute,
+        probe,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("xhs-publish".to_owned()));
+    };
+    let opts = crate::xhs::XhsPublishOptions {
+        package: package.clone(),
+        note: note.clone(),
+        all: *all,
+        headed: *headed,
+        temporary_profile: *temporary_profile,
+        execute: *execute,
+        probe: *probe,
+    };
+    if *probe {
+        return run_xhs_probe_output(package, &opts, json);
+    }
+    let slug = package_article_slug(package, article.as_deref())?;
+    if *execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Xhs)?;
+    }
+    let report = crate::xhs::run_xhs_publish(&opts).map_err(crate::app::map_xhs_publish_error)?;
+    if let Some(slug) = &slug {
+        for receipt in &report.receipts {
+            record_publish_receipt(articles_dir, slug, &receipt.neutral())?;
+        }
+    }
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: package.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::app::xhs_report_text(&report))
+    }
+}
+
+/// 独立 `channels-publish <dir> --execute`：统一台账入账 + 闸门。
+pub(crate) fn run_channels_publish_execute_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::ChannelsPublishExecute {
+        package,
+        article,
+        headed,
+        temporary_profile,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand(
+            "channels-publish --execute".to_owned(),
+        ));
+    };
+    let slug = package_article_slug(package, article.as_deref())?;
+    if let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Channels)?;
+    }
+    let report = execute_channels_report(package, *headed, *temporary_profile)?;
+    if let Some(slug) = &slug {
+        record_publish_receipt(articles_dir, slug, &report.receipt)?;
+    }
+    Ok(if json {
+        crate::channels_publish::channels_execute_json(&report)
+    } else {
+        crate::channels_publish::channels_execute_text(&report)
+    })
+}
+
+/// 独立 `douyin-publish`：统一台账入账 + `--execute` 前闸门。
+pub(crate) fn run_douyin_publish_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::DouyinPublish {
+        package,
+        article,
+        execute,
+        confirm_publish,
+        probe,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("douyin-publish".to_owned()));
+    };
+    let slug = package_article_slug(package, article.as_deref())?;
+    if *execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Douyin)?;
+    }
+    let report =
+        crate::douyin_publish::run_douyin_publish(package, *execute, *confirm_publish, *probe)
+            .map_err(automation_failed)?;
+    let neutral = report.neutral();
+    if let Some(slug) = &slug {
+        record_publish_receipt(articles_dir, slug, &neutral)?;
+    }
+    if json {
+        serde_json::to_string_pretty(&neutral).map_err(|e| AppError::Io {
+            path: package.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(format!(
+            "抖音填表：{}\n模式：{}\n{}\n\n提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断；最后一下「发布」由你本人点。",
+            report.plan.title, report.mode, neutral.detail,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        parse_bili_command, parse_youtube_command, publish_ledger_gate, run_bili_command,
+        run_mark_published, run_publish_all, run_publish_status, run_youtube_command,
+    };
+    use crate::app_publish_commands::record_publish_execution;
+    use crate::cli::PublishAllArgs;
+    use crate::error::AppError;
+    use crate::publish_ledger::{Ledger, Platform, ledger_path};
+    use crate::receipt::Execution;
+
+    fn record(
+        articles: &Path,
+        slug: &str,
+        platform: Platform,
+        execution: Execution,
+        url: Option<&str>,
+    ) {
+        record_publish_execution(
+            articles,
+            slug,
+            platform,
+            execution,
+            url.map(str::to_owned),
+            "test".to_owned(),
+        )
+        .unwrap();
+    }
+
+    fn publish_args(article: &str) -> PublishAllArgs {
+        PublishAllArgs {
+            article: PathBuf::from(article),
+            platforms: Vec::new(),
+            execute: false,
+            headed: false,
+            temporary_profile: false,
+            xhs_package: None,
+            channels_package: None,
+            douyin_package: None,
+            bili_video: None,
+            bili_images: Vec::new(),
+            bili_text: None,
+            bili_title: None,
+            bili_desc: None,
+            bili_tag: None,
+            bili_tid: None,
+            bili_cover: None,
+            youtube_video: None,
+            youtube_title: None,
+            youtube_desc: None,
+            youtube_privacy: None,
+        }
+    }
+
+    #[test]
+    fn publish_status_matrix_reports_ledger_states_and_inferred_wechat_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        record(
+            articles,
+            "demo",
+            Platform::Xhs,
+            Execution::Published,
+            Some("https://x/1"),
+        );
+        record(
+            articles,
+            "demo",
+            Platform::Wechat,
+            Execution::PackageReady,
+            None,
+        );
+        let published_dir = articles.join("Articles").join("published");
+        std::fs::create_dir_all(&published_dir).unwrap();
+        std::fs::write(published_dir.join("legacy.md"), "# legacy\n").unwrap();
+
+        let json = run_publish_status(
+            articles,
+            Some(Path::new("demo.md")),
+            &[Platform::Xhs, Platform::Wechat, Platform::Bili],
+            true,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schema"], "publish-status/v1");
+        assert!(
+            value["ledger"]
+                .as_str()
+                .unwrap()
+                .ends_with("publish-ledger.json")
+        );
+        assert_eq!(
+            value["platforms"],
+            serde_json::json!(["xhs", "wechat", "bili"])
+        );
+        let rows = value["articles"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let statuses = rows[0]["platforms"].as_array().unwrap();
+        assert_eq!(statuses[0]["state"], "published");
+        assert_eq!(statuses[0]["url"], "https://x/1");
+        assert_eq!(statuses[1]["state"], "package_ready");
+        assert_eq!(statuses[2]["state"], "not_published");
+
+        let legacy = run_publish_status(
+            articles,
+            Some(Path::new("legacy.md")),
+            &[Platform::Wechat],
+            false,
+        )
+        .unwrap();
+        assert!(legacy.contains("Articles/published/legacy.md"), "{legacy}");
+        assert!(legacy.contains("已发布"), "{legacy}");
+    }
+
+    #[test]
+    fn publish_all_plan_skips_published_package_ready_manual_and_missing_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        record(
+            articles,
+            "demo",
+            Platform::Wechat,
+            Execution::Published,
+            Some("https://mp/1"),
+        );
+        record(
+            articles,
+            "demo",
+            Platform::Douyin,
+            Execution::PackageReady,
+            None,
+        );
+
+        let json = run_publish_all(articles, None, &publish_args("demo.md"), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schema"], "publish-all/v1");
+        assert_eq!(value["execute"], false);
+        let results = value["results"].as_array().unwrap();
+        let code = |platform: &str| {
+            results
+                .iter()
+                .find(|row| row["platform"] == platform)
+                .unwrap()["skipped"]["code"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(code("wechat"), "already_published");
+        assert_eq!(code("douyin"), "already_package_ready");
+        assert_eq!(code("xhs"), "missing_input");
+        assert_eq!(code("wechat-channels"), "missing_input");
+        assert_eq!(code("bili"), "missing_input");
+        assert_eq!(code("youtube"), "missing_input");
+        assert_eq!(code("kuaishou"), "manual_upload");
+
+        let mut with_xhs = publish_args("demo.md");
+        with_xhs.xhs_package = Some(PathBuf::from("pkg"));
+        let json = run_publish_all(articles, None, &with_xhs, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let xhs = value["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["platform"] == "xhs")
+            .unwrap();
+        assert_eq!(xhs["skipped"]["code"], "dry_run");
+        assert!(
+            xhs["skipped"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("--execute")
+        );
+    }
+
+    #[test]
+    fn mark_published_non_wechat_records_ledger_without_moving_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        let message = run_mark_published(
+            articles,
+            Path::new("demo.md"),
+            Some(Platform::Xhs),
+            Some("https://x/1"),
+        )
+        .unwrap();
+        assert_eq!(message, "demo: xhs 已标记为已发布");
+        let (ledger, warning) = Ledger::load(&ledger_path(articles));
+        assert!(warning.is_none());
+        let stored = ledger.get("demo", Platform::Xhs).unwrap();
+        assert_eq!(stored.execution, Execution::Published);
+        assert_eq!(stored.url.as_deref(), Some("https://x/1"));
+        assert!(!articles.join("Articles").join("published").exists());
+    }
+
+    #[test]
+    fn published_platform_gate_precedes_side_effects_for_syndicate_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        record(
+            articles,
+            "demo",
+            Platform::Xhs,
+            Execution::Published,
+            Some("https://x/1"),
+        );
+        record(
+            articles,
+            "demo",
+            Platform::Bili,
+            Execution::Published,
+            Some("https://b/1"),
+        );
+        record(
+            articles,
+            "demo",
+            Platform::Youtube,
+            Execution::Published,
+            None,
+        );
+
+        let err = publish_ledger_gate(articles, "demo", Platform::Xhs).unwrap_err();
+        match err {
+            AppError::BuildFailed { step, message } => {
+                assert_eq!(step, "publish-ledger");
+                assert!(message.contains("小红书"), "{message}");
+                assert!(message.contains("https://x/1"), "{message}");
+                assert!(
+                    message.contains("MOONPUB_PUBLISH_IGNORE_LEDGER"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected BuildFailed, got {other:?}"),
+        }
+
+        let argv: Vec<String> = [
+            "submit",
+            "--title",
+            "t",
+            "--file",
+            "video.mp4",
+            "--execute",
+            "--article",
+            "demo.md",
+        ]
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+        let bili = parse_bili_command(&argv).unwrap();
+        let err = run_bili_command(articles, &bili).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "publish-ledger",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        let argv: Vec<String> = ["upload", "clip.mp4", "--execute", "--article", "demo.md"]
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect();
+        let youtube = parse_youtube_command(&argv).unwrap();
+        let err = run_youtube_command(articles, &youtube).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "publish-ledger",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // PackageReady 不算已发布：同平台的闸门必须保持放行。
+        record(
+            articles,
+            "demo",
+            Platform::Douyin,
+            Execution::PackageReady,
+            None,
+        );
+        publish_ledger_gate(articles, "demo", Platform::Douyin).unwrap();
+    }
+}

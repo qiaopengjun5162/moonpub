@@ -660,6 +660,7 @@ fn build_failed_next_step(step: &str) -> &'static str {
         // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
         // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
         "xhs-publish" => "moonpub xhs-publish <package> --all",
+        "publish-ledger" => "moonpub publish-status",
         _ => "moonpub help <command>",
     }
 }
@@ -1078,7 +1079,13 @@ mod tests {
         assert_ne!(build.first_check(), auto.first_check());
         assert_ne!(build.example_next_step(), auto.example_next_step());
 
-        for step in ["photo-article", "xhs-package", "xhs-publish", "brand-new"] {
+        for step in [
+            "photo-article",
+            "xhs-package",
+            "xhs-publish",
+            "publish-ledger",
+            "brand-new",
+        ] {
             let error: anyhow::Error = AppError::BuildFailed {
                 step,
                 message: "boom".into(),
@@ -1110,6 +1117,7 @@ mod tests {
             next_of("xhs-publish"),
             "moonpub xhs-publish <package> --all"
         );
+        assert_eq!(next_of("publish-ledger"), "moonpub publish-status");
         assert_eq!(next_of("brand-new"), "moonpub help <command>");
     }
 

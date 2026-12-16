@@ -151,6 +151,7 @@ const UPLOAD_VALUE_FLAGS: &[&str] = &[
     "--privacy",
     "--via",
     "--kids",
+    "--article",
 ];
 const UPLOAD_BOOL_FLAGS: &[&str] = &["--execute"];
 
@@ -206,6 +207,7 @@ fn parse_upload(args: &[String]) -> Result<YoutubeCommand, AppError> {
         lane,
         made_for_kids: kids,
         execute,
+        article: tokens.value("--article").map(PathBuf::from),
     }))
 }
 
@@ -312,14 +314,23 @@ fn is_dry_run(risk: Risk, execute: bool) -> bool {
     risk.mutates() && !execute
 }
 
+#[cfg(test)]
 pub(crate) fn run_youtube(command: &YoutubeCommand) -> Result<String, AppError> {
+    run_youtube_capture(command).map(|(text, _)| text)
+}
+
+/// 与 `run_youtube` 相同，但同时带回真实执行产生的回执（dry-run / status / auth
+/// 没有回执，返回 `None`）。统一发布台据此把执行结果写进台账。
+pub(crate) fn run_youtube_capture(
+    command: &YoutubeCommand,
+) -> Result<(String, Option<PublishReceipt>), AppError> {
     // 风险等级只在入口取一次，往下传给每一段输出：`risk:` 行与 `--execute` 护栏必须来自
     // 同一个判据，否则「印着 mutating 的输出其实已经真发了」这种话才会成立。
     let risk = command.risk();
     match command {
-        YoutubeCommand::Status => run_status(risk),
-        YoutubeCommand::Auth => run_auth(risk),
-        YoutubeCommand::Upload(plan) => run_upload(plan, risk),
+        YoutubeCommand::Status => run_status(risk).map(|text| (text, None)),
+        YoutubeCommand::Auth => run_auth(risk).map(|text| (text, None)),
+        YoutubeCommand::Upload(plan) => run_upload_capture(plan, risk),
     }
 }
 
@@ -478,7 +489,15 @@ fn open_in_default_browser(url: &str) {
     }
 }
 
+#[cfg(test)]
 fn run_upload(plan: &VideoPlan, risk: Risk) -> Result<String, AppError> {
+    run_upload_capture(plan, risk).map(|(text, _)| text)
+}
+
+fn run_upload_capture(
+    plan: &VideoPlan,
+    risk: Risk,
+) -> Result<(String, Option<PublishReceipt>), AppError> {
     // 校验在车道选择与预演之前：预演报同样的错，才不会让人先传完再回头改标题。
     let checked = plan.check()?;
     let probe = auth::probe(&Environment::from_process());
@@ -491,7 +510,7 @@ fn run_upload(plan: &VideoPlan, risk: Risk) -> Result<String, AppError> {
     }
 
     if is_dry_run(risk, plan.execute) {
-        return Ok(render_preview(&checked, &chosen, risk));
+        return Ok((render_preview(&checked, &chosen, risk), None));
     }
 
     let (receipt, credential) = match chosen {
@@ -502,13 +521,8 @@ fn run_upload(plan: &VideoPlan, risk: Risk) -> Result<String, AppError> {
         Chosen::Browser => (run_browser_upload(&checked)?, None),
         Chosen::Refused(_) => unreachable!("上面已经拦掉了"),
     };
-    Ok(render_receipt(
-        &checked,
-        &chosen,
-        &receipt,
-        credential.as_deref(),
-        risk,
-    ))
+    let text = render_receipt(&checked, &chosen, &receipt, credential.as_deref(), risk);
+    Ok((text, Some(receipt)))
 }
 
 /// 两条车道共用的返回类型：一个中立回执，失败则是 `AppError`。
@@ -762,6 +776,7 @@ mod tests {
             lane,
             made_for_kids: None,
             execute,
+            article: None,
         }
     }
 

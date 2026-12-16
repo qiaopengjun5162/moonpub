@@ -402,7 +402,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "douyin-publish",
         group: Group::Publish,
-        usage: "douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish]",
+        usage: "douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--article <article.md>]",
         summary: "Fill a Douyin package into the creator form; --confirm-publish posts for real (account risk is yours)",
         notes: &[
             "Only accepts a douyin-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
@@ -414,12 +414,13 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Body hashtags are re-entered one by one and confirmed through the topic suggestion spans so they become real tags; image upload waits for the positive done marker and clicks the in-page retry link up to twice on failure, and an incomplete upload errors out before any publish click.",
             "The receipt NEVER claims Published: a button click or URL change is not platform proof. A title seen in the content manager is recorded as on-site detail only; verify in the creator centre yourself.",
             "Independent headed profile under ~/.config/moonpub/douyin-chrome-profile: scan-login once when prompted, never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
+            "--article <article.md> links the package to an article slug so --execute checks the unified publish ledger first and records the receipt afterwards.",
         ],
     },
     CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
-        usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
+        usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]",
         summary: "Publish a compliance-checked Xiaohongshu photo note (RISK: see notes)",
         notes: &[
             "Only accepts a xhs_package.py compliance package: compliance.json overall_passed=true and publish_action=none, plus each note's checks.json passed. Never publishes arbitrary paths.",
@@ -432,6 +433,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "A publish ledger (~/.config/moonpub/xhs-publish-ledger.json) blocks two kinds of repeats: the same note content (title+body+image sizes, code already_published) and the same source material repackaged with a new title or split (compliance.json source_fingerprint, code already_published_from_source). It also enforces a rolling 24h cap (default 2, MOONPUB_XHS_DAILY_CAP). When every note is blocked the command exits non-zero instead of reporting success. MOONPUB_XHS_IGNORE_LEDGER=1 bypasses it deliberately.",
             "--json returns a structured report with plans, receipts, skipped notes and the risk notice.",
             "Failures are labelled by which stage produced them: everything decided before the browser opens (package preflight, compliance gate, ledger fingerprint and ledger reject) reports as a local build failure — exit 65, `--json` code `build_failed`, and the message says no browser was involved — while only a failure inside the publish session is a browser automation error. Read the stage before debugging Chrome or the login.",
+            "--article <article.md> links the package to an article slug: with --execute the unified publish ledger blocks already-published articles before the browser opens, and every receipt is recorded for `moonpub publish-status`.",
         ],
     },
     CommandSpec {
@@ -478,7 +480,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "channels-publish",
         group: Group::Publish,
-        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--execute] [--headed] [--temporary-profile]",
+        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--execute] [--headed] [--temporary-profile] [--article <article.md>]",
         summary: "WeChat Channels: read-only probe, offline plan, or --execute auto-publish from a compliance package",
         notes: &[
             "STEP 1 --probe: scans the post/create page for real upload/title/description/cover/button selectors.",
@@ -487,6 +489,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "STEP 3 <package-dir> --execute: real auto-publish. First probes for calibration, then uploads/fills/clicks; refuses if key selectors are uncalibrated or login is missing.",
             "--execute is explicit opt-in and risks the whole WeChat account. Publish-button gate never picks draft/save labels; only an explicit success flag counts as published.",
             "Video accounts have no public write API; auto-publish breaches Terms 4.3. Real-user consent, own content only, low frequency, isolated profile. Use --headed to scan the QR yourself.",
+            "--article <article.md> links the package to an article slug: with --execute the unified publish ledger blocks already-published articles first and records the receipt afterwards.",
         ],
     },
     CommandSpec {
@@ -615,9 +618,40 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "mark-published",
         group: Group::Publish,
-        usage: "mark-published <article.md>",
-        summary: "Move a bundle to Articles/published",
-        notes: &[],
+        usage: "mark-published <article.md> [--platform <id>] [--url <url>]",
+        summary: "Record an article as published in the unified publish ledger",
+        notes: &[
+            "Default platform is wechat: keeps the historical behaviour (moves the ready bundle to Articles/published and writes status.jsonl).",
+            "Other platforms (xhs, wechat-channels, bili, youtube, douyin, kuaishou) only record a Published entry in the unified ledger; they never move bundle files.",
+            "The entry is what `moonpub publish-status` reports and what `moonpub publish-all` uses to block already-published articles. MOONPUB_PUBLISH_IGNORE_LEDGER=1 bypasses the block deliberately.",
+        ],
+    },
+    CommandSpec {
+        name: "publish-status",
+        group: Group::Publish,
+        usage: "publish-status [article.md] [--platforms wechat,xhs,...]",
+        summary: "Cross-platform publish matrix: what is already published and what is not",
+        notes: &[
+            "Read-only: reads the unified publish ledger (.moonpub/publish-ledger.json under the articles root) plus the workspace stages; opens no browser and sends no request.",
+            "States: already published, package ready (waiting for manual confirmation / verification), preview only, and not published with the next step for that platform.",
+            "An old workspace with Articles/published/<slug>.md but no ledger entry is inferred as wechat published and the line says it was inferred.",
+            "Without an article argument, lists every slug known from the ledger or the workspace. --platforms accepts comma-separated names: wechat, xhs, wechat-channels, bili, youtube, douyin, kuaishou.",
+            "--json returns a publish-status/v1 payload with the ledger path, selected platforms and one row per article.",
+        ],
+    },
+    CommandSpec {
+        name: "publish-all",
+        group: Group::Publish,
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        summary: "Unified cross-platform publish: skip what is already published, publish the rest",
+        notes: &[
+            "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
+            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/bili/youtube use their own gates and receipts. One platform failing does not stop the others; successes stay recorded.",
+            "Already-published platforms are skipped before any side effect. Package-ready (draft pushed / form filled / pending verification) is also skipped to avoid duplicate side effects; close it with `moonpub mark-published <article.md> --platform <id> --url <url>`.",
+            "kuaishou has no automated publish: publish-all only reminds you to upload the compliance package manually and record it with mark-published.",
+            "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
+            "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
+        ],
     },
     CommandSpec {
         name: "export",
@@ -692,8 +726,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "bili subtitle prints the script and nothing else: no risk line and no diagnostics on stdout, so it can be redirected straight into a file",
             "bili whoami — shows a redacted cookie summary, where the credential came from, and whether the session is logged in",
             "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs a session (bili login) or BILI_COOKIE",
-            "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] — DRY RUN by default; --execute really uploads and submits",
-            "bili images --text <text> --image <file> [--image <file> ...] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
+            "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] — DRY RUN by default; --execute really uploads and submits; with --article the unified publish ledger blocks already-published articles and records the package-ready result",
+            "bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
             "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
         ],
@@ -706,7 +740,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[
             "youtube status — prints which OAuth pieces are present and which lane --via auto would pick; it makes no network request at all and never prints a credential value",
             "youtube auth — opens the Google consent page against a localhost callback and saves the refresh token to ~/.config/moonpub/youtube-oauth.json (mode 600); it needs YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET first, so a missing client pair points at Cloud Console instead of at this command",
-            "youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] — DRY RUN by default; --execute really uploads",
+            "youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--article <article.md>] — DRY RUN by default; --execute really uploads; with --article the unified publish ledger blocks already-published articles and records the receipt",
             "Lane choice: with all three OAuth pieces present the upload goes through the official YouTube Data API v3 (videos.insert resumable upload, then a videos.list readback of status.uploadStatus); without them it falls back to the Studio upload page on a dedicated Chrome profile (~/.config/moonpub/youtube-chrome-profile, separate from the WeChat, Xiaohongshu and bilibili profiles).",
             "--via api refuses instead of falling back, and --via browser never uses the API even when credentials exist: the two lanes have different risk shapes, so switching one into the other silently is not an option.",
             "--privacy defaults to private: a mistyped flag must not put a video on a public channel page. --title omitted falls back to the file stem, and the preview prints the title it settled on.",
@@ -1214,12 +1248,13 @@ mod tests {
         // (2026-12-14) to 87, `channels-publish` (2026-12-14) to 88,
         // `douyin-package` (2026-12-14) to 89, `douyin-publish`
         // (2026-12-14) to 90, `wechat-image` (2026-12-14) to 91, and
-        // `youtube` (2026-12-14) to 92 —
-        // eleven lines past a strict 80-row terminal. This guard catches
+        // `youtube` (2026-12-14) to 92,
+        // `publish-status` / `publish-all` (2026-12-16) to 94 —
+        // thirteen lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 92, "overview grew to {lines} lines");
+        assert!(lines <= 94, "overview grew to {lines} lines");
     }
 
     #[test]

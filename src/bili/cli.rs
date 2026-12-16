@@ -341,6 +341,7 @@ const SUBMIT_VALUE_FLAGS: &[&str] = &[
     "--tag",
     "--cover",
     "--copyright",
+    "--article",
 ];
 
 fn parse_submit(args: &[String]) -> Result<BiliCommand, AppError> {
@@ -371,6 +372,7 @@ fn parse_submit(args: &[String]) -> Result<BiliCommand, AppError> {
         copyright,
         cover: tokens.value("--cover").map(PathBuf::from),
         execute: tokens.switches.contains(&"--execute"),
+        article: tokens.value("--article").map(PathBuf::from),
     }))
 }
 
@@ -378,7 +380,7 @@ fn parse_submit(args: &[String]) -> Result<BiliCommand, AppError> {
 /// 全是单词（见 `radar`），`help::tests::usage_variants_that_punt_details_are_all_in_notes`
 /// 按非字母数字分词去 notes 里找变体，带连字符的名字会被切成两个词。
 /// 命名跟随惯例，不去改那道守卫。
-const POST_IMAGES_VALUE_FLAGS: &[&str] = &["--text", "--image"];
+const POST_IMAGES_VALUE_FLAGS: &[&str] = &["--text", "--image", "--article"];
 const POST_IMAGES_REPEATABLE: &[&str] = &["--image"];
 
 fn parse_post_images(args: &[String]) -> Result<BiliCommand, AppError> {
@@ -404,6 +406,7 @@ fn parse_post_images(args: &[String]) -> Result<BiliCommand, AppError> {
         text: tokens.require("--text")?,
         images,
         execute: tokens.switches.contains(&"--execute"),
+        article: tokens.value("--article").map(PathBuf::from),
     }))
 }
 

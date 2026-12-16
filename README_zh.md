@@ -723,8 +723,8 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验），不登录不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标注来源的文案守卫；全程离线，由人在 creator.douyin.com 发布 |
-| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/封面/音乐/热点/合集/话题标签但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`） |
-| `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`） |
+| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/封面/音乐/热点/合集/话题标签但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 
 ### 发布与微信后台
@@ -734,7 +734,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
-| `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按钮安全闸） |
+| `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |
@@ -748,7 +748,9 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub list-drafts` | 列出所有微信草稿 |
 | `moonpub delete-draft` | 按 media_id 删除草稿 |
 | `moonpub mark-ready` | 移动文章包到 Articles/ready |
-| `moonpub mark-published` | 移动文章包到 Articles/published |
+| `moonpub mark-published` | 在指定平台把文章标记为已发布（默认 `wechat`，同时把文章包移动到 Articles/published）并写入统一发布台账 |
+| `moonpub publish-status` | 跨平台发布矩阵（全部文章或单篇）：哪些已发布、包就绪、仅预演、未发布；台账为空时公众号回退读 Articles/published（`--json` 输出 publish-status/v1） |
+| `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目，其余只出计划或 `--execute` 真发，输出各平台结果与台账状态（`--json` 输出 publish-all/v1） |
 | `moonpub export` | 通用导出入口 |
 | `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演） |
 

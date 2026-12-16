@@ -783,8 +783,8 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub channels-image-post` | Build an offline WeChat Channels image-post package from `cards --png` output or an image dir (count/aspect/GIF + copy red-line checks); never logs in, uploads or publishes |
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + third-party-labelled copy guards; fully offline, human publishes on creator.douyin.com |
-| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, cover, music, hot topic, collection, topic tags) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`) |
-| `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`) |
+| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, cover, music, hot topic, collection, topic tags) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 
 ### Publish & WeChat backend
@@ -794,7 +794,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub login` | One-time WeChat backend login by QR scan |
 | `moonpub wechat-health` | Check whether the saved browser session is reusable |
 | `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
-| `moonpub channels-publish` | Channels: `--probe` read-only DOM probe; `<package-dir>` offline plan; `<package-dir> --execute` opt-in auto-publish (calibration gate + publish-button safety) |
+| `moonpub channels-publish` | Channels: `--probe` read-only DOM probe; `<package-dir>` offline plan; `<package-dir> --execute` opt-in auto-publish (calibration gate + publish-button safety). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
 | `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default |
@@ -808,7 +808,9 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub list-drafts` | List all drafts with media_id and title |
 | `moonpub delete-draft` | Delete a draft by media_id |
 | `moonpub mark-ready` | Move a bundle to Articles/ready |
-| `moonpub mark-published` | Move a bundle to Articles/published |
+| `moonpub mark-published` | Mark an article as published on a platform (default `wechat`, which also moves the bundle to Articles/published) and record it in the unified publish ledger |
+| `moonpub publish-status` | Cross-platform publish matrix for every article or one article: what is published, package-ready, previewed, or not published yet; WeChat falls back to Articles/published when the ledger is empty (`--json` for publish-status/v1) |
+| `moonpub publish-all` | Unified publish across platforms: skips already-published and package-ready entries, plans or runs (`--execute`) the rest, and reports per-platform results and ledger states (`--json` for publish-all/v1) |
 | `moonpub export` | Generic export entrypoint |
 | `moonpub youtube` | Publish a video to YouTube: the official Data API v3 when the OAuth credentials exist, the Studio upload page on a dedicated Chrome profile otherwise (DRY RUN by default) |
 

@@ -75,6 +75,8 @@ pub struct PostImagesPlan {
     pub(crate) images: Vec<PathBuf>,
     /// 只有它为真时才真的发请求。
     pub(crate) execute: bool,
+    /// `--article <article.md>`：关联文章 slug，供统一台账拦截与入账。
+    pub(crate) article: Option<PathBuf>,
 }
 
 /// 提交前必须成立的事。
@@ -462,6 +464,7 @@ mod tests {
             text: text.to_owned(),
             images: images.iter().map(PathBuf::from).collect(),
             execute: false,
+            article: None,
         }
     }
 
