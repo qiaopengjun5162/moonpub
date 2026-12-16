@@ -176,7 +176,8 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
    ```
 
    预期 `draft=false`、`pre=false`、`n=11`（5 平台 × 二进制 + `.sha256`，外加 Obsidian 插件 zip）。`macos-15-intel` 是 x86 runner，排队经常比其他平台晚 5–10 分钟才起步，期间 `gh api .../actions/jobs/<id>/logs` 返回 404 是正常的（job 还没落盘），不要误判卡死。
-6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。
+
+6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。从 2026-12-17 起这一步有机检兜底——`.github/workflows/release-asset-smoke.yml` 在 `release: published` 后自己下载已发布资产，跑 `./scripts/release-smoke.sh --tag vX.Y.Z --assets-dir DIR --version-file FILE` 对账（名单 / `.sha256` / `--version` 三件事）。它跑的是**发布后取回的文件**，不是 `release.yml` 那次构建的 `$RUNNER_TEMP` 打包件，两者不是同一个对象。
 
 ### 发版完成的三条判据（缺一条就是没发完）
 
@@ -207,7 +208,7 @@ gh release view vX.Y.Z --json isDraft,assets \
 2. 逐个下载（**带认证头**，裸 `curl` API 会 401；每个单独一条命令，连着下容易被 SIGTERM）：
    `TOKEN=$(gh auth token); curl -sSL -H "Authorization: Bearer $TOKEN" -o <name>.zip "https://api.github.com/repos/<owner>/<repo>/actions/artifacts/<id>/zip"`
 3. `unzip -t` 逐个验完整（v0.4.23 有一次下到一半只有 1.1M，ID 对得上大小对不上），再 `unzip -q -o '*.zip' -d dist`，应得到 11 个文件。
-4. 用 `shasum -a 256` 对 `.sha256` 自检（Windows 那个可能只是大小写差异，转成小写再比）。
+4. 用 `shasum -a 256` 对 `.sha256` 自检。**Windows 那个 `shasum -a 256 -c` 会直接失败**，不只是“大小写差异”：它是 `Out-File -Encoding ASCII` 写的，内容是**大写 hex + CRLF**，末尾那个 `\r` 会被算进文件名（2026-12-17 对 v0.4.56 实测，报错是 `: No such file or directory64.zip`）。手工比对时必须自己取字段（`awk '{print tolower($1)}'`），或者直接把整个目录交给 `./scripts/release-smoke.sh`——它认这两种形状。
 5. 在仓库目录上传（用 `-R` 和绝对路径，否则 gh 报 not a git repository）：
    `gh release upload vX.Y.Z -R <owner>/<repo> dist/* --clobber`
 6. 再按下面第 6 步做发布后 smoke——手动补的资产同样要验 sha256、用发布二进制跑真实渲染。
@@ -262,6 +263,8 @@ gh release view vX.Y.Z --json isDraft,assets \
 
 **每次发版都要做（不要只信 CI success）**：
 
+先看机检有没有报绿：`gh run list --workflow release-asset-smoke.yml --limit 3`，**并且核它真的产出过 job**（`gh run view <id> --json jobs` 非空）。一条 0 个 job 的失败 run 说明的是 workflow 文件本身被判无效（2026-12-17 撞过：`run:` 块的注释里写了空插值），跟资产好坏无关 —— 「没有红叉」和「跑过了」是两件事，`gh pr checks` 出现那五个 job 才算 CI 真的在跑。它也不覆盖你本机平台的实际运行，所以下面两步仍然要做。
+
 ```bash
 # 1. 下载本机平台的资产，与 .sha256 逐字节比对
 TAG=<本版 tag>            # 只有这一步需要填具体版本；安装链接本身仍写 releases/latest
@@ -310,6 +313,7 @@ CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个
 - [x] 2026-12-13 用 v0.4.51 的 release 资产做 smoke：`gh release download v0.4.51 -p 'moonpub-macos-arm64.tar.gz*' --clobber` 按资产原名保存后 `shasum -a 256 -c` 得 `OK`，`moonpub --version` → `moonpub 0.4.51`，隔离目录里 `init ./moonpub.toml --yes` → `new` → `render` → `cover` → `check --json` 全部退出码 0 且 `publishable: true`。`cover` 打了「封面配色偏黄：没有指定风格，用的是默认 `editorial`」——这是用户未选风格时的预期提示，不是错误。
 - [x] 2026-12-13 发版后 release-please 立刻重开 #353（`chore(main): release 0.4.52`，08:36:03Z）：GitHub 侧 `mergeable=MERGEABLE`、`gh pr checks` 只给 `no checks reported`（run `49087947163` 被扣在 `action_required`），而 `./scripts/release-pr-check.sh --pr 353` 在「只改版本元数据 ✓」和「FRESH: 1747 测试 / 82.12%」之后 exit 4：`refs/tags/v0.4.51 之后 main 上只有 release-please 自己的提交——这个版本没有新东西`。这是内容闸第一次在真实 PR 上拦住「形式上可合、净新增 0」的发版。同一轮里它自己转绿了：09:02 `feat(radar)` velocity（#351）经 `3de37c7` 落进 main，release-please 把 head 从 `db4d47e` 换成 `652923a`，重跑同一条命令得 `content: 3 个新提交，段内无重列 ✓`——没动一行 CHANGELOG。这两次输出就是「自愈只能靠 user-facing 提交」的正/反两个样本。
 - [x] 2026-12-13 隔离 smoke 同时验证了两条纪律：带 `--articles . --config ./moonpub.toml` 的 `radar scrape` 把样本写进隔离目录的 `.moonpub/trends.jsonl`、不碰仓库根（主工作区文件 mtime 逐个复查未变）；但任何追 status 的命令都会在仓库根留下 `.moonpub/status.jsonl.lock`（0 字节 flock 文件），它当时既没被跟踪也没被忽略，`git status` 因此变脏，本轮补进 `.gitignore`；`status.jsonl` 本体仍是跟踪着的运行日志，删除跟踪需要和并行会话协调，另开一次操作。
+- [x] 2026-12-17 拿已发布的 v0.4.56 资产当数据跑通新建的对账器（此时 `release-asset-smoke.yml` 还不可能跑过，所以只能本地取证）：`gh release download v0.4.56` 拿到 11 个资产后，`./scripts/release-smoke.sh --tag v0.4.56 --assets-dir DIR` 退出码 0（11 个资产齐全且 sha256 一致）；`--list-assets` 的输出与 `gh release view v0.4.56 --json assets` 的资产名逐行 `diff` 干净。五类坏形态逐条精准变红：假 tag（2 条，都是插件包名）、篡改资产（1 条，带两侧 hash）、删插件包（2 条）、空目录（11 条「缺资产」，即 v0.4.14 的形状）、`--version` 输出与 tag 不符（1 条，带实际输出）。同一个发布二进制在本地隔离目录跑完 `--version` → `--help` → `init` → `new` → `render` → `check` 均 rc 0，证明 workflow 里那步不是凭空写的。**边界**：以上是本地对历史资产的取证，不证明新 workflow 本身能在 GitHub 上跑起来（首次 `release: published` 点火尚未发生）；不得据此宣称「已发布资产检已在 CI 验证」，那要等下一次真实发版的 run 记录。
 
 备注：当前开发机是 Apple Silicon。v0.4.0 macOS 资产只有 `macos-amd64`，已验证可下载、sha256 通过、`--help` 可运行，但 `--version` 不存在，且非交互 `init` 写入 `/path/to/ObsidianMain` 导致本地首跑失败；v0.4.1 已重新触发 release workflow 并成功产出 macOS ARM64/AMD64、Linux ARM64/AMD64、Windows AMD64 资产。macOS ARM64 资产已完成本地 smoke test，Windows 侧同时有源码构建 PR smoke 和打包 zip release smoke——这组证据是 **v0.4.1 当时**的对外主推依据，当前版本以 GitHub `releases/latest` 为准。
 

@@ -1,0 +1,136 @@
+name: release-asset-smoke
+
+# 已发布 release 资产的事后对账 —— 补的是「CI 全绿但用户拿不到东西」这个洞。
+#
+# 为什么需要第二条流水线：`release.yml` 里那两步 smoke 跑的是**本次构建出来的打包件**
+# （`$RUNNER_TEMP/moonpub-release-archive-smoke` 里那份），而用户从
+# `releases/latest/download/...` 拿回的是**已经上传到 GitHub 的资产**。两者可以很不同：
+#   - 上传截断（tar 能解，跑起来是坏二进制）；
+#   - `latest` 指向 0 资产的 draft —— v0.4.14 / v0.4.23 都撞过，那时 CI 是全绿的；
+#   - `.sha256` 与文件对不上（发布后又补传过一次二进制）；
+#   - tag 与二进制里的 `--version` 不同步（打了 tag 忘了改 `Cargo.toml`）。
+# `docs/RELEASE_CHECKLIST.md` 的「发布后回归」一直写着「下载资产跑一次真实 smoke，不要
+# 只信 CI success」，但这条人工约定从来没有机检 —— 本轮就是把它变成一条 job。
+#
+# 与 `release.yml` 同样的点火限制：release-please 用默认 GITHUB_TOKEN 建 release，而
+# GitHub 规定「GITHUB_TOKEN 产生的事件不触发其它 workflow」，所以 `release: published`
+# 只是聊胜于无的兜底；可靠入口是人手动跑
+#   gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z
+# （不填 tag = 用 latest）。这也是发版流程里「资产上传完 → 跑一次对账」那一步的真实形状。
+#
+# 判定全在 `src/bin/release-smoke.rs`，本 workflow 只负责下载与串步骤：下载这件事
+# 需要网络和凭据，没法进 `just check`；而「尺本身会不会红」那部分完全离线，所以它
+# 同时挂在 Justfile 的 check 链里（gates.toml 登记 coverage=selftest 的前提就是两边都
+# 有真实调用点，缺任一侧 check-gates 会红）。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要核对的 release tag（留空 = latest）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 两行都是门禁：先用合成目录证明这把尺对「少资产 / 校验和不符 / 名字带错 tag」
+      # 确实会红，再拿它量真实 release。删掉这一行，登记表里的 coverage=selftest 就是
+      # 空头承诺 —— 这正是 2026-12-16 那轮修掉的形状。
+      - name: Prove the ruler goes red
+        run: ./scripts/release-smoke.sh --selftest
+
+      - name: Resolve the tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${RELEASE_TAG:-}}"
+          if [ -z "${tag}" ]; then
+            tag="$(gh release view --json tagName -q .tagName)"
+          fi
+          # tag 是从事件输入 / API 拼进后续 shell 的，先按发版口径硬校验形状：
+          # 既挡住手滑填错，也让任何想把 shell 片段塞进这个字段的做法当场失败（锁死
+          # 到 ^v[0-9]+\.[0-9]+\.[0-9]+$，不是“以 v 数字开头”那种前缀匹配）。
+          if ! printf '%s' "${tag}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "tag 形状不对：${tag}（要 vX.Y.Z）" >&2
+            exit 1
+          fi
+          # 写进 GITHUB_ENV 而不是在后面的 run 里插值 workflow 表达式：workflow 的 shell
+          # 片段只读环境变量，事件数据永远不直接拼进命令行。（这里刻意不写那对花括号：
+          # 注释也是 run 脚本的正文，空的插值花括号会让 GitHub 判整个文件无效。）
+          echo "RELEASE_TAG_RESOLVED=${tag}" >> "$GITHUB_ENV"
+          echo "核对 release：${tag}"
+          ./scripts/release-smoke.sh --tag "${tag}" --list-assets
+
+      - name: Download the published assets
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG_RESOLVED}"
+          mkdir -p "$RUNNER_TEMP/assets"
+          # 0 资产是这里最要命的历史形状，所以不把 `gh` 的失败当成结论：下载那侧无论
+          # 怎么退，都把（可能为空的）目录交给对账器，由它逐条打印「缺资产 X」。日志里
+          # 需要看到的是「少了哪五个文件」，不是 gh 的一句 no assets found。
+          gh release download "${tag}" --pattern '*' --dir "$RUNNER_TEMP/assets" \
+            || echo "::warning::gh release download 非 0 退出，继续让对账器逐条报缺失"
+          ls -la "$RUNNER_TEMP/assets"
+
+      - name: Run the published binary
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/assets/moonpub-linux-amd64.tar.gz"
+          if [ ! -f "${archive}" ]; then
+            echo "linux-amd64 资产不在，版本串核对跳过（下一步会逐条报缺资产）"
+            exit 0
+          fi
+          extract_dir="$RUNNER_TEMP/published"
+          smoke_dir="$RUNNER_TEMP/published-smoke"
+          rm -rf "${extract_dir}" "${smoke_dir}"
+          mkdir -p "${extract_dir}" "${smoke_dir}"
+          tar xzf "${archive}" -C "${extract_dir}"
+          moonpub="${extract_dir}/moonpub"
+          # 版本串写进文件，交给对账器与 tag 比 —— 这一步证明的是「上传成功且能跑」，
+          # 光看文件存在证明不了。`--version` 之外顺手跑一遍首次使用链路，与
+          # release.yml 的打包件 smoke 同形（本地没有凭据，任何要输入的命令都断 stdin）。
+          "${moonpub}" --version | tee "$RUNNER_TEMP/version.txt"
+          "${moonpub}" --help >/dev/null
+          (
+            cd "${smoke_dir}"
+            "${moonpub}" init moonpub.toml </dev/null
+            "${moonpub}" new "asset-smoke" </dev/null
+            "${moonpub}" render "Articles/drafts/asset-smoke.md"
+            "${moonpub}" check "Articles/drafts/asset-smoke.md"
+          )
+
+      - name: Reconcile inventory, checksums and version
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG_RESOLVED}"
+          args=(--tag "${tag}" --assets-dir "$RUNNER_TEMP/assets")
+          if [ -f "$RUNNER_TEMP/version.txt" ]; then
+            args+=(--version-file "$RUNNER_TEMP/version.txt")
+          fi
+          ./scripts/release-smoke.sh "${args[@]}" | tee "$RUNNER_TEMP/reconcile.txt"
+          {
+            echo "## 已发布资产对账（${tag}）"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/reconcile.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
