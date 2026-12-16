@@ -62,6 +62,20 @@
 
 **边界：** ① 新规则证明「有一行非注释调用」，不证明「那次调用真的会红」——后者仍靠各门禁自测场景自己的有效性（变异测试与可视自测兜）。② 审计者自己的 `./scripts/check-gates.sh --selftest` 调用点没人对账（**2026-12-17 已闭合**：同日新条目《审计者自己的调用点没人对账》把它接进了 nextest，判据是不复用的副本，登记于 `invariants.toml` id=76；当时本节说的「只有人工评审会发现」已是历史事实）；它仍然故意不在 `gates.toml` 里（挂进表就得给自己登记「怎么证明会红」，无限递归）。③ `scripts/landed-check.sh` 与 `scripts/release-pr-check.sh` 同样支持 `--selftest`，但既不在表内也不被任何 runner 调用（人工工具），不在这次对账范围。④ 接线只到 CI `test` job 与 `just fast` / `just check`；`just fast` 因此多花约 4 秒（0.89 + 1.76 + 1.19 实测），这是有意的代价。
 
+### 旧二进制打一场已经修好的仗：排障第一步要比版本，别先改代理和 cookie
+
+**现象：** 2026-12-16 把一篇读书文章同步发五平台，小红书连发多次都失败：`publish-all --execute` 报 `打开发布页 Request timed out`，`xhs-publish --probe` 报「登录态不可用：请 --headed 扫码」。我按报错的字面意思排查：换本机代理 7890（curl 测发布页 HTTP 200/0.16s）、查 `xhs-session.json` 里 `acw_tc` cookie 过期时间、准备给 Chrome 加 `--proxy-server` 注入参数——全都没打到点子上，白折腾三轮。
+
+**根因：** 本机 `target/release/moonpub` 是 **v0.4.45**，而 `origin/main` 已是 **v0.4.55**，中间隔了 8 个版本。v0.4.55 的 `src/xhs.rs` 早有整套 SPA 导航容错（`goto_creator` 加 `NAV_BUDGET_SECS` 超时、忽略 `load` 事件不来的结局、登录恢复预算 8s→53.6s），v0.4.45 一个都没有。我拿旧二进制反复试，等于在修复已经合入的代码上下功夫；报错文案（「登录态不可用」「Request timed out」）是旧版的行为，新版根本不会那样报。第一版判定「Chrome 没传代理参数」也是错的——那只会让排障方向更偏。
+
+**修复：** 三条同时落地。① 排障第一步固定为版本比对：`moonpub --version` vs `Cargo.toml version` vs `git rev-parse origin/main`；落后就用隔离 worktree 重编（`git worktree add /tmp/<name> origin/main && cargo build --release`），主工作区的并发 WIP 一字不碰。② 换 v0.4.55 后确认它报的是新的、更准确的问题——「源内容在打包之后变过」（包只对打包那刻的源成立，返工改了 frontmatter 就得重打）与「copy-file 传结构化文案稿导致章节标题进正文、标签重复」，逐个按程序提示修正。③ 发布路径本身还有一处新版未覆盖的真实缺口：`publish_one` 与 probe 的 `page.goto(XHS_PUBLISH).map_err` 仍是裸 goto，`load` 不来就早退——抽 `goto_publish`（照 `goto_creator` 的 SPA 容错模式，加超时、忽略结局，就绪交给调用方 `wait_css(upload)` 判定），两处调用点替换，加源码守卫测试钉住。
+
+**防复发：** ①**先看版本再看报错**：工具报的错属于它那一版，新版可能已消失；任何"这个错误该怎么绕"的思考之前，先确认手上二进制是不是最新。②**隔离 worktree 是默认动作**：主工作区有并发会话 WIP（本轮 34 处）时，编译、改代码、补文档全在 worktree 做，不混进别人的改动。③**报错的 `first_check` 字段要先读**：v0.4.55 的结构化错误明确告诉排障起点（「本地构建失败发生在开浏览器之前，查 Chrome 不会得到结果」），照它走能省掉无效代理排查。④**换工具版本后重跑全流程**：包/指纹/文案格式都可能因版本升级而变，别拿旧产物喂新版。⑤**SPA 导航容错要覆盖所有导航点**：`goto_creator` 修了不代表 `goto_publish` 也修了；守卫测试必须钉住每个调用点。
+
+**证据：** 2026-12-16 实测：本机 v0.4.45 三次失败（publish-all 2 次 `Request timed out`、headed xhs-publish 1 次同错），本机代理 7890 下 curl 发布页 HTTP 200、google 302；比对确认 v0.4.45 无 SPA 容错、v0.4.55 有（680-720 行）；隔离 worktree 编 v0.4.55（commit eaa76cd）后，错误序列变为「源指纹过期 exit 65」→ 重打包 → 「copy-file 正文混入章节标记」→ 纯正文重打 → 「登录态恢复成功 + 发布页仍超时」。定位到 v0.4.55 未覆盖的发布页裸 goto 并修复，`publish_page_navigation_uses_spa_tolerant_goto` 单测通过（中间两次因自匹配陷阱失败并改为不含自引用文本的判据），`cargo fmt --check` 干净。**诚实边界**：修复后的真实发布尚未跑通（发布页 SPA 仍可能因其他原因卡住），本条记的是「版本误诊」这一已确认根因和已验证的代码修复，不宣称小红书已发布成功；没有跑全量测试/mutants/门禁；改动在隔离 worktree、未提交未 push。
+
+**可迁移的部分：** 报错是工具那一版的世界观。一句「Request timed out」在 v0.4.45 是 SPA 导航误判、在别的版本可能是真断网，分辨它们的成本只是三条版本命令——这个成本远低于照着旧报错改三轮代理。版本比对应该排在任何排障手册的第一步。
+
 ### 快手图文真机五连坑：tab 文案、隐藏 input、相对路径、带空格的按钮、无弹窗
 
 **现象：** 2026-12-16 用真实快手创作者账号跑 `moonpub kuaishou-publish <pkg> --execute`，进度一个接一个卡住：① 提示图文 tab 未命中，页面还停在「上传视频」；② 对页面隐藏的 `input[type=file]` 直接调 `DOM.setFileInputFiles`，CDP 返回成功但 `input.files.length=0`，等 120s 判上传超时；③ 改成拦截 file chooser 后 `change` 事件确实收到 2 个文件，页面却弹「文件读取失败 / 保存信息失败」，注入的 `FileReader` 读到 `file:01.jpg:0:image/jpeg` 并抛 `NotReadableError`，网络里 `.../upload/single/finish` 返回 `result:10001 图片上传失败`；④ 填完描述加 `--confirm-publish` 报「找不到可点的发布按钮（layout-changed）」；⑤ 换同一包重跑时 `cp-upload.kuaishouzt.com/api/upload/resume` 回 `existed:true` 后 `finish` 同样 10001。
