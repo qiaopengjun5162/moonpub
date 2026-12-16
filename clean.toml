@@ -183,11 +183,6 @@ params = 7
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
-fn = "src/xhs.rs::parse_note_md"
-nesting = 5
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
-
-[[debt]]
 fn = "src/xhs.rs::plan_package"
 lines = 108
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
