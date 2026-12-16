@@ -7,7 +7,7 @@ max_params = 6
 min_functions = 1500
 scan = ["src"]
 
-# 历史债清单（36 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 历史债清单（35 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
 # 实测不等于账面就会红，所以这张表只会随重构往下减。
 # 新增一笔必须改写 why，说明为什么允许它存在。
 
@@ -105,11 +105,6 @@ why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`
 fn = "src/douyin_package.rs::build_package"
 lines = 143
 why = "随 #401 抖音图文包落地登记：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 禁词/日期硬门 → 转码剥 EXIF/GPS 并算 SHA-256 → 写 caption/checks/manifest/README」的一次顺序流程，与 kuaishou_package::build_package 同形态，前一步产物直接喂下一步，拆开要引入中间结构体。本轮登记进棘轮让它可见，不重构刚落地的模块"
-
-[[debt]]
-fn = "src/main.rs::load_dotenv"
-nesting = 5
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/markdown/blocks.rs::render_fence_block"
