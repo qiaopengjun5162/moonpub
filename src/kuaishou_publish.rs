@@ -7,9 +7,10 @@
 //!
 //! ## 诚实边界（先读这段再看代码）
 //!
-//! - **选择器来自第三方开源实现，本仓库尚无真机校准**：主要参考
+//! - **选择器来自第三方开源实现 + 2026-12-16 真机校准（图文链路）**：主要参考
 //!   `dreammis/social-auto-upload` 的 `uploader/ks_uploader/main.py` 与
-//!   `huiguyy/kuaishou-fill`。快手页面改版以现场为准；首次使用先跑 `--probe`
+//!   `huiguyy/kuaishou-fill`。图文上传 / 填描述 / 点发布 / 管理页核验已用真实账号
+//!   跑通（视频链路尚未真机校准）。快手页面改版以现场为准；首次使用先跑 `--probe`
 //!   只读诊断，页面改版后改本文件的集中常量，不要到处改散落的字符串。
 //! - **默认 `--execute` 不点发布**：`--execute` 打开浏览器、上传素材、填描述，
 //!   停在发布前；要真点发布必须再给 `--confirm-publish`（先硬闸按钮文案，再等人完成
@@ -33,6 +34,9 @@ use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::page::{
+    EnableParams as PageEnableParams, EventFileChooserOpened, SetInterceptFileChooserDialogParams,
+};
 use chromiumoxide::layout::Point;
 use futures::StreamExt;
 use serde::Serialize;
@@ -49,7 +53,8 @@ pub const KUAISHOU_MANAGE_URL: &str =
     "https://cp.kuaishou.com/article/manage/video?status=2&from=publish";
 
 /// 图文入口的 tab 文案（快手默认停在视频发布页，图文需先切 tab）。
-pub const IMAGE_TAB_LABELS: &[&str] = &["图文"];
+/// 2026-12-16 真机：tab 实际文案是「上传图文」（精确匹配「图文」命不中）。
+pub const IMAGE_TAB_LABELS: &[&str] = &["上传图文", "图文"];
 
 /// 上传 input 候选选择器（AntD 上传控件常见形态：外层按钮 + 隐藏 file input）。
 /// 第三方实现里图文重试直接对 `div.progress-div [class^="upload-btn-input"]` 设文件，
@@ -393,7 +398,8 @@ pub fn layout_selfcheck(dom: &str) -> Result<(), String> {
 /// 判定页面上的按钮文案是不是「发布」而不是草稿/定时发布。
 /// 这是防误发的硬闸：草稿类或定时类文案命中一律返回 false；发布词要求精确相等。
 pub fn is_publish_button(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let lower = compact.to_lowercase();
     if DRAFT_BUTTON_TEXTS
         .iter()
         .any(|d| lower.contains(&d.to_lowercase()))
@@ -687,9 +693,11 @@ fn should_retry_upload(failed: bool, retried: u32) -> bool {
 /// 素材上传并等完成：检测到失败就重设 files 重试（最多 2 次），最多等 120s。
 /// 成功态以「无失败/无进行中 + 预览或完成标记」为准。
 async fn upload_with_retry(page: &Page, files: &[PathBuf], kind: &str) -> bool {
-    if upload_files(page, files, kind).await.is_err() {
+    if let Err(e) = upload_files(page, files, kind).await {
+        println!("  · 上传设置失败：{e}");
         return false;
     }
+    cdp::sleep_ms(2_000).await;
     let mut retried = 0u32;
     for _ in 0..120 {
         cdp::sleep_ms(1_000).await;
@@ -765,8 +773,114 @@ fn mark_upload_input_js(selectors: &[&str], kind: &str) -> String {
     )
 }
 
-/// 上传素材：JS 标记 input → CDP DOM.setFileInputFiles（与抖音/小红书同构）。
+/// 把素材文件路径转成 CDP 可用的绝对路径：Chrome 进程的 cwd 与 CLI 不同，
+/// 传相对路径（如 `pkg/assets/01.jpg`）会让 File 对象 size=0、FileReader 报
+/// NotReadableError（真机 2026-12-16 实测）。canonicalize 失败时原样保留。
+fn upload_path_strings(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|p| {
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.clone())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// 上传素材：优先走真实用户路径——开启 fileChooser 拦截 → CDP 可信点击「上传图片 / 上传视频」
+/// 按钮 → 用 `Page.fileChooserOpened` 的 backendNodeId 调 `DOM.setFileInputFiles`。
+/// 真机 2026-12-16：页面上的隐藏 input 在未点击按钮前直接设 files 不触发上传
+/// （`files` 立刻回到 0、页面无任何变化）；参考实现同样走 file chooser 流程。
+/// file chooser 拿不到时回退到「JS 标记 input → DOM.setFileInputFiles」。
 async fn upload_files(page: &Page, files: &[PathBuf], kind: &str) -> Result<(), String> {
+    let paths = upload_path_strings(files);
+    if let Some(backend_node_id) = open_file_chooser(page, kind).await {
+        let params = SetFileInputFilesParams::builder()
+            .files(paths.clone())
+            .backend_node_id(backend_node_id)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let res = tokio::time::timeout(
+            Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+            page.execute(params),
+        )
+        .await;
+        let _ = page
+            .execute(SetInterceptFileChooserDialogParams::new(false))
+            .await;
+        match res {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(e)) => return Err(format!("上传素材（file chooser）: {e}")),
+            Err(_) => return Err("上传素材（file chooser）超时；未填、未发布".to_owned()),
+        }
+    }
+    let _ = page
+        .execute(SetInterceptFileChooserDialogParams::new(false))
+        .await;
+    upload_via_marked_input(page, paths, kind).await
+}
+
+/// 开启 file chooser 拦截并点击上传按钮，返回 `fileChooserOpened` 事件里的 backendNodeId。
+/// 拿不到（按钮没找到 / 事件超时）返回 None，由外层回退。
+async fn open_file_chooser(
+    page: &Page,
+    kind: &str,
+) -> Option<chromiumoxide::cdp::browser_protocol::dom::BackendNodeId> {
+    let label = if kind == "image" {
+        "上传图片"
+    } else {
+        "上传视频"
+    };
+    let _ = page
+        .execute(
+            PageEnableParams::builder()
+                .enable_file_chooser_opened_event(true)
+                .build(),
+        )
+        .await;
+    page.execute(SetInterceptFileChooserDialogParams::new(true))
+        .await
+        .ok()?;
+    let mut events = page.event_listener::<EventFileChooserOpened>().await.ok()?;
+    let clicked = click_upload_button(page, label).await;
+    if !clicked {
+        return None;
+    }
+    let ev = tokio::time::timeout(Duration::from_secs(5), events.next())
+        .await
+        .ok()??;
+    ev.backend_node_id
+}
+
+/// 点击可见的「上传图片 / 上传视频」按钮（CDP 可信坐标点击）。
+async fn click_upload_button(page: &Page, label: &str) -> bool {
+    let label_js = cdp::js_str(label);
+    let raw = page
+        .evaluate(format!(
+            "(() => {{ const btns=[...document.querySelectorAll('button[class*=\"upload-btn\"]')];\
+             const e=btns.find(b => b.getClientRects().length>0 && (b.textContent||'').trim().includes({label_js}));\
+             if(!e) return ''; e.scrollIntoView({{block:'center',behavior:'instant'}});\
+             const r=e.getBoundingClientRect(); return JSON.stringify({{x:r.x+r.width/2,y:r.y+r.height/2}}); }})()"
+        ))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if let Some((x, y)) = parse_xy(&raw)
+        && page.click(Point { x, y }).await.is_ok()
+    {
+        return true;
+    }
+    click_first_visible_text(page, &[label]).await
+}
+
+/// 回退路径：JS 标记 input → CDP DOM.setFileInputFiles（nodeId）。
+async fn upload_via_marked_input(
+    page: &Page,
+    paths: Vec<String>,
+    kind: &str,
+) -> Result<(), String> {
     let mark = page
         .evaluate(mark_upload_input_js(UPLOAD_INPUT_SELECTORS, kind))
         .await
@@ -789,10 +903,6 @@ async fn upload_files(page: &Page, files: &[PathBuf], kind: &str) -> Result<(), 
         ))
         .await
         .map_err(|e| format!("查询上传 input: {e}"))?;
-    let paths: Vec<String> = files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
     let params = SetFileInputFilesParams::builder()
         .files(paths)
         .node_id(query.result.node_id)
@@ -876,6 +986,7 @@ async fn publish_and_verify(
 ) -> Result<(Option<String>, String), String> {
     let button_text = read_publish_button_text(page).await;
     check_publish_button_text(button_text.as_deref())?;
+    cdp::shot(page, &log_dir.join("02b_before_publish_click.png")).await;
     if !click_publish(page).await {
         return Err("找不到可点的发布按钮（layout-changed），未发布；现场见截图".to_owned());
     }
@@ -888,10 +999,14 @@ async fn publish_and_verify(
     cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
 
     // 二次确认弹窗（第三方实现：div.ant-modal-confirm-centered 内 primary 按钮）。
-    if !click_confirm_modal(page).await {
-        let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+    // 2026-12-16 真机：新版点「发布」后直接跳作品管理页、没有弹窗；已到管理页绝不再盲点「确认/确定」。
+    let url_now = page.url().await.ok().flatten().unwrap_or_default();
+    if !url_now.contains("article/manage") {
+        if !click_confirm_modal(page).await {
+            let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+        }
+        cdp::sleep_ms(3_000).await;
     }
-    cdp::sleep_ms(3_000).await;
 
     let verified = verify_published(page, &plan.title).await;
     cdp::shot(page, &log_dir.join("05_verify_content.png")).await;
@@ -1064,12 +1179,15 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
 
 /// 找真正的「发布」按钮：文案必须**精确**等于「发布」/「发布作品」，
 /// 在 `button` / `[role="button"]` 里取 y 最大的（页面底部的发布按钮）。
+/// 2026-12-16 真机：底部发布按钮是 `DIV._button_3a3lq_1._button-primary...`，
+/// 且 textContent 是「发 布」（带空格）；单靠 button 标签和精确匹配会漏。
 /// 返回 `{text,x,y}`；不点击。
 const FIND_PUBLISH_BUTTON_JS: &str = r#"(() => {
   const exact = ['发布', '发布作品'];
-  const all = [...document.querySelectorAll('button, [role="button"]')]
+  const norm = (s) => (s||'').replace(/\s+/g, '');
+  const all = [...document.querySelectorAll('button, [role="button"], [class*="_button"], [class*="ant-btn"], [class*="publish"]')]
     .filter(e => e.getClientRects().length > 0)
-    .map(e => ({ e, text: (e.textContent||'').trim(), r: e.getBoundingClientRect() }))
+    .map(e => ({ e, text: norm(e.textContent), r: e.getBoundingClientRect() }))
     .filter(o => exact.includes(o.text));
   if (!all.length) return '';
   all.sort((a,b) => b.r.y - a.r.y);
@@ -1287,10 +1405,35 @@ mod tests {
     }
 
     #[test]
+    fn upload_paths_are_canonicalized_for_cdp() {
+        let dir = temp_dir("paths");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("01.jpg");
+        fs::write(&file, b"x").unwrap();
+        let out = upload_path_strings(std::slice::from_ref(&file));
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0],
+            fs::canonicalize(&file).unwrap().to_string_lossy(),
+            "存在的文件必须转成 canonical 绝对路径"
+        );
+        assert!(Path::new(&out[0]).is_absolute());
+        let missing = dir.join("missing.jpg");
+        assert_eq!(
+            upload_path_strings(std::slice::from_ref(&missing))[0],
+            missing.to_string_lossy(),
+            "canonicalize 失败时原样保留，由上层报错"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn publish_button_detection_never_accepts_draft_labels() {
         assert!(is_publish_button("发布"));
         assert!(is_publish_button("发布作品"));
         assert!(is_publish_button(" 发布 "));
+        // 2026-12-16 真机：按钮 textContent 是「发 布」（中间有空格）。
+        assert!(is_publish_button("发 布"));
         assert!(!is_publish_button("存草稿"));
         assert!(!is_publish_button("草稿"));
         assert!(!is_publish_button("暂存"));
@@ -1589,6 +1732,7 @@ mod tests {
     fn selector_candidates_cover_third_party_variants() {
         assert!(KUAISHOU_UPLOAD_URL.contains("cp.kuaishou.com/article/publish/video"));
         assert!(KUAISHOU_MANAGE_URL.contains("cp.kuaishou.com/article/manage/video"));
+        assert!(IMAGE_TAB_LABELS.contains(&"上传图文"));
         assert!(IMAGE_TAB_LABELS.contains(&"图文"));
         assert!(
             UPLOAD_INPUT_SELECTORS

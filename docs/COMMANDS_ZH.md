@@ -219,8 +219,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
                                      5 分钟等短信/设备验证（绝不自动解）、确认 AntD 确认弹窗、
                                      按标题核验视频管理页，但无平台侧证据时回执绝不宣称已发布。
                                      封面/合集/定时发布不自动改。选择器来自第三方开源实现
-                                     （dreammis/social-auto-upload、huiguyy/kuaishou-fill），
-                                     尚未在本仓真机校准——首次使用先跑 --probe。
+                                     （dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 2026-12-16
+                                     真机校准（图文链路：上传 / 填描述 / 点发布 / 视频管理页核验
+                                     已跑通，新版点发布后直接跳管理页、无弹窗时不再盲点确认；视频链路
+                                     未真机校准）——首次使用先跑 --probe。
 ```
 
 行为说明：

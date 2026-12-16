@@ -259,8 +259,12 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      without platform-side proof. Cover, collection and scheduled
                                      time are NOT changed automatically. Selectors come from
                                      third-party open-source implementations
-                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are not
-                                     yet calibrated against a real account here — run --probe first.
+                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus
+                                     2026-12-16 real-account calibration of the image-text flow
+                                     (upload, description, publish click, video-manager check;
+                                     the new UI jumps straight to the manager page, so no blind
+                                     confirm click); the video flow is not yet calibrated — run
+                                     --probe first.
 ```
 
 Behavior notes:
