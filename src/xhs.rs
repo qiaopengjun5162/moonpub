@@ -363,14 +363,7 @@ pub(crate) fn parse_note_md(text: &str) -> (String, String) {
             // 话题标签：小红书靠正文里出现的 `#话题` 建立话题入口，
             // 早期版本把它整行丢掉，导致发出去的笔记没有任何话题。
             // 这里收集起来统一追加到正文末尾（去重、保序）。
-            for t in s.split_whitespace() {
-                if t.len() > 1 && t.starts_with('#') {
-                    let tag = t.trim_end_matches('#').to_owned();
-                    if tag.len() > 1 && !tags.contains(&tag) {
-                        tags.push(tag);
-                    }
-                }
-            }
+            collect_hashtags(s, &mut tags);
             continue;
         }
         // 只由 `*` 组成的行（`**`、`***`，或写空的加粗标记）清完就是空串。
@@ -387,6 +380,19 @@ pub(crate) fn parse_note_md(text: &str) -> (String, String) {
         body.push(tags.join(" "));
     }
     (title, body.join("\n"))
+}
+
+/// 话题标签行（以 `#` 开头）里的标签按出现顺序收集：去重、保留前导 `#`；
+/// `trim_end_matches('#')` 后不足两字节的 token（纯 `#` / `##`）忽略。
+fn collect_hashtags(line: &str, tags: &mut Vec<String>) {
+    for t in line.split_whitespace() {
+        if t.len() > 1 && t.starts_with('#') {
+            let tag = t.trim_end_matches('#').to_owned();
+            if tag.len() > 1 && !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+    }
 }
 
 /// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
@@ -2797,6 +2803,41 @@ mod tests {
         // 非创作者域名一律不算登录，避免别的站 URL 误命中。
         assert!(!xhs_logged_in("https://www.xiaohongshu.com/explore"));
         assert!(!xhs_logged_in("about:blank"));
+    }
+
+    /// 记录-回放对账：把 `parse_note_md` 的完整输出逐字录成表，重构前后必须一致。
+    /// 覆盖：标题只取第一行 `# `、图片行丢弃、话题跨行去重保序（保留前导 `#`）、
+    /// 纯 `#` 与 `##` 忽略、纯星号行清成空后丢弃、正文行里的 `#话题` 不当作标签行。
+    #[test]
+    fn parse_note_md_matches_the_recorded_golden_table() {
+        const CASES: &[(&str, (&str, &str))] = &[
+            ("", ("", "")),
+            ("# 标题\n第一段\n", ("标题", "第一段")),
+            ("## 二级标题\n正文", ("", "正文")),
+            ("![图](a.png)\n", ("", "")),
+            (
+                "# 9月6日夜（1/2）\n第一句。\n\n**月亮**\n\n![月亮](images/01.jpg)\n\n#夜拍 #生活记录\n",
+                ("9月6日夜（1/2）", "第一句。\n月亮\n#夜拍 #生活记录"),
+            ),
+            (
+                "正文\n#夜拍 #夜拍 ## #a #b1 #夜拍\n",
+                ("", "正文\n#夜拍 #a #b1"),
+            ),
+            ("# 标题一\n# 标题二\n**\n***\n正文\n", ("标题一", "正文")),
+            (
+                "正文\n#话题1 #话题2\n第二段\n#话题2 #话题3\n",
+                ("", "正文\n第二段\n#话题1 #话题2 #话题3"),
+            ),
+            ("今天聊聊 #编程 这件事\n", ("", "今天聊聊 #编程 这件事")),
+        ];
+        for (input, expected) in CASES {
+            let (title, body) = parse_note_md(input);
+            assert_eq!(
+                (title.as_str(), body.as_str()),
+                *expected,
+                "输入 `{input:?}` 的输出与录制表不一致"
+            );
+        }
     }
 
     #[test]
