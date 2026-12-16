@@ -1190,14 +1190,67 @@ async fn eval_in_frame(page: &Page, url_fragment: &str, js: &str) -> Option<Stri
     None
 }
 
+/// 贴图广告允许操作的（tab 文案, 展示项文案）白名单。
+/// 只有这两个页面标签会进入 CDP 表达式，其它文案一律拒绝。
+const NEWSPIC_AD_SHOWS: [(&str, &str); 2] = [
+    ("留言区广告", "展示留言区广告"),
+    ("关键词广告", "展示关键词广告"),
+];
+
+/// 按标签文案点击 tab 的脚本模板；标签通过 JSON 编码后替换占位符，禁止单引号字面量拼接。
+const NEWSPIC_TAB_TARGET_JS: &str = r#"(function(){
+  var target=__TARGET__;
+  var ts=document.querySelectorAll('[role=tab]');
+  for(var i=0;i<ts.length;i++){
+    if((ts[i].innerText||'').replace(/\s+/g,'')===target){ts[i].click();return 'clicked';}
+  }
+  return 'not-found';
+})()"#;
+
+/// 按展示项文案点击单选按钮的脚本模板；标签通过 JSON 编码后替换占位符。
+const NEWSPIC_OPTION_TARGET_JS: &str = r#"(function(){
+  var target=__TARGET__;
+  var ls=document.querySelectorAll('.adui-radio-base');
+  for(var i=0;i<ls.length;i++){
+    if((ls[i].innerText||'').replace(/\s+/g,'')===target){ls[i].click();return 'clicked';}
+  }
+  return 'not-found';
+})()"#;
+
+/// 把标签作为 JSON 字符串字面量嵌入脚本模板（`serde_json::to_string` 负责转义，
+/// 不把外部字符串拼进单引号 JS 字面量）。
+fn newspic_label_target_js(template: &str, label: &str) -> Option<String> {
+    let literal = serde_json::to_string(label).ok()?;
+    Some(template.replace("__TARGET__", &literal))
+}
+
+/// 生成点击贴图广告 tab 的脚本；标签不在白名单内返回 `None`。
+fn newspic_tab_click_js(tab: &str) -> Option<String> {
+    if !NEWSPIC_AD_SHOWS.iter().any(|(t, _)| *t == tab) {
+        return None;
+    }
+    newspic_label_target_js(NEWSPIC_TAB_TARGET_JS, tab)
+}
+
+/// 生成点击贴图广告展示项的脚本；文案不在白名单内返回 `None`。
+fn newspic_option_click_js(option: &str) -> Option<String> {
+    if !NEWSPIC_AD_SHOWS.iter().any(|(_, o)| *o == option) {
+        return None;
+    }
+    newspic_label_target_js(NEWSPIC_OPTION_TARGET_JS, option)
+}
+
 /// 贴图广告设置：只点「留言区广告 / 关键词广告」两个 tab 的“展示”项并确认；
 /// 「文中广告」保持“不开启”，不进入、不修改。
 async fn prepare_newspic_ad_shows(page: &Page) {
     println!("▶ 广告展示项（贴图）...");
-    for (tab, option) in [
-        ("留言区广告", "展示留言区广告"),
-        ("关键词广告", "展示关键词广告"),
-    ] {
+    for (tab, option) in NEWSPIC_AD_SHOWS {
+        let (Some(tab_js), Some(opt_js)) =
+            (newspic_tab_click_js(tab), newspic_option_click_js(option))
+        else {
+            println!("  ⚠ 广告标签不在白名单「{tab} / {option}」 — skipping");
+            continue;
+        };
         let open = page
             .eval_text(
                 r#"(function(){
@@ -1216,26 +1269,8 @@ async fn prepare_newspic_ad_shows(page: &Page) {
             return;
         }
         sleep_ms(1_500).await;
-        let tab_js = format!(
-            r#"(function(){{
-              var ts=document.querySelectorAll('[role=tab]');
-              for(var i=0;i<ts.length;i++){{
-                if((ts[i].innerText||'').replace(/\s+/g,'')==='{tab}'){{ts[i].click();return 'clicked';}}
-              }}
-              return 'not-found';
-            }})()"#
-        );
         let tab_click = eval_in_frame(page, "daihuo.qq.com", &tab_js).await;
         sleep_ms(600).await;
-        let opt_js = format!(
-            r#"(function(){{
-              var ls=document.querySelectorAll('.adui-radio-base');
-              for(var i=0;i<ls.length;i++){{
-                if((ls[i].innerText||'').replace(/\s+/g,'')==='{option}'){{ls[i].click();return 'clicked';}}
-              }}
-              return 'not-found';
-            }})()"#
-        );
         let opt_click = eval_in_frame(page, "daihuo.qq.com", &opt_js).await;
         let confirm_js = r#"(function(){
           var bs=document.querySelectorAll('button');
@@ -1809,12 +1844,13 @@ mod tests {
     use crate::publish_steps::StepOutcome;
 
     use super::{
-        ConfigureAction, ConfigureReport, DEFAULT_NEWSPIC_COLLECTION, NewspicReceipt,
-        browser_profile_mode, configure_closing_line, configure_plan, duplicate_publish_error,
-        fnv1a64_hex, is_valid_configure_step, log_url_preview, newspic_publish_evidence,
-        newspic_snapshot_hash, now_unix_secs, parse_preview_qrcode_png, preview_receipt_error,
-        read_receipt, recorded_step, resolve_newspic_collection, step_enabled, token_from_home_url,
-        unconfirmed_next_command, write_receipt, xpath_literal,
+        ConfigureAction, ConfigureReport, DEFAULT_NEWSPIC_COLLECTION, NEWSPIC_TAB_TARGET_JS,
+        NewspicReceipt, browser_profile_mode, configure_closing_line, configure_plan,
+        duplicate_publish_error, fnv1a64_hex, is_valid_configure_step, log_url_preview,
+        newspic_label_target_js, newspic_option_click_js, newspic_publish_evidence,
+        newspic_snapshot_hash, newspic_tab_click_js, now_unix_secs, parse_preview_qrcode_png,
+        preview_receipt_error, read_receipt, recorded_step, resolve_newspic_collection,
+        step_enabled, token_from_home_url, unconfirmed_next_command, write_receipt, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -1840,6 +1876,42 @@ mod tests {
         ));
         assert!(!newspic_publish_evidence("近期发表 别的文章 已发表", title));
         assert!(!newspic_publish_evidence("审核中 别的文章", ""));
+    }
+
+    // ── 贴图广告 JS 标签编码与白名单 ───────────────────────────────────────
+    #[test]
+    fn newspic_ad_click_js_json_encodes_allowlisted_labels() {
+        let tab_js = newspic_tab_click_js("留言区广告").expect("白名单 tab 应生成脚本");
+        assert!(tab_js.contains(r#"var target="留言区广告";"#), "{tab_js}");
+        assert!(
+            !tab_js.contains("==='留言区广告'"),
+            "禁止单引号拼接标签：{tab_js}"
+        );
+
+        let opt_js = newspic_option_click_js("展示关键词广告").expect("白名单展示项应生成脚本");
+        assert!(
+            opt_js.contains(r#"var target="展示关键词广告";"#),
+            "{opt_js}"
+        );
+        assert!(!opt_js.contains("==='展示关键词广告'"), "{opt_js}");
+    }
+
+    #[test]
+    fn newspic_ad_click_js_rejects_labels_outside_the_allowlist() {
+        for bad in ["", "任意标签", "');alert(1);//", "展示留言区广告'"] {
+            assert!(newspic_tab_click_js(bad).is_none(), "tab 应拒绝 {bad:?}");
+            assert!(
+                newspic_option_click_js(bad).is_none(),
+                "option 应拒绝 {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn newspic_label_target_js_escapes_json_literal_not_single_quotes() {
+        let js = newspic_label_target_js(NEWSPIC_TAB_TARGET_JS, "a'b\"c\\d").expect("应生成脚本");
+        assert!(js.contains(r#"var target="a'b\"c\\d";"#), "{js}");
+        assert!(!js.contains("__TARGET__"), "{js}");
     }
 
     // ── 贴图预览二维码解析 ──────────────────────────────────────────────────
