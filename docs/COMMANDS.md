@@ -198,7 +198,7 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
 ### Douyin compliance package (offline)
 
 ```
-moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]
+moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--music 关键词] [--max-images N] [--ai]
                                      Build a local Douyin image-text package: manifest.json with
                                      publish_action=none, caption.txt, checks.json, README.md and
                                      cleaned assets/. No login, no upload, no publish. Images -> jpg
@@ -208,8 +208,10 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
                                      characters fails checks.json (editor prompt: title content
                                      supports only 20 characters, observed 2026-12-16); caption/tag
                                      limits remain third-party publisher intersections, labelled as
-                                     such. Off-platform links/contacts fail checks; dates are
-                                     flagged for human review only.
+                                     such. --music stores a content-chosen music search term
+                                     in manifest.music; omitting it lets douyin-publish use the
+                                     default/popular music list. Off-platform links/contacts fail
+                                     checks; dates are flagged for human review only.
 ```
 
 ### Douyin browser fill (stops before publish)
@@ -224,8 +226,9 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
                                      opens creator.douyin.com, switches to the image-text tab,
                                      uploads images (in-page retry on failure), fills title/body,
                                      confirms each hashtag as a real topic tag, and applies post
-                                     settings (declaration, cover, music, hot topic, collection) as
-                                     soft-fail steps — STOPS before publish. --confirm-publish
+                                     settings (declaration, cover, music from manifest.music or the
+                                     first default/popular item, hot topic, collection) as soft-fail
+                                     steps — STOPS before publish. --confirm-publish
                                      (requires --execute) enables the publish branch: hard-gates
                                      draft labels, clicks publish, waits up to five minutes for
                                      SMS/device verification (never solves it) and checks the

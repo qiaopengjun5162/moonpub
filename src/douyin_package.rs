@@ -94,6 +94,9 @@ pub struct DouyinPackageOptions {
     pub caption_file: Option<String>,
     /// `a|b|c` 形式的话题。缺省为空——话题是语义判断，不预设通用词。
     pub tags: Option<String>,
+    /// 按内容选出的音乐搜索词（语义判断，由调用方/人给），写进 manifest.music。
+    /// 空/缺省时发布侧不搜索固定词，而是从抽屉默认/热门列表选第一首可见歌曲。
+    pub music: Option<String>,
     pub max_images: usize,
     /// 内容是否含 AI 生成成分：为真时 README 强制提示发布时做 AI 声明。
     pub ai_generated: bool,
@@ -225,6 +228,12 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     fs::write(path, format!("{text}\n")).map_err(|e| format!("写 {} 失败：{e}", path.display()))
 }
 
+fn normalize_music(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+}
+
 fn read_caption(opts: &DouyinPackageOptions) -> Result<String, String> {
     match &opts.caption_file {
         Some(path) => fs::read_to_string(path)
@@ -321,14 +330,13 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         .filter(|t| !t.trim().is_empty())
         .unwrap_or("请在此填写标题")
         .to_owned();
+    let music = normalize_music(opts.music.as_deref());
     let body = read_caption(opts)?;
     let copy = build_caption(&title, &body, &tags);
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
-    let title_over_limit = title_chars > TITLE_PLATFORM_LIMIT;
-    let caption_chars = copy.chars().count();
-    let passed = hits.is_empty() && !title_over_limit;
+    let passed = hits.is_empty() && title_chars <= TITLE_PLATFORM_LIMIT;
 
     let out = &opts.out;
     let assets = out.join("assets");
@@ -378,11 +386,11 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
         "title_chars": title_chars,
-        "title_within_local_limit": !title_over_limit,
+        "title_within_local_limit": title_chars <= TITLE_PLATFORM_LIMIT,
         "title_limit": TITLE_PLATFORM_LIMIT,
         "title_limit_source": "douyin_editor_prompt_2026_12_16_title_content_only_supports_20_chars",
-        "caption_chars": caption_chars,
-        "caption_within_local_limit": caption_chars <= CAPTION_LOCAL_LIMIT,
+        "caption_chars": copy.chars().count(),
+        "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_limit_source": "third_party_intersection_not_douyin_official",
         "tag_count": tags.len(),
         "tag_limit_source": "third_party_intersection_not_douyin_official",
@@ -407,6 +415,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "assets": manifest_assets,
         "title": title,
         "tags": tags,
+        "music": music,
         "checks": "checks.json",
         "caption": "caption.txt",
     });
@@ -457,6 +466,7 @@ mod tests {
             title: Some("测试标题".to_owned()),
             caption_file: None,
             tags: None,
+            music: None,
             max_images: DEFAULT_MAX_IMAGES,
             ai_generated: false,
         }
@@ -572,6 +582,33 @@ mod tests {
     }
 
     #[test]
+    fn content_music_query_is_carried_in_manifest() {
+        let root = std::env::temp_dir().join(format!("douyin-pkg-music-{}", std::process::id()));
+        let src = root.join("src");
+        let out = root.join("out");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src).unwrap();
+        write_tiny_png(&src.join("01.png"));
+
+        let mut o = opts(&src, &out);
+        o.music = Some("  春节  ".to_owned());
+        build_package(&o).unwrap();
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["music"], "春节");
+
+        let out2 = root.join("out2");
+        let mut o = opts(&src, &out2);
+        o.music = Some("   ".to_owned());
+        build_package(&o).unwrap();
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out2.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest["music"].is_null());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn max_images_is_capped_at_platform_spec() {
         assert!(
             build_package(&DouyinPackageOptions {
@@ -580,6 +617,7 @@ mod tests {
                 title: None,
                 caption_file: None,
                 tags: None,
+                music: None,
                 max_images: MAX_IMAGES_PLATFORM + 1,
                 ai_generated: false,
             })

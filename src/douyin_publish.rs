@@ -87,9 +87,8 @@ pub const CONFIRM_BUTTON_LABELS: &[&str] = &["确认发布", "确定发布", "�
 pub const SELF_DECLARATION_TARGET: &str = "内容为个人观点或见解";
 /// 话题联想：输入 #话题 后弹出的候选名 span（真机 2026-12-15 探查）。
 pub const TOPIC_SUGGESTION_SELECTOR: &str = "span[class*='tag-hash-view-name']";
-/// 音乐搜索关键词（用户 2026-12-15 选定「科技感纯音乐」，搜不到就留空不硬选）。
-/// 可用环境变量 MOONPUB_DOUYIN_MUSIC 覆盖。
-pub const MUSIC_QUERY: &str = "科技感纯音乐";
+// 音乐搜索词不再写死：按内容由包内 `manifest.music`（`douyin-package --music`）或
+// 环境变量 `MOONPUB_DOUYIN_MUSIC` 提供；都没有/搜不到时从抽屉默认（热门）列表选第一首。
 /// 关联热点关键词（用户选「Web3」；真机热点库无匹配时显示「没有找到」，清空留空）。
 /// 可用环境变量 MOONPUB_DOUYIN_HOT_TOPIC 覆盖。
 pub const HOT_TOPIC_QUERY: &str = "Web3";
@@ -125,6 +124,8 @@ pub struct DouyinPlan {
     pub title: String,
     pub caption: String,
     pub tags: Vec<String>,
+    /// 按内容选出的音乐搜索词（`manifest.music`，可由 `MOONPUB_DOUYIN_MUSIC` 覆盖）。
+    pub music: Option<String>,
     pub images: Vec<PathBuf>,
     pub videos: Vec<PathBuf>,
     /// 默认建议「仅自己可见」——由人决定要不要改，程序不擅自设公开。
@@ -261,6 +262,11 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let music = manifest["music"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
 
     let mut images = Vec::new();
     let mut videos = Vec::new();
@@ -289,6 +295,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         title,
         caption,
         tags,
+        music,
         images,
         videos,
         visibility_suggestion: "self",
@@ -421,7 +428,7 @@ pub fn run_douyin_publish(
 
         // 切图文 tab → 上传图片 → 填标题/正文 → 自主声明/标签/封面，全程截图存证。
         fill_form(&page, &plan, &log_dir).await?;
-        apply_post_settings(&page, &log_dir).await;
+        apply_post_settings(&page, &plan, &log_dir).await;
 
         // 默认终点：停在发布前，截图 + PackageReady 回执，绝不点发布。
         if !confirm_publish {
@@ -611,9 +618,9 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
 /// 填表后的发布设置：自主声明 → 选择音乐 → 关联热点 → 添加合集 → 封面。
 /// 都是发布**质量项**不是硬门禁：任一步找不到控件就打印提示并跳过，不阻断发布、不硬点。
 /// 标签在 fill_form 里已随正文用联想确认，这里不碰位置标签（隐私红线）。
-async fn apply_post_settings(page: &Page, log_dir: &Path) {
+async fn apply_post_settings(page: &Page, plan: &DouyinPlan, log_dir: &Path) {
     set_self_declaration(page).await;
-    set_music(page).await;
+    set_music(page, plan.music.as_deref()).await;
     set_hot_topic(page).await;
     set_collection(page).await;
     set_cover(page).await;
@@ -810,12 +817,8 @@ async fn focus_music_search_input(page: &Page) -> bool {
     false
 }
 
-/// 选择音乐：点「选择音乐」→ 抽屉搜索关键词 → 点最匹配歌名 → 点「使用」。
-/// 搜不到就留空关闭抽屉，不硬选（用户 2026-12-15 明确「搜不到就留空」）。
-async fn set_music(page: &Page) {
-    let query = env_or("MOONPUB_DOUYIN_MUSIC", MUSIC_QUERY);
-    // 弹窗关闭动画/遮罩可能吞掉第一次点击——最多再点一次入口。
-    let mut input_ready = false;
+/// 打开音乐抽屉并等搜索框就绪（「选择音乐」入口被弹窗动画遮罩时最多重点一次）。
+async fn open_music_drawer(page: &Page) -> bool {
     for attempt in 0..2 {
         if attempt > 0 {
             cdp::sleep_ms(800).await;
@@ -823,33 +826,20 @@ async fn set_music(page: &Page) {
         if !click_exact_visible_text_in(page, "span[class*='action']", "选择音乐").await {
             if attempt == 0 {
                 println!("  · 音乐：未找到「选择音乐」入口，跳过");
-                return;
+                return false;
             }
-            break;
+            continue;
         }
-        input_ready = focus_music_search_input(page).await;
-        if input_ready {
-            break;
-        }
-    }
-    if !input_ready {
-        println!("  · 音乐：抽屉搜索框未出现，跳过");
-        return;
-    }
-    let _ = page.execute(InsertTextParams::new(query.clone())).await;
-    let mut found = None;
-    for _ in 0..20 {
-        cdp::sleep_ms(1_000).await;
-        if let Some(t) = locate_music_result(page, &query).await {
-            found = Some(t);
-            break;
+        if focus_music_search_input(page).await {
+            return true;
         }
     }
-    let Some((name, x, y)) = found else {
-        println!("  · 音乐：搜索「{query}」无结果，留空");
-        close_sidesheet(page).await;
-        return;
-    };
+    println!("  · 音乐：抽屉搜索框未出现，跳过");
+    false
+}
+
+/// 点中某首结果并点「使用」，再关闭抽屉，按真实结果打印。
+async fn use_music_result(page: &Page, name: &str, x: f64, y: f64) {
     let _ = page.click(Point { x, y }).await;
     cdp::sleep_ms(1_500).await;
     let used = click_exact_visible_text_in(page, ".semi-sidesheet-inner *", "使用").await;
@@ -863,6 +853,62 @@ async fn set_music(page: &Page) {
             "（未点中「使用」）"
         }
     );
+}
+
+/// 在抽屉里等第一首可见歌曲（不搜索时它就是默认推荐/热门列表）。
+async fn first_visible_music(page: &Page) -> Option<(String, f64, f64)> {
+    for _ in 0..8 {
+        cdp::sleep_ms(500).await;
+        if let Some(t) = locate_music_result(page, "").await {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// 选择音乐：搜索词来自 `MOONPUB_DOUYIN_MUSIC` 或包内按内容选的 `manifest.music`
+/// （用户 2026-12-16：音乐应该根据内容来，或者选择热门音乐）。
+/// 有搜索词就搜索匹配歌名；没有搜索词，或搜不到时，从默认/热门列表选第一首可见歌曲；
+/// 列表也没有才留空关闭抽屉，不硬选。
+async fn set_music(page: &Page, music: Option<&str>) {
+    let query = env_or("MOONPUB_DOUYIN_MUSIC", music.unwrap_or(""))
+        .trim()
+        .to_owned();
+    if !open_music_drawer(page).await {
+        return;
+    }
+    if !query.is_empty() {
+        let _ = page.execute(InsertTextParams::new(query.clone())).await;
+        for _ in 0..20 {
+            cdp::sleep_ms(1_000).await;
+            if let Some((name, x, y)) = locate_music_result(page, &query).await {
+                use_music_result(page, &name, x, y).await;
+                return;
+            }
+        }
+        println!("  · 音乐：搜索「{query}」无结果，改从默认/热门列表选");
+        // 清空受控搜索框（原生 setter + input 事件）退回默认/热门列表。
+        let _ = page
+            .evaluate(
+                r#"(() => {
+                  const e = [...document.querySelectorAll("input[placeholder*='搜索音乐']")]
+                    .find(x => x.getBoundingClientRect().width > 0);
+                  if (!e) return false;
+                  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                  set.call(e, '');
+                  e.dispatchEvent(new Event('input', { bubbles: true }));
+                  return true;
+                })()"#,
+            )
+            .await;
+        cdp::sleep_ms(1_500).await;
+    }
+    let Some((name, x, y)) = first_visible_music(page).await else {
+        println!("  · 音乐：默认/热门列表也没有可选歌曲，留空");
+        close_sidesheet(page).await;
+        return;
+    };
+    use_music_result(page, &name, x, y).await;
 }
 
 /// 聚焦「关联热点」输入框：优先 placeholder 含「热点」的可见 input；
@@ -1464,6 +1510,7 @@ mod tests {
             title: "测试".to_owned(),
             caption: "正文".to_owned(),
             tags: vec![],
+            music: None,
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
@@ -1574,6 +1621,29 @@ mod tests {
     // ---- 真机链路纯函数守卫 ----
 
     #[test]
+    fn plan_carries_content_music_from_manifest() {
+        let root = std::env::temp_dir().join(format!("douyin-pub-music-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let a = root.join("a");
+        write_min_package(&a, "none", true);
+        assert_eq!(plan_from_package(&a).unwrap().music, None);
+
+        let b = root.join("b");
+        write_min_package(&b, "none", true);
+        let p = b.join("manifest.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        v["music"] = serde_json::json!("春节");
+        fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(
+            plan_from_package(&b).unwrap().music.as_deref(),
+            Some("春节")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn strip_leading_title_only_removes_exact_match() {
         assert_eq!(strip_leading_title("标题\n\n正文", "标题"), "正文");
         assert_eq!(strip_leading_title(" 标题 \n正文", "标题"), "正文");
@@ -1639,6 +1709,7 @@ mod tests {
             title: "测试".to_owned(),
             caption: "正文".to_owned(),
             tags: vec![],
+            music: None,
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
@@ -1725,9 +1796,8 @@ mod tests {
 
     #[test]
     fn music_hot_topic_and_collection_constants_are_real_device_values() {
-        // 用户 2026-12-15 选定：音乐关键词「科技感纯音乐」、热点词「Web3」；
-        // 合集默认项真机文案是「不选择合集」（账号暂无合集时只有它）。
-        assert_eq!(MUSIC_QUERY, "科技感纯音乐");
+        // 音乐不再有全局写死词（改由 manifest.music / 环境变量按内容给，缺省选热门）；
+        // 热点词「Web3」、合集默认项「不选择合集」仍来自真机文案。
         assert_eq!(HOT_TOPIC_QUERY, "Web3");
         assert_eq!(NO_COLLECTION_LABEL, "不选择合集");
         // 未设置环境变量时回落到默认值（唯一测试键，避免污染其它测试）。

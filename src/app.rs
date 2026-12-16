@@ -40,6 +40,50 @@ use crate::status::{add_status, check_article, check_article_bundle, status, sta
 use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
 
+/// `douyin-package`：构造包选项并离线生成，返回 JSON 或人类可读摘要。
+fn run_douyin_package_command(command: &Command, json: bool) -> Result<String, AppError> {
+    let Command::DouyinPackage {
+        src,
+        out,
+        title,
+        caption_file,
+        tags,
+        music,
+        max_images,
+        ai_generated,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("douyin-package".to_owned()));
+    };
+    let opts = crate::douyin_package::DouyinPackageOptions {
+        src: src.clone(),
+        out: out.clone(),
+        title: title.clone(),
+        caption_file: caption_file.clone(),
+        tags: tags.clone(),
+        music: music.clone(),
+        max_images: *max_images,
+        ai_generated: *ai_generated,
+    };
+    let compliance = crate::douyin_package::build_package(&opts)
+        .map_err(|m| AppError::AutomationFailed { message: m })?;
+    if json {
+        serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+            path: out.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(format!(
+            "抖音图文合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在 creator.douyin.com 人工上传，逐项终审后由你自己点发布。",
+            out.display(),
+            compliance["asset_count"],
+            compliance["image_count"],
+            compliance["video_count"],
+            compliance["overall_passed"],
+        ))
+    }
+}
+
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
         Command::Init { path, yes } => init_config(path, *yes),
@@ -930,42 +974,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ))
             }
         }
-        Command::DouyinPackage {
-            src,
-            out,
-            title,
-            caption_file,
-            tags,
-            max_images,
-            ai_generated,
-        } => {
-            let opts = crate::douyin_package::DouyinPackageOptions {
-                src: src.clone(),
-                out: out.clone(),
-                title: title.clone(),
-                caption_file: caption_file.clone(),
-                tags: tags.clone(),
-                max_images: *max_images,
-                ai_generated: *ai_generated,
-            };
-            let compliance = crate::douyin_package::build_package(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
-            if options.json {
-                serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                    path: out.clone(),
-                    source: std::io::Error::other(e),
-                })
-            } else {
-                Ok(format!(
-                    "抖音图文合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在 creator.douyin.com 人工上传，逐项终审后由你自己点发布。",
-                    out.display(),
-                    compliance["asset_count"],
-                    compliance["image_count"],
-                    compliance["video_count"],
-                    compliance["overall_passed"],
-                ))
-            }
-        }
+        Command::DouyinPackage { .. } => run_douyin_package_command(&options.command, options.json),
         Command::DouyinPublish { .. } => {
             run_douyin_publish_command(&options.articles, &options.command, options.json)
         }
