@@ -90,20 +90,20 @@ Sail 是 Spark 的 Rust 重写：兼容 Spark Connect（gRPC/Protobuf）协议�
 
 ## 验证证据
 
-2026-12-16 落地（`feat/sail-ideas`，基于 `origin/main` `12ba12b`）：
+2026-12-16 落地（`feat/sail-ideas`，基于 `origin/main` `12ba12b`，合并 `origin/main` `da2e149` 后的树 `d19a90b` 复测）：
 
-- 全量 `env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features`：**2566 passed / 2 skipped**
+- 全量 `env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features`：**2569 passed / 2 skipped**
   （新增 `publish_plan` 8 个规则测试、`cli::publish_all_explain_defaults_false_and_flag_turns_it_on`、
   `app_syndicate::publish_all_explain_json_reports_rules_and_never_executes` /
   `publish_all_explain_text_lists_actions_rules_and_counts` /
-  `publish_all_execute_reaches_platform_instead_of_dry_run`）。
+  `publish_all_execute_reaches_platform_instead_of_dry_run`；合并前同一批新增测试所在树为 2566 passed）。
 - `./scripts/mutants.sh --lib --jobs 4`：**36 个变异体 = 31 caught / 0 missed / 0 timeout / 5 unviable**。
   首轮存活过 1 个（`PlanAction::Execute if !args.execute` 改成 `if true`：带 `--execute` 仍出 `dry_run` 而没有测试会红），
   补 `publish_all_execute_reaches_platform_instead_of_dry_run` 后全部抓住，未新增 `.cargo/mutants.toml` 排除条目。
 - `./scripts/merge-gates.sh`：**11 passed / 0 failed / 0 warned**（fmt、严格 clippy、nextest、
   check-invariants、check-gates、check-clean、check-actions、git diff --check、lint-docs --changed 全部 PASS）。
 - `./scripts/check-invariants.sh`：**75 条（auto 74 / manual 1，上限 2）**；新登记 id=75。
-- `./scripts/check-clean.sh`：**2236 个生产函数，在册历史债 35 笔**（未新增债）。
+- `./scripts/check-clean.sh`：**2241 个生产函数，在册历史债 35 笔**（未新增债；合并树实测）。
 - `./scripts/lint-docs.sh --changed`：**0 issues**（10 个 Markdown 文件）。
 - 诚实边界：只跑了单测与仓库门禁，未在真实平台账号/浏览器上重跑 `publish-all --execute`；
   平台执行体（`execute_platform` 及其下游）行为未改，仍靠各平台既有测试与既有真机证据。
