@@ -89,11 +89,12 @@ rc=1  发现 6 处门禁对账问题（invariants / clean / ci-actions × Justfi
 
 ## 证据
 
-- 提交：`3eae63d`（`fix(gates): reconcile selftest call sites instead of trusting the registration`）→ `24b87ad`（`docs(mutants)` 的 `--lib` 范围警告）→ `0a0ed0d`（`test(gates)` 矩阵可证伪化）→ `8f00b74`（`test(gates)` 二进制退出码契约，数字绑这棵树）；文档补充另起一笔（`02dcf71`），再合一次 `origin/main`（`ff46e00`）。squash 落地号由下一轮回查。
+- 提交：`3eae63d`（`fix(gates): reconcile selftest call sites instead of trusting the registration`）→ `24b87ad`（`docs(mutants)` 的 `--lib` 范围警告）→ `0a0ed0d`（`test(gates)` 矩阵可证伪化）→ `8f00b74`（`test(gates)` 二进制退出码契约，数字绑这棵树）；文档补充另起一笔（`02dcf71`），再合一次 `origin/main`（`ff46e00`），文档补数再一笔（`655e55f`）；PR #463 squash 落到 main 为 `4606466`。
 - 门禁（数字绑最终被测树，逐条复跑 workflow `test` job 的 run 步骤全 rc=0）：fmt / taplo / 严格 clippy / `nextest --all-features` **2570 passed / 2 skipped**、invariants 74（auto 73 / manual 1）、clean 2240 函数 / 34 笔债、gates 11 道、actions 50 处 `uses:`、`check-actions --selftest` 4 场景、`check-invariants --selftest` 11 场景、`check-clean --selftest` 17+2 场景、`check-gates --selftest` 16 场景、`xhs-evidence --selftest` / `mutants --selftest` rc=0、`lint-docs --changed` 0 issues、`typos` rc=0。
 - 变异测试四轮（差量 base `da2e149`，同一串 14 个改动块）：R1 带 `--lib` → 34 全 MISSED（范围假象）；R2 32 = 24 抓住 / **2 存活** / 6 无法变异；R3 34 = 22 抓住 / **2 存活** / 4 超时 / 6 无法变异；R4（`--jobs 2 --timeout-multiplier 6`）34 = **28 抓住 / 0 存活 / 0 超时** / 6 无法变异，16 分钟跑完，`missed.txt` 与 `timeout.txt` 均为 0 字节。结论逐条从 `mutants.out/outcomes.json` 取，不看脚本总结句。
 - 合并上游后在同一串里复跑（树 `ff46e00`，第二父 `eaa76cd`，即 #461 + #462）：16 步仍全 rc=0，口径换成 `nextest` **2595 passed / 2 skipped**、`check-clean` **2287 个生产函数 / 34 笔债**（上游新增代码抬函数数，债表没涨，不需 `--bless`）、`check-invariants` **75 条**（auto 74 / manual 1）。冲突只在 `PROGRESS.md` 与 `docs/ENGINEERING_LESSONS_ZH.md`（两侧各新增同日条目），取「都保留」，用 `grep -Fxv -f <解决后> <git show :2:/:3: 的两个 stage>` 逐行证明两侧各 0 行丢失。上面那套 2570 / 2240 / 74 仍是 `8f00b74` 的事实，两套数字并存。
-- CI run：PR 全绿后把 check-run id 记进下一轮的 operations（本轮 PR 自己取不到合并后的 run）。
+- CI run：PR #463 的五个 job（`test` / `coverage` / `msrv` / `secret-scan` / `windows-smoke`）全 SUCCESS，`test` 的 check-run id `153574614492`；从它自己的日志里提的远端证据见下一条。
+- 远端证据（`gh run view --job 153574614492 --log`，不是本地复述）：`Invariant guards aligned` 步骤跑了 `./scripts/check-invariants.sh --selftest` → 「自测通过：11 个场景全部按预期反应」；`Code shape ratchet respected` → 「17 个对账场景 + 2 个计数器反向场景」；`Gate negative coverage aligned` → 「SELFTEST OK：16 场景全通过」+「[check-gates] OK：11 道门禁与 check 链一致」；`GitHub Actions runtime pinned to Node 24` → 「[check-actions] selftest OK：4 个场景全过」；另有 `xhs-evidence --selftest` 12 场景与 `mutants --selftest`。同一次 run 的 `Test` 步骤 `Summary 2595 tests run: 2595 passed, 2 skipped`，与本地合并树 `ff46e00` 的数字一致 —— 本轮接线要的不是「本地能跑」，而是「远端也在跑」。
 - 复算命令：
 
 ```bash
