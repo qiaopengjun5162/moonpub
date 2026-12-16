@@ -130,7 +130,7 @@ pub(crate) fn error_text(error: &ureq::Error) -> String {
     }
 }
 
-/// 敏感 query / fragment 键名，比较前会去掉 `-` / `_` 并转小写。
+/// 敏感 query / fragment 键名，比较前会去掉 `-` / `_`、空白并转小写。
 ///
 /// 前 15 个来自 Agent-Reach（MIT）`agent_reach/utils/text.py` 的
 /// `_URL_QUERY_SECRET_RE`；`csrf` 与 `auth` 是 moonpub 自己的凭据——B 站投稿 URL 带
@@ -141,6 +141,14 @@ pub(crate) fn error_text(error: &ureq::Error) -> String {
 /// `accesstoken`（短效、5 分钟自愈），而 Google 那条长期有效的刷新令牌与客户端密钥的键名
 /// 归一化后是 `refreshtoken` / `clientsecret`——**匹配是整键相等，不是子串**，所以
 /// `secret` 覆盖不到 `client_secret`。这两值泄露的后果与 `access_token` 不是一个量级。
+///
+/// `idtoken` / `code` / `authorization` / `pwd` / `sid` 与三个 `xamz*` 对齐
+/// craft-anything（MIT OR Apache-2.0）`crates/analysis/src/web_har.rs::CREDENTIAL_PARAMS`
+/// 里 moonpub 原本缺的键：OIDC 的 `id_token`、OAuth 授权码 `code`（YouTube OAuth 回调
+/// 第一行就带它）、`Authorization` 风格的 query 参数、旧式 `pwd` / `sid`，以及 S3 / GCS
+/// 预签名 URL 的 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`。
+/// 这些键归一化后都不等于表里已有的 `token` / `signature` / `credential`——整键相等
+/// 的判据下，少一个就漏一类。
 const SECRET_QUERY_KEYS: &[&str] = &[
     "accesstoken",
     // 长期有效的凭据，与 accesstoken 不是一回事，见上。
@@ -148,11 +156,18 @@ const SECRET_QUERY_KEYS: &[&str] = &[
     "clientsecret",
     "authtoken",
     "token",
+    // OIDC 的 id_token 与 OAuth 授权码：短效，但都能换到长期会话。
+    "idtoken",
+    "code",
     "bearer",
+    "authorization",
     "apikey",
     "key",
     "password",
     "passwd",
+    // 旧式表单里的密码与会话 id。
+    "pwd",
+    "sid",
     "secret",
     "signature",
     "sig",
@@ -160,6 +175,10 @@ const SECRET_QUERY_KEYS: &[&str] = &[
     "sessionid",
     "cookie",
     "credential",
+    // S3 / GCS 预签名 URL 的三件套，见上。
+    "xamzsignature",
+    "xamzcredential",
+    "xamzsecuritytoken",
     // moonpub 自己的凭据，见上。
     "csrf",
     "auth",
@@ -838,6 +857,32 @@ mod tests {
         assert_eq!(
             scrub_url_credentials("https://h/p?refresh=1&secretless=1"),
             "https://h/p?refresh=1&secretless=1"
+        );
+    }
+
+    /// craft-anything `CREDENTIAL_PARAMS` 里 moonpub 原本缺的一批：OIDC `id_token`、
+    /// OAuth 授权码 `code`、`authorization` / `pwd` / `sid`，以及 S3 预签名 URL 上的
+    /// 三个 `X-Amz-*`。反例同时钉住**整键相等**：`refcode` / `status_code` / `pwd_hint` /
+    /// `sideline` / `author` 都不许被误抹——把匹配放宽成子串或 `contains` 会立刻红。
+    #[test]
+    fn craft_credential_query_keys_are_scrubbed_without_substring_matching() {
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?id_token=OIDC_SECRET&authorization=Bearer%20AUTH&pwd=PW&sid=SID&code=AUTH_CODE"
+            ),
+            "https://h/p?id_token=***&authorization=***&pwd=***&sid=***&code=***"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://bucket.s3.example.test/cover.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20261216&X-Amz-Security-Token=STS_TOKEN&X-Amz-Signature=DEADBEEF"
+            ),
+            "https://bucket.s3.example.test/cover.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=***&X-Amz-Security-Token=***&X-Amz-Signature=***"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?refcode=ok&status_code=0&pwd_hint=1&sideline=2&author=me"
+            ),
+            "https://h/p?refcode=ok&status_code=0&pwd_hint=1&sideline=2&author=me"
         );
     }
 
