@@ -668,13 +668,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-all",
         group: Group::Publish,
-        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
         summary: "Unified cross-platform publish: skip what is already published, publish the rest",
         notes: &[
             "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
-            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/kuaishou/bili/youtube use their own gates and receipts. Douyin stops before publish unless --douyin-confirm-publish is also given (then it clicks publish under its own receipt gate). One platform failing does not stop the others; successes stay recorded.",
+            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/kuaishou/bili/youtube use their own gates and receipts. Douyin and kuaishou stop before publish unless --douyin-confirm-publish / --kuaishou-confirm-publish is also given (then they click publish under their own receipt gates). One platform failing does not stop the others; successes stay recorded.",
             "Already-published platforms are skipped before any side effect. Package-ready (draft pushed / form filled / pending verification) is also skipped to avoid duplicate side effects; close it with `moonpub mark-published <article.md> --platform <id> --url <url>`.",
-            "kuaishou uses --kuaishou-package and fills the creator form via kuaishou-publish, stopping before the final publish click (the human clicks publish, then records it with mark-published); missing input is reported as missing_input.",
+            "kuaishou uses --kuaishou-package and fills the creator form via kuaishou-publish, stopping before the final publish click by default; add --kuaishou-confirm-publish to click publish under its own receipt gate (either way it stays PackageReady until mark-published); missing input is reported as missing_input.",
             "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --kuaishou-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
             "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
         ],

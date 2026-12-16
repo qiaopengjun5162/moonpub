@@ -157,7 +157,7 @@ impl Platform {
                 "moonpub publish-all <article.md> --douyin-package <dir> --execute --douyin-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform douyin）"
             }
             Self::Kuaishou => {
-                "moonpub publish-all <article.md> --kuaishou-package <dir> --execute（填表停在发布前，人工点发布后 mark-published --platform kuaishou）"
+                "moonpub publish-all <article.md> --kuaishou-package <dir> --execute --kuaishou-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform kuaishou）"
             }
         }
     }
