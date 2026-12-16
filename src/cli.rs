@@ -608,6 +608,8 @@ pub enum Command {
         collection: Option<String>,
         /// 贴图预览二维码输出路径（相对当前目录）。
         output: Option<String>,
+        /// 按草稿 appmsgid 精确打开后台编辑器（迭代期绕开同名草稿堆）。
+        appmsgid: Option<String>,
     },
     /// Publish one newspic draft from the backend 贴图 tab (headed browser only).
     PublishTupian {
@@ -1801,6 +1803,7 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     let mut to_wxname = None;
     let mut collection = None;
     let mut output = None;
+    let mut appmsgid = None;
     // `flag_value` owns the "next token looks like a flag" guard that
     // PR #171 added; a hand-rolled index loop bypassed it and silently
     // turned `--title --headed` into a title of "--headed".
@@ -1814,6 +1817,10 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
         })
         .val("--to", "test-yulan --to <wxid>", |value| {
             to_wxname = Some(value);
+            Ok(())
+        })
+        .val("--appmsgid", "test-yulan --appmsgid <id>", |value| {
+            appmsgid = Some(value);
             Ok(())
         })
         .val("--collection", "test-yulan --collection <name>", |value| {
@@ -1833,6 +1840,7 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
         tupian,
         collection,
         output,
+        appmsgid,
     })
 }
 
@@ -3378,15 +3386,27 @@ mod tests {
         ("test-chuangzuo --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "test-yulan",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "test-yulan --headed --temporary-profile",
-            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false, collection: None, output: None })",
+            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "test-yulan --title t --to wx",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false, collection: None, output: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false, collection: None, output: None, appmsgid: None })",
+        ),
+        (
+            "test-yulan --appmsgid 100020536",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: Some(\"100020536\") })",
+        ),
+        (
+            "test-yulan --appmsgid",
+            "Err(MissingValue(\"test-yulan --appmsgid <id>\"))",
+        ),
+        (
+            "test-yulan --appmsgid --headed",
+            "Err(MissingValue(\"test-yulan --appmsgid <id>\"))",
         ),
         (
             "test-yulan --title",
@@ -3770,7 +3790,7 @@ mod tests {
         ),
         (
             "test-yulan --title a --title b",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false, collection: None, output: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "preflight a.md --strict --strict",
@@ -6034,6 +6054,7 @@ mod tests {
                 tupian: false,
                 collection: None,
                 output: None,
+                appmsgid: None,
             }
         );
     }
@@ -8013,6 +8034,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_test_yulan_with_appmsgid() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "test-yulan".to_owned(),
+            "--appmsgid".to_owned(),
+            "100020536".to_owned(),
+        ])?;
+        match options.command {
+            Command::TestYulan { appmsgid, .. } => {
+                assert_eq!(appmsgid.as_deref(), Some("100020536"))
+            }
+            other => panic!("expected TestYulan, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parses_test_yulan_with_temporary_profile() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["test-yulan".to_owned(), "--temporary-profile".to_owned()])?;
 
@@ -8026,6 +8063,7 @@ mod tests {
                 tupian: false,
                 collection: None,
                 output: None,
+                appmsgid: None,
             }
         );
         Ok(())
@@ -8049,6 +8087,7 @@ mod tests {
                 tupian: false,
                 collection: None,
                 output: None,
+                appmsgid: None,
             }
         );
         Ok(())
@@ -8077,6 +8116,7 @@ mod tests {
                 tupian: true,
                 collection: Some("合集A".to_owned()),
                 output: Some("qr.png".to_owned()),
+                appmsgid: None,
             }
         );
 

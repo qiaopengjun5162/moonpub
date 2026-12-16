@@ -722,6 +722,19 @@ async fn goto_creator(page: &Page) {
         tokio::time::timeout(Duration::from_secs(NAV_BUDGET_SECS), page.goto(XHS_CREATOR)).await;
 }
 
+/// 打开发布页，同样不把「`load` 事件没来」当成导航失败。
+///
+/// 2026-12-16 实测：v0.4.55 的 `goto_creator` 已经修好了 SPA 导航误判，
+/// 但发布页 1692 行与 probe 2417 行仍是裸 `goto(...).map_err()`，于是
+/// 「登录态恢复成功 → 打开发布页 Request timed out」成了新的死胡同。
+/// 创作者中心是常驻轮询的 SPA，`load` 经常不来；导航命令发出去就已生效，
+/// 真实就绪状态交给调用方的 `wait_css(upload)` 判断——那里超时照样报错，
+/// 不会点空页面。
+async fn goto_publish(page: &Page) {
+    let _ =
+        tokio::time::timeout(Duration::from_secs(NAV_BUDGET_SECS), page.goto(XHS_PUBLISH)).await;
+}
+
 /// 恢复登录态失败的具体原因。
 ///
 /// 拆成四条而不是笼统一个 `false`：这四种情况的下一步动作完全不同，合成一句
@@ -1457,7 +1470,32 @@ async fn click_publish_button(page: &Page, jitter: &mut Jitter, url_before: &str
         return false;
     }
     let probe: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let (plan, blocker) = plan_publish_clicks(&probe);
+    let (mut plan, mut blocker) = plan_publish_clicks(&probe);
+    // 遮挡恢复：打开原创声明后的「权益」浮层/Hover 卡可能仍盖住发布按钮。
+    // 移开鼠标 + Esc 后再探一次（只对文案像权益说明的遮挡做，避免对真模态乱点）。
+    if plan.is_empty()
+        && blocker
+            .as_deref()
+            .is_some_and(|b| b.contains("原创") || b.contains("权益"))
+    {
+        let _ = page.move_mouse(Point { x: 24.0, y: 24.0 }).await;
+        let _ = page
+            .evaluate(
+                "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})); true",
+            )
+            .await;
+        cdp::sleep_ms(700).await;
+        if let Ok(re) = page.evaluate(publish_points_js().as_str()).await
+            && let Some(text) = re.value().and_then(|x| x.as_str().map(str::to_owned))
+            && let Ok(probe2) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let (p2, b2) = plan_publish_clicks(&probe2);
+            if !p2.is_empty() || b2.is_none() {
+                plan = p2;
+                blocker = b2;
+            }
+        }
+    }
     if plan.is_empty() {
         if let Some(blocker) = blocker {
             println!("  ⚠ 发布按钮被「{blocker}」遮挡，未点击（先处理遮挡再发，避免空点报成功）");
@@ -1644,6 +1682,66 @@ async fn probe_original_switch(page: &Page) -> Result<serde_json::Value, String>
     Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
+/// 探测原创声明「权益」模态框的状态：是否打开、是否已勾选同意、按钮是否可点。
+/// 真机 DOM（2026-12-17）：点开原创声明开关后弹出 `.d-modal-mask .d-modal`，
+/// 标题「笔记完成原创声明后，将获得以下权益」，底部 `.d-checkbox`（同意须知）
+/// + `声明原创` 按钮（未勾选时 disabled）。
+fn original_modal_js() -> String {
+    r#"(() => {
+      const vis = (e) => e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
+      const modal = [...document.querySelectorAll('.d-modal-mask .d-modal, .d-modal')].find(m => vis(m) && (m.innerText || '').indexOf('原创声明') >= 0);
+      if (!modal) return JSON.stringify({open:false});
+      const cb = modal.querySelector('.d-checkbox-simulator') || modal.querySelector('input[type=checkbox]') || modal.querySelector('.d-checkbox');
+      const input = modal.querySelector('input[type=checkbox]');
+      const agreed = !!(input && input.checked) || [...modal.querySelectorAll('.d-checkbox-simulator')].some(e => /checked/.test(String(e.className)));
+      const btn = [...modal.querySelectorAll('button')].find(b => (b.textContent || '').replace(/\s+/g,'').indexOf('声明原创') >= 0);
+      const rectOf = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return (r.width > 0 && r.height > 0) ? {x: r.left + r.width/2, y: r.top + r.height/2} : null; };
+      const btnEnabled = !!(btn && !btn.disabled && !/disabled/.test(String(btn.className)));
+      return JSON.stringify({open:true, agreed:agreed, cb:rectOf(cb), btn:rectOf(btn), btnEnabled:btnEnabled});
+    })()"#.to_owned()
+}
+
+/// 勾选同意《原创声明须知》并点「声明原创」完成原创声明弹窗。
+/// 没有弹窗返回 Ok(false)；弹窗出现并确认成功返回 Ok(true)。
+async fn confirm_original_modal(page: &Page, jitter: &mut Jitter) -> Result<bool, String> {
+    let mut appeared = false;
+    for _ in 0..14 {
+        let raw = page
+            .evaluate(original_modal_js().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        // 空串解析会失败并落到 Null，`v["open"]` 读成 None，等价于原「raw 为空跳过」。
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if v["open"].as_bool() == Some(true) {
+            appeared = true;
+            if v["agreed"].as_bool() != Some(true) {
+                if let (Some(x), Some(y)) = (v["cb"]["x"].as_f64(), v["cb"]["y"].as_f64()) {
+                    human_click_point(page, Point { x, y }, jitter).await;
+                    cdp::sleep_ms(jitter.between(400, 800)).await;
+                }
+                continue;
+            }
+            if v["btnEnabled"].as_bool() == Some(true)
+                && let (Some(x), Some(y)) = (v["btn"]["x"].as_f64(), v["btn"]["y"].as_f64())
+            {
+                human_click_point(page, Point { x, y }, jitter).await;
+                cdp::sleep_ms(jitter.between(600, 1_000)).await;
+                return Ok(true);
+            }
+        } else if appeared {
+            return Ok(true);
+        }
+        cdp::sleep_ms(350).await;
+    }
+    if appeared {
+        Err("原创声明弹窗确认没有完成（未勾选/按钮仍禁用）".to_owned())
+    } else {
+        Ok(false)
+    }
+}
+
 /// 打开「原创声明」开关；已开就原样返回。失败只报原因，由调用方决定不拦发布。
 async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result<String, String> {
     let state = probe_original_switch(page).await?;
@@ -1659,6 +1757,13 @@ async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result
     cdp::sleep_ms(jitter.between(300, 700)).await;
     human_click_point(page, Point { x, y }, jitter).await;
     cdp::sleep_ms(jitter.between(600, 1_200)).await;
+    // 点开开关会弹「原创声明」权益模态：必须勾选同意并点「声明原创」，
+    // 否则弹窗一直盖着发布按钮，发布点击会被遮挡检测拦下。
+    match confirm_original_modal(page, jitter).await {
+        Ok(true) => println!("  · 已确认原创声明须知并提交声明"),
+        Ok(false) => println!("  · 未出现原创声明确认弹窗"),
+        Err(e) => println!("  ⚠ 原创声明确认弹窗未完成：{e}"),
+    }
     let after = probe_original_switch(page).await?;
     if after["checked"].as_bool() == Some(true) {
         return Ok(format!("已开启（{way} @ {x:.0},{y:.0}）"));
@@ -1666,6 +1771,35 @@ async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result
     Err(format!(
         "点了开关（{way} @ {x:.0},{y:.0}），读回来仍是关（可能弹了确认框/协议）"
     ))
+}
+
+/// SPA 容错导航不等 load 事件，页面可能仍在路由切换中：先等发布页真正渲染出
+/// 上传控件（实测 session 恢复后首屏可能 10–15s），再切 tab；否则 select_image_tab
+/// 会空转 10s 后放弃，后续报「没有出现上传控件」。失败重试一次并把现场打出来。
+async fn wait_publish_page_ready(page: &Page) {
+    if cdp::wait_css(page, "input[type=file]", 25_000).await {
+        return;
+    }
+    // 一次重试：刷新发布页并再等。
+    goto_publish(page).await;
+    if cdp::wait_css(page, "input[type=file]", 20_000).await {
+        return;
+    }
+    let u = page.url().await.ok().flatten().unwrap_or_default();
+    let info = page.evaluate("JSON.stringify({title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 300)})").await.ok().and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned))).unwrap_or_default();
+    println!("  · 发布页等待失败 url={u} info={info}");
+}
+
+/// 打开原创声明后页面可能弹出的「获得以下权益…」浮层会盖住发布按钮，
+/// 鼠标移开 + Esc 关掉浮层再点发布，否则命中检测会报「发布按钮被…遮挡」并刻意不点。
+async fn dismiss_original_overlay(page: &Page, jitter: &mut Jitter) {
+    let _ = page.move_mouse(Point { x: 24.0, y: 24.0 }).await;
+    let _ = page
+        .evaluate(
+            "document.activeElement && document.activeElement.blur && document.activeElement.blur(); \n             document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})); true",
+        )
+        .await;
+    cdp::sleep_ms(jitter.between(500, 900)).await;
 }
 
 /// 找一个输入框并填入文本：真人点击 → 真人逐段输入。
@@ -1689,9 +1823,8 @@ async fn publish_one(
     std::fs::create_dir_all(log_dir).ok();
     let page = &guard.page;
     let mut jitter = Jitter::from_time();
-    page.goto(XHS_PUBLISH)
-        .await
-        .map_err(|e| format!("打开发布页: {e}"))?;
+    goto_publish(page).await;
+    wait_publish_page_ready(page).await;
     // 页面加载后先「看一眼」再操作，避免打开瞬间就点击的机器特征。
     cdp::sleep_ms(jitter.between(600, 1_400)).await;
     // 关键：/publish/publish 默认停在「上传视频」tab，那里没有标题/正文框。
@@ -1790,6 +1923,8 @@ async fn publish_one(
         Ok(note) => println!("  · 原创声明：{note}"),
         Err(e) => println!("  ⚠ 原创声明未设上（不拦发布）：{e}"),
     }
+    // 打开原创声明后可能残留「获得以下权益…」浮层，盖住发布按钮（真机 2026-12-15 实测）。
+    dismiss_original_overlay(page, &mut jitter).await;
     // 排障后门：MOONPUB_XHS_DUMP_DOM=<path> 把发布前的页面 HTML 落盘，看清设置项真实 DOM。
     dump_dom_if_requested(page).await;
 
@@ -2412,11 +2547,7 @@ pub fn run_xhs_probe(opts: &XhsPublishOptions) -> Result<XhsProbeReport, String>
     cdp::run(async move {
         let mut guard = open_browser(headed, temporary).await?;
         ensure_login(&mut guard, headed).await?;
-        guard
-            .page
-            .goto(XHS_PUBLISH)
-            .await
-            .map_err(|e| format!("打开发布页: {e}"))?;
+        goto_publish(&guard.page).await;
         // 等发布页关键元素出现；超时也继续采集，让用户看到真实 DOM 情况。
         let _ = cdp::wait_css(&guard.page, "input[type=file]", 15_000).await;
         cdp::sleep_ms(900).await;
@@ -3518,6 +3649,37 @@ mod tests {
     /// those two sections ever merge (or the real-posting flag stops being named),
     /// the next session will read a guess as a fact and repeat the 2026-12-11
     /// mistake of quoting a pre-fix screenshot as post-fix proof.
+    /// 发布页导航必须走 SPA 容错（`goto_publish`），不能再退回裸 `goto().map_err()`。
+    ///
+    /// 2026-12-16：创作者中心的 `goto_creator` 早已容错，但发布页两处
+    /// （`publish_one` 与 probe）仍是裸 goto，`load` 事件不来就
+    /// `Request timed out` 早退——登录态明明恢复成功却发不出去。这个守卫
+    /// 钉的是「两处都调用 goto_publish」，防止其中一处被改回去。
+    #[test]
+    fn publish_page_navigation_uses_spa_tolerant_goto() {
+        const SRC: &str = include_str!("../src/xhs.rs");
+        assert!(
+            SRC.contains("async fn goto_publish"),
+            "goto_publish helper must exist"
+        );
+        // 拼出来，避免这段判据文本本身被 include_str! 读进去计数。
+        assert!(
+            SRC.contains("goto_publish(page).await"),
+            "publish_one must use the SPA-tolerant goto"
+        );
+        assert!(
+            SRC.contains("goto_publish(&guard.page).await"),
+            "probe must use the SPA-tolerant goto"
+        );
+        // 旧写法的错误文案必须从一个真实导航点都不剩（helper 里的注释提及不算：
+        // 它不含 map_err 调用）。这里只数「.map_err」紧跟发布页错误的次数。
+        let old_err = format!("\"{}: {{e}}\"", "打开发布页");
+        assert!(
+            !SRC.contains(&old_err),
+            "bare publish-page goto with map_err must be gone"
+        );
+    }
+
     #[test]
     fn runbook_keeps_verified_and_unverified_apart() {
         const RUNBOOK: &str = include_str!("../docs/XHS_PUBLISH_ZH.md");

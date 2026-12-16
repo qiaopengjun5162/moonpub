@@ -381,7 +381,7 @@ moonpub test-zanshang [--headed] [--temporary-profile]
                                       只测试赞赏步骤
 moonpub test-chuangzuo [--headed] [--temporary-profile]
                                       只测试创作来源步骤
-moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]
+moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]
                                       只测试后台预览发送步骤
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       从后台「贴图」tab 发表一条贴图草稿

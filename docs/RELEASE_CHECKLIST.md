@@ -176,8 +176,22 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
    ```
 
    预期 `draft=false`、`pre=false`、`n=11`（5 平台 × 二进制 + `.sha256`，外加 Obsidian 插件 zip）。`macos-15-intel` 是 x86 runner，排队经常比其他平台晚 5–10 分钟才起步，期间 `gh api .../actions/jobs/<id>/logs` 返回 404 是正常的（job 还没落盘），不要误判卡死。
-
 6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。
+
+### 发版完成的三条判据（缺一条就是没发完）
+
+只合并了 release PR 不等于发布：release-please 建的是 draft，**tag 必须由人推**才会点火构建。任何时候怀疑「这版到底发了没有」，只看三条实测，不看 `CHANGELOG.md`（2026-12-16 v0.4.54 就曾止在「PR 合了、draft 在、tag 无、0 资产」，`latest` 停在上一版两天多）：
+
+```bash
+# 1) tag 必须存在
+git ls-remote --tags origin "refs/tags/vX.Y.Z"
+# 2)+3) draft=false 且资产数 = 11
+gh release view vX.Y.Z --json isDraft,assets \
+  --jq '{draft:.isDraft,n:(.assets|length)}'
+```
+
+- 缺 tag（常见形态：`gh release list` 有一行 `vX.Y.Z Draft`、资产 0 个、`latest` 还指着上一版）→ 把 tag 补在**发版提交**上（`git log -1 --format=%H origin/main -- .release-please-manifest.json`），`git tag -a vX.Y.Z <sha>` → `git push origin vX.Y.Z`；人推的 tag 会自动触发 `push: tags`，**不要再 `gh workflow run --ref`**。
+- 顺带症状：缺 tag 时下一个 release PR 的 CHANGELOG diff 会膨胀到上百行（锚点丢失重列，v0.4.54 那次是 224 条 vs 真实 4 条）。补上 tag 后 release-please 几分钟内自行重算收敛，别关、别手改那个 PR。
 
 ### 构建失败：release 已发布但 0 资产
 

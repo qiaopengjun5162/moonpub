@@ -608,11 +608,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "test-yulan",
         group: Group::Publish,
-        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]",
+        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]",
         summary: "Test the backend preview-send step only",
         notes: &[
             "The recipient comes from --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
-            "--title selects an exact draft; --tupian requires it.",
+            "--title selects an exact draft by title; ambiguous when drafts share a title; --tupian requires it.",
+            "--appmsgid opens the draft editor directly by draft id (use during iteration).",
             "--tupian previews a newspic by QR code (headed only; scan with phone).",
             "--tupian writes a preview receipt to .moonpub/newspic-preview.json for publish-tupian.",
             "--collection overrides the newspic collection (default: [wechat] newspic_collection or the built-in default).",

@@ -85,6 +85,65 @@ fn run_douyin_package_command(command: &Command, json: bool) -> Result<String, A
     }
 }
 
+/// `test-yulan`：按 appmsgid / 标题 / 贴图模式分发公众号预览发送。
+fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::TestYulan {
+        headed,
+        temporary_profile,
+        title,
+        to_wxname,
+        tupian,
+        collection,
+        output,
+        appmsgid,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("test-yulan".to_owned()));
+    };
+    let result = if *tupian {
+        let cfg = load_config(options)?;
+        let resolved = crate::publish::resolve_newspic_collection(
+            collection.as_deref(),
+            cfg.wechat_newspic_collection.as_deref(),
+        );
+        // 贴图预览走后台贴图编辑器扫码，发微信号的 type=10 接口对贴图无效。
+        // 微信编辑器在 headless 下不弹二维码，必须 headed（实测）。
+        crate::publish::test_yulan_tupian(
+            true,
+            *temporary_profile,
+            title.as_deref(),
+            output.as_deref(),
+            Some(&resolved),
+        )
+    } else if let Some(appmsgid) = appmsgid {
+        crate::publish::test_yulan_for_appmsgid(
+            *headed,
+            *temporary_profile,
+            appmsgid,
+            to_wxname.as_deref(),
+        )
+    } else if let Some(title) = title {
+        crate::publish::test_yulan_for_title(
+            *headed,
+            *temporary_profile,
+            Some(title),
+            to_wxname.as_deref(),
+        )
+    } else {
+        crate::publish::test_yulan_for_title(
+            *headed,
+            *temporary_profile,
+            None,
+            to_wxname.as_deref(),
+        )
+        .map_err(|error| error.to_string())
+    };
+    result.map_err(|message| AppError::PushFailed {
+        message,
+        ip_hint: None,
+    })
+}
+
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
         Command::Init { path, yes } => init_config(path, *yes),
@@ -359,51 +418,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             headed,
             temporary_profile,
         } => run_publish_automation(*headed, *temporary_profile, crate::publish::test_zanshang),
-        Command::TestYulan {
-            headed,
-            temporary_profile,
-            title,
-            to_wxname,
-            tupian,
-            collection,
-            output,
-        } => {
-            let result = if *tupian {
-                let cfg = load_config(options)?;
-                let resolved = crate::publish::resolve_newspic_collection(
-                    collection.as_deref(),
-                    cfg.wechat_newspic_collection.as_deref(),
-                );
-                // 贴图预览走后台贴图编辑器扫码，发微信号的 type=10 接口对贴图无效。
-                // 微信编辑器在 headless 下不弹二维码，必须 headed（实测）。
-                crate::publish::test_yulan_tupian(
-                    true,
-                    *temporary_profile,
-                    title.as_deref(),
-                    output.as_deref(),
-                    Some(&resolved),
-                )
-            } else if let Some(title) = title {
-                crate::publish::test_yulan_for_title(
-                    *headed,
-                    *temporary_profile,
-                    Some(title),
-                    to_wxname.as_deref(),
-                )
-            } else {
-                crate::publish::test_yulan_for_title(
-                    *headed,
-                    *temporary_profile,
-                    None,
-                    to_wxname.as_deref(),
-                )
-                .map_err(|error| error.to_string())
-            };
-            result.map_err(|message| AppError::PushFailed {
-                message,
-                ip_hint: None,
-            })
-        }
+        Command::TestYulan { .. } => run_test_yulan_command(&options.command, options),
         Command::PublishTupian {
             title,
             temporary_profile,

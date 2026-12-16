@@ -821,13 +821,7 @@ async fn setup_editor_for_draft_impl(
         }
     }
 
-    let url = page.url().await.unwrap_or(None).unwrap_or_default();
-    let token = url
-        .split("token=")
-        .nth(1)
-        .and_then(|s| s.split('&').next())
-        .unwrap_or("")
-        .to_owned();
+    let token = resolve_wechat_token(&page).await;
     let token = token.as_str();
 
     if let Some(appmsgid) =
@@ -983,6 +977,31 @@ fn editor_url(token: &str, appmsgid: &str) -> String {
     )
 }
 
+/// Extract the WeChat backend `token` query parameter from any backend URL.
+/// Kept pure so the token-recovery retry is testable without a browser.
+fn wechat_token_from_url(url: &str) -> String {
+    url.split("token=")
+        .nth(1)
+        .and_then(|s| s.split('&').next())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Resolve the WeChat backend token: prefer the current URL, but session restore
+/// can land on a tokenless page (draft list / editor), so fall back to a fresh
+/// navigation to the backend home, which always redirects to `cgi-bin/home?token=…`.
+async fn resolve_wechat_token(page: &Page) -> String {
+    let current = page.url().await.unwrap_or(None).unwrap_or_default();
+    let token = wechat_token_from_url(&current);
+    if !token.is_empty() {
+        return token;
+    }
+    println!("  ▶ 当前页无 token，回后台首页重新获取...");
+    let _ = page.goto("https://mp.weixin.qq.com").await;
+    let home = wait_url_with(page, "cgi-bin/home", 15).await;
+    wechat_token_from_url(&home)
+}
+
 async fn settle_editor_page(page: &Page) {
     sleep_ms(3_000).await;
     let _ = page
@@ -1113,7 +1132,7 @@ mod tests {
         BrowserProfileMode, SessionSave, browser_launch_error_message, editor_url, js_str,
         login_timeout_message, login_wait_secs, login_wait_secs_from, persist_session,
         profile_dir_for, sanitize_wechat_url, session_file_for, session_payload,
-        with_retained_resource,
+        wechat_token_from_url, with_retained_resource,
     };
 
     #[test]
@@ -1318,6 +1337,28 @@ mod tests {
             .source_port(-1i64)
             .build()
             .expect("cookie builds")
+    }
+
+    #[test]
+    fn wechat_token_from_url_reads_token_parameter() {
+        assert_eq!(
+            wechat_token_from_url(
+                "https://mp.weixin.qq.com/cgi-bin/home?t=home/index&token=abc123&lang=zh_CN"
+            ),
+            "abc123"
+        );
+    }
+
+    #[test]
+    fn wechat_token_from_url_empty_when_absent_or_blank() {
+        assert_eq!(
+            wechat_token_from_url("https://mp.weixin.qq.com/cgi-bin/home?t=index"),
+            ""
+        );
+        assert_eq!(
+            wechat_token_from_url("https://mp.weixin.qq.com/cgi-bin/home?token=&lang=zh"),
+            ""
+        );
     }
 
     #[test]

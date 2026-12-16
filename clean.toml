@@ -7,19 +7,14 @@ max_params = 6
 min_functions = 1500
 scan = ["src"]
 
-# 历史债清单（32 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 历史债清单（31 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
 # 实测不等于账面就会红，所以这张表只会随重构往下减。
 # 新增一笔必须改写 why，说明为什么允许它存在。
 
 [[debt]]
-fn = "src/ai_flavor.rs::mask_non_prose"
-nesting = 5
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
-
-[[debt]]
 fn = "src/app.rs::run"
-lines = 1027
-why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（wechat-image `Command::WechatImage` arm 24 行，执行体在 `src/wechat_image.rs::run_image_post`）→ 1069（#405 youtube 一行 dispatch `Command::Youtube`，执行体在 `src/youtube/cli.rs::run_youtube`）→ 1083（本轮 `Command::ChannelsPublishExecute` arm 14 行：package/headed/temporary_profile 三参分发到 `publish::channels_publish_execute_cmd`，与 run 里其它命令分发同形，执行体在 `src/channels_publish.rs::execute_once`）→ 1081（二次合并 origin/main 后把 `BuildFailed` 构造与 xhs 发布失败归因收进 `build_failed` / `map_xhs_publish_error` 辅助函数，净减 2 行，不是新债）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮 → 1011（本轮把 bili / youtube / ship / mark-published / publish-status / publish-all / xhs-publish / channels-publish / douyin-publish 的分发臂统统搬进 `src/app_syndicate.rs` 的包装函数，`run` 里每条 arm 缩成一行调用，净减 70 行；是真实瘦身，不是把功能挪到别处记账）→ 976（本轮把 `douyin-package` arm 搬进 `run_douyin_package_command`，再净减 35 行）→ 979（本轮 `kuaishou-publish` arm 3 行，分发到 `src/app_syndicate.rs::run_kuaishou_publish_command`，执行体在 `src/kuaishou_publish.rs`）→ 980（同一合入树再 +1：`package-all` 一行 dispatch，执行体在 `src/package_all.rs::run_package_all`）→ 983（本轮 `test-yulan --tupian` 在 `Command::TestYulan` arm 内加 3 行分支，分发到 `src/publish.rs::test_yulan_tupian`，执行体在 publish.rs，与 run 里其它命令分发同形）→ 992（本轮 `publish-tupian` 一行 dispatch 到 `src/publish.rs::publish_tupian`，执行体在 publish.rs；与 run 里其它命令分发同形，不是新形态债）→ 1027（本轮为贴图命令接入 `[wechat] newspic_collection` 配置解析与 `inspect-tupian` 分发 arm：`load_config` + `resolve_newspic_collection` 都写在 arm 内，`publish.rs` 执行体不变）"
+lines = 985
+why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869 → 903（#381）→ 930（#397 channels-image-post）→ 966（#394 kuaishou-package）→ 974（#400 channels-publish --probe）→ 1036（#401 抖音 DouyinPackage + DouyinPublish 两条 arm）→ 1044（#408 channels-publish <package-dir> 离线计划 arm）→ 1068（wechat-image `Command::WechatImage` arm 24 行，执行体在 `src/wechat_image.rs::run_image_post`）→ 1069（#405 youtube 一行 dispatch `Command::Youtube`，执行体在 `src/youtube/cli.rs::run_youtube`）→ 1083（本轮 `Command::ChannelsPublishExecute` arm 14 行：package/headed/temporary_profile 三参分发到 `publish::channels_publish_execute_cmd`，与 run 里其它命令分发同形，执行体在 `src/channels_publish.rs::execute_once`）→ 1081（二次合并 origin/main 后把 `BuildFailed` 构造与 xhs 发布失败归因收进 `build_failed` / `map_xhs_publish_error` 辅助函数，净减 2 行，不是新债）。棘轮让它在评审里可见，拆 `run` 的分发是独立一轮 → 1011（本轮把 bili / youtube / ship / mark-published / publish-status / publish-all / xhs-publish / channels-publish / douyin-publish 的分发臂统统搬进 `src/app_syndicate.rs` 的包装函数，`run` 里每条 arm 缩成一行调用，净减 70 行；是真实瘦身，不是把功能挪到别处记账）→ 976（本轮把 `douyin-package` arm 搬进 `run_douyin_package_command`，再净减 35 行）→ 979（本轮 `kuaishou-publish` arm 3 行，分发到 `src/app_syndicate.rs::run_kuaishou_publish_command`，执行体在 `src/kuaishou_publish.rs`）→ 980（同一合入树再 +1：`package-all` 一行 dispatch，执行体在 `src/package_all.rs::run_package_all`）→ 983（本轮 `test-yulan --tupian` 在 `Command::TestYulan` arm 内加 3 行分支，分发到 `src/publish.rs::test_yulan_tupian`，执行体在 publish.rs，与 run 里其它命令分发同形）→ 992（本轮 `publish-tupian` 一行 dispatch 到 `src/publish.rs::publish_tupian`，执行体在 publish.rs；与 run 里其它命令分发同形，不是新形态债）→ 1027（本轮为贴图命令接入 `[wechat] newspic_collection` 配置解析与 `inspect-tupian` 分发 arm：`load_config` + `resolve_newspic_collection` 都写在 arm 内，`publish.rs` 执行体不变）→ 985（本轮 `Command::TestYulan` arm 整段搬进 `run_test_yulan_command`，净减 42 行，是真降不是改名）"
 
 [[debt]]
 fn = "src/bin/check-invariants.rs::selftest"
@@ -53,8 +48,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/cdp.rs::setup_editor_for_draft_impl"
-lines = 133
-why = "既有 `setup_editor_for_draft` 116 行实现体，本轮加 newspic 入口时新增「切换到草稿箱贴图 tab」守卫（避免 type=77 页面默认落在文章 tab 误选草稿），并把参数从 4 个增到 5 个；拆它是独立一轮"
+lines = 127
+why = "既有 `setup_editor_for_draft` 116 行实现体，本轮加 newspic 入口时新增「切换到草稿箱贴图 tab」守卫（避免 type=77 页面默认落在文章 tab 误选草稿），并把参数从 4 个增到 5 个；拆它是独立一轮；→ 127（本轮 token 恢复导航抽进 `resolve_wechat_token`，净减 6 行）"
 
 [[debt]]
 fn = "src/cli.rs::parse_command"
