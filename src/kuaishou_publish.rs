@@ -1996,14 +1996,25 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
 /// 在 `button` / `[role="button"]` 里取 y 最大的（页面底部的发布按钮）。
 /// 2026-12-16 真机：底部发布按钮是 `DIV._button_3a3lq_1._button-primary...`，
 /// 且 textContent 是「发 布」（带空格）；单靠 button 标签和精确匹配会漏。
+/// 窄选择器（button / role=button）优先；只有它一个都找不到时才放宽到
+/// 类名候选，并且只接受可见、可用、且不包含其它候选的最内层元素。
 /// 返回 `{text,x,y}`；不点击。
 const FIND_PUBLISH_BUTTON_JS: &str = r#"(() => {
   const exact = ['发布', '发布作品'];
   const norm = (s) => (s||'').replace(/\s+/g, '');
-  const all = [...document.querySelectorAll('button, [role="button"], [class*="_button"], [class*="ant-btn"], [class*="publish"]')]
-    .filter(e => e.getClientRects().length > 0)
-    .map(e => ({ e, text: norm(e.textContent), r: e.getBoundingClientRect() }))
-    .filter(o => exact.includes(o.text));
+  const find = (sel) => {
+    const matched = [...document.querySelectorAll(sel)]
+      .filter(e => e.getClientRects().length > 0)
+      .filter(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true')
+      .filter(e => exact.includes(norm(e.textContent)));
+    return matched
+      .filter(e => !matched.some(o => o !== e && e.contains(o)))
+      .map(e => ({ e, text: norm(e.textContent), r: e.getBoundingClientRect() }));
+  };
+  let all = find('button, [role="button"]');
+  if (!all.length) {
+    all = find('[class*="_button"], [class*="ant-btn"], [class*="publish"]');
+  }
   if (!all.length) return '';
   all.sort((a,b) => b.r.y - a.r.y);
   const o = all[0];
@@ -2526,6 +2537,12 @@ mod tests {
         assert!(!js.contains("/发布/"), "绝不能用模糊正则");
         assert!(js.contains("b.r.y - a.r.y"), "取最靠底部的发布按钮");
         assert!(js.contains("role=\"button\""), "覆盖 role=button 按钮");
+        // 窄选择器优先，宽类名只在窄选择器无结果时兜底。
+        assert!(js.contains("let all = find('button, [role=\"button\"]')"));
+        assert!(js.contains("if (!all.length)"));
+        // 拒绝包含其它候选的容器与禁用按钮，只保留最内层可用候选。
+        assert!(js.contains("e.contains(o)"));
+        assert!(js.contains("!e.disabled"));
     }
 
     #[test]

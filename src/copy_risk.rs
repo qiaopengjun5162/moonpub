@@ -413,34 +413,35 @@ fn mask_non_prose(line: &str) -> String {
         if c == '`' {
             in_code = !in_code;
             out.push(' ');
-            continue;
-        }
-        if in_code {
+        } else if in_code {
             out.push(' ');
-            continue;
-        }
-        // 链接目标 `](...)`：括号里的 URL 不进正文，不该参与匹配。
-        if c == ']' && chars.peek() == Some(&'(') {
+        } else if c == ']' && chars.peek() == Some(&'(') {
+            // 链接目标 `](...)`：括号里的 URL 不进正文，不该参与匹配。
             out.push(']');
             out.push(' ');
             chars.next();
-            let mut depth = 1;
-            for next in chars.by_ref() {
-                if next == '(' {
-                    depth += 1;
-                } else if next == ')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                out.push(' ');
-            }
-            continue;
+            push_masked_link_target(&mut out, &mut chars);
+        } else {
+            out.push(c);
         }
-        out.push(c);
     }
     out
+}
+
+/// 吞掉 `](` 之后的链接目标，按括号深度配对，逐字符补空格；最后的 `)` 不补空格。
+fn push_masked_link_target(out: &mut String, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut depth = 1;
+    for next in chars.by_ref() {
+        if next == '(' {
+            depth += 1;
+        } else if next == ')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        out.push(' ');
+    }
 }
 
 /// 跨行的 HTML 注释整段跳过。`in_comment` 由调用方在行之间带着走。
@@ -556,7 +557,7 @@ fn scan_numeric(line: &str, rule: &NumericRule, origin: &str, hits: &mut Vec<Hit
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, scan_markdown, scan_plain};
+    use super::{Level, mask_non_prose, scan_markdown, scan_plain};
 
     fn words(report: &super::CopyRiskReport) -> Vec<String> {
         report.hits.iter().map(|h| h.word.clone()).collect()
@@ -823,6 +824,42 @@ mod tests {
             "嵌套括号必须正确配对，链接之后的正文仍要扫描：{:?}",
             report.hits
         );
+    }
+
+    #[test]
+    fn mask_non_prose_matches_the_recorded_golden_table() {
+        // 重构前录制的行为表：行内代码与链接目标逐字符换成空格，其余原样保留。
+        let cases: &[(&str, &str)] = &[
+            ("", ""),
+            ("普通正文", "普通正文"),
+            ("a `code` b", "a        b"),
+            ("`unclosed code 最好", "                 "),
+            ("``", "  "),
+            ("`", " "),
+            ("`](x)` 后文", "       后文"),
+            (
+                "见[文档](https://example.com/?q=最好)即可",
+                "见[文档]                          即可",
+            ),
+            (
+                "见[文档](https://example.com/a(b)最好)即可",
+                "见[文档]                           即可",
+            ),
+            ("见[1]行业第一", "见[1]行业第一"),
+            ("](", "] "),
+            ("]()后文", "] 后文"),
+            ("x](a)(b)y", "x]  (b)y"),
+            ("]](x)y", "]]  y"),
+            ("](a", "]  "),
+            ("](a(b)c)d后", "]      d后"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                mask_non_prose(input),
+                *expected,
+                "mask_non_prose({input:?}) 与录制表不一致"
+            );
+        }
     }
 
     #[test]
