@@ -84,6 +84,21 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 `draft-from-inbox` 默认推荐 `--preview` 保守路径；只有显式 `--push`
 才快进到微信草稿推送。
 
+AI 调用失败报的是 AI 通道自己的错，不再是「推送失败」：`[ai] provider` 写了不
+支持的名字是 `ai_config_invalid`（退出码 78，`moonpub doctor` 的 `ai_status:`
+一行会提前说破），key 没设是 `missing_env_var`（退出码 78，直接点明变量名），
+provider 拒了这次请求是 `ai_request_failed`，消息里带的是平台在状态体里自己写的
+那句话（`error.message`，有 `code` 再附 `(code: …)`）。那段正文是不可信的服务端
+文本，进终端前会去标签、截到 200 字符、过一道 URL 凭据脱敏。平台把回答切一半的
+情况（`finish_reason` 是 `length` 或 `content_filter`）报 `ai_output_truncated`
+且不写任何文件：这几条命令拿到结果就直接覆盖原文，半截文章是数据丢失，不是初稿。
+报错里同时给出 moonpub 带上去的输出上限和平台报的实际产出 token 数。平台回
+HTTP 200 但正文为空（或只有空白字符）同样当失败，报 `ai_request_failed` 且不
+落盘——它说自己讲完了、却一个字都没给，而这几个出口拿到空串就是清空文件。这条
+判据挂在通道出口，六条消费路径（含 `draft` 那条会覆盖已有草稿）都拿不到空正文。
+每次成功的调用往 **stderr** 打一行回执（`ai: model=… finish=stop tokens a+b=c`），stdout 契约
+不变；平台没告诉我们的字段直接不印，不会写成「未知」。
+
 `new <title>` / `write <idea>` 接受自由文本：命令后的所有词会用空格拼成完整标题，
 所以 `moonpub new 我的 第一篇 文章` 不加引号也能保留整句。未知 flag 会报错，
 不会混进标题；后置 `--json` 仍然兼容。`help` 最多接受一个主题，多余参数会被拒绝。
@@ -407,6 +422,13 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
   `delete-draft` 要的是 `moonpub push` 或 `moonpub list-drafts` 打印出来的数字 AppMsgId。
 - `moonpub doctor` 会打印 `wechat_auth:` 一行：`push` 会走哪条通道；缺 AppSecret 凭据时
   直接写明缺哪个变量，以及两条出路（写 `.env`，或 `moonpub login` 后走 cookie 模式）。
+- `moonpub doctor` 还会打印 `ai_status:` 一行：解析后的 provider 与 model，以及 key 来自
+  三个来源里的哪一个（`moonpub.toml` 的 `[ai] api_key`、`{PROVIDER}_API_KEY`、再是
+  `AI_API_KEY` 兜底）——顺序和真正发请求时一致，所以照这一行改环境确实会改变发出去的
+  那一份。key 设了但是空串会明说（它会带着空头 `Bearer` 真的发出去）；provider 名字
+  不支持会在你花掉一次请求之前就点名；完全没有 key 时，这一行会说清哪些命令需要它
+  （`write` / `expand` / `polish` / `ship --ai`）、而普通的 render + push 不需要。
+  它只陈述事实：不新增 `warnings[]` 条目，退出码仍是 0。
 - `push` 遇到文章包旁已有 `.media_id` 时，会先建新草稿并更新本地 `.media_id`，
   成功后按旧 `media_id` 尽力删除旧草稿（best-effort）；不会按标题删除，避免误删同名草稿。
 - `--temporary-profile` 让推送后的后台自动化使用一次性隔离 Chrome profile，
@@ -783,7 +805,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub --json help` → `schema_version: "help/v1"`、`moonpub_version`、`global_options[]`、`groups[]`、`commands[]`（完整命令注册表）、`error_codes[]`（完整 error/v1 错误码表）
 - `moonpub help <command> --json` → 同一注册表里的单命令页
 - `moonpub --json help errors` → `schema_version: "help/v1"`、`moonpub_version` 、`error_schema_version: "error/v1"`、`error_codes[]`；每项含 `code` / `summary` / `example_next_step` / `exit_code`
-- `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`warnings[]`、`next_step`、`next_command`
+- `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`ai_status`、`warnings[]`、`next_step`、`next_command`
 - `moonpub workspace --json` → `command`、`schema_version: "workspace/v1"`、`workspace_kind`、`entry_path`、`entry_path_label`、`total_articles`、`stage_counts`、`stages[]`、`capabilities[]`、`next_command`、`next_step`
 - `moonpub workflow-registry --json` → `command`、`schema_version: "workflow-registry/v1"`、`source`、`workflows[]`；每条含 `id`、`package`、`status`、`owner`、`safe_start_command`、`next_command`、`user_value`、风险标记、生产边界、证据状态和文档入口
 - `moonpub evidence-status --json` → `command`、`schema_version: "evidence-status/v1"`、`base_dir`、`passed`、`required_count`、`present_count`、`missing_count`、`missing_paths[]`、`sections[]`、`next_step`、`next_command`

@@ -189,6 +189,19 @@ fn read_article(path: &Path) -> Result<String, AppError> {
 }
 
 fn write_article_content(path: &Path, content: &str) -> Result<(), AppError> {
+    // 落盘前的第二道闸。主保证在 `ai::finish_model_output`（通道出口不交回空正文），
+    // 这里只覆盖本函数服务的四个调用点：`photo-vision`（写 Inbox）/ `polish` / `expand` /
+    // `ship --ai`。`write` 与 `draft` 走的是 `src/draft.rs:write_article_file` /
+    // `write_or_update_article_file`，不经过这里——所以「不要用空内容落盘」不能只挂在
+    // 这一个函数上，否则新增一条落盘路径就会静默绕过。`expand` 还会先把正文包进
+    // frontmatter（`expanded_article_output`），空串到这一层已经不为空，同样靠通道出口兜。
+    if content.trim().is_empty() {
+        return Err(AppError::AiRequestFailed {
+            status: None,
+            reason: "the AI channel produced no text; nothing was written".to_owned(),
+        });
+    }
+
     fs::write(path, content).map_err(|source| AppError::Io {
         path: path.to_path_buf(),
         source,
@@ -256,7 +269,7 @@ fn expanded_article_output(original: &str, expanded: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use crate::config::Config;
     use crate::draft::{DraftWriteAction, write_or_update_article_file};
@@ -264,7 +277,8 @@ mod tests {
 
     use super::{
         add_photo_vision_to_inbox, draft_from_inbox, draft_from_inbox_message,
-        draft_from_inbox_prompt, expanded_article_output, write_article, write_article_prompt,
+        draft_from_inbox_prompt, expanded_article_output, polish_article, write_article,
+        write_article_content, write_article_prompt,
     };
 
     #[test]
@@ -447,6 +461,91 @@ mod tests {
         assert_eq!(rewritten.action, DraftWriteAction::Updated);
         assert_eq!(rewritten.path, created.path);
         assert_eq!(fs::read_to_string(&created.path)?, "second");
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 空回复不许把用户文章清空：跑 `polish_article` 的完整链路（读文件 → 调 AI → 落盘），
+    /// 而不是只测那个纯函数。现在这一条由两道闸共同成立：通道出口
+    /// `ai::finish_model_output` 先拒，落盘这层再拦住；下面两条分别钉住各自那一层。
+    #[test]
+    fn a_blank_ai_reply_never_blanks_the_article_file() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("blank-reply-guard")?;
+        let article = Path::new("note.md");
+        fs::write(root.join(article), "---\ntitle: Note\n---\n\n原文还在")?;
+        let cfg = Config {
+            ai_provider: Some("deepseek".to_owned()),
+            ai_api_key: Some("test-key".to_owned()),
+            ..Config::default()
+        };
+
+        crate::ai::set_test_ai_response(Some(""));
+        let result = polish_article(&root, &cfg, article);
+        crate::ai::set_test_ai_response(None);
+
+        let err = result.expect_err("空回复必须失败，不能落盘");
+        assert!(err.to_string().contains("nothing was written"), "{err}");
+        assert_eq!(
+            fs::read_to_string(root.join(article))?,
+            "---\ntitle: Note\n---\n\n原文还在"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 第二道闸自己的证据：直接给 `write_article_content` 空与只有空白字符的内容，
+    /// 目标文件必须一个字节都没被动过。只测端到端那条的话，这道闸被删掉也没人红。
+    #[test]
+    fn the_write_gate_refuses_blank_content_without_touching_the_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("write-gate-blank")?;
+        let target = root.join("article.md");
+        fs::write(&target, "已有正文")?;
+
+        for blank in ["", " ", "\n\t "] {
+            let err = write_article_content(&target, blank)
+                .err()
+                .unwrap_or_else(|| panic!("{blank:?} 不该被写进文件"));
+            assert!(err.to_string().contains("nothing was written"), "{err}");
+        }
+        assert_eq!(fs::read_to_string(&target)?, "已有正文");
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `draft` 这条落盘不经过 `write_article_content`，而 `write_or_update_article_file`
+    /// 在草稿已存在时是 `Updated`——即空回复会把用户写了一半的草稿直接清空。这一条
+    /// 钉的是通道出口那道主保证在新的消费路径上仍然成立。
+    #[test]
+    fn a_blank_ai_reply_never_blanks_an_existing_draft() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("blank-reply-draft")?;
+        let inbox = root.join("Inbox/Notes/day.md");
+        fs::create_dir_all(inbox.parent().expect("inbox parent"))?;
+        fs::write(&inbox, "---\nsource: notes\n---\n\n口述素材")?;
+        let draft = root.join("Articles/drafts/day.md");
+        fs::create_dir_all(draft.parent().expect("drafts parent"))?;
+        fs::write(&draft, "---\ntitle: day\n---\n\n写到一半的草稿")?;
+        let cfg = Config {
+            ai_provider: Some("deepseek".to_owned()),
+            ai_api_key: Some("test-key".to_owned()),
+            ..Config::default()
+        };
+
+        crate::ai::set_test_ai_response(Some(""));
+        let result = draft_from_inbox(&root, &cfg, Path::new("Inbox/Notes/day.md"));
+        crate::ai::set_test_ai_response(None);
+
+        let err = result
+            .err()
+            .unwrap_or_else(|| panic!("空回复必须让 draft 失败，不能覆盖草稿"));
+        assert!(err.to_string().contains("nothing was written"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&draft)?,
+            "---\ntitle: day\n---\n\n写到一半的草稿"
+        );
 
         fs::remove_dir_all(root)?;
         Ok(())

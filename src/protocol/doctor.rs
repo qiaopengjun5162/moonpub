@@ -8,6 +8,7 @@ pub(crate) struct DoctorReport {
     pub config_status: &'static str,
     pub capabilities_summary: Vec<&'static str>,
     pub wechat_auth: String,
+    pub ai_status: String,
     pub warnings: Vec<String>,
     pub next_step: &'static str,
     pub next_command: String,
@@ -22,6 +23,7 @@ struct DoctorJsonPayload<'a> {
     config_status: &'a str,
     capabilities_summary: &'a [&'static str],
     wechat_auth: &'a str,
+    ai_status: &'a str,
     warnings: &'a [String],
     next_step: &'a str,
     next_command: &'a str,
@@ -54,12 +56,13 @@ pub(crate) fn doctor_text(report: &DoctorReport) -> String {
         block
     };
     format!(
-        "doctor\n  moonpub_version: {}\n  articles_root: {}\n  config_status: {}\n  capabilities: {}\n  wechat_auth: {}\n{}\n  next: {}\n  next_step: {}",
+        "doctor\n  moonpub_version: {}\n  articles_root: {}\n  config_status: {}\n  capabilities: {}\n  wechat_auth: {}\n  ai_status: {}\n{}\n  next: {}\n  next_step: {}",
         report.moonpub_version,
         report.articles_root.display(),
         report.config_status,
         report.capabilities_summary.join(" / "),
         report.wechat_auth,
+        report.ai_status,
         warnings,
         report.next_command,
         report.next_step
@@ -75,6 +78,7 @@ pub(crate) fn doctor_json(report: &DoctorReport) -> String {
         config_status: report.config_status,
         capabilities_summary: &report.capabilities_summary,
         wechat_auth: &report.wechat_auth,
+        ai_status: &report.ai_status,
         warnings: &report.warnings,
         next_step: report.next_step,
         next_command: &report.next_command,
@@ -135,6 +139,7 @@ mod tests {
             config_status: "found",
             capabilities_summary: vec!["local preview"],
             wechat_auth: "appsecret (WECHAT_APPID + WECHAT_SECRET ready)".to_owned(),
+            ai_status: "deepseek + deepseek-chat (key from DEEPSEEK_API_KEY)".to_owned(),
             warnings,
             next_step: "next step",
             next_command: "moonpub workspace --json".to_owned(),
@@ -193,6 +198,31 @@ mod tests {
         assert_eq!(
             payload["wechat_auth"],
             "appsecret (WECHAT_APPID + WECHAT_SECRET ready)"
+        );
+
+        Ok(())
+    }
+
+    /// 两个「provider 不支持」错误码的 `next_step` 都是 `moonpub doctor`，这一行
+    /// 就是被送到这儿之后唯一能看清「当前 provider 是谁、key 从哪来」的地方。
+    #[test]
+    fn doctor_text_reports_the_ai_channel() {
+        let output = super::doctor_text(&report_with_warnings(Vec::new()));
+
+        assert!(
+            output.contains("  ai_status: deepseek + deepseek-chat (key from DEEPSEEK_API_KEY)"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn doctor_json_carries_ai_status_as_a_plain_string() -> Result<(), Box<dyn std::error::Error>> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&super::doctor_json(&report_with_warnings(Vec::new())))?;
+
+        assert_eq!(
+            payload["ai_status"],
+            "deepseek + deepseek-chat (key from DEEPSEEK_API_KEY)"
         );
 
         Ok(())

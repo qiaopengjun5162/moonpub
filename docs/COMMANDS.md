@@ -93,6 +93,27 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 For `draft-from-inbox`, `--preview` is the recommended conservative path;
 `--push` is the explicit fast-forward into WeChat draft push.
 
+An AI failure is reported as the AI channel's own, never as a push failure: an
+unsupported `[ai] provider` is `ai_config_invalid` (exit 78 — `moonpub doctor`
+already names it on its `ai_status:` line), a key that is unset is
+`missing_env_var` (exit 78, naming the variable), and a provider that rejects the
+request is `ai_request_failed`, whose message quotes the reason the platform
+wrote in its own status body (`error.message`, plus `(code: …)` when present).
+That body is untrusted server text, so it is tag-stripped, capped at 200
+characters and URL-credential-scrubbed before it reaches your terminal. A reply
+the platform cut short — `finish_reason` of `length` or `content_filter` — fails
+as `ai_output_truncated` and writes nothing: these commands overwrite the article
+file, so half an article is data loss rather than a rough draft. The message
+carries the ceiling moonpub sent and the output token count the platform
+reported. A reply that carries no text at all — empty, or whitespace only — fails
+the same way, as `ai_request_failed`, even when `finish_reason` says `stop`: the
+platform claimed it was done and handed over nothing, and an empty string at
+these exits means a blanked file. That check sits at the channel's single exit,
+so all six consumers fail on blank text, including `draft`, which overwrites an
+existing draft. Every completed call prints one receipt line to **stderr**
+(`ai: model=… finish=stop tokens a+b=c`); stdout is unchanged, and a field the
+platform did not report is simply omitted instead of printed as unknown.
+
 `new <title>` and `write <idea>` take free-form text: every word after the
 command is joined with a space, so `moonpub new 我的 第一篇 文章` keeps the whole
 title without quoting. An unknown flag is rejected instead of becoming part of
@@ -498,6 +519,16 @@ Behavior notes:
 - `moonpub doctor` prints a `wechat_auth:` line: which channel `push` will use,
   and — when AppSecret credentials are absent — which variable is missing and the
   two ways out (`.env` or `moonpub login` + cookie mode).
+- `moonpub doctor` also prints an `ai_status:` line: the resolved provider and
+  model, and which of the three sources the key came from (`[ai] api_key` in
+  `moonpub.toml`, `{PROVIDER}_API_KEY`, then the `AI_API_KEY` fallback) — the same
+  precedence the call itself uses, so fixing what this line names actually changes
+  what gets sent. A key that is set but blank is called out as such (it would go
+  out as an empty `Bearer`), an unsupported `[ai] provider` is named before you
+  spend a request discovering it, and when no key exists the line says which
+  commands need one (`write` / `expand` / `polish` / `ship --ai`) and that plain
+  render + push do not. It states facts only: no extra `warnings[]` entry, and the
+  exit code stays 0.
 - When `push` creates a new draft for a bundle that already has a local
   `.media_id`, MoonPub updates `.media_id` and best-effort deletes the previous
   WeChat draft keyed by the recorded `media_id` — never by title — so same-title
@@ -973,7 +1004,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub --json help` → `schema_version: "help/v1"`, `moonpub_version`, `global_options[]`, `groups[]`, `commands[]` (the full command registry), `error_codes[]` (the full error/v1 vocabulary)
 - `moonpub help <command> --json` → one command's page from the same registry
 - `moonpub --json help errors` → `schema_version: "help/v1"`, `moonpub_version`, `error_schema_version: "error/v1"`, `error_codes[]`; each entry has `code` / `summary` / `example_next_step` / `exit_code`
-- `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `warnings[]`, `next_step`, `next_command`
+- `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `ai_status`, `warnings[]`, `next_step`, `next_command`
 - `moonpub workspace --json` → `command`, `schema_version: "workspace/v1"`, `workspace_kind`, `entry_path`, `entry_path_label`, `total_articles`, `stage_counts`, `stages[]`, `capabilities[]`, `next_command`, `next_step`
 - `moonpub workflow-registry --json` → `command`, `schema_version: "workflow-registry/v1"`, `source`, `workflows[]`; each workflow includes `id`, `package`, `status`, `owner`, `safe_start_command`, `next_command`, `user_value`, risk flags, boundary text, evidence status, and docs
 - `moonpub evidence-status --json` → `command`, `schema_version: "evidence-status/v1"`, `base_dir`, `passed`, `required_count`, `present_count`, `missing_count`, `missing_paths[]`, `sections[]`, `next_step`, `next_command`
