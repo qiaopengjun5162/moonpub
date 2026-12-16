@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn unknown_command_does_not_dump_the_full_list() {
         let msg = AppError::UnknownCommand("banana".to_string()).to_string();
-        assert!(!msg.contains("Publish & WeChat backend"));
+        assert!(!msg.contains("Publish & platform backends"));
         assert!(msg.contains("moonpub help"));
         assert!(msg.lines().count() <= 4, "error grew to:\n{msg}");
     }

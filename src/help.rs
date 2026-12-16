@@ -29,7 +29,7 @@ impl Group {
             Group::Start => "Getting started",
             Group::Write => "Writing",
             Group::Render => "Render & review",
-            Group::Publish => "Publish & WeChat backend",
+            Group::Publish => "Publish & platform backends",
             Group::Import => "Import & research",
             Group::Integrate => "Integration & release",
         }
@@ -1034,7 +1034,7 @@ impl From<&CommandSpec> for CommandJson {
 pub fn overview() -> String {
     let mut out = String::new();
     out.push_str(&format!("MoonPub CLI {}\n", env!("CARGO_PKG_VERSION")));
-    out.push_str("Markdown in, WeChat-ready draft out. Local-first, manual publish.\n\n");
+    out.push_str("Markdown in, publish-ready output out. Local-first, manual publish.\n\n");
     out.push_str("Usage:\n");
     out.push_str("  moonpub <command> [args]\n");
     out.push_str("  moonpub help <command>\n");
