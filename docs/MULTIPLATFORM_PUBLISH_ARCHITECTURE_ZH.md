@@ -628,7 +628,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 
 - 自主声明：选「内容为个人观点或见解」（`SELF_DECLARATION_TARGET`），确认后等待弹窗关闭动画。
 - 封面：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
-- 音乐：`set_music` 搜 `MUSIC_QUERY = 科技感纯音乐`（`MOONPUB_DOUYIN_MUSIC` 可覆盖）→ 点精确匹配歌名（真机是 `div[class*='song-name']`）→ 抽屉内「使用」。
+- 音乐：`set_music(page, plan.music)` 的搜索词由包内 `manifest.music`（`douyin-package --music <关键词>`）按内容指定，`MOONPUB_DOUYIN_MUSIC` 可覆盖；没有搜索词或搜不到时清空输入退回默认/热门列表选第一首可见歌名 → 点匹配项 → 抽屉内「使用」；再没有才留空。
 - 关联热点：`set_hot_topic` 输入 `HOT_TOPIC_QUERY = Web3`（`MOONPUB_DOUYIN_HOT_TOPIC` 可覆盖）；真机热点库无匹配（页面显示「没有找到」）→ 清空输入框留空。
 - 添加合集：`set_collection` 操作合集区第二个下拉；本账号暂无已建合集（只有「不选择合集」）→ 保持默认不硬选；单个合集自动选，多个需 `MOONPUB_DOUYIN_COLLECTION` 指名。
 - 话题标签：`confirm_topic` 按 `BODY_SELECTORS` 候选优先级定位编辑器（`focus_body_editor_js`），分步输入 `#` + 话题名并点联想候选 `.tag-hash-view-name`；5 个话题（#Aleo #Rust #snarkVM #零知识证明 #Web3）全部「已成标签」（`02_after_body.png`）。
@@ -639,6 +639,8 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **诚实边界**：① 00:50 那次真发发生在 `confirm_topic` 修复之前——旧选择器 `[contenteditable=true][data-placeholder*="描述"]` 匹配不到正文编辑器而静默返回，被 `strip_tag_line` 剥掉的话题没有补回，**那条已公开作品当前没有话题标签**；修复后已用 `--execute`（停在发布前）验证 5 个话题全成标签，未重发、未改已发作品。② 抖音有内容审核，作品状态「审核中」不等于公开可见，最终以创作者中心为准。③ 关联热点与合集受账号/热点库状态限制，本账号当前都无可选项，保持留空。
 
 **补记（2026-12-16）：标题 20 字符上限改为硬闸**：用户反馈平台提示「标题内容仅支持20 个字符」。`douyin-package` 把标题按 `chars().count()` 卡 20（超限 `checks.json` `passed=false`、`title_limit_source` 改为该实测提示），`douyin-publish` 的 `plan_from_package` 在开浏览器前拒绝超长标题（兼容旧包：旧包的 `checks.passed` 可能仍为 true，靠这道闸兜住），不静默截断、不替用户改标题。
+
+**补记（2026-12-16）：音乐搜索词改为按内容显式指定或取默认/热门**：同步小红书旧笔记到抖音时，固定 `MUSIC_QUERY = 科技感纯音乐` 把《除夕灯下，一桌年夜饭》也配成科技感，用户明确「音乐应该根据内容来 或者选择热门音乐」。`douyin-package --music 关键词` 把语义选择写进 `manifest.music`（不再有全局写死词）；`douyin-publish` 读 `manifest.music`（`MOONPUB_DOUYIN_MUSIC` 可覆盖），为空或搜索无结果时清空搜索退回抽屉默认/热门列表取第一首可见歌曲，列表也空才留空；`--music 春节` 真机发布《除夕灯下，一桌年夜饭》输出「音乐：已选『春节』」，作品数 7→8（2026-12-16 11:18 审核中）。
 
 ### 补记（2026-12-16）：统一发布台账——「哪个平台发了没有」收进一个文件
 

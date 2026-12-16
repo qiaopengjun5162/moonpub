@@ -3518,6 +3518,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **证据：** `douyin_package::tests::title_over_20_chars_fails_the_package_gate_and_20_is_allowed`（20 汉字 `passed=true` / 21 汉字 `passed=false`）、`douyin_publish::tests::plan_gate_rejects_title_over_20_chars_and_allows_exactly_20`（20 过 / 21 拒且错误含 20 与 21）；原禁词测试标题缩短到 15 字符以免被标题上限混淆（仍 `passed=false` 且只命中 `https://`）；抖音模块 22 个单测通过。
 
+## 2026-12-16 抖音音乐写死「科技感纯音乐」：同一首歌配所有内容，年夜饭也成了科技感
+
+**现象：** 同步 3 篇已发小红书笔记到抖音时，前两篇《人的性格的影响性是永远的》《写号必备的4个工具站》都打印「音乐：已选『科技感纯音乐』」；用户随即指出「音乐应该根据内容来 或者选择热门音乐」。第三篇《除夕灯下，一桌年夜饭》若沿用同一首，与内容明显不符。
+
+**根因：** 把 2026-12-15 用户一次选择（「科技感纯音乐」）提升为 `douyin_publish.rs` 的全局常量 `MUSIC_QUERY`，所有内容共用。音乐匹配是语义判断，属于模型/人，落在代码默认值上就是替所有内容乱定性；包 manifest 也没有字段承载「这篇该配什么音乐」。
+
+**修复：** ① 删除 `MUSIC_QUERY`；`douyin-package` 新增 `--music <关键词>`，经 `normalize_music` 去空白后写进 `manifest.music`（离线、可审阅）；② `DouyinPlan.music` 从 `manifest.music` 读取，`MOONPUB_DOUYIN_MUSIC` 可覆盖；③ `set_music(page, music)` 有词就搜匹配歌名；为空或 20s 搜不到则清空受控搜索框退回抽屉默认/热门列表，`first_visible_music` 取第一首可见歌名，再没有才留空；拆 `open_music_drawer` / `use_music_result` 控函数体量；④ `Command::DouyinPackage` 的 arm 搬进 `run_douyin_package_command`，`app.rs::run` 行数由 1011 降到 976 并同步 `clean.toml`；⑤ help / README / COMMANDS / 架构文档同步。
+
+**防复发：** 用户的一次性内容偏好不能升级为全局常量；语义选择必须显式随内容/包传入，程序只负责查找、执行和兜底；兜底也要点真实可观测列表并打印最终选了哪首（不能悄悄空着）；新增 CLI 参数要同步 parser、help、COMMANDS 与测试。
+
+**证据：** 抖音模块 24 个单测（含新增 `content_music_query_is_carried_in_manifest`、`plan_carries_content_music_from_manifest`），全量 `nextest` 2477 passed / 2 skipped；2026-12-16 真机：三篇同步发布后内容管理页作品数 5→8——11:11《人的性格的影响性是永远的》、11:12《写号必备的4个工具站》（两条在改为按内容选音乐前，用的旧固定词）、11:18《除夕灯下，一桌年夜饭》用 `--music 春节` 打印「音乐：已选『春节』」（截图 `/tmp/douyin-sync/{personality,tools,chuxi}-pkg/publish-log/05_verify_content.png`）。**诚实边界**：内容→音乐关键词仍需人/模型按语义选，程序不理解内容；「默认/热门第一首」依赖平台抽屉当时排序，未做长期稳定性验证；前两条已公开作品的音乐仍是「科技感纯音乐」，未修改或重发。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

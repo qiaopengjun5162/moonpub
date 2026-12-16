@@ -728,6 +728,7 @@ pub enum Command {
         title: Option<String>,
         caption_file: Option<String>,
         tags: Option<String>,
+        music: Option<String>,
         max_images: usize,
         ai_generated: bool,
     },
@@ -2152,12 +2153,13 @@ fn parse_kuaishou_package(rest: &[String]) -> Result<Command, AppError> {
 fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
     let (src, tokens) = path_and_flags_with_values(
         rest,
-        "douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--max-images N] [--ai]",
+        "douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file note.txt] [--tags a|b] [--music 关键词] [--max-images N] [--ai]",
         &[
             "--out",
             "--title",
             "--caption-file",
             "--tags",
+            "--music",
             "--max-images",
         ],
     )?;
@@ -2165,6 +2167,7 @@ fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
     let mut title = None;
     let mut caption_file = None;
     let mut tags = None;
+    let mut music = None;
     let mut max_images = crate::douyin_package::DEFAULT_MAX_IMAGES.to_string();
     let mut ai_generated = false;
     let mut extra = tokens.into_iter();
@@ -2179,6 +2182,7 @@ fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
             "--title" => title = Some(flag_value(&mut extra, "--title")?),
             "--caption-file" => caption_file = Some(flag_value(&mut extra, "--caption-file")?),
             "--tags" => tags = Some(flag_value(&mut extra, "--tags")?),
+            "--music" => music = Some(flag_value(&mut extra, "--music")?),
             "--max-images" => max_images = flag_value(&mut extra, "--max-images")?,
             "--ai" => ai_generated = true,
             v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
@@ -2195,6 +2199,7 @@ fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
         title,
         caption_file,
         tags,
+        music,
         max_images,
         ai_generated,
     })
