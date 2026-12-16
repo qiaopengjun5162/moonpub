@@ -1,0 +1,1726 @@
+//! 快手合规包的浏览器自动填表与发布（实验链路）。
+//!
+//! 这是 `kuaishou-package` 的下游消费者：只接受 `kuaishou-package` 产出的合规包，
+//! 用独立 Chrome profile 打开快手创作者中心，按包内素材类型（图文 / 视频）上传、
+//! 填描述与最多 3 个话题，**默认停在发布前**；只有显式 `--confirm-publish` 才进入
+//! 点发布分支。
+//!
+//! ## 诚实边界（先读这段再看代码）
+//!
+//! - **选择器来自第三方开源实现，本仓库尚无真机校准**：主要参考
+//!   `dreammis/social-auto-upload` 的 `uploader/ks_uploader/main.py` 与
+//!   `huiguyy/kuaishou-fill`。快手页面改版以现场为准；首次使用先跑 `--probe`
+//!   只读诊断，页面改版后改本文件的集中常量，不要到处改散落的字符串。
+//! - **默认 `--execute` 不点发布**：`--execute` 打开浏览器、上传素材、填描述，
+//!   停在发布前；要真点发布必须再给 `--confirm-publish`（先硬闸按钮文案，再等人完成
+//!   短信/设备验证，最后到作品管理页按标题核对）。
+//! - **独立 profile，不碰其它平台登录态**：profile 落在
+//!   `~/.config/moonpub/kuaishou-chrome-profile/`，首次需本人有头扫码登录一次
+//!   （未登录时保持浏览器打开等待，超时用 `MOONPUB_LOGIN_TIMEOUT_SECS`）。
+//! - **不导 cookie、不传登录态、不解题、不绕过验证码**：遇短信/设备验证停下来等人，
+//!   超时保留现场并报错，绝不自动喂码、不绕频控。
+//! - **不自动改封面 / 合集 / 定时发布**：这些是人的决定，留给本人；描述里的日期、
+//!   AI 声明等也由发布前的人工终审清单兜底。
+//! - **回执永不虚报 `Published`**：点完发布按钮、URL 变化都不算平台公开证据；
+//!   `neutral()` 最高只到 `PackageReady`，真机核验到作品管理页的标题也只作为
+//!   detail 里的现场描述，不抬成 `Published`。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chromiumoxide::Page;
+use chromiumoxide::cdp::browser_protocol::dom::{
+    GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
+};
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::layout::Point;
+use futures::StreamExt;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::cdp;
+use crate::receipt::{Execution, PublishReceipt};
+
+/// 投稿页入口（第三方开源实现记录；页面改版以现场为准）。
+pub const KUAISHOU_UPLOAD_URL: &str = "https://cp.kuaishou.com/article/publish/video";
+
+/// 作品管理页（发布后核验标题是否出现；第三方开源实现记录）。
+pub const KUAISHOU_MANAGE_URL: &str =
+    "https://cp.kuaishou.com/article/manage/video?status=2&from=publish";
+
+/// 图文入口的 tab 文案（快手默认停在视频发布页，图文需先切 tab）。
+pub const IMAGE_TAB_LABELS: &[&str] = &["图文"];
+
+/// 上传 input 候选选择器（AntD 上传控件常见形态：外层按钮 + 隐藏 file input）。
+/// 第三方实现里图文重试直接对 `div.progress-div [class^="upload-btn-input"]` 设文件，
+/// 因此隐藏 input 也要能标记；优先选可见的。
+pub const UPLOAD_INPUT_SELECTORS: &[&str] = &[
+    "div.progress-div [class^='upload-btn-input']",
+    "input[class^='upload-btn-input']",
+    "div.progress-div input[type='file']",
+    "input[type='file']",
+];
+
+/// 发布按钮文案（第三方实现按精确文案「发布」/「发布作品」定位）。
+pub const PUBLISH_BUTTON_TEXTS: &[&str] = &["发布", "发布作品"];
+/// 非发布按钮文案——命中这些一律不当作「发布」。
+pub const DRAFT_BUTTON_TEXTS: &[&str] = &["存草稿", "草稿", "暂存", "保存", "定时发布"];
+/// 发布后二次确认弹窗主按钮文案（AntD 居中确认弹窗）。
+pub const CONFIRM_BUTTON_LABELS: &[&str] = &["确认发布", "确认", "确定"];
+/// 登录页/未登录提示里的文案。
+pub const LOGIN_MARKERS: &[&str] = &[
+    "扫码登录",
+    "验证码登录",
+    "密码登录",
+    "手机号登录",
+    "创作者登录",
+    "立即登录",
+];
+/// 短信/设备验证关键词（遇这些停下来等人，绝不自动喂码）。
+pub const VERIFICATION_KEYWORDS: &[&str] = &[
+    "接收短信验证码",
+    "为确保是本人操作",
+    "输入验证码",
+    "安全验证",
+    "身份验证",
+    "拖动滑块",
+    "请完成验证",
+];
+/// 上传失败提示词。
+pub const UPLOAD_FAIL_KEYWORDS: &[&str] = &["上传失败", "上传错误"];
+/// 上传进行中的提示词。
+pub const UPLOAD_IN_PROGRESS_KEYWORDS: &[&str] = &["上传中", "正在上传", "转码中"];
+/// 上传完成的正向标记（第三方实现用「上传完成 / 上传成功 / 重新上传 / 更换视频」）。
+pub const UPLOAD_DONE_KEYWORDS: &[&str] = &["上传完成", "上传成功", "重新上传", "更换视频"];
+
+/// 快手编辑器只认前 3 个话题（第三方开源实现口径，本仓库尚无真机校准）。
+const MAX_TAGS: usize = 3;
+/// 描述总长本地保守上限（含标题与话题；第三方常见的 1000 字口径，不是快手一手规格）。
+const CAPTION_LIMIT: usize = 1000;
+/// 单个 CDP 调用超时（毫秒）。
+const CDP_CALL_TIMEOUT_MS: u64 = 15_000;
+/// `kuaishou-package` 缺省标题占位（与打包器一致）。
+const PLACEHOLDER_TITLE: &str = "请在此填写标题";
+/// `kuaishou-package` 缺省正文占位（与打包器一致）。
+const PLACEHOLDER_BODY: &str = "（请在此填写正文；本包不代写内容）";
+
+/// 填表计划：从合规包派生，不含任何网络动作。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct KuaishouPlan {
+    pub package: PathBuf,
+    pub title: String,
+    /// 真正填进描述框的文本：标题 + 正文 + 最多前 3 个话题。
+    pub description: String,
+    /// 会填进描述的话题（最多前 3 个）。
+    pub tags: Vec<String>,
+    /// 超出前 3 个上限、不会填进表单的话题（只记录，不静默丢）。
+    pub tags_skipped: Vec<String>,
+    pub images: Vec<PathBuf>,
+    pub videos: Vec<PathBuf>,
+    /// `image-text`（有图片）或 `video`（单条视频）。
+    pub media_mode: String,
+}
+
+/// 一次填表的回执。不继承裸 `published` bool，走中立回执。
+#[derive(Debug, Clone, Serialize)]
+pub struct KuaishouReport {
+    pub plan: KuaishouPlan,
+    /// preview / probe / filled / published-pending-review 的本地描述
+    /// （真正的事实看 neutral().execution）。
+    pub mode: String,
+    /// 填表后停在投稿页的截图路径（--execute / --probe 时有值）。
+    pub screenshot: Option<PathBuf>,
+    /// 页面回读的发布按钮文案，用于确认点的是「发布」而非「存草稿」。
+    pub publish_button_text: Option<String>,
+    /// 真机是否已完成登录。
+    pub logged_in: bool,
+    /// 真机核验到的作品状态：published / reviewing / rejected / unverified。
+    /// 只写进 detail 供人判断，不抬成回执的 Published。
+    pub verified_state: Option<String>,
+}
+
+impl KuaishouReport {
+    /// 抬成中立回执。快手在当前可达性下只允许两档：没填 → `Previewed`；
+    /// 填好停在投稿页（含人工确认后点发布但无法核实平台状态时）→ `PackageReady`。
+    /// **永不输出 `Published`**：脚本点完按钮、URL 变化都不能证明作品真的过审公开。
+    pub fn neutral(&self) -> PublishReceipt {
+        let execution = if self.mode == "filled" || self.mode == "published-pending-review" {
+            Execution::PackageReady
+        } else {
+            Execution::Previewed
+        };
+        let shot = self
+            .screenshot
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "无".to_owned());
+        let detail = if self.mode == "probe" {
+            format!(
+                "只读诊断「{}」：已打开快手投稿页截图 {}，登录态={}；未填、未点、未发布",
+                self.plan.title,
+                shot,
+                if self.logged_in {
+                    "已登录"
+                } else {
+                    "未登录（需本人扫码）"
+                }
+            )
+        } else {
+            match execution {
+                Execution::PackageReady => match self.verified_state.as_deref() {
+                    Some("published") | Some("reviewing") => format!(
+                        "已在快手投稿页填好并提交「{}」，作品管理页可见（现场判定 {}，非平台公开证据，请本人到快手创作者中心复核）；截图 {}",
+                        self.plan.title,
+                        self.verified_state.as_deref().unwrap_or("unverified"),
+                        shot
+                    ),
+                    Some(other) => format!(
+                        "已在快手投稿页填好「{}」，发布后核验为 {other}（不确定是否成功，请本人复核）；截图 {}",
+                        self.plan.title, shot
+                    ),
+                    None => format!(
+                        "已在快手投稿页填好「{}」，停在发布前；请本人核对描述与话题后点发布（截图 {}）",
+                        self.plan.title, shot
+                    ),
+                },
+                _ => format!(
+                    "只生成填表计划「{}」，未打开浏览器、未填表、未发布",
+                    self.plan.title
+                ),
+            }
+        };
+        PublishReceipt {
+            platform: "kuaishou",
+            execution,
+            url: None,
+            skipped: None,
+            detail,
+        }
+    }
+}
+
+/// 只从 `kuaishou-package` 的产物派生填表计划；读文件、做硬门禁，不联网、不登录。
+pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
+    let manifest = validate_package(package)?;
+    let (title, description, tags, tags_skipped) = copy_from_package(package, &manifest)?;
+    let (images, videos) = collect_media(package, &manifest)?;
+    let media_mode = if images.is_empty() {
+        "video"
+    } else {
+        "image-text"
+    }
+    .to_owned();
+    Ok(KuaishouPlan {
+        package: package.to_path_buf(),
+        title,
+        description,
+        tags,
+        tags_skipped,
+        images,
+        videos,
+        media_mode,
+    })
+}
+
+/// 读 manifest/checks 并做硬门禁：只接受本工具产出的、通过检查的 `kuaishou-package/v1`。
+fn validate_package(package: &Path) -> Result<Value, String> {
+    let manifest_path = package.join("manifest.json");
+    let manifest_raw = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("找不到合规包 {}：{e}", manifest_path.display()))?;
+    let manifest: Value =
+        serde_json::from_str(&manifest_raw).map_err(|e| format!("manifest.json 解析失败：{e}"))?;
+    if manifest["schema"].as_str() != Some("kuaishou-package/v1") {
+        return Err("不是 kuaishou-package/v1 合规包，拒绝填表".to_owned());
+    }
+    if manifest["publish_action"].as_str() != Some("none") {
+        return Err("publish_action 不是 none，拒绝重复填表".to_owned());
+    }
+    let checks_path = package.join("checks.json");
+    let checks_raw = std::fs::read_to_string(&checks_path)
+        .map_err(|e| format!("找不到 {}：{e}", checks_path.display()))?;
+    let checks: Value =
+        serde_json::from_str(&checks_raw).map_err(|e| format!("checks.json 解析失败：{e}"))?;
+    if checks["passed"].as_bool() != Some(true) {
+        return Err("checks.json passed != true（有硬禁词命中），拒绝填表".to_owned());
+    }
+    if checks["forbidden_is_hard_gate"].as_bool() != Some(true) {
+        return Err("checks.json 缺少 forbidden_is_hard_gate=true，拒绝填表".to_owned());
+    }
+    Ok(manifest)
+}
+
+/// 从 manifest + caption 派生标题、描述与话题（话题超出前 3 个只记录不填）。
+fn copy_from_package(
+    package: &Path,
+    manifest: &Value,
+) -> Result<(String, String, Vec<String>, Vec<String>), String> {
+    let title = manifest["title"].as_str().unwrap_or("").trim().to_owned();
+    if title.is_empty() || title == PLACEHOLDER_TITLE {
+        return Err("合规包没有真实标题（仍是占位），拒绝填表".to_owned());
+    }
+    let caption = std::fs::read_to_string(package.join("caption.txt"))
+        .map_err(|e| format!("读取 caption.txt 失败：{e}"))?
+        .trim()
+        .to_owned();
+    if caption.is_empty() {
+        return Err("合规包 caption.txt 为空，拒绝填表".to_owned());
+    }
+    let all_tags: Vec<String> = manifest["tags"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim_start_matches('#').trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let tags: Vec<String> = all_tags.iter().take(MAX_TAGS).cloned().collect();
+    let tags_skipped: Vec<String> = all_tags.iter().skip(MAX_TAGS).cloned().collect();
+    let body = strip_leading_title(&caption, &title);
+    let body_plain = strip_tag_line(&body, &all_tags);
+    let body_trimmed = body_plain.trim();
+    if body_trimmed.is_empty() || body_trimmed == PLACEHOLDER_BODY {
+        return Err("合规包没有真实正文（仍是占位），拒绝填表".to_owned());
+    }
+    let description = build_description(&title, body_trimmed, &tags);
+    let desc_chars = description.chars().count();
+    if desc_chars > CAPTION_LIMIT {
+        return Err(format!(
+            "描述共 {desc_chars} 个字符，超过本地保守上限 {CAPTION_LIMIT}（第三方开源口径、非快手一手规格，含标题与话题），拒绝填表"
+        ));
+    }
+    Ok((title, description, tags, tags_skipped))
+}
+
+/// 拼描述：标题空一行 + 正文空一行 + `#话题` 行。话题只拼前 3 个。
+fn build_description(title: &str, body: &str, tags: &[String]) -> String {
+    let mut out = format!("{title}\n\n{body}");
+    if !tags.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(
+            &tags
+                .iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    out
+}
+
+/// 校验素材：文件必须存在；图片与视频不能混包（快手图文/视频是两个入口）；
+/// 一次只允许一条视频。
+fn collect_media(package: &Path, manifest: &Value) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let mut images = Vec::new();
+    let mut videos = Vec::new();
+    if let Some(assets) = manifest["assets"].as_array() {
+        for entry in assets {
+            let Some(rel) = entry["path"].as_str() else {
+                continue;
+            };
+            let full = package.join(rel);
+            if !full.exists() {
+                return Err(format!("合规包缺少素材 {rel}，拒绝填表"));
+            }
+            match entry["kind"].as_str() {
+                Some("image") => images.push(full),
+                Some("video") => videos.push(full),
+                _ => {}
+            }
+        }
+    }
+    if images.is_empty() && videos.is_empty() {
+        return Err("合规包没有任何素材，拒绝填表".to_owned());
+    }
+    if !images.is_empty() && !videos.is_empty() {
+        return Err(
+            "合规包同时含图片和视频：快手图文与视频是两个入口，请拆包后分别发布".to_owned(),
+        );
+    }
+    if videos.len() > 1 {
+        return Err(format!(
+            "合规包含 {} 条视频：快手一次只能发一条视频，请拆包后分别发布",
+            videos.len()
+        ));
+    }
+    Ok((images, videos))
+}
+
+/// caption.txt 首行是标题（打包器写入），描述框已单独拼标题，正文要剥掉它。
+/// 只在首行精确等于标题时剥，不匹配就原样返回（不猜、不乱删用户正文）。
+fn strip_leading_title(caption: &str, title: &str) -> String {
+    let mut lines = caption.lines();
+    if lines
+        .next()
+        .is_some_and(|first| first.trim() == title.trim())
+    {
+        lines.collect::<Vec<_>>().join("\n").trim().to_owned()
+    } else {
+        caption.to_owned()
+    }
+}
+
+/// 去掉正文末尾的话题行（话题单独作为 `#话题` 拼在描述末尾，不重复留在正文里）。
+fn strip_tag_line(body: &str, tags: &[String]) -> String {
+    if tags.is_empty() {
+        return body.to_owned();
+    }
+    let tag_line = tags
+        .iter()
+        .map(|t| format!("#{}", t.trim_start_matches('#')))
+        .collect::<Vec<_>>()
+        .join(" ");
+    body.replace(&format!("\n\n{tag_line}"), "")
+        .replace(&tag_line, "")
+        .trim_end()
+        .to_owned()
+}
+
+/// 布局自检：只读地检查投稿页是否有上传控件（file input 或上传按钮）。
+/// 纯函数（输入是 DOM 快照文本），可以在不打开浏览器的情况下测。
+pub fn layout_selfcheck(dom: &str) -> Result<(), String> {
+    let has_file = dom.contains("type=\"file\"") || dom.contains("type='file'");
+    let has_upload =
+        dom.contains("_upload-btn") || dom.contains("上传视频") || dom.contains("上传图片");
+    if has_file || has_upload {
+        Ok(())
+    } else {
+        Err("layout-changed：缺少文件上传 input 或上传按钮".to_owned())
+    }
+}
+
+/// 判定页面上的按钮文案是不是「发布」而不是草稿/定时发布。
+/// 这是防误发的硬闸：草稿类或定时类文案命中一律返回 false；发布词要求精确相等。
+pub fn is_publish_button(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    if DRAFT_BUTTON_TEXTS
+        .iter()
+        .any(|d| lower.contains(&d.to_lowercase()))
+    {
+        return false;
+    }
+    PUBLISH_BUTTON_TEXTS
+        .iter()
+        .any(|p| lower == p.to_lowercase())
+}
+
+/// 是否只做本地规划：既没要 `--execute` 也没要 `--probe` 时不打开浏览器。
+fn is_preview_run(execute: bool, probe: bool) -> bool {
+    !execute && !probe
+}
+
+/// 命令入口。默认只规划不打开浏览器；`execute` 打开浏览器并填表，但仍停在发布前；
+/// 只有 `confirm_publish` 才允许进入"点发布"分支（且回执永远不虚报 Published）。
+pub fn run_kuaishou_publish(
+    package: &Path,
+    execute: bool,
+    confirm_publish: bool,
+    probe: bool,
+) -> Result<KuaishouReport, String> {
+    let plan = plan_from_package(package)?;
+    if is_preview_run(execute, probe) {
+        return Ok(KuaishouReport {
+            plan,
+            mode: "preview".to_owned(),
+            screenshot: None,
+            publish_button_text: None,
+            logged_in: false,
+            verified_state: None,
+        });
+    }
+
+    // 截图存证目录：跟合规包同级的 publish-log/，与抖音/小红书证据链同纪律。
+    let log_dir = plan.package.join("publish-log");
+    cdp::run(async move {
+        let (browser, page) = open_page().await?;
+        let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
+
+        // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
+        let _ = page.goto(KUAISHOU_UPLOAD_URL).await;
+        cdp::sleep_ms(1_500).await;
+
+        let logged_in = kuaishou_logged_in(&page).await;
+        if probe {
+            return run_probe(&page, plan, &log_dir, logged_in).await;
+        }
+
+        // 未登录：保持有头浏览器打开，等本人扫码（超时用 MOONPUB_LOGIN_TIMEOUT_SECS）。
+        if !logged_in {
+            println!("▶ 请在打开的浏览器里扫码登录快手创作者中心…");
+            let waited = wait_logged_in(&page, cdp::login_wait_secs()).await;
+            if waited.is_empty() {
+                return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
+            }
+            println!("✓ 登录成功，继续填表。");
+        }
+
+        // 等 SPA 上传控件就绪（DOM API 判定，不靠可能被截断的 innerHTML 字符串）。
+        // 缺控件就报 layout-changed 并留现场，不硬点。
+        let ready = wait_for_editor(&page).await;
+        std::fs::create_dir_all(&log_dir).ok();
+        cdp::shot(&page, &log_dir.join("00_before_fill.png")).await;
+        println!(
+            "[execute] editor_ready={ready}, url={}",
+            page.url().await.ok().flatten().unwrap_or_default()
+        );
+        if !ready {
+            return Err(format!(
+                "layout-changed：投稿页 30s 内未出现文件上传 input 或上传按钮；现场截图 {}/00_before_fill.png",
+                log_dir.display()
+            ));
+        }
+
+        // 切图文 tab（仅图文包）→ 上传素材 → 填描述，全程截图存证。
+        fill_form(&page, &plan, &log_dir).await?;
+
+        // 默认终点：停在发布前，截图 + PackageReady 回执，绝不点发布。
+        if !confirm_publish {
+            return Ok(KuaishouReport {
+                plan,
+                mode: "filled".to_owned(),
+                screenshot: Some(log_dir.join("02_after_body.png")),
+                publish_button_text: None,
+                logged_in: true,
+                verified_state: None,
+            });
+        }
+
+        // ---- 以下仅在显式 --confirm-publish 时执行：公开动作 ----
+        let (button_text, verified) = publish_and_verify(&page, &plan, &log_dir).await?;
+        Ok(KuaishouReport {
+            plan,
+            mode: "published-pending-review".to_owned(),
+            screenshot: Some(log_dir.join("05_verify_content.png")),
+            publish_button_text: button_text,
+            logged_in: true,
+            verified_state: Some(verified),
+        })
+    })
+}
+
+/// `--probe` 只读诊断：截图、打印 URL/登录态/正文片段；已登录时再做布局自检。
+/// 不填、不点、不发布。
+async fn run_probe(
+    page: &Page,
+    plan: KuaishouPlan,
+    log_dir: &Path,
+    logged_in: bool,
+) -> Result<KuaishouReport, String> {
+    std::fs::create_dir_all(log_dir).ok();
+    cdp::shot(page, &log_dir.join("probe.png")).await;
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    let body = body_text(page).await;
+    println!("[probe] URL={url}");
+    println!("[probe] logged_in={logged_in}");
+    println!(
+        "[probe] body(前300字)={}",
+        body.chars().take(300).collect::<String>()
+    );
+    // 未登录时如实报未登录，不要误报成 layout-changed（那是两种完全不同的处置）。
+    if !logged_in {
+        return Ok(KuaishouReport {
+            plan,
+            mode: "probe".to_owned(),
+            screenshot: Some(log_dir.join("probe.png")),
+            publish_button_text: None,
+            logged_in: false,
+            verified_state: None,
+        });
+    }
+    let ready = wait_for_editor(page).await;
+    let dom = dom_snapshot(page).await;
+    println!(
+        "[probe] editor_ready={ready}, dom_selfcheck={:?}",
+        layout_selfcheck(&dom)
+    );
+    Ok(KuaishouReport {
+        plan,
+        mode: "probe".to_owned(),
+        screenshot: Some(log_dir.join("probe.png")),
+        publish_button_text: None,
+        logged_in: true,
+        verified_state: None,
+    })
+}
+
+/// 切图文 tab（仅图文包）→ 上传素材 → 关闭引导遮罩 → 填描述，每步截图存证。不点发布。
+async fn fill_form(page: &Page, plan: &KuaishouPlan, log_dir: &Path) -> Result<(), String> {
+    if plan.media_mode == "image-text" {
+        let switched = click_first_visible_text(page, IMAGE_TAB_LABELS).await;
+        println!(
+            "  · {}",
+            if switched {
+                "已切到图文发布"
+            } else {
+                "图文 tab 未命中，按当前页面继续"
+            }
+        );
+        cdp::sleep_ms(1_000).await;
+    }
+    let (files, kind): (&[PathBuf], &str) = if plan.media_mode == "image-text" {
+        if plan.images.is_empty() {
+            return Err("快手图文包没有图片素材，拒绝空表单投稿".to_owned());
+        }
+        (&plan.images, "image")
+    } else {
+        if plan.videos.is_empty() {
+            return Err("快手视频包没有视频素材，拒绝空表单投稿".to_owned());
+        }
+        (&plan.videos, "video")
+    };
+    let uploaded = upload_with_retry(page, files, kind).await;
+    cdp::shot(page, &log_dir.join("01_after_upload.png")).await;
+    println!(
+        "  · {}上传{}（{} 个）",
+        if kind == "image" { "图片" } else { "视频" },
+        if uploaded { "完成" } else { "未完成" },
+        files.len()
+    );
+    if !uploaded {
+        return Err(
+            "素材上传未完成（上传失败/超时），未点发布；现场见 01_after_upload.png".to_owned(),
+        );
+    }
+    dismiss_guide_overlay(page).await;
+    if !focus_desc_editor(page).await {
+        return Err("找不到描述编辑框（layout-changed），未点发布".to_owned());
+    }
+    cdp::sleep_ms(300).await;
+    page.execute(InsertTextParams::new(plan.description.clone()))
+        .await
+        .map_err(|e| format!("填写描述失败：{e}"))?;
+    cdp::sleep_ms(300).await;
+    if plan.tags_skipped.is_empty() {
+        println!("  · 描述已填：话题 {} 个", plan.tags.len());
+    } else {
+        println!(
+            "  · 描述已填：话题 {} 个（另 {} 个超出前 {MAX_TAGS} 个上限未填：{}）",
+            plan.tags.len(),
+            plan.tags_skipped.len(),
+            plan.tags_skipped.join("、")
+        );
+    }
+    cdp::shot(page, &log_dir.join("02_after_body.png")).await;
+    Ok(())
+}
+
+/// 关闭新手引导/遮罩（软失败：没找到就继续，不阻断）。
+async fn dismiss_guide_overlay(page: &Page) {
+    for label in ["我知道了", "跳过", "关闭"] {
+        if click_exact_visible_text_in(page, "button,span", label).await {
+            cdp::sleep_ms(500).await;
+            return;
+        }
+    }
+}
+
+/// 定位描述编辑器的 JS：优先找「描述」标签后紧跟的可见 contenteditable/textarea，
+/// 回退到第一个可见编辑器；聚焦并全选已有内容，让后续 CDP InsertText 覆盖旧文本。
+const FOCUS_DESC_EDITOR_JS: &str = r#"(() => {
+  const EDITOR = `div[contenteditable='true'], [contenteditable='true'], textarea`;
+  const visible = (e) => e && e.getClientRects().length > 0;
+  const pick = () => {
+    const labels = [...document.querySelectorAll('*')].filter(e =>
+      e.children.length === 0 && (e.textContent||'').trim() === '描述' && visible(e));
+    for (const label of labels) {
+      let p = label;
+      for (let i = 0; i < 6 && p; i++) {
+        p = p.parentElement;
+        if (!p) break;
+        const c = [...p.querySelectorAll(EDITOR)].find(visible);
+        if (c) return c;
+        const sib = p.nextElementSibling;
+        if (sib) {
+          const inside = [...sib.querySelectorAll(EDITOR)].find(visible);
+          if (inside) return inside;
+          if (sib.matches && sib.matches(EDITOR) && visible(sib)) return sib;
+        }
+      }
+    }
+    const all = [...document.querySelectorAll(EDITOR)].filter(visible);
+    return all.find(e => e.tagName === 'TEXTAREA') || all[0] || null;
+  };
+  const e = pick();
+  if (!e) return false;
+  e.scrollIntoView({block:'center',behavior:'instant'});
+  e.focus();
+  try {
+    if (e.tagName === 'TEXTAREA') {
+      e.select();
+    } else {
+      const r = document.createRange();
+      r.selectNodeContents(e);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    }
+  } catch (_) {}
+  return true;
+})()"#;
+
+/// 聚焦并全选描述编辑器（只读定位 + focus，不提交）。失败返回 false。
+async fn focus_desc_editor(page: &Page) -> bool {
+    page.evaluate(FOCUS_DESC_EDITOR_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 上传完成判据（纯函数）：没有失败词、没有进行中文案，且（已有媒体预览或出现完成标记）。
+fn upload_progress_done(body: &str, media_present: bool) -> bool {
+    if UPLOAD_FAIL_KEYWORDS.iter().any(|k| body.contains(k)) {
+        return false;
+    }
+    if UPLOAD_IN_PROGRESS_KEYWORDS.iter().any(|k| body.contains(k)) {
+        return false;
+    }
+    media_present || UPLOAD_DONE_KEYWORDS.iter().any(|k| body.contains(k))
+}
+
+/// 上传失败后是否还允许重试：失败且已重试次数小于上限（最多 2 次）。
+fn should_retry_upload(failed: bool, retried: u32) -> bool {
+    failed && retried < 2
+}
+
+/// 素材上传并等完成：检测到失败就重设 files 重试（最多 2 次），最多等 120s。
+/// 成功态以「无失败/无进行中 + 预览或完成标记」为准。
+async fn upload_with_retry(page: &Page, files: &[PathBuf], kind: &str) -> bool {
+    if upload_files(page, files, kind).await.is_err() {
+        return false;
+    }
+    let mut retried = 0u32;
+    for _ in 0..120 {
+        cdp::sleep_ms(1_000).await;
+        let body = body_text(page).await;
+        let failed = UPLOAD_FAIL_KEYWORDS.iter().any(|k| body.contains(k));
+        if should_retry_upload(failed, retried) {
+            retried += 1;
+            println!("  · 检测到上传失败，第 {retried} 次重试上传");
+            if upload_files(page, files, kind).await.is_err() {
+                return false;
+            }
+            cdp::sleep_ms(2_000).await;
+            continue;
+        }
+        if failed {
+            return false;
+        }
+        if upload_progress_done(&body, has_upload_preview(page, kind).await) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 页面是否已出现上传预览（视频预览 / 图片缩略图）。
+async fn has_upload_preview(page: &Page, kind: &str) -> bool {
+    let js = if kind == "video" {
+        "(() => document.querySelectorAll('.progress-div video, video').length > 0)()"
+    } else {
+        "(() => document.querySelectorAll('.progress-div img, .progress-div canvas').length > 0)()"
+    };
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 标记匹配 accept 的上传 input（只打标记，不设 files、不点击、不提交）。
+/// 优先可见 input；隐藏的 AntD 上传 input 也要标记（图文失败重试靠它）。
+fn mark_upload_input_js(selectors: &[&str], kind: &str) -> String {
+    let sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_owned());
+    let accept_re = if kind == "video" {
+        r"/video\/|\.(mp4|mov)/i"
+    } else {
+        r"/image\/|\.(jpg|jpeg|png|webp|gif)/i"
+    };
+    format!(
+        r#"(() => {{
+      const KIND = {accept_re};
+      const SELS = {sels};
+      const roots = [];
+      const walk = (r) => {{ roots.push(r); let a; try {{ a = r.querySelectorAll('*'); }} catch(e){{ return; }}
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); }};
+      walk(document);
+      for (const old of document.querySelectorAll('[data-moonpub-upload]')) old.removeAttribute('data-moonpub-upload');
+      const pick = [];
+      for (const r of roots) {{
+        for (const sel of SELS) {{
+          for (const el of r.querySelectorAll(sel)) {{
+            const acc = el.getAttribute('accept') || '';
+            if (acc && !KIND.test(acc)) continue;
+            pick.push(el);
+          }}
+        }}
+      }}
+      pick.sort((a,b) => (b.getClientRects().length > 0 ? 1 : 0) - (a.getClientRects().length > 0 ? 1 : 0));
+      if (!pick.length) return '';
+      const best = pick[0];
+      best.setAttribute('data-moonpub-upload', '1');
+      return 'ok:' + (best.getAttribute('accept') || '');
+    }})()"#
+    )
+}
+
+/// 上传素材：JS 标记 input → CDP DOM.setFileInputFiles（与抖音/小红书同构）。
+async fn upload_files(page: &Page, files: &[PathBuf], kind: &str) -> Result<(), String> {
+    let mark = page
+        .evaluate(mark_upload_input_js(UPLOAD_INPUT_SELECTORS, kind))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !mark.starts_with("ok:") {
+        return Err(format!(
+            "发布页没有匹配的 {kind} 上传 input（标记={mark}）；未填、未发布"
+        ));
+    }
+    let doc = page
+        .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
+        .await
+        .map_err(|e| format!("DOM.getDocument: {e}"))?;
+    let query = page
+        .execute(QuerySelectorParams::new(
+            doc.result.root.node_id,
+            "input[data-moonpub-upload='1']",
+        ))
+        .await
+        .map_err(|e| format!("查询上传 input: {e}"))?;
+    let paths: Vec<String> = files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let params = SetFileInputFilesParams::builder()
+        .files(paths)
+        .node_id(query.result.node_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(params),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!("上传素材: {e}")),
+        Err(_) => Err("上传素材超时（页面可能已崩溃）；未填、未发布".to_owned()),
+    }
+}
+
+/// 发布确认弹窗主按钮 JS：只在 AntD 居中确认弹窗内找 primary 按钮，不全局盲点。
+const CONFIRM_MODAL_JS: &str = r#"(() => {
+  const labels = ['确认发布', '确认', '确定'];
+  const modals = [...document.querySelectorAll('div.ant-modal-confirm-centered')]
+    .filter(e => e.getClientRects().length > 0);
+  for (const m of modals) {
+    const btns = [...m.querySelectorAll('button.ant-btn-primary')]
+      .filter(b => b.getClientRects().length > 0);
+    const hit = btns.find(b => labels.includes((b.textContent||'').trim())) || btns[0];
+    if (!hit) continue;
+    hit.scrollIntoView({block:'center',behavior:'instant'});
+    const r = hit.getBoundingClientRect();
+    return JSON.stringify({text:(hit.textContent||'').trim(), x:r.x+r.width/2, y:r.y+r.height/2});
+  }
+  return '';
+})()"#;
+
+/// 点发布确认弹窗的主按钮（可信坐标点击）。没找到弹窗返回 false 让外层软兜底。
+async fn click_confirm_modal(page: &Page) -> bool {
+    let raw = page
+        .evaluate(CONFIRM_MODAL_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        return false;
+    };
+    let ok = page.click(Point { x, y }).await.is_ok();
+    let label = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v["text"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    println!(
+        "  · 发布确认弹窗：{}「{label}」",
+        if ok { "已点" } else { "点击失败" }
+    );
+    ok
+}
+
+/// 解析 JS 返回的 `{x,y}` JSON 坐标。
+fn parse_xy(raw: &str) -> Option<(f64, f64)> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    Some((v["x"].as_f64()?, v["y"].as_f64()?))
+}
+
+/// 发布前按钮文案硬闸（纯函数）：读到的文案不是「发布」/「发布作品」就拒绝点击；
+/// 读不到文案时交给 click_publish 的定位再判（不在这里放行点击）。
+fn check_publish_button_text(button_text: Option<&str>) -> Result<(), String> {
+    if let Some(text) = button_text
+        && !is_publish_button(text)
+    {
+        return Err(format!("投稿页按钮文案 {text} 不是「发布」，拒绝点击"));
+    }
+    Ok(())
+}
+
+/// 公开动作：文案硬闸 → 点发布 → 等人完成验证 → 点确认弹窗 → 作品管理页核验。
+/// 返回（发布按钮文案，现场核验状态）。回执是否 Published 由 neutral() 决定，这里永不虚报。
+async fn publish_and_verify(
+    page: &Page,
+    plan: &KuaishouPlan,
+    log_dir: &Path,
+) -> Result<(Option<String>, String), String> {
+    let button_text = read_publish_button_text(page).await;
+    check_publish_button_text(button_text.as_deref())?;
+    if !click_publish(page).await {
+        return Err("找不到可点的发布按钮（layout-changed），未发布；现场见截图".to_owned());
+    }
+    cdp::shot(page, &log_dir.join("03_after_publish_click.png")).await;
+
+    if let Err(e) = wait_for_manual_verification(page).await {
+        cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
+        return Err(format!("{e}；现场截图已保留，未确认发布"));
+    }
+    cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
+
+    // 二次确认弹窗（第三方实现：div.ant-modal-confirm-centered 内 primary 按钮）。
+    if !click_confirm_modal(page).await {
+        let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+    }
+    cdp::sleep_ms(3_000).await;
+
+    let verified = verify_published(page, &plan.title).await;
+    cdp::shot(page, &log_dir.join("05_verify_content.png")).await;
+    Ok((button_text, verified))
+}
+
+/// 独立 profile 启动有头浏览器，不碰微信/其它平台登录态。
+async fn open_page() -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
+    let profile = std::env::var("HOME")
+        .map(|h| PathBuf::from(format!("{h}/.config/moonpub/kuaishou-chrome-profile")))
+        .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-kuaishou-profile"));
+    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    // 有头是扫码登录的前提；窄屏下投稿区可能不渲染，用 1440×900。
+    let config = chromiumoxide::browser::BrowserConfig::builder()
+        .no_sandbox()
+        .with_head()
+        .window_size(1440, 900)
+        .user_data_dir(profile);
+    let (browser, mut handler) =
+        chromiumoxide::Browser::launch(config.build().map_err(|e| e.to_string())?)
+            .await
+            .map_err(|e| format!("launch: {e}"))?;
+    tokio::task::spawn(async move {
+        while let Some(h) = handler.next().await {
+            if h.is_err() {
+                break;
+            }
+        }
+    });
+    let page = browser
+        .new_page("about:blank")
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((browser, page))
+}
+
+/// 登录态判据（纯函数）：URL 含 passport./login，或正文含登录文案，都判未登录。
+fn login_state(url: &str, body: &str) -> bool {
+    if url.contains("passport.") || url.contains("/login") {
+        return false;
+    }
+    !LOGIN_MARKERS.iter().any(|k| body.contains(k))
+}
+
+/// 登录态判定：读页面 URL 与正文后交给 `login_state`。
+async fn kuaishou_logged_in(page: &Page) -> bool {
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    let body = body_text(page).await;
+    login_state(&url, &body)
+}
+
+/// 等待本人扫码登录：连续 3 次（间隔 2s）都判定已登录才算成功；
+/// 成功后重新导航回投稿页。超时返回空串。
+async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let mut stable = 0;
+    loop {
+        if kuaishou_logged_in(page).await {
+            stable += 1;
+            if stable >= 3 {
+                let _ = page.goto(KUAISHOU_UPLOAD_URL).await;
+                cdp::sleep_ms(2_000).await;
+                return page.url().await.ok().flatten().unwrap_or_default();
+            }
+        } else {
+            stable = 0;
+        }
+        if std::time::Instant::now() >= deadline {
+            return String::new();
+        }
+        cdp::sleep_ms(2_000).await;
+    }
+}
+
+/// DOM 快照（只读，截断到 200KB）。
+async fn dom_snapshot(page: &Page) -> String {
+    page.evaluate("document.body ? document.body.innerHTML.slice(0,200000) : ''")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .unwrap_or_default()
+}
+
+/// 等投稿页上传控件就绪（SPA 加载慢）。最多 30s：
+/// 出现 file input 或可见的 `class*='_upload-btn'` 上传按钮都算就绪。
+async fn wait_for_editor(page: &Page) -> bool {
+    for _ in 0..30 {
+        let ready = page
+            .evaluate(
+                "(() => document.querySelectorAll('input[type=file]').length>0 || \
+                 [...document.querySelectorAll('button')].some(b => (b.className||'').includes('_upload-btn') && b.getClientRects().length>0))()",
+            )
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if ready {
+            return true;
+        }
+        cdp::sleep_ms(1_000).await;
+    }
+    false
+}
+
+/// 可见正文文本（只读）。
+async fn body_text(page: &Page) -> String {
+    page.evaluate("document.body ? (document.body.innerText||'') : ''")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .unwrap_or_default()
+}
+
+/// 递归可见元素、按文案精确命中点击（CDP 可信事件）。用于图文 tab / 弹窗确认。
+async fn click_first_visible_text(page: &Page, labels: &[&str]) -> bool {
+    let labels_js = serde_json::to_string(labels).unwrap_or_else(|_| "[]".to_owned());
+    let js = format!(
+        r#"(() => {{
+          const labels = {labels_js};
+          const els = [...document.querySelectorAll('button,span,div,a')];
+          for (const label of labels) {{
+            const hits = els.filter(e => (e.textContent||'').trim() === label
+              && e.getBoundingClientRect().width > 0
+              && e.getBoundingClientRect().height > 0
+              && e.getBoundingClientRect().width < 400);
+            hits.sort((a,b) => {{
+              const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+              return (ra.width*ra.height)-(rb.width*rb.height);
+            }});
+            if (hits.length) {{ const el=hits[0];
+              el.scrollIntoView({{block:'center',behavior:'instant'}});
+              const r=el.getBoundingClientRect();
+              return JSON.stringify({{x:r.x+r.width/2, y:r.y+r.height/2}}); }}
+          }}
+          return '';
+        }})()"#
+    );
+    let raw = page
+        .evaluate(js.as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        return false;
+    };
+    page.click(Point { x, y }).await.is_ok()
+}
+
+/// 在指定选择器里点文案精确匹配的可见元素（引导遮罩按钮用）。
+async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -> bool {
+    let sel_js = cdp::js_str(selector);
+    let label_js = cdp::js_str(label);
+    let raw = page
+        .evaluate(format!(
+            "(() => {{ const els=[...document.querySelectorAll({sel_js})];\
+             const e=els.find(x=>x.getClientRects().length>0 && (x.textContent||'').trim()==={label_js});\
+             if(!e) return ''; e.scrollIntoView({{block:'center',behavior:'instant'}}); const r=e.getBoundingClientRect();\
+             return JSON.stringify({{x:r.x+r.width/2,y:r.y+r.height/2}}); }})()"
+        ))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        return false;
+    };
+    page.click(Point { x, y }).await.is_ok()
+}
+
+/// 找真正的「发布」按钮：文案必须**精确**等于「发布」/「发布作品」，
+/// 在 `button` / `[role="button"]` 里取 y 最大的（页面底部的发布按钮）。
+/// 返回 `{text,x,y}`；不点击。
+const FIND_PUBLISH_BUTTON_JS: &str = r#"(() => {
+  const exact = ['发布', '发布作品'];
+  const all = [...document.querySelectorAll('button, [role="button"]')]
+    .filter(e => e.getClientRects().length > 0)
+    .map(e => ({ e, text: (e.textContent||'').trim(), r: e.getBoundingClientRect() }))
+    .filter(o => exact.includes(o.text));
+  if (!all.length) return '';
+  all.sort((a,b) => b.r.y - a.r.y);
+  const o = all[0];
+  o.e.scrollIntoView({block:'center',behavior:'instant'});
+  const r = o.e.getBoundingClientRect();
+  return JSON.stringify({text:o.text, x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 只读定位发布按钮，返回 `{text,x,y}`（不点击）。
+async fn locate_publish_button(page: &Page) -> Option<Value> {
+    let raw = page
+        .evaluate(FIND_PUBLISH_BUTTON_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        None
+    } else {
+        serde_json::from_str(&raw).ok()
+    }
+}
+
+/// 读发布按钮文案（只读）：精确匹配「发布」/「发布作品」。
+async fn read_publish_button_text(page: &Page) -> Option<String> {
+    locate_publish_button(page)
+        .await
+        .and_then(|v| v["text"].as_str().map(str::to_owned))
+}
+
+/// 点真正的发布按钮：文案硬闸已在外层做过；CDP 可信坐标点击底部发布按钮。
+async fn click_publish(page: &Page) -> bool {
+    let Some(v) = locate_publish_button(page).await else {
+        return false;
+    };
+    let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) else {
+        return false;
+    };
+    let ok = page.click(Point { x, y }).await.is_ok();
+    cdp::sleep_ms(3_000).await;
+    ok
+}
+
+/// 正文是否提示短信/设备验证（纯函数）。
+fn needs_manual_verification(body: &str) -> bool {
+    VERIFICATION_KEYWORDS.iter().any(|k| body.contains(k))
+}
+
+/// 短信/设备验证：检测关键词，停等人完成，最多 5 分钟。绝不自动喂码。
+async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
+    let body = body_text(page).await;
+    if !needs_manual_verification(&body) {
+        return Ok(());
+    }
+    println!("▶ 快手要求短信/设备验证，请在浏览器完成后等待（最多 5 分钟）…");
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        cdp::sleep_ms(2_000).await;
+        let now = body_text(page).await;
+        if !needs_manual_verification(&now) {
+            cdp::sleep_ms(3_000).await;
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("短信/设备验证 5 分钟内未完成".to_owned());
+        }
+    }
+}
+
+/// 发布后核验判据（纯函数）：没到作品管理页一律 unverified——
+/// 编辑页本来就有标题，不能据此判成功；到了管理页再按标题与状态词判。
+fn classify_manage_verification(url: &str, title: &str, body: &str) -> String {
+    if !url.contains("article/manage") {
+        return "unverified".to_owned();
+    }
+    classify_verification(title, body)
+}
+
+/// 发布后核验：必须确认真的跳到作品管理页，再按标题与状态词判现场状态。
+/// 若仍停在投稿编辑页，正文里本来就有标题——绝不能据此判成功。
+/// 只返回现场描述（published/reviewing/rejected/unverified），绝不作为 Published 回执证据。
+async fn verify_published(page: &Page, title: &str) -> String {
+    let _ = page.goto(KUAISHOU_MANAGE_URL).await;
+    cdp::sleep_ms(5_000).await;
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    let body = body_text(page).await;
+    classify_manage_verification(&url, title, &body)
+}
+
+/// 纯函数：按标题是否出现 + 状态词判现场状态，便于单测。
+fn classify_verification(title: &str, body: &str) -> String {
+    if title.is_empty() || !body.contains(title) {
+        return "unverified".to_owned();
+    }
+    if body.contains("审核中") || body.contains("审核") {
+        "reviewing".to_owned()
+    } else if body.contains("未通过") || body.contains("违规") {
+        "rejected".to_owned()
+    } else {
+        "published".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_json(path: &Path, value: &Value) {
+        fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// 写一个最小的 kuaishou-package/v1 包；测试再用 read_json/修改写回做负向变体。
+    fn write_package(dir: &Path, title: &str, body: &str, tags: &[&str], assets: &[(&str, &str)]) {
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        let mut asset_json = Vec::new();
+        for (name, kind) in assets {
+            fs::write(dir.join("assets").join(name), b"fake").unwrap();
+            asset_json.push(serde_json::json!({
+                "path": format!("assets/{name}"),
+                "kind": kind,
+            }));
+        }
+        let tags_owned: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+        let mut caption = format!("{title}\n\n{body}\n");
+        if !tags_owned.is_empty() {
+            let tag_line = tags_owned
+                .iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            caption.push_str(&format!("\n{tag_line}\n"));
+        }
+        fs::write(dir.join("caption.txt"), caption).unwrap();
+        write_json(
+            &dir.join("manifest.json"),
+            &serde_json::json!({
+                "schema": "kuaishou-package/v1",
+                "platform": "kuaishou",
+                "publish_action": "none",
+                "title": title,
+                "tags": tags_owned,
+                "assets": asset_json,
+            }),
+        );
+        write_json(
+            &dir.join("checks.json"),
+            &serde_json::json!({"passed": true, "forbidden_is_hard_gate": true}),
+        );
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kuaishou-pub-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
+    }
+
+    fn sample_plan() -> KuaishouPlan {
+        KuaishouPlan {
+            package: PathBuf::from("/tmp/pkg"),
+            title: "测试".to_owned(),
+            description: "测试\n\n正文".to_owned(),
+            tags: vec![],
+            tags_skipped: vec![],
+            images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
+            videos: vec![],
+            media_mode: "image-text".to_owned(),
+        }
+    }
+
+    #[test]
+    fn default_report_never_claims_published() {
+        let plan = sample_plan();
+        for mode in ["preview", "probe", "filled", "published-pending-review"] {
+            let report = KuaishouReport {
+                plan: plan.clone(),
+                mode: mode.to_owned(),
+                screenshot: None,
+                publish_button_text: None,
+                logged_in: false,
+                verified_state: None,
+            };
+            // 快手在当前可达性下永远不会输出 Published。
+            assert_ne!(report.neutral().execution, Execution::Published);
+            let detail = &report.neutral().detail;
+            match mode {
+                "preview" => assert!(detail.contains("未打开浏览器"), "{detail}"),
+                "probe" => assert!(detail.contains("只读诊断"), "{detail}"),
+                _ => assert!(detail.contains("停在发布前"), "{detail}"),
+            }
+        }
+    }
+
+    #[test]
+    fn neutral_never_claims_published_even_when_verified() {
+        let plan = sample_plan();
+        for state in ["published", "reviewing", "rejected", "unverified"] {
+            let report = KuaishouReport {
+                plan: plan.clone(),
+                mode: "published-pending-review".to_owned(),
+                screenshot: None,
+                publish_button_text: None,
+                logged_in: true,
+                verified_state: Some(state.to_owned()),
+            };
+            let neutral = report.neutral();
+            assert_ne!(neutral.execution, Execution::Published, "state={state}");
+            assert!(neutral.detail.contains(state), "state={state} {neutral:?}");
+        }
+    }
+
+    #[test]
+    fn publish_button_detection_never_accepts_draft_labels() {
+        assert!(is_publish_button("发布"));
+        assert!(is_publish_button("发布作品"));
+        assert!(is_publish_button(" 发布 "));
+        assert!(!is_publish_button("存草稿"));
+        assert!(!is_publish_button("草稿"));
+        assert!(!is_publish_button("暂存"));
+        assert!(!is_publish_button("保存"));
+        assert!(!is_publish_button("定时发布"));
+        assert!(!is_publish_button("发布视频"));
+        assert!(!is_publish_button("发布图文"));
+        assert!(!is_publish_button("立即发布"));
+    }
+
+    #[test]
+    fn layout_selfcheck_names_missing_controls() {
+        assert!(layout_selfcheck("<input type='file'> 上传视频").is_ok());
+        assert!(layout_selfcheck("input[type=\"file\"]").is_ok());
+        assert!(layout_selfcheck("<button class=\"_upload-btn_abc\">").is_ok());
+        assert!(layout_selfcheck("<div>上传图片</div>").is_ok());
+        let err = layout_selfcheck("<div>改版了</div>").unwrap_err();
+        assert!(
+            err.contains("layout-changed") && err.contains("文件上传"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn plan_rejects_bad_packages_without_touching_browser() {
+        assert!(plan_from_package(Path::new("/nonexistent/kuaishou-pkg")).is_err());
+    }
+
+    #[test]
+    fn plan_gate_rejects_non_none_action_schema_and_failed_checks() {
+        let root = temp_dir("gate");
+
+        // 合规包必须能派生计划。
+        let ok = root.join("ok");
+        write_package(&ok, "测试标题", "正文段落", &[], &[("01.jpg", "image")]);
+        let plan = plan_from_package(&ok).unwrap();
+        assert_eq!(plan.title, "测试标题");
+        assert_eq!(plan.description, "测试标题\n\n正文段落");
+        assert_eq!(plan.media_mode, "image-text");
+        assert_eq!(plan.images.len(), 1);
+
+        // publish_action != none 必须拒绝（防重复填表/发布）。
+        let action = root.join("action");
+        write_package(&action, "测试标题", "正文段落", &[], &[("01.jpg", "image")]);
+        let p = action.join("manifest.json");
+        let mut v = read_json(&p);
+        v["publish_action"] = serde_json::json!("published");
+        write_json(&p, &v);
+        let err = plan_from_package(&action).unwrap_err();
+        assert!(err.contains("publish_action"), "{err}");
+
+        // schema 不对必须拒绝。
+        let schema = root.join("schema");
+        write_package(&schema, "测试标题", "正文段落", &[], &[("01.jpg", "image")]);
+        let p = schema.join("manifest.json");
+        let mut v = read_json(&p);
+        v["schema"] = serde_json::json!("douyin-package/v1");
+        write_json(&p, &v);
+        let err = plan_from_package(&schema).unwrap_err();
+        assert!(err.contains("kuaishou-package/v1"), "{err}");
+
+        // checks.passed=false 必须拒绝（有硬禁词命中）。
+        let failed = root.join("failed");
+        write_package(&failed, "测试标题", "正文段落", &[], &[("01.jpg", "image")]);
+        let p = failed.join("checks.json");
+        let mut c = read_json(&p);
+        c["passed"] = serde_json::json!(false);
+        write_json(&p, &c);
+        let err = plan_from_package(&failed).unwrap_err();
+        assert!(err.contains("passed"), "{err}");
+
+        // 缺 forbidden_is_hard_gate=true 必须拒绝。
+        let no_gate = root.join("no-gate");
+        write_package(
+            &no_gate,
+            "测试标题",
+            "正文段落",
+            &[],
+            &[("01.jpg", "image")],
+        );
+        let p = no_gate.join("checks.json");
+        let c = serde_json::json!({"passed": true});
+        write_json(&p, &c);
+        let err = plan_from_package(&no_gate).unwrap_err();
+        assert!(err.contains("forbidden_is_hard_gate"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_rejects_placeholder_title_and_placeholder_body() {
+        let root = temp_dir("placeholder");
+        let title = root.join("title");
+        write_package(
+            &title,
+            PLACEHOLDER_TITLE,
+            "正文段落",
+            &[],
+            &[("01.jpg", "image")],
+        );
+        let err = plan_from_package(&title).unwrap_err();
+        assert!(err.contains("标题"), "{err}");
+
+        let body = root.join("body");
+        write_package(
+            &body,
+            "测试标题",
+            PLACEHOLDER_BODY,
+            &[],
+            &[("01.jpg", "image")],
+        );
+        let err = plan_from_package(&body).unwrap_err();
+        assert!(err.contains("正文"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_limits_tags_to_three_and_records_skipped() {
+        let root = temp_dir("tags");
+        write_package(
+            &root,
+            "标题",
+            "正文",
+            &["a", "b", "c", "d", "e"],
+            &[("01.jpg", "image")],
+        );
+        let plan = plan_from_package(&root).unwrap();
+        assert_eq!(plan.tags, vec!["a", "b", "c"]);
+        assert_eq!(plan.tags_skipped, vec!["d", "e"]);
+        // 正文里原来的 5 个话题行被剥掉，末尾只拼前 3 个，不会出现两遍。
+        assert_eq!(plan.description, "标题\n\n正文\n\n#a #b #c");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_rejects_mixed_media_and_multiple_videos() {
+        let root = temp_dir("media");
+        let mixed = root.join("mixed");
+        write_package(
+            &mixed,
+            "标题",
+            "正文",
+            &[],
+            &[("01.jpg", "image"), ("v01.mp4", "video")],
+        );
+        let err = plan_from_package(&mixed).unwrap_err();
+        assert!(err.contains("拆包") && err.contains("图文"), "{err}");
+
+        let two = root.join("two");
+        write_package(
+            &two,
+            "标题",
+            "正文",
+            &[],
+            &[("v01.mp4", "video"), ("v02.mp4", "video")],
+        );
+        let err = plan_from_package(&two).unwrap_err();
+        assert!(err.contains("一条视频"), "{err}");
+
+        let video = root.join("video");
+        write_package(&video, "标题", "正文", &[], &[("v01.mp4", "video")]);
+        let plan = plan_from_package(&video).unwrap();
+        assert_eq!(plan.media_mode, "video");
+        assert!(plan.images.is_empty());
+        assert_eq!(plan.videos.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_rejects_description_over_local_limit_and_allows_exact_limit() {
+        let root = temp_dir("limit");
+        // description = "T\n\n" + body（1 + 2 + 997 = 1000）。
+        let ok = root.join("ok");
+        write_package(&ok, "T", &"文".repeat(997), &[], &[("01.jpg", "image")]);
+        let plan = plan_from_package(&ok).unwrap();
+        assert_eq!(plan.description.chars().count(), CAPTION_LIMIT);
+
+        let over = root.join("over");
+        write_package(&over, "T", &"文".repeat(998), &[], &[("01.jpg", "image")]);
+        let err = plan_from_package(&over).unwrap_err();
+        assert!(err.contains("1001") && err.contains("1000"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_leading_title_only_removes_exact_match() {
+        assert_eq!(strip_leading_title("标题\n\n正文", "标题"), "正文");
+        assert_eq!(strip_leading_title(" 标题 \n正文", "标题"), "正文");
+        assert_eq!(
+            strip_leading_title("正文首行\n标题", "标题"),
+            "正文首行\n标题"
+        );
+    }
+
+    #[test]
+    fn strip_tag_line_removes_topic_line_from_description() {
+        let tags = vec!["#Aleo".to_owned(), "Rust".to_owned()];
+        assert_eq!(strip_tag_line("正文段落\n\n#Aleo #Rust", &tags), "正文段落");
+        assert_eq!(strip_tag_line("正文段落", &[]), "正文段落");
+    }
+
+    #[test]
+    fn build_description_formats_title_body_and_tags() {
+        assert_eq!(
+            build_description("标题", "正文", &["a".to_owned(), "b".to_owned()]),
+            "标题\n\n正文\n\n#a #b"
+        );
+        assert_eq!(build_description("标题", "正文", &[]), "标题\n\n正文");
+    }
+
+    #[test]
+    fn preview_run_never_opens_browser_and_never_claims_published() {
+        let root = temp_dir("preview");
+        write_package(&root, "标题", "正文", &["a"], &[("01.jpg", "image")]);
+        let report = run_kuaishou_publish(&root, false, false, false).unwrap();
+        assert_eq!(report.mode, "preview");
+        assert!(!report.logged_in);
+        let neutral = report.neutral();
+        assert_eq!(neutral.execution, Execution::Previewed);
+        assert_ne!(neutral.execution, Execution::Published);
+        assert!(
+            neutral.detail.contains("未打开浏览器"),
+            "{}",
+            neutral.detail
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upload_progress_done_requires_no_failure_no_progress() {
+        // 完成标记且无进行中/失败文案。
+        assert!(upload_progress_done("上传完成", false));
+        assert!(upload_progress_done("重新上传", false));
+        // 页面已出现媒体预览也可判完成。
+        assert!(upload_progress_done("", true));
+        // 失败态即便带「重新上传 / 更换视频」也不算完成。
+        assert!(!upload_progress_done("上传失败 重新上传 更换视频", true));
+        assert!(!upload_progress_done("上传错误", false));
+        // 进行中文案优先级高于完成标记与预览。
+        assert!(!upload_progress_done("上传中 上传完成", true));
+        assert!(!upload_progress_done("转码中 更换视频", false));
+        // 既无完成标记也无预览不算完成。
+        assert!(!upload_progress_done("随便什么", false));
+    }
+
+    #[test]
+    fn mark_upload_input_js_is_safe_and_filters_accept() {
+        let image = mark_upload_input_js(UPLOAD_INPUT_SELECTORS, "image");
+        assert!(image.contains("image\\/") && image.contains("jpg"));
+        assert!(image.contains("shadowRoot"), "递归 shadow DOM");
+        assert!(image.contains("data-moonpub-upload"), "打标记给 CDP 定位");
+        assert!(image.contains("getClientRects"), "优先可见 input");
+        assert!(image.contains("upload-btn-input"), "注入候选");
+        assert!(image.contains("input[type='file']"), "兜底裸 input");
+        let video = mark_upload_input_js(UPLOAD_INPUT_SELECTORS, "video");
+        assert!(video.contains("video\\/") && video.contains("mp4"));
+        // 绝不设置 files / 触发点击 / 提交——上传只走 CDP SetFileInputFiles。
+        for js in [&image, &video] {
+            for bad in ["setFileInputFiles", ".files =", ".click(", ".submit("] {
+                assert!(!js.contains(bad), "标记脚本不应含 {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn publish_button_js_uses_exact_label_and_bottom_most() {
+        let js = FIND_PUBLISH_BUTTON_JS;
+        assert!(js.contains("exact.includes"), "必须精确匹配文案");
+        assert!(js.contains("'发布'") && js.contains("'发布作品'"));
+        assert!(!js.contains("/发布/"), "绝不能用模糊正则");
+        assert!(js.contains("b.r.y - a.r.y"), "取最靠底部的发布按钮");
+        assert!(js.contains("role=\"button\""), "覆盖 role=button 按钮");
+    }
+
+    #[test]
+    fn confirm_modal_js_targets_ant_modal_primary() {
+        assert!(CONFIRM_MODAL_JS.contains("ant-modal-confirm-centered"));
+        assert!(CONFIRM_MODAL_JS.contains("ant-btn-primary"));
+        assert!(CONFIRM_MODAL_JS.contains("'确认发布'"));
+        assert!(CONFIRM_MODAL_JS.contains("JSON.stringify"));
+    }
+
+    #[test]
+    fn focus_desc_editor_js_prefers_label_and_selects_existing() {
+        assert!(FOCUS_DESC_EDITOR_JS.contains("'描述'"), "先锚定描述标签");
+        assert!(FOCUS_DESC_EDITOR_JS.contains("contenteditable"));
+        assert!(FOCUS_DESC_EDITOR_JS.contains("selectNodeContents"));
+        assert!(FOCUS_DESC_EDITOR_JS.contains("e.select()"), "textarea 全选");
+        assert!(FOCUS_DESC_EDITOR_JS.contains("getClientRects"));
+    }
+
+    #[test]
+    fn selector_candidates_cover_third_party_variants() {
+        assert!(KUAISHOU_UPLOAD_URL.contains("cp.kuaishou.com/article/publish/video"));
+        assert!(KUAISHOU_MANAGE_URL.contains("cp.kuaishou.com/article/manage/video"));
+        assert!(IMAGE_TAB_LABELS.contains(&"图文"));
+        assert!(
+            UPLOAD_INPUT_SELECTORS
+                .iter()
+                .any(|s| s.contains("upload-btn-input"))
+        );
+        assert_eq!(UPLOAD_INPUT_SELECTORS.last(), Some(&"input[type='file']"));
+        assert!(PUBLISH_BUTTON_TEXTS.contains(&"发布"));
+        assert!(PUBLISH_BUTTON_TEXTS.contains(&"发布作品"));
+        assert!(CONFIRM_BUTTON_LABELS.contains(&"确认发布"));
+        assert!(LOGIN_MARKERS.contains(&"立即登录"));
+        assert!(VERIFICATION_KEYWORDS.contains(&"拖动滑块"));
+        assert!(UPLOAD_DONE_KEYWORDS.contains(&"上传成功"));
+        assert!(UPLOAD_IN_PROGRESS_KEYWORDS.contains(&"转码中"));
+        assert!(UPLOAD_FAIL_KEYWORDS.contains(&"上传失败"));
+    }
+
+    #[test]
+    fn classify_verification_needs_title_presence() {
+        // 标题没出现一律 unverified——杜绝"点完按钮就报成功"。
+        assert_eq!(
+            classify_verification("目标标题", "别的作品 已发布"),
+            "unverified"
+        );
+        assert_eq!(classify_verification("", "任意"), "unverified");
+        let with = |extra: &str| format!("我的作品 目标标题 {extra} 其它");
+        assert_eq!(
+            classify_verification("目标标题", &with("审核中")),
+            "reviewing"
+        );
+        // 「待审核」只含「审核」不含「审核中」，钉住关键词是 OR 而不是 AND。
+        assert_eq!(
+            classify_verification("目标标题", &with("待审核")),
+            "reviewing"
+        );
+        assert_eq!(
+            classify_verification("目标标题", &with("未通过")),
+            "rejected"
+        );
+        assert_eq!(
+            classify_verification("目标标题", &with("已发布")),
+            "published"
+        );
+    }
+
+    #[test]
+    fn parse_xy_requires_both_numeric_coordinates() {
+        assert_eq!(
+            parse_xy(r#"{"text":"发布","x":12.5,"y":-3.0}"#),
+            Some((12.5, -3.0))
+        );
+        assert_eq!(parse_xy(""), None);
+        assert_eq!(parse_xy("not json"), None);
+        assert_eq!(parse_xy(r#"{"x":1}"#), None);
+        assert_eq!(parse_xy(r#"{"y":1}"#), None);
+        assert_eq!(parse_xy(r#"{"x":"1","y":2}"#), None);
+    }
+
+    #[test]
+    fn preview_guard_skips_browser_only_when_neither_execute_nor_probe() {
+        assert!(is_preview_run(false, false));
+        assert!(!is_preview_run(true, false));
+        assert!(!is_preview_run(false, true));
+        assert!(!is_preview_run(true, true));
+    }
+
+    #[test]
+    fn login_state_rejects_login_url_and_login_markers() {
+        assert!(!login_state(
+            "https://passport.kuaishou.com/pc/account/verify",
+            ""
+        ));
+        assert!(!login_state("https://cp.kuaishou.com/login", ""));
+        for marker in LOGIN_MARKERS {
+            assert!(!login_state(
+                "https://cp.kuaishou.com/article/publish/video",
+                &format!("页面提示 {marker}")
+            ));
+        }
+        assert!(login_state(
+            "https://cp.kuaishou.com/article/publish/video",
+            "发布视频 上传中"
+        ));
+    }
+
+    #[test]
+    fn upload_retry_policy_stops_at_two_retries() {
+        assert!(should_retry_upload(true, 0));
+        assert!(should_retry_upload(true, 1));
+        assert!(!should_retry_upload(true, 2));
+        assert!(!should_retry_upload(false, 0));
+    }
+
+    #[test]
+    fn publish_button_text_gate_refuses_non_publish_labels() {
+        assert!(check_publish_button_text(None).is_ok());
+        assert!(check_publish_button_text(Some("发布")).is_ok());
+        assert!(check_publish_button_text(Some("发布作品")).is_ok());
+        for bad in ["存草稿", "草稿", "保存", "定时发布", "发布视频"] {
+            let err = check_publish_button_text(Some(bad)).unwrap_err();
+            assert!(err.contains("拒绝点击"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn manual_verification_keywords_are_detected() {
+        for keyword in VERIFICATION_KEYWORDS {
+            assert!(
+                needs_manual_verification(&format!("页面出现 {keyword} 提示")),
+                "{keyword}"
+            );
+        }
+        assert!(!needs_manual_verification("发布成功 已提交"));
+    }
+
+    #[test]
+    fn manage_verification_requires_manage_url_even_with_title_in_body() {
+        assert_eq!(
+            classify_manage_verification(
+                "https://cp.kuaishou.com/article/publish/video",
+                "目标标题",
+                "我的作品 目标标题 已发布"
+            ),
+            "unverified"
+        );
+        assert_eq!(
+            classify_manage_verification(
+                "https://cp.kuaishou.com/article/manage/video?status=2",
+                "目标标题",
+                "我的作品 目标标题 已发布"
+            ),
+            "published"
+        );
+    }
+}

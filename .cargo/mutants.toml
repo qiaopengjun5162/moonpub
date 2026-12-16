@@ -378,6 +378,38 @@ exclude_re = [
   # 写成 `with Some\(` 宽匹配会一次盖掉 4 条，其中 2 条是真缺口。
   'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)',
   'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)',
+
+  # 2026-12-16：`src/kuaishou_publish.rs` 的 23 个 async / CDP 执行层函数
+  # （run_kuaishou_publish / run_probe / fill_form / dismiss_guide_overlay /
+  # focus_desc_editor / upload_with_retry / has_upload_preview / upload_files /
+  # click_confirm_modal / publish_and_verify / open_page / kuaishou_logged_in /
+  # wait_logged_in / dom_snapshot / wait_for_editor / body_text /
+  # click_first_visible_text / click_exact_visible_text_in / locate_publish_button /
+  # read_publish_button_text / click_publish / wait_for_manual_verification /
+  # verify_published）没有一个能在单测里跑：参数是 chromiumoxide `Page`，要么
+  # 要真拉起 Chrome（`Browser::launch`）、要么要等真人扫码 / 短信验证；
+  # AGENTS.md 写明「浏览器自动化那部分不要用单测假装覆盖」。
+  #
+  # **不是等价变异**：整函数换成常量返回 / 内部 ! 被删后行为确实变了（不再上传、
+  # 不再点发布、不再等验证）。真正被管住的是抽出来的纯判据，它们都在独立函数里、
+  # 不在本正则的名单内，并各有表驱动测试：`is_preview_run`（只有既非 --execute
+  # 也非 --probe 才不打开浏览器）、`login_state`（passport./login URL 或登录文案
+  # 判未登录）、`check_publish_button_text`（非「发布」文案拒点）、
+  # `should_retry_upload`（最多 2 次重试）、`needs_manual_verification`（验证关键词
+  # 命中才等人）、`classify_manage_verification`（没到作品管理页一律 unverified）、
+  # `parse_xy`、`upload_progress_done`、`mark_upload_input_js`、`classify_verification`。
+  #
+  # 按函数名匹配（行号每改一次文件就会漂移，失配只会静默失效）；`.*` 覆盖该函数
+  # 名下的整函数替换与函数体内部算子，因为两者都只能经 `Page` 触达。代价：将来
+  # 某个 async 函数被改造成可注入假 Page 并补了单测时，这条会静默盖住它——届时
+  # 必须从名单删掉并重跑 `cargo mutants --list --file src/kuaishou_publish.rs` 复核。
+  # 复核口径（可机检）：`--list` 带配置与 `--no-config` 的差值应恰为 23 个函数
+  # 名下全部变异体数；纯函数侧的变异体必须仍在带配置列表里。
+  # cargo-mutants 对「整函数替换」的描述形如 `replace <fn> -> T with ...` / `replace
+  # <fn> with ...`（以函数名开头、不带 ` in <fn>` 尾巴），对函数体内部的算子才写
+  # ` in <fn>`；所以两种形状各一条正则，缺一条就会漏掉整函数替换。
+  'kuaishou_publish\.rs:[0-9]+:[0-9]+: replace (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published) .*$',
+  'kuaishou_publish\.rs:[0-9]+:[0-9]+: .* in (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published)$',
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

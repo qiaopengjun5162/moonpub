@@ -37,7 +37,7 @@ Supported destinations today (each with its own documented risk level — see
 | Xiaohongshu | Card split + `--png` screenshots, offline compliance package, `--probe` DOM check, opt-in `--execute` post, read-only account diagnosis and keyword suggestions |
 | WeChat Channels (视频号) | Offline upload / image-post packages, login doctor, `--probe` / offline plan / opt-in `--execute` publish |
 | Douyin | Offline image-text package; `douyin-publish --probe` / `--execute` fills the creator form and stops before publish |
-| Kuaishou | Offline compliance package (EXIF/GPS stripped, SHA-256 manifest); you publish by hand |
+| Kuaishou | Offline compliance package (EXIF/GPS stripped, SHA-256 manifest); `kuaishou-publish --probe` / `--execute` fills the creator form and stops before publish (selectors from third-party implementations; run `--probe` first) |
 | bilibili | Search / popular / video detail / creator stats; `bili submit` and `bili images` dry-run by default |
 | YouTube | Official Data API v3 when OAuth credentials exist; Studio upload automation otherwise — dry-run by default |
 | Zola blog | Local file export |
@@ -222,6 +222,9 @@ moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run 
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package from photos (no login)
 moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
 moonpub kuaishou-package <assets-dir> --out <pkg> --title '标题' --tags '生活记录|随手拍'  # offline Kuaishou package; human publishes
+moonpub kuaishou-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
+moonpub kuaishou-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
+moonpub kuaishou-publish <pkg> --execute --confirm-publish    # public action: click publish, wait for SMS/verify, check video manager
 moonpub douyin-package <assets-dir> --out <pkg> --title '标题' --tags '城市漫步|随手拍' --music '春节'  # offline Douyin image-text package; human publishes
 moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
 moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
@@ -784,6 +787,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + title max 20 chars hard gate (editor prompt) + content-chosen --music query + third-party-labelled caption/tag guards; fully offline, human publishes on creator.douyin.com |
 | `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, cover, music from manifest.music or first default/popular item, hot topic, collection, topic tags) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub kuaishou-publish` | Fill a `kuaishou-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` uploads images/single video and fills title/body/up to 3 topics but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, confirms the modal, checks the video manager) yet never claims Published without platform proof. Selectors come from third-party open-source implementations and are not yet calibrated on a real Kuaishou account — run `--probe` first; see `help kuaishou-publish`. Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 

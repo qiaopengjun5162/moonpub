@@ -239,6 +239,30 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
                                      on-machine calibration — run --probe first.
 ```
 
+### Kuaishou browser fill (stops before publish)
+
+```
+moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]
+                                     Only accepts a kuaishou-package/v1 package whose checks passed
+                                     (publish_action=none, passed=true, forbidden_is_hard_gate).
+                                     Default: plan only, no browser. --probe: read-only login/layout
+                                     diagnostic, fills and clicks nothing; screenshots go to
+                                     <package>/publish-log/. --execute: independent Chrome profile
+                                     (kuaishou-chrome-profile), opens cp.kuaishou.com, switches to
+                                     the image-text tab (or uploads the single video), uploads
+                                     images/video with retry, fills the description (title + body +
+                                     up to 3 topics) and STOPS before publish. --confirm-publish
+                                     (requires --execute) hard-gates draft labels, clicks publish,
+                                     waits up to five minutes for SMS/device verification (never
+                                     solves it), confirms the AntD confirmation modal and checks the
+                                     video manager by title, but the receipt never claims Published
+                                     without platform-side proof. Cover, collection and scheduled
+                                     time are NOT changed automatically. Selectors come from
+                                     third-party open-source implementations
+                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are not
+                                     yet calibrated against a real account here — run --probe first.
+```
+
 Behavior notes:
 
 - `xhs-analyze` is read-only: it opens the note-manager page, scrolls the list
@@ -450,7 +474,7 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
@@ -560,10 +584,11 @@ Behavior notes:
   `youtube`, `douyin`, `kuaishou`) only record `--url` and the timestamp.
 - A platform recorded as `Published` blocks further publishing for the same article: `push`,
   `ship`, `ship --ai`, `xhs-publish --execute`, `channels-publish --execute`,
-  `douyin-publish --execute`, `bili submit/images --execute`, `youtube upload --execute` and
+  `douyin-publish --execute`, `kuaishou-publish --execute`, `bili submit/images --execute`,
+  `youtube upload --execute` and
   `publish-all` all refuse before any side effect; `MOONPUB_PUBLISH_IGNORE_LEDGER=1` bypasses
   the block deliberately. `--article <article.md>` is what links a package/video to a slug on
-  `xhs-publish`, `channels-publish`, `douyin-publish`, `bili submit/images` and
+  `xhs-publish`, `channels-publish`, `douyin-publish`, `kuaishou-publish`, `bili submit/images` and
   `youtube upload`; without it no ledger entry is guessed or written.
 - `publish-status [article.md] [--platforms wechat,xhs,...]` prints the per-article matrix
   (`published` / `package_ready` / `previewed` / `not_published`); WeChat entries are also
@@ -572,7 +597,8 @@ Behavior notes:
 - `publish-all <article.md>` is plan-only until `--execute`. Besides `Published`,
   `PackageReady` entries (draft pushed / form filled / pending verification) are skipped to
   avoid duplicate side effects; missing package/video inputs stop that platform with
-  `missing_input`, and `kuaishou` only returns a manual-upload reminder. Close finished
+  `missing_input` (including `--kuaishou-package <dir>` for `kuaishou`; with it, `--execute`
+  runs `kuaishou-publish` and stops before the manual publish click). Close finished
   `PackageReady` platforms with `moonpub mark-published <article.md> --platform <id> --url <url>`.
   Douyin fills the form and stops before publish by default; add `--douyin-confirm-publish`
   (together with `--execute`) to let publish-all click publish under Douyin's own receipt gate.
