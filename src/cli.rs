@@ -1453,33 +1453,7 @@ fn parse_command(
             }
         }
         "channels-publish" => parse_channels_publish(rest)?,
-        "configure" => {
-            let mut headed = false;
-            let mut temporary_profile = false;
-            let mut evidence_dir = None;
-            let mut title = None;
-            let mut steps = Vec::new();
-            Tokens::args(&rest[1..])
-                .flag("--headed", &mut headed)
-                .flag("--temporary-profile", &mut temporary_profile)
-                .path("--evidence-dir", &mut evidence_dir)
-                .text("--title", &mut title)
-                .free(|step| {
-                    if !crate::publish::is_valid_configure_step(step) {
-                        return Err(AppError::UnknownCommand(format!("configure {step}")));
-                    }
-                    steps.push(step.to_owned());
-                    Ok(())
-                })
-                .run()?;
-            Command::Configure {
-                steps,
-                headed,
-                temporary_profile,
-                evidence_dir,
-                title,
-            }
-        }
+        "configure" => parse_configure(rest)?,
         "step-test" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::StepTest {
@@ -1501,33 +1475,7 @@ fn parse_command(
                 temporary_profile,
             }
         }
-        "test-yulan" => {
-            let mut headed = false;
-            let mut temporary_profile = false;
-            let mut title = None;
-            let mut to_wxname = None;
-            // `flag_value` owns the "next token looks like a flag" guard that
-            // PR #171 added; a hand-rolled index loop bypassed it and silently
-            // turned `--title --headed` into a title of "--headed".
-            Tokens::args(&rest[1..])
-                .flag("--headed", &mut headed)
-                .flag("--temporary-profile", &mut temporary_profile)
-                .val("--title", "test-yulan --title <title>", |value| {
-                    title = Some(value);
-                    Ok(())
-                })
-                .val("--to", "test-yulan --to <wxid>", |value| {
-                    to_wxname = Some(value);
-                    Ok(())
-                })
-                .run()?;
-            Command::TestYulan {
-                headed,
-                temporary_profile,
-                title,
-                to_wxname,
-            }
-        }
+        "test-yulan" => parse_test_yulan(rest)?,
         "list-drafts" => bare(rest, Command::ListDrafts)?,
         "delete-draft" => parse_delete_draft(rest)?,
         "fetch" => {
@@ -1816,6 +1764,68 @@ fn parse_delete_draft(rest: &[String]) -> Result<Command, AppError> {
     // must fail loudly instead of deleting the draft.
     reject_extra_args(rest, 2)?;
     Ok(Command::DeleteDraft { media_id })
+}
+
+/// `configure`：微信后台一次性配置。步骤名走 `free`，但当场用
+/// `is_valid_configure_step` 校验——非法步骤报 `UnknownCommand("configure <step>")`，
+/// 不是 `UnknownOption`，由 GOLDEN 表 `configure bogus-step` 一行钉着。
+fn parse_configure(rest: &[String]) -> Result<Command, AppError> {
+    let mut headed = false;
+    let mut temporary_profile = false;
+    let mut evidence_dir = None;
+    let mut title = None;
+    let mut steps = Vec::new();
+    Tokens::args(&rest[1..])
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .path("--evidence-dir", &mut evidence_dir)
+        .text("--title", &mut title)
+        .free(|step| {
+            if !crate::publish::is_valid_configure_step(step) {
+                return Err(AppError::UnknownCommand(format!("configure {step}")));
+            }
+            steps.push(step.to_owned());
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::Configure {
+        steps,
+        headed,
+        temporary_profile,
+        evidence_dir,
+        title,
+    })
+}
+
+/// `test-yulan`：往指定微信号发一条后台预览。`--title` / `--to` 用 `val`
+/// 而不是手写索引循环，保住 PR #171 的「下一个 token 像 flag 就拒绝」守卫
+/// （`--title --headed` 必须报缺值，不能把 `--headed` 吃成标题）。
+fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
+    let mut headed = false;
+    let mut temporary_profile = false;
+    let mut title = None;
+    let mut to_wxname = None;
+    // `flag_value` owns the "next token looks like a flag" guard that
+    // PR #171 added; a hand-rolled index loop bypassed it and silently
+    // turned `--title --headed` into a title of "--headed".
+    Tokens::args(&rest[1..])
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .val("--title", "test-yulan --title <title>", |value| {
+            title = Some(value);
+            Ok(())
+        })
+        .val("--to", "test-yulan --to <wxid>", |value| {
+            to_wxname = Some(value);
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::TestYulan {
+        headed,
+        temporary_profile,
+        title,
+        to_wxname,
+    })
 }
 
 /// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
