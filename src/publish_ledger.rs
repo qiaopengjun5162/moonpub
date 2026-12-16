@@ -154,7 +154,7 @@ impl Platform {
                 "moonpub publish-all <article.md> --youtube-video <file> --youtube-privacy public --execute"
             }
             Self::Douyin => {
-                "moonpub publish-all <article.md> --douyin-package <dir> --execute（填表停在发布前，人工点发布后 mark-published --platform douyin）"
+                "moonpub publish-all <article.md> --douyin-package <dir> --execute --douyin-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform douyin）"
             }
             Self::Kuaishou => {
                 "moonpub kuaishou-package … 人工上传后 moonpub mark-published <article.md> --platform kuaishou --url <url>"
