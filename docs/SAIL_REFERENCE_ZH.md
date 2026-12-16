@@ -92,10 +92,14 @@ Sail 是 Spark 的 Rust 重写：兼容 Spark Connect（gRPC/Protobuf）协议�
 
 2026-12-16 落地（`feat/sail-ideas`，基于 `origin/main` `12ba12b`）：
 
-- 全量 `env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features`：**2565 passed / 2 skipped**
+- 全量 `env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features`：**2566 passed / 2 skipped**
   （新增 `publish_plan` 8 个规则测试、`cli::publish_all_explain_defaults_false_and_flag_turns_it_on`、
   `app_syndicate::publish_all_explain_json_reports_rules_and_never_executes` /
-  `publish_all_explain_text_lists_actions_rules_and_counts`）。
+  `publish_all_explain_text_lists_actions_rules_and_counts` /
+  `publish_all_execute_reaches_platform_instead_of_dry_run`）。
+- `./scripts/mutants.sh --lib --jobs 4`：**36 个变异体 = 31 caught / 0 missed / 0 timeout / 5 unviable**。
+  首轮存活过 1 个（`PlanAction::Execute if !args.execute` 改成 `if true`：带 `--execute` 仍出 `dry_run` 而没有测试会红），
+  补 `publish_all_execute_reaches_platform_instead_of_dry_run` 后全部抓住，未新增 `.cargo/mutants.toml` 排除条目。
 - `./scripts/merge-gates.sh`：**11 passed / 0 failed / 0 warned**（fmt、严格 clippy、nextest、
   check-invariants、check-gates、check-clean、check-actions、git diff --check、lint-docs --changed 全部 PASS）。
 - `./scripts/check-invariants.sh`：**75 条（auto 74 / manual 1，上限 2）**；新登记 id=75。
