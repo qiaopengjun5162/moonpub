@@ -36,6 +36,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -647,13 +648,17 @@ fn decode(value: &str) -> String {
 /// 授权回路的 `state`：进程内唯一即可，作用是「这次回调对应这次授权」。
 ///
 /// 不用密码学随机：这个端口只在本机存活几十秒，且真正的凭据交换还要 client_secret。
-/// 时间戳 + pid 足以区分「上一轮没关掉的标签页回敲了一个旧 code」。
+/// 时间戳 + pid 足以区分「上一轮没关掉的标签页回敲了一个旧 code」；但 `SystemTime`
+/// 在同一时钟 tick 内连调会拿到相同纳秒（macOS 实测撞过 `state_is_not_repeatable`），
+/// 所以再加一个进程内单调计数器兜底。
 pub(crate) fn new_state() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{:x}-{:x}", std::process::id(), nanos)
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}-{:x}-{:x}", std::process::id(), nanos, seq)
 }
 
 /// 在 127.0.0.1 上等一次回调，返回浏览器请求的那一行（含 query）。
@@ -1081,6 +1086,9 @@ mod tests {
     fn state_is_not_repeatable() {
         assert_ne!(new_state(), new_state());
         assert!(new_state().contains('-'));
+        // 同一时钟 tick 内连调也必须各不相同：macOS 上 SystemTime 可能重复。
+        let states: std::collections::HashSet<String> = (0..256).map(|_| new_state()).collect();
+        assert_eq!(states.len(), 256);
     }
 
     /// JSON 转义是写盘前唯一的形状检查。
