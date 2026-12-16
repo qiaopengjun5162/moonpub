@@ -474,7 +474,7 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
@@ -598,11 +598,12 @@ Behavior notes:
   `PackageReady` entries (draft pushed / form filled / pending verification) are skipped to
   avoid duplicate side effects; missing package/video inputs stop that platform with
   `missing_input` (including `--kuaishou-package <dir>` for `kuaishou`; with it, `--execute`
-  runs `kuaishou-publish` and stops before the manual publish click). Close finished
-  `PackageReady` platforms with `moonpub mark-published <article.md> --platform <id> --url <url>`.
-  Douyin fills the form and stops before publish by default; add `--douyin-confirm-publish`
-  (together with `--execute`) to let publish-all click publish under Douyin's own receipt gate.
-  `--json` emits `publish-all/v1`.
+  runs `kuaishou-publish` and stops before the manual publish click unless
+  `--kuaishou-confirm-publish` is also given). Close finished `PackageReady` platforms with
+  `moonpub mark-published <article.md> --platform <id> --url <url>`. Douyin and Kuaishou fill
+  the form and stop before publish by default; add `--douyin-confirm-publish` /
+  `--kuaishou-confirm-publish` (together with `--execute`) to let publish-all click publish
+  under each platform's own receipt gate. `--json` emits `publish-all/v1`.
 
 youtube subcommand signatures:
 

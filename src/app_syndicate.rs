@@ -7,7 +7,7 @@
 //! - 抖音默认填表停在发布前，`--douyin-confirm-publish` 才点发布，但回执永远只到 `PackageReady`；
 //! - B 站提交成功也只录 `PackageReady`，必须人工核实后再 `mark-published`；
 //! - YouTube 走 `run_youtube_capture` 取回回执，车道自己决定是否 `Published`；
-//! - 快手填表停在发布前（选择器来自第三方开源实现），回执同样只到 `PackageReady`；
+//! - 快手默认填表停在发布前（选择器来自第三方开源实现），`--kuaishou-confirm-publish` 才点发布，回执同样只到 `PackageReady`；
 //!
 //! 已发布拦截的唯一判据是统一台账里的 `Execution::Published`；`PackageReady`
 //! 不算已发布，但批量重跑会跳过它以避免重复副作用（草稿推两遍、表单填两遍）。
@@ -618,8 +618,13 @@ fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
     let Some(package) = &ctx.args.kuaishou_package else {
         return Err(AppError::MissingValue("--kuaishou-package"));
     };
-    let report = crate::kuaishou_publish::run_kuaishou_publish(package, true, false, false)
-        .map_err(automation_failed)?;
+    let report = crate::kuaishou_publish::run_kuaishou_publish(
+        package,
+        true,
+        ctx.args.kuaishou_confirm_publish,
+        false,
+    )
+    .map_err(automation_failed)?;
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
@@ -1058,6 +1063,7 @@ mod tests {
             douyin_package: None,
             douyin_confirm_publish: false,
             kuaishou_package: None,
+            kuaishou_confirm_publish: false,
             bili_video: None,
             bili_images: Vec::new(),
             bili_text: None,
@@ -1230,6 +1236,44 @@ mod tests {
     fn douyin_next_step_points_at_confirm_publish_flag() {
         let step = Platform::Douyin.next_step();
         assert!(step.contains("--douyin-confirm-publish"), "{step}");
+        assert!(step.contains("PackageReady"), "{step}");
+    }
+
+    #[test]
+    fn publish_all_kuaishou_confirm_publish_without_execute_is_still_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.platforms = vec![Platform::Kuaishou];
+        args.kuaishou_package = Some(PathBuf::from("pkg"));
+        args.kuaishou_confirm_publish = true;
+        let json = run_publish_all(dir.path(), None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = &value["results"].as_array().unwrap()[0];
+        assert_eq!(row["platform"], "kuaishou");
+        assert_eq!(row["skipped"]["code"], "dry_run");
+    }
+
+    #[test]
+    fn execute_kuaishou_requires_package_before_touching_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = publish_args("fresh.md");
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Kuaishou).unwrap_err();
+        assert!(
+            matches!(err, AppError::MissingValue("--kuaishou-package")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn kuaishou_next_step_points_at_confirm_publish_flag() {
+        let step = Platform::Kuaishou.next_step();
+        assert!(step.contains("--kuaishou-confirm-publish"), "{step}");
         assert!(step.contains("PackageReady"), "{step}");
     }
 
