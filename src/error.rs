@@ -120,6 +120,44 @@ pub enum AppError {
     #[error("photo vision input invalid: {0}")]
     PhotoVisionInput(String),
 
+    /// `[ai]` 这段配置本身不合法：provider 的名字不认识。
+    ///
+    /// 单独一条是因为**这一次请求根本没发出去**：把它报成「通道失败」，人就会去
+    /// 查网络和额度，而两者都是好的。判据同架构红线「错误码指向的 first_check 若
+    /// 与用户实际做错的事无关，就说明码选错了」。
+    #[error("invalid AI configuration: {message}")]
+    AiConfigInvalid { message: String },
+
+    /// AI provider 拒了这次请求，或者根本没连上。
+    ///
+    /// `reason` 装的是平台在状态体里自己写的那句话（额度用尽 / key 无效 / 限流），
+    /// 不是 HTTP 状态码的复读：这三样的处置完全不同，只报「HTTP 402」等于让人猜。
+    /// 与 `PushFailed` 分开是必须的——后者的 `first_check` / `next_step` / `lesson`
+    /// 三个字段全压在微信通道上（凭据 / IP 白名单 / 登录态），AI 调用失败把人送去
+    /// `moonpub wechat-health` 就是送到一个空房间。
+    #[error(
+        "AI provider request failed{status}: {reason}",
+        status = ai_status_hint(*.status)
+    )]
+    AiRequestFailed { status: Option<u16>, reason: String },
+
+    /// 模型输出被截断（撞上 `max_tokens`，或被内容审查切掉）。
+    ///
+    /// 这条必须失败，不能把半截文本当返回值交出去：`polish` / `expand` / `ship --ai`
+    /// 拿到结果就直接覆盖用户原文，截断会静默吃掉文章结尾。写 `clean_model_output`
+    /// 时定下的规矩是同一件事——宁可留下看得见的残缺，也不要写坏用户的文件。
+    #[error(
+        "AI output stopped early ({finish}): the reply is incomplete and nothing was written\n  {advice}",
+        advice = ai_truncation_advice(*.cap, *.output_tokens)
+    )]
+    AiOutputTruncated {
+        finish: String,
+        /// 这次请求带上去的输出上限，来自调用处的常量，不是抄的。
+        cap: u64,
+        /// 平台报的实际产出 token 数；响应里没有 `usage` 时为 `None`。
+        output_tokens: Option<u64>,
+    },
+
     /// 视频来源查重依赖外部 `vkh`（视频知识库 CLI）。
     ///
     /// 「新来源」也算这条错误：它不是故障，但没有素材可用，调用方必须知道
@@ -303,6 +341,28 @@ fn missing_env_var_hint(name: &str) -> String {
          app credentials: WeChat backend -> Development -> Basic Configuration, then add to .env:\n      \
          WECHAT_APPID=wx...\n      WECHAT_SECRET=...",
         cookie_commands_text()
+    )
+}
+
+/// AI 状态码那一截后缀。没拿到状态码（传输层失败）时整段为空，
+/// 不能写成「HTTP 0」或「HTTP unknown」——那是凭空造一个不存在的事实。
+/// 图像生成通道复用同一个，免得两条 AI 通道各自拼一次括号。
+pub(crate) fn ai_status_hint(status: Option<u16>) -> String {
+    match status {
+        Some(code) => format!(" (HTTP {code})"),
+        None => String::new(),
+    }
+}
+
+/// 截断的出路。数字来自调用处的常量，所以常量一动这句话跟着动；
+/// 「shorten the input」之外的两条也必须真的可行：换模型确实是 `[ai] model` 改一行。
+fn ai_truncation_advice(cap: u64, output_tokens: Option<u64>) -> String {
+    let produced = match output_tokens {
+        Some(tokens) => format!("the model stopped after {tokens} output tokens"),
+        None => "the reply came back without a token count".to_owned(),
+    };
+    format!(
+        "{produced}, at the {cap}-token output ceiling set by moonpub; shorten the input, work through the article section by section, or pick a model with a longer output limit (`[ai] model` in moonpub.toml)"
     )
 }
 

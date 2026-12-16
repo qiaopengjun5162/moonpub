@@ -294,6 +294,84 @@ exclude_re = [
   # 代价同 bili 那几条：**将来 `run_configure_plan` 变成不依赖真 Page 的函数时，会被这条
   # 静默盖住**，届时必须重跑上面那条 `--no-config` 复核并删掉本条。
   'publish\.rs:[0-9]+:5: replace run_configure_plan -> ConfigureReport with Default::default\(\)',
+
+  # xhs_package.rs 的 `if !body_ok { eprintln!(..) }` 是纯 stderr 回显：同一个判据已经
+  # 以 `body_within_limit` / `passed` / `overall_passed` 三个字段写进产物，并由
+  # `overlong_body_is_reported_in_the_package_not_just_stderr` 逐条钉住（那条测试就是本轮
+  # 从这具变异体里拆出来的真缺口：拆之前整条链确实无人看管）。删掉那个 `!` 只让提示在
+  # 合规的包上误报、在超长的包上沉默，不改任何放行判定；测试断言的是数据，本来也
+  # 抓不到一行 eprintln 的触发条件。
+  #
+  # 必须精确到 `:674:12:`。同一函数里一共有 4 个 `delete ! in build_package`（566 / 591 /
+  # 653 / 674），其中 653 是「非事实日期就拒绝生成」的硬闸，被宽匹配连带盖住就是拿
+  # 放弃监督换绿灯。复核命令：`cargo mutants --list --no-config --file src/xhs_package.rs
+  # | grep 'delete ! in build_package'`，本正则只命中 674 一条。
+  #
+  # 失效方向是安全的：改上面的代码会让 674 漂移，exclude 静默失配 → 该变异体重新变回
+  # 存活 → 下一次 scoped 跑红，而不是变绿。如果以后把这条提示变成产物里的字段，必须删掉本条。
+  'xhs_package\.rs:674:12: delete ! in build_package',
+
+  # 2026-12-14：`src/ai.rs` 的 `send_ai_request` 是 AI 通道里唯一真发 HTTP 请求的那一段，
+  # 单测一行都进不去：测试接缝 `set_test_ai_response` 挂在 `call_ai` / `call_ai_with_images`
+  # 的入口（`src/ai.rs:263-266`、`295-298`），命中就直接 return，绕过了本函数；而 `base_url`
+  # 只有两条硬编码常量（`DEEPSEEK_URL` / `OPENAI_URL`），没有覆盖接缝，本地 mock 起不来。
+  #
+  # **不是等价变异**，这点必须先说破：把返回值换成 `Ok(String::new())` 对应的真实形状是
+  # 「平台回 HTTP 200 但正文为空」，本轮之前它会把用户的文章清空并返回成功。那正是这条
+  # 变异体交到手上的 bug，不是它该被排掉的理由——排掉的理由是**这段代码在此刻的测试形状里
+  # 不可达**，而 bug 已经在别处修掉了：空正文的主保证现在挂在通道唯一出口
+  # `finish_model_output`（清洗之后、返回调用方之前），六个调用点、三个落盘函数都拿不到
+  # 空串，接缝路径也走它（`the_ai_channel_never_hands_back_a_blank_reply` 直测出口）。
+  #
+  # 真正没被管住的只剩「请求怎么发出去」这一段：agent 与超时设置、header 拼装、以及
+  # `send_ai_request` 里对 HTTP 状态的分支。已抽成纯函数并各配测试的是判据本身——
+  # `parse_chat_response`（`finish_reason` 残缺清单、空正文、平台 status/reason 带出）、
+  # `finish_model_output`、`api_key` 的变量优先级。这段 HTTP 胶水要么等真机冒烟，要么等
+  # 下面那个前提成立，不是补一条 `assert!(true)` 能交差的。
+  #
+  # 按函数名而非行:列匹配（行号每改一次 ai.rs 就会漂移，失配只会静默失效）。有效性已
+  # 反向核验：`cargo mutants --list --no-config --file src/ai.rs` 全文件 160 个变异体，
+  # `send_ai_request` 名下只有这 2 条（同一位置的整函数替换算子的两个候选值），本正则
+  # 命中数也是 2，不会连带排掉别的算子。
+  #
+  # 失效条件：给 AI 通道接上「只允许 loopback」的 `base_url` 覆盖并补 mock server 时
+  # （本轮明确没做，见 `writing/operations/2026-12-14-*.md` 补记九「没做到与边界」），
+  # 必须重跑上面那条 `--no-config` 复核并删掉本条。
+  'ai\.rs:[0-9]+:5: replace send_ai_request -> Result<String, AppError> with Ok\(',
+
+  # 2026-12-15：`next_reasoning_tag` / `next_reasoning_close_tag` 的 10 条 Timeout 属于**第三类**
+  # ——既不是等价变异，也不是单测不可达，而是**变异后永不返回**：函数是手推下标的字节扫描器，
+  # `+=` 换成 `*=` 让下标原地不动、换成 `-=` 让它在 0 与 1 之间来回跳，`Some((0, 0))` /
+  # `Some((1, 0))` 则让调用方 `strip_reasoning_tags` 的 `pos` 永不前进。循环不结束，进程被
+  # SIGTERM（实测每条都是 `(1754/1756)` 处 `SIGTERM [116.9s]`），没有任何可断言的中间状态。
+  #
+  # 逐条日志复核过（入口是 `mutants.out/outcomes.json` 的 `log_path`，不是按行列自己拼文件名——
+  # 同一行列有多个变异体，第二个起带 `_001` 后缀，拼出来的名字指向别人的日志）：10 份日志
+  # **都有 `Compiling moonpub`**，所以结论成立；其中 `646:15` 的 `-=` 那份还带 16 个 FAILED，
+  # 说明判据其实抓住了它，只是同一次运行里另有测试陷入死循环，整条才被记成 Timeout。
+  #
+  # **绝不按函数名放宽**：同一族的 `658:20: replace += with -=`（下标退到 0 后 `bytes[0]` 是
+  # `<`、不是字母数字，循环正常退出）与 `666:19: replace += with -=` 是**被测试抓住的**，
+  # 放宽匹配会把这两个真缺口一起盖掉。所以这里只钉坐标 + 具体替换值。
+  #
+  # 复核命令：`cargo mutants --list --no-config --in-diff <本批 diff> | grep -c next_reasoning`
+  # 实测 **45**，加排除后 **35**，差值恰好 **10**（= 8 个 `+=` + 2 个整函数替换）。行号会漂移：
+  # 改这两个函数上方任何代码都会让坐标静默失配 → 变异体重新变回 Timeout → 下一次跑红
+  # （安全方向）。根治方案是把手推下标改成声明式（`match_indices` /
+  # `position`），本轮没做——`next_reasoning_tag` 要「从任意位置找下一个整名匹配的思考标签」，
+  # `match_indices('<')` 只能省掉外层两处推进，标签名与空白那两段仍要手写循环，收益不抵重跑
+  # 变异体的代价。
+  'ai\.rs:646:15: replace \+= with (-|\*)= in next_reasoning_tag',
+  'ai\.rs:658:20: replace \+= with \*= in next_reasoning_tag',
+  'ai\.rs:661:15: replace \+= with (-|\*)= in next_reasoning_tag',
+  'ai\.rs:666:19: replace \+= with \*= in next_reasoning_tag',
+  'ai\.rs:671:11: replace \+= with (-|\*)= in next_reasoning_tag',
+  # 只排实测挂死的那两个替换值。同一位置还有 `with Some((0, 1))` 与 `with Some((1, 1))`：
+  # 调用方 `strip_reasoning_tags` 只取元组第二位做 `pos = close_end`，close_end 为 1 时**仍在
+  # 前进**，于是循环会结束、输出一份错位的正文——那是能断言、也该断言的形状，不能跟着排。
+  # 写成 `with Some\(` 宽匹配会一次盖掉 4 条，其中 2 条是真缺口。
+  'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)',
+  'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)',
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

@@ -68,6 +68,14 @@ pub enum ErrorCode {
     /// 根本没拿到 code（该看本机端口与浏览器里的授权页）。合并会让调用方去重试一个
     /// 重试不成功的失败。
     YoutubeAuth,
+    /// `[ai]` 配置本身不合法（provider 名字不认识）：请求根本没发出去。
+    AiConfigInvalid,
+    /// AI provider 拒了请求或连不上。理由同 `BiliApi`——`push_failed` 的三个诊断
+    /// 字段全在微信通道上，AI 失败借用它就是把人送到空房间。
+    AiRequestFailed,
+    /// 模型输出被截断。单独一条是因为它的下一步与「通道坏了」完全相反：
+    /// 不该重试、不该查额度，而该缩短输入或换一个输出上限更高的模型。
+    AiOutputTruncated,
     InternalError,
 }
 
@@ -84,7 +92,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 38] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -119,6 +127,9 @@ impl ErrorCode {
         Self::BiliApi,
         Self::YoutubeApi,
         Self::YoutubeAuth,
+        Self::AiConfigInvalid,
+        Self::AiRequestFailed,
+        Self::AiOutputTruncated,
         Self::InternalError,
     ];
 
@@ -158,6 +169,9 @@ impl ErrorCode {
             Self::BiliApi => "bili_api",
             Self::YoutubeApi => "youtube_api",
             Self::YoutubeAuth => "youtube_auth",
+            Self::AiConfigInvalid => "ai_config_invalid",
+            Self::AiRequestFailed => "ai_request_failed",
+            Self::AiOutputTruncated => "ai_output_truncated",
             Self::InternalError => "internal_error",
         }
     }
@@ -210,6 +224,13 @@ impl ErrorCode {
             Self::BiliApi => "A Bilibili web endpoint rejected the request.",
             Self::YoutubeApi => "A YouTube Data API or Google OAuth endpoint rejected the request.",
             Self::YoutubeAuth => "The local YouTube OAuth callback flow did not complete.",
+            Self::AiConfigInvalid => "The `[ai]` config names a provider moonpub does not support.",
+            Self::AiRequestFailed => {
+                "The AI provider rejected the request or could not be reached."
+            }
+            Self::AiOutputTruncated => {
+                "The model's reply was cut off before it finished; nothing was written."
+            }
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -230,7 +251,8 @@ impl ErrorCode {
             | Self::ImageGenerationFailed
             | Self::ImagePrepFailed
             | Self::CoverGalleryFailed
-            | Self::BiliApi => "moonpub help <command>",
+            | Self::BiliApi
+            | Self::AiOutputTruncated => "moonpub help <command>",
             // 授权回路失败时下一步是重跑它本身（换端口 / 完成浏览器里那一步），不是去读 help；
             // API 失败时先跑 status 看清「凭据到不到位」，再决定重试还是重新授权。
             Self::YoutubeApi => "moonpub youtube status",
@@ -242,7 +264,9 @@ impl ErrorCode {
             | Self::ConfigExists
             | Self::MissingEnvVar
             | Self::PhotoVisionProviderUnsupported
-            | Self::ImageGenerationProviderUnsupported => "moonpub doctor",
+            | Self::ImageGenerationProviderUnsupported
+            | Self::AiConfigInvalid
+            | Self::AiRequestFailed => "moonpub doctor",
             Self::PushFailed | Self::AutomationFailed => "moonpub wechat-health",
             Self::NoDraftJson | Self::NoHtml | Self::PreflightGateFailed => {
                 "moonpub render <article.md>"
@@ -303,6 +327,15 @@ impl ErrorCode {
             Self::YoutubeAuth => {
                 "先确认 Console 登记的 redirect URI 与命令打印的端口逐字符一致，再看浏览器是否真到达了 127.0.0.1；报「没拿到 code」之前先排除「用户点了拒绝」。"
             }
+            Self::AiConfigInvalid => {
+                "先核对 moonpub.toml 的 `[ai] provider` 是不是 deepseek / openai 之一：这一次请求根本没发出去，查网络和额度都是白费。"
+            }
+            Self::AiRequestFailed => {
+                "先读报错里平台自己写的那句话：额度用尽、key 无效、被限流三者的处置完全不同；别把它当微信推送失败去跑 `moonpub wechat-health`。"
+            }
+            Self::AiOutputTruncated => {
+                "先确认这次输入有多长：截断是输出撞了上限，不是通道坏了，重试只会再烧一次额度；缩短输入或换输出上限更高的模型（`[ai] model`）。"
+            }
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
             }
@@ -347,6 +380,9 @@ impl ErrorCode {
                 lesson("带值 flag 命令的路径必须固定在第 2 个参数：同一个 bug 修了第三遍")
             }
             Self::PushFailed => lesson("微信 IP 白名单失败可能来自公网出口漂移"),
+            Self::AiRequestFailed => lesson(
+                "AI 调用失败被报成 `push_failed`：一个 provider 拼错就把人送去 `moonpub wechat-health`",
+            ),
             // 指错条目等于没指：这条错误的成因是「产物比源旧」，与行内空格无关。
             Self::StaleRender => lesson("产物存在不等于产物是新的：`push` 一直在推上一版 HTML"),
             Self::CookieSessionRequired => lesson("持久 Chrome profile 被占用不是 token 失效"),
@@ -416,7 +452,9 @@ impl ErrorCode {
             | Self::ConfigExists
             | Self::CookieAuthUnsupported
             | Self::PhotoVisionProviderUnsupported
-            | Self::ImageGenerationProviderUnsupported => 78,
+            | Self::ImageGenerationProviderUnsupported
+            | Self::AiConfigInvalid => 78,
+            Self::AiOutputTruncated => 65,
             Self::IoError
             | Self::PushFailed
             | Self::AutomationFailed
@@ -426,6 +464,7 @@ impl ErrorCode {
             | Self::BiliApi
             | Self::YoutubeApi
             | Self::YoutubeAuth
+            | Self::AiRequestFailed
             | Self::InternalError => 1,
         }
     }
@@ -587,6 +626,14 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         // 调用方拿到 internal_error 就知道「不是 moonpub 的用法问题」，
         // 具体下一步在 message 里。
         AppError::VideoSource { .. } => (ErrorCode::InternalError, help_step()),
+        // AI 通道自己一组码：`push_failed` 的 first_check / next_step / lesson 全是
+        // 微信通道形状，拿它报 AI 失败等于让用户去查一个没问题的东西
+        // （见 docs/ENGINEERING_LESSONS_ZH.md 同名条目）。
+        AppError::AiConfigInvalid { .. }
+        | AppError::AiRequestFailed { .. }
+        | AppError::AiOutputTruncated { .. } => {
+            classify_ai_error(app_error).expect("all three AI channel variants are classified")
+        }
         AppError::PushFailed { .. } => (ErrorCode::PushFailed, "moonpub wechat-health".to_owned()),
         AppError::NoDraftJson(_) => (
             ErrorCode::NoDraftJson,
@@ -649,6 +696,26 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::YoutubeAuth { .. } => (ErrorCode::YoutubeAuth, "moonpub youtube auth".to_owned()),
     };
     (code, next_step)
+}
+
+/// AI 通道自己一组码：`push_failed` 的 first_check / next_step / lesson 全是
+/// 微信通道形状，拿它报 AI 失败等于让用户去查一个没问题的东西
+/// （见 docs/ENGINEERING_LESSONS_ZH.md 同名条目）。单拆成函数也是为了让
+/// `classify()` 留在 `clean.toml` 的函数行数上限内。
+fn classify_ai_error(error: &AppError) -> Option<(ErrorCode, String)> {
+    match error {
+        AppError::AiConfigInvalid { .. } => {
+            Some((ErrorCode::AiConfigInvalid, "moonpub doctor".to_owned()))
+        }
+        AppError::AiRequestFailed { .. } => {
+            Some((ErrorCode::AiRequestFailed, "moonpub doctor".to_owned()))
+        }
+        AppError::AiOutputTruncated { .. } => Some((
+            ErrorCode::AiOutputTruncated,
+            "moonpub help <command>".to_owned(),
+        )),
+        _ => None,
+    }
 }
 
 /// 本地构建失败按失败的 step 给出下一步：`classify()` 看得到 step，
@@ -901,6 +968,21 @@ mod tests {
             AppError::MissingEnvVar("WECHAT_APPID").into(),
             AppError::PhotoVisionProviderUnsupported.into(),
             AppError::PhotoVisionInput("bad".into()).into(),
+            AppError::AiConfigInvalid {
+                message: "Unknown AI provider: deepseekk".into(),
+            }
+            .into(),
+            AppError::AiRequestFailed {
+                status: Some(402),
+                reason: "Insufficient Balance".into(),
+            }
+            .into(),
+            AppError::AiOutputTruncated {
+                finish: "length".into(),
+                cap: 4096,
+                output_tokens: Some(4096),
+            }
+            .into(),
             AppError::PushFailed {
                 message: "401".into(),
                 ip_hint: None,
@@ -1060,6 +1142,11 @@ mod tests {
         assert_eq!(ErrorCode::NoDraftJson.exit_code(), 66);
         assert_eq!(ErrorCode::MissingEnvVar.exit_code(), 78);
         assert_eq!(ErrorCode::CookieSessionRequired.exit_code(), 77);
+        // AI 通道与微信通道分开才有诊断价值：三个码里只有「配置错了」和
+        // 「输出被截断」是单一成因，失败本身仍压在限流/额度/网络三种处置上。
+        assert_eq!(ErrorCode::AiConfigInvalid.exit_code(), 78);
+        assert_eq!(ErrorCode::AiOutputTruncated.exit_code(), 65);
+        assert_eq!(ErrorCode::AiRequestFailed.exit_code(), 1);
         // 分不清成因的必须留在通用码，不能乱给。
         assert_eq!(ErrorCode::PushFailed.exit_code(), 1);
         assert_eq!(ErrorCode::IoError.exit_code(), 1);
@@ -1119,6 +1206,67 @@ mod tests {
         );
         assert_eq!(next_of("publish-ledger"), "moonpub publish-status");
         assert_eq!(next_of("brand-new"), "moonpub help <command>");
+    }
+
+    /// 三个 AI 码的文案是对外契约的一部分：`moonpub help errors` 和 `error/v1` 都直接
+    /// 印它，用户照它决定是去改配置、查额度还是缩输入。上面那条遍历断言
+    /// （`!code.summary().is_empty()`）和 `help.rs` 里的 `entry["summary"] == code.summary()`
+    /// 都是自我引用——把整个 `summary` / `first_check` 换成任意非空常量它们照样绿，
+    /// 所以逐码锚点得写死在测试里。锚点取「这条码独有的处置方向」而不是整句复述：
+    /// 抄全句等于让人不敢改文案。
+    #[test]
+    fn the_ai_codes_keep_their_own_diagnosis_direction() {
+        // 配置错：一个请求都没发出去，所以首查必须拦住「查网络 / 查额度」。
+        let invalid = ErrorCode::AiConfigInvalid;
+        assert!(invalid.summary().contains("[ai]"), "{}", invalid.summary());
+        assert!(
+            invalid.summary().contains("provider"),
+            "{}",
+            invalid.summary()
+        );
+        let check = invalid.first_check();
+        assert!(check.contains("[ai] provider"), "{check}");
+        assert!(check.contains("没发出去"), "{check}");
+
+        // 请求失败：额度用尽 / key 无效 / 被限流三者的处置完全不同，且不许把人送去
+        // 微信通道的健康检查（本轮那个缺陷的原始形状就是被报成 `push_failed`）。
+        let failed = ErrorCode::AiRequestFailed;
+        assert!(failed.summary().contains("AI"), "{}", failed.summary());
+        assert!(
+            failed.summary().contains("rejected"),
+            "{}",
+            failed.summary()
+        );
+        let check = failed.first_check();
+        assert!(check.contains("额度"), "{check}");
+        assert!(check.contains("wechat-health"), "{check}");
+
+        // 截断：必须说破「什么都没写」，否则用户以为文章已生成、转头去找文件。
+        let truncated = ErrorCode::AiOutputTruncated;
+        assert!(
+            truncated.summary().contains("cut off"),
+            "{}",
+            truncated.summary()
+        );
+        assert!(
+            truncated.summary().contains("nothing was written"),
+            "{}",
+            truncated.summary()
+        );
+        let check = truncated.first_check();
+        assert!(check.contains("截断"), "{check}");
+        assert!(check.contains("上限"), "{check}");
+
+        // lesson 指针单独锚死整条：删掉 `lesson()` 里那个分支会静默落到 `_ => None`，
+        // 而那条遍历 heading 的测试只看「有 lesson 的码」，删了就等于把它从射程里摘出去。
+        let lesson = failed
+            .lesson()
+            .expect("ai_request_failed must point at its recorded post-mortem");
+        assert_eq!(
+            lesson.heading,
+            "AI 调用失败被报成 `push_failed`：一个 provider 拼错就把人送去 `moonpub wechat-health`"
+        );
+        assert_eq!(lesson.doc, "docs/ENGINEERING_LESSONS_ZH.md");
     }
 
     /// 失败对象里的 `exit_code` 必须与进程实际退出的那个数同源（同一个
