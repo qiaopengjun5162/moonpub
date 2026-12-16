@@ -183,9 +183,11 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
                                      cleaned assets/. No login, no upload, no publish. Images -> jpg
                                      with EXIF/GPS stripped; videos copied with SHA-256, never
                                      transcoded. Image count/size come from Douyin's official
-                                     create_image_text spec (<=30 / <=20MB); title/caption/tag limits
-                                     are third-party publisher intersections, labelled as such in
-                                     checks.json. Off-platform links/contacts fail checks; dates are
+                                     create_image_text spec (<=30 / <=20MB); a title over 20
+                                     characters fails checks.json (editor prompt: title content
+                                     supports only 20 characters, observed 2026-12-16); caption/tag
+                                     limits remain third-party publisher intersections, labelled as
+                                     such. Off-platform links/contacts fail checks; dates are
                                      flagged for human review only.
 ```
 
@@ -193,16 +195,24 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
 
 ```
 moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
-                                     Only accepts a douyin-package/v1 package whose checks passed.
+                                     Only accepts a douyin-package/v1 package whose checks passed;
+                                     a title over 20 characters is rejected before any browser work.
                                      Default: plan only, no browser. --probe: read-only login/layout
-                                     diagnostic, fills and clicks nothing. --execute: independent
-                                     Chrome profile, opens creator.douyin.com, fills the form and
-                                     STOPS before publish. --confirm-publish (requires --execute)
-                                     enables the publish branch, but the receipt never claims
-                                     Published without platform-side proof. Draft button texts are
-                                     hard-gated; captcha/rate-limit stops and keeps the scene.
-                                     Selectors are centralised constants from device-tested notes (2026-10/12)
-                                     and need on-machine calibration — run --probe first.
+                                     diagnostic, fills and clicks nothing; screenshots go to
+                                     <package>/publish-log/. --execute: independent Chrome profile,
+                                     opens creator.douyin.com, switches to the image-text tab,
+                                     uploads images (in-page retry on failure), fills title/body,
+                                     confirms each hashtag as a real topic tag, and applies post
+                                     settings (declaration, cover, music, hot topic, collection) as
+                                     soft-fail steps — STOPS before publish. --confirm-publish
+                                     (requires --execute) enables the publish branch: hard-gates
+                                     draft labels, clicks publish, waits up to five minutes for
+                                     SMS/device verification (never solves it) and checks the
+                                     content manager by title, but the receipt never claims
+                                     Published without platform-side proof. Captcha/rate-limit
+                                     stops and keeps the scene. Selectors are centralised
+                                     constants from a 2026-08-28 real-device run plus 2026-12-15/16
+                                     on-machine calibration — run --probe first.
 ```
 
 Behavior notes:

@@ -165,7 +165,8 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
                                      另出 caption.txt / checks.json / README.md 与清洗后的 assets/。
                                      不登录、不上传、不发布；图片转 jpg 剥掉 EXIF/GPS，视频只复制记 SHA-256。
                                      图片张数/大小取抖音一手接口口径（≤30 张 / ≤20MB）；
-                                     标题/正文/话题数取第三方发布商口径交集，checks.json 里逐条标注来源。
+                                     标题超过 20 个字符判检查不通过（2026-12-16 编辑器提示
+                                     「标题内容仅支持20 个字符」）；正文/话题数仍取第三方口径交集并标注来源。
                                      外链/联系方式命中即检查不通过；日期只标注需人工核实。
 ```
 
@@ -173,14 +174,17 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
 
 ```
 moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
-                                     只接受 checks 通过的 douyin-package/v1 包。
-                                     默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点；
-                                     --execute 用独立 Chrome profile 打开 creator.douyin.com、填好表单后
-                                     **停在发布前**；--confirm-publish（需同时给 --execute）才允许点发布，
-                                     但无平台侧证据时回执绝不宣称已发布。
-                                     草稿类按钮文案硬拦截；遇验证码/频控立即停并保留现场。
-                                     选择器集中在源码常量、来自真机实测记录（2026-10/12），
-                                     需真机校准——首次使用先跑 --probe。
+                                     只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
+                                     默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
+                                     截图落 <包>/publish-log/；--execute 用独立 Chrome profile 打开
+                                     creator.douyin.com，切图文 tab、上传图片（页面内失败重试）、
+                                     填标题/正文、逐个把话题确认为真标签，并软失败地设置自主声明/封面/
+                                     音乐/关联热点/合集，**停在发布前**；--confirm-publish（需同时给
+                                     --execute）才进入发布分支：发布按钮文案硬闸、点发布、最多 5 分钟等
+                                     短信/设备验证（绝不自动解）、按标题核验内容管理页，但无平台侧证据时
+                                     回执绝不宣称已发布。遇验证码/频控立即停并保留现场。
+                                     选择器集中在源码常量、来自 2026-08-28 真机记录与 2026-12-15/16 真机校准，
+                                     首次使用先跑 --probe。
 ```
 
 行为说明：
