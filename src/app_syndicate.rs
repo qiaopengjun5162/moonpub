@@ -4,7 +4,7 @@
 //!
 //! - 公众号只能推草稿，最终群发在后台人工完成，之后 `mark-published`；
 //! - 小红书 / 视频号在 `--execute` 时真发，回执映射为中立 `PublishReceipt`；
-//! - 抖音填表停在发布前，永远只到 `PackageReady`；
+//! - 抖音默认填表停在发布前，`--douyin-confirm-publish` 才点发布，但回执永远只到 `PackageReady`；
 //! - B 站提交成功也只录 `PackageReady`，必须人工核实后再 `mark-published`；
 //! - YouTube 走 `run_youtube_capture` 取回回执，车道自己决定是否 `Published`；
 //! - 快手只能出合规包，统一发布里只提示人工上传。
@@ -610,8 +610,13 @@ fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
     let Some(package) = &ctx.args.douyin_package else {
         return Err(AppError::MissingValue("--douyin-package"));
     };
-    let report = crate::douyin_publish::run_douyin_publish(package, true, false, false)
-        .map_err(automation_failed)?;
+    let report = crate::douyin_publish::run_douyin_publish(
+        package,
+        true,
+        ctx.args.douyin_confirm_publish,
+        false,
+    )
+    .map_err(automation_failed)?;
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
@@ -964,9 +969,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        parse_bili_command, parse_youtube_command, publish_ledger_gate,
-        record_wechat_package_ready, run_bili_command, run_mark_published, run_publish_all,
-        run_publish_status, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+        PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
+        publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
+        run_publish_all, run_publish_status, run_youtube_command, ship_wechat_article,
+        ship_wechat_article_ai,
     };
     use crate::app_publish_commands::record_publish_execution;
     use crate::cli::PublishAllArgs;
@@ -1002,6 +1008,7 @@ mod tests {
             xhs_package: None,
             channels_package: None,
             douyin_package: None,
+            douyin_confirm_publish: false,
             bili_video: None,
             bili_images: Vec::new(),
             bili_text: None,
@@ -1137,6 +1144,44 @@ mod tests {
                 .unwrap()
                 .contains("--execute")
         );
+    }
+
+    #[test]
+    fn publish_all_douyin_confirm_publish_without_execute_is_still_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.platforms = vec![Platform::Douyin];
+        args.douyin_package = Some(PathBuf::from("pkg"));
+        args.douyin_confirm_publish = true;
+        let json = run_publish_all(dir.path(), None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = &value["results"].as_array().unwrap()[0];
+        assert_eq!(row["platform"], "douyin");
+        assert_eq!(row["skipped"]["code"], "dry_run");
+    }
+
+    #[test]
+    fn execute_douyin_requires_package_before_touching_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = publish_args("fresh.md");
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Douyin).unwrap_err();
+        assert!(
+            matches!(err, AppError::MissingValue("--douyin-package")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn douyin_next_step_points_at_confirm_publish_flag() {
+        let step = Platform::Douyin.next_step();
+        assert!(step.contains("--douyin-confirm-publish"), "{step}");
+        assert!(step.contains("PackageReady"), "{step}");
     }
 
     #[test]

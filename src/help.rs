@@ -651,11 +651,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-all",
         group: Group::Publish,
-        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
         summary: "Unified cross-platform publish: skip what is already published, publish the rest",
         notes: &[
             "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
-            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/bili/youtube use their own gates and receipts. One platform failing does not stop the others; successes stay recorded.",
+            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/bili/youtube use their own gates and receipts. Douyin stops before publish unless --douyin-confirm-publish is also given (then it clicks publish under its own receipt gate). One platform failing does not stop the others; successes stay recorded.",
             "Already-published platforms are skipped before any side effect. Package-ready (draft pushed / form filled / pending verification) is also skipped to avoid duplicate side effects; close it with `moonpub mark-published <article.md> --platform <id> --url <url>`.",
             "kuaishou has no automated publish: publish-all only reminds you to upload the compliance package manually and record it with mark-published.",
             "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",

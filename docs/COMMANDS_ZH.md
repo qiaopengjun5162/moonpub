@@ -361,7 +361,7 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       在指定平台把文章标记为已发布（默认 wechat，同时移动文章包到 Articles/published）并写入统一发布台账
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       全平台统一发布：跳过已发布 / 待人工核实的平台，其余只出计划或 --execute 真发；--json 输出 publish-all/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
@@ -464,7 +464,9 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
 - `publish-all <article.md>` 默认只出计划，`--execute` 才真发。除 `Published` 外，
   `PackageReady` 条目（草稿已推 / 表单已填 / 待核实）也会跳过以避免重复副作用；缺少包或视频输入时
   该平台报 `missing_input`，`kuaishou` 只提示人工上传。完成的 `PackageReady` 平台用
-  `moonpub mark-published <article.md> --platform <id> --url <url>` 收口。`--json` 输出 `publish-all/v1`。
+  `moonpub mark-published <article.md> --platform <id> --url <url>` 收口。抖音默认只填表停在发布前，
+  加 `--douyin-confirm-publish`（需配合 `--execute`）才由 `publish-all` 替它点发布（仍走抖音自己的回执闸）。
+  `--json` 输出 `publish-all/v1`。
 
 youtube 子命令签名：
 

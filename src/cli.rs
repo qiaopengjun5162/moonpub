@@ -407,6 +407,8 @@ pub struct PublishAllArgs {
     pub xhs_package: Option<PathBuf>,
     pub channels_package: Option<PathBuf>,
     pub douyin_package: Option<PathBuf>,
+    /// 仅配合 `--execute` 生效：让 `publish-all` 也替抖音点发布；缺省仍停在发布前。
+    pub douyin_confirm_publish: bool,
     pub bili_video: Option<PathBuf>,
     pub bili_images: Vec<PathBuf>,
     pub bili_text: Option<String>,
@@ -2311,7 +2313,7 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
@@ -2347,6 +2349,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         xhs_package: None,
         channels_package: None,
         douyin_package: None,
+        douyin_confirm_publish: false,
         bili_video: None,
         bili_images: Vec::new(),
         bili_text: None,
@@ -2366,6 +2369,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         .flag("--execute", &mut args.execute)
         .flag("--headed", &mut args.headed)
         .flag("--temporary-profile", &mut args.temporary_profile)
+        .flag("--douyin-confirm-publish", &mut args.douyin_confirm_publish)
         .val("--platforms", "--platforms", |value| {
             if platforms_set {
                 return Err(AppError::UnknownOption("--platforms (repeated)".to_owned()));
@@ -3839,6 +3843,35 @@ mod tests {
             Ok(command) => format!("Ok({command:?})"),
             Err(err) => format!("Err({err:?})"),
         }
+    }
+
+    #[test]
+    fn publish_all_douyin_confirm_publish_defaults_false_and_flag_turns_it_on() {
+        let base = [
+            "publish-all",
+            "demo.md",
+            "--execute",
+            "--douyin-package",
+            "/tmp/pkg",
+        ];
+        let owned: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+        let Command::PublishAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert!(!args.douyin_confirm_publish);
+        assert!(args.execute);
+
+        let mut with_flag = owned.clone();
+        with_flag.push("--douyin-confirm-publish".to_owned());
+        let Command::PublishAll(args) =
+            parse_command(&with_flag[0], &with_flag, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert!(args.douyin_confirm_publish);
+        assert_eq!(args.douyin_package, Some(PathBuf::from("/tmp/pkg")));
     }
 
     #[test]
