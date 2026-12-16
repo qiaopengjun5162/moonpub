@@ -1262,28 +1262,7 @@ fn parse_command(
     articles_dir: &Path,
 ) -> Result<Command, AppError> {
     let command = match command_name {
-        "init" => {
-            let mut yes = false;
-            let mut path_arg: Option<String> = None;
-            Tokens::args(&rest[1..])
-                .flag("--yes", &mut yes)
-                .free(|token| {
-                    if path_arg.is_some() {
-                        // `init` takes at most one positional path; a second
-                        // one used to silently overwrite the first while the
-                        // command still reported success, so `init a.toml b.toml`
-                        // wrote `b.toml` and dropped `a.toml`.
-                        return Err(AppError::UnknownCommand(token.to_owned()));
-                    }
-                    path_arg = Some(token.to_owned());
-                    Ok(())
-                })
-                .run()?;
-            let path = path_arg
-                .map(PathBuf::from)
-                .unwrap_or_else(|| articles_dir.join(DEFAULT_CONFIG));
-            Command::Init { path, yes }
-        }
+        "init" => parse_init(rest, articles_dir)?,
         "new" => Command::New {
             title: join_free_text(rest, "new <title>")?,
         },
@@ -1826,6 +1805,31 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
         title,
         to_wxname,
     })
+}
+
+/// `init`：非交互生成当前目录配置。最多接受一个定位路径，第二个位置参数
+/// 报 `UnknownCommand(<第二个路径>)`，由 GOLDEN 表 `init a.toml b.toml` 一行钉着。
+fn parse_init(rest: &[String], articles_dir: &Path) -> Result<Command, AppError> {
+    let mut yes = false;
+    let mut path_arg: Option<String> = None;
+    Tokens::args(&rest[1..])
+        .flag("--yes", &mut yes)
+        .free(|token| {
+            if path_arg.is_some() {
+                // `init` takes at most one positional path; a second
+                // one used to silently overwrite the first while the
+                // command still reported success, so `init a.toml b.toml`
+                // wrote `b.toml` and dropped `a.toml`.
+                return Err(AppError::UnknownCommand(token.to_owned()));
+            }
+            path_arg = Some(token.to_owned());
+            Ok(())
+        })
+        .run()?;
+    let path = path_arg
+        .map(PathBuf::from)
+        .unwrap_or_else(|| articles_dir.join(DEFAULT_CONFIG));
+    Ok(Command::Init { path, yes })
 }
 
 /// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
