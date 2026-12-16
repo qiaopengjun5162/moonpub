@@ -964,8 +964,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        parse_bili_command, parse_youtube_command, publish_ledger_gate, run_bili_command,
-        run_mark_published, run_publish_all, run_publish_status, run_youtube_command,
+        parse_bili_command, parse_youtube_command, publish_ledger_gate,
+        record_wechat_package_ready, run_bili_command, run_mark_published, run_publish_all,
+        run_publish_status, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
     };
     use crate::app_publish_commands::record_publish_execution;
     use crate::cli::PublishAllArgs;
@@ -1068,12 +1069,14 @@ mod tests {
         let legacy = run_publish_status(
             articles,
             Some(Path::new("legacy.md")),
-            &[Platform::Wechat],
+            &[Platform::Wechat, Platform::Xhs],
             false,
         )
         .unwrap();
         assert!(legacy.contains("Articles/published/legacy.md"), "{legacy}");
-        assert!(legacy.contains("已发布"), "{legacy}");
+        assert!(legacy.contains("公众号（wechat）：已发布"), "{legacy}");
+        assert!(legacy.contains("小红书（xhs）：未发布"), "{legacy}");
+        assert!(legacy.contains("下一步："), "{legacy}");
     }
 
     #[test]
@@ -1157,6 +1160,16 @@ mod tests {
     }
 
     #[test]
+    fn record_wechat_package_ready_writes_package_ready_state() {
+        let dir = tempfile::tempdir().unwrap();
+        record_wechat_package_ready(dir.path(), "demo", Path::new("demo.md")).unwrap();
+        let (ledger, warning) = Ledger::load(&ledger_path(dir.path()));
+        assert!(warning.is_none(), "{warning:?}");
+        let stored = ledger.get("demo", Platform::Wechat).unwrap();
+        assert_eq!(stored.execution, Execution::PackageReady);
+    }
+
+    #[test]
     fn published_platform_gate_precedes_side_effects_for_syndicate_commands() {
         let dir = tempfile::tempdir().unwrap();
         let articles = dir.path();
@@ -1228,6 +1241,66 @@ mod tests {
             .collect();
         let youtube = parse_youtube_command(&argv).unwrap();
         let err = run_youtube_command(articles, &youtube).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "publish-ledger",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // B 站图文动态也走同一道闸门，不能从 match 里漏掉。
+        let argv: Vec<String> = [
+            "images",
+            "--text",
+            "正文",
+            "--image",
+            "a.png",
+            "--execute",
+            "--article",
+            "demo.md",
+        ]
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+        let images = parse_bili_command(&argv).unwrap();
+        let err = run_bili_command(articles, &images).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "publish-ledger",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // 公众号 ship 两个入口都在碰外部服务前先看台账。
+        record(
+            articles,
+            "demo",
+            Platform::Wechat,
+            Execution::Published,
+            Some("https://mp/1"),
+        );
+        let err = ship_wechat_article(articles, None, Path::new("demo.md"), None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "publish-ledger",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let cfg = crate::config::Config::default();
+        let err =
+            ship_wechat_article_ai(articles, None, &cfg, Path::new("demo.md"), None).unwrap_err();
         assert!(
             matches!(
                 err,

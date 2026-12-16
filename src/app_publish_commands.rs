@@ -204,7 +204,6 @@ pub(crate) fn package_article_slug(
         .map(Path::new)
         .and_then(|path| path.file_stem())
         .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
         .map(str::to_owned))
 }
 
@@ -212,9 +211,14 @@ pub(crate) fn package_article_slug(
 mod tests {
     use std::path::Path;
 
-    use super::{PushCommand, run_publish_automation, run_publish_command};
+    use super::{
+        PushCommand, package_article_slug, record_publish_receipt, run_publish_automation,
+        run_publish_command,
+    };
     use crate::config::Config;
     use crate::error::AppError;
+    use crate::publish_ledger::{Ledger, Platform, ledger_path};
+    use crate::receipt::{Execution, PublishReceipt, Skipped};
 
     fn failing_automation(_: bool, _: bool) -> Result<String, String> {
         Err("browser session expired".to_owned())
@@ -255,5 +259,96 @@ mod tests {
             }
             other => panic!("expected UnknownCommand, got {other:?}"),
         }
+    }
+
+    fn receipt_with(
+        platform: &'static str,
+        execution: Execution,
+        skipped: Option<Skipped>,
+    ) -> PublishReceipt {
+        PublishReceipt {
+            platform,
+            execution,
+            url: Some("https://x/1".to_owned()),
+            skipped,
+            detail: "ok".to_owned(),
+        }
+    }
+
+    #[test]
+    fn record_publish_receipt_persists_published_receipt_to_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+
+        record_publish_receipt(
+            articles,
+            "demo",
+            &receipt_with("xhs", Execution::Published, None),
+        )
+        .unwrap();
+
+        let (ledger, warning) = Ledger::load(&ledger_path(articles));
+        assert!(warning.is_none(), "{warning:?}");
+        let stored = ledger.get("demo", Platform::Xhs).unwrap();
+        assert_eq!(stored.execution, Execution::Published);
+        assert_eq!(stored.url.as_deref(), Some("https://x/1"));
+        assert_eq!(stored.detail, "ok");
+    }
+
+    #[test]
+    fn record_publish_receipt_ignores_skipped_and_unknown_platform_receipts() {
+        let skipped = receipt_with(
+            "bili",
+            Execution::Previewed,
+            Some(Skipped {
+                code: "already_published",
+                reason: "已发布".to_owned(),
+            }),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        record_publish_receipt(dir.path(), "demo", &skipped).unwrap();
+        assert!(
+            !ledger_path(dir.path()).exists(),
+            "被拦下的回执不该新建台账文件"
+        );
+
+        let unknown = receipt_with("ghost", Execution::Published, None);
+        let dir = tempfile::tempdir().unwrap();
+        record_publish_receipt(dir.path(), "demo", &unknown).unwrap();
+        assert!(
+            !ledger_path(dir.path()).exists(),
+            "不认识的平台标识不该入账"
+        );
+    }
+
+    #[test]
+    fn package_article_slug_reads_explicit_article_then_compliance_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path();
+
+        assert_eq!(
+            package_article_slug(package, Some(Path::new("notes/explicit.md"))).unwrap(),
+            Some("explicit".to_owned())
+        );
+        assert_eq!(package_article_slug(package, None).unwrap(), None);
+
+        std::fs::write(package.join("compliance.json"), "{}").unwrap();
+        assert_eq!(package_article_slug(package, None).unwrap(), None);
+
+        std::fs::write(package.join("compliance.json"), "not json").unwrap();
+        assert_eq!(package_article_slug(package, None).unwrap(), None);
+
+        std::fs::write(
+            package.join("compliance.json"),
+            r#"{"source_article":"notes/demo.md"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            package_article_slug(package, None).unwrap(),
+            Some("demo".to_owned())
+        );
+
+        std::fs::write(package.join("compliance.json"), r#"{"source_article":""}"#).unwrap();
+        assert_eq!(package_article_slug(package, None).unwrap(), None);
     }
 }
