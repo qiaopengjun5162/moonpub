@@ -868,6 +868,7 @@ also = [
   "src/publish_plan.rs::missing_input_names_the_required_flag_per_platform",
   "src/publish_plan.rs::bili_accepts_video_or_image_text_pair_only",
   "src/publish_plan.rs::plan_preserves_platform_order_and_counts_execute_entries",
+  "src/app_syndicate.rs::publish_all_execute_reaches_platform_instead_of_dry_run",
   "src/cli.rs::publish_all_explain_defaults_false_and_flag_turns_it_on",
 ]
 gate = "test"

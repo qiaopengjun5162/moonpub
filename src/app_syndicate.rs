@@ -1293,6 +1293,21 @@ mod tests {
     }
 
     #[test]
+    fn publish_all_execute_reaches_platform_instead_of_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.platforms = vec![Platform::Douyin];
+        args.douyin_package = Some(PathBuf::from("missing-douyin-package"));
+        args.execute = true;
+        let err = run_publish_all(dir.path(), None, &args, false).unwrap_err();
+        let AppError::AutomationFailed { message } = err else {
+            panic!("expected AutomationFailed, got {err:?}");
+        };
+        assert!(message.contains("publish-all 有 1 个平台失败"), "{message}");
+        assert!(message.contains("抖音（douyin）"), "{message}");
+    }
+
+    #[test]
     fn execute_douyin_requires_package_before_touching_browser() {
         let dir = tempfile::tempdir().unwrap();
         let args = publish_args("fresh.md");
