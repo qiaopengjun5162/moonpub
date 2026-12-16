@@ -1747,4 +1747,35 @@ mod tests {
         assert!(header_disagreement(&HeaderCount::Absent, 9).is_none());
         assert!(header_disagreement(&HeaderCount::Malformed, 9).is_some());
     }
+
+    /// 把 `--selftest` 接进 nextest。`Justfile` 的 `clean` 只调 `./scripts/check-clean.sh`（不带
+    /// `--selftest`），所以此前把 `check()` 换成恒空返回，17 个合成场景一个都不会跑，
+    /// 而门禁看起来仍是「全绿」—— 8 个存活变异体（`check` / `header_count_problems` /
+    /// `cases` / `header_cases` 被换成常量）全部指向这一个原因。
+    #[test]
+    fn selftest_scenarios_are_wired_and_actually_reach_check() {
+        let headers = header_cases();
+        assert!(
+            !headers.is_empty(),
+            "表头场景整组为空：删掉它们不会有人发现，而它们钉的正是本轮修的失效"
+        );
+        assert!(
+            headers.iter().any(|c| c.should_pass) && headers.iter().any(|c| !c.should_pass),
+            "表头场景必须同时有「该放行」与「该拒绝」两侧，否则等于只测一半"
+        );
+        let all = cases();
+        for want in &headers {
+            assert!(
+                all.iter().any(|c| c.name == want.name),
+                "cases() 没把表头场景接进去：{}",
+                want.name
+            );
+        }
+        // 这一句才是主体：把 `check()` 改成恒空或恒非空，`run_selftest()` 就会返回 1。
+        assert_eq!(
+            run_selftest(),
+            0,
+            "合成仓库自测有场景未按预期反应（单独跑 `./scripts/check-clean.sh --selftest` 看是哪条）"
+        );
+    }
 }
