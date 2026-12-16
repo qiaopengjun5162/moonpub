@@ -56,18 +56,31 @@ jobs:
       - name: Test
         run: cargo nextest run --all-features
 
+      # 先跑 --selftest 证明这把尺本身会红，再拿它量本仓库。三道门禁（invariants /
+      # clean / actions）的自测以前只被登记、从来没被跑过（2026-12-16），现在由
+      # check-gates.sh 校「Justfile 与 workflow 都有真实调用点」。
       - name: Invariant guards aligned
-        run: ./scripts/check-invariants.sh
+        run: |
+          ./scripts/check-invariants.sh --selftest
+          ./scripts/check-invariants.sh
 
       # 代码形态棘轮：clean.toml 的账面必须等于实测，新增超标函数不登记就红。
       - name: Code shape ratchet respected
-        run: ./scripts/check-clean.sh
+        run: |
+          ./scripts/check-clean.sh --selftest
+          ./scripts/check-clean.sh
 
+      # 这道门禁是 check 链的审计者，不挂进 just check（否则要给自己登记「怎么证明会
+      # 红」，无限递归）；但它的 --selftest 必须在 CI 里真跑，否则审计者自己没人对账。
       - name: Gate negative coverage aligned
-        run: ./scripts/check-gates.sh
+        run: |
+          ./scripts/check-gates.sh --selftest
+          ./scripts/check-gates.sh
 
       - name: GitHub Actions runtime pinned to Node 24
-        run: ./scripts/check-actions.sh
+        run: |
+          ./scripts/check-actions.sh --selftest
+          ./scripts/check-actions.sh
 
       # 不读合规包，只用临时 fixture 验证证据核对器自己会红；真正的核对在发布前手动跑。
       - name: XHS evidence checker selftest

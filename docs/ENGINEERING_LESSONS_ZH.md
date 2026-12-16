@@ -16,6 +16,56 @@
 
 ## 高优先级经验
 
+### 审计者自己的调用点没人对账：「无限递归」不是无解，是把判据交给下一个执行者
+
+**现象：** 2026-12-16 那轮给 `gates.toml` 补上「调用点对账」之后，它自己的边界 ② 写着一句实话：`check-gates.sh` 故意不进这张表（挂进去就得给它登记「怎么证明会红」，无限递归），所以**把 `./scripts/check-gates.sh --selftest` 从 CI 删掉，全部门禁照绿，只有人工评审会发现**。同理，只留自测那行、把不带标志的量仓库那行删掉，也没人发现 —— 而「只剩自测、真实对账不跑」正是上一轮刚修的形状。本轮核查：仓库里没有任何测试读过真实的 `.github/workflows/`。
+
+**根因：** 自引用系统的常规陷阱 —— 让审计者审计自己，要么循环引用，要么靠同一个可能有缺陷的判据自证。把证明封闭在一个执行者里，这个洞就只能靠人守。
+
+**修复：** 不拿判据、拿**执行者**。`tests/gates_selftest_contract.rs` 新增三条：`the_auditor_itself_is_wired_in_ci`（非注释行同时出现 `scripts/check-gates.sh` 与 `selftest` token）、`the_auditor_also_runs_the_real_reconciliation_in_ci`（另有一行调用它但不带 selftest token，即量仓库那条真的在跑）、`the_call_site_rule_is_not_vacuously_true`（判据自身不是恒真）。`gates.toml` 的 legend 与 `AGENTS.md` 的对应段落把「已知残留」换成这条对账，并登记 `invariants.toml` id=76（gate = `test`）。
+
+**防复发：** ① 「登记表 + 校验器」结构里的递归问题，出路是把同一条判据再交给**下一个执行者**（nextest / 另一个二进制 / CI 里的另一个 job），不是让审计者审自己。② 副本不是冗余，是本题的解：新判据故意**不 import** `src/bin/check-gates.rs::mentions_selftest` —— 被审计者出具自己的清白证明，会把两个洞绑成一个，那个函数退化时「别人有没有被跑」与「审计者有没有被跑」会一起静默变绿；代价是两处形状得同步，所以两份代码互相指了对方的名字。③ 判据副本必须自带一条反验伪的单测（注释行不算 / 不带标志不算 / token 在别的脚本行上不算 / 两种写法算），否则「真仓库那条断言」只是把危险延后。
+
+**证据：** 7 条注入逐条证明会红（harness 是单文件 Rust `target/inject-auditor.rs`，跑完按字节还原 `.github/workflows/build.yml` 与测试文件并复核 `restored_identical=true`、`missed_anchors_or_uncaught=0`）：删 `--selftest` 行 → `the_auditor_itself_is_wired_in_ci`；删不带标志那行 → `the_auditor_also_runs_the_real_reconciliation_in_ci`；整行改成注释 → 同第一条；`calls_selftest` 恒真 / `calls_without_selftest` 恒真 / 去掉注释过滤 → 均 `the_call_site_rule_is_not_vacuously_true`；`calls_selftest` 恒假 → 同时红两条。全部 rc=100 且 `compile_error=false`。同树门禁见 `PROGRESS.md` 同日条目与 `writing/operations/2026-12-17-*.md`。PR #469 squash 落地 main 为 `c381f55`；落地前 `test` job（check-run `153613596897`）的 `Test` 步骤是 `2599 tests run: 2599 passed, 2 skipped`，三条新断言在该次 run 的第 2456–2458 个测试位置均 PASS —— 「审计者的接线在远端真的被校」从此不再只是本地事实。本轮没跑 scoped 变异测试：改动全在 `tests/` 与文档，`cargo mutants` 默认不碰测试代码，所以这三条断言的可证伪性**只由上面那 7 条注入承载**，不要当成变异测试结论。
+
+**边界：** ① 这三条只证明 CI 文本里有那两行，不证明那两次调用真的执行过（执行证据是 CI 日志与 `the_real_repository_passes_its_own_gate`）。② 它守的是 `build.yml` 现状；若将来把 `check-gates.sh` 挪进 `just check` 链，`gates.toml` 侧必须同步登记，否则两处判据分叉。③ `mentions_selftest` 的 token 化匹配留有一个已知宽容面：脚本名本身含 `selftest`（如 `check-selftest.sh`）时，不带标志的调用也会被算成调用点；仓库目前没有这种名字的 gate，新名字时先想到这条。
+
+**文章角度：** 「谁来监督监督者」的工程答案不是套娃，而是换一层：把同一条判据交给另一个独立执行者，并故意不用同一份代码。
+
+### `gates.toml` 登记了 `coverage = "selftest"`，但三道门禁的自测在 CI 里从来没被执行
+
+**现象：** 2026-12-16 核查 `just check` 与 CI `test` job 的实际调用：8 个脚本支持 `--selftest`，`gates.toml` 里 5 道登记 `coverage = "selftest"`（`invariants` / `clean` / `ci-actions` / `xhs-evidence-selftest` / `mutants-selftest`），但 Justfile 与 workflow 里只有 `xhs-evidence` 和 `mutants` 两道真带标志；`check-invariants.sh` / `check-clean.sh` / `check-actions.sh` 跑的都是不带标志的那一条，`check-gates.sh --selftest` 在 CI 里也只跑不带标志的那条。后果不是「少跑一条日志」：把 `src/bin/check-gates.rs::check()` 整个换成返回空 `Vec`，`just check`、CI、以及 `gates.toml` 自己的对账全部照绿——三道门禁的合成破坏场景（11 / 17+2 / 4 个）一个都不会被执行，它们声称的负向覆盖是纸面事实。
+
+**根因：** 旧判据只校两件**能力**：`script` 字段指向的文件存在、文件文本里出现 `--selftest`。登记表、脚本能力、runner 调用是三件事，规则只数到第二件，于是「登记了但没人跑」和「登记了且真在跑」在表里长得一模一样，看不出谁腐烂了。加上 CI 步骤名（`Code shape ratchet respected`）与 recipe 名（`clean`）不同名，人扫 workflow 也发现不了少了一行。这个缺口是渐进的：`xhs-evidence-selftest` / `mutants-selftest` 两条是后来为「自测进链」加的，写它们时并没有回头对账前几条到底进没进。
+
+**修复：** ① 接线：`Justfile` 的 `invariants` / `ci-actions` / `clean` 三个 recipe 各加一行 `--selftest`（自测在前、量仓库在后），`.github/workflows/build.yml` 对应四步（含 `check-gates` 自己）改成 `run: |` 两行。② 让接线本身可守：`src/bin/check-gates.rs` 新增 `mentions_selftest` / `workflow_text` / `wiring_problems`，`coverage = "selftest"` 的脚本必须在 Justfile 与 `.github/workflows/*.yml|yaml` 各有一条**非注释**行同时出现脚本名与 `selftest` token（`--selftest` 与裸子命令 `xhs-evidence.sh selftest` 两种写法都算，因为仓库里确实在混用）；缺任一处各报一条独立原因。
+
+**防复发：** 新判定自带 2 条 `--selftest` 场景（删 Justfile 行 / 删 workflow 行）+ 5 条 nextest 精确消息测试，其中两条专门钉住边界：注释掉的调用点不算数、`selftest` token 出现在别的脚本行上也不算数（只校「整个文件里出现过」就会被兜住）。通用一条：**凡是「登记表 + 校验器」结构，登记字段必须包含执行位置，不能只包含能力**——`invariants.toml` 早就按「守卫文件::符号 → `just check` 依赖链」做到了，`gates.toml` 这次补齐同一维度。新增门禁时照 `mutants-selftest` 的形状写：脚本、recipe、workflow 步骤、登记表四样一次到位。通用第二条：**`--selftest` 打印一句 OK 是报告，不是断言** —— 自测矩阵自己也要有可证伪的形状。三条做法照抄即可：① 让 `main` 走 `selftest(&scenario_cases())`，测试直接调这个纯函数，断「每组场景非空且都进了矩阵」（抓某组退化成 `vec![]`、抓组装时漏 `extend`）与「翻转任一期望值后 runner 必须返回 1」（抓恒 0 空壳、抓比较恒真）；② 用 `env!("CARGO_BIN_EXE_<bin>")` spawn 真二进制，钉住 flag → 退出码 0 / 1 / 2 三种契约（抓 `replace main with ()`：没有任何测试起过进程时，把门禁换成静默 no-op 一路照绿）；③ 拆完顺手 `check-clean --bless` 验债表是**降**而不是改名（本轮 35 → 34 笔）。新增门禁二进制时补一份 `tests/<name>_contract.rs`，别只写函数级单测。
+
+另三条本轮踩过的判读纪律：① 注入回验必须**钉住基线 sha**，不能写「退回 `HEAD`」——修好之后 HEAD 已含新调用点，那条场景会静默变绿（本轮改成 `git show da2e149:…` 才重新拿到 6 条红）；② 对 `src/bin/*.rs` 跑 scoped 变异**不能带 `--lib`**，它传给 cargo 的是 `--lib`，只选库 target 的单测，bin 里的 `#[cfg(test)]` 根本不跑，整表 MISSED 是范围假象而不是测试缺口；③ **Timeout 不等于 Missed，也不等于噪声**：`--jobs 4` 把全量 2564 测试拖过 `minimum_test_timeout = 120` 会造出假超时，定性要逐条开 `outcomes.json` 的 `log_path` 看有没有 `FAILED`，然后降 jobs / 提 `--timeout-multiplier` 复跑（本轮 4 条超时复跑后降到 0，且那 4 条本身转为 Caught），不要直接把 Timeout 写进排除表换绿灯。注入 harness 本身也按项目口径写成单文件 Rust（`rustc --edition 2024 -O target/inject.rs -o target/inject`），一次性脚本也算工具；本轮先落了 python 版，在跑出任何结论之前脚本自身报错，改 Rust 重跑后才拿到数字。
+
+**证据：** 注入回验跑在真仓库形状的拷贝上（`check-gates --root`，不是合成夹具）：删 Justfile 的 `check-clean.sh --selftest` 行 → rc=1 报 `clean` 的 Justfile 半边；只删 workflow 那行 → rc=1 报 CI 半边；把 invariants 那行注释掉 → rc=1；两处还原 → rc=0；把 `Justfile` + `build.yml` 整体退回改动前 → rc=1 且正好 6 条（三道门禁 × 两个位置），即本条记录描述的历史形状本身会被新规则抓住。`./scripts/check-gates.sh --selftest` 由 14 场景涨到 16 场景全过，真实仓库仍报「11 道门禁一致」。同树 16 步逐条复跑全 rc=0：`cargo nextest run --all-features` 2570 passed / 2 skipped、invariants 74（auto 73 / manual 1）、clean 2240 个生产函数 / 34 笔债、actions 50 处 `uses:`、`lint-docs --changed` 0 issues、`typos` 干净。变异测试四轮的实际结论（都不看脚本总结句，逐条核 `mutants.out/missed.txt` 与 `jq -r '.outcomes[].summary' | sort | uniq -c`）：第二轮 **32 = 抓住 24 / 存活 2 / 无法变异 6**，存活是 `src/bin/check-gates.rs:375: replace wired_cases -> Vec<…> with vec![]` 与 `:404: replace selftest -> i32 with 0`；拆矩阵 + 两条新测试后，8 条同形注入（`if true { return vec![]; }`，保证是断言红而非编译红）分别落在 `scenario_matrix_carries_every_group` 与 `selftest_notices_a_flipped_expectation` 上。第三轮 **34 = 抓住 22 / 存活 2 / 超时 4 / 无法变异 6**：超时那 4 条按各自 `log_path` 打开都是全量套件跑到 ~985/2564 被 SIGTERM（`--jobs 4` 撑不进 120 秒下限），恰好是四个 `-> Vec<Case> with vec![]`，同形状已在注入里证红；新存活是 `main` 上的 `replace main with ()` 与 `replace == with != in main`。补 `tests/gates_selftest_contract.rs`（6 条，全部走真进程）后 6 条注入全红且 `compile_error=false`：main 空操作 / flag 判据取反（两者都是 6 条契约测试全红）、`--root` 缺值退码 2→0、对账退码 1→0、`--root` 查找失效、BadInput 退码 2→1。第四轮复跑（`--jobs 2 --timeout-multiplier 6`，16 分钟）：**34 = 抓住 28 / 存活 0 / 超时 0 / 无法变异 6**，第三轮那 4 条超时恰好是四个 `-> Vec<Case> with vec![]`，现在逐条 Caught（`missed.txt` / `timeout.txt` 均 0 字节），两个 `main` 存活也在 Caught 名单里——`replace main with ()` 由 6 条契约测试抓住，`replace == with != in main` 额外抓住 `selftest_flag_reaches_the_matrix_and_reports_ok`。数字绑代码树 `8f00b74`（功能 `3eae63d` + `24b87ad` + 矩阵重构 `0a0ed0d` + 二进制契约 `8f00b74`；之后的文档补充只改 Markdown，不影响测试数与函数数）；合并 `origin/main` 后同一串再跑（树 `ff46e00`）16 步仍全 rc=0，口径换成 nextest 2595 / clean 2287 个函数 34 笔债 / invariants 75 条，两套数字并存不互相顶替；PR #463 squash 落到 main 为 `4606466`，落地前 CI `test` job（check-run `153574614492`）的日志里四道 `--selftest` 各真的跑了一次 —— `check-invariants.sh --selftest` 报「自测通过：11 个场景」、`check-clean.sh --selftest` 报「17 个对账场景 + 2 个计数器反向场景」、`check-gates.sh --selftest` 报「SELFTEST OK：16 场景全通过」外加「11 道门禁与 check 链一致」、`check-actions.sh --selftest` 报「selftest OK：4 个场景全过」，另有 `xhs-evidence --selftest` 12 场景与 `mutants --selftest` rc=0；同一次 run 的 `Test` 步骤是 `2595 tests run: 2595 passed, 2 skipped`，与合并树 `ff46e00` 的本地数字一致。
+
+**边界：** ① 新规则证明「有一行非注释调用」，不证明「那次调用真的会红」——后者仍靠各门禁自测场景自己的有效性（变异测试与可视自测兜）。② 审计者自己的 `./scripts/check-gates.sh --selftest` 调用点没人对账（**2026-12-17 已闭合**：同日新条目《审计者自己的调用点没人对账》把它接进了 nextest，判据是不复用的副本，登记于 `invariants.toml` id=76；当时本节说的「只有人工评审会发现」已是历史事实）；它仍然故意不在 `gates.toml` 里（挂进表就得给自己登记「怎么证明会红」，无限递归）。③ `scripts/landed-check.sh` 与 `scripts/release-pr-check.sh` 同样支持 `--selftest`，但既不在表内也不被任何 runner 调用（人工工具），不在这次对账范围。④ 接线只到 CI `test` job 与 `just fast` / `just check`；`just fast` 因此多花约 4 秒（0.89 + 1.76 + 1.19 实测），这是有意的代价。
+
+### 快手图文真机五连坑：tab 文案、隐藏 input、相对路径、带空格的按钮、无弹窗
+
+**现象：** 2026-12-16 用真实快手创作者账号跑 `moonpub kuaishou-publish <pkg> --execute`，进度一个接一个卡住：① 提示图文 tab 未命中，页面还停在「上传视频」；② 对页面隐藏的 `input[type=file]` 直接调 `DOM.setFileInputFiles`，CDP 返回成功但 `input.files.length=0`，等 120s 判上传超时；③ 改成拦截 file chooser 后 `change` 事件确实收到 2 个文件，页面却弹「文件读取失败 / 保存信息失败」，注入的 `FileReader` 读到 `file:01.jpg:0:image/jpeg` 并抛 `NotReadableError`，网络里 `.../upload/single/finish` 返回 `result:10001 图片上传失败`；④ 填完描述加 `--confirm-publish` 报「找不到可点的发布按钮（layout-changed）」；⑤ 换同一包重跑时 `cp-upload.kuaishouzt.com/api/upload/resume` 回 `existed:true` 后 `finish` 同样 10001。
+
+**根因：** 五处都是「页面事实与旧假设不一致」，不是同一类 bug：
+
+1. tab 实际文案是「上传图文」，精确匹配「图文」命不中；
+2. 页面上有两个 `display:none` 的 file input，未点「上传图片」按钮前直接设 files 不触发 React 上传；真实路径是开启 `Page.setInterceptFileChooserDialog` → 订阅 `Page.fileChooserOpened` → CDP 可信坐标点击 `button[class*="upload-btn"]` → 用事件里的 `backend_node_id` 调 `SetFileInputFiles`（订阅必须在点击之前）；
+3. `plan.images` 是 `package.join(rel)`，CLI 传相对路径 `pkg` 时得到 `pkg/assets/01.jpg`；Chrome 进程 cwd 与 CLI 不同，相对路径让 File 对象 size=0、不可读，页面 toast「文件读取失败 / 保存信息失败」，服务端 finish 也报 10001。`canonicalize` 成绝对路径后同一命令立刻通过；
+4. 底部发布按钮是 `DIV._button_3a3lq_1._button-primary_3a3lq_60`，且 `textContent` 是「发 布」（中间有空格）；旧 JS 只查 `button, [role="button"]` 且精确匹配「发布」，全漏；
+5. 同字节素材重复上传时 CDN 侧 `resume` 判重（`existed:true`），该次 `finish` 返回 10001；换一份新图片内容即成功（同包第 2 次失败、新生成的 `pkg3` 成功）。属平台侧行为，本地路径没坏。
+
+**修复：** `src/kuaishou_publish.rs`：① `IMAGE_TAB_LABELS` 改为 `["上传图文", "图文"]` 并加测试断言；② `upload_files` 改为 fileChooser 拦截 + `click_upload_button` + 事件 `backend_node_id`，旧 marked-input 路径仅作回退；③ 新增 `upload_path_strings` 统一 `canonicalize` 素材路径；④ `FIND_PUBLISH_BUTTON_JS` 候选选择器扩到 `[class*="_button"] / [class*="ant-btn"] / [class*="publish"]` 并用 `norm` 去空白，`is_publish_button` 同步忽略空白（「发 布」→ 发布）并加测试；⑤ 点发布后若已跳到 `article/manage` 则跳过「确认/确定」弹窗盲点（新版直接跳管理页），未跳时保留原弹窗逻辑；新增 `02b_before_publish_click.png` 存证；⑥ 模块头诚实边界改为「第三方实现 + 2026-12-16 图文链路真机校准，视频链路尚未」。
+
+**防复发：** 单测钉住 `upload_path_strings`（存在文件 → canonical 绝对路径、缺失文件原样保留）、`is_publish_button("发 布") == true`、`IMAGE_TAB_LABELS` 含「上传图文」；fileChooser 路径与四条页面事实写进函数注释与模块头，后续改选择器只改顶部常量；重复素材上传失败属平台去重，不当作成功、也不自动改素材，遇到时换新素材重打合规包。
+
+**证据：** 2026-12-16 18:26 本机真实账号跑 `moonpub kuaishou-publish pkg3 --execute --confirm-publish` 退出码 0：「图片上传完成（2 个）」「描述已填：话题 2 个」、模式 `published-pending-review`、现场判定 `reviewing`；截图 `<包>/publish-log/00_before_fill.png`～`05_verify_content.png`（含本人账号信息，不提交仓库）里最后三张停在「视频管理 → 待发布 → 1 个作品『MoonPub 图文发布实测』审核中」。`cargo nextest run --all-features kuaishou_publish` 29 passed、`./scripts/check-clean.sh` 在预算内。边界：视频链路未真机校准；二次确认弹窗分支本次真机未走到（新版直接跳管理页），仅保留原实现。
+
 ### 台账只拦「同一篇」：同一批照片改了标题重新分批，又发了一遍
 
 **现象：** 2026-12-15 晚上把 2025-09-06 夜行照片重新 `xhs-package` 成两篇（11+11 张）、重写标题和正文后 `xhs-publish --all --execute`，两篇都报 published。核对 `~/.config/moonpub/xhs-publish-ledger.json` 才发现同一批照片早在 2026-12-11 11:44 / 11:45 UTC 已作为旧包的两篇（18+5 张，标题《月亮、虫子和花｜9月6日夜18个瞬间》《9月6日夜｜花、虫和两块小石头》）发过：账号里出现了同批素材的两套笔记。

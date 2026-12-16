@@ -10,9 +10,19 @@
 # check-gates.sh 自身不在 check 链里：它是 check 的审计者，若挂进去就得给自己登记
 # 「怎么证明会红」，陷入无限递归。它单独跑并进 CI（见 .github/workflows/build.yml）。
 # 这样「谁来对账审计者」由它的 --selftest 回答，不进这张表。
+# 但「不进表」不等于「没人看」：审计者自己在 CI 里的两条调用点（带 --selftest 与不带）
+# 由 tests/gates_selftest_contract.rs 的 the_auditor_itself_is_wired_in_ci /
+# the_auditor_also_runs_the_real_reconciliation_in_ci 在 nextest 侧对账（登记于
+# invariants.toml id=76）。那边的判据是本仓 mentions_selftest 的**副本而不是复用**：
+# 让被审计者出具自己的清白证明，两个洞会被绑成一个。
 #
 # coverage 取值：
-#   selftest  脚本自带 --selftest，可当场合成坏样本证明会红（需 script 字段指向该脚本）
+#   selftest  脚本自带 --selftest，可当场合成坏样本证明会红（需 script 字段指向该脚本）。
+#             光「脚本支持」不算被跑：check-gates.sh 还要求该脚本在 Justfile 与
+#             .github/workflows 里各有一个非注释调用点同时出现脚本名与 selftest 这个
+#             token（`--selftest` 与裸子命令 `selftest` 都算）。理由见 2026-12-16 的
+#             ENGINEERING_LESSONS：三道门禁登记了 selftest、脚本也真支持，但没有任何
+#             runner 调用过它们，把判定函数换成恒绿，just check 与 CI 照样全绿。
 #   tool      编译器/格式化/依赖审计工具本身：-D warnings / --check / deny 天然对坏输入红
 #   runner    测试运行器（nextest）：测试失败即非零退出，负向由断言本身保证
 #   manual    无法机器判定，写明理由；manual 数量有上限，防止整张表退化成借口
@@ -58,19 +68,19 @@ why = "typos 扫描到拼写错误即失败"
 coverage = "selftest"
 name = "invariants"
 script = "scripts/check-invariants.sh"
-why = "check-invariants.sh --selftest 用合成仓库逐项证明各破坏形态全被拒（场景数由脚本自己打印，不在这写死——写死的数字是最先过期的那种声明）；另有真实受控变异验证"
+why = "check-invariants.sh --selftest 用合成仓库逐项证明各破坏形态全被拒（场景数由脚本自己打印，不在这写死——写死的数字是最先过期的那种声明）；另有真实受控变异验证。调用点两行都在 `just fast`/`just check` 的 invariants recipe 与 CI test job 里，删任一处 check-gates 会红"
 
 [[gate]]
 coverage = "selftest"
 name = "clean"
 script = "scripts/check-clean.sh"
-why = "check-clean.rs --selftest 用合成仓库双向证明：债涨、债降不同步、登记指向不存在的函数、why 太短、未知字段、阈值写 0、scan 目录不存在、debt 键整个缺失、表头笔数与在册行数不符全部拒掉；表头那条同时验「数字一致必须放行」与「括号里不是数字算没有表头」，证明规则不是恒红；另两条反向场景证明字符字面量不参与配平、#[cfg(test)] 真的被豁免；还有「零债且真的达标必须放行」和 bless 往返，保证既不恒红也不恒绿。棘轮本身不需要造样本：账面值必须等于实测值，新增一个超标函数而不登记就会红"
+why = "check-clean.rs --selftest 用合成仓库双向证明：债涨、债降不同步、登记指向不存在的函数、why 太短、未知字段、阈值写 0、scan 目录不存在、debt 键整个缺失、表头笔数与在册行数不符全部拒掉；表头那条同时验「数字一致必须放行」与「括号里不是数字算没有表头」，证明规则不是恒红；另两条反向场景证明字符字面量不参与配平、#[cfg(test)] 真的被豁免；还有「零债且真的达标必须放行」和 bless 往返，保证既不恒红也不恒绿。棘轮本身不需要造样本：账面值必须等于实测值，新增一个超标函数而不登记就会红。调用点同理：Justfile 的 clean recipe 与 CI 的 Code shape ratchet 步骤各跑一次，删任一处 check-gates 会红"
 
 [[gate]]
 coverage = "selftest"
 name = "ci-actions"
 script = "scripts/check-actions.sh"
-why = "check-actions.sh --selftest 用合成 workflow 证明：已知 action 回退旧版本、新 action 未登记、没有 uses: 三种情况全被拒；清单里的每个版本都核对过 action.yml 的 runs.using=node24，或确认 composite 无嵌套 action"
+why = "check-actions.sh --selftest 用合成 workflow 证明：已知 action 回退旧版本、新 action 未登记、没有 uses: 三种情况全被拒；清单里的每个版本都核对过 action.yml 的 runs.using=node24，或确认 composite 无嵌套 action。调用点在 Justfile 的 ci-actions recipe 与 CI 同名的那步里，删任一处 check-gates 会红"
 
 [[gate]]
 coverage = "selftest"
