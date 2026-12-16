@@ -28,6 +28,11 @@ type Deps = (Vec<String>, Vec<String>, BTreeSet<String>, String);
 /// the checker red.
 type Mutate = Box<dyn Fn(&Path)>;
 
+/// A selftest scenario: (label, how to break the synthetic repo, must the checker
+/// go red?). Grouped by what the scenario claims, so `scenario_cases` is the only
+/// place that knows the whole matrix.
+type Case = (&'static str, Mutate, bool);
+
 #[derive(Debug, Clone)]
 struct Gate {
     name: Option<String>,
@@ -371,7 +376,7 @@ fn make_repo(root: &Path, mutate: &dyn Fn(&Path)) {
 /// Scenarios for the wiring rule: a registered selftest must have a real call site
 /// in the Justfile *and* in CI. The green side is the baseline case, which is only
 /// green because the fixtures carry the invocation.
-fn wired_cases() -> Vec<(&'static str, Mutate, bool)> {
+fn wired_cases() -> Vec<Case> {
     vec![
         (
             "Justfile 删掉 selftest 调用行",
@@ -400,9 +405,11 @@ fn wired_cases() -> Vec<(&'static str, Mutate, bool)> {
     ]
 }
 
-fn selftest() -> i32 {
+/// Scenario group: the shape of the registry itself (missing entry, ghost entry,
+/// bogus coverage, selftest without a flag, why too short).
+fn registry_cases() -> Vec<Case> {
     let noop: Mutate = Box::new(|_| {});
-    let mut cases: Vec<(&str, Mutate, bool)> = vec![
+    vec![
         ("基线应绿", noop, false),
         (
             "check 依赖少登记一道",
@@ -485,6 +492,13 @@ fn selftest() -> i32 {
             }),
             true,
         ),
+    ]
+}
+
+/// Scenario group: the dependency-set relation between the `fast` and `check`
+/// tiers (dropped gate, ghost gate, full-only gate promoted, mislabelled tier).
+fn tier_cases() -> Vec<Case> {
+    vec![
         (
             "fast 少了 test（退化成只查格式）",
             Box::new(|r| {
@@ -550,11 +564,21 @@ fn selftest() -> i32 {
             Box::new(|r| replace_in(r, "gates.toml", "tier = \"full\"", "tier = \"bogus\"")),
             true,
         ),
-    ];
+    ]
+}
 
+/// The whole matrix, in one place: every group must be non-empty and every group
+/// must reach the runner, otherwise a gate that silently loses its scenarios still
+/// prints SELFTEST OK.
+fn scenario_cases() -> Vec<Case> {
+    let mut cases = registry_cases();
+    cases.extend(tier_cases());
     // 接线规则的场景单独造：基线之所以绿，只因为夹具里真的带着 selftest 调用点。
     cases.extend(wired_cases());
+    cases
+}
 
+fn selftest(cases: &[Case]) -> i32 {
     let mut failed = 0;
     let tmp = tempfile::tempdir().expect("create selftest tempdir");
     for (i, (name, mutate, should_be_red)) in cases.iter().enumerate() {
@@ -583,7 +607,7 @@ fn selftest() -> i32 {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--selftest") {
-        std::process::exit(selftest());
+        std::process::exit(selftest(&scenario_cases()));
     }
     let root = if let Some(idx) = args.iter().position(|a| a == "--root") {
         match args.get(idx + 1) {
@@ -650,9 +674,56 @@ mod tests {
 
     #[test]
     fn selftest_scenarios_all_pass() {
-        // Exercise the full 14-scenario matrix through the same entry CI uses.
-        // Capturing stdout is unnecessary; assert the pure function instead.
-        assert_eq!(selftest(), 0);
+        // Exercise the whole matrix through the same entry CI uses. Capturing
+        // stdout is unnecessary; assert the pure function instead.
+        assert_eq!(selftest(&scenario_cases()), 0);
+    }
+
+    #[test]
+    fn scenario_matrix_carries_every_group() {
+        // Guards against two silences: a group that degrades to `vec![]`, and a
+        // group that stops being extended into the matrix. Both would otherwise
+        // still print "SELFTEST OK".
+        for (label, group) in [
+            ("registry", registry_cases()),
+            ("tier", tier_cases()),
+            ("wired", wired_cases()),
+        ] {
+            assert!(
+                !group.is_empty(),
+                "{label} 组场景为空，矩阵等于悄悄少了一类破坏场景"
+            );
+        }
+        let all = scenario_cases();
+        let names: Vec<&str> = all.iter().map(|(name, _, _)| *name).collect();
+        for (label, group) in [
+            ("registry", registry_cases()),
+            ("tier", tier_cases()),
+            ("wired", wired_cases()),
+        ] {
+            for (name, _, _) in &group {
+                assert!(names.contains(name), "矩阵少了 {label} 组场景 {name:?}");
+            }
+        }
+        assert_eq!(
+            all.len(),
+            registry_cases().len() + tier_cases().len() + wired_cases().len(),
+            "矩阵条数不等于三组之和，说明有场景被重复登记或被丢掉"
+        );
+    }
+
+    #[test]
+    fn selftest_notices_a_flipped_expectation() {
+        // The selftest runner must be able to fail. Flip one scenario's
+        // expectation: the very same matrix has to report red.
+        let mut cases = scenario_cases();
+        assert!(!cases.is_empty());
+        cases[0].2 = !cases[0].2;
+        assert_eq!(
+            selftest(&cases),
+            1,
+            "期望值翻转后 selftest 仍返回 0，它就是个恒绿空壳"
+        );
     }
 
     #[test]
