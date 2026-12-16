@@ -254,6 +254,7 @@ pub fn init_config_with(
          auto_publish = false\n\
          theme = \"{theme}\"\n\
          collection = \"\"\n\
+         newspic_collection = \"\"\n\
          thumb_media_id = \"\"\n\
          author_bio = \"\"\n\
          qrcode = \"\"\n",

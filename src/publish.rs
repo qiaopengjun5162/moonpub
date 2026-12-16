@@ -963,6 +963,177 @@ pub(crate) fn parse_preview_qrcode_png(js_result: &str) -> Option<Vec<u8>> {
     Some(png)
 }
 
+const DEFAULT_NEWSPIC_COLLECTION: &str = "隐于流光";
+const NEWSPIC_PREVIEW_RECEIPT: &str = ".moonpub/newspic-preview.json";
+const NEWSPIC_PUBLISH_RECEIPT: &str = ".moonpub/newspic-published.json";
+const NEWSPIC_PREVIEW_TTL_SECS: u64 = 30 * 60;
+const NEWSPIC_DUPLICATE_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// 解析贴图合集：CLI `--collection` > `[wechat] newspic_collection` > 默认「隐于流光」。
+pub(crate) fn resolve_newspic_collection(flag: Option<&str>, configured: Option<&str>) -> String {
+    flag.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| configured.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or(DEFAULT_NEWSPIC_COLLECTION)
+        .to_owned()
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// FNV-1a 64-bit，固定跨进程稳定；只用来比较同一草稿快照，不做安全用途。
+pub(crate) fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// 贴图草稿快照哈希：标题 + 正文摘要 + 图片数 + 各设置区文本。
+/// 预览和发表各算一次，用来发现“预览之后草稿/设置被改动”。
+pub(crate) fn newspic_snapshot_hash(snapshot_json: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(snapshot_json).unwrap_or_default();
+    let canonical = format!(
+        "title={}\ncontent={}\nimages={}\nimage_srcs={}\nsettings={}",
+        v["title"].as_str().unwrap_or(""),
+        v["content"].as_str().unwrap_or(""),
+        v["images"].as_u64().unwrap_or(0),
+        v["image_srcs"].as_str().unwrap_or(""),
+        v["settings"].as_str().unwrap_or(""),
+    );
+    fnv1a64_hex(canonical.as_bytes())
+}
+
+const NEWSPIC_SNAPSHOT_JS: &str = r#"(function(){
+  var text=function(sel){
+    var el=document.querySelector(sel);
+    if(!el) return '';
+    var raw=(el.value!==undefined && el.value!==null && String(el.value)) || el.innerText || el.textContent || '';
+    return String(raw).replace(/\s+/g,' ').trim();
+  };
+  var titleEl=document.querySelector('#title') || document.querySelector('textarea.title') ||
+    document.querySelector('input[placeholder*="标题"]') || document.querySelector('textarea[placeholder*="标题"]');
+  var title=titleEl?String(titleEl.value||titleEl.innerText||'').trim():'';
+  var content=text('#js_content') || text('.ProseMirror') || text('#js_article_content') || text('.js_content');
+  var image_srcs=[];
+  var imgs=document.querySelectorAll('img');
+  for(var i=0;i<imgs.length;i++){
+    var im=imgs[i];
+    if(im.getClientRects().length===0) continue;
+    var src=String(im.getAttribute('src')||'');
+    if(src.indexOf('mmbiz')<0) continue;
+    if(image_srcs.indexOf(src)<0) image_srcs.push(src);
+  }
+  var areas=['#js_original_box','#js_reward_setting_area','#js_comment_and_fansmsg_area','#js_article_tags_area','#js_claim_source_area','#js_insert_ad_area'];
+  var settings=[];
+  for(var k=0;k<areas.length;k++){
+    var el=document.querySelector(areas[k]);
+    settings.push(areas[k]+'='+(el?(el.innerText||'').replace(/\s+/g,' ').trim():''));
+  }
+  return JSON.stringify({
+    title:title,
+    content:content.slice(0,600),
+    images:image_srcs.length,
+    image_srcs:image_srcs.join('|').slice(0,1000),
+    settings:settings.join(' | ').slice(0,2000)
+  });
+})()"#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewspicReceipt {
+    pub title: String,
+    pub snapshot: String,
+    pub at: u64,
+    pub output: String,
+}
+
+pub(crate) fn read_receipt(path: &Path) -> Option<NewspicReceipt> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some(NewspicReceipt {
+        title: v["title"].as_str()?.to_owned(),
+        snapshot: v["snapshot"].as_str()?.to_owned(),
+        at: v["at"].as_u64()?,
+        output: v["output"].as_str().unwrap_or("").to_owned(),
+    })
+}
+
+pub(crate) fn write_receipt(path: &Path, receipt: &NewspicReceipt) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
+    }
+    let json = serde_json::json!({
+        "title": receipt.title,
+        "snapshot": receipt.snapshot,
+        "at": receipt.at,
+        "output": receipt.output,
+    });
+    std::fs::write(path, format!("{json}\n"))
+        .map_err(|e| format!("写回执 {} 失败: {e}", path.display()))
+}
+
+/// 发表前预览回执检查：必须同一标题、在 TTL 内；给了 `snapshot` 时还要求快照一致。
+pub(crate) fn preview_receipt_error(
+    preview: Option<&NewspicReceipt>,
+    title: &str,
+    snapshot: Option<&str>,
+    now: u64,
+    ttl: u64,
+) -> Option<String> {
+    let Some(receipt) = preview else {
+        return Some(
+            "没有贴图预览回执：先运行 `moonpub test-yulan --tupian --title <标题>` 并用手机扫码确认；确实要跳过请加 --force".to_owned(),
+        );
+    };
+    if receipt.title != title {
+        return Some(format!(
+            "最近一次贴图预览的是「{}」，不是「{title}」：先预览这条，或加 --force",
+            receipt.title
+        ));
+    }
+    let age = now.saturating_sub(receipt.at);
+    if age > ttl {
+        return Some(format!(
+            "贴图预览回执已过期（{age} 秒前，超过 {ttl} 秒）：重新运行 test-yulan --tupian 扫码确认，或加 --force"
+        ));
+    }
+    if snapshot.is_some_and(|snapshot| receipt.snapshot != snapshot) {
+        return Some(
+            "草稿或设置相比预览时已变化（快照不一致）：重新预览确认后再发表，或加 --force"
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// 本地重复发表保护：同一标题 + 同一快照在窗口期内已提交过就拒绝，避免双击/重跑误发。
+pub(crate) fn duplicate_publish_error(
+    published: Option<&NewspicReceipt>,
+    title: &str,
+    snapshot: &str,
+    now: u64,
+    window: u64,
+) -> Option<String> {
+    let receipt = published?;
+    if receipt.title != title || receipt.snapshot != snapshot {
+        return None;
+    }
+    let age = now.saturating_sub(receipt.at);
+    if age < window {
+        return Some(format!(
+            "「{title}」同一份草稿在 {age} 秒前已提交发表，拒绝重复发表；确需重发请加 --force"
+        ));
+    }
+    None
+}
+
 /// 贴图（newspic）预览：走网页后台贴图编辑器自带的 `#js_preview` 按钮，
 /// 弹出「使用微信扫码预览」对话框，抓 `img.preview_qrcode_img` 的 base64
 /// 存成 PNG。贴图预览是扫码制，`message/mass/preview` 发微信号那条路对
@@ -1212,12 +1383,12 @@ async fn prepare_newspic_collection(page: &Page, collection: &str) {
     }
 }
 
-async fn prepare_newspic_before_publish(page: &Page) {
+async fn prepare_newspic_before_publish(page: &Page, collection: &str) {
     // 顺序按后台真实发表前流程：赞赏 → 留言 → 合集 → 创作来源 → 广告展示项 → 保存。
     // 文章现成的步骤直接借用，不另造一套；原创入口在贴图编辑器中隐藏，不强行改 DOM。
     let _ = step_zanshang_newspic(page).await;
     let _ = step_liuyan(page).await;
-    prepare_newspic_collection(page, "隐于流光").await;
+    prepare_newspic_collection(page, collection).await;
     let _ = step_chuangzuo(page).await;
     prepare_newspic_ad_shows(page).await;
     let _ = step_baocun(page).await;
@@ -1228,18 +1399,25 @@ pub fn test_yulan_tupian(
     temporary_profile: bool,
     draft_title: Option<&str>,
     output: Option<&str>,
+    collection: Option<&str>,
 ) -> Result<String, String> {
+    let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
+        return Err("test-yulan --tupian 需要 --title <贴图草稿标题>".to_owned());
+    };
+    let collection = resolve_newspic_collection(collection, None);
     run(async {
         let mode = browser_profile_mode(temporary_profile);
         let session =
-            crate::cdp::setup_newspic_editor_for_title(headed, &mode, draft_title).await?;
+            crate::cdp::setup_newspic_editor_for_title(headed, &mode, Some(title)).await?;
         let browser = session.browser;
         let page = session.page;
         // 编辑器是 Vue SPA，进页面后按钮事件还没绑定好，立刻点会落空。
         sleep_ms(3000).await;
 
         // 预览和发表共用同一套发表前准备：赞赏/留言/合集/创作来源/广告/保存。
-        prepare_newspic_before_publish(&page).await;
+        prepare_newspic_before_publish(&page, &collection).await;
+        let snapshot_json = page.eval_text(NEWSPIC_SNAPSHOT_JS).await;
+        let snapshot = newspic_snapshot_hash(&snapshot_json);
 
         // 触发原生预览按钮。微信编辑器忽略 JS 合成点击(isTrusted=false)，
         // 所以这里用坐标发可信 CDP 点击（和项目其它弹窗按钮一致）。
@@ -1295,12 +1473,85 @@ pub fn test_yulan_tupian(
             }
         };
         let out = output.unwrap_or("tupian-preview-qrcode.png");
+        if let Some(parent) = Path::new(out)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建二维码目录 {} 失败: {e}", parent.display()))?;
+        }
         std::fs::write(out, &png).map_err(|e| format!("写二维码文件失败 {out}: {e}"))?;
         println!("  ✅ 贴图预览二维码已保存: {out} ({} bytes)", png.len());
+        let receipt = NewspicReceipt {
+            title: title.to_owned(),
+            snapshot,
+            at: now_unix_secs(),
+            output: out.to_owned(),
+        };
+        write_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT), &receipt)?;
+        println!("    已记录预览回执: {NEWSPIC_PREVIEW_RECEIPT}（30 分钟内可带校验发表）");
         println!("    用手机微信扫码即可在手机上看到这条贴图的真实效果。");
         println!("    二维码有时效，请尽快扫；扫开后可转发给朋友。");
         drop(browser);
         Ok(out.to_owned())
+    })
+}
+
+/// `inspect-tupian`：只读打开贴图编辑器，输出当前类型、图片数、设置区文本、快照
+/// 及与最近预览回执的匹配情况；不修改、不保存、不预览、不发表。
+pub fn inspect_tupian(
+    temporary_profile: bool,
+    draft_title: Option<&str>,
+) -> Result<String, String> {
+    let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
+        return Err("inspect-tupian 需要 --title <贴图草稿标题>".to_owned());
+    };
+    run(async {
+        let mode = browser_profile_mode(temporary_profile);
+        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
+        let browser = session.browser;
+        let page = session.page;
+        sleep_ms(3000).await;
+        let url = page.url().await.unwrap_or(None).unwrap_or_default();
+        let type_ok = url.contains("appmsg_edit") && url.contains("type=77");
+        let body = page
+            .eval_text("(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()")
+            .await;
+        let title_found = body.contains(title);
+        let snapshot_json = page.eval_text(NEWSPIC_SNAPSHOT_JS).await;
+        let snapshot = newspic_snapshot_hash(&snapshot_json);
+        let snap: serde_json::Value = serde_json::from_str(&snapshot_json).unwrap_or_default();
+        let now = now_unix_secs();
+        let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+        let preview_error = preview_receipt_error(
+            preview.as_ref(),
+            title,
+            Some(&snapshot),
+            now,
+            NEWSPIC_PREVIEW_TTL_SECS,
+        );
+        let report = serde_json::json!({
+            "url": url,
+            "type_ok": type_ok,
+            "title_found": title_found,
+            "title": snap["title"],
+            "images": snap["images"],
+            "content_excerpt": snap["content"],
+            "settings": snap["settings"],
+            "snapshot": snapshot,
+            "preview_receipt": {
+                "present": preview.is_some(),
+                "matches_current": preview_error.is_none(),
+                "error": preview_error,
+            }
+        });
+        drop(browser);
+        if !type_ok || !title_found {
+            return Err(format!(
+                "没有命中贴图草稿「{title}」(type_ok={type_ok}, title_found={title_found}): {report}"
+            ));
+        }
+        Ok(serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()))
     })
 }
 
@@ -1340,114 +1591,190 @@ pub(crate) fn newspic_publish_evidence(body: &str, title: &str) -> bool {
 /// 贴图（newspic）发表：网页后台「草稿箱 → 贴图」里打开指定草稿，
 /// 点原生发表按钮，再点确认弹窗主按钮。API `freepublish/submit` 对当前
 /// 个人订阅号返回 48001，所以只能走后台；贴图发表也不需要群发通知。
-pub fn publish_tupian(
-    temporary_profile: bool,
-    draft_title: Option<&str>,
-) -> Result<String, String> {
-    let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
-        return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
-    };
-    run(async {
-        let mode = browser_profile_mode(temporary_profile);
-        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
-        let browser = session.browser;
-        let mut page = session.page;
-        sleep_ms(3_000).await;
-
-        // WeChat 打开草稿可能落在草稿列表旧页 / new-tab-page；按 URL + 标题选编辑器页。
-        if let Ok(pages) = browser.pages().await {
-            for p in pages {
-                let url = p.url().await.unwrap_or(None).unwrap_or_default();
-                if !url.contains("appmsg_edit") || !url.contains("type=77") {
-                    continue;
-                }
-                let body = p.eval_text("(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()").await;
-                if body.contains(title) {
-                    page = p;
-                    break;
-                }
+async fn find_newspic_editor_page(
+    browser: &chromiumoxide::Browser,
+    fallback: Page,
+    title: &str,
+) -> Result<Page, String> {
+    let mut page = fallback;
+    // WeChat 打开草稿可能落在草稿列表旧页 / new-tab-page；按 URL + 标题选编辑器页。
+    if let Ok(pages) = browser.pages().await {
+        for p in pages {
+            let url = p.url().await.unwrap_or(None).unwrap_or_default();
+            if !url.contains("appmsg_edit") || !url.contains("type=77") {
+                continue;
+            }
+            let body = p
+                .eval_text(
+                    "(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()",
+                )
+                .await;
+            if body.contains(title) {
+                page = p;
+                break;
             }
         }
-        let url = page.url().await.unwrap_or(None).unwrap_or_default();
-        if !url.contains("appmsg_edit") || !url.contains("type=77") {
-            drop(browser);
-            return Err("没有打开 type=77 贴图编辑器，拒绝发表".to_owned());
-        }
-        let body = page.eval_text("(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()").await;
-        if !body.contains(title) {
-            drop(browser);
-            return Err(format!("贴图编辑器标题不含 {title}，拒绝发表"));
-        }
+    }
+    let url = page.url().await.unwrap_or(None).unwrap_or_default();
+    if !url.contains("appmsg_edit") || !url.contains("type=77") {
+        return Err("没有打开 type=77 贴图编辑器，拒绝发表".to_owned());
+    }
+    let body = page
+        .eval_text(
+            "(function(){return (document.body&&document.body.innerText||'').slice(0,4000);})()",
+        )
+        .await;
+    if !body.contains(title) {
+        return Err(format!("贴图编辑器标题不含 {title}，拒绝发表"));
+    }
+    Ok(page)
+}
 
-        // 与 test-yulan --tupian 共用发表前准备，避免预览看到的不是将要发表的状态。
-        prepare_newspic_before_publish(&page).await;
+/// 发表前回执校验：预览必须同标题、未过期、快照一致；且 24 小时内不能重发同一草稿。
+fn check_newspic_publish_guards(title: &str, snapshot: &str) -> Result<(), String> {
+    let now = now_unix_secs();
+    let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+    if let Some(error) = preview_receipt_error(
+        preview.as_ref(),
+        title,
+        Some(snapshot),
+        now,
+        NEWSPIC_PREVIEW_TTL_SECS,
+    ) {
+        return Err(error);
+    }
+    let published = read_receipt(Path::new(NEWSPIC_PUBLISH_RECEIPT));
+    if let Some(error) = duplicate_publish_error(
+        published.as_ref(),
+        title,
+        snapshot,
+        now,
+        NEWSPIC_DUPLICATE_WINDOW_SECS,
+    ) {
+        return Err(error);
+    }
+    Ok(())
+}
 
-        // 第一次点可能只是自动保存；若确认弹窗未出现，再点一次后立即停。
-        let send_js = r#"(function(){
-            var b=document.querySelector('#js_send');
-            if(!b) return '';
-            b.scrollIntoView({block:'center'});
-            var r=b.getBoundingClientRect();
-            return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
-        })()"#;
-        let send: serde_json::Value =
-            serde_json::from_str(&page.eval_text(send_js).await).unwrap_or_default();
-        let sx = send["x"].as_f64().unwrap_or(0.0);
-        let sy = send["y"].as_f64().unwrap_or(0.0);
-        if sx <= 0.0 || sy <= 0.0 {
-            drop(browser);
-            return Err("找不到贴图编辑器发表按钮 #js_send".to_owned());
-        }
-        println!("▶ 贴图发表：点击原生发表按钮，等待确认弹窗...");
+async fn submit_newspic_publish(page: &Page, title: &str) -> Result<String, String> {
+    // 第一次点可能只是自动保存；若确认弹窗未出现，再点一次后立即停。
+    let send_js = r#"(function(){
+        var b=document.querySelector('#js_send');
+        if(!b) return '';
+        b.scrollIntoView({block:'center'});
+        var r=b.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});
+    })()"#;
+    let send: serde_json::Value =
+        serde_json::from_str(&page.eval_text(send_js).await).unwrap_or_default();
+    let sx = send["x"].as_f64().unwrap_or(0.0);
+    let sy = send["y"].as_f64().unwrap_or(0.0);
+    if sx <= 0.0 || sy <= 0.0 {
+        return Err("找不到贴图编辑器发表按钮 #js_send".to_owned());
+    }
+    println!("▶ 贴图发表：点击原生发表按钮，等待确认弹窗...");
+    page.click(chromiumoxide::layout::Point { x: sx, y: sy })
+        .await
+        .ok();
+    sleep_ms(4_000).await;
+    let confirm_js = r#"(function(){
+        var b=document.querySelector('.new_mass_send_dialog .weui-desktop-btn_primary');
+        if(!b) return '';
+        var r=b.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),text:(b.innerText||'').trim()});
+    })()"#;
+    let mut confirm: serde_json::Value =
+        serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
+    if confirm["x"].as_f64().unwrap_or(0.0) <= 0.0 {
         page.click(chromiumoxide::layout::Point { x: sx, y: sy })
             .await
             .ok();
         sleep_ms(4_000).await;
-        let confirm_js = r#"(function(){
-            var b=document.querySelector('.new_mass_send_dialog .weui-desktop-btn_primary');
-            if(!b) return '';
-            var r=b.getBoundingClientRect();
-            return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),text:(b.innerText||'').trim()});
-        })()"#;
-        let mut confirm: serde_json::Value =
-            serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
-        if confirm["x"].as_f64().unwrap_or(0.0) <= 0.0 {
-            page.click(chromiumoxide::layout::Point { x: sx, y: sy })
-                .await
-                .ok();
-            sleep_ms(4_000).await;
-            confirm = serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
+        confirm = serde_json::from_str(&page.eval_text(confirm_js).await).unwrap_or_default();
+    }
+    let cx = confirm["x"].as_f64().unwrap_or(0.0);
+    let cy = confirm["y"].as_f64().unwrap_or(0.0);
+    if confirm["text"].as_str() != Some("发表") || cx <= 0.0 || cy <= 0.0 {
+        return Err(format!("确认按钮未就绪，未发表: {confirm}"));
+    }
+    println!("  → 只点一次确认按钮「发表」，不会补点");
+    page.click(chromiumoxide::layout::Point { x: cx, y: cy })
+        .await
+        .ok();
+    let mut result = String::new();
+    let mut evidence = false;
+    for _ in 0..20 {
+        sleep_ms(2_000).await;
+        result = page.eval_text(r#"(function(){return JSON.stringify({url:location.href,body:(document.body&&document.body.innerText||'').replace(/\s+/g,' ').slice(-2400)});})()"#).await;
+        let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
+        evidence = newspic_publish_evidence(v["body"].as_str().unwrap_or(""), title);
+        if evidence {
+            break;
         }
-        let cx = confirm["x"].as_f64().unwrap_or(0.0);
-        let cy = confirm["y"].as_f64().unwrap_or(0.0);
-        if confirm["text"].as_str() != Some("发表") || cx <= 0.0 || cy <= 0.0 {
+    }
+    if evidence {
+        Ok(result)
+    } else {
+        Err(format!(
+            "贴图发表结果未确认，请到公众号后台核实: {title}; last={result}"
+        ))
+    }
+}
+
+pub fn publish_tupian(
+    temporary_profile: bool,
+    draft_title: Option<&str>,
+    collection: Option<&str>,
+    force: bool,
+) -> Result<String, String> {
+    let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
+        return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
+    };
+    let collection = resolve_newspic_collection(collection, None);
+    if !force {
+        let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+        if let Some(error) = preview_receipt_error(
+            preview.as_ref(),
+            title,
+            None,
+            now_unix_secs(),
+            NEWSPIC_PREVIEW_TTL_SECS,
+        ) {
+            return Err(error);
+        }
+    }
+    run(async {
+        let mode = browser_profile_mode(temporary_profile);
+        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
+        let browser = session.browser;
+        sleep_ms(3_000).await;
+        let page = find_newspic_editor_page(&browser, session.page, title).await?;
+
+        // 与 test-yulan --tupian 共用发表前准备，避免预览看到的不是将要发表的状态。
+        prepare_newspic_before_publish(&page, &collection).await;
+        let snapshot_json = page.eval_text(NEWSPIC_SNAPSHOT_JS).await;
+        let snapshot = newspic_snapshot_hash(&snapshot_json);
+        if !force && let Err(error) = check_newspic_publish_guards(title, &snapshot) {
             drop(browser);
-            return Err(format!("确认按钮未就绪，未发表: {confirm}"));
+            return Err(error);
         }
 
-        println!("  → 只点一次确认按钮「发表」，不会补点");
-        page.click(chromiumoxide::layout::Point { x: cx, y: cy })
-            .await
-            .ok();
-        let mut result = String::new();
-        let mut evidence = false;
-        for _ in 0..20 {
-            sleep_ms(2_000).await;
-            result = page.eval_text(r#"(function(){return JSON.stringify({url:location.href,body:(document.body&&document.body.innerText||'').replace(/\s+/g,' ').slice(-2400)});})()"#).await;
-            let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
-            evidence = newspic_publish_evidence(v["body"].as_str().unwrap_or(""), title);
-            if evidence {
-                break;
-            }
-        }
+        let result = submit_newspic_publish(&page, title).await;
         drop(browser);
-        if evidence {
+        if let Ok(result) = result {
+            let receipt = NewspicReceipt {
+                title: title.to_owned(),
+                snapshot,
+                at: now_unix_secs(),
+                output: "published".to_owned(),
+            };
+            if let Err(error) = write_receipt(Path::new(NEWSPIC_PUBLISH_RECEIPT), &receipt) {
+                println!("  ⚠ 已提交发表，但写回执失败: {error}");
+            }
             println!("  ✅ 贴图发表已提交: {title}");
             Ok(result)
         } else {
-            Err(format!(
-                "贴图发表结果未确认，请到公众号后台核实: {title}; last={result}"
-            ))
+            result
         }
     })
 }
@@ -1459,10 +1786,12 @@ mod tests {
     use crate::publish_steps::StepOutcome;
 
     use super::{
-        ConfigureAction, ConfigureReport, browser_profile_mode, configure_closing_line,
-        configure_plan, is_valid_configure_step, log_url_preview, newspic_publish_evidence,
-        parse_preview_qrcode_png, recorded_step, step_enabled, token_from_home_url,
-        unconfirmed_next_command, xpath_literal,
+        ConfigureAction, ConfigureReport, DEFAULT_NEWSPIC_COLLECTION, NewspicReceipt,
+        browser_profile_mode, configure_closing_line, configure_plan, duplicate_publish_error,
+        fnv1a64_hex, is_valid_configure_step, log_url_preview, newspic_publish_evidence,
+        newspic_snapshot_hash, now_unix_secs, parse_preview_qrcode_png, preview_receipt_error,
+        read_receipt, recorded_step, resolve_newspic_collection, step_enabled, token_from_home_url,
+        unconfirmed_next_command, write_receipt, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -1514,6 +1843,103 @@ mod tests {
         let junk = base64::engine::general_purpose::STANDARD.encode(b"hello world not an image");
         let js = format!(r#"{{"src":"data:image/png;base64,{junk}"}}"#);
         assert!(parse_preview_qrcode_png(&js).is_none());
+    }
+
+    fn sample_receipt(title: &str, snapshot: &str, at: u64) -> NewspicReceipt {
+        NewspicReceipt {
+            title: title.to_owned(),
+            snapshot: snapshot.to_owned(),
+            at,
+            output: "qr.png".to_owned(),
+        }
+    }
+
+    #[test]
+    fn resolve_newspic_collection_prefers_flag_then_config_then_default() {
+        assert_eq!(
+            resolve_newspic_collection(Some("合集A"), Some("合集B")),
+            "合集A"
+        );
+        assert_eq!(resolve_newspic_collection(None, Some("合集B")), "合集B");
+        assert_eq!(
+            resolve_newspic_collection(Some("  "), None),
+            DEFAULT_NEWSPIC_COLLECTION
+        );
+        assert_eq!(
+            resolve_newspic_collection(None, Some("")),
+            DEFAULT_NEWSPIC_COLLECTION
+        );
+    }
+
+    #[test]
+    fn fnv1a64_hex_is_stable() {
+        assert_eq!(fnv1a64_hex(b""), "cbf29ce484222325");
+        assert_eq!(fnv1a64_hex(b"a"), "af63dc4c8601ec8c");
+        assert_ne!(fnv1a64_hex(b"a"), fnv1a64_hex(b"b"));
+    }
+
+    #[test]
+    fn snapshot_hash_changes_when_title_content_images_or_settings_change() {
+        let base = r#"{"title":"T","content":"C","images":1,"image_srcs":"u","settings":"a"}"#;
+        let h = newspic_snapshot_hash(base);
+        assert_eq!(h.len(), 16);
+        assert_eq!(h, newspic_snapshot_hash(base));
+        for changed in [
+            r#"{"title":"T2","content":"C","images":1,"image_srcs":"u","settings":"a"}"#,
+            r#"{"title":"T","content":"C2","images":1,"image_srcs":"u","settings":"a"}"#,
+            r#"{"title":"T","content":"C","images":2,"image_srcs":"u|v","settings":"a"}"#,
+            r#"{"title":"T","content":"C","images":1,"image_srcs":"v","settings":"a"}"#,
+            r#"{"title":"T","content":"C","images":1,"image_srcs":"u","settings":"b"}"#,
+        ] {
+            assert_ne!(h, newspic_snapshot_hash(changed), "{changed}");
+        }
+        // 字段顺序不同不应改变哈希。
+        let reordered = r#"{"settings":"a","image_srcs":"u","images":1,"content":"C","title":"T"}"#;
+        assert_eq!(h, newspic_snapshot_hash(reordered));
+    }
+
+    #[test]
+    fn preview_receipt_gate_checks_presence_title_ttl_and_snapshot() {
+        let now = 10_000;
+        let title = "贴图A";
+        let snap = "abc";
+        let fresh = sample_receipt(title, snap, now - 10);
+        assert!(preview_receipt_error(Some(&fresh), title, Some(snap), now, 100).is_none());
+        // 没预览回执 / 标题不同 / 过期 / 快照变化都必须拒绝。
+        assert!(preview_receipt_error(None, title, Some(snap), now, 100).is_some());
+        let other = sample_receipt("贴图B", snap, now - 10);
+        assert!(preview_receipt_error(Some(&other), title, Some(snap), now, 100).is_some());
+        let stale = sample_receipt(title, snap, now - 101);
+        assert!(preview_receipt_error(Some(&stale), title, Some(snap), now, 100).is_some());
+        assert!(preview_receipt_error(Some(&fresh), title, Some("changed"), now, 100).is_some());
+        // 预检阶段（还没算快照）只检查存在/标题/TTL。
+        assert!(preview_receipt_error(Some(&fresh), title, None, now, 100).is_none());
+    }
+
+    #[test]
+    fn duplicate_guard_blocks_same_draft_within_window_only() {
+        let now = 50_000;
+        let published = sample_receipt("贴图A", "abc", now - 100);
+        assert!(duplicate_publish_error(Some(&published), "贴图A", "abc", now, 1000).is_some());
+        assert!(duplicate_publish_error(Some(&published), "贴图A", "abc", now, 50).is_none());
+        assert!(duplicate_publish_error(Some(&published), "贴图B", "abc", now, 1000).is_none());
+        assert!(duplicate_publish_error(Some(&published), "贴图A", "xyz", now, 1000).is_none());
+        assert!(duplicate_publish_error(None, "贴图A", "abc", now, 1000).is_none());
+    }
+
+    #[test]
+    fn receipt_round_trips_through_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-receipt-test-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let path = dir.join("nested/preview.json");
+        let receipt = sample_receipt("贴图A", "deadbeef", 1234);
+        write_receipt(&path, &receipt).expect("写回执");
+        assert_eq!(read_receipt(&path), Some(receipt));
+        assert!(read_receipt(&dir.join("missing.json")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

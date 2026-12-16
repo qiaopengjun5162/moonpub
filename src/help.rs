@@ -608,24 +608,40 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "test-yulan",
         group: Group::Publish,
-        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]",
+        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]",
         summary: "Test the backend preview-send step only",
         notes: &[
             "The recipient comes from --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
-            "--title selects an exact draft.",
+            "--title selects an exact draft; --tupian requires it.",
             "--tupian previews a newspic by QR code (headed only; scan with phone).",
+            "--tupian writes a preview receipt to .moonpub/newspic-preview.json for publish-tupian.",
+            "--collection overrides the newspic collection (default: [wechat] newspic_collection or the built-in default).",
+            "--output overrides the QR PNG path (default: tupian-preview-qrcode.png).",
             "--title and --to require a value; a following flag is a missing-value error.",
         ],
     },
     CommandSpec {
         name: "publish-tupian",
         group: Group::Publish,
-        usage: "publish-tupian --title <text> [--temporary-profile]",
+        usage: "publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]",
         summary: "Publish one newspic draft from the backend 贴图 tab",
         notes: &[
             "--title is required and must match a draft in the backend newspic tab.",
+            "By default requires a fresh preview receipt for the same title and draft snapshot; --force skips that gate.",
+            "Also refuses to republish the same draft within 24 hours unless --force is given.",
             "The command clicks the publish button once after the confirmation dialog is verified.",
             "Scan the QR from test-yulan --tupian on your phone before running this.",
+        ],
+    },
+    CommandSpec {
+        name: "inspect-tupian",
+        group: Group::Publish,
+        usage: "inspect-tupian --title <text> [--temporary-profile]",
+        summary: "Inspect one newspic draft without changing it",
+        notes: &[
+            "--title is required and must match a draft in the backend newspic tab.",
+            "Read-only: it does not save, preview, or publish the draft.",
+            "Prints JSON with image count, settings text, snapshot hash, and preview-receipt match state.",
         ],
     },
     CommandSpec {
@@ -1307,13 +1323,13 @@ mod tests {
         // `youtube` (2026-12-14) to 92,
         // `publish-status` / `publish-all` (2026-12-16) to 94,
         // `kuaishou-publish` (2026-12-16) to 95, and
-        // `package-all` (2026-12-16) to 96, and `publish-tupian`
-        // (2026-12-17) to 97 — seventeen lines past a strict 80-row
-        // terminal. This guard catches accidental duplication or runaway
-        // prose, not the command set; bump it again only for a real
-        // command, and say which one.
+        // `package-all` (2026-12-16) to 96, `publish-tupian`
+        // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98 —
+        // eighteen lines past a strict 80-row terminal. This guard catches
+        // accidental duplication or runaway prose, not the command set;
+        // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 97, "overview grew to {lines} lines");
+        assert!(lines <= 98, "overview grew to {lines} lines");
     }
 
     #[test]
