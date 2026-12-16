@@ -263,7 +263,7 @@ gh release view vX.Y.Z --json isDraft,assets \
 
 **每次发版都要做（不要只信 CI success）**：
 
-先看机检有没有报绿：`gh run list --workflow release-asset-smoke.yml --limit 3`，**并且核它真的产出过 job**（`gh run view <id> --json jobs` 非空）。一条 0 个 job 的失败 run 说明的是 workflow 文件本身被判无效（2026-12-17 撞过：`run:` 块的注释里写了空插值），跟资产好坏无关 —— 「没有红叉」和「跑过了」是两件事，`gh pr checks` 出现那五个 job 才算 CI 真的在跑。它也不覆盖你本机平台的实际运行，所以下面两步仍然要做。
+先看机检有没有报绿：`gh run list --workflow release-asset-smoke.yml --limit 3`，**并且核它真的产出过 job**（`gh run view <id> --json jobs` 非空）。一条 0 个 job 的失败 run 说明的是 workflow 文件本身被判无效（2026-12-17 撞过：`run:` 块的注释里写了空插值），跟资产好坏无关 —— 「没有红叉」和「跑过了」是两件事，`gh pr checks` 出现那五个 job 才算 CI 真的在跑。`gh pr checks` 报 `no checks reported` 时有两条**都完全静默**的成因，按核对成本从低到高查：先 `gh pr view <n> --json mergeable,mergeStateStatus`——PR 处于 `CONFLICTING` 时 GitHub 根本不跑 `pull_request` 工作流（run 要落在它临时造的 merge ref 上，官方行为），这与 workflow 文件好坏无关；再才怀疑文件被判无效。2026-12-17 两条同时撞中，起初把前者误记成了后者。它也不覆盖你本机平台的实际运行，所以下面两步仍然要做。
 
 ```bash
 # 1. 下载本机平台的资产，与 .sha256 逐字节比对
