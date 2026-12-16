@@ -10,7 +10,7 @@ The goal is not to cover all commands, but to give first-time users a short path
 
 MoonPub is currently best understood not as an "auto-publishing robot", but as:
 
-**A local-first content publishing copilot.**
+**A local-first multi-platform publishing workbench.**
 
 Its first value is not "fewer clicks to publish", but:
 
