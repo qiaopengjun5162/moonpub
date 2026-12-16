@@ -558,7 +558,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
 
     // 标记 + CDP 定位 + 注入。注入用 setFileInputFiles，绝不点按钮——那会弹系统文件框。
     let marked = evaluate(&page, &choose_js(index), timeout).await;
-    if marked.as_ref().and_then(Value::as_str) != Some("1") {
+    if rejects_marked(marked.as_ref()) {
         staged.notes.push(format!(
             "标记阶段命中的 file input 数不是 1（实际 {marked:?}），注入未执行"
         ));
@@ -607,13 +607,25 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
     Ok(finish(staged))
 }
 
+/// 标记阶段返回的值是不是「不是恰好 1 个命中」。
+///
+/// JS 侧把命中数当字符串返回：只有字符串 `"1"` 才继续注入，`null`、其它计数、读错一律停。
+fn rejects_marked(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str) != Some("1")
+}
+
+/// 只有没有确认发布时才需要把浏览器留给人。
+fn needs_hold(staged: &Staged) -> bool {
+    !staged.confirmed()
+}
+
 /// 把浏览器留在原地，直到人按下回车。
 ///
 /// 这一步不是礼貌，是事实需要：`Browser` 在本函数返回时被 drop，Chrome 退出，
 /// **一个正在传的视频会被掩掉**。所以凡是「没有确认发布」的结局，都必须先把窗口
 /// 交回给人。stdin 不是终端时 `read_line` 直接返回 EOF，不阻断管道里的批量调用。
 fn finish(staged: Staged) -> Staged {
-    if !staged.confirmed() {
+    if needs_hold(&staged) {
         hold_open(&staged);
     }
     staged
@@ -1158,5 +1170,65 @@ mod tests {
             .filter(|line| line.contains("page.evaluate(") && !line.contains("within"))
             .count();
         assert_eq!(bare, 0, "page.evaluate 必须走带超时的 evaluate() 包装");
+    }
+
+    /// `classify` 把三种字段结论分流：Verified 进 verified，Mismatch 与 Absent 都进 problem。
+    #[test]
+    fn classify_splits_verified_from_problem_fields() {
+        let mut staged = Staged {
+            video_id: None,
+            verified: Vec::new(),
+            problem: Vec::new(),
+            publish_clicked: false,
+            notes: Vec::new(),
+        };
+        classify(&mut staged, "title", FieldState::Verified);
+        classify(&mut staged, "description", FieldState::Mismatch);
+        classify(&mut staged, "tags", FieldState::Absent);
+        assert_eq!(staged.verified, vec!["title"]);
+        assert_eq!(staged.problem, vec!["description", "tags"]);
+    }
+
+    /// JS 返回值只有 JSON 字符串算文本；null / 数字 / 缺失都算读不到。
+    #[test]
+    fn eval_text_as_string_only_accepts_json_strings() {
+        assert_eq!(
+            eval_text_as_string(Some(Value::String("input[type=file]".to_owned()))),
+            Some("input[type=file]".to_owned())
+        );
+        assert_eq!(eval_text_as_string(Some(Value::Null)), None);
+        assert_eq!(eval_text_as_string(Some(Value::from(1))), None);
+        assert_eq!(eval_text_as_string(None), None);
+    }
+
+    /// 只有 confirmed() 的三种条件全满足才不拦；任何一项缺失都得留窗口给人。
+    #[test]
+    fn needs_hold_covers_every_unconfirmed_shape() {
+        let confirmed = Staged {
+            video_id: Some("abc123DEF-_".to_owned()),
+            verified: Vec::new(),
+            problem: Vec::new(),
+            publish_clicked: true,
+            notes: Vec::new(),
+        };
+        assert!(!needs_hold(&confirmed));
+        let mut missing_id = confirmed.clone();
+        missing_id.video_id = None;
+        assert!(needs_hold(&missing_id));
+        let mut missing_click = confirmed.clone();
+        missing_click.publish_clicked = false;
+        assert!(needs_hold(&missing_click));
+        let mut problem = confirmed;
+        problem.problem.push("title");
+        assert!(needs_hold(&problem));
+    }
+
+    /// 标记阶段的 JS 返回值：只有字符串 "1" 放行，null / 其它计数 / 读错都拒绝注入。
+    #[test]
+    fn rejects_marked_only_accepts_a_single_hit() {
+        assert!(!rejects_marked(Some(&Value::String("1".to_owned()))));
+        assert!(rejects_marked(Some(&Value::String("2".to_owned()))));
+        assert!(rejects_marked(Some(&Value::Null)));
+        assert!(rejects_marked(None));
     }
 }
