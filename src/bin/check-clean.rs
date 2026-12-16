@@ -901,7 +901,64 @@ fn scan(root: &Path, limits: &Limits) -> Result<BTreeMap<String, Shape>, BadInpu
 fn check(root: &Path) -> Result<Vec<String>, BadInput> {
     let table = load_table(root)?;
     let shapes = scan(root, &table.limits)?;
-    Ok(reconcile(&table, &shapes))
+    let mut problems = reconcile(&table, &shapes);
+    problems.extend(header_count_problems(root, table.debt.len()));
+    Ok(problems)
+}
+
+/// 表头那句 `# 历史债清单（N 笔）` 的三种读法。
+enum HeaderCount {
+    /// 文件里没有这一行：手写表可以不带表头，本轮不强制
+    Absent,
+    /// 有这一行且括号里读得出数字
+    Stated(usize),
+    /// 有这一行但括号里不是数字
+    Malformed,
+}
+
+const HEADER_PREFIX: &str = "# 历史债清单（";
+
+fn read_header_count(text: &str) -> HeaderCount {
+    let Some(line) = text
+        .lines()
+        .find(|l| l.trim_start().starts_with(HEADER_PREFIX))
+    else {
+        return HeaderCount::Absent;
+    };
+    let rest = line.trim_start()[HEADER_PREFIX.len()..].trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    match digits.parse::<usize>() {
+        Ok(n) => HeaderCount::Stated(n),
+        Err(_) => HeaderCount::Malformed,
+    }
+}
+
+/// 表头笔数也是账面。它不是 TOML 字段，`reconcile` 看不见；而两侧各自 `--bless` 再合
+/// 并时，`[[debt]]` 行数一起减、注释只留一份，表头就静默过期（2026-12-16 #449 落到
+/// main 后就是 37 行 / 表头 38）。规则只有一条：带了表头就必须等于在册行数。
+fn header_disagreement(header: &HeaderCount, rows: usize) -> Option<String> {
+    match header {
+        HeaderCount::Absent => None,
+        HeaderCount::Stated(n) if *n == rows => None,
+        HeaderCount::Stated(n) => Some(format!(
+            "clean.toml 表头写 {n} 笔、在册 [[debt]] {rows} 行：两份各自 --bless 的账本合并后表头会过期，\
+             跑 `./scripts/check-clean.sh --bless` 同步"
+        )),
+        HeaderCount::Malformed => Some(
+            "clean.toml 有 `# 历史债清单（` 表头但括号里不是数字：读不出笔数的表头等于没有表头"
+                .to_string(),
+        ),
+    }
+}
+
+fn header_count_problems(root: &Path, rows: usize) -> Vec<String> {
+    // 缺文件 / 读不到由 load_table 报，这里不重复报一次。
+    let Ok(text) = fs::read_to_string(root.join("clean.toml")) else {
+        return Vec::new();
+    };
+    header_disagreement(&read_header_count(&text), rows)
+        .into_iter()
+        .collect()
 }
 
 fn reconcile(table: &Table, shapes: &BTreeMap<String, Shape>) -> Vec<String> {
@@ -1062,16 +1119,43 @@ fn debt_table(edit: fn(&mut String)) -> String {
     s
 }
 
-fn cases() -> Vec<Case> {
-    let mk = |name, should_pass, table: String| Case {
+/// 夹具的默认源码就是 `SYN_SRC`，一个场景只需给表。
+fn mk_case(name: &'static str, should_pass: bool, table: String) -> Case {
+    Case {
         name,
         should_pass,
         files: vec![
             ("clean.toml".into(), table),
             ("src/a.rs".into(), SYN_SRC.to_string()),
         ],
-    };
+    }
+}
+
+/// 表头笔数的场景单独成组：`cases()` 本来就贴着行数上限，新判据加在这里，
+/// 免得「加一条场景」先变成「拆一次函数」。
+fn header_cases() -> Vec<Case> {
     vec![
+        mk_case(
+            "表头笔数比在册行数多（两份各自 bless 的账本合并）",
+            false,
+            debt_table(|s| *s = format!("{HEADER_PREFIX}2 笔）。表头数字由 --bless 写入\n{s}")),
+        ),
+        mk_case(
+            "表头笔数与在册行数一致",
+            true,
+            debt_table(|s| *s = format!("{HEADER_PREFIX}1 笔）。表头数字由 --bless 写入\n{s}")),
+        ),
+        mk_case(
+            "表头括号里不是数字（读不出笔数的表头等于没有）",
+            false,
+            debt_table(|s| *s = format!("{HEADER_PREFIX}N 笔）\n{s}")),
+        ),
+    ]
+}
+
+fn cases() -> Vec<Case> {
+    let mk = mk_case;
+    let mut out = vec![
         mk("账面与实测相符", true, debt_table(|_| {})),
         mk(
             "债涨了（账面 4，实测 9）",
@@ -1149,7 +1233,9 @@ fn cases() -> Vec<Case> {
                 *s = s.replace("min_functions = 1", "min_functions = 1\nscan = [\"nope\"]")
             }),
         ),
-    ]
+    ];
+    out.extend(header_cases());
+    out
 }
 
 /// 花括号计数器的反向自测：字符字面量里的 `{` `}` 必须被 mask 掉，
@@ -1634,5 +1720,31 @@ mod tests {
             !once.lines().any(|l| l.starts_with("nesting = ")),
             "没超标的指标不该写进表"
         );
+    }
+
+    #[test]
+    fn ledger_header_count_must_equal_row_count() {
+        // 表头不是 TOML 字段，reconcile 看不见它；两侧各自 --bless 再合并就会留下
+        // 「37 行 / 表头 38」这种自述过期的账本（#449 落到 main 后就是这样）。
+        let ok = format!("{HEADER_PREFIX}1 笔）\n{SYN_LIMITS}");
+        assert!(header_disagreement(&read_header_count(&ok), 1).is_none());
+        let stale = format!("{HEADER_PREFIX}38 笔）\n{SYN_LIMITS}");
+        let msg = header_disagreement(&read_header_count(&stale), 37).expect("表头过期必须红");
+        assert!(
+            msg.contains("表头写 38 笔") && msg.contains("37 行"),
+            "消息要把两个数都打出来：{msg}"
+        );
+    }
+
+    #[test]
+    fn ledger_header_absent_is_allowed_but_malformed_is_not() {
+        // 手写表可以不带表头（本轮不新增强制字段），但带了就必须读得出数字。
+        assert!(matches!(read_header_count(SYN_LIMITS), HeaderCount::Absent));
+        assert!(matches!(
+            read_header_count(&format!("{HEADER_PREFIX}N 笔）")),
+            HeaderCount::Malformed
+        ));
+        assert!(header_disagreement(&HeaderCount::Absent, 9).is_none());
+        assert!(header_disagreement(&HeaderCount::Malformed, 9).is_some());
     }
 }

@@ -64,7 +64,7 @@ why = "check-invariants.sh --selftest 用合成仓库逐项证明各破坏形态
 coverage = "selftest"
 name = "clean"
 script = "scripts/check-clean.sh"
-why = "check-clean.rs --selftest 用合成仓库双向证明：债涨、债降不同步、登记指向不存在的函数、why 太短、未知字段、阈值写 0、scan 目录不存在、debt 键整个缺失全部拒掉；另两条反向场景证明字符字面量不参与配平、#[cfg(test)] 真的被豁免；还有「零债且真的达标必须放行」和 bless 往返，保证既不恒红也不恒绿。棘轮本身不需要造样本：账面值必须等于实测值，新增一个超标函数而不登记就会红"
+why = "check-clean.rs --selftest 用合成仓库双向证明：债涨、债降不同步、登记指向不存在的函数、why 太短、未知字段、阈值写 0、scan 目录不存在、debt 键整个缺失、表头笔数与在册行数不符全部拒掉；表头那条同时验「数字一致必须放行」与「括号里不是数字算没有表头」，证明规则不是恒红；另两条反向场景证明字符字面量不参与配平、#[cfg(test)] 真的被豁免；还有「零债且真的达标必须放行」和 bless 往返，保证既不恒红也不恒绿。棘轮本身不需要造样本：账面值必须等于实测值，新增一个超标函数而不登记就会红"
 
 [[gate]]
 coverage = "selftest"
