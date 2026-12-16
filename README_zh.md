@@ -147,7 +147,7 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 
 走这条：
 
-- `Obsidian 插件入口 → 预览文章 / 发布副驾驶`
+- `Obsidian 插件入口 → 预览文章 / 一键发布`
 
 适合你，如果你想直接在 Obsidian 里调用本地 `moonpub`，少切一次终端。
 
@@ -351,7 +351,7 @@ model = "deepseek-chat"    # 可选，默认按 provider 推荐模型
 
 **优先级:** 环境变量 > .env 文件 > moonpub.toml
 
-## 一键发布副驾驶 (ship)
+## 一键发布 (ship)
 
 `ship` 命令把文章推进到“微信后台可人工确认发布”的状态：
 

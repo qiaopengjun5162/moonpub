@@ -204,8 +204,8 @@ moonpub ship Articles/drafts/写一篇关于活着-的读书笔记.md
 | `moonpub intake feishu --query <关键词> --draft --preview --no-open` | 搜索飞书妙记、导入第一条结果，并只生成本地预览 HTML |
 | `moonpub intake photos photos/day1 photos/day2 --draft --preview --no-open` | 导入一组真实照片到 `Inbox/Photos/`，继续生成草稿，并只生成本地预览 HTML |
 | `moonpub intake photos photos/day1 --analyze-images --draft --preview --no-open` | 显式将最多 5 张图片发送给 OpenAI 提取可见信息，再生成需要人工核对的照片草稿 |
-| `moonpub ship article.md` | 发布副驾驶全流程 |
-| `moonpub ship article.md --ai` | 润色 + 发布副驾驶 |
+| `moonpub ship article.md` | 一键发布全流程 |
+| `moonpub ship article.md --ai` | 润色 + 一键发布 |
 | `moonpub render article.md` | 渲染 HTML |
 | `moonpub preview article.md --no-open` | 只确认本地 HTML 预览文件路径，不打开浏览器 |
 | `moonpub cover article.md --style ink` | 生成封面 |
@@ -337,7 +337,7 @@ cover → render → push API → configure 浏览器 → export 博客
 |------|------|------|------|
 | `expand` | 读书笔记碎片 | 完整文章 | 结构性重组 |
 | `polish` | 完整文章 | 润色后文章 | 改进措辞 |
-| `ship --ai` | 完整文章 | 润色 + 发布副驾驶 | 一键推进到可确认发布 |
+| `ship --ai` | 完整文章 | 润色 + 一键发布 | 一键推进到可确认发布 |
 
 **使用建议**：
 
