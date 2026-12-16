@@ -27,6 +27,7 @@ pub mod intake;
 pub mod intake_video;
 pub mod json_util;
 mod kuaishou_package;
+mod kuaishou_publish;
 mod layout_audit;
 mod linkcheck;
 pub mod markdown;

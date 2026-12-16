@@ -25,7 +25,7 @@ MoonPub 是一个**本地优先的多平台发布工作台**——不是托管 S
 | 小红书 | 卡片拆分 + `--png` 截图、离线合规包、`--probe` DOM 检查、显式 `--execute` 发布、只读账号诊断与关键词建议 |
 | 视频号 | 离线上传包/图片消息包、登录体检、`--probe` / 离线计划 / 显式 `--execute` 发布 |
 | 抖音 | 离线图文合规包；`douyin-publish --probe` / `--execute` 填表并停在发表前 |
-| 快手 | 离线合规包（剥离 EXIF/GPS、SHA-256 清单）；由你手动发布 |
+| 快手 | 离线合规包（剥离 EXIF/GPS、SHA-256 清单）；`kuaishou-publish --probe` / `--execute` 填表并停在发表前（选择器来自第三方开源实现，首次先 `--probe`） |
 | B 站 | 搜索 / 热门 / 视频详情 / UP 主数据；`bili submit` 与 `bili images` 默认预演 |
 | YouTube | 有 OAuth 凭据时走官方 Data API v3；否则走 Studio 上传自动化——默认预演 |
 | Zola 博客 | 本地文件导出 |
@@ -724,6 +724,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫；全程离线，由人在 creator.douyin.com 发布 |
 | `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/封面/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点/合集/话题标签但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill），尚未在本仓真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 

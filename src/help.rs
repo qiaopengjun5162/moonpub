@@ -426,6 +426,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "kuaishou-publish",
+        group: Group::Publish,
+        usage: "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
+        summary: "Fill a Kuaishou package into the creator form; --confirm-publish posts for real (account risk is yours)",
+        notes: &[
+            "Only accepts a kuaishou-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
+            "Default is PLAN ONLY: no browser, no network. --execute really switches to the image-text tab (or uploads the single video), uploads assets and fills the description (title + body + up to 3 topics) via CDP; it stops before publish unless --confirm-publish is given.",
+            "--probe is a read-only DOM/login diagnostic: opens the page, reports login state and layout self-check, fills nothing and clicks nothing. Screenshots land in <package>/publish-log/.",
+            "--confirm-publish is the explicit public action: it hard-gates on draft labels, clicks the publish button, waits up to five minutes for SMS/device verification (never solves it), confirms the AntD confirm modal, then checks the video-manager page by title.",
+            "Selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are NOT yet calibrated against a real Kuaishou account in this repo; layout_selfcheck reports layout-changed by naming missing controls instead of blind-clicking. Run --probe first on a live account.",
+            "Cover, collection and scheduled-time settings are NOT changed automatically. The package gate rejects a placeholder title/body and a description over the third-party 1000-character limit before any browser work.",
+            "The receipt NEVER claims Published: a button click or URL change is not platform proof. A title seen in the video manager is recorded as on-site detail only; verify in the creator centre yourself.",
+            "Independent headed profile under ~/.config/moonpub/kuaishou-chrome-profile: scan-login once when prompted, never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
+            "--article <article.md> links the package to an article slug so --execute checks the unified publish ledger first and records the receipt afterwards.",
+        ],
+    },
+    CommandSpec {
         name: "xhs-publish",
         group: Group::Publish,
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]",
@@ -651,14 +668,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-all",
         group: Group::Publish,
-        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
         summary: "Unified cross-platform publish: skip what is already published, publish the rest",
         notes: &[
             "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
-            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/bili/youtube use their own gates and receipts. Douyin stops before publish unless --douyin-confirm-publish is also given (then it clicks publish under its own receipt gate). One platform failing does not stop the others; successes stay recorded.",
+            "--execute runs the selected platforms that have their inputs: wechat ships the draft, xhs/channels/douyin/kuaishou/bili/youtube use their own gates and receipts. Douyin stops before publish unless --douyin-confirm-publish is also given (then it clicks publish under its own receipt gate). One platform failing does not stop the others; successes stay recorded.",
             "Already-published platforms are skipped before any side effect. Package-ready (draft pushed / form filled / pending verification) is also skipped to avoid duplicate side effects; close it with `moonpub mark-published <article.md> --platform <id> --url <url>`.",
-            "kuaishou has no automated publish: publish-all only reminds you to upload the compliance package manually and record it with mark-published.",
-            "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
+            "kuaishou uses --kuaishou-package and fills the creator form via kuaishou-publish, stopping before the final publish click (the human clicks publish, then records it with mark-published); missing input is reported as missing_input.",
+            "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --kuaishou-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
             "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
         ],
     },
@@ -1258,12 +1275,13 @@ mod tests {
         // `douyin-package` (2026-12-14) to 89, `douyin-publish`
         // (2026-12-14) to 90, `wechat-image` (2026-12-14) to 91, and
         // `youtube` (2026-12-14) to 92,
-        // `publish-status` / `publish-all` (2026-12-16) to 94 —
-        // thirteen lines past a strict 80-row terminal. This guard catches
+        // `publish-status` / `publish-all` (2026-12-16) to 94, and
+        // `kuaishou-publish` (2026-12-16) to 95 —
+        // fourteen lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 94, "overview grew to {lines} lines");
+        assert!(lines <= 95, "overview grew to {lines} lines");
     }
 
     #[test]

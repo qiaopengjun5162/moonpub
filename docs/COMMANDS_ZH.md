@@ -204,6 +204,25 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
                                      首次使用先跑 --probe。
 ```
 
+### 快手浏览器填表（停在发布前）
+
+```
+moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--article <article.md>]
+                                     只接受 checks 通过的 kuaishou-package/v1 包
+                                     （publish_action=none、passed=true、forbidden_is_hard_gate）。
+                                     默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
+                                     截图落 <包>/publish-log/；--execute 用独立 Chrome profile
+                                     （kuaishou-chrome-profile）打开 cp.kuaishou.com，切图文 tab
+                                     （或上传单条视频）、带重试上传素材、填描述（标题 + 正文 +
+                                     最多 3 个话题），**停在发布前**；--confirm-publish（需同时给
+                                     --execute）才进入发布分支：发布按钮文案硬闸、点发布、最多
+                                     5 分钟等短信/设备验证（绝不自动解）、确认 AntD 确认弹窗、
+                                     按标题核验视频管理页，但无平台侧证据时回执绝不宣称已发布。
+                                     封面/合集/定时发布不自动改。选择器来自第三方开源实现
+                                     （dreammis/social-auto-upload、huiguyy/kuaishou-fill），
+                                     尚未在本仓真机校准——首次使用先跑 --probe。
+```
+
 行为说明：
 
 - `xhs-analyze` 是只读命令：只打开笔记管理页、滚动列表、读后台返回的指标，
@@ -361,7 +380,7 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       在指定平台把文章标记为已发布（默认 wechat，同时移动文章包到 Articles/published）并写入统一发布台账
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       全平台统一发布：跳过已发布 / 待人工核实的平台，其余只出计划或 --execute 真发；--json 输出 publish-all/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
@@ -454,16 +473,18 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
   `kuaishou`）只记 `--url` 与时间戳。
 - 某平台记为 `Published` 后，同文章的后续发布会被拦截：`push`、`ship`、`ship --ai`、
   `xhs-publish --execute`、`channels-publish --execute`、`douyin-publish --execute`、
-  `bili submit/images --execute`、`youtube upload --execute`、`publish-all` 都会在任何副作用之前拒绝；
+  `kuaishou-publish --execute`、`bili submit/images --execute`、`youtube upload --execute`、
+  `publish-all` 都会在任何副作用之前拒绝；
   设 `MOONPUB_PUBLISH_IGNORE_LEDGER=1` 可显式绕过。`--article <article.md>` 用于把合规包/视频
-  关联到文章 slug（`xhs-publish`、`channels-publish`、`douyin-publish`、`bili submit/images`、
-  `youtube upload`）；没给就不会猜 slug，也不会写台账。
+  关联到文章 slug（`xhs-publish`、`channels-publish`、`douyin-publish`、`kuaishou-publish`、
+  `bili submit/images`、`youtube upload`）；没给就不会猜 slug，也不会写台账。
 - `publish-status [article.md] [--platforms wechat,xhs,...]` 输出每篇文章的跨平台矩阵
   （`published` / `package_ready` / `previewed` / `not_published`）；台账没有记录时，公众号会回退读
   `Articles/published/<slug>.md` 推断并在 detail 里说明。`--json` 输出 `publish-status/v1`。
 - `publish-all <article.md>` 默认只出计划，`--execute` 才真发。除 `Published` 外，
   `PackageReady` 条目（草稿已推 / 表单已填 / 待核实）也会跳过以避免重复副作用；缺少包或视频输入时
-  该平台报 `missing_input`，`kuaishou` 只提示人工上传。完成的 `PackageReady` 平台用
+  该平台报 `missing_input`（`kuaishou` 需要 `--kuaishou-package <dir>`，给了之后 `--execute` 会
+  调用 `kuaishou-publish` 填表并停在人工点发布前）。完成的 `PackageReady` 平台用
   `moonpub mark-published <article.md> --platform <id> --url <url>` 收口。抖音默认只填表停在发布前，
   加 `--douyin-confirm-publish`（需配合 `--execute`）才由 `publish-all` 替它点发布（仍走抖音自己的回执闸）。
   `--json` 输出 `publish-all/v1`。
