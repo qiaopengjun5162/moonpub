@@ -3562,13 +3562,27 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **根因：** 两件不同的事，同一个根：**没有可复算的契约，就只能靠猜，而猜错在这里不报错**。① `--json` 的形状只存在于 `run()` 里的一段字符串拼接，`HELP` 只写「输出机器可读结果」，没有列键名；`src/bin/landed-check.rs` 有 0 个 `#[test]`，`--selftest` 的 8 个场景全在验判定逻辑，没有一条验输出形状。消费者按不存在的键解析得到空集合，而空集合在这个工具上的语义恰好是「没有积压」——静默假绿，不是崩溃。② 上一轮记下的「typos 红灯」没有被复现就当成事实：本机 `typos-cli 1.52.2` 与 pre-commit 钉的 `v1.47.2` 都不把 `typ` 判成错拼（先用一个故意写错的英文词校准过：真命中才是 rc=2，非法参数是 rc=64），全仓 `typos` 在 main 尖上 rc=0。
 
-**修复：** ① 把 JSON 拼接抽成 `json_report()`，`backlog` 抽成 `backlog_count()`，`run()` 的退出码与 `--json` 里的数字从此共用同一次计数；`HELP` 逐键列出形状与 `state` 的六个取值，并写明「读不存在的键会得到空 rows，那是假的『没有积压』」。② `--selftest` 增加场景 9：钉顶层键、每行六键齐全、`backlog` 必须是数出来的、空表整串逐字相等、分支名里的 `"` 与 `\` 必须转义、六个状态标签逐字不变。③ 那个不存在的 typos 红灯就地撤销，改成 `obj_type` 的 rename 一步没有进仓（改名前后 JSON 的 md5 全等本来可以证明它无害，但「无害」不是改它的理由）。
+**修复：** ① 把 JSON 拼接抽成 `json_report()`，`backlog` 抽成 `backlog_count()`，`run()` 的退出码与 `--json` 里的数字从此共用同一次计数；`HELP` 逐键列出形状与 `state` 的六个取值，并写明「读不存在的键会得到空 rows，那是假的『没有积压』」。② `--selftest` 增加场景 9：钉顶层键、每行六键齐全、`backlog` 必须是数出来的、空表整串逐字相等、分支名里的 `"` 与 `\` 必须转义、六个状态标签逐字不变（守卫本体后来因形态棘轮单独成 `selftest_json_contract`，见同日下一条）。③ 那个不存在的 typos 红灯就地撤销，改成 `obj_type` 的 rename 一步没有进仓（改名前后 JSON 的 md5 全等本来可以证明它无害，但「无害」不是改它的理由）。
 
 **防复发：** ① 任何自称「机器可读」的输出，键名要么进 schema（`src/protocol`），要么由一条守卫钉住，二者必居其一——只在代码里拼接等于没有契约。② 写消费者之前先问「帮助文本能不能列出键名」；列不出来就先补契约，不要用猜的键名跑出一个空结果当结论。③ 空结果是危险值不是失败值：解析类脚本必须能对账（本轮的防线是 `rows` 长度 == 分支数、`backlog` == 数出来的条数，键名猜错当场显形）。④ **跨窗口/摘要里带下来的「已实测红灯」一律先复现再动手**，工具退出码先用一个已知输入校准（故意写错的英文词让 typos rc=2，非法参数让它 rc=64），并确认跑的是哪个版本——同一个 `.cargo/mutants.toml` 在 cargo-deny 0.22 与 0.19 下结论都相反，工具版本同理。
 
-**证据：** `src/bin/landed-check.rs::json_report` / `::backlog_count` / `HELP` / selftest 场景 9。注入回验四条全部红在场景 9，还原后 9 场景 rc=0：顶层键 `skipped` 改名 → 3 行红；`backlog` 写死 `"0"` → 1 行红；删掉裸引号的转义臂 → 2 行红，且输出里分支名退化成 `"branch":"a"b\\c"`（会击穿 JSON）；状态标签改成 `LANDED(blobs)` → 1 行红。行为等价用真实仓库 A/B：`landed-check --base origin/main --json` 在重构前后两个二进制上输出 md5 相同（`bf3ae949c60ded0d62543d0e1a9c0a15`，123 行；`backlog` 具体几条会随 main 前移变化，不引用为不变量）。typos 侧的复算方式：往一个临时文件里写一个故意拼错的英文词，`typos <file>` → rc=2；同一命令换成非法参数 → rc=64（探针词不在本文复现字面量：它是真错拼，写进这份证据会被同一个钩子拦下，而把它加进 `_typos.toml` 等于永久放开这个错拼——`THM` 那条预言的「记录误伤的文档自身也要写出该 token」在这里恰好不成立，因为那两个词本身就是该被拦的）；`git show origin/main:src/bin/landed-check.rs | grep -c '\btyp\b'` → 2，而 `typos src/bin/landed-check.rs` 在同一份内容上 rc=0。`cargo nextest run --all-features` 2481 passed / 2 skipped。
+**证据：** `src/bin/landed-check.rs::json_report` / `::backlog_count` / `HELP` / selftest 场景 9。注入回验四条全部红在场景 9，还原后 9 场景 rc=0：顶层键 `skipped` 改名 → 3 行红；`backlog` 写死 `"0"` → 1 行红；删掉裸引号的转义臂 → 2 行红，且输出里分支名退化成 `"branch":"a"b\\c"`（会击穿 JSON）；状态标签改成 `LANDED(blobs)` → 1 行红。行为等价用真实仓库 A/B：`landed-check --base origin/main --json` 在重构前后两个二进制上输出 md5 相同（`bf3ae949c60ded0d62543d0e1a9c0a15`，123 行；`backlog` 具体几条会随 main 前移变化，不引用为不变量）。typos 侧的复算方式：往一个临时文件里写一个故意拼错的英文词，`typos <file>` → rc=2；同一命令换成非法参数 → rc=64（探针词不在本文复现字面量：它是真错拼，写进这份证据会被同一个钩子拦下，而把它加进 `_typos.toml` 等于永久放开这个错拼——`THM` 那条预言的「记录误伤的文档自身也要写出该 token」在这里恰好不成立，因为那两个词本身就是该被拦的）；`git show origin/main:src/bin/landed-check.rs | grep -c '\btyp\b'` → 2，而 `typos src/bin/landed-check.rs` 在同一份内容上 rc=0。`cargo nextest run --all-features` 在 f808bcc 那棵树上 2481 passed / 2 skipped（合并 `origin/main` 后是 2488 passed / 2 skipped，见同日下一条）。
 
 **边界：** 场景 9 只保证 `--json` 的键名、取值与转义不改，不保证判定本身充分（那仍靠原有 8 个场景和它们的变异探测）；这份 JSON 依旧不挂 `src/protocol`，它是仓库巡检的本地输出。typos 那条的边界是词典本身：`typ` 在 1.47.2 / 1.52.2 下都不红，不等于将来某个版本不红——真要防的是「把未复现的红灯写进依据」，不是这一个词。
+
+## 2026-12-16 PR 的 CI 红在 `check-clean`：本地跑的是「我记得的门禁」，CI 跑的是 workflow 里写的门禁
+
+**现象：** PR #449 给 `landed-check --json` 补形状守卫，本地 fmt / clippy / nextest / invariants / gates / typos / lint-docs 全绿，推上去 `test` job 却红在第 13 步 `Code shape ratchet respected`（`./scripts/check-clean.sh`）。这一步本地从来没跑过，所以上一句「全部门禁通过」是自述不是实测。
+
+**根因：** 按记忆列门禁清单，而不是按 CI 真跑的清单。`clean.toml` 的棘轮要求「实测 == 账面」，而本轮改动恰好在这两条上都漂了：新增的场景 9 塞在原 `selftest` 里（324 → 420 行），同时抽 `json_report` 又让 `run` 降了（104 → 74 行）——两个方向都算账实不符。`check-clean` 不在那份凭记忆写出的命令串里，但它在 `just fast` / `just check` / `.github/workflows/build.yml` 里全都在。
+
+**修复：** ① 把场景 9 的守卫本体抽成 `selftest_json_contract()`（99 行，在 100 行预算内），`selftest` 回到 325 行 = 原 324 行 + 一行调用，账面按 `--bless` 同步；② `run` 实测 74 已在预算内，那笔债直接销掉（在册 39 → 38 笔）；③ `--bless` 顺手把上游 `src/douyin_package.rs::build_package` 那行按 key 排序搬到了新位置——那不是本轮改动，手工挪回原位，只留自己的三处 diff。
+
+**防复发：** ① 交付前的清单从 workflow 文件里取，不从记忆里取：`sed -n '/^  test:/,/^  [a-z][a-z-]*:/p' .github/workflows/build.yml | grep -E '^\s+run:'`，或直接 `just check`。② 只要改动会碰函数长度（新增 selftest 场景、抽函数），`./scripts/check-clean.sh` 就是改完立刻跑的那一步，不等 CI 告诉你。③ 账面数字只能由 `--bless` 写，不能手抄；跑完必 `git diff clean.toml` 逐行确认没夹带别人的行。
+
+**证据：** 修后本地逐条复跑 CI 的 12 步：fmt / clippy / `nextest` = 2488 passed + 2 skipped / invariants / clean / gates / actions / `xhs-evidence --selftest` / `mutants --selftest` / check-commits / lint-docs / `cargo audit` 均 rc=0（末尾那句「cargo-audit 未安装」是 `grep -c` 零命中 exit 1 触发 `||` 分支的假信号，audit 本体 rc=0、error 行 0）。结构搬运的行为等价另有两条 A/B：`--base origin/main --json` 在拆分前后两个二进制上 md5 相同（`1223367413f46826b740f85dd69f427a`，126 行，base `05d487b`）；注入回验 4/4 仍红在场景 9，且本轮把注入 harness 从 Python 迁到 Rust（两版输出逐字节相同后删掉旧副本）。
+
+**边界：** `check-clean` 只管函数形态，它的红与绿都不构成对守卫充分性的判断；`selftest` 账面从 324 涨到 325 是真实多出的一行调用，不是把数字改大遮问题——真要降回去得把前 8 个场景也逐个拆出去，那是一轮独立的改动。另：行序不参与审计（`reconcile` 只看 key 存在与数值），所以挪回 `douyin_package` 那行不会让门禁红。
 
 ## 相关记录
 

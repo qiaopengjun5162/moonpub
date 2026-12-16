@@ -7,7 +7,7 @@ max_params = 6
 min_functions = 1500
 scan = ["src"]
 
-# 历史债清单（39 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 历史债清单（38 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
 # 实测不等于账面就会红，所以这张表只会随重构往下减。
 # 新增一笔必须改写 why，说明为什么允许它存在。
 
@@ -32,14 +32,9 @@ lines = 133
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
-fn = "src/bin/landed-check.rs::run"
-lines = 104
-why = "随 origin/main #381 落地进入本轮对账，不是本轮写坏的：`run` 是「三向 blob 比对」的一次顺序流程（取 merge-base/分支尖/base 三处 blob → 逐文件判读 → 分类输出），4 个阶段共用一份状态。只超 4 行，拆它要连着改它的判据分类口径，属另一轮以 landed-check 为对象的改动"
-
-[[debt]]
 fn = "src/bin/landed-check.rs::selftest"
-lines = 324
-why = "随 origin/main #381 落地进入本轮对账：这是一条负向自测，8 个合成仓库场景逐条断言「该红的会红」，写成表驱动会丢掉每步的现场断言上下文。324 行里绝大多数是场景构造与期望值，本轮不重构别人刚落地的守卫，只登记进棘轮让它可见"
+lines = 325
+why = "这是一条负向自测，9 个合成仓库场景逐条断言「该红的会红」，写成表驱动会丢掉每步的现场断言上下文。325 行里绝大多数是场景构造与期望值。本轮新增的 `--json` 形状守卫（原 96 行）已抽成 `selftest_json_contract` 单独承担，`selftest` 只剩一行调用（324 → 325）；继续降需要把前 8 个场景也逐个拆出去，那是独立一轮"
 
 [[debt]]
 fn = "src/bin/moonpub-mcp.rs::build_args"
