@@ -608,12 +608,24 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "test-yulan",
         group: Group::Publish,
-        usage: "test-yulan [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]",
+        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]",
         summary: "Test the backend preview-send step only",
         notes: &[
             "The recipient comes from --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
             "--title selects an exact draft.",
+            "--tupian previews a newspic by QR code (headed only; scan with phone).",
             "--title and --to require a value; a following flag is a missing-value error.",
+        ],
+    },
+    CommandSpec {
+        name: "publish-tupian",
+        group: Group::Publish,
+        usage: "publish-tupian --title <text> [--temporary-profile]",
+        summary: "Publish one newspic draft from the backend 贴图 tab",
+        notes: &[
+            "--title is required and must match a draft in the backend newspic tab.",
+            "The command clicks the publish button once after the confirmation dialog is verified.",
+            "Scan the QR from test-yulan --tupian on your phone before running this.",
         ],
     },
     CommandSpec {
@@ -947,7 +959,7 @@ pub fn for_command_json(name: &str) -> Option<String> {
 }
 
 /// `moonpub --json help errors`: the same `error_codes[]` slice as the
-/// overview, without repeating all 60+ commands.
+/// overview, without repeating all 70+ commands.
 pub fn error_codes_json() -> String {
     let payload = ErrorCodesPage {
         schema_version: HELP_SCHEMA_VERSION,
@@ -1295,12 +1307,13 @@ mod tests {
         // `youtube` (2026-12-14) to 92,
         // `publish-status` / `publish-all` (2026-12-16) to 94,
         // `kuaishou-publish` (2026-12-16) to 95, and
-        // `package-all` (2026-12-16) to 96 —
-        // sixteen lines past a strict 80-row terminal. This guard catches
-        // accidental duplication or runaway prose, not the command set;
-        // bump it again only for a real command, and say which one.
+        // `package-all` (2026-12-16) to 96, and `publish-tupian`
+        // (2026-12-17) to 97 — seventeen lines past a strict 80-row
+        // terminal. This guard catches accidental duplication or runaway
+        // prose, not the command set; bump it again only for a real
+        // command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 96, "overview grew to {lines} lines");
+        assert!(lines <= 97, "overview grew to {lines} lines");
     }
 
     #[test]

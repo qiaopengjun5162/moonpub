@@ -481,8 +481,10 @@ moonpub test-zanshang [--headed] [--temporary-profile]
                                       Test the 赞赏 (reward) step only
 moonpub test-chuangzuo [--headed] [--temporary-profile]
                                       Test the 创作来源 (creation source) step only
-moonpub test-yulan [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]
+moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]
                                       Test the backend preview-send step only
+moonpub publish-tupian --title <text> [--temporary-profile]
+                                      Publish one newspic draft from the backend 贴图 tab
 moonpub list-drafts                   List all drafts with media_id and title
 moonpub delete-draft <media_id>       Delete a draft by media_id
 moonpub mark-ready <article.md>       Move a bundle to Articles/ready

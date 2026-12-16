@@ -811,6 +811,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub test-zanshang` | Test the 赞赏 (reward) step only |
 | `moonpub test-chuangzuo` | Test the 创作来源 (creation source) step only |
 | `moonpub test-yulan` | Test the backend preview-send step only |
+| `moonpub publish-tupian` | Publish one newspic draft from the backend 贴图 tab |
 | `moonpub list-drafts` | List all drafts with media_id and title |
 | `moonpub delete-draft` | Delete a draft by media_id |
 | `moonpub mark-ready` | Move a bundle to Articles/ready |

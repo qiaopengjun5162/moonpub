@@ -364,8 +364,13 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             temporary_profile,
             title,
             to_wxname,
+            tupian,
         } => {
-            let result = if let Some(title) = title {
+            let result = if *tupian {
+                // 贴图预览走后台贴图编辑器扫码，发微信号的 type=10 接口对贴图无效。
+                // 微信编辑器在 headless 下不弹二维码，必须 headed（实测）。
+                crate::publish::test_yulan_tupian(true, *temporary_profile, title.as_deref(), None)
+            } else if let Some(title) = title {
                 crate::publish::test_yulan_for_title(
                     *headed,
                     *temporary_profile,
@@ -386,6 +391,15 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ip_hint: None,
             })
         }
+        Command::PublishTupian {
+            title,
+            temporary_profile,
+        } => crate::publish::publish_tupian(*temporary_profile, title.as_deref()).map_err(
+            |message| AppError::PushFailed {
+                message,
+                ip_hint: None,
+            },
+        ),
         Command::TestChuangzuo {
             headed,
             temporary_profile,

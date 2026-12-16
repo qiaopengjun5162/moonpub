@@ -381,8 +381,10 @@ moonpub test-zanshang [--headed] [--temporary-profile]
                                       只测试赞赏步骤
 moonpub test-chuangzuo [--headed] [--temporary-profile]
                                       只测试创作来源步骤
-moonpub test-yulan [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]
+moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--headed] [--temporary-profile]
                                       只测试后台预览发送步骤
+moonpub publish-tupian --title <text> [--temporary-profile]
+                                      从后台「贴图」tab 发表一条贴图草稿
 moonpub list-drafts                   列出所有微信草稿及 media_id 和标题
 moonpub delete-draft <media_id>       按 media_id 删除草稿
 moonpub mark-ready <article.md>       把文章包移动到 Articles/ready

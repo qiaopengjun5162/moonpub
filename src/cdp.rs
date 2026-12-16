@@ -764,12 +764,33 @@ pub async fn setup_editor_for_title(
     setup_editor_for_draft(headed, mode, None, draft_title).await
 }
 
+/// Open a newspic (贴图) editor. The draft box URL is `type=77`, but WeChat
+/// defaults the visible tab to 文章; without clicking 贴图 the title selector
+/// below searches article cards and silently picks the wrong draft.
+pub async fn setup_newspic_editor_for_title(
+    headed: bool,
+    mode: &BrowserProfileMode,
+    draft_title: Option<&str>,
+) -> Result<BrowserSession, String> {
+    setup_editor_for_draft_impl(headed, mode, None, draft_title, true).await
+}
+
 /// Open the editor by appmsgid when available, falling back to title selection.
 pub async fn setup_editor_for_draft(
     headed: bool,
     mode: &BrowserProfileMode,
     appmsgid: Option<&str>,
     draft_title: Option<&str>,
+) -> Result<BrowserSession, String> {
+    setup_editor_for_draft_impl(headed, mode, appmsgid, draft_title, false).await
+}
+
+async fn setup_editor_for_draft_impl(
+    headed: bool,
+    mode: &BrowserProfileMode,
+    appmsgid: Option<&str>,
+    draft_title: Option<&str>,
+    newspic: bool,
 ) -> Result<BrowserSession, String> {
     let BrowserSession {
         browser,
@@ -839,6 +860,31 @@ pub async fn setup_editor_for_draft(
         .map_err(|e| format!("list: {e}"))?;
     if !wait_css(&page, ".weui-desktop-card__action", 15_000).await {
         return Err("draft list did not render".into());
+    }
+    if newspic {
+        use crate::publish_steps::StepIo;
+        let tab = page.eval_text(r#"(function(){
+          var ns=Array.from(document.querySelectorAll('.header_button'));
+          for(var i=0;i<ns.length;i++){
+            var el=ns[i], t=(el.innerText||'').replace(/\s+/g,' ').trim();
+            if(t.indexOf('贴图')!==0) continue;
+            var r=el.getBoundingClientRect();
+            return JSON.stringify({found:true,x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),text:t});
+          }
+          return JSON.stringify({found:false});
+        })()"#).await;
+        let v: serde_json::Value = serde_json::from_str(&tab).unwrap_or_default();
+        let x = v["x"].as_f64().unwrap_or(0.0);
+        let y = v["y"].as_f64().unwrap_or(0.0);
+        if v["found"].as_bool() != Some(true) || x <= 0.0 || y <= 0.0 {
+            return Err("newspic tab (贴图) not found in draft box".to_owned());
+        }
+        println!("  ✅ 已切换到草稿箱「贴图」tab");
+        page.click(chromiumoxide::layout::Point { x, y }).await.ok();
+        sleep_ms(2_000).await;
+        if !wait_css(&page, ".weui-desktop-card__action", 15_000).await {
+            return Err("newspic draft list did not render after tab switch".into());
+        }
     }
     println!("▶ Entering editor...");
     // WeChat draft cards open the editor in a new tab via window.open().

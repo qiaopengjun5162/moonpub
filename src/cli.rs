@@ -602,6 +602,13 @@ pub enum Command {
         temporary_profile: bool,
         title: Option<String>,
         to_wxname: Option<String>,
+        /// 贴图（newspic）预览：走后台贴图编辑器的扫码预览，抓二维码 PNG。
+        tupian: bool,
+    },
+    /// Publish one newspic draft from the backend 贴图 tab (headed browser only).
+    PublishTupian {
+        title: Option<String>,
+        temporary_profile: bool,
     },
     ListDrafts,
     DeleteDraft {
@@ -1462,6 +1469,7 @@ fn parse_command(
             }
         }
         "test-yulan" => parse_test_yulan(rest)?,
+        "publish-tupian" => parse_publish_tupian(rest)?,
         "list-drafts" => bare(rest, Command::ListDrafts)?,
         "delete-draft" => parse_delete_draft(rest)?,
         "fetch" => {
@@ -1774,6 +1782,7 @@ fn parse_configure(rest: &[String]) -> Result<Command, AppError> {
 fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
+    let mut tupian = false;
     let mut title = None;
     let mut to_wxname = None;
     // `flag_value` owns the "next token looks like a flag" guard that
@@ -1782,6 +1791,7 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
+        .flag("--tupian", &mut tupian)
         .val("--title", "test-yulan --title <title>", |value| {
             title = Some(value);
             Ok(())
@@ -1796,6 +1806,25 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
         temporary_profile,
         title,
         to_wxname,
+        tupian,
+    })
+}
+
+/// `publish-tupian`：发表后台「贴图」tab 里的一条 newspic 草稿。
+/// 必须给 `--title`，避免落到第一条草稿造成误发；mode 固定 headed。
+fn parse_publish_tupian(rest: &[String]) -> Result<Command, AppError> {
+    let mut temporary_profile = false;
+    let mut title = None;
+    Tokens::args(&rest[1..])
+        .flag("--temporary-profile", &mut temporary_profile)
+        .val("--title", "publish-tupian --title <title>", |value| {
+            title = Some(value);
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::PublishTupian {
+        title,
+        temporary_profile,
     })
 }
 
@@ -3293,15 +3322,15 @@ mod tests {
         ("test-chuangzuo --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "test-yulan",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false })",
         ),
         (
             "test-yulan --headed --temporary-profile",
-            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None })",
+            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false })",
         ),
         (
             "test-yulan --title t --to wx",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\") })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false })",
         ),
         (
             "test-yulan --title",
@@ -3685,7 +3714,7 @@ mod tests {
         ),
         (
             "test-yulan --title a --title b",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false })",
         ),
         (
             "preflight a.md --strict --strict",
@@ -5946,6 +5975,7 @@ mod tests {
                 temporary_profile: false,
                 title: Some("AI 日报".to_owned()),
                 to_wxname: Some("wxid_demo".to_owned()),
+                tupian: false,
             }
         );
     }
@@ -7935,6 +7965,7 @@ mod tests {
                 temporary_profile: true,
                 title: None,
                 to_wxname: None,
+                tupian: false,
             }
         );
         Ok(())
@@ -7955,6 +7986,7 @@ mod tests {
                 temporary_profile: false,
                 title: Some("AI · Web3 最新日报｜2026-07-14".to_owned()),
                 to_wxname: None,
+                tupian: false,
             }
         );
         Ok(())

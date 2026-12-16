@@ -299,6 +299,40 @@ pub async fn step_zanshang(io: &impl StepIo) -> StepOutcome {
     }
 }
 
+/// 贴图（newspic）编辑器里的赞赏复用文章那套「开关 → 弹窗 → 确认」脚本，
+/// 但不带「必须已声明原创」这道门：贴图页的 `#js_original` 是隐藏的
+/// （真机 2026-12-17，`display:none`），文章版的 step_zanshang 会直接跳过。
+pub async fn step_zanshang_newspic(io: &impl StepIo) -> StepOutcome {
+    println!("▶ 赞赏（贴图）...");
+    let state = io.eval_json(REWARD_STATE_SCRIPT).await;
+    let tips = state["tips"].as_str().unwrap_or("");
+    if state["enabled"].as_bool() == Some(true) {
+        println!("  ✅ 赞赏已开启（无需重复操作, state='{tips}'）");
+        return StepOutcome::AlreadyDone("zanshang-already-on");
+    }
+    let opened = io.eval_json(ZANSHANG_OPEN_SCRIPT).await;
+    if opened["clicked"].as_bool() != Some(true) {
+        println!("  ⚠ 赞赏开关不可点击 — skipping");
+        return StepOutcome::Skipped("zanshang-switch-not-clickable");
+    }
+    io.sleep_ms(2_000).await;
+    let confirm = io.eval_json(ZANSHANG_CONFIRM_SCRIPT).await;
+    println!(
+        "    弹窗操作: {}",
+        confirm["actions"].as_str().unwrap_or("(none)")
+    );
+    io.sleep_ms(1_500).await;
+    let after = io.eval_json(REWARD_STATE_SCRIPT).await;
+    let after_tips = after["tips"].as_str().unwrap_or("");
+    if after["enabled"].as_bool() == Some(true) {
+        println!("  ✅ 赞赏已开启 (state='{after_tips}')");
+        StepOutcome::Applied("zanshang-enabled")
+    } else {
+        println!("  ⚠ 赞赏未开启 (state='{after_tips}') — 请到后台人工核对");
+        StepOutcome::Unverified("zanshang-still-off")
+    }
+}
+
 const ZANSHANG_OPEN_SCRIPT: &str = r#"(() => {
     var vis = function(el) { return !!el && el.offsetParent !== null; };
     var sw = document.querySelector('.js_reward_open');
