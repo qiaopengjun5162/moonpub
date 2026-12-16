@@ -7,9 +7,10 @@
 //!
 //! ## 诚实边界（先读这段再看代码）
 //!
-//! - **选择器来自第三方开源实现，本仓库尚无真机校准**：主要参考
+//! - **选择器来自第三方开源实现 + 2026-12-16 真机校准（图文链路）**：主要参考
 //!   `dreammis/social-auto-upload` 的 `uploader/ks_uploader/main.py` 与
-//!   `huiguyy/kuaishou-fill`。快手页面改版以现场为准；首次使用先跑 `--probe`
+//!   `huiguyy/kuaishou-fill`。图文上传 / 填描述 / 点发布 / 管理页核验已用真实账号
+//!   跑通（视频链路尚未真机校准）。快手页面改版以现场为准；首次使用先跑 `--probe`
 //!   只读诊断，页面改版后改本文件的集中常量，不要到处改散落的字符串。
 //! - **默认 `--execute` 不点发布**：`--execute` 打开浏览器、上传素材、填描述，
 //!   停在发布前；要真点发布必须再给 `--confirm-publish`（先硬闸按钮文案，再等人完成
@@ -33,6 +34,9 @@ use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::page::{
+    EnableParams as PageEnableParams, EventFileChooserOpened, SetInterceptFileChooserDialogParams,
+};
 use chromiumoxide::layout::Point;
 use futures::StreamExt;
 use serde::Serialize;
@@ -49,7 +53,8 @@ pub const KUAISHOU_MANAGE_URL: &str =
     "https://cp.kuaishou.com/article/manage/video?status=2&from=publish";
 
 /// 图文入口的 tab 文案（快手默认停在视频发布页，图文需先切 tab）。
-pub const IMAGE_TAB_LABELS: &[&str] = &["图文"];
+/// 2026-12-16 真机：tab 实际文案是「上传图文」（精确匹配「图文」命不中）。
+pub const IMAGE_TAB_LABELS: &[&str] = &["上传图文", "图文"];
 
 /// 上传 input 候选选择器（AntD 上传控件常见形态：外层按钮 + 隐藏 file input）。
 /// 第三方实现里图文重试直接对 `div.progress-div [class^="upload-btn-input"]` 设文件，
@@ -103,6 +108,23 @@ const CDP_CALL_TIMEOUT_MS: u64 = 15_000;
 const PLACEHOLDER_TITLE: &str = "请在此填写标题";
 /// `kuaishou-package` 缺省正文占位（与打包器一致）。
 const PLACEHOLDER_BODY: &str = "（请在此填写正文；本包不代写内容）";
+/// 作者声明下拉的四个选项（2026-12-16 真机实测）。
+pub const AUTHOR_DECLARATION_OPTIONS: &[&str] = &[
+    "内容为AI生成",
+    "演绎情节，仅供娱乐",
+    "个人观点，仅供参考",
+    "素材来源于网络",
+];
+/// 热点搜索无结果时的页面文案（2026-12-16 真机实测）。
+const HOTSPOT_EMPTY_TEXT: &str = "未找到相关热点";
+/// `--hotspot auto`（或「根据内容」）：从文章标题 / 话题 / 正文提取候选关键词，
+/// 最多在平台热点搜索里试 [`HOTSPOT_MAX_ATTEMPTS`] 次，全无匹配就不关联。
+pub const HOTSPOT_AUTO: &str = "auto";
+/// 按内容自动找热点的最大搜索次数（用户口径：找 3 次，找不到可以不关联）。
+pub const HOTSPOT_MAX_ATTEMPTS: usize = 3;
+/// `--music auto`（或「根据内容」）：按内容最多试 [`HOTSPOT_MAX_ATTEMPTS`] 个关键词，
+/// 都找不到可添加结果就回退到音乐抽屉默认列表（热门音乐）第一首。
+pub const MUSIC_AUTO: &str = "auto";
 
 /// 填表计划：从合规包派生，不含任何网络动作。
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -119,6 +141,270 @@ pub struct KuaishouPlan {
     pub videos: Vec<PathBuf>,
     /// `image-text`（有图片）或 `video`（单条视频）。
     pub media_mode: String,
+    /// 填表末尾的可选设置项；默认全空（不碰音乐 / 热点 / 作者声明控件）。
+    pub settings: KuaishouSettings,
+}
+
+/// 填表末尾的可选设置项：音乐、关联热点、作者声明。全部可选；未给就不碰对应控件。
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct KuaishouSettings {
+    /// 音乐搜索词（如「轻快」「治愈」），按内容选词，取搜索结果第一条。
+    pub music: Option<String>,
+    /// 关联热点搜索词；`auto` 表示按内容提取关键词最多试 3 次。
+    /// 平台搜不到时软跳过并打印当前热榜，不硬编一个不相关热点。
+    pub hotspot: Option<String>,
+    /// 作者声明：必须是 [`AUTHOR_DECLARATION_OPTIONS`] 之一的唯一子串，
+    /// 归一化成完整选项文案（如「个人观点」→「个人观点，仅供参考」）。
+    pub declare: Option<String>,
+}
+
+impl KuaishouSettings {
+    /// 校验并归一化：去首尾空白；空串报错；作者声明解析成页面完整选项文案。
+    pub fn normalized(self) -> Result<Self, String> {
+        Ok(Self {
+            music: normalize_auto(trim_flag("--music", self.music)?),
+            hotspot: normalize_auto(trim_flag("--hotspot", self.hotspot)?),
+            declare: match self.declare {
+                Some(raw) => Some(resolve_declaration(&raw)?),
+                None => None,
+            },
+        })
+    }
+
+    /// 所有设置项都没给时为 true（此时整套设置步骤直接跳过）。
+    pub fn is_empty(&self) -> bool {
+        self.music.is_none() && self.hotspot.is_none() && self.declare.is_none()
+    }
+
+    /// 终端回显的一行摘要；全空返回 None。
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(v) = &self.music {
+            if v == MUSIC_AUTO {
+                parts.push("音乐「根据内容自动匹配（找不到用热门音乐）」".to_owned());
+            } else {
+                parts.push(format!("音乐「{v}」"));
+            }
+        }
+        if let Some(v) = &self.hotspot {
+            if v == HOTSPOT_AUTO {
+                parts.push(format!(
+                    "热点「根据内容自动匹配（最多 {HOTSPOT_MAX_ATTEMPTS} 次）」"
+                ));
+            } else {
+                parts.push(format!("热点「{v}」"));
+            }
+        }
+        if let Some(v) = &self.declare {
+            parts.push(format!("作者声明「{v}」"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" / "))
+    }
+}
+
+/// 把 `--music` / `--hotspot` 的自动模式别名（`auto` / `根据内容` / `自动`，
+/// ASCII 大小写不敏感）归一化成 `auto`；其它值原样保留为具体搜索词。
+fn normalize_auto(value: Option<String>) -> Option<String> {
+    value.map(|raw| {
+        let lower = raw.to_lowercase();
+        if lower == "auto" || raw == "根据内容" || raw == "自动" {
+            "auto".to_owned()
+        } else {
+            raw
+        }
+    })
+}
+
+/// 去首尾空白；传了空串（或全空白）报错，没传保持 None。
+fn trim_flag(flag: &str, value: Option<String>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(raw) => {
+            let t = raw.trim();
+            if t.is_empty() {
+                Err(format!("{flag} 不能为空"))
+            } else {
+                Ok(Some(t.to_owned()))
+            }
+        }
+    }
+}
+
+/// 把作者声明输入解析成页面上的完整选项文案：唯一子串匹配，ASCII 大小写不敏感
+/// （`ai` 能命中「内容为AI生成」）；零匹配或多匹配都报错，不猜。
+pub fn resolve_declaration(input: &str) -> Result<String, String> {
+    let needle = input.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err(format!(
+            "作者声明不能为空；可选：{}",
+            AUTHOR_DECLARATION_OPTIONS.join(" / ")
+        ));
+    }
+    let hits: Vec<&str> = AUTHOR_DECLARATION_OPTIONS
+        .iter()
+        .copied()
+        .filter(|opt| opt.to_lowercase().contains(&needle))
+        .collect();
+    match hits.as_slice() {
+        [only] => Ok((*only).to_owned()),
+        [] => Err(format!(
+            "未知作者声明「{}」；可选：{}",
+            input.trim(),
+            AUTHOR_DECLARATION_OPTIONS.join(" / ")
+        )),
+        _ => Err(format!(
+            "作者声明「{}」匹配到多项，请写具体一点；可选：{}",
+            input.trim(),
+            AUTHOR_DECLARATION_OPTIONS.join(" / ")
+        )),
+    }
+}
+
+/// 匹配用的归一化：只保留字母数字/CJK 并转小写（去空白与标点）。
+fn normalize_match(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// 连续的 ASCII 字母数字串（长度 >= 2、非纯数字、非英文停用词）；
+/// 保留原文大小写（页面搜索词用原文），匹配时再转小写比较。
+fn ascii_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "from", "this", "that", "are", "you", "how", "what", "https",
+        "http", "www", "com", "html",
+    ];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let tok = std::mem::take(&mut cur);
+            let low = tok.to_lowercase();
+            let numeric = tok.chars().all(|x| x.is_ascii_digit());
+            if tok.chars().count() >= 2 && !numeric && !STOP.contains(&low.as_str()) {
+                out.push(tok);
+            }
+        }
+    }
+    out
+}
+
+/// 标题里的连续中文片段（去数字/英文/标点）；2-8 字直接作为候选，
+/// 超长片段切成前 3 个 4 字滑窗。
+fn title_cjk_chunks(title: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    for c in title.chars().chain(std::iter::once(' ')) {
+        if is_cjk(c) {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let run = std::mem::take(&mut cur);
+            let len = run.chars().count();
+            if (2..=8).contains(&len) {
+                chunks.push(run);
+            } else if len > 8 {
+                let chars: Vec<char> = run.chars().collect();
+                for w in chars.windows(4).take(3) {
+                    chunks.push(w.iter().collect());
+                }
+            }
+        }
+    }
+    chunks
+}
+
+/// 两个已归一化字符串的最长公共连续子串（按字符）。
+fn longest_common_substring(a: &str, b: &str) -> String {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let mut prev = vec![0usize; bc.len() + 1];
+    let mut best = (0usize, 0usize);
+    for i in 1..=ac.len() {
+        let mut cur = vec![0usize; bc.len() + 1];
+        (1..=bc.len()).for_each(|j| {
+            if ac[i - 1] == bc[j - 1] {
+                cur[j] = prev[j - 1] + 1;
+                if cur[j] > best.0 {
+                    best = (cur[j], i);
+                }
+            }
+        });
+        prev = cur;
+    }
+    ac[best.1 - best.0..best.1].iter().collect()
+}
+
+fn push_candidate(out: &mut Vec<String>, seen: &mut Vec<String>, kw: String, limit: usize) {
+    let cleaned = kw.trim().trim_start_matches('#').trim().to_owned();
+    let key = normalize_match(&cleaned);
+    if key.is_empty() || out.len() >= limit || seen.contains(&key) {
+        return;
+    }
+    seen.push(key);
+    out.push(cleaned);
+}
+
+/// 按内容生成热点搜索候选（最多 `limit` 个，去重、按相关度降序）：
+/// 1) 与 `hot_titles`（平台当前热榜）有内容重合的：话题命中 / ASCII 词命中 /
+///    归一化后公共连续子串 >= 4 字；
+/// 2) 兜底内容关键词：话题 → ASCII 词 → 标题中文片段。
+pub fn hotspot_candidates(
+    title: &str,
+    tags: &[String],
+    body: &str,
+    hot_titles: &[String],
+    limit: usize,
+) -> Vec<String> {
+    let content_norm = normalize_match(&format!("{title}{}{body}", tags.join("")));
+    let ascii = ascii_tokens(&format!("{title} {body} {}", tags.join(" ")));
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for hot in hot_titles {
+        let hot_norm = normalize_match(hot);
+        if hot_norm.is_empty() {
+            continue;
+        }
+        for tag in tags {
+            let tag_norm = normalize_match(tag.trim().trim_start_matches('#'));
+            let tag_len = tag_norm.chars().count();
+            if tag_len >= 2 && hot_norm.contains(&tag_norm) {
+                scored.push((tag_len + 6, tag.clone()));
+            }
+        }
+        let hot_lower: Vec<String> = ascii_tokens(hot).iter().map(|t| t.to_lowercase()).collect();
+        for tok in &ascii {
+            if hot_lower.contains(&tok.to_lowercase()) {
+                scored.push((tok.chars().count() + 5, tok.clone()));
+            }
+        }
+        let shared = longest_common_substring(&hot_norm, &content_norm);
+        let shared_len = shared.chars().count();
+        if shared_len >= 4 {
+            scored.push((shared_len, shared));
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (_, kw) in scored {
+        push_candidate(&mut out, &mut seen, kw, limit);
+    }
+    for tag in tags {
+        push_candidate(&mut out, &mut seen, tag.clone(), limit);
+    }
+    for tok in ascii {
+        push_candidate(&mut out, &mut seen, tok, limit);
+    }
+    for chunk in title_cjk_chunks(title) {
+        push_candidate(&mut out, &mut seen, chunk, limit);
+    }
+    out
 }
 
 /// 一次填表的回执。不继承裸 `published` bool，走中立回执。
@@ -219,6 +505,7 @@ pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
         images,
         videos,
         media_mode,
+        settings: KuaishouSettings::default(),
     })
 }
 
@@ -393,7 +680,8 @@ pub fn layout_selfcheck(dom: &str) -> Result<(), String> {
 /// 判定页面上的按钮文案是不是「发布」而不是草稿/定时发布。
 /// 这是防误发的硬闸：草稿类或定时类文案命中一律返回 false；发布词要求精确相等。
 pub fn is_publish_button(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let lower = compact.to_lowercase();
     if DRAFT_BUTTON_TEXTS
         .iter()
         .any(|d| lower.contains(&d.to_lowercase()))
@@ -417,8 +705,10 @@ pub fn run_kuaishou_publish(
     execute: bool,
     confirm_publish: bool,
     probe: bool,
+    settings: KuaishouSettings,
 ) -> Result<KuaishouReport, String> {
-    let plan = plan_from_package(package)?;
+    let mut plan = plan_from_package(package)?;
+    plan.settings = settings.normalized()?;
     if is_preview_run(execute, probe) {
         return Ok(KuaishouReport {
             plan,
@@ -601,8 +891,539 @@ async fn fill_form(page: &Page, plan: &KuaishouPlan, log_dir: &Path) -> Result<(
             plan.tags_skipped.join("、")
         );
     }
+    if !plan.settings.is_empty() {
+        apply_settings(page, plan).await;
+    }
     cdp::shot(page, &log_dir.join("02_after_body.png")).await;
     Ok(())
+}
+
+// ── 填表后的可选设置项：音乐 / 关联热点 / 作者声明（2026-12-16 真机校准） ──
+
+/// 「添加音乐」入口定位：页面用 DIV（不是 button），按文本精确匹配后取最小可见元素。
+const MUSIC_ENTRY_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const hits = [...document.querySelectorAll('*')].filter(e => vis(e) && (e.textContent||'').trim() === '添加音乐')
+    .map(e => ({e, r:e.getBoundingClientRect()})).filter(o => o.r.width > 0 && o.r.width < 200)
+    .sort((a,b) => (a.r.width*a.r.height) - (b.r.width*b.r.height));
+  if (!hits.length) return '';
+  const el = hits[0].e; el.scrollIntoView({block:'center',behavior:'instant'});
+  const r = el.getBoundingClientRect();
+  return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 音乐抽屉（antd Drawer，覆盖页面右侧）里的搜索 input。
+const MUSIC_SEARCH_INPUT_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const scope = [...document.querySelectorAll('.ant-drawer')].find(vis);
+  const e = scope && [...scope.querySelectorAll('input')].find(vis);
+  if (!e) return '';
+  const r = e.getBoundingClientRect();
+  return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 搜索结果第一行的「添加」按钮：真机是 `_button_*` 的 DIV，不是 `<button>`。
+const MUSIC_ADD_BUTTON_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const scope = [...document.querySelectorAll('.ant-drawer')].find(vis);
+  if (!scope) return '';
+  const btn = [...scope.querySelectorAll('[class*="_button"], [class*="btn"], button')]
+    .filter(e => vis(e) && (e.textContent||'').trim() === '添加')
+    .map(e => e.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0)
+    .sort((a,b) => a.y - b.y)[0];
+  if (!btn) return '';
+  return JSON.stringify({x:btn.x+btn.width/2, y:btn.y+btn.height/2});
+})()"#;
+
+/// 音乐是否真的落进表单：添加成功后「添加音乐」行变成歌名 +「更换音乐 / 删除」，
+/// 发布助手显示「作品已添加音乐」。
+const MUSIC_ADDED_JS: &str = r#"(() => {
+  const text = document.body.innerText || '';
+  return text.includes('作品已添加音乐') || text.includes('更换音乐');
+})()"#;
+
+/// 抽屉还开着吗（只认有真实尺寸的 `.ant-drawer`，避开动画/隐藏兜底节点）。
+const DRAWER_OPEN_JS: &str = r#"(() => {
+  const open = [...document.querySelectorAll('.ant-drawer')]
+    .some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+  return open;
+})()"#;
+
+/// 点抽屉自带的关闭按钮（X）。
+const DRAWER_CLOSE_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const scope = [...document.querySelectorAll('.ant-drawer')].find(vis);
+  if (!scope) return true;
+  const x = [...scope.querySelectorAll('.ant-drawer-close, button[aria-label="Close"]')].find(vis);
+  if (!x) return false;
+  x.click();
+  return true;
+})()"#;
+
+/// 「关联热点」输入框定位：从 placeholder 文案向上找可见 input。
+const HOTSPOT_INPUT_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const ph = [...document.querySelectorAll('*')].find(e => vis(e) && (e.textContent||'').trim() === '输入你想关联的热点');
+  let box = ph;
+  for (let i = 0; i < 5 && box; i++) {
+    const inp = box.querySelector && [...box.querySelectorAll('input')].find(vis);
+    if (inp) { inp.scrollIntoView({block:'center',behavior:'instant'}); const r = inp.getBoundingClientRect(); return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2}); }
+    box = box.parentElement;
+  }
+  return '';
+})()"#;
+
+/// 可见的 ant-select 下拉文本（热点搜索无结果时显示「未找到相关热点」）。
+const HOTSPOT_DROPDOWN_TEXT_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const dd = [...document.querySelectorAll('.ant-select-dropdown')].find(vis);
+  return dd ? (dd.innerText || '') : '';
+})()"#;
+
+/// 热点下拉第一条可选项的中心坐标。
+const HOTSPOT_OPTION_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const dd = [...document.querySelectorAll('.ant-select-dropdown')].find(vis);
+  if (!dd) return '';
+  const opt = [...dd.querySelectorAll('.ant-select-item-option')].find(vis);
+  if (!opt) return '';
+  const r = opt.getBoundingClientRect();
+  return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 热点是否已选中：placeholder 文案不再可见。
+const HOTSPOT_PLACEHOLDER_GONE_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  return ![...document.querySelectorAll('*')].some(e => vis(e) && (e.textContent||'').trim() === '输入你想关联的热点');
+})()"#;
+
+/// 当前下拉里的热点条目标题列表（JSON 数组）；优先取 option 的 label 属性。
+const HOTSPOT_OPTIONS_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const dd = [...document.querySelectorAll('.ant-select-dropdown')].find(vis);
+  if (!dd) return '';
+  const opts = [...dd.querySelectorAll('.ant-select-item-option')].filter(vis)
+    .map(o => (o.getAttribute('label') || o.innerText || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  return JSON.stringify(opts);
+})()"#;
+
+/// 全选当前聚焦输入框内容（换搜索词前用）。
+const SELECT_ALL_ACTIVE_JS: &str = r#"(() => {
+  const a = document.activeElement;
+  if (a && a.select) a.select();
+  return true;
+})()"#;
+
+/// 关掉残留热点下拉：发 Escape 并 blur，避免盖住下面的「作者声明」。
+const HOTSPOT_DISMISS_JS: &str = r#"(() => {
+  const active = document.activeElement;
+  const target = active || document.body;
+  if (target && target.dispatchEvent) {
+    target.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', code:'Escape', keyCode:27, which:27, bubbles:true}));
+  }
+  if (active && active.blur) active.blur();
+  return true;
+})()"#;
+
+/// 「作者声明」下拉框：placeholder「为作品添加补充说明」所在的 ant-select 盒子。
+const AUTHOR_SELECT_BOX_JS: &str = r#"(() => {
+  const vis = e => e && e.getClientRects().length > 0;
+  const ph = [...document.querySelectorAll('*')].find(e => vis(e) && (e.textContent||'').trim() === '为作品添加补充说明');
+  if (!ph) return '';
+  const box = ph.closest('.ant-select') || ph.parentElement;
+  box.scrollIntoView({block:'center',behavior:'instant'});
+  const r = box.getBoundingClientRect();
+  return JSON.stringify({x:r.x+r.width/2, y:r.y+r.height/2});
+})()"#;
+
+/// 作者声明下拉里精确匹配目标选项文案的中心坐标（文案来自 `resolve_declaration`）。
+fn author_option_js(label: &str) -> String {
+    let label_js = cdp::js_str(label);
+    format!(
+        r#"(() => {{
+  const vis = e => e && e.getClientRects().length > 0;
+  const opts = [...document.querySelectorAll('.ant-select-item-option-content')].filter(vis);
+  const hit = opts.find(e => (e.textContent||'').trim() === {label_js});
+  if (!hit) return '';
+  const r = hit.getBoundingClientRect();
+  return JSON.stringify({{x:r.x+r.width/2, y:r.y+r.height/2}});
+}})()"#
+    )
+}
+
+/// 作者声明是否真的选中：页面可见目标文案且 placeholder 不再可见（下拉里藏着的不算）。
+fn declaration_applied_js(label: &str) -> String {
+    let label_js = cdp::js_str(label);
+    format!(
+        r#"(() => {{
+  const vis = e => e && e.getClientRects().length > 0;
+  const shown = [...document.querySelectorAll('*')].some(e =>
+    vis(e) && (e.textContent||'').trim() === {label_js} && !e.closest('.ant-select-dropdown'));
+  const placeholder = [...document.querySelectorAll('*')].some(e => vis(e) && (e.textContent||'').trim() === '为作品添加补充说明');
+  return shown && !placeholder;
+}})()"#
+    )
+}
+
+async fn eval_text(page: &Page, js: &str) -> String {
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default()
+}
+
+async fn eval_bool(page: &Page, js: &str) -> bool {
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_bool()))
+        .unwrap_or(false)
+}
+
+async fn js_point(page: &Page, js: &str) -> Option<(f64, f64)> {
+    parse_xy(&eval_text(page, js).await)
+}
+
+async fn click_point(page: &Page, point: Option<(f64, f64)>) -> bool {
+    match point {
+        Some((x, y)) => page.click(Point { x, y }).await.is_ok(),
+        None => false,
+    }
+}
+
+/// 关闭残留的音乐抽屉（点 X，仍开着就点左侧遮罩），避免挡住下方设置项。
+async fn close_music_drawer(page: &Page) {
+    let _ = eval_bool(page, DRAWER_CLOSE_JS).await;
+    cdp::sleep_ms(400).await;
+    if eval_bool(page, DRAWER_OPEN_JS).await {
+        let _ = page.click(Point { x: 460.0, y: 420.0 }).await;
+        cdp::sleep_ms(400).await;
+    }
+}
+
+enum MusicSearch {
+    Added,
+    NoResult,
+    Unverified,
+}
+
+/// 在已打开的音乐抽屉里搜一个词并点第一条「添加」；返回是否真正落进表单。
+async fn search_music(page: &Page, keyword: &str) -> MusicSearch {
+    if !click_point(page, js_point(page, MUSIC_SEARCH_INPUT_JS).await).await {
+        return MusicSearch::NoResult;
+    }
+    cdp::sleep_ms(300).await;
+    let _ = page.evaluate(SELECT_ALL_ACTIVE_JS).await;
+    if page
+        .execute(InsertTextParams::new(keyword.to_owned()))
+        .await
+        .is_err()
+    {
+        return MusicSearch::NoResult;
+    }
+    cdp::sleep_ms(2_000).await;
+    if !click_point(page, js_point(page, MUSIC_ADD_BUTTON_JS).await).await {
+        return MusicSearch::NoResult;
+    }
+    cdp::sleep_ms(2_000).await;
+    if eval_bool(page, MUSIC_ADDED_JS).await {
+        MusicSearch::Added
+    } else {
+        MusicSearch::Unverified
+    }
+}
+
+/// 兜底热门音乐：重开抽屉（清掉搜索词），点默认列表第一首的「添加」。
+async fn add_popular_music(page: &Page) {
+    close_music_drawer(page).await;
+    cdp::sleep_ms(500).await;
+    if !click_point(page, js_point(page, MUSIC_ENTRY_JS).await).await {
+        println!("  · 音乐：未找到「添加音乐」入口，跳过");
+        return;
+    }
+    cdp::sleep_ms(1_500).await;
+    if !click_point(page, js_point(page, MUSIC_ADD_BUTTON_JS).await).await {
+        println!("  · 音乐：默认列表没有可添加的热门音乐，未设置");
+        close_music_drawer(page).await;
+        return;
+    }
+    cdp::sleep_ms(2_000).await;
+    if eval_bool(page, MUSIC_ADDED_JS).await {
+        println!("  · 音乐：内容关键词未匹配，已添加默认热门音乐（列表第一首）");
+    } else {
+        println!("  · 音乐：已点默认热门音乐的「添加」，但页面未确认生效，请人工核对");
+    }
+}
+
+/// 按内容自动选音乐：候选词最多试 3 次，全无结果回退默认热门音乐。
+async fn add_music_auto(page: &Page, plan: &KuaishouPlan) {
+    if !click_point(page, js_point(page, MUSIC_ENTRY_JS).await).await {
+        println!("  · 音乐：未找到「添加音乐」入口，跳过");
+        return;
+    }
+    cdp::sleep_ms(1_500).await;
+    let keywords = hotspot_candidates(
+        &plan.title,
+        &plan.tags,
+        &plan.description,
+        &[],
+        HOTSPOT_MAX_ATTEMPTS,
+    );
+    let total = keywords.len();
+    for (idx, kw) in keywords.iter().enumerate() {
+        match search_music(page, kw).await {
+            MusicSearch::Added => {
+                println!("  · 音乐：按内容第 {}/{total} 次搜「{kw}」已添加", idx + 1);
+                return;
+            }
+            MusicSearch::Unverified => {
+                println!("  · 音乐：已点「{kw}」结果的添加，但页面未确认生效，请人工核对");
+                return;
+            }
+            MusicSearch::NoResult => {
+                println!(
+                    "  · 音乐：按内容第 {}/{total} 次搜「{kw}」没有可添加的结果",
+                    idx + 1
+                );
+            }
+        }
+    }
+    if keywords.is_empty() {
+        println!("  · 音乐：文章内容里提不出可用的音乐搜索词，改用热门音乐");
+    }
+    add_popular_music(page).await;
+}
+
+/// 音乐：打开「添加音乐」抽屉 → 输关键词 → 点第一条结果的「添加」按钮。
+/// 全程软失败：找不到入口/搜索框/结果都只打印原因，不阻断填表与发布。
+async fn add_music(page: &Page, keyword: &str, plan: &KuaishouPlan) {
+    if keyword == MUSIC_AUTO {
+        add_music_auto(page, plan).await;
+        return;
+    }
+    if !click_point(page, js_point(page, MUSIC_ENTRY_JS).await).await {
+        println!("  · 音乐：未找到「添加音乐」入口，跳过");
+        return;
+    }
+    cdp::sleep_ms(1_500).await;
+    match search_music(page, keyword).await {
+        MusicSearch::Added => {
+            println!("  · 音乐：已添加搜索结果第一首（搜索词「{keyword}」）");
+        }
+        MusicSearch::Unverified => {
+            println!("  · 音乐：已点结果「添加」，但页面未确认生效，请人工核对");
+        }
+        MusicSearch::NoResult => {
+            println!("  · 音乐：搜索「{keyword}」没有可添加的结果，未设置");
+            close_music_drawer(page).await;
+        }
+    }
+}
+
+async fn dismiss_hotspot_dropdown(page: &Page) {
+    let _ = page.evaluate(HOTSPOT_DISMISS_JS).await;
+    cdp::sleep_ms(300).await;
+}
+
+async fn read_hotspot_titles(page: &Page) -> Vec<String> {
+    let raw = eval_text(page, HOTSPOT_OPTIONS_JS).await;
+    serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
+}
+
+/// 点开热点输入框等下拉出现并返回当前热榜条目；最多试 3 次防首点未展开。
+async fn open_hotspot_dropdown(page: &Page) -> Vec<String> {
+    for _ in 0..3 {
+        if !click_point(page, js_point(page, HOTSPOT_INPUT_JS).await).await {
+            return Vec::new();
+        }
+        cdp::sleep_ms(900).await;
+        let titles = read_hotspot_titles(page).await;
+        if !titles.is_empty() {
+            return titles;
+        }
+    }
+    Vec::new()
+}
+
+/// 输入搜索词后轮询下拉结果：等到「未找到相关热点」或条目与初始热榜不同
+/// （证明平台已按关键词筛过），避免把还没刷新的旧热榜当命中。
+async fn wait_hotspot_result(page: &Page, initial: &[String]) -> String {
+    cdp::sleep_ms(1_200).await;
+    for _ in 0..6 {
+        let txt = eval_text(page, HOTSPOT_DROPDOWN_TEXT_JS).await;
+        if txt.contains(HOTSPOT_EMPTY_TEXT) {
+            return txt;
+        }
+        let titles = read_hotspot_titles(page).await;
+        if !titles.is_empty() && titles != initial {
+            return txt;
+        }
+        cdp::sleep_ms(400).await;
+    }
+    String::new()
+}
+
+async fn type_hotspot_keyword(page: &Page, keyword: &str) -> bool {
+    let _ = page.evaluate(SELECT_ALL_ACTIVE_JS).await;
+    page.execute(InsertTextParams::new(keyword.to_owned()))
+        .await
+        .is_ok()
+}
+
+enum HotspotSearch {
+    Linked(String),
+    Empty,
+    Unverified,
+    InputFailed,
+    NoOption,
+}
+
+/// 在当前已展开的热点下拉里搜一个词：命中就点第一条并回读校验，无结果返回 Empty。
+async fn search_hotspot(page: &Page, keyword: &str, initial: &[String]) -> HotspotSearch {
+    if !type_hotspot_keyword(page, keyword).await {
+        return HotspotSearch::InputFailed;
+    }
+    let txt = wait_hotspot_result(page, initial).await;
+    if txt.trim().is_empty() || txt.contains(HOTSPOT_EMPTY_TEXT) {
+        return HotspotSearch::Empty;
+    }
+    let matched = read_hotspot_titles(page)
+        .await
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    if !click_point(page, js_point(page, HOTSPOT_OPTION_JS).await).await {
+        return HotspotSearch::NoOption;
+    }
+    cdp::sleep_ms(800).await;
+    if eval_bool(page, HOTSPOT_PLACEHOLDER_GONE_JS).await {
+        HotspotSearch::Linked(matched)
+    } else {
+        HotspotSearch::Unverified
+    }
+}
+
+fn print_hotspot_board(initial: &[String]) {
+    if !initial.is_empty() {
+        println!("  · 热点：平台当前热榜：{}", initial.join(" / "));
+    }
+}
+
+/// 关联热点入口：显式关键词搜一次；`auto` 按文章内容最多搜 3 次，全无匹配不关联。
+async fn link_hotspot(page: &Page, keyword: &str, plan: &KuaishouPlan) {
+    let initial = open_hotspot_dropdown(page).await;
+    if initial.is_empty() {
+        println!("  · 热点：未找到「关联热点」输入框或下拉未展开，跳过");
+        dismiss_hotspot_dropdown(page).await;
+        return;
+    }
+    if keyword == HOTSPOT_AUTO {
+        link_hotspot_auto(page, plan, &initial).await;
+        return;
+    }
+    match search_hotspot(page, keyword, &initial).await {
+        HotspotSearch::Linked(title) => {
+            println!("  · 热点：已关联搜索结果第一条（搜索词「{keyword}」）：{title}");
+        }
+        HotspotSearch::Unverified => {
+            println!("  · 热点：已点选搜索结果「{keyword}」，但页面未确认生效，请人工核对");
+        }
+        HotspotSearch::Empty | HotspotSearch::NoOption | HotspotSearch::InputFailed => {
+            println!("  · 热点：搜索「{keyword}」没有平台匹配的热点，未关联");
+            dismiss_hotspot_dropdown(page).await;
+            print_hotspot_board(&initial);
+        }
+    }
+}
+
+/// 按内容自动找热点：候选词来自 `hotspot_candidates`，最多试 3 次；
+/// 平台有匹配就关联第一条，3 次都没匹配就如实跳过并列出当前热榜。
+async fn link_hotspot_auto(page: &Page, plan: &KuaishouPlan, initial: &[String]) {
+    let keywords = hotspot_candidates(
+        &plan.title,
+        &plan.tags,
+        &plan.description,
+        initial,
+        HOTSPOT_MAX_ATTEMPTS,
+    );
+    if keywords.is_empty() {
+        println!("  · 热点：文章内容里提不出可用热点关键词，未关联");
+        dismiss_hotspot_dropdown(page).await;
+        return;
+    }
+    let total = keywords.len();
+    for (idx, kw) in keywords.iter().enumerate() {
+        if idx > 0 {
+            dismiss_hotspot_dropdown(page).await;
+            if open_hotspot_dropdown(page).await.is_empty() {
+                break;
+            }
+        }
+        match search_hotspot(page, kw, initial).await {
+            HotspotSearch::Linked(title) => {
+                println!(
+                    "  · 热点：按内容第 {}/{total} 次搜「{kw}」命中，已关联「{title}」",
+                    idx + 1
+                );
+                return;
+            }
+            HotspotSearch::Unverified => {
+                println!("  · 热点：已点选「{kw}」匹配的热点，但页面未确认生效，请人工核对");
+                return;
+            }
+            HotspotSearch::Empty => {
+                println!(
+                    "  · 热点：按内容第 {}/{total} 次搜「{kw}」没有平台匹配",
+                    idx + 1
+                );
+                dismiss_hotspot_dropdown(page).await;
+            }
+            HotspotSearch::NoOption | HotspotSearch::InputFailed => {
+                println!("  · 热点：搜「{kw}」时输入或选项定位失败，跳过该词");
+                dismiss_hotspot_dropdown(page).await;
+            }
+        }
+    }
+    println!(
+        "  · 热点：按内容试了 {total} 次（{}）均未匹配，未关联",
+        keywords.join("、")
+    );
+    print_hotspot_board(initial);
+}
+
+/// 作者声明：打开下拉 → 点与完整选项文案精确匹配的那一项 → 回读确认。
+async fn pick_declaration(page: &Page, declare: &str) {
+    if !click_point(page, js_point(page, AUTHOR_SELECT_BOX_JS).await).await {
+        println!("  · 作者声明：未找到声明下拉框，跳过");
+        return;
+    }
+    cdp::sleep_ms(1_500).await;
+    let option = js_point(page, &author_option_js(declare)).await;
+    if !click_point(page, option).await {
+        println!("  · 作者声明：下拉里没找到「{declare}」，跳过");
+        return;
+    }
+    cdp::sleep_ms(800).await;
+    if eval_bool(page, &declaration_applied_js(declare)).await {
+        println!("  · 作者声明：已选「{declare}」");
+    } else {
+        println!("  · 作者声明：已点选「{declare}」，但页面未确认生效，请人工核对");
+    }
+}
+
+/// 按计划顺序应用可选设置：音乐 → 关联热点 → 作者声明。每项独立软失败。
+async fn apply_settings(page: &Page, plan: &KuaishouPlan) {
+    if let Some(keyword) = &plan.settings.music {
+        add_music(page, keyword, plan).await;
+    }
+    if let Some(keyword) = &plan.settings.hotspot {
+        link_hotspot(page, keyword, plan).await;
+    }
+    if let Some(declare) = &plan.settings.declare {
+        pick_declaration(page, declare).await;
+    }
 }
 
 /// 关闭新手引导/遮罩（软失败：没找到就继续，不阻断）。
@@ -687,9 +1508,11 @@ fn should_retry_upload(failed: bool, retried: u32) -> bool {
 /// 素材上传并等完成：检测到失败就重设 files 重试（最多 2 次），最多等 120s。
 /// 成功态以「无失败/无进行中 + 预览或完成标记」为准。
 async fn upload_with_retry(page: &Page, files: &[PathBuf], kind: &str) -> bool {
-    if upload_files(page, files, kind).await.is_err() {
+    if let Err(e) = upload_files(page, files, kind).await {
+        println!("  · 上传设置失败：{e}");
         return false;
     }
+    cdp::sleep_ms(2_000).await;
     let mut retried = 0u32;
     for _ in 0..120 {
         cdp::sleep_ms(1_000).await;
@@ -765,8 +1588,114 @@ fn mark_upload_input_js(selectors: &[&str], kind: &str) -> String {
     )
 }
 
-/// 上传素材：JS 标记 input → CDP DOM.setFileInputFiles（与抖音/小红书同构）。
+/// 把素材文件路径转成 CDP 可用的绝对路径：Chrome 进程的 cwd 与 CLI 不同，
+/// 传相对路径（如 `pkg/assets/01.jpg`）会让 File 对象 size=0、FileReader 报
+/// NotReadableError（真机 2026-12-16 实测）。canonicalize 失败时原样保留。
+fn upload_path_strings(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|p| {
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.clone())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// 上传素材：优先走真实用户路径——开启 fileChooser 拦截 → CDP 可信点击「上传图片 / 上传视频」
+/// 按钮 → 用 `Page.fileChooserOpened` 的 backendNodeId 调 `DOM.setFileInputFiles`。
+/// 真机 2026-12-16：页面上的隐藏 input 在未点击按钮前直接设 files 不触发上传
+/// （`files` 立刻回到 0、页面无任何变化）；参考实现同样走 file chooser 流程。
+/// file chooser 拿不到时回退到「JS 标记 input → DOM.setFileInputFiles」。
 async fn upload_files(page: &Page, files: &[PathBuf], kind: &str) -> Result<(), String> {
+    let paths = upload_path_strings(files);
+    if let Some(backend_node_id) = open_file_chooser(page, kind).await {
+        let params = SetFileInputFilesParams::builder()
+            .files(paths.clone())
+            .backend_node_id(backend_node_id)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let res = tokio::time::timeout(
+            Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+            page.execute(params),
+        )
+        .await;
+        let _ = page
+            .execute(SetInterceptFileChooserDialogParams::new(false))
+            .await;
+        match res {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(e)) => return Err(format!("上传素材（file chooser）: {e}")),
+            Err(_) => return Err("上传素材（file chooser）超时；未填、未发布".to_owned()),
+        }
+    }
+    let _ = page
+        .execute(SetInterceptFileChooserDialogParams::new(false))
+        .await;
+    upload_via_marked_input(page, paths, kind).await
+}
+
+/// 开启 file chooser 拦截并点击上传按钮，返回 `fileChooserOpened` 事件里的 backendNodeId。
+/// 拿不到（按钮没找到 / 事件超时）返回 None，由外层回退。
+async fn open_file_chooser(
+    page: &Page,
+    kind: &str,
+) -> Option<chromiumoxide::cdp::browser_protocol::dom::BackendNodeId> {
+    let label = if kind == "image" {
+        "上传图片"
+    } else {
+        "上传视频"
+    };
+    let _ = page
+        .execute(
+            PageEnableParams::builder()
+                .enable_file_chooser_opened_event(true)
+                .build(),
+        )
+        .await;
+    page.execute(SetInterceptFileChooserDialogParams::new(true))
+        .await
+        .ok()?;
+    let mut events = page.event_listener::<EventFileChooserOpened>().await.ok()?;
+    let clicked = click_upload_button(page, label).await;
+    if !clicked {
+        return None;
+    }
+    let ev = tokio::time::timeout(Duration::from_secs(5), events.next())
+        .await
+        .ok()??;
+    ev.backend_node_id
+}
+
+/// 点击可见的「上传图片 / 上传视频」按钮（CDP 可信坐标点击）。
+async fn click_upload_button(page: &Page, label: &str) -> bool {
+    let label_js = cdp::js_str(label);
+    let raw = page
+        .evaluate(format!(
+            "(() => {{ const btns=[...document.querySelectorAll('button[class*=\"upload-btn\"]')];\
+             const e=btns.find(b => b.getClientRects().length>0 && (b.textContent||'').trim().includes({label_js}));\
+             if(!e) return ''; e.scrollIntoView({{block:'center',behavior:'instant'}});\
+             const r=e.getBoundingClientRect(); return JSON.stringify({{x:r.x+r.width/2,y:r.y+r.height/2}}); }})()"
+        ))
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if let Some((x, y)) = parse_xy(&raw)
+        && page.click(Point { x, y }).await.is_ok()
+    {
+        return true;
+    }
+    click_first_visible_text(page, &[label]).await
+}
+
+/// 回退路径：JS 标记 input → CDP DOM.setFileInputFiles（nodeId）。
+async fn upload_via_marked_input(
+    page: &Page,
+    paths: Vec<String>,
+    kind: &str,
+) -> Result<(), String> {
     let mark = page
         .evaluate(mark_upload_input_js(UPLOAD_INPUT_SELECTORS, kind))
         .await
@@ -789,10 +1718,6 @@ async fn upload_files(page: &Page, files: &[PathBuf], kind: &str) -> Result<(), 
         ))
         .await
         .map_err(|e| format!("查询上传 input: {e}"))?;
-    let paths: Vec<String> = files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
     let params = SetFileInputFilesParams::builder()
         .files(paths)
         .node_id(query.result.node_id)
@@ -876,6 +1801,7 @@ async fn publish_and_verify(
 ) -> Result<(Option<String>, String), String> {
     let button_text = read_publish_button_text(page).await;
     check_publish_button_text(button_text.as_deref())?;
+    cdp::shot(page, &log_dir.join("02b_before_publish_click.png")).await;
     if !click_publish(page).await {
         return Err("找不到可点的发布按钮（layout-changed），未发布；现场见截图".to_owned());
     }
@@ -888,10 +1814,14 @@ async fn publish_and_verify(
     cdp::shot(page, &log_dir.join("04_after_verify.png")).await;
 
     // 二次确认弹窗（第三方实现：div.ant-modal-confirm-centered 内 primary 按钮）。
-    if !click_confirm_modal(page).await {
-        let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+    // 2026-12-16 真机：新版点「发布」后直接跳作品管理页、没有弹窗；已到管理页绝不再盲点「确认/确定」。
+    let url_now = page.url().await.ok().flatten().unwrap_or_default();
+    if !url_now.contains("article/manage") {
+        if !click_confirm_modal(page).await {
+            let _ = click_first_visible_text(page, CONFIRM_BUTTON_LABELS).await;
+        }
+        cdp::sleep_ms(3_000).await;
     }
-    cdp::sleep_ms(3_000).await;
 
     let verified = verify_published(page, &plan.title).await;
     cdp::shot(page, &log_dir.join("05_verify_content.png")).await;
@@ -1064,12 +1994,15 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
 
 /// 找真正的「发布」按钮：文案必须**精确**等于「发布」/「发布作品」，
 /// 在 `button` / `[role="button"]` 里取 y 最大的（页面底部的发布按钮）。
+/// 2026-12-16 真机：底部发布按钮是 `DIV._button_3a3lq_1._button-primary...`，
+/// 且 textContent 是「发 布」（带空格）；单靠 button 标签和精确匹配会漏。
 /// 返回 `{text,x,y}`；不点击。
 const FIND_PUBLISH_BUTTON_JS: &str = r#"(() => {
   const exact = ['发布', '发布作品'];
-  const all = [...document.querySelectorAll('button, [role="button"]')]
+  const norm = (s) => (s||'').replace(/\s+/g, '');
+  const all = [...document.querySelectorAll('button, [role="button"], [class*="_button"], [class*="ant-btn"], [class*="publish"]')]
     .filter(e => e.getClientRects().length > 0)
-    .map(e => ({ e, text: (e.textContent||'').trim(), r: e.getBoundingClientRect() }))
+    .map(e => ({ e, text: norm(e.textContent), r: e.getBoundingClientRect() }))
     .filter(o => exact.includes(o.text));
   if (!all.length) return '';
   all.sort((a,b) => b.r.y - a.r.y);
@@ -1242,6 +2175,7 @@ mod tests {
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             media_mode: "image-text".to_owned(),
+            settings: KuaishouSettings::default(),
         }
     }
 
@@ -1287,10 +2221,35 @@ mod tests {
     }
 
     #[test]
+    fn upload_paths_are_canonicalized_for_cdp() {
+        let dir = temp_dir("paths");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("01.jpg");
+        fs::write(&file, b"x").unwrap();
+        let out = upload_path_strings(std::slice::from_ref(&file));
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0],
+            fs::canonicalize(&file).unwrap().to_string_lossy(),
+            "存在的文件必须转成 canonical 绝对路径"
+        );
+        assert!(Path::new(&out[0]).is_absolute());
+        let missing = dir.join("missing.jpg");
+        assert_eq!(
+            upload_path_strings(std::slice::from_ref(&missing))[0],
+            missing.to_string_lossy(),
+            "canonicalize 失败时原样保留，由上层报错"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn publish_button_detection_never_accepts_draft_labels() {
         assert!(is_publish_button("发布"));
         assert!(is_publish_button("发布作品"));
         assert!(is_publish_button(" 发布 "));
+        // 2026-12-16 真机：按钮 textContent 是「发 布」（中间有空格）。
+        assert!(is_publish_button("发 布"));
         assert!(!is_publish_button("存草稿"));
         assert!(!is_publish_button("草稿"));
         assert!(!is_publish_button("暂存"));
@@ -1508,7 +2467,8 @@ mod tests {
     fn preview_run_never_opens_browser_and_never_claims_published() {
         let root = temp_dir("preview");
         write_package(&root, "标题", "正文", &["a"], &[("01.jpg", "image")]);
-        let report = run_kuaishou_publish(&root, false, false, false).unwrap();
+        let report =
+            run_kuaishou_publish(&root, false, false, false, KuaishouSettings::default()).unwrap();
         assert_eq!(report.mode, "preview");
         assert!(!report.logged_in);
         let neutral = report.neutral();
@@ -1589,6 +2549,7 @@ mod tests {
     fn selector_candidates_cover_third_party_variants() {
         assert!(KUAISHOU_UPLOAD_URL.contains("cp.kuaishou.com/article/publish/video"));
         assert!(KUAISHOU_MANAGE_URL.contains("cp.kuaishou.com/article/manage/video"));
+        assert!(IMAGE_TAB_LABELS.contains(&"上传图文"));
         assert!(IMAGE_TAB_LABELS.contains(&"图文"));
         assert!(
             UPLOAD_INPUT_SELECTORS
@@ -1722,5 +2683,279 @@ mod tests {
             ),
             "published"
         );
+    }
+
+    #[test]
+    fn author_declaration_options_match_live_dropdown() {
+        // 2026-12-16 真机：作者声明下拉固定 4 项。
+        assert_eq!(AUTHOR_DECLARATION_OPTIONS.len(), 4);
+        assert!(AUTHOR_DECLARATION_OPTIONS.contains(&"个人观点，仅供参考"));
+        assert!(AUTHOR_DECLARATION_OPTIONS.contains(&"内容为AI生成"));
+        assert!(AUTHOR_DECLARATION_OPTIONS.contains(&"演绎情节，仅供娱乐"));
+        assert!(AUTHOR_DECLARATION_OPTIONS.contains(&"素材来源于网络"));
+    }
+
+    #[test]
+    fn resolve_declaration_matches_unique_substring_and_rejects_unknown() {
+        assert_eq!(
+            resolve_declaration("个人观点").unwrap(),
+            "个人观点，仅供参考"
+        );
+        assert_eq!(
+            resolve_declaration(" 个人观点，仅供参考 ").unwrap(),
+            "个人观点，仅供参考"
+        );
+        assert_eq!(resolve_declaration("演绎").unwrap(), "演绎情节，仅供娱乐");
+        assert_eq!(resolve_declaration("素材").unwrap(), "素材来源于网络");
+        // ASCII 大小写不敏感：小写 ai 也能命中「内容为AI生成」。
+        assert_eq!(resolve_declaration("ai").unwrap(), "内容为AI生成");
+        let empty = resolve_declaration("   ").unwrap_err();
+        assert!(empty.contains("不能为空"), "{empty}");
+        let unknown = resolve_declaration("乱写的声明").unwrap_err();
+        assert!(unknown.contains("未知作者声明"), "{unknown}");
+        assert!(unknown.contains("个人观点，仅供参考"), "{unknown}");
+    }
+
+    #[test]
+    fn settings_normalized_trims_and_rejects_empty_flags() {
+        let ok = KuaishouSettings {
+            music: Some(" 轻快 ".to_owned()),
+            hotspot: Some(" 读书 ".to_owned()),
+            declare: Some("个人观点".to_owned()),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(ok.music.as_deref(), Some("轻快"));
+        assert_eq!(ok.hotspot.as_deref(), Some("读书"));
+        assert_eq!(ok.declare.as_deref(), Some("个人观点，仅供参考"));
+        assert!(!ok.is_empty());
+
+        let empty_music = KuaishouSettings {
+            music: Some("   ".to_owned()),
+            ..KuaishouSettings::default()
+        }
+        .normalized()
+        .unwrap_err();
+        assert!(empty_music.contains("--music"), "{empty_music}");
+        let empty_hotspot = KuaishouSettings {
+            hotspot: Some(String::new()),
+            ..KuaishouSettings::default()
+        }
+        .normalized()
+        .unwrap_err();
+        assert!(empty_hotspot.contains("--hotspot"), "{empty_hotspot}");
+        assert!(KuaishouSettings::default().is_empty());
+    }
+
+    #[test]
+    fn settings_summary_lists_only_given_items() {
+        assert_eq!(KuaishouSettings::default().summary(), None);
+        let s = KuaishouSettings {
+            music: Some("治愈".to_owned()),
+            hotspot: None,
+            declare: Some("个人观点，仅供参考".to_owned()),
+        };
+        assert_eq!(
+            s.summary().as_deref(),
+            Some("音乐「治愈」 / 作者声明「个人观点，仅供参考」")
+        );
+    }
+
+    #[test]
+    fn preview_run_validates_settings_without_opening_browser() {
+        let root = temp_dir("settings-preview");
+        write_package(&root, "标题", "正文", &[], &[("01.jpg", "image")]);
+        let bad = run_kuaishou_publish(
+            &root,
+            false,
+            false,
+            false,
+            KuaishouSettings {
+                declare: Some("不存在的声明".to_owned()),
+                ..KuaishouSettings::default()
+            },
+        )
+        .unwrap_err();
+        assert!(bad.contains("未知作者声明"), "{bad}");
+        let ok = run_kuaishou_publish(
+            &root,
+            false,
+            false,
+            false,
+            KuaishouSettings {
+                music: Some("轻快".to_owned()),
+                hotspot: Some("读书".to_owned()),
+                declare: Some("个人观点".to_owned()),
+            },
+        )
+        .unwrap();
+        assert_eq!(ok.mode, "preview");
+        assert_eq!(ok.plan.settings.music.as_deref(), Some("轻快"));
+        assert_eq!(ok.plan.settings.hotspot.as_deref(), Some("读书"));
+        assert_eq!(
+            ok.plan.settings.declare.as_deref(),
+            Some("个人观点，仅供参考")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_scripts_use_live_calibrated_selectors() {
+        // 音乐「添加」按钮真机是 `_button_*` 的 DIV，不是 <button>。
+        assert!(MUSIC_ADD_BUTTON_JS.contains("[class*=\"_button\"]"));
+        assert!(MUSIC_ADD_BUTTON_JS.contains("'添加'"));
+        assert!(
+            MUSIC_ADD_BUTTON_JS.contains("a.y - b.y"),
+            "取最上面一条结果"
+        );
+        // 作者声明下拉必须用 ant-select 选项，不能用全局文本盲点。
+        let js = author_option_js("个人观点，仅供参考");
+        assert!(js.contains(".ant-select-item-option-content"));
+        assert!(js.contains("个人观点，仅供参考"));
+        assert!(AUTHOR_SELECT_BOX_JS.contains(".ant-select"));
+        assert!(declaration_applied_js("个人观点，仅供参考").contains(".ant-select-dropdown"));
+        // 热点无结果时页面文案是「未找到相关热点」，下拉靠 Escape 关掉。
+        assert!(HOTSPOT_DROPDOWN_TEXT_JS.contains(".ant-select-dropdown"));
+        assert!(HOTSPOT_DISMISS_JS.contains("Escape"));
+        assert_eq!(HOTSPOT_EMPTY_TEXT, "未找到相关热点");
+        // 音乐生效靠页面可见文案确认，不靠抽屉 DOM 残留。
+        assert!(MUSIC_ADDED_JS.contains("作品已添加音乐"));
+        assert!(MUSIC_ADDED_JS.contains("更换音乐"));
+        // 热点下拉读题、换搜索词全选、自动模式上限 3 次。
+        assert!(HOTSPOT_OPTIONS_JS.contains(".ant-select-item-option"));
+        assert!(HOTSPOT_OPTIONS_JS.contains("getAttribute('label')"));
+        assert!(SELECT_ALL_ACTIVE_JS.contains(".select"));
+        assert_eq!(MUSIC_AUTO, HOTSPOT_AUTO);
+        assert_eq!(HOTSPOT_MAX_ATTEMPTS, 3);
+    }
+
+    #[test]
+    fn auto_mode_normalizes_aliases_and_summarizes() {
+        for raw in ["auto", "AUTO", "根据内容", "自动"] {
+            let s = KuaishouSettings {
+                music: Some(raw.to_owned()),
+                hotspot: Some(raw.to_owned()),
+                declare: None,
+            }
+            .normalized()
+            .unwrap();
+            assert_eq!(s.music.as_deref(), Some(MUSIC_AUTO), "{raw}");
+            assert_eq!(s.hotspot.as_deref(), Some(HOTSPOT_AUTO), "{raw}");
+            let summary = s.summary().unwrap();
+            assert!(
+                summary.contains("音乐「根据内容自动匹配（找不到用热门音乐）」"),
+                "{summary}"
+            );
+            assert!(
+                summary.contains("热点「根据内容自动匹配（最多 3 次）」"),
+                "{summary}"
+            );
+        }
+        let explicit = KuaishouSettings {
+            music: Some("轻快".to_owned()),
+            hotspot: Some("读书".to_owned()),
+            declare: None,
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(explicit.music.as_deref(), Some("轻快"));
+        assert_eq!(explicit.hotspot.as_deref(), Some("读书"));
+    }
+
+    #[test]
+    fn hotspot_candidates_rank_board_matches_then_content_fallbacks() {
+        let hot = vec![
+            "辞职老师拒绝资助自己看世界".to_owned(),
+            "车船税政策迎15年来首次重大调整".to_owned(),
+        ];
+        // 与热榜有 12 字公共子串：按公共子串搜，排第一。
+        let cands = hotspot_candidates(
+            "辞职老师拒绝资助自己看世界",
+            &["辞职老师".to_owned(), "看世界".to_owned()],
+            "",
+            &hot,
+            3,
+        );
+        assert_eq!(cands[0], "辞职老师拒绝资助自己看世界");
+        assert!(cands.len() <= 3);
+        // ASCII 词命中热榜：优先按该词搜。
+        let ascii = hotspot_candidates(
+            "AI 工具实测",
+            &[],
+            "讲 AI 提效",
+            &["AI也有逃不掉的原生家庭".to_owned(), "无关热点".to_owned()],
+            3,
+        );
+        assert_eq!(ascii[0], "AI");
+        // 无热榜（音乐场景）回退到话题，顺序保持且最多 3 个。
+        let fallback = hotspot_candidates(
+            "写号必备的4个工具站",
+            &[
+                "自媒体工具".to_owned(),
+                "效率工具".to_owned(),
+                "写作工具".to_owned(),
+                "第四个".to_owned(),
+            ],
+            "",
+            &[],
+            3,
+        );
+        assert_eq!(fallback, vec!["自媒体工具", "效率工具", "写作工具"]);
+        // 只有 2 字偶然重合（人生 ⊂ 普通人生活）不算命中，阈值是 4 字。
+        let short = hotspot_candidates(
+            "人生感悟",
+            &[],
+            "",
+            &["消费税调整如何影响普通人生活".to_owned()],
+            3,
+        );
+        assert_eq!(short, vec!["人生感悟"]);
+    }
+
+    #[test]
+    fn ascii_tokens_filters_short_numeric_and_stopwords() {
+        assert_eq!(
+            ascii_tokens("The https 2026 x MoonPub A1 工具"),
+            vec!["MoonPub", "A1"]
+        );
+    }
+
+    #[test]
+    fn title_cjk_chunks_splits_long_runs_into_four_char_windows() {
+        assert_eq!(title_cjk_chunks("AI 工具 2026"), vec!["工具"]);
+        assert_eq!(
+            title_cjk_chunks("这是一段超过八个字的标题内容"),
+            vec!["这是一段", "是一段超", "一段超过"]
+        );
+    }
+
+    #[test]
+    fn longest_common_substring_keeps_the_earliest_best_match() {
+        assert_eq!(
+            longest_common_substring("12345abcde", "abcde12345"),
+            "12345"
+        );
+    }
+
+    #[test]
+    fn hotspot_candidates_rank_tag_and_ascii_matches_above_fallbacks() {
+        // 话题「工具」命中热榜（score 8）应排在未命中的「效率」前。
+        let tag_hit = hotspot_candidates(
+            "",
+            &["效率".to_owned(), "工具".to_owned()],
+            "",
+            &["工具推荐".to_owned()],
+            3,
+        );
+        assert_eq!(tag_hit[..2], ["工具", "效率"]);
+        // 话题命中 8 分高于 2 字母 ASCII 命中 7 分；把 +5 改成 *5 会翻成 10 分。
+        let ascii_vs_tag = hotspot_candidates(
+            "AA 工具",
+            &["工具".to_owned()],
+            "",
+            &["AA工具推荐".to_owned()],
+            3,
+        );
+        assert_eq!(ascii_vs_tag[..2], ["工具", "AA"]);
     }
 }

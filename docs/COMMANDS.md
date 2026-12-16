@@ -242,7 +242,7 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
 ### Kuaishou browser fill (stops before publish)
 
 ```
-moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]
+moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <keyword|auto>] [--hotspot <keyword|auto>] [--declare <text>]
                                      Only accepts a kuaishou-package/v1 package whose checks passed
                                      (publish_action=none, passed=true, forbidden_is_hard_gate).
                                      Default: plan only, no browser. --probe: read-only login/layout
@@ -251,7 +251,19 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      (kuaishou-chrome-profile), opens cp.kuaishou.com, switches to
                                      the image-text tab (or uploads the single video), uploads
                                      images/video with retry, fills the description (title + body +
-                                     up to 3 topics) and STOPS before publish. --confirm-publish
+                                     up to 3 topics) and STOPS before publish. Optional post-fill
+                                     settings (each soft-fails with a printed reason): --music
+                                     searches music and adds the first result (`auto` / 根据内容 /
+                                     自动 derives up to 3 keywords from title/topics/body and falls back
+                                     to the first default/popular track when none match); --hotspot
+                                     links the first matching hot topic (prints no match plus the
+                                     current board and leaves it empty when the platform has none;
+                                     `auto` tries up to 3 content-derived keywords, matching the board
+                                     by topic / ASCII token / 4+ char shared substring first, and
+                                     links nothing when all 3 miss); --declare picks the unique
+                                     matching author declaration among 内容为AI生成 /
+                                     演绎情节，仅供娱乐 / 个人观点，仅供参考 / 素材来源于网络
+                                     (e.g. --declare 个人观点). --confirm-publish
                                      (requires --execute) hard-gates draft labels, clicks publish,
                                      waits up to five minutes for SMS/device verification (never
                                      solves it), confirms the AntD confirmation modal and checks the
@@ -259,8 +271,12 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      without platform-side proof. Cover, collection and scheduled
                                      time are NOT changed automatically. Selectors come from
                                      third-party open-source implementations
-                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are not
-                                     yet calibrated against a real account here — run --probe first.
+                                     (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus
+                                     2026-12-16 real-account calibration of the image-text flow
+                                     (upload, description, publish click, video-manager check;
+                                     the new UI jumps straight to the manager page, so no blind
+                                     confirm click); the video flow is not yet calibrated — run
+                                     --probe first.
 ```
 
 Behavior notes:
@@ -474,8 +490,8 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
-                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
 moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
                                       Build four offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
 moonpub export <article.md> [--target zola]
@@ -605,7 +621,10 @@ Behavior notes:
   `moonpub mark-published <article.md> --platform <id> --url <url>`. Douyin and Kuaishou fill
   the form and stop before publish by default; add `--douyin-confirm-publish` /
   `--kuaishou-confirm-publish` (together with `--execute`) to let publish-all click publish
-  under each platform's own receipt gate. `--json` emits `publish-all/v1`.
+  under each platform's own receipt gate. `--json` emits `publish-all/v1`. `--explain`
+  prints the per-platform plan (action, stable rule code, reason) and exits without executing
+  anything, even when `--execute` is also present (`publish-plan/v1` with `--json`); normal
+  runs consume the same plan step, so explain cannot diverge from what would execute.
 - `package-all <article.md> --out <dir>` builds the four offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`) under `<dir>` from one article's `<slug>.cards`
   directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`

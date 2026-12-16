@@ -318,14 +318,15 @@ moonpub publish-all article.md --platforms xhs,douyin,wechat-channels \
 
 ```bash
 moonpub publish-status article.md            # 只读矩阵：每平台 published / package_ready / not_published
-moonpub publish-all article.md               # 默认只出计划（跳过已发布与待人工核实）
+moonpub publish-all article.md --explain     # 只打印计划：逐平台动作 + 稳定规则码 + 原因（publish-plan/v1），零副作用
+moonpub publish-all article.md               # 默认只出计划（跳过已发布与待人工 核实）
 moonpub publish-all article.md --execute     # 按计划真跑；已发布的平台直接拦下
 ```
 
-- `publish-all --execute` 里抖音和快手默认只填表停在发布前；分别加 `--douyin-confirm-publish` / `--kuaishou-confirm-publish` 才会在同一条命令里点发布（快手选择器来自第三方开源实现，首次先 `kuaishou-publish --probe`）。
+- `publish-all --execute` 里抖音和快手默认 只填表停在发布前；分别加 `--douyin-confirm-publish` / `--kuaishou-confirm-publish` 才会在同一条命令里点发布（快手图文链路已于 2026-12-16 真机校准；视频链路选择器仍来自第三方开源实现，首次先 `kuaishou-publish --probe`）。
 - 已发布（`Execution::Published`）的平台再跑对应命令会被拦下，提示里带台账路径；确需重发设 `MOONPUB_PUBLISH_IGNORE_LEDGER=1`。
 - 公众号发表后、B 站提交核实后，用 `moonpub mark-published article.md --platform wechat --url <链接>` 补记（其它平台只写台账，不搬目录）。
-- 台账文件在 `<articles>/.moonpub/publish-ledger.json`，`publish-status --json` 输出 `publish-status/v1`，`publish-all --json` 输出 `publish-all/v1`。
+- 台账文件在 `<articles>/.moonpub/publish-ledger.json`，`publish-status --json` 输出 `publish-status/v1`，`publish-all --json` 输出 `publish-all/v1`，`publish-all --explain --json` 输出 `publish-plan/v1`。
 
 > 前提：文章路径按 **Articles 根目录**解析（`resolve_config` 从当前目录向上找 `moonpub.toml`）。
 > 在仓库的其他目录里跑，就把根目录显式指出来：`moonpub --articles . cards article.md --png`，

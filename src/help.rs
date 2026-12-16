@@ -428,14 +428,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "kuaishou-publish",
         group: Group::Publish,
-        usage: "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
+        usage: "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]",
         summary: "Fill a Kuaishou package into the creator form; --confirm-publish posts for real (account risk is yours)",
         notes: &[
             "Only accepts a kuaishou-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
             "Default is PLAN ONLY: no browser, no network. --execute really switches to the image-text tab (or uploads the single video), uploads assets and fills the description (title + body + up to 3 topics) via CDP; it stops before publish unless --confirm-publish is given.",
             "--probe is a read-only DOM/login diagnostic: opens the page, reports login state and layout self-check, fills nothing and clicks nothing. Screenshots land in <package>/publish-log/.",
             "--confirm-publish is the explicit public action: it hard-gates on draft labels, clicks the publish button, waits up to five minutes for SMS/device verification (never solves it), confirms the AntD confirm modal, then checks the video-manager page by title.",
-            "Selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) and are NOT yet calibrated against a real Kuaishou account in this repo; layout_selfcheck reports layout-changed by naming missing controls instead of blind-clicking. Run --probe first on a live account.",
+            "Optional post-fill settings (each soft-fails with a printed reason, never blocking the fill): --music <keyword|auto> opens the music drawer, searches the keyword and adds the first result — `auto` (or the Chinese content/auto aliases) derives up to 3 keywords from article content and falls back to the first default/popular track when none match; --hotspot <keyword|auto> searches the hot-topic box and links the first match — `auto` tries up to 3 content-derived keywords (matching the platform's current hot board by topic, ASCII token or 4+ char shared substring first), prints the board and leaves it empty when all 3 miss; --declare <text> picks the unique matching author declaration among the four platform options (AI-generated content, dramatic re-enactment, personal opinion, sourced material) by case-insensitive substring. All three were calibrated on a real account 2026-12-16.",
+            "Selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus the 2026-12-16 real-account calibration of the image-text flow; the video flow is not yet calibrated on a real account. layout_selfcheck reports layout-changed by naming missing controls instead of blind-clicking. Run --probe first on a live account.",
             "Cover, collection and scheduled-time settings are NOT changed automatically. The package gate rejects a placeholder title/body and a description over the third-party 1000-character limit before any browser work.",
             "The receipt NEVER claims Published: a button click or URL change is not platform proof. A title seen in the video manager is recorded as on-site detail only; verify in the creator centre yourself.",
             "Independent headed profile under ~/.config/moonpub/kuaishou-chrome-profile: scan-login once when prompted, never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
@@ -668,7 +669,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-all",
         group: Group::Publish,
-        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
+        usage: "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>] [--bili-text <text>] [--youtube-video <file>]",
         summary: "Unified cross-platform publish: skip what is already published, publish the rest",
         notes: &[
             "Default is PLAN ONLY: every platform reports skipped reasons (already published, package ready, manual upload, missing input, dry run) without opening a browser or sending a request.",
@@ -677,6 +678,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "kuaishou uses --kuaishou-package and fills the creator form via kuaishou-publish, stopping before the final publish click by default; add --kuaishou-confirm-publish to click publish under its own receipt gate (either way it stays PackageReady until mark-published); missing input is reported as missing_input.",
             "Per-platform inputs: --xhs-package, --channels-package, --douyin-package, --kuaishou-package, --bili-video or --bili-image with --bili-text (plus --bili-title/--bili-desc/--bili-tag/--bili-tid/--bili-cover), --youtube-video (plus --youtube-title/--youtube-desc/--youtube-privacy). Missing inputs are reported as skipped, never guessed.",
             "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
+            "--explain prints the per-platform plan (action, stable rule code, reason) and exits without executing anything, even when --execute is also present; --json returns a publish-plan/v1 payload. The plan step is shared with normal runs so explain can never diverge from what would execute.",
         ],
     },
     CommandSpec {

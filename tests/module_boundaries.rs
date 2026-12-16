@@ -207,6 +207,40 @@ const RULES: &[Rule] = &[
         ],
         why: "统一台账是跨平台记账层：只认识 receipt 的三档终态与自己的文件，不许看见平台实现或命令层，否则已发布判据会跟着单个平台漂",
     },
+    // 发布计划层（2026-12-16）：计划/执行分离的纯决策模块。它只读调用方传入的台账快照与
+    // PublishAllArgs，一旦认识平台实现、浏览器、文件或网络，`--explain` 就不再是零副作用。
+    Rule {
+        module: "publish_plan",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_syndicate",
+            "app_support",
+            "bili",
+            "cards",
+            "cdp",
+            "channels_publish",
+            "cover",
+            "douyin_publish",
+            "http_client",
+            "kuaishou_publish",
+            "markdown",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "wechat",
+            "xhs",
+            "youtube",
+        ],
+        why: "发布计划是纯决策层：只读调用方传入的台账快照、台账路径与 PublishAllArgs，不许自己碰平台实现、浏览器、网络或文件系统，否则 --explain 不再是零副作用且规则判据会随平台漂",
+    },
     Rule {
         module: "bili",
         forbidden: &[
@@ -545,6 +579,8 @@ fn the_scanner_actually_sees_dependencies() {
         "youtube->http_client",
         "youtube->receipt",
         "xhs_package->image_frame",
+        "publish_plan->publish_ledger",
+        "publish_plan->cli",
     ] {
         assert!(
             edges.contains_key(known),
