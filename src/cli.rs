@@ -1358,24 +1358,7 @@ fn parse_command(
                 temporary_profile,
             }
         }
-        "publish" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "publish <article.md>", &["--target"])?;
-            let mut target = None;
-            let mut auto_render = false;
-            let mut temporary_profile = false;
-            Tokens::from_tokens(&tokens)
-                .text("--target", &mut target)
-                .flag("--render", &mut auto_render)
-                .flag("--temporary-profile", &mut temporary_profile)
-                .run()?;
-            Command::Publish {
-                article,
-                target: target.ok_or(AppError::MissingValue("--target"))?,
-                auto_render,
-                temporary_profile,
-            }
-        }
+        "publish" => parse_publish(rest)?,
         "wechat-image" => {
             let args = parse_wechat_image_args(rest)?;
             Command::WechatImage {
@@ -1836,6 +1819,27 @@ fn parse_render(rest: &[String]) -> Result<Command, AppError> {
         author,
         thumb_media_id,
         humanize,
+    })
+}
+
+/// `publish`：按 `--target` 发布文章；`--render` / `--temporary-profile` 开关，
+/// 缺 `--target` 时报错。其余参数交给 `path_and_flags_with_values` 报错。
+fn parse_publish(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) =
+        path_and_flags_with_values(rest, "publish <article.md>", &["--target"])?;
+    let mut target = None;
+    let mut auto_render = false;
+    let mut temporary_profile = false;
+    Tokens::from_tokens(&tokens)
+        .text("--target", &mut target)
+        .flag("--render", &mut auto_render)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    Ok(Command::Publish {
+        article,
+        target: target.ok_or(AppError::MissingValue("--target"))?,
+        auto_render,
+        temporary_profile,
     })
 }
 
