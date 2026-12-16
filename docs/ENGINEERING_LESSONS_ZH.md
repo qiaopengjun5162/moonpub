@@ -3544,6 +3544,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **边界：** 本门禁只证明「每条 `exclude_re` 至少还能匹配到一个变异体」，不证明那条排除的理由仍然成立（坐标还在、前提已被改掉的形状它抓不到，那仍靠条目自带的失效条件与 `excluded_equivalent_mutants_keep_their_premises` 类测试）；也不覆盖 `exclude_globs`。它进的是「真实跑之前的预检」与 `mutants-selftest`（秒级），而不是变异轮本身。
 
+## 2026-12-16 OAuth `state` 用 `SystemTime` 纳秒撞上同一时钟 tick：`state_is_not_repeatable` 偶发失败，防重放语义也一起变弱
+
+**现象：** 全量 `cargo nextest run --all-features` 在 `--lib` 变异基线里偶发红在 `youtube::auth::tests::state_is_not_repeatable`，`assert_ne!(new_state(), new_state())` 左右都是同一条 `pid-nanos` 字符串；单独跑、重跑全量往往又是绿的。
+
+**根因：** `src/youtube/auth.rs::new_state()` 只用 `std::process::id()` + `SystemTime::now().duration_since(UNIX_EPOCH).as_nanos()`。macOS 的 `SystemTime` 时钟粒度不够细，同一 tick 内连续调用可以拿到相同纳秒，于是同一进程里两次生成的 `state` 完全相同。这不只是测试 flake：`state` 的作用是「这次回调对应这次授权」，重复就意味着上一轮残留标签页回敲的旧 `code` 可能被当成本轮回调接受。
+
+**修复：** `new_state()` 增加 `static COUNTER: AtomicU64`，用 `fetch_add(1, Ordering::Relaxed)` 取进程内序号，返回 `{pid:x}-{nanos:x}-{seq:x}` 三段格式；仍不引入密码学随机（真正的凭据交换还要 `client_secret`），时间戳 + pid 主键不变，计数器只兜同一 tick 内重复。`unique_path` 测试 helper 只把它当目录后缀，不受三段格式影响。
+
+**防复发：** ① 「时间戳够唯一」只在时钟粒度和调用间隔都确定时才成立，进程内去重标识（含临时路径后缀）要配一个原子计数或 `tempfile` 之类真唯一源；② 凡是断言「两次调用结果不同」的测试，只调两次只覆盖调用间隔大于时钟粒度的那条路径，应改成一次批量生成 N 个后断言集合大小等于 N（本轮 `state_is_not_repeatable` 补 256 次 `HashSet` 唯一性）。
+
+**证据：** `src/youtube/auth.rs`；`env -u WECHAT_APPID -u WECHAT_SECRET cargo nextest run --all-features --lib -E 'test(youtube::auth)'` 27 passed（含 `state_is_not_repeatable`）；全量 `cargo nextest run --all-features` 2481 passed / 2 skipped；`cargo fmt --all -- --check` 通过、严格 clippy 无 warning、`./scripts/check-clean.sh` 2126 个生产函数 / 40 笔债、`./scripts/check-invariants.sh` 74 条、`./scripts/check-gates.sh` 11 道一致、`./scripts/lint-docs.sh --changed` 0 issues。边界：state 仍非密码学随机，只保证进程内唯一；未做真实 Google OAuth 回调验证。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
