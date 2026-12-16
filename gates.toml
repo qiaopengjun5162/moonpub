@@ -10,6 +10,11 @@
 # check-gates.sh 自身不在 check 链里：它是 check 的审计者，若挂进去就得给自己登记
 # 「怎么证明会红」，陷入无限递归。它单独跑并进 CI（见 .github/workflows/build.yml）。
 # 这样「谁来对账审计者」由它的 --selftest 回答，不进这张表。
+# 但「不进表」不等于「没人看」：审计者自己在 CI 里的两条调用点（带 --selftest 与不带）
+# 由 tests/gates_selftest_contract.rs 的 the_auditor_itself_is_wired_in_ci /
+# the_auditor_also_runs_the_real_reconciliation_in_ci 在 nextest 侧对账（登记于
+# invariants.toml id=76）。那边的判据是本仓 mentions_selftest 的**副本而不是复用**：
+# 让被审计者出具自己的清白证明，两个洞会被绑成一个。
 #
 # coverage 取值：
 #   selftest  脚本自带 --selftest，可当场合成坏样本证明会红（需 script 字段指向该脚本）。

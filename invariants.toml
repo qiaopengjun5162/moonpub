@@ -877,3 +877,15 @@ id = 75
 kind = "auto"
 title = "publish-all 的计划与执行分层，--explain 输出同一份计划的规则码且零副作用"
 why = "该红线是 2026-12-16 借鉴 Sail 演讲（RustChinaConf 2026，lakehq/sail，Apache-2.0）的「计划与执行分离、计划可解释」时落的移植，逐条原文见 ARCHITECTURE_BOUNDARIES「统一发布台账（publish-ledger）」节。此前 `publish-all` 在 `run_publish_all` 循环里现场判定每个平台跳过还是执行，跳过原因只有自由文本、机器无法稳定判别，也没有零副作用查看计划的办法。修法：把台账/缺输入/就绪的优先级判定搬进纯函数 `src/publish_plan.rs::plan_publish_all`（只读传入的台账快照、台账路径与 `PublishAllArgs`，模块边界由 `tests/module_boundaries.rs` 的 `publish_plan` 规则守着）；`PlanEntry` 带稳定规则码 `already_published` / `already_package_ready` / `missing_input` / `inputs_ready`；`--explain` 直接 return 渲染结果（`--json` 为 `publish-plan/v1`，文本含计数行与规则码），即使同时带 `--execute` 也不调任何平台实现、不改台账；普通运行遍历同一份 plan。守卫 `publish_all_explain_json_reports_rules_and_never_executes` 以 `explain=true` 且 `execute=true`、xhs 包路径指向不存在目录、并比对台账文件前后文本不变，断言 schema/字段/action/rule/reason，证明零副作用与规则码输出。**边界**：该守卫与 also 只证明计划规则与 explain 渲染正确，不证明 `execute_platform` 各平台实现正确（那靠各平台既有测试）；未在真实账号环境重跑 `publish-all --execute`。"
+
+[[invariant]]
+also = [
+  "tests/gates_selftest_contract.rs::the_call_site_rule_is_not_vacuously_true",
+  "tests/gates_selftest_contract.rs::the_auditor_also_runs_the_real_reconciliation_in_ci",
+]
+gate = "test"
+guard = "tests/gates_selftest_contract.rs::the_auditor_itself_is_wired_in_ci"
+id = 76
+kind = "auto"
+title = "审计者自己的 CI 调用点必须有人对账，且判据是不复用的独立副本"
+why = "2026-12-16 那轮把 clean / invariants / ci-actions 三道的 `--selftest` 接进 runner，并让 `check-gates` 开始对账调用点；但它自己那条是当时的已知残留：`check-gates.sh` 故意不在 `gates.toml` 里（挂进表就得给自己登记「怎么证明会红」，无限递归），边界原话是「把它从 CI 删掉目前只有人工评审会发现」。本轮闭合的出路不是让审计者审自己，而是把同一条判据搬到**另一个执行者**手里：`tests/gates_selftest_contract.rs` 新增 `real_workflows()` 读真仓库的 `.github/workflows/*.yml|yaml`，两条断言分别钉住「有一行非注释同时调用 `scripts/check-gates.sh` 与 selftest」与「还有一行调用它但不带 selftest」（只剩自测、真实对账没人跑，正是上一轮修的那个形状）。判据 `calls_selftest` / `calls_without_selftest` 是 `src/bin/check-gates.rs::mentions_selftest` 的**副本而不是复用**：被审计者出具自己的清白证明，等于把两个洞绑成一个，那个函数退化时「别人有没有被跑」和「审计者有没有被跑」会一起静默变绿。副本不是恒真由 `the_call_site_rule_is_not_vacuously_true` 守着（整行注释、只调用不带标志、token 出现在别的脚本行上，三种坏形状必须判否；`--selftest` 与裸子命令两种写法必须判是）。可证伪性由 7 条注入逐条给出（删 `--selftest` 行、删量仓库行、把那行改成注释、两个判据分别恒真/恒假、注释过滤失效），harness 是单文件 Rust，跑完按字节还原 `build.yml` 与测试文件并复核一致。**边界**：这三条只证明 CI 文本里存在那两行，不证明那两次调用真的执行过（执行证据是 CI 日志与 `the_real_repository_passes_its_own_gate`）；它守的是 `build.yml` 的现状，将来若把 `check-gates.sh` 挪进 `just check` 链，`gates.toml` 侧必须同步登记，否则两处判据分叉；`mentions_selftest` 的 token 化匹配留有一个已知宽容面——脚本名本身含 `selftest`（如 `check-selftest.sh`）时，不带标志的调用也会被算成调用点，仓库目前没有这种名字的 gate。"
