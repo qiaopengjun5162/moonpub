@@ -86,4 +86,4 @@ why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒�
 coverage = "selftest"
 name = "mutants-selftest"
 script = "scripts/mutants.sh"
-why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。场景数与预期退出码由脚本自己打印，不在这写死"
+why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。同一入口还喂 audit_verdict_from 与 exclude_re 解析器：零命中未声明、标了在途却开始命中、命中数非数字、counts 整表为空、行残缺、只认一种引号会少算条目，各自变红；全命中与合法在途不许误报。场景数与预期退出码由脚本自己打印，不在这写死"

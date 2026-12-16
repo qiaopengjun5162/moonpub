@@ -309,6 +309,10 @@ exclude_re = [
   #
   # 失效方向是安全的：改上面的代码会让 674 漂移，exclude 静默失配 → 该变异体重新变回
   # 存活 → 下一次 scoped 跑红，而不是变绿。如果以后把这条提示变成产物里的字段，必须删掉本条。
+  # @mutants-pending 本条钉的代码不在本树：`body_ok` 在 origin/main 上不存在
+  # （`git log -S body_ok origin/main -- src/xhs_package.rs` 空），它还在未合并的 `94de9f9`
+  # 那棵树里。这不是坐标漂移，所以不许平移坐标交差；那条分支落地后本条会开始命中，
+  # `--audit-exclusions` 会反过来要求删掉这行标记。取证与口径见 docs/TEST_COVERAGE_ZH.md。
   'xhs_package\.rs:674:12: delete ! in build_package',
 
   # 2026-12-14：`src/ai.rs` 的 `send_ai_request` 是 AI 通道里唯一真发 HTTP 请求的那一段，

@@ -26,8 +26,13 @@
 #   ./scripts/mutants.sh --max-mutants 20    # 超过 20 个就按周号自动分片
 #   ./scripts/mutants.sh --install           # 版本不符时先装（CI 用）
 #   ./scripts/mutants.sh --selftest          # 只验证判读逻辑本身会红（不跑 cargo-mutants）
+#   ./scripts/mutants.sh --audit-exclusions  # 只审计 .cargo/mutants.toml 的 exclude_re 还有没有命中
 #
-# 退出码：0 全被抓住 / 1 有存活（要看） / 2 用法错 / 3 工具版本不符 /
+# 真实跑之前会自动先做一次 --audit-exclusions（37 轮 `--list`，不编译）：一条 exclude_re 谁都没匹配上时
+# cargo-mutants 一个字都不说，那 8 个本该被排掉的变异体只是静默回到「待跑」，要等小时级
+# 跑完才看得见。理由与实测经过见 docs/TEST_COVERAGE_ZH.md「钉死坐标在这份表里已经漂过五次」。
+#
+# 退出码：0 全被抓住 / 1 有存活（要看），或排除表里有死条目 / 2 用法错 / 3 工具版本不符 /
 #         4 没有可测的改动 / 5 工具自身失败 / 6 跑不完整（结论数 < 计划数）
 # --selftest 复用同一套码：任一合成场景没按预期变红（或在该绿的时候红了）就返回 1。
 set -euo pipefail
@@ -42,6 +47,7 @@ MODULE=""
 INSTALL=0
 LIST_ONLY=0
 SELFTEST=0
+AUDIT_ONLY=0
 TEST_SCOPE="full"
 SHARD=""
 MAX_MUTANTS=0
@@ -56,6 +62,7 @@ while [ $# -gt 0 ]; do
     --module) MODULE="${2:?--module 需要参数}"; MODULE="${MODULE#src/}"; MODULE="${MODULE%.rs}"; shift ;;
     --list) LIST_ONLY=1 ;;
     --selftest) SELFTEST=1 ;;
+    --audit-exclusions) AUDIT_ONLY=1 ;;
     --lib) TEST_SCOPE="lib" ;;
     --shard) SHARD="${2:?--shard 需要 K/N}"; shift ;;
     --max-mutants) MAX_MUTANTS="${2:?--max-mutants 需要数字}"; shift ;;
@@ -197,11 +204,187 @@ verdict_from() {
   return 0
 }
 
+# --- exclude_re 审计 --------------------------------------------------------
+# cargo-mutants 对「谁都没匹配上」的 exclude_re 不给任一个警告。钉死 `文件:行:列` 的那些
+# 尤其危险：上方代码加一行，坐标就静静失配，排除不再生效而表看起来还是完整的。
+# 本函数把「每条至少命中 1」变成可机检的门禁。
+
+# 声明「这条排除指向的代码还没进本树」（与坐标漂移不同）：在该条目上方的注释里
+# 写 `@mutants-pending`。审计会把它从红降为提示；一旦它开始命中，反过来要求删掉
+# 这个标记——两个方向都会红，所以这张豁免名单不会变胖后无人管。
+EXRE_PENDING_MARKER='@mutants-pending'
+
+# counts 文件的分隔符只能是非空白字符。用制表符时踩过一次：tab 属于 IFS 空白，
+# `IFS=$'\t' read` 会把**前导空字段折叠掉**——`"\t0\tx.rs:1:1: a"` 读出来是
+# hits=0 / pending=x.rs:1:1: a / re=空，那一行既不算非数字也不算条目，直接被跳过，
+# 于是「探测自己挂了、hits 是空」这种坏形态被判成「0 条，每一条都在匹配」并返回 0。
+# 这是本门禁最坏的一种错：表没数到东西，却给出全绿。分隔符换成 0x1f（unit separator），
+# 空字段才活得下来，那条场景也确实红了。
+AUDIT_SEP=$'\x1f'
+
+# 把 .cargo/mutants.toml 的 exclude_re 解成 `<pending><SEP><regex>` 每行一条。
+# 必须同时覆盖单引号与双引号两种 TOML 字串：本仓当前 36 条里有 14 条是双引号，
+# 只 `grep "^  '"` 的探测会直接少算这 14 条，并给出一张「全绿」但根本没数完的表。
+# 场景「解析两种引号」就是钉这一条的。
+_parse_exclude_re() {
+  awk -v marker="$EXRE_PENDING_MARKER" -v sep="$AUDIT_SEP" '
+    /^exclude_re = \[/ { inarr = 1; pending = 0; next }
+    !inarr { next }
+    /^\]/ { inarr = 0; next }
+    /^[[:space:]]*#/ {
+      if (index($0, marker) > 0) pending = 1
+      next
+    }
+    /^[[:space:]]*"/ {
+      s = $0; sub(/^[[:space:]]*"/, "", s); sub(/"[[:space:]]*,?[[:space:]]*$/, "", s)
+      print pending sep s; pending = 0; next
+    }
+    /^[[:space:]]*'"'"'/ {
+      s = $0; sub(/^[[:space:]]*'"'"'/, "", s); sub(/'"'"'[[:space:]]*,?[[:space:]]*$/, "", s)
+      print pending sep s; pending = 0; next
+    }
+  ' "$1"
+}
+
+# 输入：`<hits><SEP><pending><SEP><regex>` 的探测结果文件、基线变异体数。
+# 输出：人读的结论 + 返回码 0 / 1 / 5（与文件头一致）。
+# 与 verdict_from 一样抽成纯函数：不抽的话「零命中会不会红」只是一个只能靠读代码
+# 断言的事实，合成场景喂不进去。
+audit_verdict_from() {
+  local counts="$1" baseline="${2:-0}"
+  local total=0 dead=0 stale=0 alive=0 inflight=0 hits pending re rc=0
+
+  # 基线为 0 不是「全部失效」，是工具本身没跑出东西。两者必须分开：前者该红得
+  # 像是工具故障（exit 5），否则一次 `cargo` 报错会被读成「排除表全坏了」。
+  case "$baseline" in
+    '' | *[!0-9]*) echo "基线计数不是数字（\`${baseline:-空}\`）——探测命令自己失败了，不能拿它下结论。" >&2; return 5 ;;
+  esac
+  if [ "$baseline" -le 0 ]; then
+    echo "基线变异体数为 0：\`cargo mutants --list\` 什么都没列出来。" >&2
+    echo "这不等于「所有排除都失效」，而是工具或构建本身坏了；空集不是通过。" >&2
+    return 5
+  fi
+
+  while IFS="$AUDIT_SEP" read -r hits pending re; do
+    # 残缺行不许静默跳过：静默跳过的结果是「表看起来审完了」而实际少审了几条，
+    # 与上面那个折叠空字段是同一类假绿。
+    if [ -z "$re" ]; then
+      echo "counts 有一行残缺（hits=[${hits}] pending=[${pending}] re=[${re}]）——分隔符或探测输出坏了。" >&2
+      rc=5
+      continue
+    fi
+    case "$hits" in
+      '' | *[!0-9]*)
+        echo "条目 「${re}」 的命中数不是数字（\`${hits:-空}\`）——那一次探测没跑成。" >&2
+        rc=5
+        continue
+        ;;
+    esac
+    total=$((total + 1))
+    if [ "$hits" -eq 0 ] && [ "$pending" -eq 1 ]; then
+      inflight=$((inflight + 1))
+      echo "  在途  hits=0  ${re}（已标 ${EXRE_PENDING_MARKER}）"
+    elif [ "$hits" -eq 0 ]; then
+      dead=$((dead + 1))
+      echo "  死条目  hits=0  ${re}"
+    elif [ "$pending" -eq 1 ]; then
+      stale=$((stale + 1))
+      echo "  过期声明  hits=${hits}  ${re}（代码已在本树，${EXRE_PENDING_MARKER} 该删了）"
+    else
+      alive=$((alive + 1))
+    fi
+  done <"$counts"
+
+  if [ "$rc" -ne 0 ]; then
+    return 5
+  fi
+
+  # 空表不是「全部通过」。`_audit_probe_to` 已经挡过「解析出 0 条」，那是防止上游漏；
+  # 这一道挡的是 counts 本身：上游给了条目、下游一条没收到（分隔符不匹配、写文件失败、
+  # 全部行残缺），同样是假绿。两道管的是不同的失效点，不能只留一道。
+  if [ "$total" -eq 0 ]; then
+    echo "审计一条都没数到（counts 为空或全部残缺），不是「所有排除都命中」。" >&2
+    return 5
+  fi
+
+  echo "exclude_re 审计：${total} 条（基线 ${baseline} 个变异体）——命中 ${alive} / 死条目 ${dead} / 在途 ${inflight} / 过期声明 ${stale}"
+
+  if [ "$dead" -gt 0 ] || [ "$stale" -gt 0 ]; then
+    echo
+    echo "死条目 = 坐标漂了，排除静静失效：按 \`cargo mutants --list --no-config --file src/<f>.rs\` 的真实"
+    echo "输出重钉。过期声明 = 代码已经落地但还挂着 ${EXRE_PENDING_MARKER}：删掉那个标记。"
+    echo "两者都不许用「删了这条排除」交差——那等于把别人写下的理由一起删掉。"
+    return 1
+  fi
+
+  echo "每一条都还在匹配东西。"
+  return 0
+}
+
+# 真实探测：须 cargo-mutants 已安装。基线用 --no-config，是为了只问「这条正则能不能
+# 在源码上匹配到东西」：带着配置探测时，两条重叠的正则会让后一条看起来 0 命中（前一条
+# 已经把变异体排掉了），把「重叠」误报成「失效」。
+# 拆成「外层负责清理 + 内层负责探测」而不是在外层挂 `trap RETURN`：RETURN 在函数里的
+# 继承语义不直观，而本脚本开了 `set -e`，任何一条早退都会跳过手写清理。
+AUDIT_TMP=""
+
+# 入口：建临时目录后跑探测，失败也要删干净。只能在 cargo-mutants 版本检查之后调。
+audit_main_init() {
+  local rc=0
+  AUDIT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/moonpub-exre-audit.XXXXXX")"
+  _audit_probe_to "$AUDIT_TMP/counts.tsv" || rc=$?
+  rm -rf "$AUDIT_TMP" 2>/dev/null || true
+  AUDIT_TMP=""
+  return "$rc"
+}
+
+_audit_probe_to() {
+  local counts="$1" entries="$AUDIT_TMP/entries.tsv" baselist="$AUDIT_TMP/base.txt"
+  local base total n=0 hits pending re
+  if [ ! -f .cargo/mutants.toml ]; then
+    echo "找不到 .cargo/mutants.toml（本脚本必须在仓库根目录跑）" >&2
+    return 5
+  fi
+  _parse_exclude_re .cargo/mutants.toml >"$entries"
+  total="$(wc -l <"$entries" | tr -d ' ')"
+  if [ "$total" -eq 0 ]; then
+    echo "从 .cargo/mutants.toml 解析出 0 条 exclude_re。" >&2
+    echo "要么表真是空的，要么解析器跟不上文件格式（两种引号都要覆盖）——后者是假绿。" >&2
+    return 5
+  fi
+  # 先拿工具自己的退出码，再数行：`cmd | grep -c` 的退出码是 grep 的，一条失败命令
+  # 会留下 0 行并被当成「命中 0」——空集不是结论（同文件头部那条 CARGO_TARGET_DIR 事故）。
+  # 而 `base="$(... | grep -c ...)"` 在计数为 0 时会让赋值语句自己返回 1，配 `set -e` 直接终止。
+  if ! cargo mutants --list --no-config >"$baselist" 2>"$AUDIT_TMP/base.err"; then
+    echo "基线 \`cargo mutants --list --no-config\` 自己失败了（退出码非 0）：" >&2
+    sed 's/^/  | /' "$AUDIT_TMP/base.err" >&2
+    return 5
+  fi
+  base="$(grep -c '^src/' "$baselist" || true)"
+  : >"$counts"
+  while IFS="$AUDIT_SEP" read -r pending re; do
+    n=$((n + 1))
+    if ! cargo mutants --list --no-config -E "$re" >"$AUDIT_TMP/l.txt" 2>"$AUDIT_TMP/e.txt"; then
+      echo "第 ${n}/${total} 条探测失败（正则本身可能不合法）：${re}" >&2
+      sed 's/^/  | /' "$AUDIT_TMP/e.txt" >&2
+      return 5
+    fi
+    hits=$((base - $(grep -c '^src/' "$AUDIT_TMP/l.txt" || true)))
+    printf "%s${AUDIT_SEP}%s${AUDIT_SEP}%s\n" "$hits" "$pending" "$re" >>"$counts"
+    printf '.'
+  done <"$entries"
+  echo
+  audit_verdict_from "$counts" "$base"
+}
+
 # --- --selftest -------------------------------------------------------------
 # 每个场景只压一条分支，其余保持正确，这样「哪个场景红」直接指出是哪条核对被改坏。
 # 判据是红的**分布**，不是红本身：全红和全不红同样说明自测没在测东西。
 ST_TMP=""
 ST_FAILS=0
+# 场景数只能由跑出来的数量得到，不能写进总结那句里：本文件曾经写死「9 个场景」，
+# 加一个场景就要记得改文案，忘改就变成一份会说谎的自测报告。
+ST_CASES=0
 
 _st_cleanup() {
   if [ -n "$ST_TMP" ] && [ -d "$ST_TMP" ]; then
@@ -256,11 +439,68 @@ _st_case() {
   fi
   got=0
   (verdict_from "$d" "$listed" "$status" >"$d/selftest.out" 2>&1) || got=$?
+  ST_CASES=$((ST_CASES + 1))
   if [ "$got" -eq "$want" ]; then
     echo "  ok    $name → $got"
   else
     echo "  FAIL  ${name}：期望 ${want}，实得 ${got}"
     sed 's/^/        | /' "$d/selftest.out"
+    ST_FAILS=$((ST_FAILS + 1))
+  fi
+}
+
+# exclude_re 审计的判读场景。参数：名称 期望码 基线计数 ，之后是若干条 `hits|pending|regex`。
+# 只喂 audit_verdict_from，不碰 cargo-mutants：自测要能在没装工具的机器上跑（CI 的 test job 就是）。
+# 写文件时必须用真分隔符 AUDIT_SEP，不能图便宜用 tab：上面那个折叠空字段的洞，
+# 如果自测也用 tab 造样本，就只会证明「读写两边约定一致」而证不了约定本身是对的。
+_at_case() {
+  local name="$1" want="$2" baseline="$3"
+  shift 3
+  local d="$ST_TMP/$name" got line h p r
+  mkdir -p "$d"
+  : >"$d/counts.tsv"
+  for line in "$@"; do
+    IFS='|' read -r h p r <<<"$line"
+    printf "%s${AUDIT_SEP}%s${AUDIT_SEP}%s\n" "$h" "$p" "$r" >>"$d/counts.tsv"
+  done
+  got=0
+  (audit_verdict_from "$d/counts.tsv" "$baseline" >"$d/selftest.out" 2>&1) || got=$?
+  ST_CASES=$((ST_CASES + 1))
+  if [ "$got" -eq "$want" ]; then
+    echo "  ok    $name → $got"
+  else
+    echo "  FAIL  ${name}：期望 ${want}，实得 ${got}"
+    sed 's/^/        | /' "$d/selftest.out"
+    ST_FAILS=$((ST_FAILS + 1))
+  fi
+}
+
+# 解析器场景：喂一份合成的 exclude_re，比对 _parse_exclude_re 的输出（分隔符换成 `|`）。
+# 这里验证的不是判读，是「表有没有被数完」：只认一种引号的解析器会少算那批双引号条目，
+# 然后给出一张全绿但不完整的表——那种错在真实跑上看不出来，只能在这里抓。
+_at_parse_case() {
+  local name="$1" want="$2"
+  local d="$ST_TMP/$name" got
+  mkdir -p "$d"
+  cat >"$d/mutants.toml" <<'STEOF'
+exclude_globs = ["src/property_tests.rs"]
+exclude_re = [
+  # 双引号一条
+  "a.rs:1:1: replace [+] with [-] in f",
+  # 单引号一条，上方声明了在途
+  # @mutants-pending 那条代码还没进本树
+  'b\.rs:2:2: delete ! in g',
+]
+minimum_test_timeout = 120.0
+STEOF
+  got="$(_parse_exclude_re "$d/mutants.toml" | tr "$AUDIT_SEP" '|')"
+  ST_CASES=$((ST_CASES + 1))
+  if [ "$got" = "$want" ]; then
+    echo "  ok    $name"
+  else
+    echo "  FAIL  ${name}：解析结果不符预期"
+    echo "        期望 | ${want}"
+    echo "        实得 | ${got}"
     ST_FAILS=$((ST_FAILS + 1))
   fi
 }
@@ -287,17 +527,40 @@ selftest_main() {
   # 计划清单存在但是空数组 → 计数为 0，仍须退回 --list，不能把计划当成 0。
   _st_case empty_plan_json_uses_fallback 6 4 0 yes empty 2 0 0 0
 
+  # --- exclude_re 审计 ----------------------------------------------------
+  # 同一个思路：零命中必须当场红，而不是等下一次小时级变异测试。四个形态各压一条分支：
+  # 全命中必须绿（不许误报）、零命中未声明必须红、零命中但声明了在途必须绿、
+  # 声明了在途却已经开始命中必须红（否则这张豁免名单只会越积越厚）。
+  _at_case audit_all_alive 0 100 '3|0|x.rs:1:1: a' '1|0|y\.rs:2:2: b'
+  _at_case audit_dead_entry_blocks 1 100 '3|0|x.rs:1:1: a' '0|0|y\.rs:2:2: b'
+  _at_case audit_declared_pending_passes 0 100 '3|0|x.rs:1:1: a' '0|1|y\.rs:2:2: b'
+  _at_case audit_stale_pending_blocks 1 100 '2|1|y\.rs:2:2: b'
+  # 基线为 0：这不是「所有排除都失效」，是工具自己没跑出东西。空集不是通过，
+  # 也不能算失败在排除表上——两种红的成因不同，退出码必须分开。
+  _at_case audit_zero_baseline_is_tool_failure 5 0 '0|0|x.rs:1:1: a'
+  # 命中数不是数字（探测那一步本身挂了）：不能当成 0，也不能当成命中。
+  _at_case audit_nonnumeric_hits_is_tool_failure 5 100 '|0|x.rs:1:1: a'
+  # counts 为空：上游递了条目、这里一条没收到（分隔符不匹配、追加写失败、整行残缺）。
+  # 旧写法会走到「0 条 / 每一条都还在匹配东西」并退 0——审计什么都没干却报绿。
+  _at_case audit_empty_counts_is_not_pass 5 100
+  # 残缺行（regex 缺了）：必须算工具故障，不能像旧代码那样 `continue` 静默跳过。
+  _at_case audit_truncated_row_is_tool_failure 5 100 '3|0|x.rs:1:1: a' '2|0|'
+  # 解析器必须同时看见两种引号，并且不把 `@mutants-pending` 那行注释当成条目：
+  # 只认单引号的解析器会得到 1 条，这张表就会以「全绿」的形式少算一截。
+  # 期望是两行（一行一条），用 $'\n' 写换行而不是分隔符：上面的 tr 只换 AUDIT_SEP，不换行。
+  _at_parse_case audit_parses_both_quote_styles $'0|a.rs:1:1: replace [+] with [-] in f\n1|b\\.rs:2:2: delete ! in g'
+
   if [ "$ST_FAILS" -gt 0 ]; then
     echo
-    echo "--selftest 失败：$ST_FAILS 个场景不符合预期。"
-    echo "verdict_from 是 just check 里 mutants-selftest 那道门禁的全部内容，它悄悄失效"
-    echo "比没有这道门禁更坏。合成场景留在 $ST_TMP 供复查。"
+    echo "--selftest 失败：${ST_FAILS} 个场景不符合预期。"
+    echo "verdict_from 与 audit_verdict_from 是 just check 里 mutants-selftest 那道门禁的全部内容，"
+    echo "它们悄悄失效比没有这道门禁更坏。合成场景留在 ${ST_TMP} 供复查。"
     return 1
   fi
 
   rm -rf "$ST_TMP"
   ST_TMP=""
-  echo "--selftest：9 个场景全部符合预期（跑不完整会变红，完整跑不误报）。"
+  echo "--selftest：${ST_CASES} 个场景全部符合预期（跑不完整与零命中排除都会变红，完整跑与在途声明不误报）。"
   return 0
 }
 
@@ -338,6 +601,14 @@ if ! command -v cargo-nextest >/dev/null 2>&1 && ! cargo nextest --version >/dev
 fi
 
 echo "cargo-mutants ${current}"
+
+# --audit-exclusions 要跳完整个差量计算与分片逻辑，只回答一个问题：「这张表还在匹配东西吗」。
+# 它依赖 cargo-mutants，所以必须放在版本检查之后（与 --selftest 相反）。
+if [ "$AUDIT_ONLY" -eq 1 ]; then
+  rc=0
+  audit_main_init || rc=$?
+  exit "$rc"
+fi
 
 # --- 组装参数 -----------------------------------------------------------------
 args=(--test-tool nextest --jobs "$JOBS")
@@ -421,6 +692,16 @@ fi
 if [ "$LIST_ONLY" -eq 1 ]; then
   cargo mutants "${args[@]}" --list
   exit 0
+fi
+
+# --- 预检：排除表还在匹配东西吗 ------------------------------------------------
+# 花几小时跑之前先花 37 轮 `--list` 的成本（基线一轮 + 每条排除一轮，只生成清单不编译；墙钟随负载从半分钟到一分半，别按秒数承诺）。不在这里拦住的话，
+# 一条漂了的坐标只会表现为「今天怎么多了 8 个 Timeout」，而那正好是没人重查的形状。
+# 放在 LIST_ONLY 之后：--list 是探索用的快命令，不该被这轮探测拖住。
+rc=0
+audit_main_init || rc=$?
+if [ "$rc" -ne 0 ]; then
+  exit "$rc"
 fi
 
 # --- 跑 -----------------------------------------------------------------------
