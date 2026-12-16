@@ -212,3 +212,119 @@ fn the_real_repository_passes_its_own_gate() {
     assert_eq!(code(&out), 0, "真实仓库的 gates.toml 对账红了：{body}");
     assert!(body.contains("[check-gates] OK"), "没有成功行：{body}");
 }
+
+// ---------- 审计者自己也要有人看着 ----------
+//
+// `gates.toml` 故意不登记 `check-gates.sh`：挂进表就得给它登记「怎么证明会红」，
+// 而那个证明又要有人证明 —— 无限递归（2026-12-16 那轮的「诚实边界」② 记的就是这个）。
+// 递归的出路不是让审计者审自己，而是把这条判据搬到**另一个执行者**手里：nextest 与
+// `check-gates.sh` 是两个独立进程，CI 删掉那行不会让下面这条测试跟着变哑。
+
+/// 与 `src/bin/check-gates.rs::mentions_selftest` 同形，但**故意不复用**：被审计者
+/// 出具自己的清白证明等于把两个洞绑成一个 —— 那个判据一旦退化，「别人有没有被跑」和
+/// 「审计者自己有没有被跑」会一起静默变绿。这里要的是一份独立副本（跳过整行注释 +
+/// `selftest` 按 token 匹配，所以 `--selftest` 与裸子命令 `xhs-evidence.sh selftest`
+/// 两种写法都算）。
+fn calls_selftest(workflows: &str, script: &str) -> bool {
+    non_comment_lines(workflows).any(|line| line.contains(script) && carries_selftest_token(line))
+}
+
+/// 「调用了这个脚本，且那一行没有 `selftest` token」—— 量仓库的那条也得留在 CI 里，
+/// 否则只剩自测、真实对账反而没人跑。
+fn calls_without_selftest(workflows: &str, script: &str) -> bool {
+    non_comment_lines(workflows).any(|line| line.contains(script) && !carries_selftest_token(line))
+}
+
+fn non_comment_lines(workflows: &str) -> impl Iterator<Item = &str> {
+    workflows
+        .lines()
+        .map(str::trim)
+        .filter(move |line| !line.starts_with('#'))
+}
+
+fn carries_selftest_token(line: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric())
+        .any(|token| token == "selftest")
+}
+
+/// 真仓库的 CI 文本：`.github/workflows/*.yml|yaml` 全拼，与 `check-gates` 取的是同一批文件。
+fn real_workflows() -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let mut buf = String::new();
+    for entry in fs::read_dir(&dir).expect("read .github/workflows") {
+        let path = entry.expect("workflow entry").path();
+        let yaml = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".yml") || n.ends_with(".yaml"));
+        if yaml {
+            buf.push_str(&fs::read_to_string(&path).expect("read workflow"));
+            buf.push('\n');
+        }
+    }
+    buf
+}
+
+/// 判据不是恒真：三种坏形状必须判否，两种写法必须判是。抄一条真仓库里没有的形状也算
+/// 数 —— 这条测试的唯一职责是「下面那两条真仓库断言不是空气」。
+#[test]
+fn the_call_site_rule_is_not_vacuously_true() {
+    assert!(
+        calls_selftest("      ./scripts/x.sh --selftest\n", "x.sh"),
+        "带标志的正常调用必须算"
+    );
+    assert!(
+        calls_selftest("      ./scripts/x.sh selftest\n", "x.sh"),
+        "裸子命令写法仓库里在用，必须算"
+    );
+    assert!(
+        !calls_selftest("      # ./scripts/x.sh --selftest\n", "x.sh"),
+        "整行注释不是调用点，判是等于把删掉的接线读成还在"
+    );
+    assert!(
+        !calls_selftest("      ./scripts/x.sh\n", "x.sh"),
+        "只调用不带 selftest 不算（那是量仓库，不是证明尺会红）"
+    );
+    assert!(
+        !calls_selftest("      ./scripts/other.sh --selftest\n", "x.sh"),
+        "别的脚本行上的 selftest token 不算"
+    );
+    assert!(
+        !calls_without_selftest("      ./scripts/x.sh --selftest\n", "x.sh"),
+        "只有自测那行时，量仓库的调用点视为缺失"
+    );
+    assert!(
+        calls_without_selftest(
+            "      ./scripts/x.sh --selftest\n      ./scripts/x.sh\n",
+            "x.sh"
+        ),
+        "两行都在时才算两条都有"
+    );
+}
+
+/// 审计者的两条调用点必须在 CI 里：`--selftest`（证明这把尺本身会红）与不带标志的那条
+/// （真的量本仓库）。少任一条，本轮接的那三道门禁之外没人会发现。
+#[test]
+fn the_auditor_itself_is_wired_in_ci() {
+    let wf = real_workflows();
+    assert!(
+        !wf.is_empty(),
+        ".github/workflows 里一个 yml/yaml 都没读到，判据在此恒假而不是恒真"
+    );
+    assert!(
+        calls_selftest(&wf, "scripts/check-gates.sh"),
+        "CI 里没有任何非注释行同时调用 scripts/check-gates.sh 与 selftest —— 审计者自己的 \
+         16 个场景没人跑，删掉它目前只有人工评审会发现"
+    );
+}
+
+/// 只跑自测、不跑真实对账，同样等于没跑：量仓库那条也必须留在 CI 里。
+#[test]
+fn the_auditor_also_runs_the_real_reconciliation_in_ci() {
+    let wf = real_workflows();
+    assert!(
+        calls_without_selftest(&wf, "scripts/check-gates.sh"),
+        "CI 里只有 `check-gates.sh --selftest` 而没有不带标志的那条 —— 真实仓库的 gates.toml \
+         对账就不会在任何 runner 里执行（本轮修的正是这一类形状）"
+    );
+}

@@ -16,6 +16,22 @@
 
 ## 高优先级经验
 
+### 审计者自己的调用点没人对账：「无限递归」不是无解，是把判据交给下一个执行者
+
+**现象：** 2026-12-16 那轮给 `gates.toml` 补上「调用点对账」之后，它自己的边界 ② 写着一句实话：`check-gates.sh` 故意不进这张表（挂进去就得给它登记「怎么证明会红」，无限递归），所以**把 `./scripts/check-gates.sh --selftest` 从 CI 删掉，全部门禁照绿，只有人工评审会发现**。同理，只留自测那行、把不带标志的量仓库那行删掉，也没人发现 —— 而「只剩自测、真实对账不跑」正是上一轮刚修的形状。本轮核查：仓库里没有任何测试读过真实的 `.github/workflows/`。
+
+**根因：** 自引用系统的常规陷阱 —— 让审计者审计自己，要么循环引用，要么靠同一个可能有缺陷的判据自证。把证明封闭在一个执行者里，这个洞就只能靠人守。
+
+**修复：** 不拿判据、拿**执行者**。`tests/gates_selftest_contract.rs` 新增三条：`the_auditor_itself_is_wired_in_ci`（非注释行同时出现 `scripts/check-gates.sh` 与 `selftest` token）、`the_auditor_also_runs_the_real_reconciliation_in_ci`（另有一行调用它但不带 selftest token，即量仓库那条真的在跑）、`the_call_site_rule_is_not_vacuously_true`（判据自身不是恒真）。`gates.toml` 的 legend 与 `AGENTS.md` 的对应段落把「已知残留」换成这条对账，并登记 `invariants.toml` id=76（gate = `test`）。
+
+**防复发：** ① 「登记表 + 校验器」结构里的递归问题，出路是把同一条判据再交给**下一个执行者**（nextest / 另一个二进制 / CI 里的另一个 job），不是让审计者审自己。② 副本不是冗余，是本题的解：新判据故意**不 import** `src/bin/check-gates.rs::mentions_selftest` —— 被审计者出具自己的清白证明，会把两个洞绑成一个，那个函数退化时「别人有没有被跑」与「审计者有没有被跑」会一起静默变绿；代价是两处形状得同步，所以两份代码互相指了对方的名字。③ 判据副本必须自带一条反验伪的单测（注释行不算 / 不带标志不算 / token 在别的脚本行上不算 / 两种写法算），否则「真仓库那条断言」只是把危险延后。
+
+**证据：** 7 条注入逐条证明会红（harness 是单文件 Rust `target/inject-auditor.rs`，跑完按字节还原 `.github/workflows/build.yml` 与测试文件并复核 `restored_identical=true`、`missed_anchors_or_uncaught=0`）：删 `--selftest` 行 → `the_auditor_itself_is_wired_in_ci`；删不带标志那行 → `the_auditor_also_runs_the_real_reconciliation_in_ci`；整行改成注释 → 同第一条；`calls_selftest` 恒真 / `calls_without_selftest` 恒真 / 去掉注释过滤 → 均 `the_call_site_rule_is_not_vacuously_true`；`calls_selftest` 恒假 → 同时红两条。全部 rc=100 且 `compile_error=false`。同树门禁见 `PROGRESS.md` 同日条目与 `writing/operations/2026-12-17-*.md`。本轮没跑 scoped 变异测试：改动全在 `tests/` 与文档，`cargo mutants` 默认不碰测试代码，所以这三条断言的可证伪性**只由上面那 7 条注入承载**，不要当成变异测试结论。
+
+**边界：** ① 这三条只证明 CI 文本里有那两行，不证明那两次调用真的执行过（执行证据是 CI 日志与 `the_real_repository_passes_its_own_gate`）。② 它守的是 `build.yml` 现状；若将来把 `check-gates.sh` 挪进 `just check` 链，`gates.toml` 侧必须同步登记，否则两处判据分叉。③ `mentions_selftest` 的 token 化匹配留有一个已知宽容面：脚本名本身含 `selftest`（如 `check-selftest.sh`）时，不带标志的调用也会被算成调用点；仓库目前没有这种名字的 gate，新名字时先想到这条。
+
+**文章角度：** 「谁来监督监督者」的工程答案不是套娃，而是换一层：把同一条判据交给另一个独立执行者，并故意不用同一份代码。
+
 ### `gates.toml` 登记了 `coverage = "selftest"`，但三道门禁的自测在 CI 里从来没被执行
 
 **现象：** 2026-12-16 核查 `just check` 与 CI `test` job 的实际调用：8 个脚本支持 `--selftest`，`gates.toml` 里 5 道登记 `coverage = "selftest"`（`invariants` / `clean` / `ci-actions` / `xhs-evidence-selftest` / `mutants-selftest`），但 Justfile 与 workflow 里只有 `xhs-evidence` 和 `mutants` 两道真带标志；`check-invariants.sh` / `check-clean.sh` / `check-actions.sh` 跑的都是不带标志的那一条，`check-gates.sh --selftest` 在 CI 里也只跑不带标志的那条。后果不是「少跑一条日志」：把 `src/bin/check-gates.rs::check()` 整个换成返回空 `Vec`，`just check`、CI、以及 `gates.toml` 自己的对账全部照绿——三道门禁的合成破坏场景（11 / 17+2 / 4 个）一个都不会被执行，它们声称的负向覆盖是纸面事实。
@@ -30,7 +46,7 @@
 
 **证据：** 注入回验跑在真仓库形状的拷贝上（`check-gates --root`，不是合成夹具）：删 Justfile 的 `check-clean.sh --selftest` 行 → rc=1 报 `clean` 的 Justfile 半边；只删 workflow 那行 → rc=1 报 CI 半边；把 invariants 那行注释掉 → rc=1；两处还原 → rc=0；把 `Justfile` + `build.yml` 整体退回改动前 → rc=1 且正好 6 条（三道门禁 × 两个位置），即本条记录描述的历史形状本身会被新规则抓住。`./scripts/check-gates.sh --selftest` 由 14 场景涨到 16 场景全过，真实仓库仍报「11 道门禁一致」。同树 16 步逐条复跑全 rc=0：`cargo nextest run --all-features` 2570 passed / 2 skipped、invariants 74（auto 73 / manual 1）、clean 2240 个生产函数 / 34 笔债、actions 50 处 `uses:`、`lint-docs --changed` 0 issues、`typos` 干净。变异测试四轮的实际结论（都不看脚本总结句，逐条核 `mutants.out/missed.txt` 与 `jq -r '.outcomes[].summary' | sort | uniq -c`）：第二轮 **32 = 抓住 24 / 存活 2 / 无法变异 6**，存活是 `src/bin/check-gates.rs:375: replace wired_cases -> Vec<…> with vec![]` 与 `:404: replace selftest -> i32 with 0`；拆矩阵 + 两条新测试后，8 条同形注入（`if true { return vec![]; }`，保证是断言红而非编译红）分别落在 `scenario_matrix_carries_every_group` 与 `selftest_notices_a_flipped_expectation` 上。第三轮 **34 = 抓住 22 / 存活 2 / 超时 4 / 无法变异 6**：超时那 4 条按各自 `log_path` 打开都是全量套件跑到 ~985/2564 被 SIGTERM（`--jobs 4` 撑不进 120 秒下限），恰好是四个 `-> Vec<Case> with vec![]`，同形状已在注入里证红；新存活是 `main` 上的 `replace main with ()` 与 `replace == with != in main`。补 `tests/gates_selftest_contract.rs`（6 条，全部走真进程）后 6 条注入全红且 `compile_error=false`：main 空操作 / flag 判据取反（两者都是 6 条契约测试全红）、`--root` 缺值退码 2→0、对账退码 1→0、`--root` 查找失效、BadInput 退码 2→1。第四轮复跑（`--jobs 2 --timeout-multiplier 6`，16 分钟）：**34 = 抓住 28 / 存活 0 / 超时 0 / 无法变异 6**，第三轮那 4 条超时恰好是四个 `-> Vec<Case> with vec![]`，现在逐条 Caught（`missed.txt` / `timeout.txt` 均 0 字节），两个 `main` 存活也在 Caught 名单里——`replace main with ()` 由 6 条契约测试抓住，`replace == with != in main` 额外抓住 `selftest_flag_reaches_the_matrix_and_reports_ok`。数字绑代码树 `8f00b74`（功能 `3eae63d` + `24b87ad` + 矩阵重构 `0a0ed0d` + 二进制契约 `8f00b74`；之后的文档补充只改 Markdown，不影响测试数与函数数）；合并 `origin/main` 后同一串再跑（树 `ff46e00`）16 步仍全 rc=0，口径换成 nextest 2595 / clean 2287 个函数 34 笔债 / invariants 75 条，两套数字并存不互相顶替；PR #463 squash 落到 main 为 `4606466`，落地前 CI `test` job（check-run `153574614492`）的日志里四道 `--selftest` 各真的跑了一次 —— `check-invariants.sh --selftest` 报「自测通过：11 个场景」、`check-clean.sh --selftest` 报「17 个对账场景 + 2 个计数器反向场景」、`check-gates.sh --selftest` 报「SELFTEST OK：16 场景全通过」外加「11 道门禁与 check 链一致」、`check-actions.sh --selftest` 报「selftest OK：4 个场景全过」，另有 `xhs-evidence --selftest` 12 场景与 `mutants --selftest` rc=0；同一次 run 的 `Test` 步骤是 `2595 tests run: 2595 passed, 2 skipped`，与合并树 `ff46e00` 的本地数字一致。
 
-**边界：** ① 新规则证明「有一行非注释调用」，不证明「那次调用真的会红」——后者仍靠各门禁自测场景自己的有效性（变异测试与可视自测兜）。② 审计者自己的 `./scripts/check-gates.sh --selftest` 调用点没人对账：它故意不在 `gates.toml` 里（挂进表就得给自己登记「怎么证明会红」，无限递归），把它从 CI 删掉目前只有人工评审会发现。③ `scripts/landed-check.sh` 与 `scripts/release-pr-check.sh` 同样支持 `--selftest`，但既不在表内也不被任何 runner 调用（人工工具），不在这次对账范围。④ 接线只到 CI `test` job 与 `just fast` / `just check`；`just fast` 因此多花约 4 秒（0.89 + 1.76 + 1.19 实测），这是有意的代价。
+**边界：** ① 新规则证明「有一行非注释调用」，不证明「那次调用真的会红」——后者仍靠各门禁自测场景自己的有效性（变异测试与可视自测兜）。② 审计者自己的 `./scripts/check-gates.sh --selftest` 调用点没人对账（**2026-12-17 已闭合**：同日新条目《审计者自己的调用点没人对账》把它接进了 nextest，判据是不复用的副本，登记于 `invariants.toml` id=76；当时本节说的「只有人工评审会发现」已是历史事实）；它仍然故意不在 `gates.toml` 里（挂进表就得给自己登记「怎么证明会红」，无限递归）。③ `scripts/landed-check.sh` 与 `scripts/release-pr-check.sh` 同样支持 `--selftest`，但既不在表内也不被任何 runner 调用（人工工具），不在这次对账范围。④ 接线只到 CI `test` job 与 `just fast` / `just check`；`just fast` 因此多花约 4 秒（0.89 + 1.76 + 1.19 实测），这是有意的代价。
 
 ### 快手图文真机五连坑：tab 文案、隐藏 input、相对路径、带空格的按钮、无弹窗
 
