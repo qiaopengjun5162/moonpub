@@ -18,9 +18,9 @@ use crate::cdp::{
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
 use crate::channels_publish::{
-    ChannelsProbeReport, ChannelsPublishPlanReport, channels_execute_json, channels_execute_text,
-    channels_publish_json, channels_publish_plan_json, channels_publish_plan_text,
-    channels_publish_text, plan_from_package, run_channels_execute,
+    ChannelsProbeReport, ChannelsPublishPlanReport, channels_publish_json,
+    channels_publish_plan_json, channels_publish_plan_text, channels_publish_text,
+    plan_from_package,
 };
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
@@ -275,26 +275,6 @@ pub fn channels_publish_plan_cmd(package: &Path, json: bool) -> Result<String, S
         Ok(channels_publish_plan_json(&report))
     } else {
         Ok(channels_publish_plan_text(&report))
-    }
-}
-
-/// 视频号真机自动发布：`--execute` 才真正填表点发表。先过合规包门禁，再打开
-/// 独立 profile 走「探测校准 → 上传 → 填表 → 安全闸点击 → 保守确认」。默认
-/// dry-run（由 CLI 保证不带 --execute 时走 `channels_publish_plan_cmd`），这里
-/// 只在显式 --execute 时调用；未校准/未登录一律软停，不盲发。
-/// 风险自负：视频号无公开写 API，本命令命中运营规范 4.3。
-pub fn channels_publish_execute_cmd(
-    package: &Path,
-    headed: bool,
-    temporary_profile: bool,
-    json: bool,
-) -> Result<String, String> {
-    let plan = plan_from_package(package)?;
-    let report = run_channels_execute(plan, headed, temporary_profile)?;
-    if json {
-        Ok(channels_execute_json(&report))
-    } else {
-        Ok(channels_execute_text(&report))
     }
 }
 

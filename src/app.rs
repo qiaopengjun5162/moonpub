@@ -1,6 +1,4 @@
-use crate::ai_workflow::{
-    draft_from_inbox, expand_article, polish_article, ship_ai_article, write_article,
-};
+use crate::ai_workflow::{draft_from_inbox, expand_article, polish_article, write_article};
 use crate::app_article_commands::{
     CoverCommand, CoverGalleryCommand, CoverSafeZoneCommand, RenderCommand, run_cards_command,
     run_cover_command, run_cover_gallery_command, run_cover_safe_zone_command,
@@ -11,9 +9,12 @@ use crate::app_publish_commands::{
     PushCommand, run_publish_automation, run_publish_command, run_wechat_draft_command,
 };
 use crate::app_support::{load_config, run_feishu_intake_source};
+use crate::app_syndicate::{
+    run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
+    run_mark_published, run_publish_all, run_publish_status, run_xhs_publish_command,
+    run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+};
 use crate::article::{article_slug, resolve_article_path};
-use crate::bili::run_bili;
-use crate::bundle::{ArticleStage, move_article_bundle};
 use crate::cli::{Command, Options, PreviewOptions};
 use crate::config::Config;
 use crate::draft::new_article;
@@ -35,11 +36,9 @@ use crate::protocol::{
 use crate::push::{delete_draft, list_drafts, update_draft};
 use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
-use crate::ship::ship_article;
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
 use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
-use crate::youtube::run_youtube;
 
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
@@ -280,20 +279,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 }
             })
         }
-        Command::ChannelsPublishExecute {
-            package,
-            headed,
-            temporary_profile,
-        } => crate::publish::channels_publish_execute_cmd(
-            package,
-            *headed,
-            *temporary_profile,
-            options.json,
-        )
-        .map_err(|e| AppError::PushFailed {
-            message: e,
-            ip_hint: None,
-        }),
+        Command::ChannelsPublishExecute { .. } => {
+            run_channels_publish_execute_command(&options.articles, &options.command, options.json)
+        }
         Command::Configure {
             steps,
             headed,
@@ -557,23 +545,17 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             let slug = article_slug(article)?;
             add_status(&options.articles, &slug, "ready", "confirmed")
         }
-        Command::Ship { article, style } => {
-            let art_path = resolve_article_path(&options.articles, article);
-            ship_article(
-                &options.articles,
-                options.config.as_deref(),
-                &art_path,
-                style.as_deref(),
-            )
-        }
-        Command::MarkPublished { article } => {
-            let slug = article_slug(article)?;
-            let article_path = resolve_article_path(&options.articles, article);
-            if let Some(dir) = article_path.parent() {
-                let _ = move_article_bundle(dir, &slug, ArticleStage::Published)?;
-            }
-            add_status(&options.articles, &slug, "published", "published")
-        }
+        Command::Ship { article, style } => ship_wechat_article(
+            &options.articles,
+            options.config.as_deref(),
+            article,
+            style.as_deref(),
+        ),
+        Command::MarkPublished {
+            article,
+            platform,
+            url,
+        } => run_mark_published(&options.articles, article, *platform, url.as_deref()),
         Command::Export { article, target } => {
             if let Some(target) = target
                 && target != "zola"
@@ -708,7 +690,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         }
         Command::ShipAi { article, style } => {
             let cfg = load_config(options)?;
-            ship_ai_article(
+            ship_wechat_article_ai(
                 &options.articles,
                 options.config.as_deref(),
                 &cfg,
@@ -724,8 +706,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             })?;
             run_wiki(command, &repo_root)
         }
-        Command::Bili(command) => run_bili(command),
-        Command::Youtube(command) => run_youtube(command),
+        Command::Bili(command) => run_bili_command(&options.articles, command),
+        Command::Youtube(command) => run_youtube_command(&options.articles, command),
         Command::PhotoArticle {
             srcs,
             out,
@@ -984,77 +966,24 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ))
             }
         }
-        Command::DouyinPublish {
-            package,
-            execute,
-            confirm_publish,
-            probe,
-        } => {
-            let report = crate::douyin_publish::run_douyin_publish(
-                package,
-                *execute,
-                *confirm_publish,
-                *probe,
-            )
-            .map_err(|m| AppError::AutomationFailed { message: m })?;
-            let neutral = report.neutral();
-            if options.json {
-                serde_json::to_string_pretty(&neutral).map_err(|e| AppError::Io {
-                    path: package.clone(),
-                    source: std::io::Error::other(e),
-                })
-            } else {
-                Ok(format!(
-                    "抖音填表：{}\n模式：{}\n{}\n\n提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断；最后一下「发布」由你本人点。",
-                    report.plan.title, report.mode, neutral.detail,
-                ))
-            }
+        Command::DouyinPublish { .. } => {
+            run_douyin_publish_command(&options.articles, &options.command, options.json)
         }
-        Command::XhsPublish {
-            package,
-            note,
-            all,
-            headed,
-            temporary_profile,
-            execute,
-            probe,
-        } => {
-            let opts = crate::xhs::XhsPublishOptions {
-                package: package.clone(),
-                note: note.clone(),
-                all: *all,
-                headed: *headed,
-                temporary_profile: *temporary_profile,
-                execute: *execute,
-                probe: *probe,
-            };
-            if *probe {
-                let report = crate::xhs::run_xhs_probe(&opts)
-                    .map_err(|m| AppError::AutomationFailed { message: m })?;
-                if options.json {
-                    Ok(
-                        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
-                            path: package.clone(),
-                            source: std::io::Error::other(e),
-                        })?,
-                    )
-                } else {
-                    Ok(xhs_probe_text(&report))
-                }
-            } else {
-                let report = crate::xhs::run_xhs_publish(&opts).map_err(map_xhs_publish_error)?;
-                if options.json {
-                    Ok(
-                        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
-                            path: package.clone(),
-                            source: std::io::Error::other(e),
-                        })?,
-                    )
-                } else {
-                    Ok(xhs_report_text(&report))
-                }
-            }
+        Command::XhsPublish { .. } => {
+            run_xhs_publish_command(&options.articles, &options.command, options.json)
         }
+        Command::PublishStatus { article, platforms } => run_publish_status(
+            &options.articles,
+            article.as_deref(),
+            platforms,
+            options.json,
+        ),
+        Command::PublishAll(args) => run_publish_all(
+            &options.articles,
+            options.config.as_deref(),
+            args,
+            options.json,
+        ),
         Command::XhsAnalyze {
             limit,
             headed,
@@ -1268,7 +1197,7 @@ fn build_failed(step: &'static str, message: String) -> AppError {
 }
 
 /// 小红书发布失败按阶段归因：预检拒绝是本地构建问题，浏览器阶段才算自动化失败。
-fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppError {
+pub(crate) fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppError {
     match stage {
         crate::xhs::XhsPublishError::Browser(message) => AppError::AutomationFailed { message },
         crate::xhs::XhsPublishError::Preflight(message) => build_failed("xhs-publish", message),
@@ -1336,7 +1265,7 @@ fn push_probe_group(lines: &mut Vec<String>, name: &str, hits: &[crate::xhs::Pro
     }
 }
 
-fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
+pub(crate) fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
     let mut lines = vec![
         "小红书发布页诊断（只读 · 不填、不点、不发）".to_owned(),
         format!("URL：{}", r.url),
@@ -1419,7 +1348,7 @@ fn xhs_probe_text(r: &crate::xhs::XhsProbeReport) -> String {
     lines.join("\n")
 }
 
-fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
+pub(crate) fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
     let mut lines = vec![
         format!("小红书发布报告 · {}", report.mode),
         format!("合规包：{}", report.package),
@@ -1646,6 +1575,8 @@ mod tests {
             articles: root.clone(),
             command: Command::MarkPublished {
                 article: PathBuf::from("Articles/ready/demo.md"),
+                platform: None,
+                url: None,
             },
             json: false,
             config: None,

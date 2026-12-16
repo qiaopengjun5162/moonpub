@@ -136,7 +136,7 @@ moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.tx
                                       20MB/文案/短标题只提醒（官方未公布或数值冲突）。
                                       文案与短标题扫导流红线；图片内容需人工复核；不登录不上传不发布。
 
-moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
+moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容或同一份源素材发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
 
@@ -173,7 +173,7 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
 ### 抖音浏览器填表（停在发布前）
 
 ```
-moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish]
+moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
                                      只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile 打开
@@ -315,7 +315,7 @@ moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       视频号发表页只读 DOM 探测，不填不点不发
 moonpub channels-publish <package-dir> [--json]
                                       从 channels-package/channels-image-post 合规包派生离线发布计划（不打开浏览器）
-moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--json]
+moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
                                       显式 opt-in 自动发布：先探测校准，再上传/填表/安全闸点击；未校准则拒绝
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
@@ -340,7 +340,12 @@ moonpub test-yulan [--to <wxid>] [--title <text>] [--headed] [--temporary-profil
 moonpub list-drafts                   列出所有微信草稿及 media_id 和标题
 moonpub delete-draft <media_id>       按 media_id 删除草稿
 moonpub mark-ready <article.md>       把文章包移动到 Articles/ready
-moonpub mark-published <article.md>   把文章包移动到 Articles/published
+moonpub mark-published <article.md> [--platform <id>] [--url <url>]
+                                      在指定平台把文章标记为已发布（默认 wechat，同时移动文章包到 Articles/published）并写入统一发布台账
+moonpub publish-status [article.md] [--platforms wechat,xhs,...]
+                                      跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+                                      全平台统一发布：跳过已发布 / 待人工核实的平台，其余只出计划或 --execute 真发；--json 输出 publish-all/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
 moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值
@@ -419,13 +424,30 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
   那一行逐条点名（带原因码和一条可直接粘贴的下一步），这一轮就不会再打 `✓ done`。
   重跑命令只点名上面那六个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
 - 最终发布始终由人工在微信后台确认，这是设计边界。
+- `mark-published` 写入统一发布台账（`<articles>/.moonpub/publish-ledger.json`，可用
+  `MOONPUB_PUBLISH_LEDGER` 覆盖）。默认平台 `wechat` 同时保持历史行为：把 ready 包移动到
+  `Articles/published`；其它平台（`xhs`、`wechat-channels`、`bili`、`youtube`、`douyin`、
+  `kuaishou`）只记 `--url` 与时间戳。
+- 某平台记为 `Published` 后，同文章的后续发布会被拦截：`push`、`ship`、`ship --ai`、
+  `xhs-publish --execute`、`channels-publish --execute`、`douyin-publish --execute`、
+  `bili submit/images --execute`、`youtube upload --execute`、`publish-all` 都会在任何副作用之前拒绝；
+  设 `MOONPUB_PUBLISH_IGNORE_LEDGER=1` 可显式绕过。`--article <article.md>` 用于把合规包/视频
+  关联到文章 slug（`xhs-publish`、`channels-publish`、`douyin-publish`、`bili submit/images`、
+  `youtube upload`）；没给就不会猜 slug，也不会写台账。
+- `publish-status [article.md] [--platforms wechat,xhs,...]` 输出每篇文章的跨平台矩阵
+  （`published` / `package_ready` / `previewed` / `not_published`）；台账没有记录时，公众号会回退读
+  `Articles/published/<slug>.md` 推断并在 detail 里说明。`--json` 输出 `publish-status/v1`。
+- `publish-all <article.md>` 默认只出计划，`--execute` 才真发。除 `Published` 外，
+  `PackageReady` 条目（草稿已推 / 表单已填 / 待核实）也会跳过以避免重复副作用；缺少包或视频输入时
+  该平台报 `missing_input`，`kuaishou` 只提示人工上传。完成的 `PackageReady` 平台用
+  `moonpub mark-published <article.md> --platform <id> --url <url>` 收口。`--json` 输出 `publish-all/v1`。
 
 youtube 子命令签名：
 
 ```
 moonpub youtube status
 moonpub youtube auth
-moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--execute]
+moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--article <article.md>] [--execute]
 ```
 
 youtube 行为说明：
@@ -668,8 +690,8 @@ moonpub bili view <bvid>
 moonpub bili subtitle <bvid> [--page <n>]
 moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
-moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
-moonpub bili images --text <text> --image <file> [--image <file> ...] [--execute]
+moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] [--execute]
+moonpub bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] [--execute]
 ```
 
 bili 行为说明：

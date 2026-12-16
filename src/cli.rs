@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::publish_ledger::Platform;
 use crate::radar::{RadarCommand, parse_radar_command};
 use crate::wiki::{WikiCommand, parse_wiki_command};
 use crate::youtube::{YoutubeCommand, parse_youtube_command};
@@ -393,6 +394,33 @@ fn config_anchor_candidates(rest: &[String], articles_dir: &Path) -> Vec<PathBuf
     paths
 }
 
+/// `publish-all <article.md> ...` 的全部输入：统一发布台按台账决定每个平台跳过/计划/执行。
+///
+/// 各平台的输入包与视频都从命令行一次给全；缺哪个平台就跳过哪个平台，不会静默用错路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishAllArgs {
+    pub article: PathBuf,
+    pub platforms: Vec<Platform>,
+    pub execute: bool,
+    pub headed: bool,
+    pub temporary_profile: bool,
+    pub xhs_package: Option<PathBuf>,
+    pub channels_package: Option<PathBuf>,
+    pub douyin_package: Option<PathBuf>,
+    pub bili_video: Option<PathBuf>,
+    pub bili_images: Vec<PathBuf>,
+    pub bili_text: Option<String>,
+    pub bili_title: Option<String>,
+    pub bili_desc: Option<String>,
+    pub bili_tag: Option<String>,
+    pub bili_tid: Option<String>,
+    pub bili_cover: Option<PathBuf>,
+    pub youtube_video: Option<PathBuf>,
+    pub youtube_title: Option<String>,
+    pub youtube_desc: Option<String>,
+    pub youtube_privacy: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub articles: PathBuf,
@@ -474,7 +502,18 @@ pub enum Command {
     },
     MarkPublished {
         article: PathBuf,
+        /// 发布平台，默认公众号；其它平台只记统一台账、不搬 bundle。
+        platform: Option<Platform>,
+        /// 发布后的链接（可选）。
+        url: Option<String>,
     },
+    /// 跨平台发布矩阵：只读台账与工作区，回答「哪个平台发了、哪个没发」。
+    PublishStatus {
+        article: Option<PathBuf>,
+        platforms: Vec<Platform>,
+    },
+    /// 全平台统一发布：已发布的跳过，未发布的按输入包/视频执行；默认只出计划。
+    PublishAll(PublishAllArgs),
     Cover {
         article: PathBuf,
         style: Option<String>,
@@ -525,6 +564,7 @@ pub enum Command {
     /// 视频号：真机自动发布（--execute 才真填真点，默认 dry-run 只自检）。
     ChannelsPublishExecute {
         package: PathBuf,
+        article: Option<PathBuf>,
         headed: bool,
         temporary_profile: bool,
     },
@@ -694,6 +734,7 @@ pub enum Command {
     /// 抖音图文合规包浏览器自动填表：只接受合规包，默认只规划，--execute 打开浏览器填表并停在发布前，--confirm-publish 才允许点发布。
     DouyinPublish {
         package: PathBuf,
+        article: Option<PathBuf>,
         execute: bool,
         confirm_publish: bool,
         probe: bool,
@@ -702,6 +743,7 @@ pub enum Command {
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
         package: PathBuf,
+        article: Option<PathBuf>,
         note: Option<String>,
         all: bool,
         headed: bool,
@@ -791,6 +833,8 @@ impl Command {
                 | Self::KuaishouPackage { .. }
                 | Self::DouyinPackage { .. }
                 | Self::DouyinPublish { .. }
+                | Self::PublishStatus { .. }
+                | Self::PublishAll(..)
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1491,9 +1535,7 @@ fn parse_command(
             reject_extra_args(rest, 2)?;
             Command::Fetch { url }
         }
-        "mark-published" => Command::MarkPublished {
-            article: one_path(rest, "mark-published <article.md>")?,
-        },
+        "mark-published" => parse_mark_published(rest)?,
         "export" => {
             let (article, tokens) =
                 path_and_flags_with_values(rest, "export <article.md>", &["--target"])?;
@@ -1553,6 +1595,8 @@ fn parse_command(
         "channels-package" => parse_channels_package(rest)?,
         "channels-image-post" => parse_channels_image_post(rest)?,
         "xhs-publish" => parse_xhs_publish(rest)?,
+        "publish-status" => parse_publish_status(rest)?,
+        "publish-all" => parse_publish_all(rest)?,
         "kuaishou-package" => parse_kuaishou_package(rest)?,
         "douyin-package" => parse_douyin_package(rest)?,
         "douyin-publish" => parse_douyin_publish(rest)?,
@@ -1908,6 +1952,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     let mut temporary_profile = false;
     let mut probe = false;
     let mut execute = false;
+    let mut article: Option<PathBuf> = None;
     let mut positional: Option<PathBuf> = None;
     let mut extra_positional = false;
     Tokens::args(&rest[1..])
@@ -1915,6 +1960,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
         .flag("--temporary-profile", &mut temporary_profile)
         .flag("--probe", &mut probe)
         .flag("--execute", &mut execute)
+        .path_once("--article", &mut article)
         .free(|tok| {
             if positional.is_none() {
                 positional = Some(PathBuf::from(tok));
@@ -1932,6 +1978,11 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     // 三种模式互斥：`--probe` 只读探测；`<package-dir>` 派生离线计划（默认 dry-run）；
     // `<package-dir> --execute` 才真机填表点发表。
     if probe {
+        if article.is_some() {
+            return Err(AppError::UnknownCommand(
+                "channels-publish --probe 不接受 --article".to_owned(),
+            ));
+        }
         if positional.is_some() || execute {
             return Err(AppError::UnknownCommand(
                 "channels-publish --probe 不接受包目录或 --execute".to_owned(),
@@ -1961,6 +2012,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
         // 真发才接受浏览器 flag：--headed 供本人扫码，--temporary-profile 隔离 profile。
         return Ok(Command::ChannelsPublishExecute {
             package,
+            article,
             headed,
             temporary_profile,
         });
@@ -1968,6 +2020,11 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     if headed || temporary_profile {
         return Err(AppError::UnknownCommand(
             "channels-publish <package-dir> 的浏览器 flag 只用于 --execute".to_owned(),
+        ));
+    }
+    if article.is_some() {
+        return Err(AppError::UnknownCommand(
+            "channels-publish <package-dir> 的 --article 只用于 --execute".to_owned(),
         ));
     }
     Ok(Command::ChannelsPublish { package })
@@ -2132,17 +2189,25 @@ fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
 fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
-        "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe]",
-        &[],
+        "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
+        &["--article"],
     )?;
     let mut execute = false;
     let mut confirm_publish = false;
     let mut probe = false;
-    for flag in tokens {
+    let mut article: Option<PathBuf> = None;
+    let mut extra = tokens.into_iter();
+    while let Some(flag) = extra.next() {
         match flag.as_str() {
             "--execute" => execute = true,
             "--confirm-publish" => confirm_publish = true,
             "--probe" => probe = true,
+            "--article" => {
+                if article.is_some() {
+                    return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
+                }
+                article = Some(PathBuf::from(flag_value(&mut extra, "--article")?));
+            }
             v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
             v => return Err(AppError::UnknownCommand(v.to_owned())),
         }
@@ -2154,20 +2219,166 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
     }
     Ok(Command::DouyinPublish {
         package,
+        article,
         execute,
         confirm_publish,
         probe,
     })
 }
 
+/// `mark-published <article.md> [--platform <id>] [--url <url>]`。
+fn parse_mark_published(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        "mark-published <article.md> [--platform <id>] [--url <url>]",
+        &["--platform", "--url"],
+    )?;
+    let mut platform: Option<Platform> = None;
+    let mut url: Option<String> = None;
+    Tokens::from_tokens(&tokens)
+        .val("--platform", "--platform", |value| {
+            if platform.is_some() {
+                return Err(AppError::UnknownOption("--platform (repeated)".to_owned()));
+            }
+            let parsed = Platform::parse(&value)
+                .ok_or_else(|| AppError::UnknownOption(format!("--platform {value}")))?;
+            platform = Some(parsed);
+            Ok(())
+        })
+        .text_once("--url", &mut url)
+        .run()?;
+    Ok(Command::MarkPublished {
+        article,
+        platform,
+        url,
+    })
+}
+
+/// `publish-status [article.md] [--platforms wechat,xhs,...]`：只读矩阵，可为空。
+fn parse_publish_status(rest: &[String]) -> Result<Command, AppError> {
+    let mut article: Option<PathBuf> = None;
+    let mut platforms: Option<Vec<Platform>> = None;
+    Tokens::args(&rest[1..])
+        .val("--platforms", "--platforms", |value| {
+            if platforms.is_some() {
+                return Err(AppError::UnknownOption("--platforms (repeated)".to_owned()));
+            }
+            platforms = Some(parse_platform_list(&value)?);
+            Ok(())
+        })
+        .free(|token| {
+            if article.is_some() {
+                return Err(AppError::UnknownCommand(token.to_owned()));
+            }
+            article = Some(PathBuf::from(token));
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::PublishStatus {
+        article,
+        platforms: platforms.unwrap_or_default(),
+    })
+}
+
+fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
+    Platform::parse_list(value).map_err(AppError::UnknownOption)
+}
+
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+
+/// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
+/// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
+fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        PUBLISH_ALL_USAGE,
+        &[
+            "--platforms",
+            "--xhs-package",
+            "--channels-package",
+            "--douyin-package",
+            "--bili-video",
+            "--bili-image",
+            "--bili-text",
+            "--bili-title",
+            "--bili-desc",
+            "--bili-tag",
+            "--bili-tid",
+            "--bili-cover",
+            "--youtube-video",
+            "--youtube-title",
+            "--youtube-desc",
+            "--youtube-privacy",
+        ],
+    )?;
+    let mut args = PublishAllArgs {
+        article,
+        platforms: Vec::new(),
+        execute: false,
+        headed: false,
+        temporary_profile: false,
+        xhs_package: None,
+        channels_package: None,
+        douyin_package: None,
+        bili_video: None,
+        bili_images: Vec::new(),
+        bili_text: None,
+        bili_title: None,
+        bili_desc: None,
+        bili_tag: None,
+        bili_tid: None,
+        bili_cover: None,
+        youtube_video: None,
+        youtube_title: None,
+        youtube_desc: None,
+        youtube_privacy: None,
+    };
+    let mut platforms_set = false;
+    let mut bili_images = Vec::new();
+    Tokens::from_tokens(&tokens)
+        .flag("--execute", &mut args.execute)
+        .flag("--headed", &mut args.headed)
+        .flag("--temporary-profile", &mut args.temporary_profile)
+        .val("--platforms", "--platforms", |value| {
+            if platforms_set {
+                return Err(AppError::UnknownOption("--platforms (repeated)".to_owned()));
+            }
+            args.platforms = parse_platform_list(&value)?;
+            platforms_set = true;
+            Ok(())
+        })
+        .path_once("--xhs-package", &mut args.xhs_package)
+        .path_once("--channels-package", &mut args.channels_package)
+        .path_once("--douyin-package", &mut args.douyin_package)
+        .path_once("--bili-video", &mut args.bili_video)
+        .val("--bili-image", "--bili-image", |value| {
+            bili_images.push(PathBuf::from(value));
+            Ok(())
+        })
+        .text_once("--bili-text", &mut args.bili_text)
+        .text_once("--bili-title", &mut args.bili_title)
+        .text_once("--bili-desc", &mut args.bili_desc)
+        .text_once("--bili-tag", &mut args.bili_tag)
+        .text_once("--bili-tid", &mut args.bili_tid)
+        .path_once("--bili-cover", &mut args.bili_cover)
+        .path_once("--youtube-video", &mut args.youtube_video)
+        .text_once("--youtube-title", &mut args.youtube_title)
+        .text_once("--youtube-desc", &mut args.youtube_desc)
+        .text_once("--youtube-privacy", &mut args.youtube_privacy)
+        .run()?;
+    args.bili_images = bili_images;
+    Ok(Command::PublishAll(args))
+}
+
 /// `xhs-publish`：把发布包推到小红书后台（默认 probe/预检，`--execute` 才真发）。
 fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
-        "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]",
-        &["--note"],
+        "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]",
+        &["--note", "--article"],
     )?;
     let mut note = None;
+    let mut article: Option<PathBuf> = None;
     let mut all = false;
     let mut headed = false;
     let mut temporary_profile = false;
@@ -2181,6 +2392,12 @@ fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
                     return Err(AppError::UnknownOption("--note (repeated)".to_owned()));
                 }
                 note = Some(flag_value(&mut extra, "--note")?);
+            }
+            "--article" => {
+                if article.is_some() {
+                    return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
+                }
+                article = Some(PathBuf::from(flag_value(&mut extra, "--article")?));
             }
             "--all" => {
                 if note.is_some() {
@@ -2226,6 +2443,7 @@ fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
     }
     Ok(Command::XhsPublish {
         package,
+        article,
         note,
         all,
         headed,
@@ -2278,6 +2496,9 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "douyin-package",
     "douyin-publish",
     "xhs-publish",
+    "mark-published",
+    "publish-status",
+    "publish-all",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
     "xhs-analyze",
@@ -2941,11 +3162,11 @@ mod tests {
         ),
         (
             "mark-published",
-            "Err(MissingValue(\"mark-published <article.md>\"))",
+            "Err(MissingValue(\"mark-published <article.md> [--platform <id>] [--url <url>]\"))",
         ),
         (
             "mark-published a.md",
-            "Ok(MarkPublished { article: \"a.md\" })",
+            "Ok(MarkPublished { article: \"a.md\", platform: None, url: None })",
         ),
         ("mark-published a.md x", "Err(UnknownCommand(\"x\"))"),
         ("export", "Err(MissingValue(\"export <article.md>\"))"),
@@ -3095,19 +3316,19 @@ mod tests {
         ),
         (
             "xhs-publish",
-            "Err(MissingValue(\"xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]\"))",
+            "Err(MissingValue(\"xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]\"))",
         ),
         (
             "xhs-publish pkg --note n01",
-            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: false, headed: false, temporary_profile: false, execute: false, probe: false })",
+            "Ok(XhsPublish { package: \"pkg\", article: None, note: Some(\"n01\"), all: false, headed: false, temporary_profile: false, execute: false, probe: false })",
         ),
         (
             "xhs-publish pkg --all",
-            "Ok(XhsPublish { package: \"pkg\", note: None, all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
+            "Ok(XhsPublish { package: \"pkg\", article: None, note: None, all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
         ),
         (
             "xhs-publish pkg --probe",
-            "Ok(XhsPublish { package: \"pkg\", note: None, all: false, headed: false, temporary_profile: false, execute: false, probe: true })",
+            "Ok(XhsPublish { package: \"pkg\", article: None, note: None, all: false, headed: false, temporary_profile: false, execute: false, probe: true })",
         ),
         (
             "xhs-publish pkg --note n01 --all",
@@ -3115,7 +3336,7 @@ mod tests {
         ),
         (
             "xhs-publish pkg --all --note n01",
-            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
+            "Ok(XhsPublish { package: \"pkg\", article: None, note: Some(\"n01\"), all: true, headed: false, temporary_profile: false, execute: false, probe: false })",
         ),
         (
             "xhs-publish pkg --note n01 --probe",
@@ -3144,7 +3365,7 @@ mod tests {
         ),
         (
             "xhs-publish pkg --note n01 --execute --headed --temporary-profile",
-            "Ok(XhsPublish { package: \"pkg\", note: Some(\"n01\"), all: false, headed: true, temporary_profile: true, execute: true, probe: false })",
+            "Ok(XhsPublish { package: \"pkg\", article: None, note: Some(\"n01\"), all: false, headed: true, temporary_profile: true, execute: true, probe: false })",
         ),
         ("xhs-publish pkg --bogus", "Err(UnknownOption(\"--bogus\"))"),
         ("xhs-publish pkg extra", "Err(UnknownCommand(\"extra\"))"),
@@ -3553,11 +3774,11 @@ mod tests {
         ),
         (
             "channels-publish pkg --execute",
-            "Ok(ChannelsPublishExecute { package: \"pkg\", headed: false, temporary_profile: false })",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: false, temporary_profile: false })",
         ),
         (
             "channels-publish pkg --execute --headed --temporary-profile",
-            "Ok(ChannelsPublishExecute { package: \"pkg\", headed: true, temporary_profile: true })",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: true, temporary_profile: true })",
         ),
         (
             "channels-publish --probe --execute",
@@ -4442,6 +4663,7 @@ mod tests {
             options.command,
             Command::XhsPublish {
                 package: PathBuf::from("pkg"),
+                article: None,
                 note: Some("note-01".to_owned()),
                 all: false,
                 headed: true,
@@ -4465,6 +4687,7 @@ mod tests {
             options.command,
             Command::XhsPublish {
                 package: PathBuf::from("pkg"),
+                article: None,
                 note: None,
                 all: false,
                 headed: true,
@@ -4656,7 +4879,6 @@ mod tests {
         "check",
         "mark-ready",
         "humanize",
-        "mark-published",
     ];
 
     /// `cards` 带一个 `--png`，不再属于上面的零 flag 名单，但它必须守住同一条底线：
@@ -7064,6 +7286,7 @@ mod tests {
             options.command,
             Command::ChannelsPublishExecute {
                 package: PathBuf::from("/tmp/channels-pkg"),
+                article: None,
                 headed: true,
                 temporary_profile: true,
             }

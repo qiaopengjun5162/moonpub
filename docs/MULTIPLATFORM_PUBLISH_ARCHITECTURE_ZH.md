@@ -639,3 +639,17 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **诚实边界**：① 00:50 那次真发发生在 `confirm_topic` 修复之前——旧选择器 `[contenteditable=true][data-placeholder*="描述"]` 匹配不到正文编辑器而静默返回，被 `strip_tag_line` 剥掉的话题没有补回，**那条已公开作品当前没有话题标签**；修复后已用 `--execute`（停在发布前）验证 5 个话题全成标签，未重发、未改已发作品。② 抖音有内容审核，作品状态「审核中」不等于公开可见，最终以创作者中心为准。③ 关联热点与合集受账号/热点库状态限制，本账号当前都无可选项，保持留空。
 
 **补记（2026-12-16）：标题 20 字符上限改为硬闸**：用户反馈平台提示「标题内容仅支持20 个字符」。`douyin-package` 把标题按 `chars().count()` 卡 20（超限 `checks.json` `passed=false`、`title_limit_source` 改为该实测提示），`douyin-publish` 的 `plan_from_package` 在开浏览器前拒绝超长标题（兼容旧包：旧包的 `checks.passed` 可能仍为 true，靠这道闸兜住），不静默截断、不替用户改标题。
+
+### 补记（2026-12-16）：统一发布台账——「哪个平台发了没有」收进一个文件
+
+多平台分头跑起来后有两个洞：一是「发过没有」只散在平台侧（公众号看 `Articles/published/`、小红书看 `~/.config/moonpub/xhs-publish-ledger.json`、视频号 / B 站 / YouTube / 抖音各自在回执里），`mark-published` 又只管微信搬目录，用户没法一眼看出「这篇哪些平台发了、哪些没发」；二是同一篇已发过的文章再跑 `ship` / `xhs-publish --execute` 仍会重复产生草稿或表单副作用。
+
+落地形态：
+
+- `src/publish_ledger.rs`：`Platform` 七枚举（wechat / xhs / wechat-channels / bili / youtube / douyin / kuaishou）、`PublishRecord`、`Ledger`（只升不降 `Previewed < PackageReady < Published`，同档刷新时间与详情并保留旧 URL；`record_receipt` 把中立回执映射进台账，`skipped` 与未知平台不入账）。默认落 `<articles>/.moonpub/publish-ledger.json`，`MOONPUB_PUBLISH_LEDGER` 覆盖路径，`MOONPUB_PUBLISH_IGNORE_LEDGER=1` 显式绕过。
+- 入账与拦截接线：`publish_ledger_gate` 在副作用前按 `Execution::Published` 拦截（`ErrorCode::BuildFailed`，step=`publish-ledger`，提示指向 `publish-status`）；`ship` / `ship --ai` 推草稿记 `PackageReady`；xhs / channels / douyin / bili / youtube 的 `--execute` 在包装层过闸门并把回执入账；独立 `bili submit|images` 与 `youtube upload` 新增 `--article <article.md>` 关联 slug；包类命令的 slug 来自显式 `--article` 或包内 `compliance.json.source_article`，都没有时不猜 slug、不拦也不记。
+- `mark-published <article.md> [--platform <id>] [--url <url>]`：默认 `wechat` 保持搬 bundle + 写 `status.jsonl` 的历史行为；其它平台只写台账 `Published`，不动目录。
+- `publish-status [<article.md>] [--platforms ...] [--json]`（`publish-status/v1`）：跨平台只读矩阵，列出每篇在选中平台的 `published` / `package_ready` / `previewed` / `not_published`；公众号台账为空但 `Articles/published/<slug>.md` 存在时回退显示为推断并在 detail 说明。
+- `publish-all <article.md> [--platforms ...] [--execute]`（`publish-all/v1`）：默认只出 PLAN，逐平台给出动作与跳过码（`already_published` / `already_package_ready` / `manual_upload`（kuaishou）/ `missing_input` / `dry_run`），`--execute` 才按平台顺序执行并在末尾汇总失败（有失败则 `AutomationFailed`）。
+
+边界（诚实）：拦截只认 `Execution::Published`，`PackageReady` 不算已发布但 `publish-all` 会跳过以免重复副作用；公众号的目录回退推断只是过渡；未做跨平台撤回/删除；本轮只跑了单测与门禁，没有在真实账号环境重跑一轮多平台发布来对照台账。红线已登记 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的「统一发布台账（publish-ledger）」节。

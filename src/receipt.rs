@@ -25,10 +25,13 @@
 //!   现在定义就是一个永不被构造的枚举——`src/bili/mod.rs` 里为「为什么不设 `Spending` 档」
 //!   写过的取舍在这里同样成立。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 一次执行走到哪一步。终态，不是进度百分比。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+///
+/// `Deserialize` 给统一发布台账（`src/publish_ledger.rs`）把落盘的执行档读回来用；
+/// wire 名仍由 `rename_all = "snake_case"` 钉死，与序列化共用一张表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Execution {
     /// 只校验、只打印，什么都没产出。也用于「显式要 `--execute`，但平台的可达性

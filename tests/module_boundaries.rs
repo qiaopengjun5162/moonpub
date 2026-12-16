@@ -175,6 +175,37 @@ const RULES: &[Rule] = &[
         forbidden: &["app", "publish", "publish_steps", "push", "ship"],
         why: "状态台账是记账层，只记事实，不调流程",
     },
+    // 统一发布台账（2026-12-16）：跨平台的「发到哪了 / 还能不能发」记账层。它只依赖
+    // receipt、timefmt 与 serde，一旦开始认识各平台实现或命令层，就会把平台链路重新
+    // 耦合回一个必编译全部平台的模块，已发布拦截也会变成某个平台私有规则。
+    Rule {
+        module: "publish_ledger",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_syndicate",
+            "app_support",
+            "bili",
+            "cdp",
+            "channels_publish",
+            "cli",
+            "douyin_publish",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "ship",
+            "status",
+            "wechat",
+            "xhs",
+            "xhs_ledger",
+            "xhs_package",
+            "youtube",
+        ],
+        why: "统一台账是跨平台记账层：只认识 receipt 的三档终态与自己的文件，不许看见平台实现或命令层，否则已发布判据会跟着单个平台漂",
+    },
     Rule {
         module: "bili",
         forbidden: &[
@@ -255,6 +286,7 @@ const APP_LAYER: &[&str] = &[
     "app_draft_follow_up",
     "app_publish_commands",
     "app_support",
+    "app_syndicate",
 ];
 
 fn src_root() -> PathBuf {

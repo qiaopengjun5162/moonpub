@@ -151,7 +151,7 @@ moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--t
                                       limits unpublished/conflicting). Scans copy+title for red lines;
                                       never logs in or publishes. Image content needs human review.
 
-moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile]
+moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content, the same source repackaged, or >2 notes/24h is refused by the local ledger
 
@@ -194,7 +194,7 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
 ### Douyin browser fill (stops before publish)
 
 ```
-moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish]
+moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
                                      Only accepts a douyin-package/v1 package whose checks passed;
                                      a title over 20 characters is rejected before any browser work.
                                      Default: plan only, no browser. --probe: read-only login/layout
@@ -397,7 +397,7 @@ moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       Read-only DOM probe of the Channels post/create page; fills/clicks/publishes nothing
 moonpub channels-publish <package-dir> [--json]
                                       Derive an offline publish plan from a channels-package/channels-image-post bundle (no browser)
-moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--json]
+moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
                                       Opt-in auto-publish: probe/calibrate, upload, fill, gate-checked click; refuses if uncalibrated
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
@@ -422,7 +422,12 @@ moonpub test-yulan [--to <wxid>] [--title <text>] [--headed] [--temporary-profil
 moonpub list-drafts                   List all drafts with media_id and title
 moonpub delete-draft <media_id>       Delete a draft by media_id
 moonpub mark-ready <article.md>       Move a bundle to Articles/ready
-moonpub mark-published <article.md>   Move a bundle to Articles/published
+moonpub mark-published <article.md> [--platform <id>] [--url <url>]
+                                      Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
+moonpub publish-status [article.md] [--platforms wechat,xhs,...]
+                                      Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
 moonpub youtube status                Which OAuth pieces are present; zero requests, zero credential values
@@ -515,13 +520,34 @@ Behavior notes:
   commands only ever name the six selectable steps above — `baocun` / `fucha` rerun
   the whole pipeline instead.
 - Final WeChat publication stays manual by design.
+- `mark-published` records the unified publish ledger (`<articles>/.moonpub/publish-ledger.json`,
+  overridable with `MOONPUB_PUBLISH_LEDGER`). The default platform is `wechat` and still moves
+  the ready bundle to `Articles/published`; other platforms (`xhs`, `wechat-channels`, `bili`,
+  `youtube`, `douyin`, `kuaishou`) only record `--url` and the timestamp.
+- A platform recorded as `Published` blocks further publishing for the same article: `push`,
+  `ship`, `ship --ai`, `xhs-publish --execute`, `channels-publish --execute`,
+  `douyin-publish --execute`, `bili submit/images --execute`, `youtube upload --execute` and
+  `publish-all` all refuse before any side effect; `MOONPUB_PUBLISH_IGNORE_LEDGER=1` bypasses
+  the block deliberately. `--article <article.md>` is what links a package/video to a slug on
+  `xhs-publish`, `channels-publish`, `douyin-publish`, `bili submit/images` and
+  `youtube upload`; without it no ledger entry is guessed or written.
+- `publish-status [article.md] [--platforms wechat,xhs,...]` prints the per-article matrix
+  (`published` / `package_ready` / `previewed` / `not_published`); WeChat entries are also
+  inferred from `Articles/published/<slug>.md` when the ledger has no row. `--json` emits
+  `publish-status/v1`.
+- `publish-all <article.md>` is plan-only until `--execute`. Besides `Published`,
+  `PackageReady` entries (draft pushed / form filled / pending verification) are skipped to
+  avoid duplicate side effects; missing package/video inputs stop that platform with
+  `missing_input`, and `kuaishou` only returns a manual-upload reminder. Close finished
+  `PackageReady` platforms with `moonpub mark-published <article.md> --platform <id> --url <url>`.
+  `--json` emits `publish-all/v1`.
 
 youtube subcommand signatures:
 
 ```
 moonpub youtube status
 moonpub youtube auth
-moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--execute]
+moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--article <article.md>] [--execute]
 ```
 
 youtube behavior notes:
@@ -828,8 +854,8 @@ moonpub bili view <bvid>
 moonpub bili subtitle <bvid> [--page <n>]
 moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
-moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--execute]
-moonpub bili images --text <text> --image <file> [--image <file> ...] [--execute]
+moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] [--execute]
+moonpub bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] [--execute]
 ```
 
 bili behavior notes:

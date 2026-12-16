@@ -4,7 +4,9 @@ use crate::article::resolve_article_path;
 use crate::config::Config;
 use crate::error::AppError;
 use crate::protocol::push_json;
+use crate::publish_ledger::{self, Ledger, Platform, PublishRecord};
 use crate::push::push_article_output;
+use crate::receipt::{Execution, PublishReceipt};
 
 pub(crate) type PublishAutomationFn = fn(bool, bool) -> Result<String, String>;
 
@@ -31,15 +33,29 @@ pub(crate) fn run_wechat_draft_command(
     cfg: &Config,
     command: PushCommand<'_>,
 ) -> Result<String, AppError> {
+    let article_path = resolve_article_path(articles_dir, command.article);
+    let slug = crate::article::article_slug(command.article)?;
+    publish_ledger_gate(articles_dir, &slug, Platform::Wechat)?;
+    let output = push_article_output(
+        articles_dir,
+        command.article,
+        command.auto_render,
+        command.temporary_profile,
+        cfg,
+    )?;
+    record_publish_execution(
+        articles_dir,
+        &slug,
+        Platform::Wechat,
+        Execution::PackageReady,
+        None,
+        format!(
+            "微信草稿已推送（media_id={}），去公众号后台发表后运行 moonpub mark-published {}",
+            output.media_id,
+            command.article.display()
+        ),
+    )?;
     if command.json {
-        let article_path = resolve_article_path(articles_dir, command.article);
-        let output = push_article_output(
-            articles_dir,
-            command.article,
-            command.auto_render,
-            command.temporary_profile,
-            cfg,
-        )?;
         let next = "check in WeChat backend, then publish manually";
         Ok(push_json(
             &article_path,
@@ -48,13 +64,6 @@ pub(crate) fn run_wechat_draft_command(
             next,
         ))
     } else {
-        let output = push_article_output(
-            articles_dir,
-            command.article,
-            command.auto_render,
-            command.temporary_profile,
-            cfg,
-        )?;
         Ok(output.message)
     }
 }
@@ -69,6 +78,134 @@ pub(crate) fn run_publish_command(
         "wechat-draft" => run_wechat_draft_command(articles_dir, cfg, command),
         other => Err(AppError::UnknownCommand(format!("publish target {other}"))),
     }
+}
+
+/// 读统一台账；文件坏了会把警告打到 stderr（绝不污染 `--json` 的 stdout）。
+pub(crate) fn load_publish_ledger(articles_dir: &Path) -> Ledger {
+    let path = publish_ledger::ledger_path(articles_dir);
+    let (ledger, warning) = Ledger::load(&path);
+    if let Some(warning) = warning {
+        eprintln!("⚠ {warning}");
+    }
+    ledger
+}
+
+/// 通用闸门：该文章在该平台已是 `Published` 时拒绝继续发布。
+///
+/// 没有碰浏览器、没有发请求，所以归到 `BuildFailed`（step 固定为 `publish-ledger`）；
+/// 设 `MOONPUB_PUBLISH_IGNORE_LEDGER=1` 可显式绕过。
+pub(crate) fn publish_ledger_gate(
+    articles_dir: &Path,
+    slug: &str,
+    platform: Platform,
+) -> Result<(), AppError> {
+    if publish_ledger::ignore_ledger() {
+        return Ok(());
+    }
+    let ledger = load_publish_ledger(articles_dir);
+    if !ledger.is_published(slug, platform) {
+        return Ok(());
+    }
+    let Some(record) = ledger.get(slug, platform) else {
+        return Ok(());
+    };
+    let link = record
+        .url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|url| format!("，链接 {url}"))
+        .unwrap_or_default();
+    Err(AppError::BuildFailed {
+        step: "publish-ledger",
+        message: format!(
+            "《{slug}》已于 {} 发布到 {}{link}；已发布的内容不重复发布。确需重发请设 {}=1（或核对台账 {}）",
+            publish_ledger::stamp(record.at),
+            platform.label(),
+            publish_ledger::IGNORE_ENV,
+            publish_ledger::ledger_path(articles_dir).display(),
+        ),
+    })
+}
+
+/// 写一条状态到统一台账（只升不降由 `Ledger::record` 保证）。
+pub(crate) fn record_publish(articles_dir: &Path, incoming: PublishRecord) -> Result<(), AppError> {
+    let path = publish_ledger::ledger_path(articles_dir);
+    let (mut ledger, warning) = Ledger::load(&path);
+    if let Some(warning) = warning {
+        eprintln!("⚠ {warning}");
+    }
+    ledger.record(incoming);
+    ledger
+        .save(&path)
+        .map_err(|source| AppError::Io { path, source })
+}
+
+/// 按 (slug, platform, execution) 记一条状态。
+pub(crate) fn record_publish_execution(
+    articles_dir: &Path,
+    slug: &str,
+    platform: Platform,
+    execution: Execution,
+    url: Option<String>,
+    detail: String,
+) -> Result<(), AppError> {
+    record_publish(
+        articles_dir,
+        PublishRecord {
+            slug: slug.to_owned(),
+            platform,
+            execution,
+            url,
+            detail,
+            at: publish_ledger::unix_now(),
+        },
+    )
+}
+
+/// 把平台产出的中立回执记进统一台账；被拦下（`skipped`）或平台标识不认识时不改状态。
+pub(crate) fn record_publish_receipt(
+    articles_dir: &Path,
+    slug: &str,
+    receipt: &PublishReceipt,
+) -> Result<(), AppError> {
+    let path = publish_ledger::ledger_path(articles_dir);
+    let (mut ledger, warning) = Ledger::load(&path);
+    if let Some(warning) = warning {
+        eprintln!("⚠ {warning}");
+    }
+    if !ledger.record_receipt(slug, receipt, publish_ledger::unix_now()) {
+        return Ok(());
+    }
+    ledger
+        .save(&path)
+        .map_err(|source| AppError::Io { path, source })
+}
+
+/// 解析某个发布包对应的文章 slug：显式 `--article` 优先；否则读合规包的
+/// `source_article`（只有 xhs-package 会记）。两边都没有返回 `None`——
+/// 不猜 slug，调用方据此跳过台账入账而不是往错误文章上记一笔。
+pub(crate) fn package_article_slug(
+    package: &Path,
+    explicit: Option<&Path>,
+) -> Result<Option<String>, AppError> {
+    if let Some(article) = explicit {
+        return Ok(Some(crate::article::article_slug(article)?));
+    }
+    let path = package.join("compliance.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Ok(None);
+    };
+    Ok(value
+        .get("source_article")
+        .and_then(|v| v.as_str())
+        .map(Path::new)
+        .and_then(|path| path.file_stem())
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_owned))
 }
 
 #[cfg(test)]

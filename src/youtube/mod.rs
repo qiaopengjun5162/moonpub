@@ -28,7 +28,7 @@ mod browser;
 mod cli;
 mod plan;
 
-pub(crate) use cli::{YoutubeCommand, parse_youtube_command, run_youtube};
+pub(crate) use cli::{YoutubeCommand, parse_youtube_command, run_youtube_capture};
 
 /// 单个能力的风险级别。
 ///
