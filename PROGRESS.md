@@ -2,13 +2,13 @@
 
 ## Status
 
-Beta / early adopter ready. The current release and asset list are on [GitHub Releases](https://github.com/qiaopengjun5162/moonpub/releases/latest) (11 assets covering Linux amd64/arm64, macOS amd64/arm64, Windows amd64); the release workflow passes plugin build, Rust checks, all five platform builds, and archive smoke. It is usable by technical users who can configure WeChat credentials. The current source tree passes `cargo fmt --check`, strict Clippy, and the full `cargo nextest run --all-features` suite; the exact version is in `Cargo.toml` / `moonpub --version`, the current test count and coverage in `./scripts/coverage.sh`. Earlier live regressions still stand: on 2026-07-03 a real WeChat backend preview/configure run succeeded, and on 2026-07-10 a real draft was created from a public temporary test article, moved to `Articles/ready`, configured for 原创/赞赏/留言/创作来源, and previewed without final publishing. Final WeChat publication remains manual by design.
+Beta / early adopter ready. The current release and asset list are on [GitHub Releases](https://github.com/qiaopengjun5162/moonpub/releases/latest) (11 assets covering Linux amd64/arm64, macOS amd64/arm64, Windows amd64); the release workflow passes plugin build, Rust checks, all five platform builds, and archive smoke. It is usable by technical users who can configure their target platform credentials or work through the offline compliance packages. The current source tree passes `cargo fmt --check`, strict Clippy, and the full `cargo nextest run --all-features` suite; the exact version is in `Cargo.toml` / `moonpub --version`, the current test count and coverage in `./scripts/coverage.sh`. Earlier live regressions still stand: on 2026-07-03 a real WeChat backend preview/configure run succeeded, and on 2026-07-10 a real draft was created from a public temporary test article, moved to `Articles/ready`, configured for 原创/赞赏/留言/创作来源, and previewed without final publishing. Final WeChat publication remains manual by design.
 
 ## Final Goal
 
-MoonPub 的最终目标：让作者从 Obsidian / Markdown 出发，用一个可审计、可复现、可本地运行的 Rust CLI，把文章稳定发布到微信公众号草稿，并同步导出到个人博客；对外使用时，用户应能按 README 完成安装、配置、预览、推送和故障排查。
+MoonPub 的最终目标：让作者从 Obsidian / Markdown 出发，用一个可审计、可复现、可本地运行的 Rust 多平台发布工作台，把内容准备好并发布到自己的渠道——微信公众号、小红书、视频号、抖音、快手、B 站、YouTube 与 Zola 博客；写操作默认预演，最终发布由用户显式确认。对外使用时，用户应能按 README 完成安装、配置、预览、发布或离线包生成和故障排查。
 
-长期路线见 [ROADMAP.md](ROADMAP.md)：先完成真实微信回归，再做插件化核心、Obsidian 插件正式化、WordPress / Ghost 等低风险多平台发布，最后探索本地 App 和 Pro 版。v0.5 插件化设计见 [docs/PLUGIN_ARCHITECTURE_ZH.md](docs/PLUGIN_ARCHITECTURE_ZH.md)。
+长期路线见 [ROADMAP.md](ROADMAP.md)：先完成真实微信回归，再做插件化核心、Obsidian 插件正式化，并继续收口已落地的多平台发布（WordPress / Ghost 等仍待评估），最后探索本地 App 和 Pro 版。v0.5 插件化设计见 [docs/PLUGIN_ARCHITECTURE_ZH.md](docs/PLUGIN_ARCHITECTURE_ZH.md)。
 
 ## Progress Bar
 
