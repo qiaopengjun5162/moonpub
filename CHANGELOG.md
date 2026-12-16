@@ -2,6 +2,33 @@
 
 All notable changes to MoonPub.
 
+## [0.4.55](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.54...v0.4.55) (2026-12-16)
+
+
+### Features
+
+* **channels:** 视频号自动发布内核 --execute（校准门禁+shadow DOM 填传+发表安全闸+中立回执） ([#410](https://github.com/qiaopengjun5162/moonpub/issues/410)) ([53087e8](https://github.com/qiaopengjun5162/moonpub/commit/53087e89fd0ab2d56b4139022bebcf2ef0f4d6ff))
+* **douyin:** 真机补齐 douyin-publish 填表+发布+发布设置（声明/封面/音乐/热点/合集/话题标签） ([#417](https://github.com/qiaopengjun5162/moonpub/issues/417)) ([62eb7c1](https://github.com/qiaopengjun5162/moonpub/commit/62eb7c13556d455e17e7abe7d34d406ad42e3003))
+* **douyin:** 音乐搜索词按内容指定（--music 入包），缺省取默认/热门第一首 ([#433](https://github.com/qiaopengjun5162/moonpub/issues/433)) ([a9b8970](https://github.com/qiaopengjun5162/moonpub/commit/a9b89709d890cf3024cdebf9d209885cc5fe9ff1))
+* **publish:** unify cross-platform publish ledger with publish-status and publish-all ([#424](https://github.com/qiaopengjun5162/moonpub/issues/424)) ([0cdb863](https://github.com/qiaopengjun5162/moonpub/commit/0cdb863770dba4f6b981e598dc07d9314458abd1))
+
+
+### Bug Fixes
+
+* **ai:** give the AI channel its own error codes and reject truncated output ([#427](https://github.com/qiaopengjun5162/moonpub/issues/427)) ([baff1b4](https://github.com/qiaopengjun5162/moonpub/commit/baff1b4c223eb9da42fa7271006b70ea87b7a27a))
+* **cards,xhs:** measured card fit, error attribution, xhs source dedupe and original declaration ([#414](https://github.com/qiaopengjun5162/moonpub/issues/414)) ([5336070](https://github.com/qiaopengjun5162/moonpub/commit/5336070c28733a3a12850765d52149223ecb94bd))
+* **douyin:** 标题 20 字符上限改为硬闸（包 passed + 发布前拒绝） ([#419](https://github.com/qiaopengjun5162/moonpub/issues/419)) ([4975cf9](https://github.com/qiaopengjun5162/moonpub/commit/4975cf9d72aeba84506e29cefebe9215dc0f8215))
+* **help:** rename Publish group to platform backends ([#423](https://github.com/qiaopengjun5162/moonpub/issues/423)) ([635d240](https://github.com/qiaopengjun5162/moonpub/commit/635d240fac88624c02a61742f9d2512b9266d533))
+* **kuaishou:** 裸经纬度数值对命中坐标硬门 ([#413](https://github.com/qiaopengjun5162/moonpub/issues/413)) ([19f4fee](https://github.com/qiaopengjun5162/moonpub/commit/19f4fee823008aac631f2a1b7bd52263b8d3a4a7))
+* **mutants:** re-pin ai.rs exclusion coordinates that drifted to zero hits ([#430](https://github.com/qiaopengjun5162/moonpub/issues/430)) ([9e59474](https://github.com/qiaopengjun5162/moonpub/commit/9e5947420ae15caf407be77449cb0258b264ba9e))
+
+
+### Refactoring
+
+* **cli:** parse_command 按域切分第三刀，草稿链路三条 arm 收进独立函数（399→358 行） ([#420](https://github.com/qiaopengjun5162/moonpub/issues/420)) ([0fce0bd](https://github.com/qiaopengjun5162/moonpub/commit/0fce0bdbb2cbe5180e60940358f8a5114561f312))
+* **cli:** parse_command 按域切分第五刀，init 臂收进独立函数（309→292 行） ([#432](https://github.com/qiaopengjun5162/moonpub/issues/432)) ([e379f3b](https://github.com/qiaopengjun5162/moonpub/commit/e379f3b04da8701e0180763c40c8b26483e12365))
+* **cli:** parse_command 按域切分第四刀，configure 族两条 arm 收进独立函数（358→309 行） ([#429](https://github.com/qiaopengjun5162/moonpub/issues/429)) ([b79326c](https://github.com/qiaopengjun5162/moonpub/commit/b79326cdc7e688df0dced47993fb9a7d790c4482))
+
 ## [0.4.54](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.53...v0.4.54) (2026-12-15)
 
 
