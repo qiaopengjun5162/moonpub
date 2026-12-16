@@ -657,3 +657,5 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 边界（诚实）：拦截只认 `Execution::Published`，`PackageReady` 不算已发布但 `publish-all` 会跳过以免重复副作用；公众号的目录回退推断只是过渡；未做跨平台撤回/删除；本轮只跑了单测与门禁，没有在真实账号环境重跑一轮多平台发布来对照台账。红线已登记 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的「统一发布台账（publish-ledger）」节。
 
 **补记（2026-12-16）：`publish-all` 增加 `--douyin-confirm-publish`**：`publish-all --execute` 原先对抖音固定调 `run_douyin_publish(package, true, false, false)`，只填表停在发布前，导致「一条命令四平台」里抖音永远差最后一下。新增显式开关 `--douyin-confirm-publish`（只与 `--execute` 一起生效，缺省仍停在发布前，不改变默认安全语义）：带上后 `execute_douyin` 传 `confirm_publish=true`，抖音会在同一轮里走发布按钮文案硬闸、等短信/设备验证、按标题核验内容管理页，仍只回中立回执（现场判定作 detail，不宣称 `Published`）。不带 `--execute` 时即便给了该开关也只出 `dry_run` 计划。
+
+**补记（2026-12-16）：`publish-all` 增加 `--kuaishou-confirm-publish`**：与抖音同构，`publish-all --execute` 原先对快手固定调 `run_kuaishou_publish(package, true, false, false)`，只填表停在发布前。新增显式开关 `--kuaishou-confirm-publish`（只与 `--execute` 一起生效，缺省仍停在发布前）：带上后 `execute_kuaishou` 传 `confirm_publish=true`，快手会在同一轮里点发布并等待短信/设备验证、按标题核验作品管理页，仍只回中立回执（不宣称 `Published`）。快手选择器来自第三方开源实现、尚未真机校准，首次仍建议先跑 `kuaishou-publish --probe`。不带 `--execute` 时即便给了该开关也只出 `dry_run` 计划。
