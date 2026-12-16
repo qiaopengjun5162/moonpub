@@ -1111,14 +1111,21 @@ fn doctor_report(options: &Options) -> DoctorReport {
     } else {
         "review the local setup warnings before entering the first-run workflow"
     };
-    let wechat_auth = if config_status == "found" {
-        match Config::load(&config_path) {
-            Ok(cfg) => wechat_auth_status(&cfg),
-            Err(_) => "unknown (moonpub.toml could not be read)".to_owned(),
-        }
+    let loaded = if config_status == "found" {
+        Config::load(&config_path).ok()
     } else {
-        "unknown (no moonpub.toml yet)".to_owned()
+        None
     };
+    let wechat_auth = if config_status != "found" {
+        "unknown (no moonpub.toml yet)".to_owned()
+    } else if let Some(cfg) = loaded.as_ref() {
+        wechat_auth_status(cfg)
+    } else {
+        "unknown (moonpub.toml could not be read)".to_owned()
+    };
+    // AI 那一行不等配置文件：provider 有默认值（deepseek），key 也能只来自环境
+    // 变量，所以没 toml 时照样给得出可核对的事实。
+    let ai_status = ai_status(loaded.as_ref().unwrap_or(&Config::default()));
     DoctorReport {
         moonpub_version: env!("CARGO_PKG_VERSION"),
         articles_root: options.articles.clone(),
@@ -1129,6 +1136,7 @@ fn doctor_report(options: &Options) -> DoctorReport {
             "wechat draft push requires explicit action",
         ],
         wechat_auth,
+        ai_status,
         warnings,
         next_step,
         next_command,
@@ -1177,6 +1185,70 @@ fn wechat_auth_status_with(
         }
     }
     .to_owned()
+}
+
+/// doctor 的 `ai_status:` 这一行回答的是「`write` / `expand` / `polish` /
+/// `ship --ai` 现在能不能跑起来」。
+///
+/// 加它的原因是错误契约已经指到了这儿：两个「provider 不支持」码的 `next_step`
+/// 都是 `moonpub doctor`，而 doctor 过去完全不看 `[ai]` 这一段——和当年「doctor
+/// 没看微信凭据」是同一个缺陷换了个通道。这里同样只陈述事实、不新增 warning：
+/// warning 条数是环境相关的，会让同一份工作区在不同机器上打印出不同结构。
+fn ai_status(cfg: &Config) -> String {
+    let deepseek_key = std::env::var("DEEPSEEK_API_KEY").ok();
+    let openai_key = std::env::var("OPENAI_API_KEY").ok();
+    let fallback_key = std::env::var("AI_API_KEY").ok();
+    ai_status_with(
+        cfg,
+        deepseek_key.as_deref(),
+        openai_key.as_deref(),
+        fallback_key.as_deref(),
+    )
+}
+
+/// key 的三个来源当参数传进来，这一行的每个分支才能在测试里确定地跑一遍。
+///
+/// 优先级必须和真正发请求时一致（`ai_workflow::resolve_ai_config` 先看
+/// `[ai] api_key`，`ai::api_key` 再看本 provider 的变量和 `AI_API_KEY`），否则
+/// doctor 报的出处会和调用时用的那份不吻合，照它改环境反而没效果。
+fn ai_status_with(
+    cfg: &Config,
+    deepseek_key: Option<&str>,
+    openai_key: Option<&str>,
+    fallback_key: Option<&str>,
+) -> String {
+    let name = cfg.ai_provider.as_deref().unwrap_or("deepseek");
+    let Ok(provider) = name.parse::<crate::ai::AiProvider>() else {
+        // 这正是 `write` / `polish` 会撞上的第一个错（`ai_config_invalid`），而且
+        // 它一个请求都不发；doctor 提前说破，比让人跑完一轮再回来查配置。
+        return format!("provider `{name}` is not supported (use deepseek or openai)");
+    };
+    let model = cfg
+        .ai_model
+        .as_deref()
+        .unwrap_or_else(|| provider.default_model());
+    let env_name = provider.env_var_name();
+    let provider_key = match provider {
+        crate::ai::AiProvider::DeepSeek => deepseek_key,
+        crate::ai::AiProvider::OpenAi => openai_key,
+    };
+    let sources = [
+        (cfg.ai_api_key.as_deref(), "[ai] api_key"),
+        (provider_key, env_name),
+        (fallback_key, "AI_API_KEY"),
+    ];
+    match sources.into_iter().find(|(value, _)| value.is_some()) {
+        // 空串必须单列：`std::env::var("K")` 对 `K=` 也返回 `Ok("")`，那条通道会
+        // 真的带着一个空头 `Bearer` 发出去。这里写 ready 就是谎报。
+        Some((Some(value), source)) if value.trim().is_empty() => format!(
+            "{name} + {model} ({source} is set but blank) — put a real key there, or unset the variable"
+        ),
+        Some((_, source)) => format!("{name} + {model} (key from {source})"),
+        None => format!(
+            "{name} + {model} (missing {env_name}) — set it in your shell or .env; \
+             `write` / `expand` / `polish` / `ship --ai` need it, plain render + push do not"
+        ),
+    }
 }
 
 fn shell_quote_path(path: &std::path::Path) -> String {
@@ -1411,7 +1483,8 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::app::{
-        ensure_release_evidence_complete, run, wechat_auth_status_with, xhs_report_text,
+        ai_status, ai_status_with, doctor_report, ensure_release_evidence_complete, run,
+        wechat_auth_status_with, xhs_report_text,
     };
     use crate::cli::{Command, Options};
     use crate::config::Config;
@@ -1560,6 +1633,197 @@ mod tests {
             empty_appid.contains("missing WECHAT_APPID"),
             "{empty_appid}"
         );
+    }
+
+    #[test]
+    fn doctor_ai_status_names_the_provider_model_and_the_key_source() {
+        // key 的三条来源必须按真实优先级报：`[ai] api_key` > 本 provider 的环境变量
+        // > `AI_API_KEY`。报错了出处，人照着改环境就没效果。
+        let from_toml = ai_status_with(
+            &Config {
+                ai_provider: Some("openai".to_owned()),
+                ai_model: Some("gpt-4o-mini".to_owned()),
+                ai_api_key: Some("sk-toml".to_owned()),
+                ..Config::default()
+            },
+            Some("sk-deepseek"),
+            Some("sk-env"),
+            Some("sk-any"),
+        );
+        assert_eq!(from_toml, "openai + gpt-4o-mini (key from [ai] api_key)");
+
+        // 没写 toml 时走 provider 自己的环境变量；DeepSeek 的 key 不能算给 OpenAI。
+        let from_env = ai_status_with(
+            &Config {
+                ai_provider: Some("openai".to_owned()),
+                ..Config::default()
+            },
+            Some("sk-deepseek"),
+            None,
+            Some("sk-any"),
+        );
+        assert_eq!(from_env, "openai + gpt-4o (key from AI_API_KEY)");
+
+        // 什么都没配：说清缺哪个变量，也要说清核心发布链路不依赖它。
+        let missing = ai_status_with(&Config::default(), None, None, None);
+        assert!(
+            missing.starts_with("deepseek + deepseek-chat (missing DEEPSEEK_API_KEY)"),
+            "{missing}"
+        );
+        assert!(missing.contains("plain render + push do not"), "{missing}");
+    }
+
+    /// 空串必须单列一档：`std::env::var("K")` 对 `K=` 也返回 `Ok("")`，那条通道
+    /// 会真的带着一个空头 `Bearer` 发出去。这里写 ready 就是谎报。
+    #[test]
+    fn doctor_ai_status_does_not_call_a_blank_key_ready() {
+        let blank = ai_status_with(
+            &Config {
+                ai_api_key: Some("   ".to_owned()),
+                ..Config::default()
+            },
+            Some("sk-real"),
+            None,
+            None,
+        );
+        assert!(blank.contains("[ai] api_key is set but blank"), "{blank}");
+        assert!(!blank.contains("key from"), "{blank}");
+
+        let blank_env = ai_status_with(&Config::default(), Some(""), None, Some("sk-real"));
+        assert!(
+            blank_env.contains("DEEPSEEK_API_KEY is set but blank"),
+            "{blank_env}"
+        );
+    }
+
+    /// provider 名字拼错时，`write` / `polish` 一个请求都不会发（`ai_config_invalid`）。
+    /// doctor 提前说破，比让人跑完一轮再回来查配置。
+    #[test]
+    fn doctor_ai_status_flags_an_unsupported_provider() {
+        let output = ai_status_with(
+            &Config {
+                ai_provider: Some("deepseekk".to_owned()),
+                ai_api_key: Some("sk-real".to_owned()),
+                ..Config::default()
+            },
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(
+            output,
+            "provider `deepseekk` is not supported (use deepseek or openai)"
+        );
+    }
+
+    /// `ai_status` 是 doctor 里唯一直接读进程环境的那层薄壳（判据全在
+    /// `ai_status_with`，靠参数注入测）。把整个函数换成常量返回时，上面那些测试
+    /// 全绿，而 doctor 的 AI 行会静默变成一句与环境无关的话——那一行存在的意义
+    /// 正是「可核对的事实」，所以薄壳也得有人看着。
+    ///
+    /// 环境变量是进程级的：nextest 每条测试独立进程，泄漏面本来就小，但 `cargo test`
+    /// 是同进程多线程。仓库里 `http_client` 的 proxy 测试已立了同一套规矩（一把
+    /// 互斥锁串行化 + `Drop` 逐个还原），这里照抄，不给「换条命令跑就脏了环境」留入口。
+    static AI_KEY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct AiKeyEnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl AiKeyEnvGuard {
+        /// 三个 key 变量先全部清空再按 `values` 设，否则机器上原有
+        /// `DEEPSEEK_API_KEY` 会让「只设 OPENAI_API_KEY」那一段测不出东西。
+        fn set(values: &[(&'static str, &str)]) -> Self {
+            const KEYS: [&str; 3] = ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "AI_API_KEY"];
+            let lock = AI_KEY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved: Vec<_> = KEYS
+                .iter()
+                .map(|&key| (key, std::env::var_os(key)))
+                .collect();
+            unsafe {
+                for &key in &KEYS {
+                    std::env::remove_var(key);
+                }
+                for &(key, value) in values {
+                    std::env::set_var(key, value);
+                }
+            }
+            Self { saved, _lock: lock }
+        }
+    }
+
+    impl Drop for AiKeyEnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                for (key, value) in &self.saved {
+                    match value {
+                        Some(v) => std::env::set_var(key, v),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 变量名不能指错：这一行报的出处就是用户要去改的那一处，指错了等于白指。
+    #[test]
+    fn doctor_ai_status_reads_the_key_variables_from_the_environment() {
+        {
+            let _guard = AiKeyEnvGuard::set(&[("DEEPSEEK_API_KEY", "sk-from-deepseek-env")]);
+            assert_eq!(
+                ai_status(&Config::default()),
+                "deepseek + deepseek-chat (key from DEEPSEEK_API_KEY)"
+            );
+        }
+        {
+            // 默认的 provider 是 deepseek，只设 OPENAI_API_KEY 不算数——它必须老实说「没 key」。
+            let _guard = AiKeyEnvGuard::set(&[("OPENAI_API_KEY", "sk-from-openai-env")]);
+            let openai_only = ai_status(&Config::default());
+            assert!(
+                openai_only.starts_with("deepseek + deepseek-chat (missing DEEPSEEK_API_KEY)"),
+                "{openai_only}"
+            );
+            assert!(!openai_only.contains("AI_API_KEY"), "{openai_only}");
+        }
+        {
+            // 本 provider 的变量没设时，fallback 确实能用，出处也要报对。
+            let _guard = AiKeyEnvGuard::set(&[("AI_API_KEY", "sk-fallback")]);
+            assert_eq!(
+                ai_status(&Config::default()),
+                "deepseek + deepseek-chat (key from AI_API_KEY)"
+            );
+        }
+    }
+
+    /// `doctor_report` 只在配置文件存在时把它读进来喂给 AI 那一行。这条判据写成
+    /// `!=` 时，有配置的工作区反而拿默认值：doctor 指着用户写了 `[ai] provider =
+    /// "openai"` 的 toml 说「deepseek + 缺 DEEPSEEK_API_KEY」，照它改环境白改。
+    /// 走的是 toml 里的 `api_key`，所以这一条不依赖环境变量。
+    #[test]
+    fn doctor_ai_status_follows_the_loaded_config() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("doctor-ai-follows-config")?;
+        create_file(
+            &root.join("moonpub.toml"),
+            "[articles]\nroot = \".\"\n\n[ai]\nprovider = \"openai\"\nmodel = \"gpt-4o-mini\"\napi_key = \"sk-in-toml\"\n",
+        )?;
+
+        let report = doctor_report(&Options {
+            articles: root.clone(),
+            command: Command::Doctor,
+            json: true,
+            config: Some(root.join("moonpub.toml")),
+        });
+
+        assert_eq!(report.config_status, "found");
+        assert_eq!(
+            report.ai_status,
+            "openai + gpt-4o-mini (key from [ai] api_key)"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -1801,6 +2065,9 @@ mod tests {
         // 细节值依赖跑测试的机器是否设了 WECHAT_APPID/WECHAT_SECRET，
         // 这里只锁字段存在；具体三种取值由 `wechat_auth_status` 的分支覆盖。
         assert!(output.contains(r#""wechat_auth":"#), "{output}");
+        // 细节值依赖跑测试的机器是否设了 DEEPSEEK_API_KEY/OPENAI_API_KEY，
+        // 这里只锁字段存在；具体几种取值由 `ai_status_with` 的分支覆盖。
+        assert!(output.contains(r#""ai_status":"#), "{output}");
         assert!(
             output.contains(r#""next_command":"moonpub workspace --json""#),
             "{output}"

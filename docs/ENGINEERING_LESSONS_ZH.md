@@ -100,6 +100,64 @@
 
 **证据：** 2026-12-13 本机实测（`~/.config/moonpub/` 下真实登录态；排查时 `ps` 无进程占用 profile，只有一个失效的残留 `SingletonLock`）。定位用的临时探针（完全模拟 `open_browser`：复用首个已有页面 + stealth）抓到上述三段 URL 序列后即删除，未留在仓库里——所以「URL 序列」这条证据只存在于当时的输出，可复现的方式是同一台机器再跑一次 `moonpub xhs-publish --probe --headed`；修复前后两次真实二进制输出如上。
 
+### AI 调用失败被报成 `push_failed`：一个 provider 拼错就把人送去 `moonpub wechat-health`
+
+**现象：** 三种形态，共同点是「报错把人支到别处去查」。
+
+一是配置写错。`moonpub.toml` 的 `[ai] provider` 拼成 `deepseekk`，`--json` 报的是 `code: "push_failed"`、`exit_code: 1`、`next_step: moonpub wechat-health`，`error.lesson` 还指着「微信 IP 白名单失败可能来自公网出口漂移」——**一次网络请求都没发出去**，却被诊断成一个微信通道问题。
+
+二是 key 失效。`DEEPSEEK_API_KEY` 填一个假值真打上去，平台在响应体里写了一整句 `Authentication Fails, Your api key: ****-key is invalid (request_id: ...)`，用户看到的只有 `AI API request failed: HTTP status 401`。额度用尽、key 无效、被限流三者的处置完全不同，而报错里那句话本来就有答案，是**我们把它扔了**。
+
+三是静默写坏文件。模型撞输出上限（`finish_reason: "length"`）时，`polish` / `expand` / `ship --ai` 拿到半篇文章照样 `fs::write` 覆盖用户原文，命令报成功，用户直到重读才发现结尾断了。
+
+同一族的第四种形态更彻底：HTTP 200 + `content: ""` + `finish_reason: "stop"`（额度耗尽 / 被拦截时部分网关的返回形状），落盘的不是半篇而是**空文件**，命令照样报 `polished`。它不是本轮设计出来的，是跑变异测试时被一个存活变异体带到这条路径上才发现的，见下一节。
+
+**根因：** 三层叠在一起，每层单看都像「小事」。
+
+① `src/ai.rs` 的失败一律塞 `AppError::PushFailed`——当初只是「有个变体能装下这句话」。但 `ErrorCode` 不是标签，是给调用方的**路由表**：每个码带 `first_check` / `next_step` / `lesson` 三件，`push_failed` 那三件全压在微信通道（凭据 / IP 白名单 / 登录态）。AI 失败借它的码，等于把人送到一个没有答案的空房间。同一条判据 ARCHITECTURE_BOUNDARIES 里已经写过（「参数错误与通道错误必须分开」），`bili_api` 也早就因为同样的理由和 `push_failed` 分了家——**分家只做了一半，微信和 B 站各自独立，AI 却被并进微信那一堆**。
+
+② 错误路径写的是 `format!("AI API request failed: {e}")`，`ureq` 的 `Display` 只给状态码，响应体从头到尾没被读过。微信（`wechat.rs::parse_response`）和 B 站（`bili/client.rs::http_failure`）两条链路早就统一走 `http_client::error_status_and_body()` 把体里的业务码带出来，AI 是漏网的那一个通道。
+
+③ `finish_reason` 被解析进 `AiReply` 之后没有任何消费者——字段在、读它的人不存在，于是「截断」在类型系统里是一个合法值，在业务上是一个成品。
+
+**修复：** 四条，都收在既有形状里，不发明新机制。
+
+1. **专属错误码三分**：`ai_config_invalid`（provider 名不认识——请求没发出去，sysexits `78` 配置）、`ai_request_failed`（发出去了但平台拒绝——`1`，因为限流 / 额度 / 网络多种成因在 `ErrorCode` 这层分不开，按退出码契约不许给专属码）、`ai_output_truncated`（输出撞上限——`65` 数据错）。三者的 `first_check` 各说各事：配置那条明写「这一次请求根本没发出去，查网络和额度都是白费」。顺带修掉同一类的第四个漏网：缺 key 原先报 `missing_value`（退出码 `2`、first_check 让人去核 `moonpub help <command>` 的 flag 顺序），现在报已有的 `missing_env_var`（`78`）——环境变量缺失不是命令行漏参数。
+2. **平台原因必须带出**：`send_ai_request` / `generate_image` 改走 `error_status_and_body()` + 新的纯函数 `provider_failure_reason(status, body)`——能解析成 JSON 就取 `error.message` 并附 `(code: ...)`，解析不了按 `response_body_is_markup()` 分「回的是页面（登录墙 / 限流页 / 门户劫持）」与「不是 JSON」，预览一律先过 `scrub_url_credentials(body_preview(.., 200))`。传输层失败没有状态码，就报原因文本、**不编一个 HTTP 数字**。
+3. **截断不当成品**：`parse_chat_response` 对 `finish_reason ∈ {length, content_filter}` 硬失败，报错带真实上限和产出 token 数（`the model stopped after 4096 output tokens, at the 4096-token output ceiling set by moonpub`）和一句「nothing was written」；未知或缺失的 `finish_reason` 一律放行——不同网关的枚举不一样，把它当白名单会让正常回复被判坏。
+4. **回执 + doctor**：成功调用往 stderr 打一行 `ai: model=X finish=stop tokens P+C=T`（借鉴 MoneyPrinterTurbo 的「阶段结果与费用可见」），只印平台真说过的字段，缺哪项就不印哪项。`moonpub doctor` 补 `ai_status:` 行（文本与 `doctor/v1` 字段），报当前 provider / model / key 出处；`first_check` 说「先跑 `moonpub doctor`」的两条码，doctor 必须真的能回答那句话，否则指路就是谎报。
+5. **空正文不是落盘许可**（变异测试带出来的，见下一节）：`parse_chat_response` 对 `content.trim().is_empty()` 报 `ai_request_failed`——**不新增码**，「平台答了但答的是空」和「平台拒了」的处置完全一样（查 key / 额度 / 模型，退出码 `1`）；`ai_workflow::write_article_content` 在动用户文件之前再拦一次。两道不是冗余：前者管「平台说了什么」，后者管「我们要不要写文件」，而测试接缝 `set_test_ai_response` 恰好绕过前者，只有后者拦得住。
+
+**防复发：** 三条，都已登记成红线（见 ARCHITECTURE_BOUNDARIES「结构化输出与错误契约」）。
+
+- 新增一条**通道**（AI / 微信 / B 站 / 小红书）的错误时，先问「这个码的 `first_check` 说的是我这次做错的事吗」。答不上来就是码选错了，改码而不是改文案。
+- 报外部服务失败时，**状态码 + 平台自己写的原因**必须一起出来；只报 `HTTP 401` 等于把最有价值的那个字节扔了。原因来自服务端，就是不可信输入：进报错之前必须过脱敏与截断，且不许把响应体原样 dump。
+- 「解析出来的字段有人消费吗」要当成一条检查项。`finish_reason` 这类平台状态字段，解析进结构体却没人读，等价于「我们假装它总是成功」。
+
+**证据：** 2026-12-14 真机注入（同一台 macOS，零真实凭据；`target/debug/moonpub` 由本轮工作树 `cargo build` 产出）：
+
+- provider 拼错（`--config` 指向只写 `provider = "deepseekk"` 的配置，三个 key 变量 `env -u` 清空）→ 修前 `push_failed` / exit 1 / `next_step: moonpub wechat-health` / 微信 IP lesson；修后 **exit 78**、code 是 `ai_config_invalid`、`next_step: moonpub doctor`、first_check 直接指向 moonpub.toml 的 `[ai] provider`，全程零网络请求。
+- 无效 key 真打 401 → 修前 `push failed: AI API request failed: HTTP status 401`；修后报错正文是 **`AI provider request failed (HTTP 401): Authentication Fails, Your api key: ****-key is invalid (request_id: ...) (code: authentication_error)`**、exit 1、`next_step: moonpub doctor`、带本节 lesson 指针（`moonpub --json` 输出实测）。
+- `moonpub doctor` 与 `--json doctor` 用同一份坏配置 → 文本新增一行 ai_status，内容逐字是 ``provider `deepseekk` is not supported (use deepseek or openai)``；JSON 同名字段存在，exit 0。
+- 测试：`src/ai.rs` 13 条纯函数测试（截断两态、上限数字进文案、未知/缺失 `finish_reason` 放行、HTTP 200 + error 体内联、回执四态、平台原因五态含「传输失败不含 HTTP 字样」「URL 密钥被抹」「HTML 体只给预览且 ≤210 字符」），另把 `default_api_key_errors_when_unset` 从 `is_err()` 收紧成断 `MissingEnvVar("DEEPSEEK_API_KEY")`；`src/app.rs` 3 条 `ai_status_with` 分支、`src/protocol/doctor.rs` 2 条接线、`src/protocol/error.rs` 退出码互斥补 3 条断言。全量 `cargo nextest run --all-features` 的最终数字见 `writing/operations/2026-12-14-*.md`（绑被测树，不在这里手抄）。
+- **仍未取证的部分**：成功调用的 stderr 回执**没有真机证据**——本机 shell 的 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `AI_API_KEY` 全部 unset 且无 `~/.moonpub.env`，只有 `receipt_line` 的纯函数测试。准确的说法是：本仓有 AI 接缝 `set_test_ai_response`，但它挂在 `call_ai` / `call_ai_with_images` 的**入口**（`src/ai.rs:263-266`、`295-298`），返的是清洗后的正文，**绕过** `send_ai_request`，所以 `send_ai_request` 本体（含 `provider_failure_reason` 的调用点与 `receipt_line` 的打印点）在单测里一行都没跑过；而它确实没有 base_url 覆盖可注入（`src/ai.rs:5-6` 是两条硬编码常量）。**不得**据本条宣称「回执已在真实调用上验证」；能说出口的是「落盘那一侧的失败行为有端到端测试」（`src/ai_workflow.rs::a_blank_ai_reply_never_blanks_the_article_file`）。
+
+### 存活变异体不一定是测试缺口：它把我带到一个能清空用户文章的 bug 上
+
+**现象：** 本轮改完 AI 通道后跑 scoped 变异测试，开头两个都是 `MISSED`，而且同一条位置：`replace send_ai_request -> Result<String, AppError> with Ok(String::new())` 和 `with Ok("xyzzy".into())`。按惯例这是「函数要网络、单测不可达」那一类，但该查一下「这个改法在真实世界对应什么」：`send_ai_request` 返回空串——而 `parse_chat_response` 只看 `content` 是不是字符串、`finish_reason` 在不在「已知残缺清单」里，并不看它是不是空的。于是部分网关返 HTTP 200 + `content: ""` + `finish_reason: "stop"`（额度耗尽 / 被拦截时的形状）时，`polish_article` / `expand_article` / `write` / `draft_from_inbox` 拿到返回值就直接落盘——**用户的文章文件被清空，命令返回成功**。`draft` 那条形状更坏：`src/draft.rs` 的 `write_or_update_article_file` 在草稿已存在时动作是 `Updated`，覆盖掉的是用户写到一半的稿子。另一条同时暴露：我在本轮文档里写了「这条通道没有接缝可注入」，而 `crate::ai::set_test_ai_response` 从上一轮就存在，还被三个测试用着。（那批变异测试结果随后作废：cargo-mutants 逐个变异体重新拷贝工作树，而我在它跑的中途改了 `src/ai.rs`，结论必须等树定型后重跑。）
+
+**根因：** 四层。
+
+1. 判据只挂在「平台状态字段」上（`finish_reason`），没挂在「正文本身」。平台可以同时说「我讲完了」和一个字都不给——完整性有两个维度，我只守了一个。
+2. 落盘点没数全就给判据选好了层级。我写下「`write_article_content` 是四条命令共用的唯一落盘点」之前没有 grep 过落盘函数名——实际是六个调用点对应三个落盘函数（`write_article_content` 服务 polish / expand / ship --ai / photo-vision，`write` 与 `draft` 走 `src/draft.rs`），而 `expand_article` 会先把正文包进 frontmatter（`expanded_article_output`），空串到它的落盘参数里已经不为空。判据挂在这一个函数上，等于假设「以后新增的落盘路径也会记得走它」。
+3. 「没有测试跑到这一行」是事实，「这条通道没有接缝」是对系统结构的断言。我写下后者时 **没有 grep 过那个能力名**，而它一次 grep 就能推翻——错误口径随后被我复制进四份文档。
+
+**修复：** 三层，主保证放在通道出口。① `parse_chat_response`：`finish_reason` 说「完整」但正文 `trim()` 为空 → `ai_request_failed`（不新增错误码：「答了但答的是空」与「平台拒了」的处置完全一样），报错带 `finish_reason` 原值与「nothing was written」；② `ai::finish_model_output`——`call_ai` / `call_ai_with_images` 的**唯一出口**（清洗之后、返回调用方之前）再判一次，六个调用点、三个落盘函数从此都拿不到空正文，测试接缝也走这里；③ `ai_workflow::write_article_content` 落盘前留第二道闸，并给它一条**直连**测试。端到端补两条：`polish_article` 全链与 `draft_from_inbox` 覆盖已有草稿那条，都断言返回失败且原文逐字未变。第三件事是改文档：把「没有接缝」改成「接缝在 `call_ai` 入口、绕过 `send_ai_request`」。
+
+**防复发：** ① 看到「整个函数体被换成常量返回」的存活，先问「这个形状在真实世界对应什么」——对应的是数据损坏，它就是**产品缺陷**，不能当「单测不可达」写进 `exclude_re` 换绿灯；本轮那两个变异体到最后仍然不可达（没有测试能进到 `send_ai_request`），但它们把一个能修的 bug 交到了手上。② 文档里写「没有接缝 / 不可能 / 从未」这类关于**结构**的断言前，必须先 grep 那个能力名；同一句话写了四份本身就是风险——红线只有一个真源，其余只留索引。③ 给一条判据选层级之前先把消费点数全（本轮是 `grep -rn 'fs::write' src/ai_workflow.rs src/draft.rs`）：把不变量挂在「恰好先想到的那个函数」上，它保护的范围就等于我当时的猜测，而不是代码的实际形状。放在**出口**上通常比放在**某个消费点**上更结实，因为出口数量是可数的，消费点会新增。④ **遍历式断言挡不住整函数常量替换**：`assert!(!code.summary().is_empty())` 与 `assert_eq!(entry["summary"], code.summary())` 两侧取的是同一个函数，把它换成任意非空常量两者照样绿；先按 `code.lesson().is_some()` 过滤再去核内容的守卫更糟——删掉一个分支等于把那个码从自己的射程里摘出去，过滤条件本身替被删的代码作了证。对外印出的文案必须逐码写死期望锚点，锚「这条码独有的处置方向」，不抄整句（抄全句等于让人不敢改文案）。⑤ **真要 exclude，先用计数核生效范围**：`--list --no-config` 列全量、加上 exclude 再列，差值必须等于预期排除数，还要确认那个函数名下没有别的算子被连带排掉（本轮 `src/ai.rs` 先 160 → 158 排掉 `send_ai_request` 那 2 条，补上 10 条第三类 Timeout 后是 160 → 148）；注释里必须写明「不是等价变异」和失效条件，否则排除就变成永久性的沉默。⑥ **注释承诺的行为必须有测试喂那个形状**：`next_reasoning_tag` 的注释说「后面只跟空白或 `>`」，但既有测试全用紧贴 `>` 的写法，于是「`<=` 越界读」和「根本不跳空白」两类故障都能存活。写注释就是在立契约，契约的另一半是至少一条把那个宽松形状喂进去的测试；否则注释只是给下一个人的安慰。⑦ **Timeout 不许按函数名放宽排除**：同一族算子里常常混着「真被抓住的」——本轮 `next_reasoning_tag` 的 8 条 `+=` 里，`658:20` 与 `666:19` 的 `-=` 是下标退到 0 后循环正常退出、测试当场变红的，写成 `in next_reasoning_tag` 就把这两个真缺口一起盖掉。第三类排除只能逐条钉 `文件:行:列:替换值`，并用 `--list` 的差值等于预期条数、且**留下哪些同族算子仍在列表里**两侧同时核。
+
+**证据：** 第一批三处注入各自回验。① 把 `parse_chat_response` 的判据改成 `if false &&` → `an_empty_reply_is_not_permission_to_blank_the_file` 与 `a_whitespace_only_reply_counts_as_empty` 当场红。② 把通道出口 `finish_model_output` 的判据关掉 → `the_ai_channel_never_hands_back_a_blank_reply` 与 `a_blank_ai_reply_never_blanks_an_existing_draft` 红，而 `a_blank_ai_reply_never_blanks_the_article_file` 仍绿（落盘那层还拦得住）。③ 把 `write_article_content` 的闸改成 `if false &&` → 只有直连那条 `the_write_gate_refuses_blank_content_without_touching_the_file` 红——② 已在时端到端不再拿得到空串，而上一轮 ② 还不存在时、单独关 ③ 的注入拿到的是 `Ok("polished\n  /var/folders/…/note.md")`，即「已清空白盘 + 宣称成功」，原始缺陷现场复现。④ 第二批存活四个注入各自回验：`summary` 与 `first_check` 同时换成 `"xyzzy"` → 45 条相关测试里只有 `the_ai_codes_keep_their_own_diagnosis_direction` 红；单独删 `lesson()` 里 `Self::AiRequestFailed` 那一支 → 46 条里同样只有这条红，`every_lesson_reference_points_at_a_real_heading` 仍绿（自我摘除由此得证）；`ai_status` 函数体开头塞常量返回 → 新增两条 doctor 测试红；只把 `doctor_report` 的 `config_status == "found"` 改成 `!=` → 只有 `doctor_ai_status_follows_the_loaded_config` 红，它输出的正是那句谎报「deepseek + deepseek-chat (missing DEEPSEEK_API_KEY)」，而 `doctor_json` / `doctor_text` 那几条全绿。`grep -rn "set_test_ai_response" src/` → 命中定义与三处调用。逐文件覆盖率与全量测试数以 `writing/operations/2026-12-14-*.md` 为准（绑被测树）。⑤ 树定型后重跑整轮（diff base 换成提交 `2e3f6f4`，变异体 57 → 138）又抓到 **4 条 MISSED，全在 `src/ai.rs::next_reasoning_tag`**（`657:22 <→<=`、`665:21 <→>` / `==` / `<=`）：函数头上的注释写着「标签名必须整名匹配且后面只跟空白或 `>`」，而当时 10 条 `model_output_*` 测试喂的全是紧贴 `>` 的写法——`grep -c "fn model_output_" src/ai.rs` 现在 12。补 `model_output_survives_a_tag_name_that_runs_off_the_end`（标签名撞末尾、空白撞末尾）与 `model_output_strips_tags_with_spaces_before_the_bracket`（`<think >` 这种带空格的括号）后，四个注入逐个回验，每轮都先确认输出里有 `Compiling moonpub`（没有重编译的红和绿都不算结论）。第一轮那 57 个的 diff 是在并行提交 `94de9f9` 之前截的，那笔提交把本批一部分 `src/ai.rs` 扫进 HEAD，旧 diff 就选不到那些行——`Found 138 mutants to test` 这种数字看着完全正常，同处顺手核了 `-U0` 这个已知坑：第二/三轮的 diff 没加 `-U0`，比第一轮多带 42 行上下文，本可以凭空放大变异体集合；`cargo mutants --list --in-diff` 对两份 diff 双向比对得 **138 = 138、setdiff 为空**，这一轮的上下文行没引入新变异体，涨幅全部来自换基线。结论：差集要自己算，不能因为数字看起来合理就当口径一致。同轮另有 **10 条 Timeout** 也在这两个函数上（`+=`→`*=` / `-=`，与 `next_reasoning_close_tag` 的 `Some((0, 0))` / `Some((1, 0))`），逐条按 `mutants.out/outcomes.json` 的 `log_path` 打开复核：10 份日志都有 `Compiling moonpub`，其中 `646:15` 的 `-=` 还带 16 个 `FAILED`——判据抓住了它，只是同一次运行里另有测试陷入死循环，整条才被记成 Timeout。它们既不等价也不可达，是**变异后永不返回**（下标原地不动 / 在 0 与 1 之间来回跳 / `pos = close_end` 恒为 0），已逐条按 `文件:行:列:替换值` 登记进 `.cargo/mutants.toml`。计数差核生效：`--list --no-config --in-diff` 140 → 加排除 128，`next_reasoning` 名下 45 → 35。
+
 ### 本地 mock 服务端「写完就关」是随机 flake：close 时接收队列里还有未读字节
 
 **现象：** `bili::client::tests::write_requests_are_never_retried_on_a_risk_code` 在同一棵树、同一 shell 里十次挂一次，报错两种：`ureq` 侧 `failed to read exact buffer length from stream: Os { code: 22, kind: InvalidInput }`，或 `expect("HTTP 200 就该回 body")` 直接失败。这条测试是登记在册的守卫（`invariants.toml` id=23），十次挂一次就等于 CI 随机红。

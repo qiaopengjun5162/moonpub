@@ -162,6 +162,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[
             "Requires DEEPSEEK_API_KEY.",
             "Words after the command are joined into one idea; quoting is optional.",
+            "`moonpub doctor` prints the resolved provider, model and where the key came from.",
         ],
     },
     CommandSpec {
@@ -169,14 +170,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Write,
         usage: "expand <article.md>",
         summary: "Expand reading notes into a full article",
-        notes: &["Requires DEEPSEEK_API_KEY."],
+        notes: &[
+            "Requires DEEPSEEK_API_KEY.",
+            "Rewrites <article.md>; a provider reply that came back truncated fails before anything is written.",
+        ],
     },
     CommandSpec {
         name: "polish",
         group: Group::Write,
         usage: "polish <article.md>",
         summary: "AI polish and de-AI-ify an existing article",
-        notes: &["Requires DEEPSEEK_API_KEY."],
+        notes: &[
+            "Requires DEEPSEEK_API_KEY.",
+            "Rewrites <article.md>; a provider reply that came back truncated fails before anything is written.",
+        ],
     },
     CommandSpec {
         name: "humanize",
@@ -544,6 +551,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[
             "Final WeChat publication stays manual by design.",
             "Flags may come before or after <article.md>; unknown flags and extra arguments are errors.",
+            "--ai polishes <article.md> first and writes it back; a truncated provider reply aborts before cover, render or push.",
         ],
     },
     CommandSpec {

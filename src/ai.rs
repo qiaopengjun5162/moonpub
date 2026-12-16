@@ -14,6 +14,15 @@ const AI_TIMEOUTS: crate::http_client::Timeouts = crate::http_client::Timeouts {
     write: Duration::from_secs(60),
 };
 
+/// 文本通道的输出上限，同时也是截断判据里的那个 `cap`。
+///
+/// 抽成常量而不是留在两个 `json!` 字面量里，是为了让报错中那句「{cap}-token
+/// output ceiling」和真正发出去的数字始终一致——手抄的那份数字迟早会偏移。
+const TEXT_MAX_OUTPUT_TOKENS: u64 = 4096;
+
+/// 图像理解通道的输出上限：它只回一份逐文件的可见信息清单，不需要长输出。
+const VISION_MAX_OUTPUT_TOKENS: u64 = 2048;
+
 pub const ARTICLE_SYSTEM_PROMPT: &str = r#"你是一位微信公众号作者。你的写作风格：简洁、真诚、不说教、不卖弄。
 读者是普通中国人，教育程度从初中到大学不等。用他们能理解的语言写作。
 
@@ -219,11 +228,12 @@ impl std::str::FromStr for AiProvider {
             // 报错时把合法值和改哪儿一起列出来：只说「Unknown」等于让人去猜或者
             // 去翻文档。cobalt 的 `validateEnvs` 也是这么做的（`Supported clients
             // are: ...`）。provider 只来自 `[ai] provider`，没有对应的环境变量。
-            _ => Err(AppError::PushFailed {
+            // 码必须是 `AiConfigInvalid` 而不是 `PushFailed`：这一步一个请求都没
+            // 发出去，报成推送失败会把人送去 `moonpub wechat-health`。
+            _ => Err(AppError::AiConfigInvalid {
                 message: format!(
                     "Unknown AI provider: {s} (supported: deepseek, openai; set [ai] provider in moonpub.toml)"
                 ),
-                ip_hint: None,
             }),
         }
     }
@@ -233,10 +243,13 @@ pub fn api_key(provider: AiProvider) -> Result<String, AppError> {
     std::env::var(provider.env_var_name())
         .or_else(|_| std::env::var("AI_API_KEY"))
         .map_err(|_| {
-            AppError::MissingValueString(format!(
-                "{} environment variable (or AI_API_KEY)",
-                provider.env_var_name()
-            ))
+            // `missing_env_var` 而不是 `missing_value`：key 没设是环境缺失（退出码 78、
+            // first_check 指环境/配置、next_step 是 `moonpub doctor`），不是命令行漏了
+            // 一个参数（退出码 2、first_check 让人去核 `moonpub help <command>` 的 flag
+            // 顺序）。报成后者等于让人去数自己敲了几个参数。
+            // fallback 变量 `AI_API_KEY` 不在这里广告：它只是本地实验通道，
+            // 真需要它的人由 `moonpub doctor` 的 `ai_status:` 行说清 key 从哪来。
+            AppError::MissingEnvVar(provider.env_var_name())
         })
 }
 
@@ -250,7 +263,7 @@ pub fn call_ai(
     #[cfg(test)]
     if let Some(mock) = test_ai_response() {
         record_test_ai_prompt(user);
-        return Ok(clean_model_output(&mock, user));
+        return finish_model_output(&mock, user);
     }
 
     let model = model.unwrap_or_else(|| provider.default_model());
@@ -261,10 +274,11 @@ pub fn call_ai(
             {"role": "user", "content": user}
         ],
         "temperature": 0.7,
-        "max_tokens": 4096
+        "max_tokens": TEXT_MAX_OUTPUT_TOKENS
     });
 
-    send_ai_request(provider, body, api_key).map(|content| clean_model_output(&content, user))
+    send_ai_request(provider, TEXT_MAX_OUTPUT_TOKENS, body, api_key)
+        .and_then(|content| finish_model_output(&content, user))
 }
 
 pub fn call_ai_with_images(
@@ -281,7 +295,7 @@ pub fn call_ai_with_images(
 
     #[cfg(test)]
     if let Some(mock) = test_ai_response() {
-        return Ok(clean_model_output(&mock, user));
+        return finish_model_output(&mock, user);
     }
 
     const MAX_IMAGES: usize = 5;
@@ -337,49 +351,253 @@ pub fn call_ai_with_images(
             {"role": "user", "content": content}
         ],
         "temperature": 0.1,
-        "max_tokens": 2048
+        "max_tokens": VISION_MAX_OUTPUT_TOKENS
     });
 
-    send_ai_request(provider, body, api_key).map(|content| clean_model_output(&content, user))
+    send_ai_request(provider, VISION_MAX_OUTPUT_TOKENS, body, api_key)
+        .and_then(|content| finish_model_output(&content, user))
 }
 
+/// 发一次 chat 请求，并把响应拆成「正文 + 回执」。
+///
+/// 失败路径一律走 `ai_request_failed` / `ai_output_truncated`，不再借 `push_failed`：
+/// 后者的 `first_check` / `next_step` / `lesson` 三个字段全压在微信通道上（凭据 /
+/// IP 白名单 / 登录态），一次 `[ai] provider` 拼错就把人送去 `moonpub wechat-health`。
+/// 同样不再丢弃平台自己写在状态体里的那句话——「额度耗尽」和「网络不通」在
+/// 体里长得就不一样，只报一个 HTTP 码等于让人猜。
 fn send_ai_request(
     provider: AiProvider,
+    cap: u64,
     body: serde_json::Value,
     api_key: &str,
 ) -> Result<String, AppError> {
-    let resp = crate::http_client::agent_for_with(provider.base_url(), AI_TIMEOUTS)?
+    let response = crate::http_client::agent_for_with(provider.base_url(), AI_TIMEOUTS)?
         .post(provider.base_url())
         .set("Content-Type", "application/json")
         .set("Authorization", &format!("Bearer {api_key}"))
         .send_json(body)
-        .map_err(|e| AppError::PushFailed {
+        .map_err(|error| {
             // API key 在 `Authorization` 头里、不在 URL 里，但 ureq 的 `Display` 会把
-            // 完整 URL 写进错误串——统一走 `error_text`，别让任何一条通道自己决定
-            // 「这条 URL 应该没事」。
-            message: format!(
-                "AI API request failed: {}",
-                crate::http_client::error_text(&e)
-            ),
-            ip_hint: None,
+            // 完整 URL 写进错误串——统一走 `error_status_and_body`，别让任何一条通道
+            // 自己决定「这条 URL 应该没事」。
+            let (status, error_body) = crate::http_client::error_status_and_body(error);
+            AppError::AiRequestFailed {
+                status,
+                reason: provider_failure_reason(status, &error_body),
+            }
         })?;
 
-    let json: serde_json::Value = resp.into_json().map_err(|e| AppError::PushFailed {
-        message: format!("AI API parse error: {e}"),
-        ip_hint: None,
+    let status = response.status();
+    let raw = response
+        .into_string()
+        .map_err(|source| AppError::AiRequestFailed {
+            status: Some(status),
+            reason: format!("cannot read the AI response body: {source}"),
+        })?;
+
+    let json: serde_json::Value = serde_json::from_str(&raw).map_err(|source| {
+        AppError::AiRequestFailed {
+            status: Some(status),
+            reason: if crate::http_client::response_body_is_markup(&raw) {
+                // 网关、captive portal 或登录墙回 HTTP 200 + 一页 HTML：能拿到正文
+                // 的那条路根本不存在，说「parse error」等于把原因盖住。
+                format!(
+                    "the AI endpoint returned an HTML/XML page instead of JSON (login wall, rate limit or captive portal): {}",
+                    crate::http_client::scrub_url_credentials(&crate::http_client::body_preview(
+                        &raw, 200
+                    ))
+                )
+            } else {
+                format!("the AI endpoint returned a body that is not JSON: {source}")
+            },
+        }
     })?;
 
-    let content = json["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| AppError::PushFailed {
-            message: "AI API returned no content".into(),
-            ip_hint: None,
-        })?;
+    let reply = parse_chat_response(cap, Some(status), &json)?;
+    // 回执走 stderr：`--json` 时 stdout 仍是单块可解析的 JSON，而这一行要回答的是
+    // 「这一次调用花了多少」，那是只能从平台拿、事后补不回来的事实。
+    if let Some(receipt) = receipt_line(&reply) {
+        eprintln!("{receipt}");
+    }
 
-    Ok(content.to_owned())
+    Ok(reply.content.to_owned())
 }
 
 const REASONING_TAG_NAMES: [&str; 4] = ["think", "thinking", "reasoning", "thought"];
+
+/// 平台会把回答切一半的两类结束原因。`length` 是撞了本次请求带上去的
+/// `max_tokens`，`content_filter` 是被内容审查截掉——两者都不能当成品落盘。
+/// 其余值（含字段缺失）一律放行：不同网关的枚举不一样，拿「不认识」当失败
+/// 会让正常输出被挡在门外。
+const INCOMPLETE_FINISH_REASONS: [&str; 2] = ["length", "content_filter"];
+
+/// 一次 chat 调用除了正文之外的事实：谁答的、怎么结束的、花了多少。
+///
+/// 字段 borrow 自响应 JSON，所以它只在一条调用链里活；用处是让下面那行 stderr
+/// 回执与截断报错不用再去解析一遍同样的字段。
+#[derive(Debug)]
+struct AiReply<'a> {
+    content: &'a str,
+    finish: Option<&'a str>,
+    model: Option<&'a str>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+}
+
+/// 把一次调用拼成一行可追溯的回执。
+///
+/// 只在平台真的告诉了数字时才印：字段缺失时打 `tokens ?+?=` 是噪声，而「这一次
+/// 没花 token」也不是可以下的结论。借鉴 MoneyPrinterTurbo（MIT）把生成过程的
+/// 阶段结果做成可见信息：`write` / `polish` / `expand` / `ship --ai` 都在花真钱，
+/// 事后一句都不留就无法回答「这一轮烧了多少」。
+fn receipt_line(reply: &AiReply<'_>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(model) = reply.model.filter(|m| !m.trim().is_empty()) {
+        parts.push(format!("model={model}"));
+    }
+    if let Some(finish) = reply.finish.filter(|f| !f.trim().is_empty()) {
+        parts.push(format!("finish={finish}"));
+    }
+    match (
+        reply.prompt_tokens,
+        reply.completion_tokens,
+        reply.total_tokens,
+    ) {
+        (Some(prompt), Some(completion), _) => {
+            parts.push(format!(
+                "tokens {prompt}+{completion}={}",
+                prompt + completion
+            ));
+        }
+        (_, _, Some(total)) => parts.push(format!("tokens={total}")),
+        _ => {}
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("ai: {}", parts.join(" ")))
+}
+
+/// 从 chat 响应里取正文，并检查它是不是完整的。
+///
+/// 抽成纯函数是为了让“截断”这条路径可以在单测里确定地跑：它是写坏用户文章
+/// 最短的一条路（`polish` / `expand` / `ship --ai` 拿到返回值就直接覆盖原文）。
+fn parse_chat_response<'a>(
+    cap: u64,
+    status: Option<u16>,
+    json: &'a serde_json::Value,
+) -> Result<AiReply<'a>, AppError> {
+    let choice = &json["choices"][0];
+    let content =
+        choice["message"]["content"]
+            .as_str()
+            .ok_or_else(|| AppError::AiRequestFailed {
+                status,
+                // 部分网关在鉴权失败时回 HTTP 200 + 一个 `error` 体；平台已经把
+                // 原因写在脸上，只报「no content」等于把它丢掉。
+                reason: match json["error"]["message"].as_str() {
+                    Some(message) => {
+                        format!("the provider answered with an error: {message}")
+                    }
+                    None => "AI API returned no content".to_owned(),
+                },
+            })?;
+    let usage = &json["usage"];
+    let completion_tokens = usage["completion_tokens"].as_u64();
+    if let Some(reason) = choice["finish_reason"]
+        .as_str()
+        .filter(|finish| INCOMPLETE_FINISH_REASONS.contains(finish))
+    {
+        return Err(AppError::AiOutputTruncated {
+            finish: reason.to_owned(),
+            cap,
+            output_tokens: completion_tokens,
+        });
+    }
+    // 空正文不是「把文章文件清空的许可」。`ai_workflow::write_article_content` 拿到返回值
+    // 就 `fs::write` 覆盖用户原文，而部分网关在额度耗尽 / 拦截时回的是 HTTP 200 +
+    // `content: ""` + `finish_reason: "stop"`——结束原因说「完整」，正文却是空的，
+    // 只有正文自己能拦住这次落盘。`clean_model_output` 已有「清洗不许把非空洗成空」
+    // 的兜底，所以这一格到落盘之间不会再出现第二个致空来源。
+    if content.trim().is_empty() {
+        return Err(AppError::AiRequestFailed {
+            status,
+            reason: format!(
+                "the provider returned an empty reply (finish_reason: {}); nothing was written",
+                choice["finish_reason"].as_str().unwrap_or("<missing>"),
+            ),
+        });
+    }
+    Ok(AiReply {
+        content,
+        finish: choice["finish_reason"].as_str(),
+        model: json["model"].as_str(),
+        prompt_tokens: usage["prompt_tokens"].as_u64(),
+        completion_tokens,
+        total_tokens: usage["total_tokens"].as_u64(),
+    })
+}
+
+/// 把一次失败拆成「平台自己说的那句话」。
+///
+/// 状态体是不可信的服务端文本：去标签、按字符截断、再过一道 URL 脱敏。OpenAI
+/// 兼容格式（DeepSeek 同形）把原因放在 `error.message`，拿得到就用它，拿不到
+/// 只能退到一小段响应体预览。
+fn provider_failure_reason(status: Option<u16>, body: &str) -> String {
+    // 没有状态码就是传输层失败：`error_status_and_body` 在那一格放的是不含 URL 的
+    // 错误文本（见其注释），它本身就是原因，别再当响应体去解析。
+    if status.is_none() {
+        let text = body.trim();
+        return if text.is_empty() {
+            "the AI endpoint could not be reached".to_owned()
+        } else {
+            crate::http_client::scrub_url_credentials(&crate::http_client::body_preview(text, 200))
+        };
+    }
+    if let Some(message) = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|json| json["error"]["message"].as_str().map(str::to_owned))
+    {
+        let mut reason = message;
+        // `code` 是人可读的分类（`insufficient_credit_quota` / `rate_limit_reached`），
+        // 比状态码更能定位问题；没有就不编。
+        if let Some(code) = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|json| json["error"]["code"].as_str().map(str::to_owned))
+        {
+            reason.push_str(&format!(" (code: {code})"));
+        }
+        return crate::http_client::scrub_url_credentials(&reason);
+    }
+    let preview = crate::http_client::body_preview(body, 200);
+    if preview.is_empty() {
+        return "the provider returned no reason in the response body".to_owned();
+    }
+    crate::http_client::scrub_url_credentials(&preview)
+}
+
+/// AI 通道的唯一出口：清洗，然后拒绝把空正文交回调用方。
+///
+/// 判据为什么不只挂在 `parse_chat_response`：那是「平台说了什么」那一层，而这条
+/// 出口还服务测试接缝（`set_test_ai_response` 直接回到这里，不经过 parse）。也不只
+/// 挂在 `ai_workflow::write_article_content`：`ai_workflow` 六个调用点里有两条落盘走的是
+/// `src/draft.rs` 的 `write_article_file` / `write_or_update_article_file`，后者还能以
+/// `Updated` 态覆盖已有草稿；`expand` 那条则会先把正文包进 frontmatter，空串在它的
+/// 落盘参数里并不为空。空正文要在离开通道时就被拒，否则「有没有人查过」取决于
+/// 每个调用点怎么写，而 `clean_model_output` 那句「宁可留下看得见的思考」的兜底
+/// 恰好保证这里判空不会再误伤清洗结果。
+fn finish_model_output(text: &str, source: &str) -> Result<String, AppError> {
+    let cleaned = clean_model_output(text, source);
+    if cleaned.trim().is_empty() {
+        return Err(AppError::AiRequestFailed {
+            status: None,
+            reason: "the provider returned an empty reply after cleaning; nothing was written"
+                .to_owned(),
+        });
+    }
+    Ok(cleaned)
+}
 
 /// 只剥这些 info string 的外层围栏：整篇文章被 ```markdown 包住是模型的常见毛病，
 /// 但整篇就是一个 ```rust 代码块是合法输出，不能误伤。
@@ -633,14 +851,36 @@ pub fn generate_image(
         .set("Authorization", &format!("Bearer {api_key}"))
         .set("Content-Type", "application/json")
         .send_json(&body)
-        .map_err(|e| {
+        .map_err(|error| {
+            // 与 chat 通道同一套拆法：状态体里平台自己写的那句话（额度 / 权限 /
+            // 图片内容被审查）比「request failed: HTTP 403」能诊断得多。
+            let (status, error_body) = crate::http_client::error_status_and_body(error);
             AppError::ImageGenerationFailed(format!(
-                "AI image generation request failed: {}",
-                crate::http_client::error_text(&e)
+                "AI image generation request failed{}: {}",
+                crate::error::ai_status_hint(status),
+                provider_failure_reason(status, &error_body)
             ))
         })?;
-    let json: serde_json::Value = response.into_json().map_err(|e| {
-        AppError::ImageGenerationFailed(format!("AI image generation response parse failed: {e}"))
+    let status = response.status();
+    let raw = response.into_string().map_err(|source| {
+        AppError::ImageGenerationFailed(format!("cannot read the AI image response body: {source}"))
+    })?;
+    let json: serde_json::Value = serde_json::from_str(&raw).map_err(|source| {
+        AppError::ImageGenerationFailed(format!(
+            "AI image generation response is not JSON{}: {}",
+            crate::error::ai_status_hint(Some(status)),
+            if crate::http_client::response_body_is_markup(&raw) {
+                // 预签名地址和 key 都可能出现在这一页里，响应预览必须先过一道脱敏。
+                format!(
+                    "got an HTML/XML page: {}",
+                    crate::http_client::scrub_url_credentials(&crate::http_client::body_preview(
+                        &raw, 200
+                    ))
+                )
+            } else {
+                format!("parse failed: {source}")
+            }
+        ))
     })?;
     if let Some(b64) = json["data"][0]["b64_json"].as_str() {
         use base64::Engine;
@@ -725,7 +965,13 @@ mod tests {
             // Key is set in dev env, so cannot test the error path
             return;
         }
-        assert!(api_key(AiProvider::DeepSeek).is_err());
+        let err = api_key(AiProvider::DeepSeek).expect_err("没有 key 必须失败");
+
+        // 码要落在「环境缺变量」而不是「命令行漏参数」。
+        assert!(
+            matches!(err, AppError::MissingEnvVar(name) if name == "DEEPSEEK_API_KEY"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -764,14 +1010,17 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         match err {
-            AppError::PushFailed { message, .. } => {
+            // 必须是 `AiConfigInvalid` 而不是 `PushFailed`：这一步一个请求都没
+            // 发出去，而 `push_failed` 的 first_check / next_step / lesson 全压在
+            // 微信通道上（凭证 / IP 白名单 / 登录态），报错等于把人送错地方。
+            AppError::AiConfigInvalid { message } => {
                 assert!(message.contains("Unknown AI provider"));
                 // 合法值与改哪儿都得在错误里：只说「Unknown」等于让人去猜。
                 assert!(message.contains("deepseek"), "{message}");
                 assert!(message.contains("openai"), "{message}");
                 assert!(message.contains("[ai] provider"), "{message}");
             }
-            _ => panic!("Expected PushFailed error, got {err:?}"),
+            _ => panic!("Expected AiConfigInvalid error, got {err:?}"),
         }
     }
 
@@ -866,6 +1115,29 @@ mod tests {
         assert_eq!(clean_model_output(in_body, ""), in_body);
     }
 
+    /// 扫描器自己的两个边界：标签名撞到字符串末尾、`>` 前带空格。前一种在
+    /// `<=` 下会越界 panic，后一种是上面那句注释承诺的行为（「后面只跟
+    /// 空白或 `>`」）——只写注释不写测试，等于把这两个形状交给运气。
+    #[test]
+    fn model_output_survives_a_tag_name_that_runs_off_the_end() {
+        // 名字撞末尾：不能 panic，也不能当成开标签删掉后面的东西。
+        for tail in ["<think", "正文 <reasoning", "</think"] {
+            assert_eq!(clean_model_output(tail, ""), tail.trim(), "{tail:?}");
+        }
+        // 空白撞末尾同理：未闭合就整段原样留着。
+        let spaced = "正文 <think   ";
+        assert_eq!(clean_model_output(spaced, ""), "正文 <think");
+    }
+
+    #[test]
+    fn model_output_strips_tags_with_spaces_before_the_bracket() {
+        assert_eq!(
+            clean_model_output("<think >思考</think >\n# 标题", ""),
+            "# 标题"
+        );
+        assert_eq!(clean_model_output("正文 </think > 尾巴", ""), "正文  尾巴");
+    }
+
     #[test]
     fn model_output_drops_reasoning_code_fences() {
         assert_eq!(
@@ -923,5 +1195,311 @@ mod tests {
 
         assert_eq!(output, "# 标题");
         set_test_ai_response(None);
+    }
+
+    /// 通道出口自己拦住空正文，不指望调用点记得查：接缝回到这里、不经过
+    /// `parse_chat_response`，而六个消费点里 `write` / `draft` 两条落盘走的是 `src/draft.rs`。
+    #[test]
+    fn the_ai_channel_never_hands_back_a_blank_reply() {
+        for blank in ["", " ", "\n\t ", "\u{3000}"] {
+            set_test_ai_response(Some(blank));
+
+            let text = call_ai(AiProvider::DeepSeek, None, "system", "user", "fake-key")
+                .err()
+                .unwrap_or_else(|| panic!("{blank:?} 不该被当成可用正文交回调用方"));
+            let images = call_ai_with_images(
+                AiProvider::OpenAi,
+                None,
+                "system",
+                "user",
+                std::slice::from_ref(&std::path::Path::new("fixture-not-read.jpg")),
+                "fake-key",
+            )
+            .err()
+            .unwrap_or_else(|| panic!("图像通道也不该交回空正文: {blank:?}"));
+
+            set_test_ai_response(None);
+            assert!(text.to_string().contains("nothing was written"), "{text}");
+            assert!(
+                images.to_string().contains("nothing was written"),
+                "{images}"
+            );
+        }
+    }
+
+    /// 截断必须是失败，不能把半截文本当成品交出去：`polish` / `expand` /
+    /// `ship --ai` 拿到返回值就直接覆盖用户原文（见 ai_workflow.rs）。
+    #[test]
+    fn a_length_capped_reply_is_not_a_finished_article() {
+        let json = serde_json::json!({
+            "model": "deepseek-chat",
+            "choices": [{"message": {"content": "写了一半"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4096, "total_tokens": 4106}
+        });
+
+        let err = parse_chat_response(4096, Some(200), &json).expect_err("撞上限的回答必须当失败");
+
+        match err {
+            AppError::AiOutputTruncated {
+                finish,
+                cap,
+                output_tokens,
+            } => {
+                assert_eq!(finish, "length");
+                assert_eq!(cap, 4096);
+                assert_eq!(output_tokens, Some(4096));
+            }
+            other => panic!("截断被报成了别的错: {other:?}"),
+        }
+    }
+
+    /// 被内容审查切掉和撞 token 上限是同一类残缺：都不能落盘。
+    #[test]
+    fn a_content_filtered_reply_is_also_incomplete() {
+        let json = serde_json::json!({
+            "choices": [{"message": {"content": "写到一半被拦"}, "finish_reason": "content_filter"}]
+        });
+
+        let err = parse_chat_response(4096, Some(200), &json).expect_err("审查截断也必须当失败");
+
+        assert!(
+            matches!(err, AppError::AiOutputTruncated { ref finish, .. } if finish == "content_filter"),
+            "{err:?}"
+        );
+    }
+
+    /// 报错要把「上限是多少、这次产出了多少」一起说清，否则用户无从判断是该
+    /// 缩短输入还是该换模型。两个数字都来自传进去的 `cap` 与响应里的 usage。
+    #[test]
+    fn the_truncation_message_carries_the_ceiling_and_the_produced_count() {
+        let json = serde_json::json!({
+            "choices": [{"message": {"content": "半"}, "finish_reason": "length"}],
+            "usage": {"completion_tokens": 4096}
+        });
+
+        let text = parse_chat_response(4096, Some(200), &json)
+            .expect_err("截断")
+            .to_string();
+
+        assert!(
+            text.contains("the model stopped after 4096 output tokens, at the 4096-token output ceiling set by moonpub"),
+            "{text}"
+        );
+        assert!(text.contains("stopped early (length)"), "{text}");
+        assert!(text.contains("nothing was written"), "{text}");
+    }
+
+    /// 不同网关的 `finish_reason` 枚举不一样，拿「不认识」当失败会把正常输出
+    /// 挡在门外。
+    #[test]
+    fn an_unexpected_finish_reason_still_returns_the_content() {
+        for reason in ["stop", "STOP", "tool_calls", ""] {
+            let json = serde_json::json!({
+                "choices": [{"message": {"content": "全文"}, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
+            });
+
+            let reply = parse_chat_response(4096, Some(200), &json)
+                .unwrap_or_else(|err| panic!("finish_reason={reason:?} 被当成了失败: {err:?}"));
+
+            assert_eq!(reply.content, "全文");
+        }
+    }
+
+    /// 整个字段缺失也是常见形态：某些网关只回 content。
+    #[test]
+    fn a_missing_finish_reason_is_not_a_failure() {
+        let json = serde_json::json!({"choices": [{"message": {"content": "全文"}}]});
+
+        let reply =
+            parse_chat_response(4096, Some(200), &json).expect("没有 finish_reason 也应放行");
+
+        assert_eq!(reply.content, "全文");
+        assert_eq!(reply.finish, None);
+        assert_eq!(reply.total_tokens, None);
+    }
+
+    /// HTTP 200 + `finish_reason: "stop"` + 空正文：网关说自己讲完了，但一个字都没给。
+    /// 这必须是失败而不是「写一个空文件」——`write` / `polish` / `expand` / `ship --ai`
+    /// 拿到返回值就直接覆盖用户原文。
+    #[test]
+    fn an_empty_reply_is_not_permission_to_blank_the_file() {
+        let json = serde_json::json!({
+            "choices": [{"message": {"content": ""}, "finish_reason": "stop"}]
+        });
+
+        let err =
+            parse_chat_response(4096, Some(200), &json).expect_err("空正文不能当成成品交出去");
+
+        let message = err.to_string();
+        assert!(matches!(err, AppError::AiRequestFailed { .. }), "{message}");
+        assert!(message.contains("empty reply"), "{message}");
+        assert!(message.contains("nothing was written"), "{message}");
+        // 结束原因要一起带出来：「stop + 空」和「content_filter + 空」是两种事故。
+        assert!(message.contains("finish_reason: stop"), "{message}");
+        assert!(message.contains("HTTP 200"), "状态码要保留: {message}");
+    }
+
+    /// 只有空白字符的正文按空处理：落盘后看上去同样是「文章没了」。
+    #[test]
+    fn a_whitespace_only_reply_counts_as_empty() {
+        for blank in [" ", "\n\t ", "\u{3000}"] {
+            let json = serde_json::json!({"choices": [{"message": {"content": blank}}]});
+
+            let err = parse_chat_response(4096, Some(200), &json)
+                .err()
+                .unwrap_or_else(|| panic!("{blank:?} 应被判成空正文"));
+
+            assert!(err.to_string().contains("empty reply"), "{blank:?}: {err}");
+        }
+    }
+
+    /// 部分网关在鉴权 / 额度失败时回 HTTP 200 + 一个 `error` 体。平台已经把原因
+    /// 写在脸上，只报「no content」等于把它丢掉；HTTP 200 这个事实也得带出去。
+    #[test]
+    fn an_inline_error_body_keeps_the_platform_reason_and_the_status() {
+        let json = serde_json::json!({
+            "error": {"message": "Insufficient Balance", "type": "insufficient_quota"},
+            "choices": []
+        });
+
+        let err = parse_chat_response(4096, Some(200), &json).expect_err("没有正文就是失败");
+
+        match err {
+            AppError::AiRequestFailed { status, reason } => {
+                assert_eq!(status, Some(200));
+                assert!(reason.contains("Insufficient Balance"), "{reason}");
+            }
+            other => panic!("平台原因被报成了别的错: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reply_without_content_or_error_says_so() {
+        let json = serde_json::json!({"choices": [{"message": {}}]});
+
+        let err = parse_chat_response(4096, Some(200), &json).expect_err("没有正文就是失败");
+
+        match err {
+            AppError::AiRequestFailed { reason, .. } => {
+                assert_eq!(reason, "AI API returned no content");
+            }
+            other => panic!("缺正文被报成了别的错: {other:?}"),
+        }
+    }
+
+    /// 回执只在平台真的给了数字时才印：字段缺失时打 `tokens ?+?=` 是噪声，
+    /// 而「这一次没花 token」也不是可以下的结论。
+    #[test]
+    fn receipt_line_prints_only_what_the_platform_actually_said() {
+        let full = AiReply {
+            content: "x",
+            finish: Some("stop"),
+            model: Some("deepseek-chat"),
+            prompt_tokens: Some(10),
+            completion_tokens: Some(20),
+            total_tokens: Some(99),
+        };
+        assert_eq!(
+            receipt_line(&full).as_deref(),
+            // 有 P+C 就不重复印 total：加法已经给了同样的信息。
+            Some("ai: model=deepseek-chat finish=stop tokens 10+20=30"),
+            "{full:?}"
+        );
+
+        let only_total = AiReply {
+            content: "x",
+            finish: None,
+            model: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: Some(30),
+        };
+        assert_eq!(receipt_line(&only_total).as_deref(), Some("ai: tokens=30"));
+
+        let silent = AiReply {
+            content: "x",
+            finish: None,
+            model: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            total_tokens: None,
+        };
+        assert_eq!(receipt_line(&silent), None);
+
+        // 空串字段不能当事实印出来：`model=` 这种半截信息比没有更误导。
+        let blank = AiReply {
+            content: "x",
+            finish: Some(" "),
+            model: Some(""),
+            prompt_tokens: None,
+            completion_tokens: Some(5),
+            total_tokens: None,
+        };
+        assert_eq!(receipt_line(&blank), None);
+    }
+
+    /// 平台写在状态体里的原因必须原样带出来——「额度用尽」「key 无效」「被限流」
+    /// 的处置完全不同，只报一个 HTTP 码等于让人猜。
+    #[test]
+    fn a_provider_error_body_survives_into_the_reason() {
+        let body = r#"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#;
+
+        let reason = provider_failure_reason(Some(402), body);
+
+        assert!(
+            reason.contains("You exceeded your current quota"),
+            "{reason}"
+        );
+        assert!(reason.contains("insufficient_quota"), "{reason}");
+    }
+
+    /// 传输层失败没有状态码，不能凭空写一个；错误文本本身就是原因。
+    #[test]
+    fn a_transport_failure_keeps_its_text_without_an_invented_status() {
+        let reason = provider_failure_reason(None, "dns error: no nameservers found");
+
+        assert_eq!(reason, "dns error: no nameservers found");
+        assert!(!reason.contains("HTTP"), "{reason}");
+    }
+
+    /// ureq 的 `Display` 会带上完整 URL（含 query），拼进报错前必须过一道脱敏。
+    #[test]
+    fn a_transport_failure_never_leaks_a_url_secret() {
+        let reason = provider_failure_reason(
+            None,
+            "https://api.deepseek.com/v1/chat/completions?api_key=sk-SECRET: Network Error",
+        );
+
+        assert!(!reason.contains("sk-SECRET"), "{reason}");
+        assert!(reason.contains("api_key=***"), "{reason}");
+    }
+
+    #[test]
+    fn a_blank_error_body_says_so_instead_of_printing_nothing() {
+        assert_eq!(
+            provider_failure_reason(Some(500), "   \n "),
+            "the provider returned no reason in the response body"
+        );
+        assert_eq!(
+            provider_failure_reason(None, "   "),
+            "the AI endpoint could not be reached"
+        );
+    }
+
+    /// 网关回一页 HTML（限流页 / 登录墙）时给的是截断预览，不是整页 dump。
+    #[test]
+    fn an_html_error_body_is_previewed_not_dumped() {
+        let body = format!("<html><body>{}</body></html>", "x".repeat(2000));
+
+        let reason = provider_failure_reason(Some(429), &body);
+
+        assert!(reason.starts_with("<html>"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert!(
+            reason.chars().count() <= 210,
+            "预览没收敛: {} chars",
+            reason.chars().count()
+        );
     }
 }

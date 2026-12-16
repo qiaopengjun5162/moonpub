@@ -161,6 +161,8 @@ stdout 有没有内容，取决于调用方式：
 - 当前 MoonPub CLI 版本是什么
 - 当前 Articles 根目录是什么
 - 是否能找到本地配置
+- `push` 实际会走哪条微信凭据通道
+- AI 写作链路现在能不能用：哪个 provider / model、key 来自哪一处
 - 本地首次使用还有哪些 warning
 - 下一步应该先初始化、创建文章，还是进入工作区首页
 
@@ -176,6 +178,8 @@ stdout 有没有内容，取决于调用方式：
 - `articles_root`
 - `config_status`
 - `capabilities_summary`
+- `wechat_auth`
+- `ai_status`
 - `warnings`
 - `next_command`
 - `next_step`
@@ -185,6 +189,7 @@ stdout 有没有内容，取决于调用方式：
 - 不触发微信 API
 - 不打开或控制 Chrome
 - 不读取、打印或返回真实 secret
+- `ai_status` 只说 key 的**出处**（配置文件还是哪个变量名），绝不带出值
 
 ## 第 2 层：工作区入口
 

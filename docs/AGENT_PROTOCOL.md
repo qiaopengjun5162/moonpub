@@ -175,6 +175,8 @@ It answers:
 - What is the current MoonPub CLI version?
 - What is the current Articles root directory?
 - Can the local config be found?
+- Which WeChat credential channel will `push` actually use?
+- Is the AI writing channel usable — which provider, model, and where the key comes from?
 - What warnings remain for first use?
 - Should the next step be initialize, create an article, or enter the workspace homepage?
 
@@ -190,6 +192,8 @@ Current key fields:
 - `articles_root`
 - `config_status`
 - `capabilities_summary`
+- `wechat_auth`
+- `ai_status`
 - `warnings`
 - `next_command`
 - `next_step`
@@ -199,6 +203,7 @@ Constraints:
 - Does not trigger the WeChat API
 - Does not open or control Chrome
 - Does not read, print, or return real secrets
+- `ai_status` names the key **source** (config file or variable name), never the value
 
 ## Layer 2: Workspace entry
 

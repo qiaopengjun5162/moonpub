@@ -833,3 +833,29 @@ id = 73
 kind = "auto"
 title = "画框重编码不许有第二处编码器：平台包只能交平台事实"
 why = "现象：id=63 的标题写着「画框重编码只有一份判据」，但 #396 抽层合入后紧接着落地的 #394 `kuaishou_package` 又自带了一份 `transcode_image`——同样的 1080x1440、同样的 q88、同样的 `thumbnail`、同样的 `w <= FRAME_W && h <= FRAME_H`，只是没走底座。它不是分叉（实测 1150x900 / 1080x1440 / 2000x400 / 100x80 四种输入形状产物 blake3 与底座 `Fit::Keep` 全等），而是纯重复：两份都得各自维护，将来任一处改错另一处不会红。根因是当时的守卫只覆盖了一半——`tests/module_boundaries.rs` 的 LEAVES 清单禁「底座反向依赖业务」，不禁「业务模块自己再写一份底座」，所以那条红线从头到尾无人机检。修复：`kuaishou_package` 改为 `image_frame::transcode(src, dst, FRAME, JPEG_QUALITY, Fit::Keep, BG)`，删掉自带的 `JpegEncoder` 导入、`FRAME_W`/`FRAME_H` 与那条 `dims_ok` 手写谓词（改用 `Fit::Keep.dims_ok`），产物逐字节不变（`packaged_jpeg_matches_the_pre_reuse_build` 的期望值取自改动前那棵树的端到端实测输出 `aca3aad7…de114`）。唯一有意收敛的行为差异：原先零尺寸图在解码后立即硬 `Err` 中断整包，现在交给 `dims_ok` 累加——退化图变成 `checks.json` 里的失败项而不是打包炸掉，与 xhs 包一致，零尺寸仍拦得住（`dims_ok` 里就是 `w > 0 && h > 0`）。防复发：本守卫扫描 `src/` 非测试代码里的 `JpegEncoder::new_with_quality`，白名单只有 `image_frame`（底座）与 `image_prep`（见边界）。注入验证做了两次：（a）在 `kuaishou_package` 里加一处编码点——守卫红且点名 kuaishou_package、输出修法；（b）把匹配串改成不存在的 `…_TYPO`——守卫红并报「模式已失效而不是通过」，证明它不会因为扫不到东西就恒绿。**边界**：白名单里的 `image_prep` 是有意保留，不是漏网——它做的是「把图压进 1 MB 上传预算」（迭代缩小 + 质量梯度搜索 + PNG 回退，产出字节而非固定画框文件），那是另一条判据，硬塞进底座会把两种契约混成一份；本守卫只认编码器构造点，不认 `image::open` / `save` / `write_to`，所以「读图」或「输出 PNG」不会触发它；它守的是「不许再出现第二份重编码实现」，守不了「产物正确」——那一半由两条 golden（xhs 七枚、kuaishou 一枚）与各模块的尺寸/格式/EXIF 行为断言分别守住。"
+[[invariant]]
+also = [
+  "src/protocol/error.rs::every_classified_code_is_in_the_registry_and_vice_versa",
+  "src/protocol/error.rs::every_lesson_reference_points_at_a_real_heading",
+  "src/protocol/error.rs::the_ai_codes_keep_their_own_diagnosis_direction",
+  "src/ai.rs::ai_provider_rejects_unknown",
+  "src/ai.rs::default_api_key_errors_when_unset",
+  "src/ai.rs::a_length_capped_reply_is_not_a_finished_article",
+  "src/ai.rs::a_whitespace_only_reply_counts_as_empty",
+  "src/ai.rs::an_empty_reply_is_not_permission_to_blank_the_file",
+  "src/ai.rs::receipt_line_prints_only_what_the_platform_actually_said",
+  "src/ai_workflow.rs::a_blank_ai_reply_never_blanks_the_article_file",
+  "src/ai.rs::the_ai_channel_never_hands_back_a_blank_reply",
+  "src/ai_workflow.rs::the_write_gate_refuses_blank_content_without_touching_the_file",
+  "src/ai_workflow.rs::a_blank_ai_reply_never_blanks_an_existing_draft",
+  "src/app.rs::doctor_ai_status_names_the_provider_model_and_the_key_source",
+  "src/app.rs::doctor_ai_status_reads_the_key_variables_from_the_environment",
+  "src/app.rs::doctor_ai_status_follows_the_loaded_config",
+  "tests/http_policy.rs::ureq_errors_never_reach_a_message_unscrubbed",
+]
+gate = "test"
+guard = "src/protocol/error.rs::the_actionable_classes_keep_distinct_exit_codes"
+id = 74
+kind = "auto"
+title = "通道失败要报自己那一族的码、带出平台自己写的原因，且指路的那条命令真能回答"
+why = "该红线是 2026-12-14 借鉴 MoneyPrinterTurbo（MIT）的「阶段结果与费用可见」时暴露的本仓缺口，四条一并登记（逐条原文见 ARCHITECTURE_BOUNDARIES「结构化输出与错误契约」）。取证三点：① `[ai] provider` 拼错时 `--json` 报的是 `push_failed`（exit 1、`next_step: moonpub wechat-health`、lesson 指向微信 IP 白名单），而这次请求根本没发出去——`ErrorCode` 在本仓不是标签而是路由表（`summary` / `first_check` / `next_step` / `lesson` / `exit_code` 五件套），借码即借路由；同一条判据早写过（「参数错误与通道错误必须分开」），`bili_api` 也是同一理由分的家，AI 是分家漏掉的第三个通道。② 真 401 时错误路径只有 `format!(\"{e}\")`，`ureq` 的 `Display` 只给状态码，平台在状态体里自己写的那句 `Authentication Fails, Your api key: … is invalid` 整段被丢掉；微信与 B 站两条链路早已统一走 `http_client::error_status_and_body()`，AI 是漏网的那一条。③ `finish_reason` 解析进结构体后没有任何消费者，而 `src/ai_workflow.rs` 六个调用点拿到返回值就 `fs::write` 覆盖用户原文，「截断」因此在业务上成了成品。修法：三码分家（`ai_config_invalid`=78 / `ai_output_truncated`=65 / `ai_request_failed`=1，限流·额度·网络在这层分不开，按退出码契约不许造专属码），缺 key 顺带从 `missing_value`（exit 2、first_check 教人去核 `moonpub help <command>` 的 flag 顺序）改挂已有的 `missing_env_var`（78）——同一 bug 类的第四个漏网；平台原因经纯函数 `provider_failure_reason(status, body)` 带出，并当不可信输入处理（去标签、截 200 字符、过 `scrub_url_credentials`），传输层失败没有状态码就不编一个 HTTP 数字；`finish_reason` 命中已知残缺清单则硬失败、报错里的上限与请求体同源、未知或缺失一律放行；成功调用往 stderr 打一行回执，只印平台真说过的字段；空正文（含只有空白字符）与截断同族，必须在 `parse_chat_response` 拒，并在通道出口 `finish_model_output` 再判一次：`ai_workflow` 六个调用点对应三个落盘函数（`write_article_content` 服务四条命令，`write` / `draft` 走 `src/draft.rs` 的 `write_article_file` 与 `write_or_update_article_file`，后者在草稿已存在时是 `Updated`），`expand` 还会先把正文包进 frontmatter 使空串变得不为空——判据只挂任意一个落盘函数就会漏两条路径（本轮就是这么撞出来的）；落盘闸留作第二道，并要有直连自己的测试。最后一条判据是「指路与被指互为真」：`photo_vision_provider_unsupported` / `image_generation_provider_unsupported` / `ai_config_invalid` 的出路都写着 `moonpub doctor`，所以 doctor 必须真有一条 `ai_status:` 能回答那句话，且 key 出处优先级要和调用侧同源，否则照它改环境反而没效果。**边界**：本表只证明这些守卫在、且挂在 `just check` 上，不证明分码分得合理（那靠 `the_actionable_classes_keep_distinct_exit_codes` 的断言本身与变异测试）；`base_url()` 只有 src/ai.rs:5-6 两条硬编码常量、无环境变量覆盖（不得读成安全设计）；测试接缝 set_test_ai_response 挂在 call_ai / call_ai_with_images 的入口（src/ai.rs:263-266、295-298）、绕过 send_ai_request，所以那一段（含 provider_failure_reason 的调用点与 receipt_line 的打印点）在单测里一行没跑过——回执未在真实 key 上取证，不得宣称「回执已在真实调用上验证」。空正文有两条真端到端（`polish` 经 `write_article_content`、`draft` 经 `write_or_update_article_file`，均断言失败且原文逐字未变），但没有真实 AI 生成链路的端到端验证。"
