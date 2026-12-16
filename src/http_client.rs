@@ -130,7 +130,7 @@ pub(crate) fn error_text(error: &ureq::Error) -> String {
     }
 }
 
-/// 敏感 query / fragment 键名，比较前会去掉 `-` / `_` 并转小写。
+/// 敏感 query / fragment 键名，比较前会去掉 `-` / `_`、空白并转小写。
 ///
 /// 前 15 个来自 Agent-Reach（MIT）`agent_reach/utils/text.py` 的
 /// `_URL_QUERY_SECRET_RE`；`csrf` 与 `auth` 是 moonpub 自己的凭据——B 站投稿 URL 带
@@ -141,6 +141,14 @@ pub(crate) fn error_text(error: &ureq::Error) -> String {
 /// `accesstoken`（短效、5 分钟自愈），而 Google 那条长期有效的刷新令牌与客户端密钥的键名
 /// 归一化后是 `refreshtoken` / `clientsecret`——**匹配是整键相等，不是子串**，所以
 /// `secret` 覆盖不到 `client_secret`。这两值泄露的后果与 `access_token` 不是一个量级。
+///
+/// `idtoken` / `code` / `authorization` / `pwd` / `sid` 与三个 `xamz*` 对齐
+/// craft-anything（MIT OR Apache-2.0）`crates/analysis/src/web_har.rs::CREDENTIAL_PARAMS`
+/// 里 moonpub 原本缺的键：OIDC 的 `id_token`、OAuth 授权码 `code`（YouTube OAuth 回调
+/// 第一行就带它）、`Authorization` 风格的 query 参数、旧式 `pwd` / `sid`，以及 S3 / GCS
+/// 预签名 URL 的 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`。
+/// 这些键归一化后都不等于表里已有的 `token` / `signature` / `credential`——整键相等
+/// 的判据下，少一个就漏一类。
 const SECRET_QUERY_KEYS: &[&str] = &[
     "accesstoken",
     // 长期有效的凭据，与 accesstoken 不是一回事，见上。
@@ -148,11 +156,18 @@ const SECRET_QUERY_KEYS: &[&str] = &[
     "clientsecret",
     "authtoken",
     "token",
+    // OIDC 的 id_token 与 OAuth 授权码：短效，但都能换到长期会话。
+    "idtoken",
+    "code",
     "bearer",
+    "authorization",
     "apikey",
     "key",
     "password",
     "passwd",
+    // 旧式表单里的密码与会话 id。
+    "pwd",
+    "sid",
     "secret",
     "signature",
     "sig",
@@ -160,6 +175,10 @@ const SECRET_QUERY_KEYS: &[&str] = &[
     "sessionid",
     "cookie",
     "credential",
+    // S3 / GCS 预签名 URL 的三件套，见上。
+    "xamzsignature",
+    "xamzcredential",
+    "xamzsecuritytoken",
     // moonpub 自己的凭据，见上。
     "csrf",
     "auth",
@@ -173,6 +192,15 @@ const SECRET_QUERY_KEYS: &[&str] = &[
 /// bili 自己拼的 URL，而 ureq 的 `Display` 那条通道两边都没覆盖（见 [`error_text`]）。
 ///
 /// 只脱敏**值**，键名与 path 原样保留：报错里「哪个参数」比「参数值」有用得多。
+///
+/// 键名匹配前先按 form 规则解码一次（`%XX` 大小写均可、`+` 视作空格），再忽略
+/// `_` / `-` / 空白并转小写——`?%74oken=…` 与 `?access+token=…` 同样是 `token` /
+/// `access_token`。这一步借鉴 craft-anything（MIT OR Apache-2.0）
+/// `crates/analysis/src/web_har.rs::decode_query_name`；畸形的 `%` 转义保留字面，
+/// 输出仍保留键名原始拼写。
+///
+/// userinfo 以 authority 段里**最后一个** `@` 为界：`https://a@b@host/p` 抹成
+/// `https://***@host/p`，取第一个 `@` 会把 `b@` 当 host 留在输出里。
 ///
 /// 只认 URL 上下文（`?` / `&` / `#` 之后的键值对）：裸写在句子里的 `csrf=xxx` 不动，
 /// 因为同一套规则放宽到「任意 `key=value`」就会把 `errcode=40164` 这类诊断文本
@@ -198,10 +226,10 @@ fn scrub_url_userinfo(text: &str) -> String {
             .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
             .unwrap_or(tail.len());
         let (authority, remainder) = tail.split_at(authority_end);
-        match authority.find('@') {
-            Some(userinfo_end) => {
+        match authority.rsplit_once('@') {
+            Some((_, host)) => {
                 out.push_str("***@");
-                out.push_str(&authority[userinfo_end + 1..]);
+                out.push_str(host);
             }
             None => out.push_str(authority),
         }
@@ -248,13 +276,53 @@ fn scrub_secret_query_values(text: &str) -> String {
 }
 
 fn is_secret_query_key(key: &str) -> bool {
-    let mut normalized = String::with_capacity(key.len());
-    for ch in key.chars() {
-        if ch != '_' && ch != '-' {
+    let decoded = decode_query_key(key);
+    let mut normalized = String::with_capacity(decoded.len());
+    for ch in decoded.chars() {
+        if ch != '_' && ch != '-' && !ch.is_ascii_whitespace() {
             normalized.push(ch.to_ascii_lowercase());
         }
     }
     SECRET_QUERY_KEYS.contains(&normalized.as_str())
+}
+
+/// 按 form 规则解码 query 键名一次，只用于匹配；输出仍保留键名原拼写。
+///
+/// 借鉴 craft-anything `web_har.rs::decode_query_name`：`%XX`（大小写 hex 均可）
+/// 解码成一个字节，`+` 视作空格；畸形的 `%` 转义（后面不足两位 hex）原样保留。
+/// 只用标准库字节扫描——键名是 UTF-8，多字节序列里不会出现 ASCII `%` / `+`，
+/// 其余字节原样交给 `from_utf8_lossy`。
+fn decode_query_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let hi = hex_nibble(bytes[i + 1]);
+            let lo = hex_nibble(bytes[i + 2]);
+            decoded.push((hi << 4) | lo);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            decoded.push(b' ');
+            i += 1;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
+    }
 }
 
 /// 一个本该是 JSON 的响应体，开头是不是一段标记（HTML / XML 页面）。
@@ -755,6 +823,24 @@ mod tests {
         );
     }
 
+    /// 键名先按 form 规则解码再匹配：`%74oken` / `ACCESS%5fTOKEN` / `access+token`
+    /// 与明文写法同样被抹值；畸形转义与普通参数不动，输出保留键名原拼写。
+    #[test]
+    fn scrub_decodes_encoded_query_keys_before_matching() {
+        assert_eq!(
+            scrub_url_credentials(
+                "https://example.test/?%74oken=TOP_SECRET&a%70i_key=KEY_SECRET&ACCESS%5fTOKEN=OTHER_SECRET&name=public&broken%7=ok&description=safe"
+            ),
+            "https://example.test/?%74oken=***&a%70i_key=***&ACCESS%5fTOKEN=***&name=public&broken%7=ok&description=safe"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?access+token=FORM_SECRET&access%20token=ENC_SECRET&%74ype=image"
+            ),
+            "https://h/p?access+token=***&access%20token=***&%74ype=image"
+        );
+    }
+
     /// 长期有效的凭据必须与短效的一起被抹掉。
     ///
     /// 这条同时钉住「匹配是整键相等，不是子串」：若有人以为 `secret` 能覆盖
@@ -771,6 +857,32 @@ mod tests {
         assert_eq!(
             scrub_url_credentials("https://h/p?refresh=1&secretless=1"),
             "https://h/p?refresh=1&secretless=1"
+        );
+    }
+
+    /// craft-anything `CREDENTIAL_PARAMS` 里 moonpub 原本缺的一批：OIDC `id_token`、
+    /// OAuth 授权码 `code`、`authorization` / `pwd` / `sid`，以及 S3 预签名 URL 上的
+    /// 三个 `X-Amz-*`。反例同时钉住**整键相等**：`refcode` / `status_code` / `pwd_hint` /
+    /// `sideline` / `author` 都不许被误抹——把匹配放宽成子串或 `contains` 会立刻红。
+    #[test]
+    fn craft_credential_query_keys_are_scrubbed_without_substring_matching() {
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?id_token=OIDC_SECRET&authorization=Bearer%20AUTH&pwd=PW&sid=SID&code=AUTH_CODE"
+            ),
+            "https://h/p?id_token=***&authorization=***&pwd=***&sid=***&code=***"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://bucket.s3.example.test/cover.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20261216&X-Amz-Security-Token=STS_TOKEN&X-Amz-Signature=DEADBEEF"
+            ),
+            "https://bucket.s3.example.test/cover.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=***&X-Amz-Security-Token=***&X-Amz-Signature=***"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?refcode=ok&status_code=0&pwd_hint=1&sideline=2&author=me"
+            ),
+            "https://h/p?refcode=ok&status_code=0&pwd_hint=1&sideline=2&author=me"
         );
     }
 
@@ -823,6 +935,20 @@ mod tests {
         assert_eq!(
             scrub_url_credentials("GET http://127.0.0.1:7890/path@host refused"),
             "GET http://127.0.0.1:7890/path@host refused"
+        );
+    }
+
+    /// authority 段以最后一个 `@` 分隔 userinfo 与 host：未转义密码里带 `@` 时，
+    /// 取第一个会把自己的后半段密码留在输出里。
+    #[test]
+    fn scrub_userinfo_uses_the_last_at_sign() {
+        assert_eq!(
+            scrub_url_credentials("https://a@b@EXAMPLE.test/p"),
+            "https://***@EXAMPLE.test/p"
+        );
+        assert_eq!(
+            scrub_url_credentials("https://user:p@ss@host/p?token=x"),
+            "https://***@host/p?token=***"
         );
     }
 
