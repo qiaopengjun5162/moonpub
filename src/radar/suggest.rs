@@ -161,9 +161,6 @@ fn grounded_hook(source: &'static str, raw: Option<(String, String)>) -> Option<
 /// right after them and a short context. A unit is required: bare years in a
 /// date line or numbers in a code fence are not title material.
 fn extract_real_numbers(body: &str) -> Vec<(String, String)> {
-    const UNITS: &[char] = &[
-        '行', '条', '次', '个', '份', '天', '秒', '关', '遍', '页', '%',
-    ];
     let mut out = Vec::new();
     let mut in_fence = false;
     for (i, line) in body.lines().enumerate() {
@@ -181,42 +178,7 @@ fn extract_real_numbers(body: &str) -> Vec<(String, String)> {
             continue;
         }
         let chars: Vec<char> = t.chars().collect();
-        let mut j = 0;
-        while j < chars.len() {
-            if chars[j].is_ascii_digit() {
-                let start = j;
-                while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
-                    j += 1;
-                }
-                // 中文正文里「120 行」「45 条」常带一个空格，量词要隔空格找。
-                let unit_idx = if j < chars.len() && chars[j] == ' ' {
-                    j + 1
-                } else {
-                    j
-                };
-                if unit_idx < chars.len() && UNITS.contains(&chars[unit_idx]) {
-                    // 「第 1 个问题」里的 1 是序数，不是钩子，跳过。
-                    let prev = if start > 1 && chars[start - 1] == ' ' {
-                        chars[start - 2]
-                    } else if start > 0 {
-                        chars[start - 1]
-                    } else {
-                        ' '
-                    };
-                    if prev != '第' {
-                        let num: String = chars[start..j].iter().collect();
-                        let with_unit = format!("{}{}", num, chars[unit_idx]);
-                        let ctx_start = start.saturating_sub(10);
-                        let ctx_end = (unit_idx + 8).min(chars.len());
-                        let ctx: String = chars[ctx_start..ctx_end].iter().collect();
-                        out.push((with_unit, format!("正文第 {} 行：…{}…", i + 1, ctx.trim())));
-                    }
-                    j = unit_idx + 1;
-                }
-            } else {
-                j += 1;
-            }
-        }
+        out.extend(extract_numbers_in_line(&chars, i));
     }
     // 大数比小数更像钩子：120 行 > 第 1 个，77.99% > 3 遍。
     out.sort_by(|a, b| {
@@ -230,6 +192,76 @@ fn extract_real_numbers(body: &str) -> Vec<(String, String)> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     out
+}
+
+/// 一行正文（已 trim）里所有带量词的数字钩子，`line_no` 是 0 基行号。
+fn extract_numbers_in_line(chars: &[char], line_no: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < chars.len() {
+        if !chars[j].is_ascii_digit() {
+            j += 1;
+            continue;
+        }
+        let start = j;
+        while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+            j += 1;
+        }
+        let Some(unit_idx) = unit_index_after(chars, j) else {
+            continue;
+        };
+        // 「第 1 个问题」里的 1 是序数，不是钩子，跳过。
+        if !is_ordinal(chars, start) {
+            out.push(number_hook(chars, start, j, unit_idx, line_no));
+        }
+        j = unit_idx + 1;
+    }
+    out
+}
+
+/// 数字后紧跟（或隔一个空格）的量词位置；量词不在白名单里则 `None`。
+fn unit_index_after(chars: &[char], j: usize) -> Option<usize> {
+    const UNITS: &[char] = &[
+        '行', '条', '次', '个', '份', '天', '秒', '关', '遍', '页', '%',
+    ];
+    // 中文正文里「120 行」「45 条」常带一个空格，量词要隔空格找。
+    let unit_idx = if j < chars.len() && chars[j] == ' ' {
+        j + 1
+    } else {
+        j
+    };
+    (unit_idx < chars.len() && UNITS.contains(&chars[unit_idx])).then_some(unit_idx)
+}
+
+/// 数字前（允许隔一个空格）是不是「第」——是的话它是序数而非钩子。
+fn is_ordinal(chars: &[char], start: usize) -> bool {
+    let prev = if start > 1 && chars[start - 1] == ' ' {
+        chars[start - 2]
+    } else if start > 0 {
+        chars[start - 1]
+    } else {
+        ' '
+    };
+    prev == '第'
+}
+
+/// 把一处数字构造成 `(120行, 正文第 N 行：…上下文…)` 钩子。
+fn number_hook(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    unit_idx: usize,
+    line_no: usize,
+) -> (String, String) {
+    let num: String = chars[start..end].iter().collect();
+    let with_unit = format!("{}{}", num, chars[unit_idx]);
+    let ctx_start = start.saturating_sub(10);
+    let ctx_end = (unit_idx + 8).min(chars.len());
+    let ctx: String = chars[ctx_start..ctx_end].iter().collect();
+    (
+        with_unit,
+        format!("正文第 {} 行：…{}…", line_no + 1, ctx.trim()),
+    )
 }
 
 /// Find a sentence that already contains a contrast in the author's own words.
@@ -494,6 +526,80 @@ fn first_paragraph_hook(body: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 记录-回放对账：把 `extract_real_numbers` 的完整输出逐字录成表，重构前后必须一致。
+    /// 覆盖：空串、单位前空格与小数、代码围栏与标题跳过、序数（`第 1 个` / `第1个`）跳过、
+    /// 全角 `：` 行不被跳过而 `---` / 空行跳过、`~~~` 围栏开合、其余量词、数值降序、
+    /// 上下文截断。
+    #[test]
+    fn extract_real_numbers_matches_the_recorded_golden_table() {
+        const CASES: &[(&str, &[(&str, &str)])] = &[
+            ("", &[]),
+            (
+                "2026 年写了 45 条笔记，其中 120 行是代码，占 77.99%",
+                &[
+                    ("120行", "正文第 1 行：…45 条笔记，其中 120 行是代码，占 7…"),
+                    ("77.99%", "正文第 1 行：…20 行是代码，占 77.99%…"),
+                    ("45条", "正文第 1 行：…2026 年写了 45 条笔记，其中 1…"),
+                ],
+            ),
+            (
+                "## 第 9 章\n```\nlet x = 42 行;\n```\n正文有 5 条结论",
+                &[("5条", "正文第 5 行：…正文有 5 条结论…")],
+            ),
+            (
+                "多数假绿不是栽在第 1 个问题上。\n其中 120 行点进去缺段，77.99% 覆盖率全绿。",
+                &[
+                    ("120行", "正文第 2 行：…其中 120 行点进去缺段，7…"),
+                    (
+                        "77.99%",
+                        "正文第 2 行：…20 行点进去缺段，77.99% 覆盖率全绿。…",
+                    ),
+                ],
+            ),
+            (
+                "第1个问题\n：3 条\n---\n4 条\n   \n5 次",
+                &[
+                    ("5次", "正文第 6 行：…5 次…"),
+                    ("4条", "正文第 4 行：…4 条…"),
+                    ("3条", "正文第 2 行：…：3 条…"),
+                ],
+            ),
+            (
+                "~~~\n7 关\n~~~\n8 遍\n```\n9 页\n",
+                &[("8遍", "正文第 4 行：…8 遍…")],
+            ),
+            (
+                "10个 20份 30天 40秒 50遍 60页 70关 80次 90条 100行 110%",
+                &[
+                    ("110%", "正文第 1 行：…90条 100行 110%…"),
+                    ("100行", "正文第 1 行：…关 80次 90条 100行 110%…"),
+                    ("90条", "正文第 1 行：…页 70关 80次 90条 100行 1…"),
+                    ("80次", "正文第 1 行：…遍 60页 70关 80次 90条 10…"),
+                    ("70关", "正文第 1 行：…秒 50遍 60页 70关 80次 90…"),
+                    ("60页", "正文第 1 行：…天 40秒 50遍 60页 70关 80…"),
+                    ("50遍", "正文第 1 行：…份 30天 40秒 50遍 60页 70…"),
+                    ("40秒", "正文第 1 行：…个 20份 30天 40秒 50遍 60…"),
+                    ("30天", "正文第 1 行：…10个 20份 30天 40秒 50…"),
+                    ("20份", "正文第 1 行：…10个 20份 30天 40…"),
+                    ("10个", "正文第 1 行：…10个 20份 30…"),
+                ],
+            ),
+            ("3.14 个", &[("3.14个", "正文第 1 行：…3.14 个…")]),
+            (
+                "一段很长很长很长很长的前缀文字然后 42 条尾巴",
+                &[("42条", "正文第 1 行：…很长的前缀文字然后 42 条尾巴…")],
+            ),
+        ];
+        for (input, expected) in CASES {
+            let got = extract_real_numbers(input);
+            let got_refs: Vec<(&str, &str)> = got
+                .iter()
+                .map(|(n, src)| (n.as_str(), src.as_str()))
+                .collect();
+            assert_eq!(got_refs, *expected, "输入 `{input:?}` 的输出与录制表不一致");
+        }
+    }
 
     // ── grounded_hook：出处空白的钩子进不了输出 ──
     #[test]

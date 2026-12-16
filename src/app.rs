@@ -25,6 +25,7 @@ use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
 use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
+use crate::package_all::run_package_all;
 use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
 use crate::protocol::{
     DoctorReport, check_json, doctor_json, doctor_text, evidence_status_json, evidence_status_text,
@@ -996,6 +997,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             args,
             options.json,
         ),
+        Command::PackageAll(args) => run_package_all(&options.articles, args, options.json),
         Command::XhsAnalyze {
             limit,
             headed,

@@ -680,6 +680,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "package-all",
+        group: Group::Publish,
+        usage: "package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]",
+        summary: "Build four offline platform packages (xhs/douyin/kuaishou/channels) from one article's cards and publish copy",
+        notes: &[
+            "Offline only: builds the four platform packages and `<out>/manifest.json` (schema package-all/v1); opens no browser, uploads nothing and publishes nothing (each package keeps its own publish_action: none/manual).",
+            "Inputs: <article.md> plus the card directory from `moonpub cards <article.md> --png` (default `<article dir>/<slug>.cards`, override with --cards), and an optional publish copy (`<article dir>/<slug>.publish-copy.md`, override with --publish-copy) whose Recommended title / Body / Tags sections seed the shared title, body and tags.",
+            "Precedence: --title / --douyin-title / --copy-file / --tags override the publish copy. Missing values are never invented: each platform falls back to its own placeholder or default, and manifest inputs records where each value came from (or null).",
+            "Output subdirectories under <out>: xhs, douyin, kuaishou, channels-image-post. --platforms selects a subset (comma-separated, aliases and duplicates accepted); wechat, bili and youtube have no offline package here.",
+            "Platform gates are not relaxed or auto-waived: a forbidden term fails that platform exactly as the single-platform command would. --allow-terms is forwarded only to xhs and channels (privacy/contact terms stay non-waivable); if publish-copy tags hit an xhs term (for example the default tag mentioning a WeChat Official Account), rerun with --tags or --allow-terms.",
+            "--max-images accepts 1..=30 and is clamped to each platform's own cap (xhs and kuaishou 18, douyin 30). --ai is forwarded to douyin and kuaishou (AI declaration reminder). --music is written to the douyin manifest.",
+            "One platform returning a build error still writes manifest.json (with failed_platforms and the error text) and exits as build_failed; overall_passed=false with every package built exits 0. next_step is a plan-only `moonpub publish-all` command for every built and passed package (including kuaishou via --kuaishou-package, which fills the form and stops before the manual publish click by default; add --kuaishou-confirm-publish to let publish-all click publish, then close it with mark-published).",
+            "--json prints the package-all/v1 manifest.",
+        ],
+    },
+    CommandSpec {
         name: "export",
         group: Group::Publish,
         usage: "export <article.md> [--target zola]",
@@ -1275,13 +1291,14 @@ mod tests {
         // `douyin-package` (2026-12-14) to 89, `douyin-publish`
         // (2026-12-14) to 90, `wechat-image` (2026-12-14) to 91, and
         // `youtube` (2026-12-14) to 92,
-        // `publish-status` / `publish-all` (2026-12-16) to 94, and
-        // `kuaishou-publish` (2026-12-16) to 95 —
-        // fourteen lines past a strict 80-row terminal. This guard catches
+        // `publish-status` / `publish-all` (2026-12-16) to 94,
+        // `kuaishou-publish` (2026-12-16) to 95, and
+        // `package-all` (2026-12-16) to 96 —
+        // sixteen lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 95, "overview grew to {lines} lines");
+        assert!(lines <= 96, "overview grew to {lines} lines");
     }
 
     #[test]

@@ -39,7 +39,7 @@ use crate::xhs::title_len;
 
 /// 小红书单篇图文上限（平台硬限制）。与 `xhs::MAX_IMAGES` 同值，但这里是**打包期**
 /// 的分篇参数，放一份常量避免打包器反向依赖发布器的私有常量。
-const MAX_IMAGES: usize = 18;
+pub const MAX_IMAGES: usize = 18;
 /// 标题预算 20 字（`xhs::title_len` 的尺子）。
 const TITLE_LIMIT: usize = 20;
 /// 小红书图文的竖版画框与 JPEG 质量。重编码判据本身在 [`crate::image_frame`]，

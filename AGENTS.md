@@ -49,9 +49,12 @@ cargo nextest run --all-features
 ./scripts/check-invariants.sh # 红线→守卫对齐；改 AGENTS.md 红线/守卫测试名/check 依赖链后必跑
 ./scripts/check-gates.sh     # 门禁负向覆盖对账；改 Justfile 的 check 依赖后必跑（也在 CI test job 里）
 ./scripts/check-clean.sh     # 代码形态棘轮；拆短了用 --bless 同步降账
+./scripts/pr-poll.sh <PR>    # 等 PR CI；CLEAN 且检查数 > 0 才退出 0，0 检查不算通过
+./scripts/merge-gates.sh     # worktree 合并 origin/main 后一次跑完门禁；--fast 只跑便宜档
 ```
 
 项目约定使用 `cargo nextest`，不是 `cargo test`。
+等 PR 检查用 `./scripts/pr-poll.sh <PR>`，不要为每个任务在本地另写一份 `*-poll.sh`；一次性验证脚本也不要长期留在工作区，用完即删或合并进固定脚本。
 `./scripts/supply-chain.sh` 跑依赖巡检（`cargo deny check`），并把 cargo-deny 版本钉死在脚本里。**不要直接跑裸 `cargo deny check` 当结论**：2026-11-29 实测同一份 `Cargo.lock`，cargo-deny 0.22.2 报 `advisories ok`、0.19.0 报两条 unmaintained error —— 0.22.0 把 `advisories.unmaintained` 的默认 scope 从 `all` 改成了 `workspace`，只查直接依赖。`deny.toml` 现已显式写 `unmaintained = "all"`，脚本负责让工具版本也一致。同理 `~/.cargo/advisory-db`（单数，cargo-audit 用）与 `~/.cargo/advisory-dbs`（复数，cargo-deny 用）是两条路径，别混。
 `./scripts/coverage.sh` 跑覆盖率并卡**行覆盖**下限（默认 78%，实测 macOS 85.33%，以脚本输出为准；脚本默认先清旧插桩产物），CI `coverage` job 跑同一个脚本。注意 `cargo llvm-cov report` 的 `Regions` / `Functions` / `Lines` 是三列不同百分比，门禁卡的是 `Lines`，引用数字时说明是哪一列。
 覆盖率现状、可自动验证与必须人工验证的边界见 [docs/TEST_COVERAGE_ZH.md](docs/TEST_COVERAGE_ZH.md)：

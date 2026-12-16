@@ -382,6 +382,8 @@ moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
 moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       全平台统一发布：跳过已发布 / 待人工核实的平台，其余只出计划或 --execute 真发；--json 输出 publish-all/v1
+moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
+                                      一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成四个平台包并写 manifest；--json 输出 package-all/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
 moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值
@@ -489,6 +491,19 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
   抖音与快手默认只填表停在发布前，加 `--douyin-confirm-publish` / `--kuaishou-confirm-publish`
   （需配合 `--execute`）才由 `publish-all` 替平台点发布（仍走各平台自己的回执闸）。
   `--json` 输出 `publish-all/v1`。
+- `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成四个离线包
+  （`xhs` / `douyin` / `kuaishou` / `channels-image-post`），写 `<目录>/manifest.json`
+  （`package-all/v1`），并给出下一步 `moonpub publish-all ...` 预演命令；不登录、不上传、
+  不发布（`publish_action` 仍是 `none` / `manual`）。显式参数优先于发布文案
+  （`--title` > 推荐标题，`--douyin-title` > `--title`，`--tags` > 话题标签，
+  `--copy-file` > 正文），每个值的来源记在 `inputs.*.source`，缺失的输入不代写。
+  各平台自己的门禁原样执行、不自动豁免（`--allow-terms` 只转发给小红书和视频号）；
+  `--max-images`（1..=30，默认 18）按各平台上限钳制。某平台构建报错时仍写出 manifest
+  再以 `BuildFailed` 退出；包已生成但 `overall_passed` 为 false 时命令成功退出，并在
+  `not_passed_platforms` 列出。`next_step` 带所有已生成且通过的包（小红书 / 抖音 / 快手 / 视频号）；
+  快手在 `--execute` 时经 `kuaishou-publish` 填表，默认停在人工点发布前（加 `--kuaishou-confirm-publish` 才点发布），之后用
+  `moonpub mark-published <article.md> --platform kuaishou --url <url>` 记台账。
+  `--json` 输出 `package-all/v1`。
 
 youtube 子命令签名：
 
