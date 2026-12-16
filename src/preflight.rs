@@ -683,33 +683,49 @@ fn extract_local_image_refs(md: &str, md_dir: &Path) -> Vec<PathBuf> {
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'!' && bytes[i + 1] == b'[' {
-            if i + 2 < bytes.len() && bytes[i + 2] == b'[' {
-                // Obsidian wiki embed: ![[path|alias#heading]]
-                if let Some(end) = md[i + 3..].find("]]") {
-                    let inner = &md[i + 3..i + 3 + end];
-                    let raw = inner.split(['|', '#']).next().unwrap_or("").trim();
-                    if !raw.is_empty() && !is_external(raw) {
-                        refs.push(resolve_local(md_dir, raw));
-                    }
-                    i = i + 3 + end + 2;
-                    continue;
-                }
-            } else if let Some(paren) = md[i + 2..].find("](") {
-                // Markdown image: ![alt](url)
-                let start = i + 2 + paren + 2;
-                if let Some(close) = md[start..].find(')') {
-                    let url = md[start..start + close].trim();
-                    if !url.is_empty() && !is_external(url) && !url.contains(char::is_whitespace) {
-                        refs.push(resolve_local(md_dir, url));
-                    }
-                    i = start + close + 1;
-                    continue;
-                }
+            let next = if bytes.get(i + 2) == Some(&b'[') {
+                wiki_embed(md, i, md_dir, &mut refs)
+            } else {
+                markdown_image(md, i, md_dir, &mut refs)
+            };
+            if let Some(next_i) = next {
+                i = next_i;
+                continue;
             }
         }
         i += 1;
     }
     refs
+}
+
+/// Obsidian `![[path|alias#heading]]`：从 `i`（指向 `!`）解析，命中则返回下个扫描位置。
+fn wiki_embed(md: &str, i: usize, md_dir: &Path, refs: &mut Vec<PathBuf>) -> Option<usize> {
+    let end = md[i + 3..].find("]]")?;
+    let inner = &md[i + 3..i + 3 + end];
+    let raw = inner.split(['|', '#']).next().unwrap_or("").trim();
+    push_local_ref(md_dir, raw, false, refs);
+    Some(i + 3 + end + 2)
+}
+
+/// Markdown `![alt](url)`：从 `i`（指向 `!`）解析，找到 `)` 才消费并返回下个扫描位置。
+fn markdown_image(md: &str, i: usize, md_dir: &Path, refs: &mut Vec<PathBuf>) -> Option<usize> {
+    let paren = md[i + 2..].find("](")?;
+    let start = i + 2 + paren + 2;
+    let close = md[start..].find(')')?;
+    let url = md[start..start + close].trim();
+    push_local_ref(md_dir, url, true, refs);
+    Some(start + close + 1)
+}
+
+/// 非空、非外链、且（markdown 形态）不含空白时，才把 `raw` 解析成本地路径收进 `refs`。
+fn push_local_ref(md_dir: &Path, raw: &str, reject_whitespace: bool, refs: &mut Vec<PathBuf>) {
+    if raw.is_empty() || is_external(raw) {
+        return;
+    }
+    if reject_whitespace && raw.contains(char::is_whitespace) {
+        return;
+    }
+    refs.push(resolve_local(md_dir, raw));
 }
 
 fn is_external(raw: &str) -> bool {
@@ -1367,6 +1383,58 @@ mod tests {
 
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    /// 记录-回放对账：把 `extract_local_image_refs` 的完整输出逐字录成表，重构前后必须一致。
+    /// 覆盖：markdown 图与 Obsidian wiki 嵌入、别名/锚点切分、外链与 data URI 跳过、
+    /// markdown URL 含空白被跳过而 wiki 路径允许空白、空 URL/空路径/未闭合括号跳过、
+    /// 非图片链接不抓、重复 `!!` 前缀、相对与绝对路径解析、出现顺序与扫描位置推进。
+    #[test]
+    fn extract_local_image_refs_matches_the_recorded_golden_table() {
+        use std::path::{Path, PathBuf};
+        fn p(s: &str) -> PathBuf {
+            Path::new("docs").join(s)
+        }
+        let md_dir = Path::new("docs");
+        let cases: Vec<(&str, Vec<PathBuf>)> = vec![
+            ("", vec![]),
+            ("![alt](./a.png)", vec![p("./a.png")]),
+            ("![[b.png]]", vec![p("b.png")]),
+            ("![[c.png|alias#heading]]", vec![p("c.png")]),
+            ("![[d.png#sec|alias]]", vec![p("d.png")]),
+            ("![[ my image.png ]]", vec![p("my image.png")]),
+            ("![a](my image.png) ![b]( ok.png )", vec![p("ok.png")]),
+            ("![]( ) ![](./d.png) ![[]] ![[|alias]]", vec![p("./d.png")]),
+            (
+                "![a](https://x/a.png) ![b](HTTP://x/b.png) ![c](data:image/png;base64,xx) ![[https://x/c.png]] ![[mailto:a@b]]",
+                vec![],
+            ),
+            (
+                "![[unclosed ![a](./x.png) ![b](no-close",
+                vec![p("./x.png")],
+            ),
+            ("!![a](x.png)", vec![p("x.png")]),
+            ("[a](b.png)", vec![]),
+            (
+                "![a](./a.png#frag) ![b](./sub/c.png)",
+                vec![p("./a.png#frag"), p("./sub/c.png")],
+            ),
+            (
+                "x ![1](a.png) y ![[b.png]] z ![2](./sub/c.png)",
+                vec![p("a.png"), p("b.png"), p("./sub/c.png")],
+            ),
+            ("![]()", vec![]),
+            ("![a](x.png))", vec![p("x.png")]),
+            ("![[a.png]", vec![]),
+        ];
+        for (input, expected) in cases {
+            let got = super::extract_local_image_refs(input, md_dir);
+            assert_eq!(got, expected, "输入 `{input:?}` 的输出与录制表不一致");
+        }
+
+        let abs = std::env::temp_dir().join("moonpub-preflight-abs.png");
+        let md = format!("![a]({})", abs.display());
+        assert_eq!(super::extract_local_image_refs(&md, md_dir), vec![abs]);
     }
 
     #[test]
