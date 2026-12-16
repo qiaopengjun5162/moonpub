@@ -42,9 +42,10 @@ pub const MAX_IMAGES_PLATFORM: usize = 30;
 pub const MAX_IMAGE_BYTES_PLATFORM: u64 = 20 * 1024 * 1024;
 /// 本地默认出包张数上限，取 smaller=18 让人工终审清单保持可读；可用 --max-images 调大到平台上限。
 pub const DEFAULT_MAX_IMAGES: usize = 18;
-/// 标题本地保护阈值（第三方发布商口径的保守交集，非抖音官方数字）。
-/// 来源：AiToEarn 帮助页标题 30 / 插件页标题 20，取交集 20；正文取 1000。
-const TITLE_LOCAL_LIMIT: usize = 20;
+/// 标题上限 20 个字符：2026-12-16 抖音图文编辑器实际提示「标题内容仅支持20 个字符」。
+/// 按 Unicode 字符数计（`chars().count()`），超限在 checks.json 里判 passed=false。
+pub const TITLE_PLATFORM_LIMIT: usize = 20;
+/// 正文保守阈值 1000 字（第三方发布商口径交集，非抖音官方数字）。
 const CAPTION_LOCAL_LIMIT: usize = 1000;
 /// 话题数本地上限：第三方发布商两页口径 5 / 9 的交集 = 5，非抖音官方数字。
 const MAX_TAGS: usize = 5;
@@ -252,6 +253,7 @@ fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
         "## 人工终审清单（发布前逐项打勾）\n\n\
          - [ ] 素材是我本人拍摄，或已取得授权\n\
          - [ ] 文案无二维码、外链、电话、坐标等引流/隐私信息\n\
+         - [ ] 标题不超过 20 个字符（平台提示「标题内容仅支持20 个字符」）\n\
          - [ ] 图片顺序就是我想要的顺序（按文件名 NN.jpg）\n",
     );
     if has_dates {
@@ -268,13 +270,18 @@ fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     out
 }
 
-/// 生成抖音图文合规包。返回的 JSON 直接作为 CLI 的 --json 输出。
-pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
-    if opts.max_images == 0 || opts.max_images > MAX_IMAGES_PLATFORM {
+fn validate_max_images(max_images: usize) -> Result<(), String> {
+    if max_images == 0 || max_images > MAX_IMAGES_PLATFORM {
         return Err(format!(
             "--max-images 必须在 1..={MAX_IMAGES_PLATFORM} 之间"
         ));
     }
+    Ok(())
+}
+
+/// 生成抖音图文合规包。返回的 JSON 直接作为 CLI 的 --json 输出。
+pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
+    validate_max_images(opts.max_images)?;
     let tags = normalize_tags(opts.tags.as_deref())?;
     let src = fs::canonicalize(&opts.src)
         .map_err(|e| format!("找不到素材目录 {}：{e}", opts.src.display()))?;
@@ -319,8 +326,9 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
+    let title_over_limit = title_chars > TITLE_PLATFORM_LIMIT;
     let caption_chars = copy.chars().count();
-    let passed = hits.is_empty();
+    let passed = hits.is_empty() && !title_over_limit;
 
     let out = &opts.out;
     let assets = out.join("assets");
@@ -370,8 +378,9 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
         "title_chars": title_chars,
-        "title_within_local_limit": title_chars <= TITLE_LOCAL_LIMIT,
-        "title_limit_source": "third_party_intersection_not_douyin_official",
+        "title_within_local_limit": !title_over_limit,
+        "title_limit": TITLE_PLATFORM_LIMIT,
+        "title_limit_source": "douyin_editor_prompt_2026_12_16_title_content_only_supports_20_chars",
         "caption_chars": caption_chars,
         "caption_within_local_limit": caption_chars <= CAPTION_LOCAL_LIMIT,
         "caption_limit_source": "third_party_intersection_not_douyin_official",
@@ -497,7 +506,7 @@ mod tests {
         write_tiny_png(&src.join("01.png"));
 
         let mut o = opts(&src, &out);
-        o.title = Some("含外链 https://bad.example 的标题".to_owned());
+        o.title = Some("含外链 https://x.co".to_owned());
         let report = build_package(&o).unwrap();
         assert_eq!(report["publish_action"], "none");
         assert_eq!(report["overall_passed"], false);
@@ -516,11 +525,48 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(out.join("checks.json")).unwrap()).unwrap();
         assert_eq!(
             checks["title_limit_source"],
-            "third_party_intersection_not_douyin_official"
+            "douyin_editor_prompt_2026_12_16_title_content_only_supports_20_chars"
         );
+        assert_eq!(checks["title_limit"], 20);
+        // 该例标题在 20 字符内，passed=false 只因禁词，不被标题长度混淆。
+        assert_eq!(checks["title_within_local_limit"], true);
         assert!(out.join("assets/01.jpg").exists());
         assert!(out.join("caption.txt").exists());
         assert!(out.join("README.md").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn title_over_20_chars_fails_the_package_gate_and_20_is_allowed() {
+        let root = std::env::temp_dir().join(format!("douyin-pkg-title-{}", std::process::id()));
+        let src = root.join("src");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src).unwrap();
+        write_tiny_png(&src.join("01.png"));
+
+        let ok_title = "月".repeat(20);
+        let ok_out = root.join("ok");
+        let mut o = opts(&src, &ok_out);
+        o.title = Some(ok_title);
+        let report = build_package(&o).unwrap();
+        assert_eq!(report["overall_passed"], true);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(ok_out.join("checks.json")).unwrap()).unwrap();
+        assert_eq!(checks["title_chars"], 20);
+        assert_eq!(checks["title_within_local_limit"], true);
+
+        let bad_out = root.join("bad");
+        let mut o = opts(&src, &bad_out);
+        o.title = Some("月".repeat(21));
+        let report = build_package(&o).unwrap();
+        assert_eq!(report["overall_passed"], false);
+        assert_eq!(report["title_chars"], 21);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(bad_out.join("checks.json")).unwrap())
+                .unwrap();
+        assert_eq!(checks["passed"], false);
+        assert_eq!(checks["title_within_local_limit"], false);
 
         let _ = fs::remove_dir_all(&root);
     }

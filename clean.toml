@@ -113,7 +113,7 @@ why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`
 
 [[debt]]
 fn = "src/douyin_package.rs::build_package"
-lines = 144
+lines = 143
 why = "随 #401 抖音图文包落地登记：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 禁词/日期硬门 → 转码剥 EXIF/GPS 并算 SHA-256 → 写 caption/checks/manifest/README」的一次顺序流程，与 kuaishou_package::build_package 同形态，前一步产物直接喂下一步，拆开要引入中间结构体。本轮登记进棘轮让它可见，不重构刚落地的模块"
 
 [[debt]]

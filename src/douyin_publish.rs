@@ -242,6 +242,13 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
     if title.trim().is_empty() || title == "请在此填写标题" {
         return Err("合规包没有真实标题（仍是占位），拒绝填表".to_owned());
     }
+    let title_chars = title.trim().chars().count();
+    if title_chars > crate::douyin_package::TITLE_PLATFORM_LIMIT {
+        return Err(format!(
+            "标题 {title_chars} 个字符，超过抖音上限 {}（平台提示「标题内容仅支持20 个字符」），拒绝填表：{title}",
+            crate::douyin_package::TITLE_PLATFORM_LIMIT
+        ));
+    }
     let caption = std::fs::read_to_string(package.join("caption.txt"))
         .map_err(|e| format!("读取 caption.txt 失败：{e}"))?
         .trim()
@@ -1504,11 +1511,16 @@ mod tests {
 
     /// 写一个最小的 douyin-package/v1 包，可指定 publish_action 与 passed。
     fn write_min_package(dir: &Path, publish_action: &str, passed: bool) {
+        write_min_package_with_title(dir, publish_action, passed, "测试标题");
+    }
+
+    /// 同上，但可指定标题（测 20 字符上限的边界）。
+    fn write_min_package_with_title(dir: &Path, publish_action: &str, passed: bool, title: &str) {
         fs::create_dir_all(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/01.jpg"), b"fake-jpeg").unwrap();
-        fs::write(dir.join("caption.txt"), "标题\n\n正文\n").unwrap();
+        fs::write(dir.join("caption.txt"), format!("{title}\n\n正文\n")).unwrap();
         let manifest = format!(
-            r#"{{"schema":"douyin-package/v1","platform":"douyin","publish_action":"{publish_action}","title":"测试标题","tags":[],"assets":[{{"path":"assets/01.jpg","kind":"image"}}]}}"#
+            r#"{{"schema":"douyin-package/v1","platform":"douyin","publish_action":"{publish_action}","title":"{title}","tags":[],"assets":[{{"path":"assets/01.jpg","kind":"image"}}]}}"#
         );
         fs::write(dir.join("manifest.json"), manifest).unwrap();
         let checks = format!(r#"{{"passed":{passed},"forbidden_is_hard_gate":true}}"#);
@@ -1537,6 +1549,24 @@ mod tests {
         assert_eq!(plan.title, "测试标题");
         assert_eq!(plan.images.len(), 1);
         assert_eq!(plan.visibility_suggestion, "self");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_gate_rejects_title_over_20_chars_and_allows_exactly_20() {
+        let root = std::env::temp_dir().join(format!("douyin-pub-title-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        let ok = root.join("ok");
+        write_min_package_with_title(&ok, "none", true, &"月".repeat(20));
+        let plan = plan_from_package(&ok).unwrap();
+        assert_eq!(plan.title.chars().count(), 20);
+
+        let bad = root.join("bad");
+        write_min_package_with_title(&bad, "none", true, &"月".repeat(21));
+        let err = plan_from_package(&bad).unwrap_err();
+        assert!(err.contains("21") && err.contains("20"), "{err}");
 
         let _ = fs::remove_dir_all(&root);
     }

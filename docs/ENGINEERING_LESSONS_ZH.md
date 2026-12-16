@@ -3448,6 +3448,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **证据：** 2026-12-16 真机：内容管理页作品数 4→5，最新「Rust 跑通 Aleo ZK 交易上链」2026-12-16 00:50 审核中（截图 `<包>/publish-log/05_verify_content.png`）；回执 `execution` 仍 `package_ready`（不虚报 `Published`）；自主声明「内容为个人观点或见解」、音乐「科技感纯音乐」、封面第一张、热点 `Web3` 无匹配清空留空、合集保持「不选择合集」（账号暂无合集）；修复后 `--execute`（停发布前）5 个话题打印「已成标签」（`02_after_body.png` 可见正文含 #Aleo #Rust #snarkVM #零知识证明 #Web3）；`check-clean` 2031 个生产函数 / 40 笔债，16 个抖音单测通过，合并 `origin/main`（`471491f`）后全量 `nextest` 2425 passed / 2 skipped。**诚实边界**：00:50 那次真发在 `confirm_topic` 修复前，已公开作品当前没有话题标签（未重发/未改），修复只经下一轮 `--execute` 验证；热点库与合集选项取决于账号状态，本账号当前都没有可选项。
 
+## 2026-12-16 抖音标题超过 20 字符：包只标 `title_within_local_limit=false` 却仍 `passed=true`，真机被「标题内容仅支持20 个字符」挡下
+
+**现象：** 用户反馈抖音图文编辑器提示「标题内容仅支持20 个字符」。查 `douyin-package` 的 `checks.json`：标题超 20 字时只写 `title_within_local_limit: false` 与 `title_limit_source: third_party_intersection_not_douyin_official`，而 `passed` 只由禁词命中决定，仍然为 `true`；`douyin-publish` 的 `plan_from_package` 也只校验标题非空/非占位，于是照样开浏览器、上传图片、填表，直到平台拒绝才发现标题超长。
+
+**根因：** 把「已记录的风险」当成了「已生效的门禁」。标题上限当时是第三方口径交集（来源标了 `not_douyin_official`），所以只做提示字段；但 `passed` 没有把该提示纳入，发布侧也没有独立校验，形成「包说 `passed=true`、发布只认 `passed=true`、平台最后说不」的三方缝隙。平台提示本身已是官方实测证据，口径应当从第三方提示升级为硬约束。
+
+**修复：** ① `src/douyin_package.rs`：`TITLE_PLATFORM_LIMIT = 20`（注释记录 2026-12-16 编辑器提示），`title_chars > 20` 判 `passed=false`，`checks.json` 新增 `title_limit`，`title_limit_source` 改为 `douyin_editor_prompt_2026_12_16_title_content_only_supports_20_chars`，README 人工清单加「标题不超过 20 个字符」一项；② `src/douyin_publish.rs`：`plan_from_package` 按 `chars().count()` 独立拒绝超过 20 字符的标题（错误文案带平台原话与当前字数），在开浏览器前拦住；旧包 `checks.passed` 可能仍为 true，靠这道发布侧闸兜底；③ **不静默截断、不替用户改标题**（改标题是语义判断）。正文 1000 / 话题 5 仍是第三方交集口径，不跟着冒充平台数字。
+
+**防复发：** 一个 `checks.json` 字段如果写了却不让 `passed` 或下游拒绝会变红，它就只是注释——要么进硬闸，要么别写成检查项；下游消费方对关键约束要独立复核，不能只信上游 `passed`（旧包兼容性也靠它）；来源标注从 `third_party_*` 变实测后要同步改 `*_source`，别留过期口径。
+
+**证据：** `douyin_package::tests::title_over_20_chars_fails_the_package_gate_and_20_is_allowed`（20 汉字 `passed=true` / 21 汉字 `passed=false`）、`douyin_publish::tests::plan_gate_rejects_title_over_20_chars_and_allows_exactly_20`（20 过 / 21 拒且错误含 20 与 21）；原禁词测试标题缩短到 15 字符以免被标题上限混淆（仍 `passed=false` 且只命中 `https://`）；抖音模块 22 个单测通过。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
