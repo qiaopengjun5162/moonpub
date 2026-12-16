@@ -7,7 +7,7 @@ max_params = 6
 min_functions = 1500
 scan = ["src"]
 
-# 历史债清单（38 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
+# 历史债清单（36 笔）。数字由 `./scripts/check-clean.sh --bless` 写入，不是手抄：
 # 实测不等于账面就会红，所以这张表只会随重构往下减。
 # 新增一笔必须改写 why，说明为什么允许它存在。
 
@@ -168,11 +168,6 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/push_browser.rs::upload_local_images_cookie"
-nesting = 5
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
-
-[[debt]]
-fn = "src/radar/suggest.rs::extract_real_numbers"
 nesting = 5
 why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
