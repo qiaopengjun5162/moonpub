@@ -481,7 +481,7 @@ moonpub test-zanshang [--headed] [--temporary-profile]
                                       Test the 赞赏 (reward) step only
 moonpub test-chuangzuo [--headed] [--temporary-profile]
                                       Test the 创作来源 (creation source) step only
-moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]
+moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]
                                       Test the backend preview-send step only
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       Publish one newspic draft from the backend 贴图 tab

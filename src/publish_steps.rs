@@ -1103,7 +1103,16 @@ pub async fn step_yulan(io: &impl StepIo, to_wxname: Option<&str>) -> StepOutcom
         aid = serde_json::to_string(&appmsgid).unwrap_or_default(),
         pl = serde_json::to_string(&preusername_list).unwrap_or_default(),
     );
-    let resp = io.eval_text(&js).await;
+    // 原创声明弹窗确认会触发后台异步刷新，紧接着的同源 fetch 常撞上导航被
+    // abort（Failed to fetch）。在 Rust 侧等待（不占 CDP evaluate 预算），
+    // 失败后再等久一点重试一次——JS 里 sleep 会拖垮 evaluate 导致返回空。
+    io.sleep_ms(2_000).await;
+    let mut resp = io.eval_text(&js).await;
+    if resp.contains("Failed to fetch") {
+        println!("    preview fetch 撞上页面刷新，等待后重试一次...");
+        io.sleep_ms(3_000).await;
+        resp = io.eval_text(&js).await;
+    }
     println!("    preview resp: {resp}");
     let Ok(j) = serde_json::from_str::<serde_json::Value>(&resp) else {
         return StepOutcome::Unverified("yulan-unparsable-response");
@@ -2121,6 +2130,28 @@ mod tests {
             step_yulan(&io, Some("wxid_demo")).await,
             StepOutcome::Unverified("yulan-ret-nonzero")
         );
+    }
+
+    #[tokio::test]
+    async fn yulan_retries_fetch_when_page_refresh_aborts_it() {
+        // 原创声明后页面刷新撞断首次 fetch：应等待后重试，第二次成功即视为已发。
+        let io = FakeIo::new()
+            .with(
+                YULAN_INFO_MARK,
+                Reply::Text(r#"{"token":"tk","appmsgid":"42"}"#),
+            )
+            .with_seq(
+                YULAN_SEND_MARK,
+                vec![
+                    Reply::Text(r#"{"status":-1,"body":"TypeError: Failed to fetch"}"#),
+                    Reply::Text(r#"{"status":200,"body":"{\"ret\":\"0\"}"}"#),
+                ],
+            );
+        assert_eq!(
+            step_yulan(&io, Some("wxid_demo")).await,
+            StepOutcome::Applied("yulan-sent")
+        );
+        assert_eq!(io.slept(), vec![2_000, 3_000]);
     }
 
     // ── 模板插入 ──

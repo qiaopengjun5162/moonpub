@@ -367,6 +367,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             tupian,
             collection,
             output,
+            appmsgid,
         } => {
             let result = if *tupian {
                 let cfg = load_config(options)?;
@@ -382,6 +383,13 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                     title.as_deref(),
                     output.as_deref(),
                     Some(&resolved),
+                )
+            } else if let Some(appmsgid) = appmsgid {
+                crate::publish::test_yulan_for_appmsgid(
+                    *headed,
+                    *temporary_profile,
+                    appmsgid,
+                    to_wxname.as_deref(),
                 )
             } else if let Some(title) = title {
                 crate::publish::test_yulan_for_title(

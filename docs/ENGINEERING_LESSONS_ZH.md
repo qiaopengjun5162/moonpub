@@ -32,6 +32,20 @@
 
 **文章角度：** 「谁来监督监督者」的工程答案不是套娃，而是换一层：把同一条判据交给另一个独立执行者，并故意不用同一份代码。
 
+### 迭代期公众号预览失败：按标题点进了同名草稿堆里的错误那篇，不是 token 问题
+
+**现象：** 反复迭代同一篇文章（多次 `push`）后，`test-yulan --title <标题>` 发预览稳定失败：`Failed to fetch` / `无法从编辑器页获取 token/appmsgid`。日志里 `click <标题> btn[5] of 10` 是关键——草稿列表里有多个同名草稿，按标题点中的是第 6 个按钮对应的那篇，不是刚 push 的 `.media_id` 那篇。
+
+**根因：** `setup_editor_for_title` 走「草稿列表 → 标题文本匹配 → window.open 进编辑器」，标题不唯一时选错草稿；选中的草稿 appmsgid 与预览 fetch 用的不是同一篇，接口返回失败。我最初误判成「session 恢复后 URL 没 token」，补了 token 恢复（导航首页重取）和 fetch 重试，两者都对但都不是主因——真因是草稿歧义。
+
+**修复：** 给 `test-yulan` 加 `--appmsgid <id>`，走 `setup_editor_for_draft(appmsgid)` 直接构造带 token 的编辑器 URL（能力本就在 `cdp.rs`，CLI 没接出来）。迭代期用 `.media_id` 里的数字直连，`--appmsgid 100020536` 一次成功（`ret=0`）。另保留两处防御：token 为空时导航 `mp.weixin.qq.com` 重取；同源 fetch 被页面刷新 abort 时在 Rust 侧等 2s 重试（sleep 必须放 Rust 侧，放 JS 会撑爆 CDP evaluate 返回空）。
+
+**防复发：** 预览/配置类操作在迭代期一律按 appmsgid 定位，不按标题；测试钉住 `--appmsgid` 解析、token 提取纯函数、fetch 重试。多处同名草稿是迭代常态，标题不是稳定标识。
+
+**证据：** 修复版 `test-yulan --appmsgid 100020536` 输出 `preview resp: {"status":200,...ret:"0"} ✅ 预览已发送到手机`；`wechat_token_from_url_*` / `yulan_retries_fetch_when_page_refresh_aborts_it` / `parses_test_yulan_with_appmsgid` 全绿，clippy/fmt 通过。
+
+**可迁移的部分：** 任何「按人类可读标识（标题/名称）定位资源」的自动化，在资源可能重名时都该提供按稳定 ID 直连的通道；枚举点击第 N 个按钮的日志是定位这类歧义的第一线索。
+
 ### `gates.toml` 登记了 `coverage = "selftest"`，但三道门禁的自测在 CI 里从来没被执行
 
 **现象：** 2026-12-16 核查 `just check` 与 CI `test` job 的实际调用：8 个脚本支持 `--selftest`，`gates.toml` 里 5 道登记 `coverage = "selftest"`（`invariants` / `clean` / `ci-actions` / `xhs-evidence-selftest` / `mutants-selftest`），但 Justfile 与 workflow 里只有 `xhs-evidence` 和 `mutants` 两道真带标志；`check-invariants.sh` / `check-clean.sh` / `check-actions.sh` 跑的都是不带标志的那一条，`check-gates.sh --selftest` 在 CI 里也只跑不带标志的那条。后果不是「少跑一条日志」：把 `src/bin/check-gates.rs::check()` 整个换成返回空 `Vec`，`just check`、CI、以及 `gates.toml` 自己的对账全部照绿——三道门禁的合成破坏场景（11 / 17+2 / 4 个）一个都不会被执行，它们声称的负向覆盖是纸面事实。

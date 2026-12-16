@@ -14,8 +14,8 @@ use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use crate::cdp::{
     BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
     login_wait_secs, open_browser, probe_channels_health, probe_channels_publish_page, readline,
-    retry_click, run, save_session_and_report, setup_editor, setup_editor_for_draft,
-    setup_editor_for_title, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
+    retry_click, run, save_session_and_report, setup_editor, setup_editor_for_draft, shot,
+    sleep_ms, wait_enter, wait_url, with_retained_resource,
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
 use crate::channels_publish::{
@@ -921,9 +921,32 @@ pub fn test_yulan_for_title(
     draft_title: Option<&str>,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
+    test_yulan_for_draft(headed, temporary_profile, None, draft_title, to_wxname)
+}
+
+/// Send a preview for a specific draft by appmsgid. Using the numeric id opens
+/// the editor directly with a token-bearing URL instead of clicking a title in
+/// the draft list, which is ambiguous when multiple drafts share one title
+/// (e.g. after several pushes during iteration).
+pub fn test_yulan_for_appmsgid(
+    headed: bool,
+    temporary_profile: bool,
+    appmsgid: &str,
+    to_wxname: Option<&str>,
+) -> Result<String, String> {
+    test_yulan_for_draft(headed, temporary_profile, Some(appmsgid), None, to_wxname)
+}
+
+fn test_yulan_for_draft(
+    headed: bool,
+    temporary_profile: bool,
+    appmsgid: Option<&str>,
+    draft_title: Option<&str>,
+    to_wxname: Option<&str>,
+) -> Result<String, String> {
     run(async {
         let mode = browser_profile_mode(temporary_profile);
-        let session = setup_editor_for_title(headed, &mode, draft_title).await?;
+        let session = setup_editor_for_draft(headed, &mode, appmsgid, draft_title).await?;
         let browser = session.browser;
         let page = session.page;
         step_yuanzhuang(&page).await;
