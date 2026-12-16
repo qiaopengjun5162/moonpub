@@ -26,17 +26,24 @@ typos:
     typos
 
 # 不变量守卫对齐检查（红线→守卫文件/符号→just check 依赖链）
-# 改 AGENTS.md 红线、守卫测试名、或 check 依赖链后必跑；--selftest 验证门禁本身会红
+# 改 AGENTS.md 红线、守卫测试名、或 check 依赖链后必跑。
+# 两行都是门禁：先跑 --selftest 证明这把尺本身会红，再拿它量本仓库。删掉任一行
+# ./scripts/check-gates.sh 都会红——它要求 gates.toml 里 coverage=selftest 的脚本在
+# Justfile 与 .github/workflows 里都有真实调用点（2026-12-16 之前它只校「脚本支持该
+# 标志」，不校它真的被跑，于是三道门禁的自测在 CI 里从不执行）。
 invariants:
+    ./scripts/check-invariants.sh --selftest
     ./scripts/check-invariants.sh
 
 # GitHub Actions 版本门禁（防止 action 回退到 Node 20 或新增未核对的 action）
 ci-actions:
+    ./scripts/check-actions.sh --selftest
     ./scripts/check-actions.sh
 
 # 代码形态棘轮：函数长度 / 控制流嵌套 / 参数个数对账 clean.toml 的账面
 # 拆完代码跑 ./scripts/check-clean.sh --bless 降账；--selftest 证明门禁本身会红
 clean:
+    ./scripts/check-clean.sh --selftest
     ./scripts/check-clean.sh
 
 # 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）

@@ -21,8 +21,12 @@ const COVERAGES: &[&str] = &["manual", "runner", "selftest", "tool"];
 const TIERS: &[&str] = &["fast", "full"];
 const MUST_FAST: &[&str] = &["test", "invariants"];
 
-/// (check deps, fast deps, all recipe names)
-type Deps = (Vec<String>, Vec<String>, BTreeSet<String>);
+/// (check deps, fast deps, all recipe names, whole Justfile text)
+type Deps = (Vec<String>, Vec<String>, BTreeSet<String>, String);
+
+/// A selftest scenario: how to break a synthetic repo, and whether that must turn
+/// the checker red.
+type Mutate = Box<dyn Fn(&Path)>;
 
 #[derive(Debug, Clone)]
 struct Gate {
@@ -134,13 +138,78 @@ fn check_deps(root: &Path) -> Result<Deps, BadInput> {
             "Justfile 的 `fast:` 没有依赖，快速档无从对账".to_owned(),
         ));
     }
-    Ok((deps, fast, recipes))
+    Ok((deps, fast, recipes, text))
+}
+
+/// Does some line both invoke `script` and carry a `selftest` token?
+///
+/// Comments are skipped on purpose: a Justfile comment saying 「`--selftest` 证明门禁
+/// 本身会红」 next to the real invocation would otherwise make an unwired gate look
+/// wired. Tokenised match (not `contains("selftest")`) so that a script literally
+/// named `check-selftest.sh` cannot satisfy the rule by its own path. Blank lines
+/// need no filter: an empty line can never contain the script name.
+fn mentions_selftest(text: &str, script: &str) -> bool {
+    let base = Path::new(script)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(script);
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains(base)
+                && line
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|token| token == "selftest")
+        })
+}
+
+/// Concatenated CI workflow text, or None when the repo has no workflows to check.
+fn workflow_text(root: &Path) -> Option<String> {
+    let entries = fs::read_dir(root.join(".github/workflows")).ok()?;
+    let mut buf = String::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let yaml = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".yml") || n.ends_with(".yaml"));
+        if yaml && let Ok(text) = fs::read_to_string(&path) {
+            buf.push_str(&text);
+            buf.push('\n');
+        }
+    }
+    (!buf.is_empty()).then_some(buf)
+}
+
+/// A `coverage = "selftest"` registration is only a claim until something runs it.
+/// 2026-12-16: three gates (clean / invariants / ci-actions) declared a selftest,
+/// the scripts supported it, and no runner ever invoked it — deleting `check()`'s
+/// body would still have left `just check` and CI green. So require a real call
+/// site in the Justfile and, when CI exists, in the workflow files as well.
+fn wiring_problems(root: &Path, name: &str, script: &str, justfile: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if !mentions_selftest(justfile, script) {
+        out.push(format!(
+            "gate `{name}` 声明 coverage=selftest，但 Justfile 里没有任何非注释行同时调用 \
+             {script} 与 selftest：登记等于没跑"
+        ));
+    }
+    if let Some(ci) = workflow_text(root)
+        && !mentions_selftest(&ci, script)
+    {
+        out.push(format!(
+            "gate `{name}` 的 {script} selftest 调用只存在于本地链，.github/workflows 里没有——\
+             CI 不会跑到它（本地绿、CI 不红正是这道门禁要防的形状）"
+        ));
+    }
+    out
 }
 
 fn check(root: &Path) -> Result<Vec<String>, BadInput> {
     let mut problems = Vec::new();
     let gates = load_gates(root)?;
-    let (deps, fast_deps, recipes) = check_deps(root)?;
+    let (deps, fast_deps, recipes, justfile) = check_deps(root)?;
 
     // Names must be non-empty strings and unique.
     let mut seen = BTreeSet::new();
@@ -244,6 +313,8 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
                     problems.push(format!(
                         "gate `{name}` 声明 selftest 覆盖，但 {script} 里找不到 --selftest 标志"
                     ));
+                } else {
+                    problems.extend(wiring_problems(root, name, script, &justfile));
                 }
             }
             (_, Some(_)) => problems.push(format!(
@@ -261,8 +332,10 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
 // ---------------------------------------------------------------------------
 
 const JUSTFILE: &str = "fmt:\n    echo fmt\nclippy:\n    echo clippy\ntest:\n    cargo nextest\n\
-deny:\n    cargo deny check\ninvariants:\n    ./scripts/check-invariants.sh\n\
-fast: fmt clippy test invariants\ncheck: fmt clippy test deny invariants\n";
+deny:\n    cargo deny check\ninvariants:\n    ./scripts/check-invariants.sh --selftest\n\
+    ./scripts/check-invariants.sh\nfast: fmt clippy test invariants\ncheck: fmt clippy test deny invariants\n";
+const WORKFLOW: &str = "jobs:\n  test:\n    steps:\n      - name: Invariant guards aligned\n\
+        run: |\n          ./scripts/check-invariants.sh --selftest\n          ./scripts/check-invariants.sh\n";
 const SCRIPT: &str = "#!/usr/bin/env bash\n# supports --selftest\necho ok\n";
 
 fn gates_toml() -> String {
@@ -289,13 +362,47 @@ fn make_repo(root: &Path, mutate: &dyn Fn(&Path)) {
     fs::write(root.join("Justfile"), JUSTFILE).expect("write synthetic Justfile");
     fs::write(root.join("gates.toml"), gates_toml()).expect("write synthetic gates.toml");
     fs::write(root.join("scripts/check-invariants.sh"), SCRIPT).expect("write synthetic script");
+    fs::create_dir_all(root.join(".github/workflows")).expect("create synthetic workflows");
+    fs::write(root.join(".github/workflows/build.yml"), WORKFLOW)
+        .expect("write synthetic workflow");
     mutate(root);
 }
 
+/// Scenarios for the wiring rule: a registered selftest must have a real call site
+/// in the Justfile *and* in CI. The green side is the baseline case, which is only
+/// green because the fixtures carry the invocation.
+fn wired_cases() -> Vec<(&'static str, Mutate, bool)> {
+    vec![
+        (
+            "Justfile 删掉 selftest 调用行",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "invariants:\n    ./scripts/check-invariants.sh --selftest\n",
+                    "invariants:\n",
+                )
+            }),
+            true,
+        ),
+        (
+            "CI workflow 删掉 selftest 调用行",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    ".github/workflows/build.yml",
+                    "          ./scripts/check-invariants.sh --selftest\n",
+                    "",
+                )
+            }),
+            true,
+        ),
+    ]
+}
+
 fn selftest() -> i32 {
-    type Mutate = Box<dyn Fn(&Path)>;
     let noop: Mutate = Box::new(|_| {});
-    let cases: Vec<(&str, Mutate, bool)> = vec![
+    let mut cases: Vec<(&str, Mutate, bool)> = vec![
         ("基线应绿", noop, false),
         (
             "check 依赖少登记一道",
@@ -444,6 +551,9 @@ fn selftest() -> i32 {
             true,
         ),
     ];
+
+    // 接线规则的场景单独造：基线之所以绿，只因为夹具里真的带着 selftest 调用点。
+    cases.extend(wired_cases());
 
     let mut failed = 0;
     let tmp = tempfile::tempdir().expect("create selftest tempdir");
@@ -661,6 +771,109 @@ mod tests {
         assert!(
             problems.iter().any(|p| p.contains("tier=\"bogus\" 非法")),
             "must report illegal tier, got {problems:?}"
+        );
+    }
+
+    // Wiring rule: a registration must have a live call site, and the two halves
+    // of that judgement (Justfile, CI) are separate predicates.
+    #[test]
+    fn justfile_without_selftest_call_site_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "invariants:\n    ./scripts/check-invariants.sh --selftest\n",
+                "invariants:\n",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("Justfile 里没有任何非注释行")),
+            "must report unwired selftest in Justfile, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn workflow_without_selftest_call_site_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                ".github/workflows/build.yml",
+                "          ./scripts/check-invariants.sh --selftest\n",
+                "",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains(".github/workflows 里没有")),
+            "must report unwired selftest in CI, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn commented_out_selftest_call_site_is_not_wiring() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "    ./scripts/check-invariants.sh --selftest\n",
+                "    # ./scripts/check-invariants.sh --selftest\n",
+            );
+            replace_in(
+                r,
+                ".github/workflows/build.yml",
+                "          ./scripts/check-invariants.sh --selftest\n",
+                "          # ./scripts/check-invariants.sh --selftest\n",
+            );
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("登记等于没跑"))
+                && problems.iter().any(|p| p.contains("CI 不会跑到它")),
+            "comment lines must not count as call sites, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn bare_selftest_subcommand_counts_as_a_call_site() {
+        // scripts/xhs-evidence.sh is invoked as `... selftest` in the Justfile and
+        // `... --selftest` in CI; both forms are real call sites.
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "./scripts/check-invariants.sh --selftest",
+                "./scripts/check-invariants.sh selftest",
+            );
+        });
+        assert!(check(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unrelated_selftest_line_does_not_wire_another_script() {
+        // A `--selftest` token on a line that never names the script proves the
+        // match is per-line, not per-file.
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "    ./scripts/check-invariants.sh --selftest\n",
+                "    cargo run --bin check-gates -- --selftest\n",
+            );
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("登记等于没跑")),
+            "a selftest token on another script's line must not count, got {problems:?}"
         );
     }
 }
