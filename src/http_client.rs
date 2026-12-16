@@ -174,6 +174,15 @@ const SECRET_QUERY_KEYS: &[&str] = &[
 ///
 /// 只脱敏**值**，键名与 path 原样保留：报错里「哪个参数」比「参数值」有用得多。
 ///
+/// 键名匹配前先按 form 规则解码一次（`%XX` 大小写均可、`+` 视作空格），再忽略
+/// `_` / `-` / 空白并转小写——`?%74oken=…` 与 `?access+token=…` 同样是 `token` /
+/// `access_token`。这一步借鉴 craft-anything（MIT OR Apache-2.0）
+/// `crates/analysis/src/web_har.rs::decode_query_name`；畸形的 `%` 转义保留字面，
+/// 输出仍保留键名原始拼写。
+///
+/// userinfo 以 authority 段里**最后一个** `@` 为界：`https://a@b@host/p` 抹成
+/// `https://***@host/p`，取第一个 `@` 会把 `b@` 当 host 留在输出里。
+///
 /// 只认 URL 上下文（`?` / `&` / `#` 之后的键值对）：裸写在句子里的 `csrf=xxx` 不动，
 /// 因为同一套规则放宽到「任意 `key=value`」就会把 `errcode=40164` 这类诊断文本
 /// 抹掉。真实的凭据在 moonpub 里都是 URL 参数，这条边界目前没有已知漏网。
@@ -198,10 +207,10 @@ fn scrub_url_userinfo(text: &str) -> String {
             .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
             .unwrap_or(tail.len());
         let (authority, remainder) = tail.split_at(authority_end);
-        match authority.find('@') {
-            Some(userinfo_end) => {
+        match authority.rsplit_once('@') {
+            Some((_, host)) => {
                 out.push_str("***@");
-                out.push_str(&authority[userinfo_end + 1..]);
+                out.push_str(host);
             }
             None => out.push_str(authority),
         }
@@ -248,13 +257,53 @@ fn scrub_secret_query_values(text: &str) -> String {
 }
 
 fn is_secret_query_key(key: &str) -> bool {
-    let mut normalized = String::with_capacity(key.len());
-    for ch in key.chars() {
-        if ch != '_' && ch != '-' {
+    let decoded = decode_query_key(key);
+    let mut normalized = String::with_capacity(decoded.len());
+    for ch in decoded.chars() {
+        if ch != '_' && ch != '-' && !ch.is_ascii_whitespace() {
             normalized.push(ch.to_ascii_lowercase());
         }
     }
     SECRET_QUERY_KEYS.contains(&normalized.as_str())
+}
+
+/// 按 form 规则解码 query 键名一次，只用于匹配；输出仍保留键名原拼写。
+///
+/// 借鉴 craft-anything `web_har.rs::decode_query_name`：`%XX`（大小写 hex 均可）
+/// 解码成一个字节，`+` 视作空格；畸形的 `%` 转义（后面不足两位 hex）原样保留。
+/// 只用标准库字节扫描——键名是 UTF-8，多字节序列里不会出现 ASCII `%` / `+`，
+/// 其余字节原样交给 `from_utf8_lossy`。
+fn decode_query_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let hi = hex_nibble(bytes[i + 1]);
+            let lo = hex_nibble(bytes[i + 2]);
+            decoded.push((hi << 4) | lo);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            decoded.push(b' ');
+            i += 1;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
+    }
 }
 
 /// 一个本该是 JSON 的响应体，开头是不是一段标记（HTML / XML 页面）。
@@ -755,6 +804,24 @@ mod tests {
         );
     }
 
+    /// 键名先按 form 规则解码再匹配：`%74oken` / `ACCESS%5fTOKEN` / `access+token`
+    /// 与明文写法同样被抹值；畸形转义与普通参数不动，输出保留键名原拼写。
+    #[test]
+    fn scrub_decodes_encoded_query_keys_before_matching() {
+        assert_eq!(
+            scrub_url_credentials(
+                "https://example.test/?%74oken=TOP_SECRET&a%70i_key=KEY_SECRET&ACCESS%5fTOKEN=OTHER_SECRET&name=public&broken%7=ok&description=safe"
+            ),
+            "https://example.test/?%74oken=***&a%70i_key=***&ACCESS%5fTOKEN=***&name=public&broken%7=ok&description=safe"
+        );
+        assert_eq!(
+            scrub_url_credentials(
+                "https://h/p?access+token=FORM_SECRET&access%20token=ENC_SECRET&%74ype=image"
+            ),
+            "https://h/p?access+token=***&access%20token=***&%74ype=image"
+        );
+    }
+
     /// 长期有效的凭据必须与短效的一起被抹掉。
     ///
     /// 这条同时钉住「匹配是整键相等，不是子串」：若有人以为 `secret` 能覆盖
@@ -823,6 +890,20 @@ mod tests {
         assert_eq!(
             scrub_url_credentials("GET http://127.0.0.1:7890/path@host refused"),
             "GET http://127.0.0.1:7890/path@host refused"
+        );
+    }
+
+    /// authority 段以最后一个 `@` 分隔 userinfo 与 host：未转义密码里带 `@` 时，
+    /// 取第一个会把自己的后半段密码留在输出里。
+    #[test]
+    fn scrub_userinfo_uses_the_last_at_sign() {
+        assert_eq!(
+            scrub_url_credentials("https://a@b@EXAMPLE.test/p"),
+            "https://***@EXAMPLE.test/p"
+        );
+        assert_eq!(
+            scrub_url_credentials("https://user:p@ss@host/p?token=x"),
+            "https://***@host/p?token=***"
         );
     }
 
