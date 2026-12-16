@@ -1712,27 +1712,26 @@ async fn confirm_original_modal(page: &Page, jitter: &mut Jitter) -> Result<bool
             .ok()
             .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
             .unwrap_or_default();
-        if !raw.is_empty() {
-            let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-            if v["open"].as_bool() == Some(true) {
-                appeared = true;
-                if v["agreed"].as_bool() != Some(true) {
-                    if let (Some(x), Some(y)) = (v["cb"]["x"].as_f64(), v["cb"]["y"].as_f64()) {
-                        human_click_point(page, Point { x, y }, jitter).await;
-                        cdp::sleep_ms(jitter.between(400, 800)).await;
-                    }
-                    continue;
-                }
-                if v["btnEnabled"].as_bool() == Some(true)
-                    && let (Some(x), Some(y)) = (v["btn"]["x"].as_f64(), v["btn"]["y"].as_f64())
-                {
+        // 空串解析会失败并落到 Null，`v["open"]` 读成 None，等价于原「raw 为空跳过」。
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if v["open"].as_bool() == Some(true) {
+            appeared = true;
+            if v["agreed"].as_bool() != Some(true) {
+                if let (Some(x), Some(y)) = (v["cb"]["x"].as_f64(), v["cb"]["y"].as_f64()) {
                     human_click_point(page, Point { x, y }, jitter).await;
-                    cdp::sleep_ms(jitter.between(600, 1_000)).await;
-                    return Ok(true);
+                    cdp::sleep_ms(jitter.between(400, 800)).await;
                 }
-            } else if appeared {
+                continue;
+            }
+            if v["btnEnabled"].as_bool() == Some(true)
+                && let (Some(x), Some(y)) = (v["btn"]["x"].as_f64(), v["btn"]["y"].as_f64())
+            {
+                human_click_point(page, Point { x, y }, jitter).await;
+                cdp::sleep_ms(jitter.between(600, 1_000)).await;
                 return Ok(true);
             }
+        } else if appeared {
+            return Ok(true);
         }
         cdp::sleep_ms(350).await;
     }
@@ -1774,6 +1773,35 @@ async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result
     ))
 }
 
+/// SPA 容错导航不等 load 事件，页面可能仍在路由切换中：先等发布页真正渲染出
+/// 上传控件（实测 session 恢复后首屏可能 10–15s），再切 tab；否则 select_image_tab
+/// 会空转 10s 后放弃，后续报「没有出现上传控件」。失败重试一次并把现场打出来。
+async fn wait_publish_page_ready(page: &Page) {
+    if cdp::wait_css(page, "input[type=file]", 25_000).await {
+        return;
+    }
+    // 一次重试：刷新发布页并再等。
+    goto_publish(page).await;
+    if cdp::wait_css(page, "input[type=file]", 20_000).await {
+        return;
+    }
+    let u = page.url().await.ok().flatten().unwrap_or_default();
+    let info = page.evaluate("JSON.stringify({title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 300)})").await.ok().and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned))).unwrap_or_default();
+    println!("  · 发布页等待失败 url={u} info={info}");
+}
+
+/// 打开原创声明后页面可能弹出的「获得以下权益…」浮层会盖住发布按钮，
+/// 鼠标移开 + Esc 关掉浮层再点发布，否则命中检测会报「发布按钮被…遮挡」并刻意不点。
+async fn dismiss_original_overlay(page: &Page, jitter: &mut Jitter) {
+    let _ = page.move_mouse(Point { x: 24.0, y: 24.0 }).await;
+    let _ = page
+        .evaluate(
+            "document.activeElement && document.activeElement.blur && document.activeElement.blur(); \n             document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})); true",
+        )
+        .await;
+    cdp::sleep_ms(jitter.between(500, 900)).await;
+}
+
 /// 找一个输入框并填入文本：真人点击 → 真人逐段输入。
 async fn fill_field(page: &Page, selectors: &[&str], text: &str, jitter: &mut Jitter) -> bool {
     for sel in selectors {
@@ -1796,18 +1824,7 @@ async fn publish_one(
     let page = &guard.page;
     let mut jitter = Jitter::from_time();
     goto_publish(page).await;
-    // SPA 容错导航不等 load 事件，页面可能仍在路由切换中：先等发布页真正渲染出
-    // 上传控件（实测 session 恢复后首屏可能 10–15s），再切 tab；否则 select_image_tab
-    // 会空转 10s 后放弃，后续报「没有出现上传控件」。
-    if !cdp::wait_css(page, "input[type=file]", 25_000).await {
-        // 一次重试：刷新发布页并再等。
-        goto_publish(page).await;
-        if !cdp::wait_css(page, "input[type=file]", 20_000).await {
-            let u = page.url().await.ok().flatten().unwrap_or_default();
-            let info = page.evaluate("JSON.stringify({title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 300)})").await.ok().and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned))).unwrap_or_default();
-            println!("  · 发布页等待失败 url={u} info={info}");
-        }
-    }
+    wait_publish_page_ready(page).await;
     // 页面加载后先「看一眼」再操作，避免打开瞬间就点击的机器特征。
     cdp::sleep_ms(jitter.between(600, 1_400)).await;
     // 关键：/publish/publish 默认停在「上传视频」tab，那里没有标题/正文框。
@@ -1906,16 +1923,8 @@ async fn publish_one(
         Ok(note) => println!("  · 原创声明：{note}"),
         Err(e) => println!("  ⚠ 原创声明未设上（不拦发布）：{e}"),
     }
-    // 打开原创声明后，页面会弹出「笔记完成原创声明后，将获得以下权益…」浮层，
-    // 盖住发布按钮（真机 2026-12-15 实测）。鼠标移开 + Esc 关掉浮层再点发布，
-    // 否则命中检测会报「发布按钮被…遮挡」并刻意不点。
-    let _ = page.move_mouse(Point { x: 24.0, y: 24.0 }).await;
-    let _ = page
-        .evaluate(
-            "document.activeElement && document.activeElement.blur && document.activeElement.blur(); \n             document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})); true",
-        )
-        .await;
-    cdp::sleep_ms(jitter.between(500, 900)).await;
+    // 打开原创声明后可能残留「获得以下权益…」浮层，盖住发布按钮（真机 2026-12-15 实测）。
+    dismiss_original_overlay(page, &mut jitter).await;
     // 排障后门：MOONPUB_XHS_DUMP_DOM=<path> 把发布前的页面 HTML 落盘，看清设置项真实 DOM。
     dump_dom_if_requested(page).await;
 

@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 修好的补丁留在 `/tmp` 隔离 worktree：跑过测试却没有进 main，等于没修
+
+**现象：** 2026-12-17 用 `git worktree list` 逐个核对全部 worktree 后发现，多处隔离 worktree 里躺着已修好但从未合入 main 的改动：`/tmp/moonpub-yulanfix`（`test-yulan --appmsgid` 预览 + xhs SPA/原创弹窗修复，2 笔未合入提交 + 未提交 `src/xhs.rs`）、`target/wt-docs-position`（ai_flavor 重构提交 + 未提交 newspic 广告 JS 白名单）、`target/wt-relfix`（v0.4.54 发版判据文档）。主工作区还停在旧分支，这些修复对 `origin/main` 完全不可见，等于没修。
+
+**根因：** 「隔离 worktree」只解决了「不碰主工作区 WIP」，没有定义「谁负责把改动送回 main」；验收口径停在「本地测试绿」，没把 push → PR → CI → squash 合并当成修复的一部分。多个 worktree 并行后状态散落，只能靠人记。
+
+**修复：** 从 `origin/main`（`83dbe76`）起 `target/wt-rescue`（分支 `fix/rescue-stranded-work`）：已提交的逐笔 cherry-pick，未提交的用 `git apply --3way` 应用；冲突按两边并集手工合并（#474 的 `collection`/`output` 与 `appmsgid` 共存，同步 GOLDEN / help / `docs/COMMANDS*.md`）；`clean.toml` 账本按实测 `--bless` 并把新超限的 `Command::TestYulan` arm、`confirm_original_modal` 嵌套、`publish_one` 分别拆成 `run_test_yulan_command`、扁平分支、`wait_publish_page_ready`/`dismiss_original_overlay`，账本收在 31 笔（`app.rs::run` 1027→985、`cdp.rs::setup_editor_for_draft_impl` 133→127）。跑完全量门禁后 push 开 PR squash 合入。
+
+**防复发：** ① 收尾时用 `git worktree list` + 逐 worktree `git status --short` 与 `git log origin/main..HEAD --oneline` 清点，修好的改动唯一终点是 `origin/main`；② 隔离 worktree 创建时就约定合并出口，「跑过测试」不是完成；③ 改完尽早提交，未提交 diff 在 `/tmp` 会被系统清理。
+
+**证据：** 全量门禁在救援树实测：`cargo fmt --all -- --check`、严格 clippy、`cargo nextest run --all-features` **2619 passed / 2 skipped**、`./scripts/check-clean.sh` **2332 个生产函数 / 31 笔债**、`./scripts/check-invariants.sh` 76 条（auto 75 / manual 1）、`./scripts/check-gates.sh` 11 道一致、`./scripts/lint-docs.sh --changed` 0 issues、`typos` 与 `taplo fmt --check` 通过。
+
+**边界：** 本轮只把既有修复合回 main 并用单测/全量门禁证明未破坏行为，未重新在真机跑小红书发布与公众号预览发送，也未跑 scoped 变异测试；`/tmp` 下与 `target/wt-relsmoke`（活跃 PR #475）及主工作区共享 WIP 未动。
+
 ### 审计者自己的调用点没人对账：「无限递归」不是无解，是把判据交给下一个执行者
 
 **现象：** 2026-12-16 那轮给 `gates.toml` 补上「调用点对账」之后，它自己的边界 ② 写着一句实话：`check-gates.sh` 故意不进这张表（挂进去就得给它登记「怎么证明会红」，无限递归），所以**把 `./scripts/check-gates.sh --selftest` 从 CI 删掉，全部门禁照绿，只有人工评审会发现**。同理，只留自测那行、把不带标志的量仓库那行删掉，也没人发现 —— 而「只剩自测、真实对账不跑」正是上一轮刚修的形状。本轮核查：仓库里没有任何测试读过真实的 `.github/workflows/`。
@@ -72,7 +86,7 @@
 
 **防复发：** ①**先看版本再看报错**：工具报的错属于它那一版，新版可能已消失；任何"这个错误该怎么绕"的思考之前，先确认手上二进制是不是最新。②**隔离 worktree 是默认动作**：主工作区有并发会话 WIP（本轮 34 处）时，编译、改代码、补文档全在 worktree 做，不混进别人的改动。③**报错的 `first_check` 字段要先读**：v0.4.55 的结构化错误明确告诉排障起点（「本地构建失败发生在开浏览器之前，查 Chrome 不会得到结果」），照它走能省掉无效代理排查。④**换工具版本后重跑全流程**：包/指纹/文案格式都可能因版本升级而变，别拿旧产物喂新版。⑤**SPA 导航容错要覆盖所有导航点**：`goto_creator` 修了不代表 `goto_publish` 也修了；守卫测试必须钉住每个调用点。
 
-**证据：** 2026-12-16 实测：本机 v0.4.45 三次失败（publish-all 2 次 `Request timed out`、headed xhs-publish 1 次同错），本机代理 7890 下 curl 发布页 HTTP 200、google 302；比对确认 v0.4.45 无 SPA 容错、v0.4.55 有（680-720 行）；隔离 worktree 编 v0.4.55（commit eaa76cd）后，错误序列变为「源指纹过期 exit 65」→ 重打包 → 「copy-file 正文混入章节标记」→ 纯正文重打 → 「登录态恢复成功 + 发布页仍超时」。定位到 v0.4.55 未覆盖的发布页裸 goto 并修复，`publish_page_navigation_uses_spa_tolerant_goto` 单测通过（中间两次因自匹配陷阱失败并改为不含自引用文本的判据），`cargo fmt --check` 干净。**诚实边界**：修复后的真实发布尚未跑通（发布页 SPA 仍可能因其他原因卡住），本条记的是「版本误诊」这一已确认根因和已验证的代码修复，不宣称小红书已发布成功；没有跑全量测试/mutants/门禁；改动在隔离 worktree、未提交未 push。
+**证据：** 2026-12-16 实测：本机 v0.4.45 三次失败（publish-all 2 次 `Request timed out`、headed xhs-publish 1 次同错），本机代理 7890 下 curl 发布页 HTTP 200、google 302；比对确认 v0.4.45 无 SPA 容错、v0.4.55 有（680-720 行）；隔离 worktree 编 v0.4.55（commit eaa76cd）后，错误序列变为「源指纹过期 exit 65」→ 重打包 → 「copy-file 正文混入章节标记」→ 纯正文重打 → 「登录态恢复成功 + 发布页仍超时」。定位到 v0.4.55 未覆盖的发布页裸 goto 并修复，`publish_page_navigation_uses_spa_tolerant_goto` 单测通过（中间两次因自匹配陷阱失败并改为不含自引用文本的判据），`cargo fmt --check` 干净。**诚实边界**：修复后的真实发布尚未跑通（发布页 SPA 仍可能因其他原因卡住），本条记的是「版本误诊」这一已确认根因和已验证的代码修复，不宣称小红书已发布成功；没有跑全量测试/mutants/门禁；改动当时留在隔离 worktree、未提交未 push（2026-12-17 已由救援分支 `fix/rescue-stranded-work` 合回 main：SPA 容错 `goto_publish`、等待发布页控件 `wait_publish_page_ready`、原创声明权益弹窗 `confirm_original_modal`、`dismiss_original_overlay`；全量门禁 fmt / 严格 clippy / nextest 2619 passed / 2 skipped / check-clean / check-invariants 76 / check-gates 11 均绿，仍未重跑真机发布、也未跑 scoped 变异测试）。
 
 **可迁移的部分：** 报错是工具那一版的世界观。一句「Request timed out」在 v0.4.45 是 SPA 导航误判、在别的版本可能是真断网，分辨它们的成本只是三条版本命令——这个成本远低于照着旧报错改三轮代理。版本比对应该排在任何排障手册的第一步。
 
@@ -3675,6 +3689,20 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 **证据：** 真实仓库复现红：修前的 main 尖 `374baa2` 上 `./scripts/check-clean.sh` → rc=1，报「clean.toml 表头写 38 笔、在册 [[debt]] 37 行」。修后：`--bless` 输出「37 笔在册超标，2186 个生产函数」，`git diff --stat clean.toml` = 6 insertions / 6 deletions（表头数字 1 行 + `douyin_package` 排序搬运），排序后行集 diff 为空、两边都是 37 行。注入回验跑在真实仓库上（`target/inject_header.rs`，target/ 下不进仓库，直接调 `./scripts/check-clean.sh`）：基线 rc=0；表头改大 1 → rc=1 命中「表头写 38 笔」；改小 1 → rc=1 命中「表头写 36 笔」；括号里换成非数字 → rc=1 命中「括号里不是数字」；整行删掉 → rc=0（不强制必须带表头）；结束逐字节还原相同。`--selftest` 现 17 个对账场景 + 2 个计数器反向场景全绿（条数由 `all.len()` 打印，不写死）。**变异测试扫出来的才是本轮最值钱的一条**：`./scripts/mutants.sh`（差量按共同祖先 `374baa2` 取）首轮 **18 个 = 抓住 6 / 存活 8 / 无法变异 4**，8 个存活同因——没有任何测试调用过 `check()`，而 `just clean` 只跑不带 `--selftest` 的那条，所以把 `check()` 换成恒空 `Ok(vec![])`，17 个合成场景一个都不会跑、门禁仍报绿。这不是等价变异，是可达性缺口，因此补测试而不是往 `.cargo/mutants.toml` 写 `exclude_re`：`selftest_scenarios_are_wired_and_actually_reach_check` 断 `header_cases()` 非空且两侧都有、`cases()` 真把它们接进去、`run_selftest()` 返回 0。重跑同一条命令：**18 个 = 抓住 14 / 存活 0 / 超时 0 / 无法变异 4**（`14+0+4=18` 等于 `mutants.out/mutants.json` 的计划数，`outcomes.json` 19 条含 1 条 baseline，`missed.txt` / `timeout.txt` 均 0 字节；取法 `jq -r '.outcomes[].summary' | sort | uniq -c` 与 `jq -r '.outcomes[] | select(.summary=="CaughtMutant") | .scenario.Mutant.name'`——本版本的字段叫 `summary`，不叫 `outcome`；首轮那 8 条坐标逐条出现在 Caught 名单里，不是只看脚本总结句）。全量门禁绑代码树 `9fbf027`：CI `test` job 的 13 个 run 步骤全 rc=0，`nextest` 2531 passed / 2 skipped、`check-clean` 2186 个生产函数 / 37 笔、`check-invariants` 74 条（auto 73 / manual 1）、`check-gates` 11 道、`lint-docs --changed` 4 files / 0 issues。**合并上游正好又跑了一遍真实场景**（树 `fc6f29a`，第二父 `12ba12b`）：`git merge origin/main` 在 `clean.toml` 上冲突，取上游再 `--bless` → 「35 笔在册超标，2233 个生产函数」，表头与行数同为 35（若手工拼两侧、表头会停在 37 而行数 35，正是本轮那条规则现在会拦下的形状），行集与上游 `sort` 后逐行相同，只差 `douyin_package::build_package` 一块按 key 换位；同一棵树 13 步复跑仍全 rc=0，`nextest` 2557 passed / 2 skipped、2233 函数 / 35 笔；变异测试也在合并树上重跑（差量 base `12ba12b`，仍 18 个）：抓住 14 / 存活 0 / 超时 0 / 无法变异 4，且 `missed.txt` / `timeout.txt` 仍 0 字节、首轮那 8 条坐标逐条回到 Caught 名单（取法同上，不看总结句）。
 
 **边界：** 这条规则只保证「表头数字 == 行数」，不保证每一笔 `why` 合理、也不保证那笔债应该存在（那仍靠 reviewer 与棘轮本身的涨/降对账）。它是可绕的：删掉整行表头就闭嘴——所以它防的是「注释里写了数字却没人对账」这个形状，不是这一行本身；真要表头必须存在得再加一条 Absent 也拒，本轮不做，因为 `--bless` 写的表才有这一行，手写表没它不该红。另开了一个没堵的缺口：`--selftest` 本身不在 `just check` / CI 里跑（`Justfile` 的 `clean` 只调 `./scripts/check-clean.sh`，而 `check-gates.sh` 只校「这道门禁登记了自测」与「脚本支持 `--selftest` 标志」，不校它真的被运行），本轮只是把 `check-clean` 自己的自测接进了 nextest（那条测试会调 `run_selftest()`），`check-invariants` / `check-gates` / `check-actions` 的同类缺口未动。
+
+## 2026-12-16 v0.4.54 合了发版 PR 却从未发出去：draft 躺了两天多 0 资产，`releases/latest` 停在上一版
+
+**现象：** 2026-12-16 准备发版时，`gh release list` 里 `v0.4.54` 是 `Draft`、资产 0 个、`publishedAt=null`，`git ls-remote --tags origin refs/tags/v0.4.54` 为空，`releases/latest` 仍指 `v0.4.53`（12-13 发布）。而 main 的 `Cargo.toml`、`.release-please-manifest.json`、`CHANGELOG.md` 顶部都已经写着 0.4.54——仓库内一切看起来都是「已发版」，照文档（一律走 `releases/latest`）装的人两天多拿到的都是旧二进制。同期常驻的下一个发版 PR #411（release 0.4.55）的 CHANGELOG diff 有 **224 条**，而真实增量只有 4 条。
+
+**根因：** 发版是两段，且中间段没有门禁。合并 release PR 只把版本元数据写进 main（release-please 建的是 `draft: true` 的 release），**tag 必须由人补打并推**才算发出去；上一轮做完第一段就收工。缺 tag 还有第二个后果：release-please 找不到上一次发布的锚点，重算下一个发版 PR 时把历史条目整段重列（`#150` / `#154` / `#156` 这类远古条目回来了，`帮助系统改为命令注册表驱动` 在 main 上已经出现过 2 次，还要加第 3 次）。
+
+**修复：** 把 tag 打在发版提交上（用 `git log -1 --format=%H origin/main -- .release-please-manifest.json` 取，实测 `e8c20c3`，它只动了 5 个版本元数据文件），`git tag -a v0.4.54 e8c20c3` → `git push origin v0.4.54`。**人推的 tag 会自己点火 `on: push: tags: v*`，不需要再 `gh workflow run release.yml --ref`**——重复触发会让两个 run 抢同一个 release。
+
+**防复发：** 判「这一版发完了没有」只看三条实测，不看 CHANGELOG：tag 存在、`draft=false`、资产数 11；缺一条就是没发完。这条判据已补进 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 的终检步骤。另外看到发版 PR 的 CHANGELOG 增量有上百行时**别急着关也别手改**，先查上一个 tag 在不在——补上锚点后 release-please 会自行重算收敛。
+
+**证据：** 2026-12-16 实测：tag 推送后 run `49600739332` 由 `push` 自动触发，8 个 job 全 `success`（20 分 32 秒）；终检 `draft=false` / 11 资产 / `publishedAt=2026-12-15T17:39:30Z`，`releases/latest` 切到 `v0.4.54`；#411 在推 tag 后 4 分钟（17:19 → 17:23）自行重算，CHANGELOG 增量从 224 降到 4 条（恰是 `e8c20c3..origin/main` 的 4 条 feat/fix）。发布资产 smoke：`shasum -a 256 -c` OK，`moonpub --version` → `moonpub 0.4.54`，隔离目录 `init` → `new` → `render` → `check --json` 得 `"publishable":true`。
+
+**可迁移的部分：** 两段式流程里，第一段有记录（CHANGELOG、manifest 都改了）不代表第二段发生过；完成判据只能取最终产物（tag 存在 / `draft=false` / 资产数），不能取中间段的文档。缺掉的中间产物还会污染下一轮的输入（锚点丢失把 CHANGELOG 重列 224 条），所以「补完断点」比「修坏掉的下一轮产物」便宜得多。
 
 ## 相关记录
 
