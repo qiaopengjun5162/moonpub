@@ -33,6 +33,7 @@ mod linkcheck;
 pub mod markdown;
 mod media_meta;
 mod memoir;
+pub mod package_all;
 pub mod plugin;
 pub mod preflight;
 pub mod preview;

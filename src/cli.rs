@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::package_all::{PackageAllArgs, PackagePlatform};
 use crate::publish_ledger::Platform;
 use crate::radar::{RadarCommand, parse_radar_command};
 use crate::wiki::{WikiCommand, parse_wiki_command};
@@ -519,6 +520,8 @@ pub enum Command {
     },
     /// 全平台统一发布：已发布的跳过，未发布的按输入包/视频执行；默认只出计划。
     PublishAll(PublishAllArgs),
+    /// 一份素材离线生成四平台合规包：只出包与 manifest，不登录、不上传、不发布。
+    PackageAll(PackageAllArgs),
     Cover {
         article: PathBuf,
         style: Option<String>,
@@ -850,6 +853,7 @@ impl Command {
                 | Self::KuaishouPublish { .. }
                 | Self::PublishStatus { .. }
                 | Self::PublishAll(..)
+                | Self::PackageAll(..)
                 | Self::PhotoArticle { .. }
         )
     }
@@ -1505,6 +1509,7 @@ fn parse_command(
         "xhs-publish" => parse_xhs_publish(rest)?,
         "publish-status" => parse_publish_status(rest)?,
         "publish-all" => parse_publish_all(rest)?,
+        "package-all" => parse_package_all(rest)?,
         "kuaishou-package" => parse_kuaishou_package(rest)?,
         "kuaishou-publish" => parse_kuaishou_publish(rest)?,
         "douyin-package" => parse_douyin_package(rest)?,
@@ -2462,6 +2467,81 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
     Ok(Command::PublishAll(args))
 }
 
+const PACKAGE_ALL_USAGE: &str = "package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]";
+
+/// `package-all`：一份素材（文章 + 卡片目录 + 可选发布文案）离线出四个平台的合规包，
+/// 写 `<out>/manifest.json` 并给出 `publish-all` 预演命令；不登录、不上传、不发布。
+fn parse_package_all(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        PACKAGE_ALL_USAGE,
+        &[
+            "--out",
+            "--cards",
+            "--publish-copy",
+            "--title",
+            "--douyin-title",
+            "--copy-file",
+            "--tags",
+            "--platforms",
+            "--allow-terms",
+            "--max-images",
+            "--music",
+        ],
+    )?;
+    let mut out = None;
+    let mut cards = None;
+    let mut publish_copy = None;
+    let mut title = None;
+    let mut douyin_title = None;
+    let mut copy_file = None;
+    let mut tags = None;
+    let mut platforms_raw = None;
+    let mut allow_terms = None;
+    let mut max_images_raw = crate::douyin_package::DEFAULT_MAX_IMAGES.to_string();
+    let mut music = None;
+    let mut ai_generated = false;
+    Tokens::from_tokens(&tokens)
+        .path_once("--out", &mut out)
+        .path_once("--cards", &mut cards)
+        .path_once("--publish-copy", &mut publish_copy)
+        .text_once("--title", &mut title)
+        .text_once("--douyin-title", &mut douyin_title)
+        .path_once("--copy-file", &mut copy_file)
+        .text_once("--tags", &mut tags)
+        .text_once("--platforms", &mut platforms_raw)
+        .text_once("--allow-terms", &mut allow_terms)
+        .string("--max-images", &mut max_images_raw)
+        .text_once("--music", &mut music)
+        .flag("--ai", &mut ai_generated)
+        .run()?;
+    let out = out.ok_or(AppError::MissingValue("package-all 需要 --out <dir>"))?;
+    let max_images = max_images_raw
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=crate::douyin_package::MAX_IMAGES_PLATFORM).contains(n))
+        .ok_or(AppError::MissingValue("--max-images 必须是 1..=30 的整数"))?;
+    let platforms = match platforms_raw {
+        Some(raw) => PackagePlatform::parse_list(&raw).map_err(AppError::UnknownOption)?,
+        None => Vec::new(),
+    };
+    Ok(Command::PackageAll(PackageAllArgs {
+        article,
+        out,
+        cards,
+        publish_copy,
+        title,
+        douyin_title,
+        copy_file,
+        tags,
+        platforms,
+        allow_terms,
+        ai_generated,
+        max_images,
+        music,
+    }))
+}
+
 /// `xhs-publish`：把发布包推到小红书后台（默认 probe/预检，`--execute` 才真发）。
 fn parse_xhs_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
@@ -2592,6 +2672,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "mark-published",
     "publish-status",
     "publish-all",
+    "package-all",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
     "xhs-analyze",
@@ -2819,6 +2900,7 @@ mod tests {
         PreviewOptions, parse_command, path_and_flags_with_values,
     };
     use crate::error::AppError;
+    use crate::package_all::PackagePlatform;
 
     /// `parse_command` 的行为基准：argv -> 当前实现的 Debug 结果。
     ///
@@ -4016,6 +4098,138 @@ mod tests {
         assert!(args.kuaishou_confirm_publish);
         assert!(!args.douyin_confirm_publish);
         assert_eq!(args.kuaishou_package, Some(PathBuf::from("/tmp/pkg")));
+    }
+
+    #[test]
+    fn package_all_defaults_and_flags_parse() {
+        let base = ["package-all", "demo.md", "--out", "/tmp/pkg"];
+        let owned: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+        let Command::PackageAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PackageAll");
+        };
+        assert_eq!(args.article, PathBuf::from("demo.md"));
+        assert_eq!(args.out, PathBuf::from("/tmp/pkg"));
+        assert_eq!(args.max_images, 18);
+        assert!(!args.ai_generated);
+        assert!(args.platforms.is_empty());
+        assert!(args.cards.is_none());
+        assert!(args.publish_copy.is_none());
+        assert!(args.title.is_none());
+        assert!(args.douyin_title.is_none());
+        assert!(args.copy_file.is_none());
+        assert!(args.tags.is_none());
+        assert!(args.allow_terms.is_none());
+        assert!(args.music.is_none());
+
+        let full = [
+            "package-all",
+            "demo.md",
+            "--out",
+            "/tmp/pkg",
+            "--cards",
+            "/tmp/demo.cards",
+            "--publish-copy",
+            "/tmp/demo.publish-copy.md",
+            "--title",
+            "总标题",
+            "--douyin-title",
+            "抖音标题",
+            "--copy-file",
+            "/tmp/copy.txt",
+            "--tags",
+            "工具|效率",
+            "--platforms",
+            "xhs, douyin, 小红书",
+            "--allow-terms",
+            "公众号",
+            "--max-images",
+            "24",
+            "--music",
+            "春节",
+            "--ai",
+        ];
+        let owned: Vec<String> = full.iter().map(|s| (*s).to_owned()).collect();
+        let Command::PackageAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PackageAll");
+        };
+        assert_eq!(args.cards, Some(PathBuf::from("/tmp/demo.cards")));
+        assert_eq!(
+            args.publish_copy,
+            Some(PathBuf::from("/tmp/demo.publish-copy.md"))
+        );
+        assert_eq!(args.title.as_deref(), Some("总标题"));
+        assert_eq!(args.douyin_title.as_deref(), Some("抖音标题"));
+        assert_eq!(args.copy_file, Some(PathBuf::from("/tmp/copy.txt")));
+        assert_eq!(args.tags.as_deref(), Some("工具|效率"));
+        assert_eq!(
+            args.platforms,
+            vec![PackagePlatform::Xhs, PackagePlatform::Douyin]
+        );
+        assert_eq!(args.allow_terms.as_deref(), Some("公众号"));
+        assert_eq!(args.max_images, 24);
+        assert_eq!(args.music.as_deref(), Some("春节"));
+        assert!(args.ai_generated);
+    }
+
+    #[test]
+    fn package_all_flags_may_precede_the_article_and_json_is_stripped() {
+        let owned = argv(
+            "package-all",
+            &["--out", "/tmp/pkg", "--tags", "a|b", "demo.md"],
+        );
+        let Command::PackageAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PackageAll");
+        };
+        assert_eq!(args.article, PathBuf::from("demo.md"));
+        assert_eq!(args.out, PathBuf::from("/tmp/pkg"));
+        assert_eq!(args.tags.as_deref(), Some("a|b"));
+
+        let parsed = Options::parse(
+            ["package-all", "demo.md", "--out", "/tmp/pkg", "--json"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(parsed.json);
+        assert!(parsed.command.has_structured_json_output());
+        assert!(matches!(parsed.command, Command::PackageAll(_)));
+    }
+
+    #[test]
+    fn package_all_rejects_missing_out_bad_limits_and_unknown_platforms() {
+        let parse = |parts: &[&str]| {
+            let owned = argv("package-all", parts);
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles"))
+        };
+        let err = parse(&["demo.md"]).unwrap_err();
+        assert!(
+            matches!(&err, AppError::MissingValue(message) if *message == "package-all 需要 --out <dir>"),
+            "{err:?}"
+        );
+        let err = parse(&["--out"]).unwrap_err();
+        assert!(matches!(err, AppError::MissingValue("--out")), "{err:?}");
+        for bad in ["0", "abc", "31"] {
+            let err = parse(&["demo.md", "--out", "/tmp/pkg", "--max-images", bad]).unwrap_err();
+            assert!(
+                matches!(&err, AppError::MissingValue(message) if *message == "--max-images 必须是 1..=30 的整数"),
+                "{bad}: {err:?}"
+            );
+        }
+        for bad in ["wechat", "bili", "youtube", " , "] {
+            let err = parse(&["demo.md", "--out", "/tmp/pkg", "--platforms", bad]).unwrap_err();
+            assert!(matches!(err, AppError::UnknownOption(_)), "{bad}: {err:?}");
+        }
+        let err = parse(&["demo.md", "--out", "/tmp/pkg", "--out", "/tmp/other"]).unwrap_err();
+        assert!(
+            matches!(&err, AppError::UnknownOption(message) if message == "--out (repeated)"),
+            "{err:?}"
+        );
     }
 
     #[test]
