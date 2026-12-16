@@ -1261,36 +1261,7 @@ fn parse_command(
                 subheading: args.subheading,
             }
         }
-        "draft-from-inbox" => {
-            let (article, flags) = path_and_flags(rest, "draft-from-inbox <inbox.md>")?;
-            let mut enabled = false;
-            let mut no_open = false;
-            let mut auto_push = false;
-            Tokens::from_tokens(&flags)
-                .flag("--preview", &mut enabled)
-                .flag("--no-open", &mut no_open)
-                .flag("--push", &mut auto_push)
-                .run()?;
-            if no_open && !enabled {
-                return Err(AppError::MissingValue(
-                    "draft-from-inbox --no-open requires --preview",
-                ));
-            }
-            if auto_push && enabled {
-                return Err(AppError::MissingValue(
-                    "draft-from-inbox --push conflicts with --preview",
-                ));
-            }
-            let preview = PreviewOptions {
-                enabled,
-                open: enabled && !no_open,
-            };
-            Command::DraftFromInbox {
-                input: article,
-                preview,
-                auto_push,
-            }
-        }
+        "draft-from-inbox" => parse_draft_from_inbox(rest)?,
         "polish" => Command::Polish {
             article: one_path(rest, "polish <article.md>")?,
         },
@@ -1389,15 +1360,7 @@ fn parse_command(
                 publish: args.publish,
             }
         }
-        "update-draft" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "update-draft <article.md>", &["--media-id"])?;
-            let mut media_id = None;
-            Tokens::from_tokens(&tokens)
-                .text("--media-id", &mut media_id)
-                .run()?;
-            Command::UpdateDraft { article, media_id }
-        }
+        "update-draft" => parse_update_draft(rest)?,
         "ship" => {
             let (article, tokens) =
                 path_and_flags_with_values(rest, "ship <article.md>", &["--style"])?;
@@ -1522,13 +1485,7 @@ fn parse_command(
             }
         }
         "list-drafts" => bare(rest, Command::ListDrafts)?,
-        "delete-draft" => {
-            let media_id = positional(rest, 1, "delete-draft <media_id>")?;
-            // Destructive command with no dry-run mode: a stray `--dry-run`
-            // must fail loudly instead of deleting the draft.
-            reject_extra_args(rest, 2)?;
-            Command::DeleteDraft { media_id }
-        }
+        "delete-draft" => parse_delete_draft(rest)?,
         "fetch" => {
             let url = positional(rest, 1, "fetch <url>")?;
             reject_extra_args(rest, 2)?;
@@ -1757,6 +1714,64 @@ fn parse_photo_article(rest: &[String]) -> Result<Command, AppError> {
         compact_caption,
         dry_run,
     })
+}
+
+/// `draft-from-inbox`：把收件箱里的 Markdown 转成草稿。
+///
+/// 两条互斥校验是 parse 层的活：`--no-open` 只在真有 `--preview` 时才有意义，
+/// `--push` 与 `--preview` 是两条不同的出口。报错文案各不合并，各由 GOLDEN 表里
+/// `draft-from-inbox a.md --no-open` 与 `... --preview --push` 两行钉着。
+fn parse_draft_from_inbox(rest: &[String]) -> Result<Command, AppError> {
+    let (article, flags) = path_and_flags(rest, "draft-from-inbox <inbox.md>")?;
+    let mut enabled = false;
+    let mut no_open = false;
+    let mut auto_push = false;
+    Tokens::from_tokens(&flags)
+        .flag("--preview", &mut enabled)
+        .flag("--no-open", &mut no_open)
+        .flag("--push", &mut auto_push)
+        .run()?;
+    if no_open && !enabled {
+        return Err(AppError::MissingValue(
+            "draft-from-inbox --no-open requires --preview",
+        ));
+    }
+    if auto_push && enabled {
+        return Err(AppError::MissingValue(
+            "draft-from-inbox --push conflicts with --preview",
+        ));
+    }
+    let preview = PreviewOptions {
+        enabled,
+        open: enabled && !no_open,
+    };
+    Ok(Command::DraftFromInbox {
+        input: article,
+        preview,
+        auto_push,
+    })
+}
+
+/// `update-draft`：更新已有草稿。`--media-id` 是可选值（不给就是 `None`，
+/// 怎么解释在执行侧），多余的 flag 由 `Tokens` 报 `UnknownOption`。
+fn parse_update_draft(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) =
+        path_and_flags_with_values(rest, "update-draft <article.md>", &["--media-id"])?;
+    let mut media_id = None;
+    Tokens::from_tokens(&tokens)
+        .text("--media-id", &mut media_id)
+        .run()?;
+    Ok(Command::UpdateDraft { article, media_id })
+}
+
+/// `delete-draft`：删草稿。只吃一个位置参数，多余的东西一律硬失败——
+/// 这条命令没有 dry-run，一个静默失效的 `--dry-run` 比报错危险得多。
+fn parse_delete_draft(rest: &[String]) -> Result<Command, AppError> {
+    let media_id = positional(rest, 1, "delete-draft <media_id>")?;
+    // Destructive command with no dry-run mode: a stray `--dry-run`
+    // must fail loudly instead of deleting the draft.
+    reject_extra_args(rest, 2)?;
+    Ok(Command::DeleteDraft { media_id })
 }
 
 /// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
