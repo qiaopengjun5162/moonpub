@@ -111,19 +111,26 @@ fn client_from_config(cfg: &Config) -> Result<WechatClient, AppError> {
 /// 和 `configure`/`ship` 的解析顺序保持一致；没配就报错，不悄悄跳过——
 /// 贴图命令的整个目的就是把东西发到手机上看，没有接收人就没有意义。
 fn preview_recipient(explicit: Option<&str>) -> Option<String> {
-    if let Some(to) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
-        return Some(to.to_owned());
-    }
-    if let Ok(to) = std::env::var("WECHAT_PREVIEW_TO") {
-        let to = to.trim();
-        if !to.is_empty() {
+    let env = std::env::var("WECHAT_PREVIEW_TO").ok();
+    let file = std::fs::read_to_string(Path::new(".moonpub").join("preview_to")).ok();
+    pick_preview_recipient(explicit, env.as_deref(), file.as_deref())
+}
+
+/// `preview_recipient` 的纯判据：显式 `--to` > 环境变量 > 持久化文件，空白一律当没配。
+/// 拆出来是为了不改进程环境或 cwd 也能钉住优先级与空白处理。
+fn pick_preview_recipient(
+    explicit: Option<&str>,
+    env: Option<&str>,
+    file: Option<&str>,
+) -> Option<String> {
+    for candidate in [explicit, env] {
+        if let Some(to) = candidate.map(str::trim).filter(|v| !v.is_empty()) {
             return Some(to.to_owned());
         }
     }
-    std::fs::read_to_string(Path::new(".moonpub").join("preview_to"))
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    file.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 fn draft_file_name(title: &str) -> String {
@@ -453,5 +460,67 @@ mod tests {
         assert!(report.contains("not published"));
 
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn preview_recipient_trims_an_explicit_recipient() {
+        assert_eq!(
+            preview_recipient(Some("  wxid_1  ")),
+            Some("wxid_1".to_owned())
+        );
+    }
+
+    #[test]
+    fn preview_recipient_priority_is_explicit_then_env_then_file() {
+        assert_eq!(
+            pick_preview_recipient(Some(" explicit "), Some("env"), Some("file")),
+            Some("explicit".to_owned())
+        );
+        assert_eq!(
+            pick_preview_recipient(Some("   "), Some(" env "), Some("file")),
+            Some("env".to_owned())
+        );
+        assert_eq!(
+            pick_preview_recipient(None, Some(" \t "), Some(" file\n")),
+            Some("file".to_owned())
+        );
+        assert_eq!(pick_preview_recipient(None, None, Some(" \n")), None);
+        assert_eq!(pick_preview_recipient(None, None, None), None);
+    }
+
+    #[test]
+    fn check_images_allows_exactly_the_maximum_and_reports_the_overflow() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-limit").unwrap();
+        let paths: Vec<PathBuf> = (0..=MAX_IMAGES)
+            .map(|i| {
+                let path = root.join(format!("{i}.png"));
+                create_file(&path, "").unwrap();
+                path
+            })
+            .collect();
+
+        assert!(check_images(&paths[..MAX_IMAGES]).is_ok());
+
+        let error = check_images(&paths).unwrap_err();
+        match error {
+            AppError::ImagePrep { path, reason, .. } => {
+                assert_eq!(path, paths[MAX_IMAGES]);
+                assert!(
+                    reason.contains(&format!("最多 {MAX_IMAGES} 张")),
+                    "reason: {reason}"
+                );
+            }
+            other => panic!("expected ImagePrep overflow error, got {other:?}"),
+        }
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn draft_file_name_keeps_safe_characters_and_replaces_the_rest() {
+        let name = draft_file_name("a-b_c d/e:f");
+        assert!(name.ends_with("-a-b_c_d_e_f.draft.json"), "name: {name}");
     }
 }
