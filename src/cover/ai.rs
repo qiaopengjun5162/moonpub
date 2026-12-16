@@ -22,22 +22,20 @@ pub fn generate_ai_cover_prompt(title: &str, digest: &str, article_text: &str) -
          No watermarks, no borders, no logos, no text."
     )
 }
-/// Determine art direction parameters from article content using a content hash,
-/// biased by detected content category for more relevant visual styles.
-/// Returns (art_style_prefix, color_scheme, mood, era_suffix).
-pub(super) fn derive_art_direction(
-    title: &str,
-    digest: &str,
-    article_text: &str,
-) -> (&'static str, &'static str, &'static str, &'static str) {
-    let combined = format!("{title} {digest} {article_text}");
-    let lower = combined.to_lowercase();
-    let h = fnv1a(&combined) as usize;
+/// 每个内容分类的关键词与专属艺术方向。数组顺序就是分类优先级：先命中的生效，
+/// 因此重叠词（例如「旅行」在自然/旅途里都有、「编程」在科技/赛博里都有）仍按原顺序落位。
+struct ArtDirection {
+    keywords: &'static [&'static str],
+    style: &'static str,
+    colors: &'static str,
+    mood: &'static str,
+    era: &'static str,
+}
 
-    // 内容分类检测：每类文章匹配不同风格的视觉方向
-    let category = if contains_any(
-        &lower,
-        &[
+const ART_DIRECTIONS: [ArtDirection; 8] = [
+    // 科技：霓虹粒子、数据流、极简未来
+    ArtDirection {
+        keywords: &[
             "ai",
             "人工智能",
             "模型",
@@ -60,41 +58,56 @@ pub(super) fn derive_art_direction(
             "后端",
             "前端",
         ],
-    ) {
-        0usize // 科技
-    } else if contains_any(
-        &lower,
-        &[
+        style: "anime-style digital illustration of glowing circuits and data streams with a",
+        colors: "Electric blue and deep violet with cyan and silver highlights",
+        mood: "energetic and futuristic",
+        era: "futuristic cyberpunk anime",
+    },
+    // 自然：水彩风格、手绘、植物园
+    ArtDirection {
+        keywords: &[
             "自然", "生活", "旅行", "植物", "风景", "山", "海", "咖啡", "日常", "散步", "城市",
             "街", "雨", "风", "花", "草", "天气",
         ],
-    ) {
-        1usize // 自然
-    } else if contains_any(
-        &lower,
-        &[
+        style: "Studio Ghibli-inspired watercolor landscape with a",
+        colors: "Emerald green and warm gold with soft ivory and sage",
+        mood: "calm and serene",
+        era: "modern Ghibli-inspired landscape",
+    },
+    // 成长：抽象几何、渐变、向上的动势
+    ArtDirection {
+        keywords: &[
             "成长", "效率", "方法", "习惯", "学习", "工作", "管理", "产品", "创业", "副业", "赚钱",
             "目标", "自律", "时间", "阅读", "写作", "读书",
         ],
-    ) {
-        2usize // 成长
-    } else if contains_any(
-        &lower,
-        &[
+        style: "cel-shaded anime scene of upward motion and geometric abstraction with a",
+        colors: "Amber and rose gold with deep navy grounding",
+        mood: "determined and optimistic",
+        era: "contemporary cel-shaded anime",
+    },
+    // 情感：柔和线条、温暖色调、手绘质感
+    ArtDirection {
+        keywords: &[
             "情感", "关系", "爱", "心理", "亲密", "孤独", "焦虑", "治愈", "家庭", "朋友", "情绪",
         ],
-    ) {
-        3usize // 情感
-    } else if contains_any(
-        &lower,
-        &[
+        style: "vibrant manga-style illustration with soft brush strokes and a",
+        colors: "Soft peach and lavender with warm coral accents",
+        mood: "tender and introspective",
+        era: "soft modern manga",
+    },
+    // 设计：干净极简、建筑感、精细排版
+    ArtDirection {
+        keywords: &[
             "设计", "审美", "视觉", "艺术", "配色", "品牌", "界面", "ui", "体验", "创意",
         ],
-    ) {
-        4usize // 设计
-    } else if contains_any(
-        &lower,
-        &[
+        style: "sci-fi concept art of minimalist architecture and clean forms with a",
+        colors: "Cool teal and crisp white with slate gray and a pop of yellow",
+        mood: "clean and sophisticated",
+        era: "clean futuristic minimal",
+    },
+    // 赛博：蒸汽波、霓虹、数字故障
+    ArtDirection {
+        keywords: &[
             "赛博",
             "cyber",
             "数字",
@@ -109,95 +122,61 @@ pub(super) fn derive_art_direction(
             "defi",
             "钱包",
         ],
-    ) {
-        5usize // 赛博
-    } else if contains_any(
-        &lower,
-        &[
+        style: "cyberpunk neon-lit cityscape with holographic elements and a",
+        colors: "Neon magenta and electric cyan against deep midnight blue",
+        mood: "intense and electrifying",
+        era: "neon-drenched synthwave",
+    },
+    // 旅途：印象派、笔触感、旅途风景
+    ArtDirection {
+        keywords: &[
             "旅行", "旅途", "远方", "自驾", "火车", "徒步", "骑行", "地图", "机场", "road", "路线",
             "背包",
         ],
-    ) {
-        6usize // 旅途
-    } else if contains_any(
-        &lower,
-        &[
+        style: "anime-style scenery of a winding journey through atmospheric landscapes with a",
+        colors: "Warm terracotta and golden hour orange with indigo shadows",
+        mood: "wistful and atmospheric",
+        era: "impressionist travel sketch",
+    },
+    // 星辰：太空歌剧、星云、深邃宇宙
+    ArtDirection {
+        keywords: &[
             "星空", "宇宙", "天", "夜", "光", "月亮", "太阳", "星", "云", "科幻", "未来", "梦",
             "时空", "维度",
         ],
-    ) {
-        7usize // 星辰
-    } else {
-        h % 8
-    };
+        style: "mecha anime-style space vista with nebulae and cosmic light with a",
+        colors: "Deep space purple and cosmic blue with silver star highlights",
+        mood: "mysterious and awe-inspiring",
+        era: "space opera cinematic",
+    },
+];
 
-    // 每个分类有专属的艺术风格、配色、情绪和时代标签
-    let art_styles: [&str; 8] = [
-        // 科技：霓虹粒子、数据流、极简未来
-        "anime-style digital illustration of glowing circuits and data streams with a",
-        // 自然：水彩风格、手绘、植物园
-        "Studio Ghibli-inspired watercolor landscape with a",
-        // 成长：抽象几何、渐变、向上的动势
-        "cel-shaded anime scene of upward motion and geometric abstraction with a",
-        // 情感：柔和线条、温暖色调、手绘质感
-        "vibrant manga-style illustration with soft brush strokes and a",
-        // 设计：干净极简、建筑感、精细排版
-        "sci-fi concept art of minimalist architecture and clean forms with a",
-        // 赛博：蒸汽波、霓虹、数字故障
-        "cyberpunk neon-lit cityscape with holographic elements and a",
-        // 旅途：印象派、笔触感、旅途风景
-        "anime-style scenery of a winding journey through atmospheric landscapes with a",
-        // 星辰：太空歌剧、星云、深邃宇宙
-        "mecha anime-style space vista with nebulae and cosmic light with a",
-    ];
-
-    let color_schemes: [&str; 8] = [
-        // 科技
-        "Electric blue and deep violet with cyan and silver highlights",
-        // 自然
-        "Emerald green and warm gold with soft ivory and sage",
-        // 成长
-        "Amber and rose gold with deep navy grounding",
-        // 情感
-        "Soft peach and lavender with warm coral accents",
-        // 设计
-        "Cool teal and crisp white with slate gray and a pop of yellow",
-        // 赛博
-        "Neon magenta and electric cyan against deep midnight blue",
-        // 旅途
-        "Warm terracotta and golden hour orange with indigo shadows",
-        // 星辰
-        "Deep space purple and cosmic blue with silver star highlights",
-    ];
-
-    let moods: [&str; 8] = [
-        "energetic and futuristic",
-        "calm and serene",
-        "determined and optimistic",
-        "tender and introspective",
-        "clean and sophisticated",
-        "intense and electrifying",
-        "wistful and atmospheric",
-        "mysterious and awe-inspiring",
-    ];
-
-    let era_tags: [&str; 8] = [
-        "futuristic cyberpunk anime",
-        "modern Ghibli-inspired landscape",
-        "contemporary cel-shaded anime",
-        "soft modern manga",
-        "clean futuristic minimal",
-        "neon-drenched synthwave",
-        "impressionist travel sketch",
-        "space opera cinematic",
-    ];
-
+/// Determine art direction parameters from article content using a content hash,
+/// biased by detected content category for more relevant visual styles.
+/// Returns (art_style_prefix, color_scheme, mood, era_suffix).
+pub(super) fn derive_art_direction(
+    title: &str,
+    digest: &str,
+    article_text: &str,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    let combined = format!("{title} {digest} {article_text}");
+    let lower = combined.to_lowercase();
+    let category = art_category(&lower, fnv1a(&combined) as usize);
+    let direction = &ART_DIRECTIONS[category];
     (
-        art_styles[category],
-        color_schemes[category],
-        moods[category],
-        era_tags[category],
+        direction.style,
+        direction.colors,
+        direction.mood,
+        direction.era,
     )
+}
+
+/// 先命中的分类生效；全文没有关键词时退回按内容哈希确定性选类。
+fn art_category(lower: &str, hash: usize) -> usize {
+    ART_DIRECTIONS
+        .iter()
+        .position(|direction| contains_any(lower, direction.keywords))
+        .unwrap_or(hash % ART_DIRECTIONS.len())
 }
 
 /// Check if any keyword is contained in the lowercase text.
@@ -317,4 +296,90 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
     })?;
 
     Ok(png_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TECH: (&str, &str, &str, &str) = (
+        "anime-style digital illustration of glowing circuits and data streams with a",
+        "Electric blue and deep violet with cyan and silver highlights",
+        "energetic and futuristic",
+        "futuristic cyberpunk anime",
+    );
+    const NATURE: (&str, &str, &str, &str) = (
+        "Studio Ghibli-inspired watercolor landscape with a",
+        "Emerald green and warm gold with soft ivory and sage",
+        "calm and serene",
+        "modern Ghibli-inspired landscape",
+    );
+    const GROWTH: (&str, &str, &str, &str) = (
+        "cel-shaded anime scene of upward motion and geometric abstraction with a",
+        "Amber and rose gold with deep navy grounding",
+        "determined and optimistic",
+        "contemporary cel-shaded anime",
+    );
+    const EMOTION: (&str, &str, &str, &str) = (
+        "vibrant manga-style illustration with soft brush strokes and a",
+        "Soft peach and lavender with warm coral accents",
+        "tender and introspective",
+        "soft modern manga",
+    );
+    const DESIGN: (&str, &str, &str, &str) = (
+        "sci-fi concept art of minimalist architecture and clean forms with a",
+        "Cool teal and crisp white with slate gray and a pop of yellow",
+        "clean and sophisticated",
+        "clean futuristic minimal",
+    );
+    const CYBER: (&str, &str, &str, &str) = (
+        "cyberpunk neon-lit cityscape with holographic elements and a",
+        "Neon magenta and electric cyan against deep midnight blue",
+        "intense and electrifying",
+        "neon-drenched synthwave",
+    );
+    const JOURNEY: (&str, &str, &str, &str) = (
+        "anime-style scenery of a winding journey through atmospheric landscapes with a",
+        "Warm terracotta and golden hour orange with indigo shadows",
+        "wistful and atmospheric",
+        "impressionist travel sketch",
+    );
+    const COSMOS: (&str, &str, &str, &str) = (
+        "mecha anime-style space vista with nebulae and cosmic light with a",
+        "Deep space purple and cosmic blue with silver star highlights",
+        "mysterious and awe-inspiring",
+        "space opera cinematic",
+    );
+
+    /// 录制自重构前的 8 类落点：把分类表搬进常量后，每个类别的四元组必须逐字一致。
+    #[test]
+    fn each_category_keeps_its_recorded_art_direction() {
+        let cases = [
+            ("AI 模型架构", TECH),
+            ("自然风景散步", NATURE),
+            ("学习方法习惯", GROWTH),
+            ("情感关系心理", EMOTION),
+            ("设计视觉艺术", DESIGN),
+            ("赛博区块链黑客", CYBER),
+            ("背包旅途路线", JOURNEY),
+            ("星空宇宙未来", COSMOS),
+        ];
+        for (title, expected) in cases {
+            assert_eq!(derive_art_direction(title, "", ""), expected, "{title}");
+        }
+    }
+
+    /// 没有关键词时仍按内容哈希选类；`fnv1a("zz  ") % 8 == 5`。
+    #[test]
+    fn unmatched_topic_still_falls_back_to_the_content_hash() {
+        assert_eq!(derive_art_direction("zz", "", ""), CYBER);
+    }
+
+    /// 重叠关键词的分类优先级不能因改成表扫描而反转。
+    #[test]
+    fn overlapping_keywords_keep_the_original_priority() {
+        // 「旅行」同时出现在自然与旅途；「编程」同时出现在科技与赛博。
+        assert_eq!(derive_art_direction("旅行", "", ""), NATURE);
+        assert_eq!(derive_art_direction("编程", "", ""), TECH);
+    }
 }
