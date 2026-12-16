@@ -476,6 +476,8 @@ moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
 moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --json = publish-all/v1
+moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
+                                      Build four offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
 moonpub youtube status                Which OAuth pieces are present; zero requests, zero credential values
@@ -604,6 +606,23 @@ Behavior notes:
   the form and stop before publish by default; add `--douyin-confirm-publish` /
   `--kuaishou-confirm-publish` (together with `--execute`) to let publish-all click publish
   under each platform's own receipt gate. `--json` emits `publish-all/v1`.
+- `package-all <article.md> --out <dir>` builds the four offline packages (`xhs`, `douyin`,
+  `kuaishou`, `channels-image-post`) under `<dir>` from one article's `<slug>.cards`
+  directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`
+  (`package-all/v1`), and prints a next-step `moonpub publish-all ...` preview command.
+  It never logs in, uploads or publishes (`publish_action` stays `none` / `manual`).
+  Explicit flags win over the publish copy (`--title` > 推荐标题, `--douyin-title` >
+  `--title`, `--tags` > 话题标签, `--copy-file` > 正文) and each source is recorded in
+  `inputs.*.source`; missing inputs are not fabricated. Each platform's own gates still
+  apply (no automatic waivers; `--allow-terms` is only forwarded to xhs / channels).
+  `--max-images` (1..=30, default 18) is clamped to each platform's cap. A platform
+  error still writes the manifest, then exits with `BuildFailed`; a built package whose
+  `overall_passed` is false keeps exit 0 and is listed in `not_passed_platforms`.
+  `next_step` includes every built and passing package (xhs / douyin / kuaishou / channels);
+  kuaishou runs `kuaishou-publish` under `--execute` and stops before the manual publish
+  click by default (add `--kuaishou-confirm-publish` to let publish-all click publish), then
+  is closed with `moonpub mark-published <article.md> --platform kuaishou --url <url>`.
+  `--json` emits `package-all/v1`.
 
 youtube subcommand signatures:
 

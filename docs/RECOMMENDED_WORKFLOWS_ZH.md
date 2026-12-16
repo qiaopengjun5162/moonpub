@@ -301,6 +301,19 @@ moonpub xhs-publish <pkg> --note note-01 --execute --headed
 moonpub bili images --text "<正文>" --image <slug>.cards/01.png --image <slug>.cards/02.png --execute
 ```
 
+一份素材一次出四个平台的离线包（小红书 / 抖音 / 快手 / 视频号图文），不用分别准备输入：
+
+```bash
+moonpub package-all article.md --out <pkg> --tags '写作|工具'   # 默认读 <slug>.cards 与 <slug>.publish-copy.md；显式参数优先、不代写
+moonpub publish-all article.md --platforms xhs,douyin,wechat-channels \
+  --xhs-package <pkg>/xhs --douyin-package <pkg>/douyin \
+  --channels-package <pkg>/channels-image-post                     # package-all 的 next_step 就是这条预演命令（不加 --execute 不发布）
+```
+
+- `package-all` 只出离线包（不登录/不上传/不发布），写 `<pkg>/manifest.json`（`package-all/v1`）；
+  默认发布文案的标签含「公众号运营」时小红书会按禁词报错，加 `--allow-terms 公众号` 或 `--tags` 改标签重跑。
+- 快手默认停在人工点发布前：`publish-all --execute` 会调用 `kuaishou-publish` 填表，加 `--kuaishou-confirm-publish` 才在同一条命令里点发布（选择器来自第三方开源实现，首次先 `kuaishou-publish --probe`），发布后用 `moonpub mark-published article.md --platform kuaishou --url <链接>` 记台账。
+
 同一篇文章跨平台跑多了，「哪个平台发过没有」交给统一台账，不用再靠记忆：
 
 ```bash
