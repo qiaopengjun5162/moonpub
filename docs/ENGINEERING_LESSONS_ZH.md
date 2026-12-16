@@ -30,6 +30,20 @@
 
 **边界：** 本轮只把既有修复合回 main 并用单测/全量门禁证明未破坏行为，未重新在真机跑小红书发布与公众号预览发送，也未跑 scoped 变异测试；`/tmp` 下与 `target/wt-relsmoke`（活跃 PR #475）及主工作区共享 WIP 未动。
 
+### 小红书原创声明权益模态挡住发布按钮：点开开关 ≠ 声明成功，勾选须知与「声明原创」都要点
+
+**现象：** 2026-12-17 发布《读不下去的书，就别读了》小红书笔记：登录恢复 ✅、切「上传图文」✅、9 张图上传 ✅ 后停在最后一步，日志为 `发布按钮被「笔记完成原创声明后，将获得以下权益1. 获得原创笔记标记2. 平台保护你的作品，」遮挡，未点击` → `unconfirmed`（未发布），连续多轮如此；`原创声明：已开启（switch @ 485,332）` 却仍是挡住状态。另穿插出现 `打开发布页` 跳 `/login`、`图文 tab 未找到`、`发布页没有出现上传控件`。
+
+**根因：** 三处事实与假设不符。① 打开「原创声明」开关后并非直接生效，而是弹出 `.d-modal-mask .d-modal` 权益模态：`已阅读并同意《原创声明须知》` 复选框 + `声明原创` 按钮（未勾选时 `disabled`），未确认前模态一直盖住发布按钮；旧 `toggle_original_declaration` 点完开关就读 switch class 判成功，根本没处理模态。② 首版模态探测把已勾判断成 `/checked/.test(className)`，而 `unchecked` 也含 `checked` 子串 → 判据恒真，从不点复选框，空转 14 轮超时。③ SPA 容错导航不等 load；session 恢复后点击发布页可能先落 `/login` 再切回，`select_image_tab` 的 20 轮×0.5s（约 10s）等不到上传控件就放弃。
+
+**修复：** `original_modal_js()` 探测模态（`agreed` 必须排除 `unchecked`）与按钮 `disabled` 状态；`confirm_original_modal()` 用 DOM `click()` 触发 `.d-checkbox` 的 React onChange，等 `声明原创` 按钮可用后 CDP 坐标点击并等待模态关闭；`toggle_original_declaration` 点开关后调用它；`publish_one` 在 `goto_publish` 后 `wait_css("input[type=file]", 25s)`（失败重发一次再等 20s）才切 tab；`click_publish_button` 对文案含「原创/权益」的遮挡追加一次移鼠标 + Esc 重探。
+
+**防复发：** ① 开关类设置「点完算成功」要以服务端/界面最终态为准，弹窗是流程的一部分，不是噪声；② 字符串匹配状态类名必须处理反义前缀（`unchecked`/`disabled`/`inactive`），本仓库同型坑第二次（第一次是开关模糊匹配命中文案容器）；③ SPA 路由跳转后的就绪判定要等目标控件出现，不要用固定 sleep/短轮询赌；④ 排查真机 DOM 用 `MOONPUB_XHS_DUMP_DOM=<path>` 落盘，比反复猜选择器快得多。
+
+**证据：** `original_modal_js_targets_checkbox_and_declare_button` 钉住排除 unchecked/按钮 enabled 判据；修复后真发成功：`✅ 勾选《原创声明须知》：js-click` → `已确认原创声明须知并提交声明` → `已发布 note-01：https://creator.xiaohongshu.com/publish/success?...`，截图 `writing/articles/09-读不下去的书就别读了-pkg-v056/xhs/publish-log/note-01.png` 显示「发布成功」；`~/.config/moonpub/xhs-publish-ledger.json` 新增该条（title 读不下去的书，就别读了，at=1797447909）。诚实边界：真实发布只跑通这一篇（9 图卡片），未跑全量门禁与变异测试。
+
+**可迁移的部分：** 「已实现的流程每次又像重写」多半不是逻辑不固定，而是修好的改动没进主干（留在 `/tmp` worktree 被清理）或输入一变（改文章→源指纹变）旧包/旧状态失效；修完立刻提交合并，固定成一条命令链（cards → xhs-package → xhs-publish），比下次重新踩一遍便宜得多。
+
 ### 审计者自己的调用点没人对账：「无限递归」不是无解，是把判据交给下一个执行者
 
 **现象：** 2026-12-16 那轮给 `gates.toml` 补上「调用点对账」之后，它自己的边界 ② 写着一句实话：`check-gates.sh` 故意不进这张表（挂进去就得给它登记「怎么证明会红」，无限递归），所以**把 `./scripts/check-gates.sh --selftest` 从 CI 删掉，全部门禁照绿，只有人工评审会发现**。同理，只留自测那行、把不带标志的量仓库那行删掉，也没人发现 —— 而「只剩自测、真实对账不跑」正是上一轮刚修的形状。本轮核查：仓库里没有任何测试读过真实的 `.github/workflows/`。

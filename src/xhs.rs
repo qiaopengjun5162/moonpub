@@ -1685,7 +1685,8 @@ async fn probe_original_switch(page: &Page) -> Result<serde_json::Value, String>
 /// 探测原创声明「权益」模态框的状态：是否打开、是否已勾选同意、按钮是否可点。
 /// 真机 DOM（2026-12-17）：点开原创声明开关后弹出 `.d-modal-mask .d-modal`，
 /// 标题「笔记完成原创声明后，将获得以下权益」，底部 `.d-checkbox`（同意须知）
-/// + `声明原创` 按钮（未勾选时 disabled）。
+/// 以及「声明原创」按钮（未勾选时 disabled）。注意 `unchecked` 也含 `checked`
+/// 子串，判已勾必须排除 `unchecked`。
 fn original_modal_js() -> String {
     r#"(() => {
       const vis = (e) => e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
@@ -1693,12 +1694,38 @@ fn original_modal_js() -> String {
       if (!modal) return JSON.stringify({open:false});
       const cb = modal.querySelector('.d-checkbox-simulator') || modal.querySelector('input[type=checkbox]') || modal.querySelector('.d-checkbox');
       const input = modal.querySelector('input[type=checkbox]');
-      const agreed = !!(input && input.checked) || [...modal.querySelectorAll('.d-checkbox-simulator')].some(e => /checked/.test(String(e.className)));
+      const agreed = !!(input && input.checked) || [...modal.querySelectorAll('.d-checkbox-simulator')].some(e => { const c = String(e.className || ''); return /checked/.test(c) && !/unchecked/.test(c); });
       const btn = [...modal.querySelectorAll('button')].find(b => (b.textContent || '').replace(/\s+/g,'').indexOf('声明原创') >= 0);
       const rectOf = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return (r.width > 0 && r.height > 0) ? {x: r.left + r.width/2, y: r.top + r.height/2} : null; };
       const btnEnabled = !!(btn && !btn.disabled && !/disabled/.test(String(btn.className)));
       return JSON.stringify({open:true, agreed:agreed, cb:rectOf(cb), btn:rectOf(btn), btnEnabled:btnEnabled});
     })()"#.to_owned()
+}
+
+/// 勾选原创声明弹窗里的同意复选框：自定义复选框用 DOM click 触发 React onChange 最稳，
+/// 找不到节点才退回坐标点击。返回实际走的那条路，便于日志复核。
+async fn click_original_modal_checkbox(
+    page: &Page,
+    v: &serde_json::Value,
+    jitter: &mut Jitter,
+) -> String {
+    let r = page
+        .evaluate(
+            "(() => { const m=[...document.querySelectorAll('.d-modal-mask .d-modal, .d-modal')].find(x=>(x.innerText||'').indexOf('原创声明')>=0); if(!m) return 'no-modal'; const box=m.querySelector('.d-checkbox'); if(box){box.click(); return 'js-click';} const inp=m.querySelector('input[type=checkbox]'); if(inp){inp.click(); return 'input-click';} return 'no-box'; })()",
+        )
+        .await
+        .ok()
+        .and_then(|r| r.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if r != "js-click"
+        && r != "input-click"
+        && let (Some(x), Some(y)) = (v["cb"]["x"].as_f64(), v["cb"]["y"].as_f64())
+    {
+        human_click_point(page, Point { x, y }, jitter).await;
+    }
+    println!("  · 勾选《原创声明须知》：{r}");
+    cdp::sleep_ms(jitter.between(500, 900)).await;
+    r
 }
 
 /// 勾选同意《原创声明须知》并点「声明原创」完成原创声明弹窗。
@@ -1717,10 +1744,7 @@ async fn confirm_original_modal(page: &Page, jitter: &mut Jitter) -> Result<bool
         if v["open"].as_bool() == Some(true) {
             appeared = true;
             if v["agreed"].as_bool() != Some(true) {
-                if let (Some(x), Some(y)) = (v["cb"]["x"].as_f64(), v["cb"]["y"].as_f64()) {
-                    human_click_point(page, Point { x, y }, jitter).await;
-                    cdp::sleep_ms(jitter.between(400, 800)).await;
-                }
+                let _ = click_original_modal_checkbox(page, &v, jitter).await;
                 continue;
             }
             if v["btnEnabled"].as_bool() == Some(true)
@@ -2726,9 +2750,9 @@ mod tests {
         TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport, XhsPublishError,
         XhsPublishOptions, cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line,
         file_inputs_js, fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js,
-        is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_switch_js,
-        package_source_fingerprint, parse_note_md, plan_publish_clicks, probe_script,
-        probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
+        is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_modal_js,
+        original_switch_js, package_source_fingerprint, parse_note_md, plan_publish_clicks,
+        probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
         publish_state_js, restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
         temporary_profile_note, title_len, upload_images, xhs_logged_in,
     };
@@ -3149,6 +3173,21 @@ mod tests {
         for bad in ["setFileInputFiles", ".files =", ".click(", ".submit("] {
             assert!(!js.contains(bad), "标记脚本不应含 {bad}: {js}");
         }
+    }
+
+    #[test]
+    fn original_modal_js_targets_checkbox_and_declare_button() {
+        // 原创声明权益模态：必须点复选框本体（不是整行文字/协议链接），排除
+        // unchecked 误判，并在按钮解除 disabled 后点「声明原创」。
+        let js = original_modal_js();
+        assert!(js.contains("d-checkbox-simulator"), "应点复选框本体: {js}");
+        assert!(js.contains("声明原创"), "应找声明原创按钮: {js}");
+        assert!(
+            js.contains("!/unchecked/.test(c)"),
+            "unchecked 不能算已勾选: {js}"
+        );
+        assert!(js.contains("btnEnabled"), "应等按钮可用: {js}");
+        assert!(js.contains("原创声明"), "应按弹窗文案定位: {js}");
     }
 
     #[test]
