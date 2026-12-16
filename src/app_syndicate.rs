@@ -614,6 +614,7 @@ fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
         true,
         ctx.args.kuaishou_confirm_publish,
         false,
+        crate::kuaishou_publish::KuaishouSettings::default(),
     )
     .map_err(automation_failed)?;
     let neutral = report.neutral();
@@ -975,6 +976,9 @@ pub(crate) fn run_kuaishou_publish_command(
         execute,
         confirm_publish,
         probe,
+        music,
+        hotspot,
+        declare,
     } = command
     else {
         return Err(AppError::UnknownCommand("kuaishou-publish".to_owned()));
@@ -983,9 +987,19 @@ pub(crate) fn run_kuaishou_publish_command(
     if *execute && let Some(slug) = &slug {
         publish_ledger_gate(articles_dir, slug, Platform::Kuaishou)?;
     }
-    let report =
-        crate::kuaishou_publish::run_kuaishou_publish(package, *execute, *confirm_publish, *probe)
-            .map_err(automation_failed)?;
+    let settings = crate::kuaishou_publish::KuaishouSettings {
+        music: music.clone(),
+        hotspot: hotspot.clone(),
+        declare: declare.clone(),
+    };
+    let report = crate::kuaishou_publish::run_kuaishou_publish(
+        package,
+        *execute,
+        *confirm_publish,
+        *probe,
+        settings,
+    )
+    .map_err(automation_failed)?;
     let neutral = report.neutral();
     if let Some(slug) = &slug {
         record_publish_receipt(articles_dir, slug, &neutral)?;
@@ -1001,10 +1015,15 @@ pub(crate) fn run_kuaishou_publish_command(
         } else {
             "提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断（选择器来自第三方开源实现，首次请先核对）；最后一下「发布」由你本人点。"
         };
-        Ok(format!(
-            "快手填表：{}\n模式：{}\n{}\n\n{tip}",
+        let mut out = format!(
+            "快手填表：{}\n模式：{}\n{}\n",
             report.plan.title, report.mode, neutral.detail,
-        ))
+        );
+        if let Some(summary) = report.plan.settings.summary() {
+            out.push_str(&format!("设置：{summary}\n"));
+        }
+        out.push_str(&format!("\n{tip}"));
+        Ok(out)
     }
 }
 

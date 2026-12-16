@@ -379,14 +379,18 @@ exclude_re = [
   'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)',
   'ai\.rs:[0-9]+:5: replace next_reasoning_close_tag -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)',
 
-  # 2026-12-16：`src/kuaishou_publish.rs` 的 23 个 async / CDP 执行层函数
+  # 2026-12-16：`src/kuaishou_publish.rs` 的 39 个 async / CDP 执行层函数
   # （run_kuaishou_publish / run_probe / fill_form / dismiss_guide_overlay /
   # focus_desc_editor / upload_with_retry / has_upload_preview / upload_files /
   # click_confirm_modal / publish_and_verify / open_page / kuaishou_logged_in /
   # wait_logged_in / dom_snapshot / wait_for_editor / body_text /
   # click_first_visible_text / click_exact_visible_text_in / locate_publish_button /
   # read_publish_button_text / click_publish / wait_for_manual_verification /
-  # verify_published）没有一个能在单测里跑：参数是 chromiumoxide `Page`，要么
+  # verify_published / close_music_drawer / search_music / add_popular_music /
+  # add_music_auto / add_music / dismiss_hotspot_dropdown / read_hotspot_titles /
+  # open_hotspot_dropdown / wait_hotspot_result / type_hotspot_keyword /
+  # search_hotspot / print_hotspot_board / link_hotspot / link_hotspot_auto /
+  # pick_declaration / apply_settings）没有一个能在单测里跑：参数是 chromiumoxide `Page`，要么
   # 要真拉起 Chrome（`Browser::launch`）、要么要等真人扫码 / 短信验证；
   # AGENTS.md 写明「浏览器自动化那部分不要用单测假装覆盖」。
   #
@@ -403,13 +407,16 @@ exclude_re = [
   # 名下的整函数替换与函数体内部算子，因为两者都只能经 `Page` 触达。代价：将来
   # 某个 async 函数被改造成可注入假 Page 并补了单测时，这条会静默盖住它——届时
   # 必须从名单删掉并重跑 `cargo mutants --list --file src/kuaishou_publish.rs` 复核。
-  # 复核口径（可机检）：`--list` 带配置与 `--no-config` 的差值应恰为 23 个函数
+  # 复核口径（可机检）：`--list` 带配置与 `--no-config` 的差值应恰为 39 个函数
   # 名下全部变异体数；纯函数侧的变异体必须仍在带配置列表里。
   # cargo-mutants 对「整函数替换」的描述形如 `replace <fn> -> T with ...` / `replace
   # <fn> with ...`（以函数名开头、不带 ` in <fn>` 尾巴），对函数体内部的算子才写
   # ` in <fn>`；所以两种形状各一条正则，缺一条就会漏掉整函数替换。
-  'kuaishou_publish\.rs:[0-9]+:[0-9]+: replace (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published) .*$',
-  'kuaishou_publish\.rs:[0-9]+:[0-9]+: .* in (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published)$',
+  'kuaishou_publish\.rs:[0-9]+:[0-9]+: replace (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published|close_music_drawer|search_music|add_popular_music|add_music_auto|add_music|dismiss_hotspot_dropdown|read_hotspot_titles|open_hotspot_dropdown|wait_hotspot_result|type_hotspot_keyword|search_hotspot|print_hotspot_board|link_hotspot|link_hotspot_auto|pick_declaration|apply_settings) .*$',
+  'kuaishou_publish\.rs:[0-9]+:[0-9]+: .* in (run_kuaishou_publish|run_probe|fill_form|dismiss_guide_overlay|focus_desc_editor|upload_with_retry|has_upload_preview|upload_files|click_confirm_modal|publish_and_verify|open_page|kuaishou_logged_in|wait_logged_in|dom_snapshot|wait_for_editor|body_text|click_first_visible_text|click_exact_visible_text_in|locate_publish_button|read_publish_button_text|click_publish|wait_for_manual_verification|verify_published|close_music_drawer|search_music|add_popular_music|add_music_auto|add_music|dismiss_hotspot_dropdown|read_hotspot_titles|open_hotspot_dropdown|wait_hotspot_result|type_hotspot_keyword|search_hotspot|print_hotspot_board|link_hotspot|link_hotspot_auto|pick_declaration|apply_settings)$',
+  # 等价变异：这里是 `if (2..=8).contains(&len) {..} else if len > 8 {..}`，
+  # len == 8 已被前面 if 分支接走，`>` 改 `>=` 对所有整数长度输出一致。
+  'kuaishou_publish\.rs:[0-9]+:27: replace > with >= in title_cjk_chunks',
 
   # 2026-12-16：`src/youtube/browser.rs` 的变异体收口。首轮 95 个 = 28 missed / 53 caught /
   # 14 unviable；28 个存活里有一部分其实是可测的纯判据，本轮先抽后测：
