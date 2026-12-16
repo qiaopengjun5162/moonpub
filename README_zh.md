@@ -748,6 +748,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub test-chuangzuo` | 只测试创作来源步骤 |
 | `moonpub test-yulan` | 只测试后台预览发送步骤 |
 | `moonpub publish-tupian` | 从后台「贴图」tab 发表一条贴图草稿 |
+| `moonpub inspect-tupian` | 只读检查一条贴图草稿（设置、图片数、预览回执） |
 | `moonpub list-drafts` | 列出所有微信草稿 |
 | `moonpub delete-draft` | 按 media_id 删除草稿 |
 | `moonpub mark-ready` | 移动文章包到 Articles/ready |

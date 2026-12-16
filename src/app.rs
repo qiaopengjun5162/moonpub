@@ -365,11 +365,24 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             title,
             to_wxname,
             tupian,
+            collection,
+            output,
         } => {
             let result = if *tupian {
+                let cfg = load_config(options)?;
+                let resolved = crate::publish::resolve_newspic_collection(
+                    collection.as_deref(),
+                    cfg.wechat_newspic_collection.as_deref(),
+                );
                 // 贴图预览走后台贴图编辑器扫码，发微信号的 type=10 接口对贴图无效。
                 // 微信编辑器在 headless 下不弹二维码，必须 headed（实测）。
-                crate::publish::test_yulan_tupian(true, *temporary_profile, title.as_deref(), None)
+                crate::publish::test_yulan_tupian(
+                    true,
+                    *temporary_profile,
+                    title.as_deref(),
+                    output.as_deref(),
+                    Some(&resolved),
+                )
             } else if let Some(title) = title {
                 crate::publish::test_yulan_for_title(
                     *headed,
@@ -394,7 +407,29 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::PublishTupian {
             title,
             temporary_profile,
-        } => crate::publish::publish_tupian(*temporary_profile, title.as_deref()).map_err(
+            collection,
+            force,
+        } => {
+            let cfg = load_config(options)?;
+            let resolved = crate::publish::resolve_newspic_collection(
+                collection.as_deref(),
+                cfg.wechat_newspic_collection.as_deref(),
+            );
+            crate::publish::publish_tupian(
+                *temporary_profile,
+                title.as_deref(),
+                Some(&resolved),
+                *force,
+            )
+            .map_err(|message| AppError::PushFailed {
+                message,
+                ip_hint: None,
+            })
+        }
+        Command::InspectTupian {
+            title,
+            temporary_profile,
+        } => crate::publish::inspect_tupian(*temporary_profile, title.as_deref()).map_err(
             |message| AppError::PushFailed {
                 message,
                 ip_hint: None,

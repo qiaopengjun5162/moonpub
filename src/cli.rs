@@ -604,9 +604,22 @@ pub enum Command {
         to_wxname: Option<String>,
         /// 贴图（newspic）预览：走后台贴图编辑器的扫码预览，抓二维码 PNG。
         tupian: bool,
+        /// 贴图合集覆盖；未给时用 `[wechat] newspic_collection` / 「隐于流光」。
+        collection: Option<String>,
+        /// 贴图预览二维码输出路径（相对当前目录）。
+        output: Option<String>,
     },
     /// Publish one newspic draft from the backend 贴图 tab (headed browser only).
     PublishTupian {
+        title: Option<String>,
+        temporary_profile: bool,
+        /// 贴图合集覆盖；未给时用 `[wechat] newspic_collection` / 「隐于流光」。
+        collection: Option<String>,
+        /// Skip the preview-receipt and duplicate-publish guards.
+        force: bool,
+    },
+    /// Read-only inspection of one newspic draft: settings, image count, preview state.
+    InspectTupian {
         title: Option<String>,
         temporary_profile: bool,
     },
@@ -1470,6 +1483,7 @@ fn parse_command(
         }
         "test-yulan" => parse_test_yulan(rest)?,
         "publish-tupian" => parse_publish_tupian(rest)?,
+        "inspect-tupian" => parse_inspect_tupian(rest)?,
         "list-drafts" => bare(rest, Command::ListDrafts)?,
         "delete-draft" => parse_delete_draft(rest)?,
         "fetch" => {
@@ -1785,6 +1799,8 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     let mut tupian = false;
     let mut title = None;
     let mut to_wxname = None;
+    let mut collection = None;
+    let mut output = None;
     // `flag_value` owns the "next token looks like a flag" guard that
     // PR #171 added; a hand-rolled index loop bypassed it and silently
     // turned `--title --headed` into a title of "--headed".
@@ -1800,6 +1816,14 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
             to_wxname = Some(value);
             Ok(())
         })
+        .val("--collection", "test-yulan --collection <name>", |value| {
+            collection = Some(value);
+            Ok(())
+        })
+        .val("--output", "test-yulan --output <path>", |value| {
+            output = Some(value);
+            Ok(())
+        })
         .run()?;
     Ok(Command::TestYulan {
         headed,
@@ -1807,6 +1831,8 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
         title,
         to_wxname,
         tupian,
+        collection,
+        output,
     })
 }
 
@@ -1815,14 +1841,44 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
 fn parse_publish_tupian(rest: &[String]) -> Result<Command, AppError> {
     let mut temporary_profile = false;
     let mut title = None;
+    let mut collection = None;
+    let mut force = false;
     Tokens::args(&rest[1..])
         .flag("--temporary-profile", &mut temporary_profile)
+        .flag("--force", &mut force)
         .val("--title", "publish-tupian --title <title>", |value| {
             title = Some(value);
             Ok(())
         })
+        .val(
+            "--collection",
+            "publish-tupian --collection <name>",
+            |value| {
+                collection = Some(value);
+                Ok(())
+            },
+        )
         .run()?;
     Ok(Command::PublishTupian {
+        title,
+        temporary_profile,
+        collection,
+        force,
+    })
+}
+
+/// `inspect-tupian`：只读打开贴图编辑器，汇报当前设置/图片数/预览快照，不保存不发。
+fn parse_inspect_tupian(rest: &[String]) -> Result<Command, AppError> {
+    let mut temporary_profile = false;
+    let mut title = None;
+    Tokens::args(&rest[1..])
+        .flag("--temporary-profile", &mut temporary_profile)
+        .val("--title", "inspect-tupian --title <title>", |value| {
+            title = Some(value);
+            Ok(())
+        })
+        .run()?;
+    Ok(Command::InspectTupian {
         title,
         temporary_profile,
     })
@@ -3322,15 +3378,15 @@ mod tests {
         ("test-chuangzuo --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "test-yulan",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None })",
         ),
         (
             "test-yulan --headed --temporary-profile",
-            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false })",
+            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false, collection: None, output: None })",
         ),
         (
             "test-yulan --title t --to wx",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false, collection: None, output: None })",
         ),
         (
             "test-yulan --title",
@@ -3714,7 +3770,7 @@ mod tests {
         ),
         (
             "test-yulan --title a --title b",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false, collection: None, output: None })",
         ),
         (
             "preflight a.md --strict --strict",
@@ -5976,6 +6032,8 @@ mod tests {
                 title: Some("AI 日报".to_owned()),
                 to_wxname: Some("wxid_demo".to_owned()),
                 tupian: false,
+                collection: None,
+                output: None,
             }
         );
     }
@@ -7966,6 +8024,8 @@ mod tests {
                 title: None,
                 to_wxname: None,
                 tupian: false,
+                collection: None,
+                output: None,
             }
         );
         Ok(())
@@ -7987,6 +8047,67 @@ mod tests {
                 title: Some("AI · Web3 最新日报｜2026-07-14".to_owned()),
                 to_wxname: None,
                 tupian: false,
+                collection: None,
+                output: None,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_tupian_commands_with_collection_and_guards() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "test-yulan".to_owned(),
+            "--tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--collection".to_owned(),
+            "合集A".to_owned(),
+            "--output".to_owned(),
+            "qr.png".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::TestYulan {
+                headed: false,
+                temporary_profile: false,
+                title: Some("贴图A".to_owned()),
+                to_wxname: None,
+                tupian: true,
+                collection: Some("合集A".to_owned()),
+                output: Some("qr.png".to_owned()),
+            }
+        );
+
+        let options = Options::parse([
+            "publish-tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--collection".to_owned(),
+            "合集A".to_owned(),
+            "--force".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::PublishTupian {
+                title: Some("贴图A".to_owned()),
+                temporary_profile: false,
+                collection: Some("合集A".to_owned()),
+                force: true,
+            }
+        );
+
+        let options = Options::parse([
+            "inspect-tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::InspectTupian {
+                title: Some("贴图A".to_owned()),
+                temporary_profile: false,
             }
         );
         Ok(())

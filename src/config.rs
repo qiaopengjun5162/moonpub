@@ -39,6 +39,8 @@ pub struct Config {
     pub wechat_auto_publish: bool,
     pub wechat_theme: Option<String>,
     pub wechat_collection: Option<String>,
+    /// `[wechat] newspic_collection`：贴图（newspic）默认合集，未配置时用「隐于流光」。
+    pub wechat_newspic_collection: Option<String>,
     pub blog_kind: Option<String>,
     /// `[blog] category`：导出到 Zola 时写进 frontmatter 的分类。没配就不写这一行。
     pub blog_category: Option<String>,
@@ -96,6 +98,7 @@ impl Config {
                         "auto_publish" => cfg.wechat_auto_publish = value == "true",
                         "theme" => cfg.wechat_theme = Some(value),
                         "collection" => cfg.wechat_collection = Some(value),
+                        "newspic_collection" => cfg.wechat_newspic_collection = Some(value),
                         "thumb_media_id" => cfg.wechat_thumb_media_id = Some(value),
                         "author_bio" => cfg.author_bio = Some(value),
                         "qrcode" => cfg.qrcode_path = Some(value),
@@ -244,6 +247,7 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 auto_publish = false
 theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
 collection = ""
+newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""
 author_bio = ""
 qrcode = ""
@@ -296,6 +300,7 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 auto_publish = false
 theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
 collection = ""
+newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""
 author_bio = ""
 qrcode = ""
