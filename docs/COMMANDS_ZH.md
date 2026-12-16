@@ -303,7 +303,7 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
   （`cover --style dark a.md` 等价于 `cover a.md --style dark`）；未知 flag、
   多余的位置参数、把 flag 当成另一个 flag 的值，都会非零退出，不再静默忽略。
 
-## 发布与微信后台
+## 发布与平台后台
 
 ```
 moonpub login [--temporary-profile]   一次性扫码登录微信后台

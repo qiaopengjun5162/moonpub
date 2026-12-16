@@ -385,7 +385,7 @@ Behavior notes:
   second positional argument, or a flag used as another flag's value exits
   non-zero instead of being silently ignored.
 
-## Publish & WeChat backend
+## Publish & platform backends
 
 ```
 moonpub login [--temporary-profile]   One-time WeChat backend login by QR scan
