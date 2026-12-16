@@ -2,6 +2,38 @@
 
 All notable changes to MoonPub.
 
+## [0.4.56](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.55...v0.4.56) (2026-12-16)
+
+
+### Features
+
+* **kuaishou:** add browser fill lane and publish-all package gate ([#452](https://github.com/qiaopengjun5162/moonpub/issues/452)) ([447c6af](https://github.com/qiaopengjun5162/moonpub/commit/447c6af0b95991b6c9340835f9aba04a5bc36aa0))
+* **kuaishou:** calibrate live image-text publish and add content-aware music/hotspot settings ([#462](https://github.com/qiaopengjun5162/moonpub/issues/462)) ([eaa76cd](https://github.com/qiaopengjun5162/moonpub/commit/eaa76cd74b7279ab43b9ad91d5979c118a6c2346))
+* **package-all:** build four offline platform packages from one article ([#457](https://github.com/qiaopengjun5162/moonpub/issues/457)) ([c36e45e](https://github.com/qiaopengjun5162/moonpub/commit/c36e45ee0069622e72fe4fd0e2c4377a994d3389))
+* **publish-all:** add --douyin-confirm-publish to publish on Douyin ([#447](https://github.com/qiaopengjun5162/moonpub/issues/447)) ([57a5a38](https://github.com/qiaopengjun5162/moonpub/commit/57a5a38254bcc1264504149196a305efa2e20d13))
+* **publish-all:** add --kuaishou-confirm-publish to publish on Kuaishou ([#455](https://github.com/qiaopengjun5162/moonpub/issues/455)) ([7aeecc0](https://github.com/qiaopengjun5162/moonpub/commit/7aeecc0a8744906bbfe0d7cdaeb0065cd4987dfc))
+* **publish:** split publish-all planning into a pure plan step and add --explain ([#461](https://github.com/qiaopengjun5162/moonpub/issues/461)) ([742bb10](https://github.com/qiaopengjun5162/moonpub/commit/742bb10458094670ff22f55d4ff77743af50444c))
+
+
+### Bug Fixes
+
+* **gates:** make the registered --selftest gates actually run ([#463](https://github.com/qiaopengjun5162/moonpub/issues/463)) ([4606466](https://github.com/qiaopengjun5162/moonpub/commit/4606466a1e7cee07b2efa914f56f64c369b8b91d))
+* **http:** scrub OIDC, OAuth code and S3 presign credential keys ([#451](https://github.com/qiaopengjun5162/moonpub/issues/451)) ([699d1bb](https://github.com/qiaopengjun5162/moonpub/commit/699d1bb5c458ef0e7e8a65ef4126cbe6d227eed6))
+* **http:** scrub percent-encoded query keys and multi-at userinfo ([#450](https://github.com/qiaopengjun5162/moonpub/issues/450)) ([34ded0d](https://github.com/qiaopengjun5162/moonpub/commit/34ded0da0c5b71e9b0aa4c65b9c91cc17be691fa))
+* **tools:** make clean.toml's header count a reconciled figure, not a stale comment ([#460](https://github.com/qiaopengjun5162/moonpub/issues/460)) ([da2e149](https://github.com/qiaopengjun5162/moonpub/commit/da2e149c35aab79bdab54dee67188a583811a541))
+* **youtube:** make oauth state unique within the same clock tick ([#446](https://github.com/qiaopengjun5162/moonpub/issues/446)) ([05862d1](https://github.com/qiaopengjun5162/moonpub/commit/05862d11f009ab1161a38ac4d69ab4dd3ad6c1df))
+
+
+### Refactoring
+
+* **cli:** parse_command 按域切分第七刀，publish 臂收进独立函数（275→258 行） ([#441](https://github.com/qiaopengjun5162/moonpub/issues/441)) ([005a3d2](https://github.com/qiaopengjun5162/moonpub/commit/005a3d28ea83b1005e78876d5bbf41f774f29eba))
+* **cli:** parse_command 按域切分第六刀，render 臂收进独立函数（292→275 行） ([#439](https://github.com/qiaopengjun5162/moonpub/issues/439)) ([f129af9](https://github.com/qiaopengjun5162/moonpub/commit/f129af976e4e840b6c4e77fb857a1f597265d92a))
+* **cover:** fold art direction categories into one data table ([#448](https://github.com/qiaopengjun5162/moonpub/issues/448)) ([05d487b](https://github.com/qiaopengjun5162/moonpub/commit/05d487b578eabc98ef1723f4243acbd81a06c044))
+* **dotenv:** split load_dotenv into parse/apply behind a recorded golden test ([#458](https://github.com/qiaopengjun5162/moonpub/issues/458)) ([688c8c0](https://github.com/qiaopengjun5162/moonpub/commit/688c8c0b0b7232cfee3275d82d3b37c3ee20e77d))
+* **preflight:** split extract_local_image_refs helpers behind a recorded golden table ([#466](https://github.com/qiaopengjun5162/moonpub/issues/466)) ([61ae7d4](https://github.com/qiaopengjun5162/moonpub/commit/61ae7d48ae2ccbe12aff4999c1292e4c34fc2e37))
+* **radar:** extract extract_real_numbers helpers behind a recorded golden table ([#456](https://github.com/qiaopengjun5162/moonpub/issues/456)) ([27f6af9](https://github.com/qiaopengjun5162/moonpub/commit/27f6af9c139309faf1e49f5e681b698ef4b13783))
+* **xhs:** extract collect_hashtags behind a recorded golden table ([#454](https://github.com/qiaopengjun5162/moonpub/issues/454)) ([3dfe0e5](https://github.com/qiaopengjun5162/moonpub/commit/3dfe0e5956ab518245d51ec9d27299de432029b1))
+
 ## [0.4.55](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.54...v0.4.55) (2026-12-16)
 
 
