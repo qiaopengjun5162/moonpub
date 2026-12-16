@@ -969,9 +969,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        parse_bili_command, parse_youtube_command, publish_ledger_gate,
-        record_wechat_package_ready, run_bili_command, run_mark_published, run_publish_all,
-        run_publish_status, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+        PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
+        publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
+        run_publish_all, run_publish_status, run_youtube_command, ship_wechat_article,
+        ship_wechat_article_ai,
     };
     use crate::app_publish_commands::record_publish_execution;
     use crate::cli::PublishAllArgs;
@@ -1157,6 +1158,30 @@ mod tests {
         let row = &value["results"].as_array().unwrap()[0];
         assert_eq!(row["platform"], "douyin");
         assert_eq!(row["skipped"]["code"], "dry_run");
+    }
+
+    #[test]
+    fn execute_douyin_requires_package_before_touching_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = publish_args("fresh.md");
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Douyin).unwrap_err();
+        assert!(
+            matches!(err, AppError::MissingValue("--douyin-package")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn douyin_next_step_points_at_confirm_publish_flag() {
+        let step = Platform::Douyin.next_step();
+        assert!(step.contains("--douyin-confirm-publish"), "{step}");
+        assert!(step.contains("PackageReady"), "{step}");
     }
 
     #[test]
