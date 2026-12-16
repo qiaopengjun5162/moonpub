@@ -57,6 +57,14 @@ xhs-evidence-selftest:
 mutants-selftest:
     ./scripts/mutants.sh --selftest
 
+# 已发布 release 资产对账器的自测（合成资产目录，不联网、不需要凭据）。
+# 真正的对账 `./scripts/release-smoke.sh --tag vX.Y.Z --assets-dir DIR` 要先下载
+# 发布后的资产，属发布后动作，挂在那边跑（见 .github/workflows/release-asset-smoke.yml）；
+# 进本地链的只有「这把尺本身会红」那一半。它守的是 docs/RELEASE_CHECKLIST.md 里
+# 「下载资产跑一次真实 smoke，不要只信 CI success」这条从来没有机检的人工约定。
+release-smoke-selftest:
+    ./scripts/release-smoke.sh --selftest
+
 # 安装到本地
 install:
     cargo install --path . --quiet
@@ -66,10 +74,10 @@ install:
 # 留在全量档即可。除 deny 外其余全跑（这里不写「几道」：成员数写在注释里就一定会过期，
 # 真实成员由 check-gates 对账 Justfile 与 gates.toml）；含 test 与 invariants，
 # 快速档不会退化成「只查格式就报绿」。fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
+fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest
+check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:

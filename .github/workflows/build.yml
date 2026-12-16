@@ -92,6 +92,13 @@ jobs:
       - name: Mutation verdict selftest
         run: ./scripts/mutants.sh --selftest
 
+      # 已发布 release 资产对账器的自测：只用合成资产目录证明「少资产 / 校验和不符 /
+      # 名字带错 tag」会红，不联网。跑的是 shim 而不是直接调二进制：`scripts/release-smoke.sh`
+      # 那行 `exec cargo run` 本身也得有人验，而它真正的对账调用点只在
+      # release-asset-smoke.yml 那台发版时才点名的 runner 上（见那边注释）。
+      - name: Release asset reconciler selftest
+        run: ./scripts/release-smoke.sh --selftest
+
       - name: Lint commit messages
         run: ./scripts/check-commits.sh
 

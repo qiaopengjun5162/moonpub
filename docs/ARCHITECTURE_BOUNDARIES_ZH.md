@@ -175,6 +175,7 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 如果 Chrome 启动失败并出现 `SingletonLock` / `ProcessSingleton`，通常是持久 profile 已被另一个 MoonPub 自动化 Chrome 占用；错误提示应建议关闭现有自动化 Chrome 窗口，或显式加 `--temporary-profile`，不要把它误判成微信 token 过期。
 - 2026-07-03 已用真实 Obsidian articles 根目录和当前 source build 跑通 `test-yulan --headed` 与 `configure --headed`：持久 session 恢复、进入编辑器、原创声明、赞赏、留言、创作来源和微信公众号后台预览发送均成功；`[template].name` 未配置时模板插入软跳过是预期行为。
 - `push` / `ship` 成功创建微信草稿后，本地文章包进入 `Articles/ready/`；只有真实自动发布成功或用户手动 `mark-published` 后才进入 `Articles/published/`。
+- 已发布的 release 资产必须被机检对账，不能只信「构建那一次 smoke 绿了」：用户拿的是发布后从 `releases/download` 取回的文件，而 `.github/workflows/release.yml` 的 smoke 跑的是本次构建的 `$RUNNER_TEMP` 打包件，两者不是同一个对象——上传截断、平台漏传、插件包名里的 tag 写错、资产齐全但二进制是旧版，全都发生在构建之后。对账器是 `src/bin/release-smoke.rs`（只读目录，自己不下载任何东西），四件事分别可红：名单齐全性与「多出长得像发布件的文件」、每个 `.sha256` 重算比对、`--version` 输出与 tag 一致、退出码三码分家（`0` 全对上 / `1` 有不符 / `2` 输入错）。期望值不得与真值同源：`--list-assets` 打出的内部名单由 `tests/release_smoke_contract.rs::expected_asset_names_track_the_release_matrix` 对 `release.yml` 的 `suffix:` 行，否则合成矩阵与 `PLATFORMS` 自洽、平台名怎么写错都不会红（注入 M7 / M9 实测只有这一层抓得到）。恒红的门禁等于没有门禁：`.sha256` 必须同时认 unix 的小写 hex + LF 与 Windows 的真实形状（大写 hex + CRLF，`shasum -a 256 -c` 会被那个 `\r` 噎住报 `No such file or directory`），「多出」只按 `moonpub-` 前缀判定，下载目录里顺手放的 `version.txt` 不算资产。
 
 ## B 站对接（bili）
 

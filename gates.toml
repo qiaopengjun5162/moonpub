@@ -97,3 +97,12 @@ coverage = "selftest"
 name = "mutants-selftest"
 script = "scripts/mutants.sh"
 why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。同一入口还喂 audit_verdict_from 与 exclude_re 解析器：零命中未声明、标了在途却开始命中、命中数非数字、counts 整表为空、行残缺、只认一种引号会少算条目，各自变红；全命中与合法在途不许误报。场景数与预期退出码由脚本自己打印，不在这写死"
+
+# 它守的是 docs/RELEASE_CHECKLIST.md 里「下载资产跑一次真实 smoke，不要只信 CI success」
+# 这条只有人工 runbook 的约定。两个调用点各自证明不同的东西：build.yml 跑的是 shim
+# 本身（那行 `exec cargo run` 也得有人验），release-asset-smoke.yml 跑的是真对账。
+[[gate]]
+coverage = "selftest"
+name = "release-smoke-selftest"
+script = "scripts/release-smoke.sh"
+why = "release-smoke.sh --selftest 用合成资产目录证明：少一个平台资产、资产内容被改（sha256 不符）、.sha256 指向不存在的文件、hex 长度不足、.sha256 为空、多出未登记的 moonpub-* 文件、插件包名里的 tag 写错、--version 与 tag 不符，这些形态各自变红；资产齐全且一致、目录里放非资产文件、版本输出带噪声行三种好形态不许误报。场景数由二进制自己打印，不在这写死。它不联网，所以能进 just check；真实对账要下载已发布资产，挂在 .github/workflows/release-asset-smoke.yml。另有一层 nextest 侧对账（tests/release_smoke_contract.rs）把资产名单与 release.yml 的 matrix 对齐，防的是「清单与流水线各抄一份、改了那边忘了这边」"

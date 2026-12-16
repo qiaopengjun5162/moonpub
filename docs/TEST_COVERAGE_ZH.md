@@ -142,6 +142,18 @@ WECHAT_APPID=… WECHAT_SECRET=… WECHAT_API_BASE=http://127.0.0.1:18878 \
 实测结果：mock 依次收到 `GET /cgi-bin/token`、`POST /cgi-bin/draft/add`，
 输出 `media_id: MEDIA_E2E`，`Articles/ready/端到端验证.media_id` 落盘，`status.jsonl` 记为 `ready`。
 
+### 已发布 release 资产对账（`src/bin/release-smoke.rs`）
+
+对账器只读目录、自己不下载：给它一个资产目录（+ 可选的 `--version` 输出文件）和一个 tag，它逐条报「缺哪个资产 / 多出哪个长得像发布件的文件 / 哪个 `.sha256` 对不上（两侧 hash 都打出来）/ `--version` 与 tag 不符」，退出码 `0` 全对上 / `1` 有不符 / `2` 输入错。
+
+三层可证伪守卫：
+
+- `--selftest` 的 13 个合成场景（8 红 / 5 绿，条数由 `cases.len()` 打印、不写进文档），含两条**绿**场景专门防误报：Windows 的真实形状（大写 hex + CRLF）必须仍判一致、目录里放 `version.txt` 不算「多出资产」。
+- bin 内 7 条单测（名单、两种 `.sha256` 形状、版本串判据、输入错分家、矩阵完备性、临时目录不共用）。
+- `tests/release_smoke_contract.rs` 7 条**进程**测试（真跑二进制验退出码三码分家），其中 `expected_asset_names_track_the_release_matrix` 把 `--list-assets` 的名单与 `.github/workflows/release.yml` 的 `suffix:` 行对账 —— 期望值与真值不同源，否则内部数组怎么写错都不会红。
+
+真实数据取证（v0.4.56 的 11 个资产）：绿；假 tag / 篡改 / 删插件包 / 空目录 / 版本不符五类坏形态逐条精准红。可证伪性另有 9 条注入（`target/inject-relsmoke.rs`，跑完按字节还原），其中「平台名写错」与「`--list-assets` 入口失效」两条**只有第三层能抓到**。
+
 ## 无法自动验证的部分（明确边界）
 
 `publish.rs`、`publish_steps.rs`、`cdp.rs`、`push_browser.rs` 靠 CDP 操作真实编辑器，
@@ -174,6 +186,8 @@ moonpub radar velocity --platform youtube --keyword "rust cli tutorial"
 ```
 
 判据是 `span` 列接近 `2.0h`、且 `Δviews/h` 不再全为 `+0.0`；间隔越短，单次抖动越容易把每小时增量放大。
+
+第四类是「要等一次真实发版」的边界：`release-asset-smoke.yml` 由 `on: release: [published]` 点火，验的是发布后从 `releases/download` 取回的那批资产。本地已用 v0.4.56 的真实资产把它跑绿跑红过，但那不等于**这个 workflow 在 GitHub 上跑通过** —— 它的 `gh release download`、解包、`init/new/render/check` 那几步要等下一次真实发版的 run 记录才能确证。同样，它只证明资产与「名单 / 校验和 / 版本号」三件事自洽，不证明构建本身正确（产物内容错但上传完整时 sha 照样一致），也不证明非 runner 平台的二进制能运行 —— 后两条仍靠 `docs/RELEASE_CHECKLIST.md`「发布后回归」里人工的那两步。
 
 ## 门槛策略
 
