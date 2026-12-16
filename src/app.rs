@@ -11,8 +11,8 @@ use crate::app_publish_commands::{
 use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::app_syndicate::{
     run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
-    run_mark_published, run_publish_all, run_publish_status, run_xhs_publish_command,
-    run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+    run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
+    run_xhs_publish_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
 };
 use crate::article::{article_slug, resolve_article_path};
 use crate::cli::{Command, Options, PreviewOptions};
@@ -977,6 +977,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::DouyinPackage { .. } => run_douyin_package_command(&options.command, options.json),
         Command::DouyinPublish { .. } => {
             run_douyin_publish_command(&options.articles, &options.command, options.json)
+        }
+        Command::KuaishouPublish { .. } => {
+            run_kuaishou_publish_command(&options.articles, &options.command, options.json)
         }
         Command::XhsPublish { .. } => {
             run_xhs_publish_command(&options.articles, &options.command, options.json)

@@ -192,6 +192,7 @@ const RULES: &[Rule] = &[
             "channels_publish",
             "cli",
             "douyin_publish",
+            "kuaishou_publish",
             "publish",
             "publish_steps",
             "push",

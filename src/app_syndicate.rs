@@ -7,7 +7,7 @@
 //! - 抖音默认填表停在发布前，`--douyin-confirm-publish` 才点发布，但回执永远只到 `PackageReady`；
 //! - B 站提交成功也只录 `PackageReady`，必须人工核实后再 `mark-published`；
 //! - YouTube 走 `run_youtube_capture` 取回回执，车道自己决定是否 `Published`；
-//! - 快手只能出合规包，统一发布里只提示人工上传。
+//! - 快手填表停在发布前（选择器来自第三方开源实现），回执同样只到 `PackageReady`；
 //!
 //! 已发布拦截的唯一判据是统一台账里的 `Execution::Published`；`PackageReady`
 //! 不算已发布，但批量重跑会跳过它以避免重复副作用（草稿推两遍、表单填两遍）。
@@ -398,13 +398,6 @@ fn publish_one_platform(
             Execution::Previewed => {}
         }
     }
-    if platform == Platform::Kuaishou {
-        return Ok(vec![skipped_receipt(
-            platform,
-            "manual_upload",
-            platform.next_step().to_owned(),
-        )]);
-    }
     if let Some(reason) = missing_input(ctx.args, platform) {
         return Ok(vec![skipped_receipt(platform, "missing_input", reason)]);
     }
@@ -435,7 +428,10 @@ fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
             .youtube_video
             .is_none()
             .then_some("--youtube-video <file>"),
-        Platform::Kuaishou => None,
+        Platform::Kuaishou => args
+            .kuaishou_package
+            .is_none()
+            .then_some("--kuaishou-package <dir>"),
     }?;
     Some(format!("缺少 {missing}；{}", platform.next_step()))
 }
@@ -503,11 +499,7 @@ fn execute_platform(
         Platform::Bili => execute_bili(ctx),
         Platform::Youtube => execute_youtube(ctx),
         Platform::Douyin => execute_douyin(ctx),
-        Platform::Kuaishou => Ok(vec![skipped_receipt(
-            Platform::Kuaishou,
-            "manual_upload",
-            Platform::Kuaishou.next_step().to_owned(),
-        )]),
+        Platform::Kuaishou => execute_kuaishou(ctx),
     }
 }
 
@@ -617,6 +609,17 @@ fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
         false,
     )
     .map_err(automation_failed)?;
+    let neutral = report.neutral();
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
+    Ok(vec![neutral])
+}
+
+fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let Some(package) = &ctx.args.kuaishou_package else {
+        return Err(AppError::MissingValue("--kuaishou-package"));
+    };
+    let report = crate::kuaishou_publish::run_kuaishou_publish(package, true, false, false)
+        .map_err(automation_failed)?;
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
@@ -964,6 +967,51 @@ pub(crate) fn run_douyin_publish_command(
     }
 }
 
+/// 独立 `kuaishou-publish`：统一台账入账 + `--execute` 前闸门。
+pub(crate) fn run_kuaishou_publish_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::KuaishouPublish {
+        package,
+        article,
+        execute,
+        confirm_publish,
+        probe,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("kuaishou-publish".to_owned()));
+    };
+    let slug = package_article_slug(package, article.as_deref())?;
+    if *execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Kuaishou)?;
+    }
+    let report =
+        crate::kuaishou_publish::run_kuaishou_publish(package, *execute, *confirm_publish, *probe)
+            .map_err(automation_failed)?;
+    let neutral = report.neutral();
+    if let Some(slug) = &slug {
+        record_publish_receipt(articles_dir, slug, &neutral)?;
+    }
+    if json {
+        serde_json::to_string_pretty(&neutral).map_err(|e| AppError::Io {
+            path: package.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        let tip = if *confirm_publish {
+            "提示：已带 --confirm-publish，填表核对后会由程序点一次「发布」；首次使用建议先加 --probe 做只读诊断（选择器来自第三方开源实现，首次请先核对）。"
+        } else {
+            "提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断（选择器来自第三方开源实现，首次请先核对）；最后一下「发布」由你本人点。"
+        };
+        Ok(format!(
+            "快手填表：{}\n模式：{}\n{}\n\n{tip}",
+            report.plan.title, report.mode, neutral.detail,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -1009,6 +1057,7 @@ mod tests {
             channels_package: None,
             douyin_package: None,
             douyin_confirm_publish: false,
+            kuaishou_package: None,
             bili_video: None,
             bili_images: Vec::new(),
             bili_text: None,
@@ -1125,7 +1174,7 @@ mod tests {
         assert_eq!(code("wechat-channels"), "missing_input");
         assert_eq!(code("bili"), "missing_input");
         assert_eq!(code("youtube"), "missing_input");
-        assert_eq!(code("kuaishou"), "manual_upload");
+        assert_eq!(code("kuaishou"), "missing_input");
 
         let mut with_xhs = publish_args("demo.md");
         with_xhs.xhs_package = Some(PathBuf::from("pkg"));

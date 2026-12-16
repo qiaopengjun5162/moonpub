@@ -409,6 +409,7 @@ pub struct PublishAllArgs {
     pub douyin_package: Option<PathBuf>,
     /// 仅配合 `--execute` 生效：让 `publish-all` 也替抖音点发布；缺省仍停在发布前。
     pub douyin_confirm_publish: bool,
+    pub kuaishou_package: Option<PathBuf>,
     pub bili_video: Option<PathBuf>,
     pub bili_images: Vec<PathBuf>,
     pub bili_text: Option<String>,
@@ -742,6 +743,14 @@ pub enum Command {
         confirm_publish: bool,
         probe: bool,
     },
+    /// 快手合规包浏览器自动填表：只接受合规包，默认只规划，--execute 打开浏览器上传并填描述停在发布前，--confirm-publish 才允许点发布。
+    KuaishouPublish {
+        package: PathBuf,
+        article: Option<PathBuf>,
+        execute: bool,
+        confirm_publish: bool,
+        probe: bool,
+    },
     /// 小红书图文笔记自动化发布：只接受合规包，默认预检，--execute 才真发。
     /// --probe 为只读 DOM 诊断：不填、不点、不发。
     XhsPublish {
@@ -836,6 +845,7 @@ impl Command {
                 | Self::KuaishouPackage { .. }
                 | Self::DouyinPackage { .. }
                 | Self::DouyinPublish { .. }
+                | Self::KuaishouPublish { .. }
                 | Self::PublishStatus { .. }
                 | Self::PublishAll(..)
                 | Self::PhotoArticle { .. }
@@ -1494,6 +1504,7 @@ fn parse_command(
         "publish-status" => parse_publish_status(rest)?,
         "publish-all" => parse_publish_all(rest)?,
         "kuaishou-package" => parse_kuaishou_package(rest)?,
+        "kuaishou-publish" => parse_kuaishou_publish(rest)?,
         "douyin-package" => parse_douyin_package(rest)?,
         "douyin-publish" => parse_douyin_publish(rest)?,
         "xhs-analyze" => parse_xhs_analyze(rest)?,
@@ -2255,6 +2266,46 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
+    let (package, tokens) = path_and_flags_with_values(
+        rest,
+        "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
+        &["--article"],
+    )?;
+    let mut execute = false;
+    let mut confirm_publish = false;
+    let mut probe = false;
+    let mut article: Option<PathBuf> = None;
+    let mut extra = tokens.into_iter();
+    while let Some(flag) = extra.next() {
+        match flag.as_str() {
+            "--execute" => execute = true,
+            "--confirm-publish" => confirm_publish = true,
+            "--probe" => probe = true,
+            "--article" => {
+                if article.is_some() {
+                    return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
+                }
+                article = Some(PathBuf::from(flag_value(&mut extra, "--article")?));
+            }
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => return Err(AppError::UnknownCommand(v.to_owned())),
+        }
+    }
+    if confirm_publish && !execute {
+        return Err(AppError::MissingValue(
+            "--confirm-publish 需要同时给 --execute",
+        ));
+    }
+    Ok(Command::KuaishouPublish {
+        package,
+        article,
+        execute,
+        confirm_publish,
+        probe,
+    })
+}
+
 /// `mark-published <article.md> [--platform <id>] [--url <url>]`。
 fn parse_mark_published(rest: &[String]) -> Result<Command, AppError> {
     let (article, tokens) = path_and_flags_with_values(
@@ -2313,7 +2364,7 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
@@ -2326,6 +2377,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
             "--xhs-package",
             "--channels-package",
             "--douyin-package",
+            "--kuaishou-package",
             "--bili-video",
             "--bili-image",
             "--bili-text",
@@ -2350,6 +2402,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         channels_package: None,
         douyin_package: None,
         douyin_confirm_publish: false,
+        kuaishou_package: None,
         bili_video: None,
         bili_images: Vec::new(),
         bili_text: None,
@@ -2381,6 +2434,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         .path_once("--xhs-package", &mut args.xhs_package)
         .path_once("--channels-package", &mut args.channels_package)
         .path_once("--douyin-package", &mut args.douyin_package)
+        .path_once("--kuaishou-package", &mut args.kuaishou_package)
         .path_once("--bili-video", &mut args.bili_video)
         .val("--bili-image", "--bili-image", |value| {
             bili_images.push(PathBuf::from(value));
@@ -2526,6 +2580,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "kuaishou-package",
     "douyin-package",
     "douyin-publish",
+    "kuaishou-publish",
     "xhs-publish",
     "mark-published",
     "publish-status",
@@ -3770,6 +3825,58 @@ mod tests {
         (
             "kuaishou-package a --ai --out d",
             "Ok(KuaishouPackage { src: \"a\", out: \"d\", title: None, caption_file: None, tags: None, max_images: 18, ai_generated: true })",
+        ),
+        (
+            "kuaishou-publish",
+            "Err(MissingValue(\"kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]\"))",
+        ),
+        (
+            "kuaishou-publish pkg",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false })",
+        ),
+        (
+            "kuaishou-publish pkg --execute",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false })",
+        ),
+        (
+            "kuaishou-publish pkg --probe",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true })",
+        ),
+        (
+            "kuaishou-publish pkg --execute --confirm-publish",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: true, probe: false })",
+        ),
+        (
+            "kuaishou-publish pkg --confirm-publish",
+            "Err(MissingValue(\"--confirm-publish 需要同时给 --execute\"))",
+        ),
+        (
+            "kuaishou-publish pkg --execute --article a.md",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false })",
+        ),
+        (
+            "kuaishou-publish deps/pkg --article a --article b",
+            "Err(UnknownOption(\"--article (repeated)\"))",
+        ),
+        (
+            "kuaishou-publish pkg --article",
+            "Err(MissingValue(\"--article\"))",
+        ),
+        (
+            "kuaishou-publish pkg --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "kuaishou-publish pkg extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
+        (
+            "kuaishou-publish --probe pkg",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true })",
+        ),
+        (
+            "kuaishou-publish --article a.md pkg --execute",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false })",
         ),
         (
             "channels-publish",

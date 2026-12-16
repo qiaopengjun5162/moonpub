@@ -35,7 +35,7 @@ MoonPub 是一个本地优先的多平台发布工作台。它把 Markdown 文�
 | 本地体验 | `init` / `new` / `render` / `preview` / `cover` / `cover-gallery` / `cover-safe-zone` / `health` | 否 | 只读写本地文件；`preview` 打开本机浏览器；`cover --screenshot` 与 `cover-gallery` 需要本机 Chrome；`cover-safe-zone` 只读 PNG、不需要 Chrome |
 | 微信推送 | `push` / `update-draft` / `list-drafts` / `delete-draft` | 是，微信 API | 需要 `WECHAT_APPID` / `WECHAT_SECRET`，本机 IP 需在微信白名单 |
 | 浏览器自动化 | `login` / `configure` / `ship` | 是，微信后台 + Chrome | 依赖微信后台页面；UI 变化时可能软失败 |
-| 多平台发布 | `xhs-package` / `xhs-publish` / `xhs-analyze` / `xhs-keywords` / `channels-package` / `channels-image-post` / `channels-doctor` / `channels-publish` / `douyin-package` / `douyin-publish` / `kuaishou-package` / `bili` / `youtube` | 离线包默认不触网；探针 / 显式执行才会 | 离线合规包不登录、不发布；所有写操作默认预演，`--execute` 才真正执行 |
+| 多平台发布 | `xhs-package` / `xhs-publish` / `xhs-analyze` / `xhs-keywords` / `channels-package` / `channels-image-post` / `channels-doctor` / `channels-publish` / `douyin-package` / `douyin-publish` / `kuaishou-package` / `kuaishou-publish` / `bili` / `youtube` | 离线包默认不触网；探针 / 显式执行才会 | 离线合规包不登录、不发布；所有写操作默认预演，`--execute` 才真正执行 |
 | 博客导出 | `export` | 否 | 写入本地 Zola 博客目录 |
 | AI 写作 | `write` / `expand` / `polish` / `ship --ai` | 是，按配置调用 DeepSeek / OpenAI | 默认需要 `DEEPSEEK_API_KEY`；切到 OpenAI 时需要 `OPENAI_API_KEY` |
 
