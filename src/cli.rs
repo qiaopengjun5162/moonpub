@@ -1484,24 +1484,7 @@ fn parse_command(
                 .run()?;
             Command::Preview { article, open }
         }
-        "render" => {
-            let (article, tokens) =
-                path_and_flags_with_values(rest, "render <article.md>", &["--author", "--thumb"])?;
-            let mut author = None;
-            let mut thumb_media_id = None;
-            let mut humanize = false;
-            Tokens::from_tokens(&tokens)
-                .text("--author", &mut author)
-                .text("--thumb", &mut thumb_media_id)
-                .flag("--humanize", &mut humanize)
-                .run()?;
-            Command::Render {
-                article,
-                author,
-                thumb_media_id,
-                humanize,
-            }
-        }
+        "render" => parse_render(rest)?,
         "memoir" => {
             let (dir, tokens) = path_and_flags_with_values(
                 rest,
@@ -1831,6 +1814,27 @@ fn parse_init(rest: &[String], articles_dir: &Path) -> Result<Command, AppError>
         .map(PathBuf::from)
         .unwrap_or_else(|| articles_dir.join(DEFAULT_CONFIG));
     Ok(Command::Init { path, yes })
+}
+
+/// `render`：渲染文章 HTML。`--author` / `--thumb` 带值，`--humanize` 开关；
+/// 其余参数交给 `path_and_flags_with_values` 报错。
+fn parse_render(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) =
+        path_and_flags_with_values(rest, "render <article.md>", &["--author", "--thumb"])?;
+    let mut author = None;
+    let mut thumb_media_id = None;
+    let mut humanize = false;
+    Tokens::from_tokens(&tokens)
+        .text("--author", &mut author)
+        .text("--thumb", &mut thumb_media_id)
+        .flag("--humanize", &mut humanize)
+        .run()?;
+    Ok(Command::Render {
+        article,
+        author,
+        thumb_media_id,
+        humanize,
+    })
 }
 
 /// `xhs-analyze`：抓自己的小红书笔记做数据分析（不往账号写任何东西）。
