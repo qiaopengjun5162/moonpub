@@ -386,7 +386,6 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
     let copy = build_caption(&title, &body, &tags);
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
-    let caption_chars = copy.chars().count();
     let passed = hits.is_empty();
 
     let out = &opts.out;
@@ -429,8 +428,8 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "passed": passed,
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
-        "caption_chars": caption_chars,
-        "caption_within_local_limit": caption_chars <= CAPTION_LOCAL_LIMIT,
+        "caption_chars": copy.chars().count(),
+        "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_local_limit_is_not_platform_spec": false,
         "caption_limit_source": "platform_measured_2026_12_17",
         "dates_need_human_review": dates,
