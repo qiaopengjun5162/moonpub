@@ -2,6 +2,19 @@
 
 All notable changes to MoonPub.
 
+## [0.4.58](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.57...v0.4.58) (2026-12-17)
+
+
+### Features
+
+* **bili:** publish long-form articles from Markdown ([#487](https://github.com/qiaopengjun5162/moonpub/issues/487)) ([864aecf](https://github.com/qiaopengjun5162/moonpub/commit/864aecf61c9e01a47cca0ee228e99e9a210039b9))
+* **bili:** publish long-form 专栏 articles from Markdown ([#487](https://github.com/qiaopengjun5162/moonpub/issues/487)) ([864aecf](https://github.com/qiaopengjun5162/moonpub/commit/864aecf61c9e01a47cca0ee228e99e9a210039b9))
+
+
+### Bug Fixes
+
+* **docs:** escape raw Liquid delimiters so the pages build passes ([#486](https://github.com/qiaopengjun5162/moonpub/issues/486)) ([d0c3d36](https://github.com/qiaopengjun5162/moonpub/commit/d0c3d36864de119d134b6ec17eafbce5e029fcf3))
+
 ## [0.4.57](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.56...v0.4.57) (2026-12-17)
 
 
