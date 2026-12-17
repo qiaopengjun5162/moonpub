@@ -3879,6 +3879,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **可迁移的部分：** 「有工具」和「工具在关键路径上」是两件事，而后者的证明必须来自另一个执行者。给一条门禁写调用点对账时，先问它覆盖哪些调用点：新门禁如果故意不走那条链，它就是一个无人对账的孤儿——孤儿不会因为登记过就有人跑它。
 
+## 2026-12-18 RedSkill「发布Skill」点击被悬浮气泡吃掉：无请求无 toast，还被当成发布成功
+
+**现象：** 2026-12-18 用 `moonpub xhs-skill-upload .workbuddy/skills/moonpub-pr-merge ... --execute` 提交 v1.0.1 时，一度以为已经发布成功（页面里本来就有之前的「PR 冲突收口助手」V1.0.0）。临时 XHR 探针查明本轮根本没发出 submit 请求：`elementFromPoint` 在按钮中心坐标（537,556）命中的是右下角常驻悬浮气泡 `SPAN\|chat-fab-tip-content-text\|智能客服上线啦！…`，CDP 点击落到了气泡上。修好点击后「下一步」又被 `.skill-upload__next-btn-wrapper--disabled` 判成遮挡（按钮 disabled 时 wrapper 盖住按钮是正常状态）。真正发出 `POST /api/sns/v1/creator/red_skill/submit_skill_version` 后，平台返回 HTTP 200 `{"data":null,"code":4002,"success":false,"msg":"Skill ID 已被占用"}`，toast 先显示「Skill ID 已被占用」随后消失；旧判据只认固定文案「发布 Skill 失败」，于是白等 45s 超时，`last_state` 里的 toast 已为空，诊断丢掉了真实错误。同轮还发现：默认 profile 下 `page.goto` 有时 10s 内不回包、`browser.pages()` 第一拍可能为空；同一个 xhs profile 被其他进程占用时 Chrome 只吐 `SingletonLock: File exists (17)` / `ProcessSingleton`；`--json` 调用的 stdout 被登录进度 `println!` 污染。
+
+**根因：** ① 可信点击只取 `getBoundingClientRect` 中心坐标就 `page.click(Point)`，没验证坐标上到底是谁；常驻悬浮气泡把点击截走，按钮完全收不到 click。② 成功的判断靠「页面里已经有这个 skill / 看到过旧 toast」，没有核对本次运行的请求或本轮新增 toast；失败 toast 被当成固定常量，且只读轮询当下的快照。③ `disabled` 状态和遮挡混判；浏览器 launch 错误裸出；结构化输出要求 stdout 只有一个 JSON 报告，但登录进度仍走 stdout。
+
+**修复：** ① 新增通用页面助手 `FREE_POINT_HELPER_JS`，在控件矩形内 9 个点用 `document.elementFromPoint` 采样，命中控件自身或后代才返回坐标，全遮挡则返回 `tag|class|text` 摘要；`blocked_message` 统一报「『某控件』被页面悬浮元素遮挡（…），请关闭弹窗/悬浮气泡后重试」。上传按钮、原创单选、下一步、协议勾选、场景标签、发布按钮六处可信点击全部改走 `window.__moonpubFreePoint`；`disabled` 时探针直接返回 `blocked:false`，先把协议勾上/等按钮可用；`wait_next_ready` 改为 `NextButton::{Ready, Blocked, NotReady}`。② `classify_publish_state` 抽成可单测纯函数：成功仍只认 `发布成功` / `发布新版本成功`；toast 命中通用失败语义（`失败` / `错误` / `异常` / `占用` / `已存在` / `重复` / `无效` / `违规` / `不符合` / `不合规` / `必填` / `不能为空` / `请填写` / `请选择` / `请上传` / `请稍后` / `超时` / `不支持` / `超过` / `超出` / `已被` / `有误` / `请检查` / `请修改`）即 `Failed("平台返回发布失败提示：…")` fail-fast；`wait_result` 轮询期间累计去重 `seen_toasts` 传给 `result_timeout_message`，toast 消失后诊断仍保留曾出现的文案。③ `src/xhs.rs`：`xhs_launch_error_message` 把 `SingletonLock` / `ProcessSingleton` 翻成「profile 被占用，先关掉已开的自动化 Chrome 或加 `--temporary-profile`」；`open_browser` 等 pages 非空最多 50×100ms；`goto_creator` 超时/出错后追加 5s 限时的 `location.href` JS 兜底；登录与保存进度从 `println!` 改 `eprintln!`，保证 `--json` stdout 干净。④ 删除全部临时调试代码、临时探针脚本与运行日志。
+
+**防复发：** ① 可信点击前必须用 `elementFromPoint` 验证坐标归属，不盲信矩形中心；遮挡报错要带遮挡元素摘要和可执行下一步；`disabled` 不算遮挡。② 平台反馈文案是数据不是常量：失败 toast 用语义关键词族识别并 fail-fast，诊断用轮询累计观测，不能只读最后一眼。成功结论必须有本轮的直接证据（页面成功 toast/接口响应），不能把页面里已有的历史对象当作本次结果。③ 常驻悬浮气泡/浮层是页面常态，新增自动化点击一律复用同一套页面助手；给用户的报错要能直接告诉他关掉什么再重试。④ 进度日志只走 stderr，保证 `--json` 与管道可用；浏览器启动错误翻成下一步动作。
+
+**证据：** 2026-12-18 真机临时 XHR 探针：`POST https://edith.xiaohongshu.com/api/sns/v1/creator/red_skill/submit_skill_version` status=200，响应 `{"data":null,"code":4002,"success":false,"msg":"Skill ID 已被占用"}`；点击前 `elementFromPoint` 命中 `SPAN|chat-fab-tip-content-text|智能客服上线啦！…`。结论：**v1.0.1 未发布成功**；同一 Skill ID 已有 V1.0.0，用「上传 skill」新建表单填同 ID 会被平台拒绝，要更新需走已有 skill 的版本发布入口（尚未验证）。单测：`cargo nextest run --all-features --lib xhs_skill` 28 passed，含 `free_point_helper_and_probes_reject_obstructed_clicks`、`publish_state_classification_and_timeout_diagnostics_cover_all_branches`（覆盖「Skill ID 已被占用」等动态失败与累计 toast）、`upload_button_probe_matches_the_button_label_case_insensitively`；`src/xhs.rs` 的 `launch_error_maps_profile_lock_to_an_actionable_hint`。边界：通用点击助手与动态失败识别由单测加一次真实提交验证（该次被平台以占用拒绝）；默认 profile 的 goto 兜底未单跑真实复验；本轮未再发出新的 skill 发布。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

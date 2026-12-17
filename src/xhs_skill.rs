@@ -78,7 +78,7 @@ const FILE_INPUT_WAIT_MS: u64 = 20_000;
 const UPLOAD_DONE_WAIT_MS: u64 = 60_000;
 const FORM_WAIT_MS: u64 = 20_000;
 const PUBLISH_ENABLE_WAIT_MS: u64 = 15_000;
-const RESULT_WAIT_MS: u64 = 30_000;
+const RESULT_WAIT_MS: u64 = 45_000;
 const POLL_MS: u64 = 300;
 
 /// 按页面 `value.length` 口径计数：UTF-16 code unit（BMP 外字符算 2）。
@@ -1047,8 +1047,11 @@ async fn run_browser_flow(
     temporary: bool,
 ) -> Result<String, String> {
     let mut guard = crate::xhs::open_browser(headed, temporary).await?;
-    crate::xhs::ensure_login(&mut guard, headed).await?;
     let page = guard.page.clone();
+    // 当前文档先装一次；后续导航到新文档时由 on_new_document 自动注入。
+    let _ = page.evaluate_on_new_document(FREE_POINT_HELPER_JS).await;
+    let _ = page.evaluate(FREE_POINT_HELPER_JS).await;
+    crate::xhs::ensure_login(&mut guard, headed).await?;
     let zip_file = write_temp_zip(&prepared.bundle.zip_bytes)?;
     let zip_path = std::fs::canonicalize(zip_file.path())
         .map_err(|e| format!("解析临时 zip 路径失败：{e}"))?
@@ -1171,33 +1174,70 @@ async fn enter_hub(browser: &Browser, page: &Page) -> Result<(), String> {
     Ok(())
 }
 
+/// 通用「可信点击落点」助手：平台页面会挂各种悬浮气泡（实测 2026-12-18 是右下角
+/// 「智能客服上线啦」盖住发布按钮中心），CDP 点击坐标落到气泡上时按钮根本收不到
+/// click，表现为「点完什么也没发生」。助手在目标控件矩形内多点采样，用
+/// `elementFromPoint` 找真正命中控件自身或后代的位置；全被遮挡时返回首个遮挡元素，
+/// 供调用方给出「关闭悬浮层后重试」的可执行提示，而不是盲点或空等。
+const FREE_POINT_HELPER_JS: &str = r#"(() => {
+  if (window.__moonpubFreePoint) return 'installed';
+  window.__moonpubFreePoint = function(el, r) {
+    const pts = [[0.5,0.5],[0.5,0.3],[0.5,0.7],[0.25,0.5],[0.75,0.5],[0.15,0.3],[0.85,0.3],[0.15,0.7],[0.85,0.7]];
+    let blocker = '';
+    for (const [fx, fy] of pts) {
+      const x = r.left + r.width * fx, y = r.top + r.height * fy;
+      const hit = document.elementFromPoint(x, y);
+      if (hit && (hit === el || el.contains(hit))) return {x, y, blocker: ''};
+      if (!blocker) blocker = hit ? ((hit.tagName || '') + '|' + String(hit.className || '') + '|' + String(hit.innerText || '').trim().slice(0, 40)) : 'none';
+    }
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2, blocker: blocker || 'none'};
+  };
+  return 'installed';
+})()"#;
+
+fn blocked_message(label: &str, state: &serde_json::Value) -> String {
+    format!(
+        "「{label}」被页面悬浮元素遮挡（{}），无法发出可信点击；请关闭页面上的弹窗/悬浮气泡后重试",
+        state["blocker"].as_str().unwrap_or("未知元素")
+    )
+}
+
 const UPLOAD_BTN_JS: &str = r#"(() => {
   const btns = Array.from(document.querySelectorAll('.skill-hub-index button, .skill-home button, .skill-home__empty-btn, .microapp-container button, button'));
-  const hit = btns.find(e => (e.innerText || '').trim().replace(/\s+/g, '').includes('上传Skill') && e.getClientRects().length > 0);
-  if (!hit) return JSON.stringify({ok:false});
+  // 2026-12-18 真机：页面按钮文案变成「上传skill」（小写 s），大小写不敏感匹配 才能点到。
+  const hit = btns.find(e => (e.innerText || '').trim().replace(/\s+/g, '').toLowerCase().includes('上传skill') && e.getClientRects().length > 0);
+  if (!hit) return JSON.stringify({found:false});
   hit.scrollIntoView({block:'center', behavior:'instant'});
   const r = hit.getBoundingClientRect();
-  return JSON.stringify({ok:true, x: r.left + r.width/2, y: r.top + r.height/2});
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(hit, r) : {x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''});
+  return JSON.stringify({found:true, x: fp.x, y: fp.y, blocked: fp.blocker !== '', blocker: fp.blocker});
 })()"#;
 
 async fn click_upload_button(page: &Page) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(UPLOAD_BTN_WAIT_MS);
     loop {
-        if let Some((x, y)) = click_coords(&eval_str(page, UPLOAD_BTN_JS).await) {
+        let state = parse_state(&eval_str(page, UPLOAD_BTN_JS).await);
+        if state["found"] == true && state["blocked"] != true {
+            let (x, y) =
+                click_coords_value(&state).ok_or_else(|| "「上传skill」按钮坐标缺失".to_owned())?;
             page.click(Point::new(x, y))
                 .await
-                .map_err(|e| format!("点击「上传Skill」失败：{e}"))?;
+                .map_err(|e| format!("点击「上传skill」失败：{e}"))?;
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
+            if state["blocked"] == true {
+                return Err(blocked_message("上传skill", &state));
+            }
             let url = current_url(page).await;
+            let snippet = body_snippet(page, 160).await;
             if is_login_redirect(&url) {
                 return Err(format!(
-                    "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms：页面被重定向到登录页（{url}）；请确认登录态生效，或用 --headed 重新扫码"
+                    "等待「上传skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms：页面被重定向到登录页（{url}）；请确认登录态生效，或用 --headed 重新扫码"
                 ));
             }
             return Err(format!(
-                "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms（当前 {url}）；请确认已登录且创作中心页面正常"
+                "等待「上传skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms（当前 {url}；页面文案：{snippet}）；请确认已登录且创作中心页面正常"
             ));
         }
         cdp::sleep_ms(POLL_MS).await;
@@ -1286,8 +1326,11 @@ const SELECT_ORIGINAL_JS: &str = r#"(() => {
   if (!radio) return JSON.stringify({ok:false});
   const box = radio.closest('.d-radio');
   const sim = box ? box.querySelector('.d-radio-simulator') : null;
-  const r = (sim || radio).getBoundingClientRect();
-  return JSON.stringify({ok:true, x: r.left + r.width/2, y: r.top + r.height/2});
+  const target = sim || radio;
+  target.scrollIntoView({block:'center', behavior:'instant'});
+  const r = target.getBoundingClientRect();
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(target, r) : {x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''});
+  return JSON.stringify({ok:true, x: fp.x, y: fp.y, blocked: fp.blocker !== '', blocker: fp.blocker});
 })()"#;
 
 /// 来源固定走「原创」分支（页面默认值）。2026-12-17 只校准了原创分支，
@@ -1303,6 +1346,10 @@ async fn ensure_original_source(page: &Page) -> Result<(), String> {
         return Ok(());
     }
     let raw = eval_str(page, SELECT_ORIGINAL_JS).await;
+    let state = parse_state(&raw);
+    if state["blocked"] == true {
+        return Err(blocked_message("原创来源单选", &state));
+    }
     let (x, y) = click_coords(&raw).ok_or_else(|| "找不到原创来源单选控件".to_owned())?;
     page.click(Point::new(x, y))
         .await
@@ -1320,7 +1367,10 @@ const NEXT_BTN_STATE_JS: &str = r#"(() => {
   if (!b) return JSON.stringify({found:false});
   b.scrollIntoView({block:'center', behavior:'instant'});
   const r = b.getBoundingClientRect();
-  return JSON.stringify({found:true, disabled: b.disabled === true || String(b.className).includes('disabled'), x: r.left + r.width/2, y: r.top + r.height/2});
+  const disabled = b.disabled === true || String(b.className).includes('disabled');
+  if (disabled) return JSON.stringify({found:true, disabled:true, x: r.left + r.width/2, y: r.top + r.height/2, blocked:false, blocker:''});
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(b, r) : {x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''});
+  return JSON.stringify({found:true, disabled, x: fp.x, y: fp.y, blocked: fp.blocker !== '', blocker: fp.blocker});
 })()"#;
 
 const CHECK_PROTOCOL_JS: &str = r#"(() => {
@@ -1328,18 +1378,35 @@ const CHECK_PROTOCOL_JS: &str = r#"(() => {
   if (!box) return JSON.stringify({ok:false});
   box.scrollIntoView({block:'center', behavior:'instant'});
   const r = box.getBoundingClientRect();
-  return JSON.stringify({ok:true, x: r.left + r.width/2, y: r.top + r.height/2});
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(box, r) : {x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''});
+  return JSON.stringify({ok:true, x: fp.x, y: fp.y, blocked: fp.blocker !== '', blocker: fp.blocker});
 })()"#;
 
-async fn wait_next_ready(page: &Page, wait_ms: u64) -> Option<(f64, f64)> {
+#[derive(Debug, Clone, PartialEq)]
+enum NextButton {
+    Ready(f64, f64),
+    Blocked(String),
+    NotReady,
+}
+
+async fn wait_next_ready(page: &Page, wait_ms: u64) -> NextButton {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+    let mut blocker: Option<String> = None;
     loop {
         let state = parse_state(&eval_str(page, NEXT_BTN_STATE_JS).await);
-        if state["found"] == true && state["disabled"] == false {
-            return click_coords_value(&state);
+        if state["blocked"] == true {
+            blocker = Some(state["blocker"].as_str().unwrap_or("未知元素").to_owned());
+        } else if state["found"] == true
+            && state["disabled"] == false
+            && let Some((x, y)) = click_coords_value(&state)
+        {
+            return NextButton::Ready(x, y);
         }
         if tokio::time::Instant::now() >= deadline {
-            return None;
+            return match blocker {
+                Some(blocker) => NextButton::Blocked(blocker),
+                None => NextButton::NotReady,
+            };
         }
         cdp::sleep_ms(250).await;
     }
@@ -1347,16 +1414,28 @@ async fn wait_next_ready(page: &Page, wait_ms: u64) -> Option<(f64, f64)> {
 
 async fn advance_to_form(page: &Page) -> Result<(), String> {
     let coords = match wait_next_ready(page, 1_500).await {
-        Some(coords) => coords,
-        None => {
+        NextButton::Ready(x, y) => (x, y),
+        NextButton::Blocked(blocker) => {
+            let state = serde_json::json!({"blocker": blocker});
+            return Err(blocked_message("下一步", &state));
+        }
+        NextButton::NotReady => {
             let raw = eval_str(page, CHECK_PROTOCOL_JS).await;
+            let state = parse_state(&raw);
+            if state["blocked"] == true {
+                return Err(blocked_message("协议勾选框", &state));
+            }
             let (x, y) = click_coords(&raw).ok_or_else(|| "找不到协议勾选框".to_owned())?;
             page.click(Point::new(x, y))
                 .await
                 .map_err(|e| format!("勾选协议失败：{e}"))?;
             match wait_next_ready(page, 5_000).await {
-                Some(coords) => coords,
-                None => {
+                NextButton::Ready(x, y) => (x, y),
+                NextButton::Blocked(blocker) => {
+                    let state = serde_json::json!({"blocker": blocker});
+                    return Err(blocked_message("下一步", &state));
+                }
+                NextButton::NotReady => {
                     return Err(format!(
                         "勾选协议后「下一步」按钮仍不可用：{}",
                         body_snippet(page, 200).await
@@ -1477,7 +1556,8 @@ fn tag_probe_js(label_literal: &str) -> String {
   if (!tag) return JSON.stringify({{ok:false}});
   tag.scrollIntoView({{block:'center', behavior:'instant'}});
   const r = tag.getBoundingClientRect();
-  return JSON.stringify({{ok:true, active: String(tag.className).includes('skill-form__tag--active'), x: r.left + r.width/2, y: r.top + r.height/2}});
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(tag, r) : {{x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''}});
+  return JSON.stringify({{ok:true, active: String(tag.className).includes('skill-form__tag--active'), x: fp.x, y: fp.y, blocked: fp.blocker !== '', blocker: fp.blocker}});
 }})()"#
     )
 }
@@ -1519,6 +1599,9 @@ async fn ensure_tags(page: &Page, tags: &[String]) -> Result<(), String> {
         if state["active"] == true {
             continue;
         }
+        if state["blocked"] == true {
+            return Err(blocked_message(&format!("场景标签「{label}」"), &state));
+        }
         let (x, y) =
             click_coords_value(&state).ok_or_else(|| format!("场景标签「{label}」坐标缺失"))?;
         page.click(Point::new(x, y))
@@ -1536,14 +1619,19 @@ const PUBLISH_BTN_JS: &str = r#"(() => {
   if (!b) return JSON.stringify({found:false});
   b.scrollIntoView({block:'center', behavior:'instant'});
   const r = b.getBoundingClientRect();
-  return JSON.stringify({found:true, disabled: b.disabled === true || String(b.className).includes('disabled'), x: r.left + r.width/2, y: r.top + r.height/2});
+  const disabled = b.disabled === true || String(b.className).includes('disabled');
+  if (disabled) return JSON.stringify({found:true, disabled:true, x: r.left + r.width/2, y: r.top + r.height/2, blocked:false, blocker:''});
+  // 2026-12-18 真机：右下角「智能客服上线啦」悬浮气泡盖住按钮中心，CDP 可信点击
+  // 落到气泡上（按钮收不到 click）。统一用页面助手在按钮内找未被遮挡的位置。
+  const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(b, r) : {x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''});
+  return JSON.stringify({found:true, disabled, blocked: fp.blocker !== '', blocker: fp.blocker, x: fp.x, y: fp.y});
 })()"#;
 
 async fn click_publish(page: &Page) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(PUBLISH_ENABLE_WAIT_MS);
     loop {
         let state = parse_state(&eval_str(page, PUBLISH_BTN_JS).await);
-        if state["found"] == true && state["disabled"] == false {
+        if state["found"] == true && state["disabled"] == false && state["blocked"] != true {
             let (x, y) =
                 click_coords_value(&state).ok_or_else(|| "「发布Skill」按钮坐标缺失".to_owned())?;
             page.click(Point::new(x, y))
@@ -1552,6 +1640,9 @@ async fn click_publish(page: &Page) -> Result<(), String> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
+            if state["blocked"] == true {
+                return Err(blocked_message("发布Skill", &state));
+            }
             return Err(format!(
                 "填完表单后「发布Skill」按钮仍不可用（表单还有未满足的校验）：{}",
                 body_snippet(page, 240).await
@@ -1563,57 +1654,165 @@ async fn click_publish(page: &Page) -> Result<(), String> {
 
 const RESULT_STATE_JS: &str = r#"(() => {
   const visible = (e) => e.getClientRects().length > 0;
-  const top = Array.from(document.querySelectorAll('.d-new-toast')).filter(visible);
-  const nodes = top.length ? top : Array.from(document.querySelectorAll('[class*=toast]')).filter(visible);
-  const toasts = nodes.map(e => (e.innerText || '').trim()).filter(Boolean);
+  const pick = (sel) => Array.from(document.querySelectorAll(sel)).filter(visible);
+  const top = pick('.d-new-toast');
+  const nodes = top.length ? top : pick('.d-toast, [class*=toast], [class*=Toast], [role=alert]');
+  const toasts = Array.from(new Set(nodes.map(e => (e.innerText || '').trim()).filter(Boolean)));
+  const form = document.querySelector('.skill-form');
+  const btn = document.querySelector('.skill-form__btn-publish');
+  const text = document.body ? document.body.innerText : '';
   return JSON.stringify({
+    url: location.href,
     toasts,
-    form: !!document.querySelector('.skill-form'),
-    body: (document.body ? document.body.innerText : '').slice(0, 6000)
+    form: !!form && visible(form),
+    busy: !!btn && (btn.disabled === true || String(btn.className).includes('loading')),
+    body: text.slice(0, 6000),
+    tail: text.slice(-1200)
   });
 })()"#;
 
+/// `wait_result` 的纯判定：只认页面 toast（或页面文案里的成功/失败提示）。
+/// 单独抽出来是为了让「成功、失败、仍在等待」三种结局可单测，不依赖浏览器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PublishOutcome {
+    Failed(String),
+    Succeeded(String),
+    Pending,
+}
+
+fn state_toasts(state: &serde_json::Value) -> Vec<String> {
+    state["toasts"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(collapse_ws)
+                .filter(|text| !text.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 平台失败 toast 不是固定文案：实测同一接口会返回「Skill ID 已被占用」
+/// （code 4002），只在出现「发布 Skill 失败」时判定失败会让流程白等到 45s 超时，
+/// 而且 toast 消失后诊断里什么都不剩。这里按常见失败语义做通用识别。
+fn toast_looks_like_failure(toast: &str) -> bool {
+    const FAILURE_HINTS: &[&str] = &[
+        "失败",
+        "错误",
+        "异常",
+        "占用",
+        "已存在",
+        "重复",
+        "无效",
+        "违规",
+        "不符合",
+        "不合规",
+        "必填",
+        "不能为空",
+        "请填写",
+        "请选择",
+        "请上传",
+        "请稍后",
+        "超时",
+        "不支持",
+        "超过",
+        "超出",
+        "已被",
+        "有误",
+        "请检查",
+        "请修改",
+    ];
+    FAILURE_HINTS.iter().any(|hint| toast.contains(hint))
+}
+
+fn classify_publish_state(state: &serde_json::Value) -> PublishOutcome {
+    let toasts = state_toasts(state);
+    let toast_text = collapse_ws(&toasts.join(" "));
+    if toast_text.contains("发布新版本成功") {
+        return PublishOutcome::Succeeded("发布新版本成功".to_owned());
+    }
+    if toast_text.contains("发布成功") {
+        return PublishOutcome::Succeeded("发布成功".to_owned());
+    }
+    if toast_text.contains("发布 Skill 失败")
+        || toast_text.contains("发布Skill失败")
+        || toast_looks_like_failure(&toast_text)
+    {
+        let message = if toast_text.is_empty() {
+            "发布 Skill 失败".to_owned()
+        } else {
+            toast_text
+        };
+        return PublishOutcome::Failed(format!("平台返回发布失败提示：{message}"));
+    }
+    let body = state["body"].as_str().unwrap_or_default();
+    let tail = state["tail"].as_str().unwrap_or_default();
+    let text = collapse_ws(&format!("{} {}", collapse_ws(body), collapse_ws(tail)));
+    if text.contains("发布 Skill 失败") {
+        return PublishOutcome::Failed("平台返回发布失败提示：发布 Skill 失败".to_owned());
+    }
+    if text.contains("发布新版本成功") {
+        return PublishOutcome::Succeeded("发布新版本成功".to_owned());
+    }
+    if text.contains("发布成功") {
+        return PublishOutcome::Succeeded("发布成功".to_owned());
+    }
+    PublishOutcome::Pending
+}
+
+fn result_timeout_message(state: &serde_json::Value, seen_toasts: &[String]) -> String {
+    let hint = match (state["form"] == true, state["busy"] == true) {
+        (true, true) => "页面仍停在表单且发布按钮仍在加载，提交请求可能还没返回",
+        (true, false) => "页面仍停在表单",
+        _ => "表单已关闭但没有读到成功提示",
+    };
+    let url = state["url"].as_str().unwrap_or_default();
+    let mut toasts = state_toasts(state);
+    for toast in seen_toasts {
+        if !toasts.contains(toast) {
+            toasts.push(toast.clone());
+        }
+    }
+    let body = collapse_ws(state["body"].as_str().unwrap_or_default());
+    let tail = collapse_ws(state["tail"].as_str().unwrap_or_default());
+    let snippet = if !tail.is_empty() {
+        truncate_chars(&tail, 180)
+    } else {
+        truncate_chars(&body, 180)
+    };
+    let toast_note = if toasts.is_empty() {
+        "无".to_owned()
+    } else {
+        toasts.join(" | ")
+    };
+    format!(
+        "点击「发布Skill」后 {RESULT_WAIT_MS}ms 内没有读到平台成功提示（{hint}；当前 {url}；toast：{toast_note}；页面片段：{snippet}）。请先到小红书创作中心确认本次是否已提交，不要直接重试以免重复发布"
+    )
+}
+
 async fn wait_result(page: &Page) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(RESULT_WAIT_MS);
+    let mut last_state = serde_json::Value::Null;
+    let mut seen_toasts: Vec<String> = Vec::new();
     loop {
         let state = parse_state(&eval_str(page, RESULT_STATE_JS).await);
-        let toasts: Vec<String> = state["toasts"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str())
-                    .map(collapse_ws)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let toast_text = toasts.join(" ");
-        let body = state["body"].as_str().unwrap_or_default();
-        if toast_text.contains("发布 Skill 失败") || body.contains("发布 Skill 失败") {
-            return Err(format!(
-                "平台返回发布失败提示：{}",
-                if toast_text.is_empty() {
-                    "发布 Skill 失败".to_owned()
-                } else {
-                    toast_text
+        if !state.is_null() {
+            for toast in state_toasts(&state) {
+                if !seen_toasts.contains(&toast) {
+                    seen_toasts.push(toast);
                 }
-            ));
+            }
+            last_state = state.clone();
         }
-        if toast_text.contains("发布新版本成功") || body.contains("发布新版本成功") {
-            return Ok("发布新版本成功".to_owned());
-        }
-        if toast_text.contains("发布成功") || body.contains("发布成功") {
-            return Ok("发布成功".to_owned());
+        match classify_publish_state(&state) {
+            PublishOutcome::Failed(message) => return Err(message),
+            PublishOutcome::Succeeded(outcome) => return Ok(outcome),
+            PublishOutcome::Pending => {}
         }
         if tokio::time::Instant::now() >= deadline {
-            let hint = if state["form"] == true {
-                "页面仍停在表单"
-            } else {
-                "表单已关闭但没有读到成功提示"
-            };
-            return Err(format!(
-                "点击「发布Skill」后 {RESULT_WAIT_MS}ms 内没有读到平台成功提示（{hint}）。请先到小红书创作中心确认本次是否已提交，不要直接重试以免重复发布"
-            ));
+            return Err(result_timeout_message(&last_state, &seen_toasts));
         }
         cdp::sleep_ms(250).await;
     }
@@ -2265,5 +2464,145 @@ mod tests {
         assert!(!is_login_redirect("https://www.xiaohongshu.com/login"));
         assert!(!is_login_redirect("about:blank"));
         assert!(!is_login_redirect(""));
+    }
+
+    /// 2026-12-18 真机：右下角「智能客服上线啦」悬浮气泡会盖住「发布Skill」按钮中心，
+    /// CDP 可信点击落到气泡上，按钮完全收不到 click。通用落点助手必须在目标矩形内
+    /// 多点采样，用 elementFromPoint 确认命中控件自身或后代，并报告遮挡元素。
+    #[test]
+    fn free_point_helper_and_probes_reject_obstructed_clicks() {
+        assert!(FREE_POINT_HELPER_JS.contains("document.elementFromPoint(x, y)"));
+        assert!(FREE_POINT_HELPER_JS.contains("hit === el || el.contains(hit)"));
+        assert!(FREE_POINT_HELPER_JS.contains("blocker: blocker || 'none'"));
+        assert!(FREE_POINT_HELPER_JS.contains("window.__moonpubFreePoint"));
+        for probe in [
+            UPLOAD_BTN_JS,
+            SELECT_ORIGINAL_JS,
+            NEXT_BTN_STATE_JS,
+            CHECK_PROTOCOL_JS,
+            PUBLISH_BTN_JS,
+        ] {
+            assert!(probe.contains("__moonpubFreePoint"), "{probe}");
+            assert!(probe.contains("blocker"), "{probe}");
+        }
+        let tag_probe = tag_probe_js("\"效率工具\"");
+        assert!(tag_probe.contains("__moonpubFreePoint"));
+        assert!(tag_probe.contains("blocker"));
+        let state = serde_json::json!({"blocker": "SPAN|chat-fab-tip|智能客服"});
+        let message = blocked_message("发布Skill", &state);
+        assert!(message.contains("遮挡"), "{message}");
+        assert!(message.contains("chat-fab-tip"), "{message}");
+        assert!(message.contains("关闭"), "{message}");
+        let unknown = blocked_message("上传skill", &serde_json::json!({}));
+        assert!(unknown.contains("未知元素"), "{unknown}");
+    }
+
+    /// 2026-12-18 真机：提交其实成功了，但旧 `wait_result` 30s 内没读到 toast，
+    /// 超时错误里又只有一个「页面仍停在表单」，看不到当时 URL / toast / 页面片段。
+    #[test]
+    fn publish_state_classification_and_timeout_diagnostics_cover_all_branches() {
+        let pending = serde_json::json!({
+            "url": "https://creator.xiaohongshu.com/new/skill-hub",
+            "toasts": [],
+            "form": true,
+            "busy": true,
+            "body": "发布Skill",
+            "tail": "发布Skill"
+        });
+        assert_eq!(classify_publish_state(&pending), PublishOutcome::Pending);
+        let message = result_timeout_message(&pending, &[]);
+        assert!(message.contains("发布按钮仍在加载"), "{message}");
+        assert!(message.contains("/new/skill-hub"), "{message}");
+        assert!(message.contains("toast：无"), "{message}");
+        assert!(message.contains("页面片段：发布Skill"), "{message}");
+        assert!(message.contains("不要直接重试"), "{message}");
+
+        let failed = serde_json::json!({
+            "toasts": ["发布 Skill 失败，请稍后重试"],
+            "form": false
+        });
+        assert_eq!(
+            classify_publish_state(&failed),
+            PublishOutcome::Failed("平台返回发布失败提示：发布 Skill 失败，请稍后重试".to_owned())
+        );
+        let failed_body = serde_json::json!({"toasts": [], "body": "发布 Skill 失败"});
+        assert_eq!(
+            classify_publish_state(&failed_body),
+            PublishOutcome::Failed("平台返回发布失败提示：发布 Skill 失败".to_owned())
+        );
+
+        let version_toast = serde_json::json!({"toasts": ["发布新版本成功"], "form": false});
+        assert_eq!(
+            classify_publish_state(&version_toast),
+            PublishOutcome::Succeeded("发布新版本成功".to_owned())
+        );
+        let first_toast = serde_json::json!({"toasts": ["发布成功"], "form": false});
+        assert_eq!(
+            classify_publish_state(&first_toast),
+            PublishOutcome::Succeeded("发布成功".to_owned())
+        );
+        let body_success = serde_json::json!({"toasts": [], "body": "发布成功"});
+        assert_eq!(
+            classify_publish_state(&body_success),
+            PublishOutcome::Succeeded("发布成功".to_owned())
+        );
+
+        let occupied =
+            serde_json::json!({"toasts": ["Skill ID 已被占用"], "form": true, "busy": false});
+        assert_eq!(
+            classify_publish_state(&occupied),
+            PublishOutcome::Failed("平台返回发布失败提示：Skill ID 已被占用".to_owned())
+        );
+        for dynamic in [
+            "版本号已存在",
+            "Skill 名称不能为空",
+            "发布异常，请稍后重试",
+            "上传内容不符合规范",
+        ] {
+            let state = serde_json::json!({"toasts": [dynamic], "form": true});
+            assert_eq!(
+                classify_publish_state(&state),
+                PublishOutcome::Failed(format!("平台返回发布失败提示：{dynamic}")),
+                "{dynamic}"
+            );
+        }
+        let neutral_toast =
+            serde_json::json!({"toasts": ["正在提交，请稍候"], "form": true, "busy": true});
+        assert_eq!(
+            classify_publish_state(&neutral_toast),
+            PublishOutcome::Pending
+        );
+
+        let closed = serde_json::json!({"toasts": [], "form": false, "busy": false});
+        let closed_message = result_timeout_message(&closed, &[]);
+        assert!(
+            closed_message.contains("表单已关闭但没有读到成功提示"),
+            "{closed_message}"
+        );
+        let seen = vec!["Skill ID 已被占用".to_owned()];
+        let vanished = serde_json::json!({"toasts": [], "form": true, "busy": false});
+        let vanished_message = result_timeout_message(&vanished, &seen);
+        assert!(
+            vanished_message.contains("toast：Skill ID 已被占用"),
+            "{vanished_message}"
+        );
+        let same = serde_json::json!({"toasts": ["Skill ID 已被占用"], "form": true});
+        let same_message = result_timeout_message(&same, &seen);
+        assert_eq!(same_message.matches("Skill ID 已被占用").count(), 1);
+
+        assert!(RESULT_STATE_JS.contains("tail: text.slice(-1200)"));
+        assert!(RESULT_STATE_JS.contains("url: location.href"));
+        assert!(RESULT_STATE_JS.contains("busy:"));
+        assert!(RESULT_STATE_JS.contains(".d-toast"));
+    }
+
+    /// 2026-12-18 真机：页面按钮文案变成小写「上传skill」，大小写敏感匹配会让
+    /// 点击一直等到 30s 超时。探针必须先把文案 toLowerCase 再匹配。
+    #[test]
+    fn upload_button_probe_matches_the_button_label_case_insensitively() {
+        assert!(UPLOAD_BTN_JS.contains(".toLowerCase()"));
+        assert!(UPLOAD_BTN_JS.contains("includes('上传skill')"));
+        assert!(!UPLOAD_BTN_JS.contains("includes('上传Skill')"));
+        assert!(UPLOAD_BTN_JS.contains("getClientRects().length > 0"));
     }
 }
