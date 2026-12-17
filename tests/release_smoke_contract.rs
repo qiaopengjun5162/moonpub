@@ -13,17 +13,55 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 const TAG: &str = "v9.9.9";
 
+/// 子进程允许跑多久。真跑都在几十毫秒级，这个上限只在「二进制自己挂了」时生效。
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// 起进程并等它结束，最多 `WAIT_LIMIT`。
+///
+/// 为什么不直接 `Command::output()`：门禁二进制里一个死循环会让它永久阻塞，整轮变异
+/// 测试因此被记成 Timeout 而不是 Caught —— 实测 `269:15: replace += with -= in
+/// parse_args`：`--selftest` 那条 0.022s 就红了（usize 下溢 panic → 退 101），但带值的
+/// 参数让游标在 0 与 1 之间来回摆，另外 6 条契约测试各挂 215 秒才被 SIGTERM，整轮
+/// `127/2677 tests were not run due to signal`，那条已到手的红被淹掉。「永不返回」是
+/// 可以断言的错，前提是这个测试自己会先结束并把现场清掉。
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_release-smoke"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_release-smoke"))
         .args(args)
-        .output()
-        .expect("run release-smoke binary")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn release-smoke binary");
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        match child.try_wait().expect("poll release-smoke exit status") {
+            // 输出都是 KB 级（usage 三行、selftest 十几行），所以「先等退出再收管道」
+            // 不会撞上管道满；真撞上了也只是走下面的超时。
+            Some(_) => {
+                return child
+                    .wait_with_output()
+                    .expect("collect release-smoke output");
+            }
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!(
+                        "release-smoke {args:?} 在 {}s 内没退出：参数循环或自测矩阵里出现了死循环",
+                        WAIT_LIMIT.as_secs()
+                    );
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
 }
 
 fn code(out: &Output) -> i32 {
@@ -122,6 +160,34 @@ fn selftest_flag_reaches_the_matrix_and_reports_ok() {
         body.contains("  OK  "),
         "自测矩阵一条场景都没跑，说明场景表被换成了空表：{body}"
     );
+}
+
+/// `--help` / `-h` 必须退 0 并打印那份 usage。它是用户与 CI 唯一能拿到的参数契约；
+/// 首轮 `316:5: replace usage -> &'static str with ""` 存活了两条，就是因为既不校退码
+/// 也不校内容。bin 内还有一条直接校 `usage()` 返回值的单测，两层各管各的：这里管
+/// 「main 真把 usage 打出去了」，那里管「每个 flag 与退出码都在文本里」。
+#[test]
+fn help_flag_prints_the_usage_and_exits_zero() {
+    for flag in ["--help", "-h"] {
+        let out = run(&[flag]);
+        let body = text(&out);
+        assert_eq!(code(&out), 0, "{flag} 是查用法，不是失败：{body}");
+        for must in [
+            "--tag",
+            "--assets-dir",
+            "--version-file",
+            "--selftest",
+            "--list-assets",
+            "0=全对上",
+            "1=有不符",
+            "2=输入错",
+        ] {
+            assert!(
+                body.contains(must),
+                "{flag} 打出的 usage 少了 {must}：{body}"
+            );
+        }
+    }
 }
 
 /// 全对上的形状必须退 0，并且把「对上了什么」说出来 —— 沉默的 0 与「什么都没检查」
