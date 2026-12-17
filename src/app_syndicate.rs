@@ -635,7 +635,6 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
             video.display().to_string(),
             "--title".to_owned(),
             title,
-            "--execute".to_owned(),
         ];
         push_opt(&mut argv, "--desc", args.bili_desc.as_deref());
         push_opt(&mut argv, "--tag", args.bili_tag.as_deref());
@@ -644,16 +643,27 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
             argv.push("--cover".to_owned());
             argv.push(cover.display().to_string());
         }
+        if args.execute {
+            argv.push("--execute".to_owned());
+        }
         return Ok(argv);
     }
     if let Some(package) = &args.bili_package {
         let loaded = crate::bili_package::load_package(package)?;
+        if !loaded.images_contained() {
+            return Err(format!(
+                "B 站离线包 {} 的图片路径越出 assets/ 目录",
+                package.display()
+            ));
+        }
         let mut argv = vec!["images".to_owned(), "--text".to_owned(), loaded.text];
         for image in &loaded.images {
             argv.push("--image".to_owned());
             argv.push(image.display().to_string());
         }
-        argv.push("--execute".to_owned());
+        if args.execute {
+            argv.push("--execute".to_owned());
+        }
         return Ok(argv);
     }
     let Some(text) = &args.bili_text else {
@@ -667,7 +677,9 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
         argv.push("--image".to_owned());
         argv.push(image.display().to_string());
     }
-    argv.push("--execute".to_owned());
+    if args.execute {
+        argv.push("--execute".to_owned());
+    }
     Ok(argv)
 }
 
@@ -1433,6 +1445,24 @@ mod tests {
 
         let mut args = publish_args("fresh.md");
         args.bili_package = Some(pkg.clone());
+        {
+            let ctx = PublishAllCtx {
+                articles_dir: dir.path(),
+                config_path: None,
+                slug: "fresh",
+                args: &args,
+            };
+            let plan_argv = super::bili_argv(&ctx).unwrap();
+            assert!(
+                !plan_argv.iter().any(|arg| arg == "--execute"),
+                "计划模式不能带 --execute：{plan_argv:?}"
+            );
+            match parse_bili_command(&plan_argv).unwrap() {
+                crate::bili::BiliCommand::PostImages(plan) => assert!(!plan.execute),
+                other => panic!("expected PostImages, got {other:?}"),
+            }
+        }
+        args.execute = true;
         let ctx = PublishAllCtx {
             articles_dir: dir.path(),
             config_path: None,
@@ -1460,6 +1490,22 @@ mod tests {
         std::fs::write(pkg.join("checks.json"), checks.to_string()).unwrap();
         let err = execute_platform(&ctx, Platform::Bili).unwrap_err();
         assert!(matches!(err, AppError::MissingValueString(_)), "{err:?}");
+    }
+
+    #[test]
+    fn publish_all_bili_package_without_execute_is_dry_run_and_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("fresh.md");
+        args.platforms = vec![Platform::Bili];
+        args.bili_package = Some(PathBuf::from("bili-pkg"));
+        let json = run_publish_all(dir.path(), None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = &value["results"].as_array().unwrap()[0];
+        assert_eq!(row["platform"], "bili");
+        assert_eq!(row["skipped"]["code"], "dry_run");
+        let (ledger, warning) = Ledger::load(&ledger_path(dir.path()));
+        assert!(warning.is_none());
+        assert!(ledger.get("fresh", Platform::Bili).is_none());
     }
 
     #[test]

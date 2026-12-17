@@ -30,6 +30,7 @@
 //! import：平台包之间的横向依赖会让一个平台的判据改动连带另一个平台一起漂。
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -461,6 +462,16 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
 pub(crate) struct LoadedBiliPackage {
     pub(crate) text: String,
     pub(crate) images: Vec<PathBuf>,
+    assets_root: PathBuf,
+}
+
+impl LoadedBiliPackage {
+    /// 消费侧二次校验：图片必须是包内 `assets/` 规范化后的绝对路径。
+    pub(crate) fn images_contained(&self) -> bool {
+        self.images
+            .iter()
+            .all(|path| path.is_absolute() && path.starts_with(&self.assets_root))
+    }
 }
 
 /// 相对路径只认普通段，拒绝 `..` / 绝对路径——manifest 是包里的数据，不该把
@@ -474,9 +485,7 @@ fn is_safe_rel(rel: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// 读并校验一个 B 站离线包：schema、`publish_action == "none"`、`checks.passed`
-/// 必须为 true、正文非空、至少 1 张且不超过 9 张图片。任一不成立都拒绝，不猜。
-pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> {
+fn load_manifest(package: &Path) -> Result<Value, String> {
     let manifest_path = package.join("manifest.json");
     let raw = fs::read_to_string(&manifest_path).map_err(|e| {
         format!(
@@ -504,7 +513,10 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
             manifest_path.display()
         ));
     }
+    Ok(manifest)
+}
 
+fn ensure_checks_passed(package: &Path) -> Result<(), String> {
     let checks_path = package.join("checks.json");
     let checks_raw = fs::read_to_string(&checks_path)
         .map_err(|e| format!("读取 {} 失败：{e}", checks_path.display()))?;
@@ -516,7 +528,14 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
             checks_path.display()
         ));
     }
+    Ok(())
+}
 
+fn load_package_text(
+    package: &Path,
+    manifest: &Value,
+    package_root: &Path,
+) -> Result<String, String> {
     let text_name = manifest
         .get("text")
         .and_then(Value::as_str)
@@ -525,7 +544,14 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
         return Err(format!("B 站离线包正文路径不合法：{text_name:?}"));
     }
     let text_path = package.join(text_name);
-    let text = fs::read_to_string(&text_path)
+    let text_canonical = fs::canonicalize(&text_path)
+        .map_err(|e| format!("读取 {} 失败：{e}", text_path.display()))?;
+    if !text_canonical.starts_with(package_root) {
+        return Err(format!(
+            "B 站离线包正文路径不合法：{text_name:?}（越出包目录）"
+        ));
+    }
+    let text = fs::read_to_string(&text_canonical)
         .map_err(|e| format!("读取 {} 失败：{e}", text_path.display()))?
         .trim()
         .to_owned();
@@ -535,14 +561,20 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
             text_path.display()
         ));
     }
+    Ok(text)
+}
 
-    let mut images = Vec::new();
-    for asset in manifest
+fn collect_image_candidates(
+    package: &Path,
+    manifest: &Value,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut candidates = Vec::new();
+    let assets = manifest
         .get("assets")
         .and_then(Value::as_array)
         .into_iter()
-        .flatten()
-    {
+        .flatten();
+    for asset in assets {
         if asset.get("kind").and_then(Value::as_str) != Some("image") {
             continue;
         }
@@ -552,22 +584,77 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
         if !is_safe_rel(rel) {
             return Err(format!("B 站离线包图片路径不合法：{rel:?}"));
         }
+        let mut components = Path::new(rel).components();
+        let under_assets = matches!(
+            components.next(),
+            Some(Component::Normal(first)) if first == OsStr::new("assets")
+        ) && components.next().is_some();
+        if !under_assets {
+            return Err(format!(
+                "B 站离线包图片路径不合法：{rel:?}（必须位于 assets/ 下）"
+            ));
+        }
         let path = package.join(rel);
         if !path.is_file() {
             return Err(format!("B 站离线包缺图片 {}，请重新打包", path.display()));
         }
-        images.push(path);
+        candidates.push((rel.to_owned(), path));
     }
-    if images.is_empty() {
+    if candidates.is_empty() {
         return Err(format!("B 站离线包 {} 没有登记任何图片", package.display()));
     }
-    if images.len() > MAX_IMAGES {
+    if candidates.len() > MAX_IMAGES {
         return Err(format!(
             "B 站离线包登记了 {} 张图，超过上限 {MAX_IMAGES}；请重新打包",
-            images.len()
+            candidates.len()
         ));
     }
-    Ok(LoadedBiliPackage { text, images })
+    Ok(candidates)
+}
+
+fn resolve_contained_images(
+    package: &Path,
+    package_root: &Path,
+    candidates: Vec<(String, PathBuf)>,
+) -> Result<(Vec<PathBuf>, PathBuf), String> {
+    let assets_dir = package.join("assets");
+    let assets_root = fs::canonicalize(&assets_dir)
+        .map_err(|e| format!("读取 B 站离线包素材目录 {} 失败：{e}", assets_dir.display()))?;
+    if !assets_root.starts_with(package_root) {
+        return Err(format!(
+            "B 站离线包素材目录不合法：{}（越出包目录）",
+            assets_dir.display()
+        ));
+    }
+    let mut images = Vec::with_capacity(candidates.len());
+    for (rel, path) in candidates {
+        let canonical = fs::canonicalize(&path)
+            .map_err(|e| format!("读取 B 站离线包图片 {} 失败：{e}", path.display()))?;
+        if !canonical.starts_with(&assets_root) {
+            return Err(format!(
+                "B 站离线包图片路径不合法：{rel:?}（越出 assets/ 目录）"
+            ));
+        }
+        images.push(canonical);
+    }
+    Ok((images, assets_root))
+}
+
+/// 读并校验一个 B 站离线包：schema、`publish_action == "none"`、`checks.passed`
+/// 必须为 true、正文非空、至少 1 张且不超过 9 张图片。任一不成立都拒绝，不猜。
+pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> {
+    let manifest = load_manifest(package)?;
+    ensure_checks_passed(package)?;
+    let package_root = fs::canonicalize(package)
+        .map_err(|e| format!("读取 B 站离线包目录 {} 失败：{e}", package.display()))?;
+    let text = load_package_text(package, &manifest, &package_root)?;
+    let candidates = collect_image_candidates(package, &manifest)?;
+    let (images, assets_root) = resolve_contained_images(package, &package_root, candidates)?;
+    Ok(LoadedBiliPackage {
+        text,
+        images,
+        assets_root,
+    })
 }
 
 #[cfg(test)]
@@ -851,8 +938,10 @@ mod tests {
         build_package(&o)?;
 
         let loaded = load_package(&out)?;
+        assert!(loaded.images_contained());
         assert_eq!(loaded.text, "正文一段。\n\n#工具#");
         assert_eq!(loaded.images.len(), 2);
+        assert!(loaded.images[0].is_absolute());
         assert!(loaded.images[0].ends_with("assets/01.png"));
         assert!(loaded.images[1].ends_with("assets/02.png"));
 
@@ -941,6 +1030,38 @@ mod tests {
         manifest["text"] = json!("../text.txt");
         fs::write(traversal.join("manifest.json"), manifest.to_string())?;
         assert!(load_package(&traversal).unwrap_err().contains("不合法"));
+
+        // 图片必须位于 assets/ 下，绝对路径与 assets/ 外的相对路径都拒绝。
+        let bad_rel = root.join("bad-img-rel");
+        copy_dir(&out, &bad_rel)?;
+        let mut manifest: Value =
+            serde_json::from_str(&fs::read_to_string(bad_rel.join("manifest.json"))?)?;
+        manifest["assets"][0]["path"] = json!("text.txt");
+        fs::write(bad_rel.join("manifest.json"), manifest.to_string())?;
+        let err = load_package(&bad_rel).unwrap_err();
+        assert!(err.contains("不合法") && err.contains("assets"), "{err}");
+        manifest["assets"][0]["path"] = json!("/etc/passwd");
+        fs::write(bad_rel.join("manifest.json"), manifest.to_string())?;
+        assert!(load_package(&bad_rel).unwrap_err().contains("不合法"));
+
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.png");
+            write_png(&outside);
+            let escaped_img = root.join("escaped-img");
+            copy_dir(&out, &escaped_img)?;
+            fs::remove_file(escaped_img.join("assets/01.png"))?;
+            std::os::unix::fs::symlink(&outside, escaped_img.join("assets/01.png"))?;
+            let err = load_package(&escaped_img).unwrap_err();
+            assert!(err.contains("越出 assets/"), "{err}");
+
+            let escaped_text = root.join("escaped-text");
+            copy_dir(&out, &escaped_text)?;
+            fs::remove_file(escaped_text.join("text.txt"))?;
+            std::os::unix::fs::symlink(&outside, escaped_text.join("text.txt"))?;
+            let err = load_package(&escaped_text).unwrap_err();
+            assert!(err.contains("越出包目录"), "{err}");
+        }
 
         fs::remove_dir_all(root)?;
         Ok(())
