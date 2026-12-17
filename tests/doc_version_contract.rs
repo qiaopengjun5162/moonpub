@@ -524,3 +524,49 @@ fn agents_boundary_index_matches_the_boundaries_file() {
         drift.join("\n")
     );
 }
+
+/// GitHub Pages 用 Jekyll 3.10 构建 `docs/`：`Jekyll::Utils.has_liquid_construct?`
+/// 只做子串判断（正文含 `{{` 或 `{%` 就整篇交给 Liquid 渲染），未闭合的 `{{`
+/// 直接抛 `Liquid SyntaxError` 让整站构建失败（2026-12-17 实测 #475 起 Pages
+/// 连续 10 次 failure，根因在 `docs/ENGINEERING_LESSONS_ZH.md` 的 `${{` 与
+/// `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 的 `${{ }}`）。Jekyll 3.10 的
+/// `render_with_liquid` 不读 front matter，`_config.yml` 的 defaults 关不掉它；
+/// 文档里展示这类写法要写成 HTML 实体（`&#123;&#123;`），渲染结果一致而
+/// Jekyll 不再解析。`_config.yml` 的 `exclude` 目录不参与构建，按配置跳过——
+/// 把 exclude 删了，本测试会因 `docs/superpowers/` 里的原样定界符而红。
+#[test]
+fn docs_never_feed_raw_liquid_delimiters_to_jekyll() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let config = fs::read_to_string(root.join("_config.yml")).expect("docs/_config.yml 应可读");
+    let excluded: Vec<&str> = config
+        .lines()
+        .skip_while(|line| line.trim() != "exclude:")
+        .skip(1)
+        .take_while(|line| line.starts_with("  - "))
+        .filter_map(|line| line.strip_prefix("  - ").map(str::trim))
+        .collect();
+    let mut files = Vec::new();
+    collect_docs(&root, &mut files);
+    let mut offenders = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .expect("路径在 docs 下")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if excluded.iter().any(|dir| rel.starts_with(dir)) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("文档应为 UTF-8");
+        for (idx, line) in text.lines().enumerate() {
+            if line.contains("{{") || line.contains("{%") {
+                offenders.push(format!("docs/{rel}:{}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "docs 下出现原样 Liquid 定界符，GitHub Pages 的 Jekyll 会整篇按 Liquid 渲染，未闭合时整站构建失败；请改写为 HTML 实体（如 `&#123;&#123;`）：\n{}",
+        offenders.join("\n")
+    );
+}
