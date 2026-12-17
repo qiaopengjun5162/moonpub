@@ -50,8 +50,10 @@ const TITLE_SELECTORS: &[&str] = &[
 /// 描述正文（1000 字以内）。
 const DESCRIPTION_SELECTORS: &[&str] = &[
     "textarea[placeholder*='描述']",
+    "div[contenteditable][data-placeholder*='描述']",
     "div[contenteditable='true'][role='textbox']",
     "div[contenteditable='true']",
+    "div[contenteditable]",
     "textarea",
 ];
 /// 封面上传（截帧或自定义封面）。
@@ -210,12 +212,31 @@ pub(crate) fn probe_script() -> String {
           }});
           const xpath = (sels) => sels.map((sel) => {{
             let count = 0; let sample = null;
+            // shadow root 不是 XPath 合法 context（Chrome: NotSupportedError），
+            // 这类 Wujie 表单里的按钮改用「穿透 shadow 的文案精确匹配」兜底。
+            const m = sel.match(/normalize-space\(\.\)='([^']+)'/);
+            const label = m ? m[1] : null;
             for (const r of roots) {{
               try {{
                 const res = document.evaluate(sel, r, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
                 count += res.snapshotLength;
                 if (!sample && res.snapshotLength) sample = describe(res.snapshotItem(0));
-              }} catch (e) {{}}
+              }} catch (e) {{
+                if (!label) continue;
+                let cands = [];
+                try {{ cands = r.querySelectorAll('button,span,div'); }} catch (e2) {{}}
+                for (const el of cands) {{
+                  if ((el.textContent || '').trim() !== label) continue;
+                  let deeper = false;
+                  for (const c of el.children) {{
+                    if ((c.textContent || '').trim() === label) {{ deeper = true; break; }}
+                  }}
+                  if (deeper) continue;
+                  count += 1;
+                  if (!sample) sample = describe(el);
+                  break;
+                }}
+              }}
             }}
             return {{ selector: sel, count: count, sample: sample }};
           }});
@@ -309,7 +330,25 @@ impl ChannelsProbeReport {
             .unwrap_or_default()
             .to_owned();
 
-        let status = classify_publish_page(&current_url, &menus_seen);
+        let video_upload = hits("video_upload");
+        let image_upload = hits("image_upload");
+        let title_fields = hits("title_fields");
+        let description_fields = hits("description_fields");
+        let publish_buttons = hits("publish_buttons");
+        let mut status = classify_publish_page(&current_url, &menus_seen);
+        // 微前端壳菜单偶尔比表单节点晚渲染：只要 URL 已在 /platform/post/ 且
+        // 真实表单控件（标题/描述/上传/发表）已经命中，就不是登录页。
+        let form_hits = count_of(&video_upload)
+            + count_of(&image_upload)
+            + count_of(&title_fields)
+            + count_of(&description_fields)
+            + count_of(&publish_buttons);
+        if status == PublishPageStatus::NeedsLogin
+            && current_url.contains("/platform/post/")
+            && form_hits > 0
+        {
+            status = PublishPageStatus::PublishPageReady;
+        }
         let notice = match status {
             PublishPageStatus::NeedsLogin => {
                 "未登录或平台壳未渲染：先用 channels-doctor --headed 扫码，再用 channels-publish --headed 探测".to_owned()
@@ -328,12 +367,12 @@ impl ChannelsProbeReport {
             current_url,
             page_title,
             menus_seen,
-            video_upload: hits("video_upload"),
-            image_upload: hits("image_upload"),
-            title_fields: hits("title_fields"),
-            description_fields: hits("description_fields"),
+            video_upload,
+            image_upload,
+            title_fields,
+            description_fields,
             cover_fields: hits("cover_fields"),
-            publish_buttons: hits("publish_buttons"),
+            publish_buttons,
             draft_buttons: hits("draft_buttons"),
             file_inputs,
             visible_buttons,
@@ -483,7 +522,11 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
         if !path.is_file() {
             return Err(format!("素材缺失：{}", path.display()));
         }
-        media.push(path);
+        // CDP DOM.setFileInputFiles 由浏览器进程解析路径，相对路径会被静默忽略：
+        // 计划里的素材必须是绝对路径（否则上传空转、发表被表单校验拦下）。
+        let abs = std::path::absolute(&path)
+            .map_err(|e| format!("素材路径解析失败 {}：{e}", path.display()))?;
+        media.push(abs);
     }
 
     let source_fingerprint = compliance["source_fingerprint"]
@@ -745,10 +788,12 @@ pub fn publish_points_js() -> String {
             for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); }};
           walk(document);
           // XPath 不能以 DocumentFragment(shadow root) 为 context，改用 CSS 遍历
-          // button/span/div + 文案精确匹配，天然穿透每个 open shadow root。
+          // + 文案精确匹配，天然穿透每个 open shadow root。
+          // 先只认真实 <button>：页面标题「图文管理 / 发表动态」也是可见文案，
+          // 若先匹配 span/div 会把标题当发表按钮点（点完毫无反应）。
           let btn = null;
           outer: for (const r of roots) {{
-            let cands; try {{ cands = r.querySelectorAll('button,span,div'); }} catch (e) {{ continue; }}
+            let cands; try {{ cands = r.querySelectorAll('button'); }} catch (e) {{ continue; }}
             for (let i = 0; i < cands.length; i++) {{
               const e = cands[i];
               const t = (e.textContent || '').trim();
@@ -756,7 +801,19 @@ pub fn publish_points_js() -> String {
               if (e.getBoundingClientRect && e.getBoundingClientRect().width > 0 && e.getClientRects().length > 0) {{ btn = e; break outer; }}
             }}
           }}
+          if (!btn) {{
+            outer2: for (const r of roots) {{
+              let cands; try {{ cands = r.querySelectorAll('span,div'); }} catch (e) {{ continue; }}
+              for (let i = 0; i < cands.length; i++) {{
+                const e = cands[i];
+                const t = (e.textContent || '').trim();
+                if (!labels.includes(t)) continue;
+                if (e.getBoundingClientRect && e.getBoundingClientRect().width > 0 && e.getClientRects().length > 0) {{ btn = e; break outer2; }}
+              }}
+            }}
+          }}
           if (!btn) return '';
+          try {{ btn.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (e) {{}}
           const r = btn.getBoundingClientRect();
           const desc = (el) => el ? {{tag: (el.tagName || '?').toLowerCase(), text: (el.textContent || '').trim().slice(0, 40)}} : null;
           const deepest = (x, y) => {{
@@ -779,8 +836,12 @@ pub fn publish_points_js() -> String {
     )
 }
 
-/// 发表页地址。固定入口，登录态由独立 profile 的浏览器会话携带，脚本不扫码。
+/// 发表页地址（视频动态）。固定入口，登录态由独立 profile 的浏览器会话携带，脚本不扫码。
 const CHANNELS_PUBLISH_URL: &str = "https://channels.weixin.qq.com/platform/post/create";
+/// 图文动态发表页。视频页与图文页是两套路由：图片素材必须走这个入口，
+/// 否则默认落在视频表单上（图片上传框为 0）。
+const CHANNELS_IMAGE_PUBLISH_URL: &str =
+    "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate";
 
 /// 从只读探测报告提取的「真机校准」状态：关键元素是否真的命中过。
 /// 这是 `--execute` 的硬闸——没校准就拒绝真发，绝不拿候选表盲填盲点。
@@ -944,10 +1005,15 @@ async fn execute_once(
     };
     let session = cdp::open_browser(!headed, &mode).await?;
     let page = &session.page;
-    page.goto(CHANNELS_PUBLISH_URL)
+    let publish_url = match plan.kind {
+        PublishKind::Image => CHANNELS_IMAGE_PUBLISH_URL,
+        PublishKind::Video => CHANNELS_PUBLISH_URL,
+    };
+    page.goto(publish_url)
         .await
         .map_err(|e| format!("打开发表页失败：{e}"))?;
-    cdp::sleep_ms(2_500).await;
+    // Wujie 微前端壳 + 表单是异步渲染的：等页面壳菜单与表单节点都落好。
+    cdp::sleep_ms(7_000).await;
 
     let raw_url = page.url().await.ok().flatten().unwrap_or_default();
     let current_url = cdp::sanitize_wechat_url(&raw_url);
@@ -1034,7 +1100,8 @@ async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<(), S
     if let Err(e) = upload_media(page, upload_sels, &plan.media).await {
         return Err(format!("{e}；未发布"));
     }
-    cdp::sleep_ms(1_200).await;
+    // 图片要先传完 CDN 才会出现在「所选图片」里；等缩略图落位再填表/点发表。
+    cdp::sleep_ms(4_000).await;
     if !plan.short_title.is_empty()
         && !fill_field(page, TITLE_SELECTORS, &plan.short_title, "data-mp-title").await?
     {
