@@ -46,8 +46,9 @@ const JPEG_QUALITY: u8 = 88;
 /// `Fit::Keep` 不读底色，传黑只为满足 [`crate::image_frame::transcode`] 的签名。
 /// 不要据此以为快手包支持 `--bg`：它不支持，也不该支持。
 const BG: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);
-/// 文案长度本地保护阈值，超了只标 `needs_review` 并提示，不冒充平台硬限制。
-const CAPTION_LOCAL_LIMIT: usize = 2000;
+/// 文案长度上限（含标题、正文、话题与换行）。2026-12-17 真机校准：平台实际为
+/// 500 字符（526 字符被「描述超过字数限制」拒绝，488 字符通过）；超了只标提示，不判死。
+const CAPTION_LOCAL_LIMIT: usize = 500;
 /// 话题数量本地上限。
 const MAX_TAGS: usize = 10;
 
@@ -430,7 +431,8 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "forbidden_is_hard_gate": true,
         "caption_chars": caption_chars,
         "caption_within_local_limit": caption_chars <= CAPTION_LOCAL_LIMIT,
-        "caption_local_limit_is_not_platform_spec": true,
+        "caption_local_limit_is_not_platform_spec": false,
+        "caption_limit_source": "platform_measured_2026_12_17",
         "dates_need_human_review": dates,
         "images_within_local_frame": dims_ok,
         "image_count": images.len(),
