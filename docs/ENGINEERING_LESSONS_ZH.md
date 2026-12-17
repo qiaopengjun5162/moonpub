@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 抖音图文真机发布五连坑：正文段间字面 `*`、相对路径挂死、热点焦点写进标题、封面页卸载表单、发布前没有自检
+
+**现象：** 2026-12-17 用竖版橄榄橙卡真发《读不下去的书，就别读了》抖音图文时，填表链路出现五类只在真机暴露的静默失败：① 正文一次性 `InsertText` 含 `\n\n`，编辑器框里看似正常，手机预览每段前多出字面 `*`；② 素材用相对路径传给 `DOM.setFileInputFiles` 直接挂死；③ 关联热点框点击后未真正获得焦点，后续 `InsertText` 把查询词写进仍持焦点的标题框（标题被写成 Web3 再被清空），清空逻辑也只按 activeElement 盲清；④ 填完后 `set_cover` 点「编辑封面」跳到独立 `content/publish/poster` 页并卸载填好的表单，合集下拉选择后弹层还开着；⑤ 点「发布」前只看按钮文案，标题被改坏、正文缺失或 URL 跑偏都可能照样点下去。另外页面 target 无响应时 `save_screenshot` 会把主流程无限挂住。
+
+**根因：** 把「调用了 CDP 方法」「点了按钮」当成「状态已生效」。内容编辑器只信 trusted 回车键事件，`insertText` 里的换行不是段落边界；文件 input 的相对路径在浏览器进程上下文解析；`focus()` 执行完不等于焦点落到目标元素；「编辑封面」是路由跳转不是弹窗。发布前也没把页面上的真实内容与计划对账。
+
+**修复：** ① `plan_from_package` 对素材 `canonicalize` 成绝对路径。② 正文改 `fill_body_paragraphs`：`body_paragraphs` 按行拆段、丢空行，每段 `Input.insertText`，段间用 `press_enter` 发 rawKeyDown → char(`\r`) → keyUp 三阶段真实回车（`enter_key_event` 纯函数带单测）。③ `focus_hot_topic_input` 返回 `document.activeElement === inp`；`set_hot_topic` 发 `InsertText` 前二次校验 activeElement 是 placeholder 含「热点」的 INPUT，失败打印并跳过；清空也只作用于热点框。④ 删除 `set_cover`，封面保留默认第一张图（01 封面卡），合集选完点「基础信息」收起弹层。⑤ `publish_and_verify` 点发布前硬校验：URL 含 `content/post/image`、可见标题等于计划标题、每段正文前 12 字出现在 `body_text`（编辑器段尾带零宽空格 `\u200b`，不能跨段比对），任一不符直接报错拒点。⑥ `cdp::shot` 与 CDP 调用加 15s 超时，切图文 tab 后 `wait_image_input_ready` 轮询取代固定 sleep。
+
+**防复发：** ① 编辑器段落边界只能靠 trusted 回车键事件，别用 `insertText` 夹换行；② 交给浏览器的文件路径一律绝对路径；③ 输入前校验 `document.activeElement`，清空也只清目标元素；④ 会导航的控件（编辑封面）会卸载表单，填表完成后不再进入；⑤ 发布前用可见标题 + 每段正文前缀 + URL 对账，回执仍永不输出 `Published`；⑥ 凡 CDP 调用与截图都要有超时。
+
+**证据：** 真机真发：`moonpub douyin-publish target/douyin-ascii --execute --confirm-publish --article writing/articles/09-读不下去的书就别读了.md` exit=0，mode=`published-pending-review`；9 张图上传、5 个话题成标签、自主声明「内容为个人观点或见解」、音乐「时光静好（钢琴曲）」；`target/douyin-ascii/publish-log/03_after_publish_click.png` 显示绿色 toast「发布成功 分享给朋友」且 URL 变为 `content/manage?enter_from=publish`；`02_after_body.png` 手机预览段间无字面 `*`；`05_verify_content.png` 内容管理页当时「加载失败」判 `unverified`，统一台账 douyin 记 `package_ready`（未虚报 `Published`）。单测：`douyin_publish::tests::body_paragraphs_drops_blank_lines_between_paragraphs`、`enter_key_event_payloads_deserialize_for_all_three_phases`。
+
+**边界：** 热点库当时无匹配未真关联；合集账号无可选项；内容管理页加载失败，作品公开状态仍需在创作者中心人工确认。
+
 ### 修好的补丁留在 `/tmp` 隔离 worktree：跑过测试却没有进 main，等于没修
 
 **现象：** 2026-12-17 用 `git worktree list` 逐个核对全部 worktree 后发现，多处隔离 worktree 里躺着已修好但从未合入 main 的改动：`/tmp/moonpub-yulanfix`（`test-yulan --appmsgid` 预览 + xhs SPA/原创弹窗修复，2 笔未合入提交 + 未提交 `src/xhs.rs`）、`target/wt-docs-position`（ai_flavor 重构提交 + 未提交 newspic 广告 JS 白名单）、`target/wt-relfix`（v0.4.54 发版判据文档）。主工作区还停在旧分支，这些修复对 `origin/main` 完全不可见，等于没修。

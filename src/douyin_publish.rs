@@ -30,7 +30,7 @@ use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
-use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, InsertTextParams};
 use chromiumoxide::layout::Point;
 use futures::StreamExt;
 use serde::Serialize;
@@ -275,10 +275,13 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
             let Some(rel) = entry["path"].as_str() else {
                 continue;
             };
-            let full = package.join(rel);
-            if !full.exists() {
+            let joined = package.join(rel);
+            if !joined.exists() {
                 return Err(format!("合规包缺少素材 {rel}，拒绝填表"));
             }
+            // CDP DOM.setFileInputFiles 收到相对路径会挂死（真机 2026-12-17 踩过），
+            // 这里统一转成绝对路径再交给浏览器。
+            let full = std::fs::canonicalize(&joined).unwrap_or(joined);
             match entry["kind"].as_str() {
                 Some("image") => images.push(full),
                 Some("video") => videos.push(full),
@@ -426,7 +429,7 @@ pub fn run_douyin_publish(
             ));
         }
 
-        // 切图文 tab → 上传图片 → 填标题/正文 → 自主声明/标签/封面，全程截图存证。
+        // 切图文 tab → 上传图片 → 填标题/正文 → 自主声明/标签，全程截图存证。
         fill_form(&page, &plan, &log_dir).await?;
         apply_post_settings(&page, &plan, &log_dir).await;
 
@@ -457,16 +460,21 @@ pub fn run_douyin_publish(
 
 /// 切图文 tab → 上传图片 → 填标题/正文，每步截图存证。不点发布。
 async fn fill_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(), String> {
+    let tf = std::time::Instant::now();
     let switched = click_first_visible_text(page, NOTE_MODE_LABELS).await;
     println!(
-        "  · {}",
+        "  · {}（click {:?}）",
         if switched {
             "已切到图文发布"
         } else {
             "图文 tab 未命中，按当前页面继续"
-        }
+        },
+        tf.elapsed()
     );
-    cdp::sleep_ms(1_000).await;
+    // 切换图文 tab 后上传 input 是异步渲染的：偶发 1s 内还没出现（真机 2026-12-17 踩过），
+    // 轮询等它真的就绪，别靠固定 sleep 抢跑。
+    let ready = wait_image_input_ready(page, 20).await;
+    println!("  · 图片上传控件就绪={ready}（{:?}）", tf.elapsed());
 
     if plan.images.is_empty() {
         return Err("抖音图文包没有图片素材，拒绝空表单投稿".to_owned());
@@ -490,9 +498,11 @@ async fn fill_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(),
         return Err("找不到标题输入框（layout-changed），未点发布".to_owned());
     }
     // 正文只填「不含话题行」的部分：话题要用联想确认成真标签，不能当纯文本贴进去。
+    // 必须逐段 InsertText + 真实回车键：整段文本连 `\n` 一起塞进去时编辑器文本框看似正常，
+    // 但手机预览会在段间渲染出字面 `*`（真机 2026-12-17 踩过）。
     let body = strip_leading_title(&plan.caption, &plan.title);
     let body_plain = strip_tag_line(&body, &plan.tags);
-    if !fill_first(page, BODY_SELECTORS, &body_plain).await {
+    if !fill_body_paragraphs(page, BODY_SELECTORS, &body_plain).await {
         return Err("找不到正文输入框（layout-changed），未点发布".to_owned());
     }
     // 逐个把 #话题 确认为真标签（只碰话题，不碰位置标签——避免暴露拍摄地）。
@@ -615,7 +625,7 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
     page.click(Point { x, y }).await.is_ok()
 }
 
-/// 填表后的发布设置：自主声明 → 选择音乐 → 关联热点 → 添加合集 → 封面。
+/// 填表后的发布设置：自主声明 → 选择音乐 → 关联热点 → 添加合集。
 /// 都是发布**质量项**不是硬门禁：任一步找不到控件就打印提示并跳过，不阻断发布、不硬点。
 /// 标签在 fill_form 里已随正文用联想确认，这里不碰位置标签（隐私红线）。
 async fn apply_post_settings(page: &Page, plan: &DouyinPlan, log_dir: &Path) {
@@ -623,7 +633,11 @@ async fn apply_post_settings(page: &Page, plan: &DouyinPlan, log_dir: &Path) {
     set_music(page, plan.music.as_deref()).await;
     set_hot_topic(page).await;
     set_collection(page).await;
-    set_cover(page).await;
+    // 合集下拉选择后弹层可能仍开着，点一下无副作用的表单标题把它收起。
+    let _ = click_exact_visible_text_in(page, "*", "基础信息").await;
+    cdp::sleep_ms(300).await;
+    // 封面不点「编辑封面」：那会导航到独立的 poster 页并卸载填好的表单，
+    // 默认封面本来就是第一张图（本包即 01 封面卡），没必要冒丢表单的风险。
     cdp::shot(page, &log_dir.join("02b_settings.png")).await;
 }
 
@@ -662,46 +676,6 @@ async fn set_self_declaration(page: &Page) {
             "已选"
         } else {
             "选中但未确认"
-        }
-    );
-}
-
-/// 封面：点「编辑封面」→ 设置封面页（第一张默认已选中）→ 点「确定」或「取消」退出。
-/// 真机 2026-12-15/16 探查：进设置封面页后第一张已带红框选中；再点缩略图反而取消选中、
-/// 让「确定」变灰并把人卡在这一页。所以这里**不点缩略图**，只确认默认选中的第一张。
-async fn set_cover(page: &Page) {
-    if !click_exact_visible_text_in(page, "*", "编辑封面").await {
-        println!("  · 封面：未找到「编辑封面」，跳过");
-        return;
-    }
-    cdp::sleep_ms(2_500).await;
-    // 第一张默认已选中，直接点确定；确定后平台要处理封面（按钮转圈），
-    // 必须轮询等真的离开「设置封面」页（真机 2026-12-16 踩过：900ms 就走、其实还在封面页）。
-    let _ = click_exact_visible_text_in(page, "button", "确定").await;
-    let mut left = false;
-    for _ in 0..20 {
-        cdp::sleep_ms(1_000).await;
-        if !body_text(page).await.contains("设置封面") {
-            left = true;
-            break;
-        }
-    }
-    if !left {
-        let _ = click_exact_visible_text_in(page, "button", "取消").await;
-        for _ in 0..10 {
-            cdp::sleep_ms(1_000).await;
-            if !body_text(page).await.contains("设置封面") {
-                left = true;
-                break;
-            }
-        }
-    }
-    println!(
-        "  · 封面：第一张图默认选中，{}",
-        if left {
-            "已确定"
-        } else {
-            "仍在设置封面页"
         }
     );
 }
@@ -932,7 +906,9 @@ async fn focus_hot_topic_input(page: &Page) -> bool {
           if (!inp) return false;
           inp.scrollIntoView({block:'center',behavior:'instant'});
           inp.focus();
-          return true;
+          // 必须确认焦点真的落到热点输入框：未落到时后续 InsertText 会打到
+          // 仍持有焦点的标题框（真机 2026-12-17 踩过：标题被写入 Web3 再被清空）。
+          return document.activeElement === inp;
         })()"#,
     )
     .await
@@ -951,7 +927,20 @@ async fn set_hot_topic(page: &Page) {
         cdp::sleep_ms(800).await;
     }
     if !focus_hot_topic_input(page).await {
-        println!("  · 热点：未找到「关联热点」输入框，跳过");
+        println!("  · 热点：未找到可聚焦的「关联热点」输入框，跳过");
+        return;
+    }
+    // 双保险：焦点不在热点输入框就绝不 InsertText，避免写进标题等其它输入框。
+    let on_hot = page
+        .evaluate(
+            r#"(() => { const e = document.activeElement; return !!(e && e.tagName === 'INPUT' && /热点/.test(e.getAttribute('placeholder')||'')); })()"#,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    if !on_hot {
+        println!("  · 热点：输入框未获得焦点，跳过（不改动其它输入框）");
         return;
     }
     let _ = page.execute(InsertTextParams::new(query.clone())).await;
@@ -960,12 +949,13 @@ async fn set_hot_topic(page: &Page) {
         println!("  · 热点：已关联「{query}」");
         return;
     }
-    // 没匹配：清空受控 input（原生 setter + input 事件），失焦收起下拉，留空。
-    let _ = page
+    // 没匹配：只清空热点输入框（原生 setter + input 事件），失焦收起下拉，留空。
+    let cleared = page
         .evaluate(
             r#"(() => {
               const e = document.activeElement;
               if (!e || e.tagName !== 'INPUT') return false;
+              if (!/热点/.test(e.getAttribute('placeholder')||'')) return false;
               const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
               set.call(e, '');
               e.dispatchEvent(new Event('input', { bubbles: true }));
@@ -973,11 +963,21 @@ async fn set_hot_topic(page: &Page) {
               return true;
             })()"#,
         )
-        .await;
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false);
     cdp::sleep_ms(400).await;
     // 点一下无副作用的表单标题「基础信息」让下拉收起。
     let _ = click_exact_visible_text_in(page, "*", "基础信息").await;
-    println!("  · 热点：热点库无「{query}」匹配，已清空留空");
+    println!(
+        "  · 热点：热点库无「{query}」匹配，{}",
+        if cleared {
+            "已清空留空"
+        } else {
+            "输入框已非热点框，未改动"
+        }
+    );
 }
 
 /// 添加合集：合集区有两个下拉（类型「合集」+ 实际合集选择，默认「不选择合集」）。
@@ -1069,6 +1069,35 @@ async fn publish_and_verify(
         && !is_publish_button(text)
     {
         return Err(format!("投稿页按钮文案 {text} 不是「发布」，拒绝点击"));
+    }
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    if !url.contains("content/post/image") {
+        return Err(format!(
+            "发布前校验失败：当前不在作品发布页（{url}），拒绝点发布"
+        ));
+    }
+    match read_title_value(page).await {
+        Some(t) if t.trim() == plan.title.trim() => {}
+        Some(t) => {
+            return Err(format!(
+                "发布前校验失败：页面标题「{t}」与计划标题「{}」不一致，拒绝点发布",
+                plan.title
+            ));
+        }
+        None => return Err("发布前校验失败：找不到可见标题输入框，拒绝点发布".to_owned()),
+    }
+    // 逐段校验正文确实在页面上：编辑器段尾带零宽空格 `\u200b`，不能跨段比对，
+    // 只取每段开头不含换行的短前缀做包含检查。
+    let expected_body =
+        strip_tag_line(&strip_leading_title(&plan.caption, &plan.title), &plan.tags);
+    let page_text = body_text(page).await;
+    for para in body_paragraphs(&expected_body) {
+        let needle: String = para.chars().take(12).collect();
+        if !page_text.contains(&needle) {
+            return Err(format!(
+                "发布前校验失败：正文段落未出现在页面（期望包含「{needle}」），拒绝点发布"
+            ));
+        }
     }
     if !click_publish(page).await {
         return Err("找不到可点的发布按钮（layout-changed），未发布；现场见截图".to_owned());
@@ -1226,11 +1255,15 @@ async fn upload_with_retry(page: &Page, images: &[PathBuf]) -> bool {
 
 /// 可见正文文本（只读）。
 async fn body_text(page: &Page) -> String {
-    page.evaluate("document.body ? (document.body.innerText||'') : ''")
-        .await
-        .ok()
-        .and_then(|v| v.into_value::<String>().ok())
-        .unwrap_or_default()
+    match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.evaluate("document.body ? (document.body.innerText||'') : ''"),
+    )
+    .await
+    {
+        Ok(Ok(v)) => v.into_value::<String>().unwrap_or_default(),
+        _ => String::new(),
+    }
 }
 
 /// 递归可见元素、按文案精确命中点击（CDP 可信事件）。用于图文 tab / 弹窗确认。
@@ -1305,30 +1338,68 @@ fn mark_image_upload_js(selectors: &[&str]) -> String {
     )
 }
 
-/// 上传图片：JS 标记图片 input → CDP DOM.setFileInputFiles（与 xhs 同构）。
-async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
-    let mark = page
-        .evaluate(mark_image_upload_js(IMAGE_INPUT_SELECTORS))
+/// 等图片上传 input 渲染就绪：反复尝试标记可见图片 input，最多 `attempts` 次（每次 500ms）。
+async fn wait_image_input_ready(page: &Page, attempts: u32) -> bool {
+    for _ in 0..attempts {
+        let marked = tokio::time::timeout(
+            Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+            page.evaluate(mark_image_upload_js(IMAGE_INPUT_SELECTORS)),
+        )
         .await
         .ok()
-        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-        .unwrap_or_default();
+        .and_then(|r| r.ok())
+        .and_then(|v| {
+            v.value()
+                .and_then(|x| x.as_str().map(|s| s.starts_with("ok:")))
+        })
+        .unwrap_or(false);
+        if marked {
+            return true;
+        }
+        cdp::sleep_ms(500).await;
+    }
+    false
+}
+
+/// 上传图片：JS 标记图片 input → CDP DOM.setFileInputFiles（与 xhs 同构）。
+async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
+    let mark = tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.evaluate(mark_image_upload_js(IMAGE_INPUT_SELECTORS)),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+    .unwrap_or_default();
     if !mark.starts_with("ok:") {
         return Err(format!(
             "发布页没有可见的图片上传 input（标记={mark}）；未填、未发布"
         ));
     }
-    let doc = page
-        .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
-        .await
-        .map_err(|e| format!("DOM.getDocument: {e}"))?;
-    let query = page
-        .execute(QuerySelectorParams::new(
+    let doc = match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(GetDocumentParams::builder().depth(0).pierce(true).build()),
+    )
+    .await
+    {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => return Err(format!("DOM.getDocument: {e}")),
+        Err(_) => return Err("DOM.getDocument 超时".to_owned()),
+    };
+    let query = match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(QuerySelectorParams::new(
             doc.result.root.node_id,
             "input[data-moonpub-upload='1']",
-        ))
-        .await
-        .map_err(|e| format!("查询图片 file input: {e}"))?;
+        )),
+    )
+    .await
+    {
+        Ok(Ok(q)) => q,
+        Ok(Err(e)) => return Err(format!("查询图片 file input: {e}")),
+        Err(_) => return Err("查询图片 file input 超时".to_owned()),
+    };
     let files: Vec<String> = files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -1350,11 +1421,9 @@ async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-/// 找到第一个可见输入框并填入文本：JS focus 命中框 → CDP InsertText 上屏。
-/// 与真机 douyin.py::fill_first 同构：多候选按序，取第一个可见的。
-async fn fill_first(page: &Page, selectors: &[&str], text: &str) -> bool {
+/// 找到第一个可见输入框并聚焦：多候选按序，取第一个可见的（隐藏的同名 input 不算）。
+async fn focus_first_visible(page: &Page, selectors: &[&str]) -> bool {
     for sel in selectors {
-        // 遍历所有匹配，只 focus 第一个可见的（隐藏的同名 input 不算）。
         let focused = page
             .evaluate(format!(
                 "(() => {{ const els=[...document.querySelectorAll({})];\
@@ -1366,20 +1435,92 @@ async fn fill_first(page: &Page, selectors: &[&str], text: &str) -> bool {
             .ok()
             .and_then(|v| v.value().and_then(|b| b.as_bool()))
             .unwrap_or(false);
-        if !focused {
-            continue;
-        }
-        cdp::sleep_ms(150).await;
-        if page
-            .execute(InsertTextParams::new(text.to_owned()))
-            .await
-            .is_ok()
-        {
-            cdp::sleep_ms(300).await;
+        if focused {
             return true;
         }
     }
     false
+}
+
+/// 找到第一个可见输入框并填入文本：JS focus 命中框 → CDP InsertText 上屏。
+/// 与真机 douyin.py::fill_first 同构：多候选按序，取第一个可见的。
+async fn fill_first(page: &Page, selectors: &[&str], text: &str) -> bool {
+    if !focus_first_visible(page, selectors).await {
+        return false;
+    }
+    cdp::sleep_ms(150).await;
+    if page
+        .execute(InsertTextParams::new(text.to_owned()))
+        .await
+        .is_ok()
+    {
+        cdp::sleep_ms(300).await;
+        return true;
+    }
+    false
+}
+
+/// 发一次真实回车键（rawKeyDown → char → keyUp）。
+/// 内容编辑器只有 trusted 的按键事件才会生成干净的段落边界；
+/// 用 insertText 一次塞 `\n` 会留字面换行/异常预览（xhs 2026-12-11、douyin 2026-12-17 均踩过）。
+fn enter_key_event(kind: &str, text: Option<&str>) -> Result<DispatchKeyEventParams, String> {
+    let raw = serde_json::json!({
+        "type": kind,
+        "key": "Enter",
+        "code": "Enter",
+        "keyIdentifier": "Enter",
+        "windowsVirtualKeyCode": 13,
+        "nativeVirtualKeyCode": 13,
+        "text": text,
+        "unmodifiedText": text,
+    });
+    serde_json::from_value(raw).map_err(|e| format!("构造回车键事件（{kind}）: {e}"))
+}
+
+async fn press_enter(page: &Page) -> Result<(), String> {
+    for (kind, text) in [("rawKeyDown", None), ("char", Some("\r")), ("keyUp", None)] {
+        let params = enter_key_event(kind, text)?;
+        page.execute(params)
+            .await
+            .map_err(|e| format!("发送回车键（{kind}）: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 正文段落切分：按行拆、丢弃空行——空行改由段间单次回车承担，
+/// 避免把标题和正文之间的空行也塞成额外空段。
+fn body_paragraphs(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// 正文逐段填写：每段 CDP InsertText，段间发真实回车键。
+async fn fill_body_paragraphs(page: &Page, selectors: &[&str], text: &str) -> bool {
+    if !focus_first_visible(page, selectors).await {
+        return false;
+    }
+    cdp::sleep_ms(150).await;
+    let paragraphs = body_paragraphs(text);
+    for (i, para) in paragraphs.iter().enumerate() {
+        if page
+            .execute(InsertTextParams::new((*para).to_owned()))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        if i + 1 < paragraphs.len() {
+            if let Err(e) = press_enter(page).await {
+                println!("  · 正文分段回车失败：{e}");
+                return false;
+            }
+            cdp::sleep_ms(150).await;
+        }
+    }
+    cdp::sleep_ms(300).await;
+    true
 }
 
 /// caption.txt 首行是标题（build_caption 写入），正文框要剥掉它，避免标题重复两遍。
@@ -1427,6 +1568,25 @@ async fn locate_publish_button(page: &Page) -> Option<serde_json::Value> {
     } else {
         serde_json::from_str(&raw).ok()
     }
+}
+
+/// 读投稿页标题输入框当前值（只读）：发布前确认标题没被其它步骤改动/清空。
+async fn read_title_value(page: &Page) -> Option<String> {
+    let sels = serde_json::to_string(TITLE_SELECTORS).unwrap_or_else(|_| "[]".to_owned());
+    let js = format!(
+        r#"(() => {{
+          const SELS = {sels};
+          for (const sel of SELS) {{
+            const e = [...document.querySelectorAll(sel)].find(x => x.getBoundingClientRect().width > 0);
+            if (e) return (e.value !== undefined ? e.value : e.textContent) || '';
+          }}
+          return null;
+        }})()"#
+    );
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
 }
 
 /// 读发布按钮文案（只读）：精确匹配「发布」/「立即发布」，不认「发布视频」等 tab。
@@ -1669,8 +1829,8 @@ mod tests {
     }
 
     #[test]
-    fn declaration_and_cover_constants_are_real_device_values() {
-        // 自主声明：平台无字面「原创」，选个人观点；封面：第一张图（靠设置页默认选中+确定）。
+    fn declaration_and_topic_constants_are_real_device_values() {
+        // 自主声明：平台无字面「原创」，选个人观点。
         assert_eq!(SELF_DECLARATION_TARGET, "内容为个人观点或见解");
         assert_eq!(
             TOPIC_SUGGESTION_SELECTOR,
@@ -1816,5 +1976,33 @@ mod tests {
         assert!(js.contains("div[contenteditable='true']"));
         assert!(js.contains("for (const sel of SELS)"), "按候选优先级逐个找");
         assert!(js.contains("collapse(false)"), "光标移到内容末尾");
+    }
+
+    #[test]
+    fn enter_key_event_payloads_deserialize_for_all_three_phases() {
+        for (kind, text) in [("rawKeyDown", None), ("char", Some("\r")), ("keyUp", None)] {
+            let params = enter_key_event(kind, text).unwrap_or_else(|e| {
+                panic!("{kind} 事件应能反序列化为 DispatchKeyEventParams: {e}")
+            });
+            let round = serde_json::to_value(&params).expect("serialize");
+            assert_eq!(round["type"], kind);
+            assert_eq!(round["key"], "Enter");
+            assert_eq!(round["windowsVirtualKeyCode"], 13);
+        }
+    }
+
+    #[test]
+    fn body_paragraphs_drops_blank_lines_between_paragraphs() {
+        let body =
+            "读不下去的书，就别读了\n\n「如果小说读起来很费力。」\n\n第一次读到毛姆这句话。\n";
+        assert_eq!(
+            body_paragraphs(body),
+            vec![
+                "读不下去的书，就别读了",
+                "「如果小说读起来很费力。」",
+                "第一次读到毛姆这句话。",
+            ]
+        );
+        assert!(body_paragraphs("\n \n").is_empty());
     }
 }

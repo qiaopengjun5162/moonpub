@@ -627,7 +627,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **本轮补齐的发布设置**（`apply_post_settings`，全部软失败并逐项打印结果，不硬选/不替内容定性）：
 
 - 自主声明：选「内容为个人观点或见解」（`SELF_DECLARATION_TARGET`），确认后等待弹窗关闭动画。
-- 封面：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
+- 封面（2026-12-17 已移除该步骤，见下条补记）：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
 - 音乐：`set_music(page, plan.music)` 的搜索词由包内 `manifest.music`（`douyin-package --music <关键词>`）按内容指定，`MOONPUB_DOUYIN_MUSIC` 可覆盖；没有搜索词或搜不到时清空输入退回默认/热门列表选第一首可见歌名 → 点匹配项 → 抽屉内「使用」；再没有才留空。
 - 关联热点：`set_hot_topic` 输入 `HOT_TOPIC_QUERY = Web3`（`MOONPUB_DOUYIN_HOT_TOPIC` 可覆盖）；真机热点库无匹配（页面显示「没有找到」）→ 清空输入框留空。
 - 添加合集：`set_collection` 操作合集区第二个下拉；本账号暂无已建合集（只有「不选择合集」）→ 保持默认不硬选；单个合集自动选，多个需 `MOONPUB_DOUYIN_COLLECTION` 指名。
@@ -641,6 +641,16 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 **补记（2026-12-16）：标题 20 字符上限改为硬闸**：用户反馈平台提示「标题内容仅支持20 个字符」。`douyin-package` 把标题按 `chars().count()` 卡 20（超限 `checks.json` `passed=false`、`title_limit_source` 改为该实测提示），`douyin-publish` 的 `plan_from_package` 在开浏览器前拒绝超长标题（兼容旧包：旧包的 `checks.passed` 可能仍为 true，靠这道闸兜住），不静默截断、不替用户改标题。
 
 **补记（2026-12-16）：音乐搜索词改为按内容显式指定或取默认/热门**：同步小红书旧笔记到抖音时，固定 `MUSIC_QUERY = 科技感纯音乐` 把《除夕灯下，一桌年夜饭》也配成科技感，用户明确「音乐应该根据内容来 或者选择热门音乐」。`douyin-package --music 关键词` 把语义选择写进 `manifest.music`（不再有全局写死词）；`douyin-publish` 读 `manifest.music`（`MOONPUB_DOUYIN_MUSIC` 可覆盖），为空或搜索无结果时清空搜索退回抽屉默认/热门列表取第一首可见歌曲，列表也空才留空；`--music 春节` 真机发布《除夕灯下，一桌年夜饭》输出「音乐：已选『春节』」，作品数 7→8（2026-12-16 11:18 审核中）。
+
+**补记（2026-12-17）：橄榄橙竖版卡真机发布 + 填表链路五处修复**：用 9 张 1080×1440 橄榄橙竖版卡重打抖音合规包并 `--execute --confirm-publish` 真发《读不下去的书，就别读了》（包 `target/douyin-ascii`，9 图上传、5 个话题成标签、自主声明「内容为个人观点或见解」、音乐「时光静好（钢琴曲）」、热点无匹配跳过、合集不选）。真机暴露并修复：
+
+- **正文逐段 + 真实回车**：一次性 `InsertText` 塞 `\n\n` 时编辑器框看似正常，手机预览每段前出现字面 `*`；改 `fill_body_paragraphs` 按行拆段、每段 `InsertText`、段间发 rawKeyDown → char(`\r`) → keyUp 三阶段回车（`enter_key_event` 纯函数 + 单测）。
+- **素材路径 `canonicalize`**：相对路径传给 `DOM.setFileInputFiles` 会挂死，`plan_from_package` 统一转绝对路径。
+- **热点框焦点守卫**：`focus_hot_topic_input` 返回 `document.activeElement === inp`；`set_hot_topic` 发 InsertText 前二次校验 activeElement 是 placeholder 含「热点」的 INPUT，否则打印并跳过；清空也只作用于热点框（此前焦点没落下时把查询词写进标题框）。
+- **去掉封面步骤、收起合集弹层**：点「编辑封面」会跳到独立 `content/publish/poster` 页并卸载已填表单，默认封面本来就是第一张图（01 封面卡），删除 `set_cover`；合集下拉选完点「基础信息」收起。
+- **发布前自检与超时**：`publish_and_verify` 点发布前校验 URL 含 `content/post/image`、可见标题等于计划标题、每段正文前 12 字都在 `body_text` 中（编辑器段尾有 `\u200b`，不能跨段比对），任一不符直接拒绝；切图文 tab 后用 `wait_image_input_ready` 轮询取代固定 sleep；`cdp::shot` 与 CDP 调用加 15s 超时。
+
+证据：`target/douyin-ascii/publish-log/03_after_publish_click.png` 显示绿色 toast「发布成功 分享给朋友」且 URL 变为 `content/manage?enter_from=publish`；`02_after_body.png` 手机预览段间无字面 `*`；`05_verify_content.png` 内容管理页当时「加载失败」→ `verify_published` 判 `unverified`，统一台账 douyin 记 `package_ready`（未虚报 `Published`，作品公开状态需在创作者中心人工确认）。完整根因与防复发见 `docs/ENGINEERING_LESSONS_ZH.md` 同日条目。
 
 ### 补记（2026-12-16）：统一发布台账——「哪个平台发了没有」收进一个文件
 
