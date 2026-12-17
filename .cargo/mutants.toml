@@ -55,8 +55,6 @@ exclude_globs = ["src/property_tests.rs"]
 # 守住（登记在 invariants.toml id=80）。审计本身依旧不进 `just check`：它要装
 # cargo-mutants 并按「条目数 + 1」轮生成清单，本地快速验收档养不起。
 exclude_re = [
-  # i3 负向对照：故意加一条谁都没匹配上的坐标，用来证明 CI 那一步真会挡合并（下一笔删除）
-  "src/zz_i3_negative_probe\\.rs",
   # mask_html_comment 只把注释内容换成等长空格，而空格数量不参与任何匹配：
   # scan_line 按 `line[from..].find(word)` 找词，is_exempt 只看词后的下一个字符，
   # scan_numeric 按数字所在位置起扫，三者都不受中间隔了几个空格影响。
