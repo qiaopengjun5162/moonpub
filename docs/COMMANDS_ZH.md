@@ -396,10 +396,10 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       在指定平台把文章标记为已发布（默认 wechat，同时移动文章包到 Articles/published）并写入统一发布台账
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
                                       全平台统一发布：跳过已发布 / 待人工核实的 平台，其余只出计划或 --execute 真发；--explain 只打印计划不执行（--json 输出 publish-plan/v1）；--json 输出 publish-all/v1
-moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
-                                      一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成四个平台包并写 manifest；--json 输出 package-all/v1
+moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
+                                      一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成五个平台包并写 manifest；--json 输出 package-all/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
 moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值
@@ -506,21 +506,33 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
   `PackageReady` 平台用 `moonpub mark-published <article.md> --platform <id> --url <url>` 收口。
   抖音与快手默认只填表停在发布前，加 `--douyin-confirm-publish` / `--kuaishou-confirm-publish`
   （需配合 `--execute`）才由 `publish-all` 替平台点发布（仍走各平台自己的回执闸 ）。
+  B 站接受 `--bili-package <目录>`（`package-all` 的 `bili/` 离线包）、`--bili-video <文件>`
+  或 `--bili-image <文件>... --bili-text <正文>`；同时给出时按 video > package > image/text 取第一个。
+  带 `--bili-package` 时，`--execute` 读取包内 `text.txt` 与 `assets/` 并调用
+  `bili images --text ... --image ... --execute`，回执只记 `PackageReady`，等待
+  `moonpub mark-published <article.md> --platform bili --url <链接>` 收口。
   `--json` 输出 `publish-all/v1`。`--explain` 只输出逐平台计划（动作 + 稳定规则码 + 人读原因）
   并直接退出，即使同时带 `--execute` 也不执行也不碰平台（`--json` 输出 `publish-plan/v1`）；
   普通运行消费同一份计划，解释与实际执行不会分叉。
-- `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成四个离线包
-  （`xhs` / `douyin` / `kuaishou` / `channels-image-post`），写 `<目录>/manifest.json`
+- `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成五个离线包
+  （`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`），写 `<目录>/manifest.json`
   （`package-all/v1`），并给出下一步 `moonpub publish-all ...` 预演命令；不登录、不上传、
   不发布（`publish_action` 仍是 `none` / `manual`）。显式参数优先于发布文案
   （`--title` > 推荐标题，`--douyin-title` > `--title`，`--tags` > 话题标签，
   `--copy-file` > 正文），每个值的来源记在 `inputs.*.source`，缺失的输入不代写。
   各平台自己的门禁原样执行、不自动豁免（`--allow-terms` 只转发给小红书和视频号）；
-  `--max-images`（1..=30，默认 18）按各平台上限钳制。某平台构建报错时仍写出 manifest
+  `--max-images`（1..=30，默认 18）按各平台上限钳制（小红书 / 快手 18、抖音 30、B 站 9）；
+  `--ai` 转发给抖音、快手与 B 站。某平台构建报错时仍写出 manifest
   再以 `BuildFailed` 退出；包已生成但 `overall_passed` 为 false 时命令成功退出，并在
-  `not_passed_platforms` 列出。`next_step` 带所有已生成且通过的包（小红书 / 抖音 / 快手 / 视频号）；
+  `not_passed_platforms` 列出。`next_step` 带所有已生成且通过的包（小红书 / 抖音 / 快手 / 视频号 / B 站）；
   快手在 `--execute` 时经 `kuaishou-publish` 填表，默认停在人工点发布前（加 `--kuaishou-confirm-publish` 才点发布），之后用
   `moonpub mark-published <article.md> --platform kuaishou --url <url>` 记台账。
+  B 站包走 `--bili-package`：只收 jpg/jpeg/png/gif（1..=9 张），禁词命中或正文超过 2000 字
+  会让 `checks.json` 的 `passed` 为 false，日期与 AI 声明只标记人工核实；发布文案缺失时
+  正文用占位符（`text_is_placeholder`），`publish_action` 保持 `none`；
+  用 `moonpub publish-all <article.md> --platforms bili --bili-package <pkg>/bili --execute`
+  发出的是 B 站图文动态，回执只到 `PackageReady`，核实后用
+  `moonpub mark-published <article.md> --platform bili --url <链接>` 记台账。
   `--json` 输出 `package-all/v1`。
 
 youtube 子命令签名：

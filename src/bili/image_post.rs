@@ -214,6 +214,12 @@ fn inspect_image(path: &Path) -> Result<ImageInfo, AppError> {
     })
 }
 
+/// 离线包校验入口：与 `bili images` 上传前用同一套判据（扩展名、魔数、结构可读），
+/// 让 `package-all` 的 B 站包不会放过一张真发时会被拒绝的图。
+pub(crate) fn validate_for_package(path: &Path) -> Result<(), AppError> {
+    inspect_image(path).map(|_| ())
+}
+
 /// 预演输出。纯函数：不读网络、不读文件之外的东西、不发任何请求。
 pub(crate) fn render_plan(plan: &PostImagesPlan) -> String {
     let mut out = format!("risk: {}\n", Risk::Mutating.label());

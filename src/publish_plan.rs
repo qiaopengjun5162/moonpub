@@ -151,6 +151,9 @@ fn bili_missing(args: &PublishAllArgs) -> Option<String> {
     if args.bili_video.is_some() {
         return None;
     }
+    if args.bili_package.is_some() {
+        return None;
+    }
     if !args.bili_images.is_empty() {
         return args
             .bili_text
@@ -158,7 +161,7 @@ fn bili_missing(args: &PublishAllArgs) -> Option<String> {
             .then(|| "缺少 --bili-text（B 站图文动态必填正文）".to_owned());
     }
     Some(
-        "缺少 --bili-video <file>（投稿视频）或 --bili-image <file>... --bili-text <正文>（图文动态）"
+        "缺少 --bili-video <file>（投稿视频）、--bili-package <dir>（图文离线包）或 --bili-image <file>... --bili-text <正文>（图文动态）"
             .to_owned(),
     )
 }
@@ -207,6 +210,9 @@ fn package_ready_input(package: Option<&Path>, flag: &str) -> String {
 fn bili_ready_reason(args: &PublishAllArgs) -> String {
     if let Some(video) = &args.bili_video {
         return format!("已提供 --bili-video {}", video.display());
+    }
+    if let Some(package) = args.bili_package.as_deref() {
+        return package_ready_input(Some(package), "--bili-package");
     }
     format!(
         "已提供 --bili-image ×{} 与 --bili-text",
@@ -263,6 +269,7 @@ mod tests {
             douyin_confirm_publish: false,
             kuaishou_package: None,
             kuaishou_confirm_publish: false,
+            bili_package: None,
             bili_video: None,
             bili_images: Vec::new(),
             bili_text: None,
@@ -425,6 +432,22 @@ mod tests {
         let plan = plan_for(&ledger, false, &args);
         let bili = entry(&plan, Platform::Bili);
         assert_eq!(bili.action, PlanAction::Execute);
+        assert!(bili.reason.contains("clip.mp4"), "{}", bili.reason);
+
+        // 离线包是第三条输入：有包就不需要单张图与正文；视频仍优先于包。
+        args.bili_video = None;
+        args.bili_package = Some(PathBuf::from("bili-pkg"));
+        let plan = plan_for(&ledger, false, &args);
+        let bili = entry(&plan, Platform::Bili);
+        assert_eq!(bili.action, PlanAction::Execute);
+        assert!(
+            bili.reason.contains("--bili-package bili-pkg"),
+            "{}",
+            bili.reason
+        );
+        args.bili_video = Some(PathBuf::from("clip.mp4"));
+        let plan = plan_for(&ledger, false, &args);
+        let bili = entry(&plan, Platform::Bili);
         assert!(bili.reason.contains("clip.mp4"), "{}", bili.reason);
     }
 

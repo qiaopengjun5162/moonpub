@@ -148,7 +148,7 @@ impl Platform {
                 "moonpub publish-all <article.md> --channels-package <dir> --execute（或 channels-publish <dir> --execute）"
             }
             Self::Bili => {
-                "moonpub publish-all <article.md> --bili-video <file> --bili-title <标题> --execute，再核实后 mark-published --platform bili"
+                "moonpub publish-all <article.md> --bili-package <dir>（或 --bili-video <file> / --bili-image ... --bili-text ...）--execute，回执只记 PackageReady，核实后 mark-published --platform bili"
             }
             Self::Youtube => {
                 "moonpub publish-all <article.md> --youtube-video <file> --youtube-privacy public --execute"

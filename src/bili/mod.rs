@@ -35,6 +35,7 @@ pub(crate) use cli::{BiliCommand, parse_bili_command, run_bili};
 /// 不在别处抄第二份；名字带上 `DYNAMIC_` 是为了和视频投稿的 80 字标题上限区分开。
 pub(crate) use image_post::{
     MAX_IMAGES as DYNAMIC_MAX_IMAGES, TEXT_MAX_CHARS as DYNAMIC_TEXT_MAX_CHARS,
+    validate_for_package,
 };
 
 /// 单个能力的风险级别。

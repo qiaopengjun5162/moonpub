@@ -1,6 +1,6 @@
 //! `package-all`：一份素材（文章 + `cards --png` 卡片目录 + 可选发布文案）离线生成
-//! 四个平台的合规包（小红书 / 抖音 / 快手 / 视频号图文），写一份汇总 manifest 并给
-//! 出下一步 `publish-all` 预演命令。
+//! 五个平台的合规包（小红书 / 抖音 / 快手 / 视频号图文 / B 站图文动态），写一份汇总
+//! manifest 并给出下一步 `publish-all` 预演命令。
 //!
 //! 边界（与各单平台打包器一致）：
 //! - 零网络：不登录、不上传、不发布，各平台 `publish_action` 仍是 `none` / `manual`；
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::article::{article_slug, resolve_article_path};
+use crate::bili_package::{self, BiliPackageOptions};
 use crate::channels_image_post::{self, ChannelsImagePostOptions};
 use crate::douyin_package::{self, DouyinPackageOptions};
 use crate::error::AppError;
@@ -24,17 +25,24 @@ use crate::xhs_package::{self, XhsPackageOptions};
 
 const STEP: &str = "package-all";
 
-/// `package-all` 能出离线包的四类平台。公众号文章 / B 站 / YouTube 没有这里的离线包。
+/// `package-all` 能出离线包的五类平台。公众号文章 / YouTube 没有这里的离线包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackagePlatform {
     Xhs,
     Douyin,
     Kuaishou,
     Channels,
+    Bili,
 }
 
 impl PackagePlatform {
-    pub const ALL: [Self; 4] = [Self::Xhs, Self::Douyin, Self::Kuaishou, Self::Channels];
+    pub const ALL: [Self; 5] = [
+        Self::Xhs,
+        Self::Douyin,
+        Self::Kuaishou,
+        Self::Channels,
+        Self::Bili,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -42,6 +50,7 @@ impl PackagePlatform {
             Self::Douyin => "douyin",
             Self::Kuaishou => "kuaishou",
             Self::Channels => "channels",
+            Self::Bili => "bili",
         }
     }
 
@@ -51,6 +60,7 @@ impl PackagePlatform {
             Self::Douyin => "抖音",
             Self::Kuaishou => "快手",
             Self::Channels => "视频号",
+            Self::Bili => "B 站",
         }
     }
 
@@ -61,6 +71,7 @@ impl PackagePlatform {
             Self::Douyin => "douyin",
             Self::Kuaishou => "kuaishou",
             Self::Channels => "channels-image-post",
+            Self::Bili => "bili",
         }
     }
 
@@ -71,6 +82,7 @@ impl PackagePlatform {
             Self::Douyin => "douyin",
             Self::Kuaishou => "kuaishou",
             Self::Channels => "wechat-channels",
+            Self::Bili => "bili",
         }
     }
 
@@ -81,6 +93,7 @@ impl PackagePlatform {
             Self::Douyin => "--douyin-package",
             Self::Kuaishou => "--kuaishou-package",
             Self::Channels => "--channels-package",
+            Self::Bili => "--bili-package",
         }
     }
 
@@ -94,6 +107,7 @@ impl PackagePlatform {
             | "wechat_channels"
             | "channels-image-post"
             | "视频号" => Some(Self::Channels),
+            "bili" | "bilibili" | "哔哩哔哩" | "b站" | "b 站" => Some(Self::Bili),
             _ => None,
         }
     }
@@ -107,7 +121,7 @@ impl PackagePlatform {
         {
             let Some(platform) = Self::parse(part) else {
                 return Err(format!(
-                    "未知平台 `{part}`（可选：xhs / douyin / kuaishou / channels；wechat / bili / youtube 没有离线包）"
+                    "未知平台 `{part}`（可选：xhs / douyin / kuaishou / channels / bili；wechat / youtube 没有离线包）"
                 ));
             };
             if !out.contains(&platform) {
@@ -134,7 +148,7 @@ pub struct PackageAllArgs {
     pub douyin_title: Option<String>,
     pub copy_file: Option<PathBuf>,
     pub tags: Option<String>,
-    /// 空 = 全部四个平台。
+    /// 空 = 全部五个平台。
     pub platforms: Vec<PackagePlatform>,
     pub allow_terms: Option<String>,
     pub ai_generated: bool,
@@ -297,7 +311,7 @@ fn derive_values(args: &PackageAllArgs, copy: &PublishCopy) -> DerivedValues {
     }
 }
 
-/// 四个平台共享的、已解析并落地的输入。
+/// 五个平台共享的、已解析并落地的输入。
 struct SharedInputs {
     article: PathBuf,
     article_name: String,
@@ -586,6 +600,14 @@ fn build_one(
                 allow_terms: shared.allow_terms.clone(),
             })
         }
+        PackagePlatform::Bili => bili_package::build_package(&BiliPackageOptions {
+            src: shared.cards.clone(),
+            out: out.to_path_buf(),
+            text_file: copy_arg,
+            tags: shared.tags.clone(),
+            max_images: shared.max_images.min(bili_package::MAX_IMAGES),
+            ai_generated: shared.ai_generated,
+        }),
     }
 }
 
@@ -631,6 +653,16 @@ fn platform_failure_hint(
                 "标题 {} 字超过 {} 字上限",
                 title_chars.unwrap_or(0),
                 douyin_package::TITLE_PLATFORM_LIMIT
+            ));
+        }
+        let text_chars = value.get("text_chars").and_then(Value::as_u64);
+        if platform == PackagePlatform::Bili
+            && text_chars.is_some_and(|n| n > bili_package::TEXT_MAX_CHARS as u64)
+        {
+            parts.push(format!(
+                "正文 {} 字超过 {} 字上限",
+                text_chars.unwrap_or(0),
+                bili_package::TEXT_MAX_CHARS
             ));
         }
         return if parts.is_empty() {
@@ -718,9 +750,10 @@ fn quote_arg(raw: &str) -> String {
     }
 }
 
-/// 只把 built 且通过的四个平台包交给 `publish-all` 预演：
+/// 只把 built 且通过的五个平台包交给 `publish-all` 预演：
 /// 快手在 `--execute` 时会经 `kuaishou-publish` 填表，默认停在发布前（加
-/// `--kuaishou-confirm-publish` 才在同一条命令里点发布）。
+/// `--kuaishou-confirm-publish` 才在同一条命令里点发布）；B 站包在 `--execute`
+/// 时经 `bili images` 直发图文动态。
 fn next_step_command(shared: &SharedInputs, outcomes: &[PlatformOutcome]) -> Option<String> {
     let mut ids: Vec<&'static str> = Vec::new();
     let mut package_args: Vec<String> = Vec::new();
@@ -861,6 +894,15 @@ fn render_text(
         let article = quote_arg(&shared.article.display().to_string());
         lines.push(format!(
             "快手默认停在发布前：`publish-all --execute` 会填表停在发布前（加 `--kuaishou-confirm-publish` 才点发布），发布后用 `moonpub mark-published {article} --platform kuaishou --url <url>` 记台账。"
+        ));
+    }
+    let bili_built = outcomes
+        .iter()
+        .any(|outcome| outcome.platform == PackagePlatform::Bili && outcome.status == "built");
+    if bili_built {
+        let article = quote_arg(&shared.article.display().to_string());
+        lines.push(format!(
+            "B 站图文包由 `publish-all --execute` 经 `bili images` 直发动态，回执只记「待核实」，发布后请到 B 站核对链接再用 `moonpub mark-published {article} --platform bili --url <url>` 收口。"
         ));
     }
     lines.push("本命令只出离线包，不登录、不上传、不发布；各平台人工终审仍由你完成。".to_owned());
@@ -1029,9 +1071,17 @@ mod tests {
             .unwrap(),
             vec![PackagePlatform::Channels]
         );
+        assert_eq!(
+            PackagePlatform::parse_list("bili, bilibili, 哔哩哔哩, b站, b 站").unwrap(),
+            vec![PackagePlatform::Bili]
+        );
         let err = PackagePlatform::parse_list("wechat").unwrap_err();
         assert!(err.contains("未知平台 `wechat`"), "{err}");
-        assert!(err.contains("wechat / bili / youtube"), "{err}");
+        assert!(
+            err.contains("xhs / douyin / kuaishou / channels / bili"),
+            "{err}"
+        );
+        assert!(err.contains("wechat / youtube"), "{err}");
         let err = PackagePlatform::parse_list(" , ").unwrap_err();
         assert!(err.contains("需要至少一个平台"), "{err}");
     }
@@ -1081,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn run_package_all_builds_all_four_packages_and_manifest() {
+    fn run_package_all_builds_all_five_packages_and_manifest() {
         let (root, args) = workspace("package-all-happy");
         let text = run_package_all(&root, &args, false).unwrap();
         for needle in [
@@ -1089,10 +1139,12 @@ mod tests {
             "[通过] 抖音",
             "[通过] 快手",
             "[通过] 视频号",
+            "[通过] B 站",
             "不登录、不上传、不发布",
             "整体通过：true",
             "moonpub publish-all",
             "mark-published",
+            "--bili-package",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
@@ -1116,7 +1168,7 @@ mod tests {
         );
         assert_eq!(
             manifest["inputs"]["platforms"],
-            json!(["xhs", "douyin", "kuaishou", "channels"])
+            json!(["xhs", "douyin", "kuaishou", "channels", "bili"])
         );
         assert_eq!(manifest["failed_platforms"], json!([]));
         assert_eq!(manifest["not_passed_platforms"], json!([]));
@@ -1125,6 +1177,7 @@ mod tests {
             ("douyin", "douyin"),
             ("kuaishou", "kuaishou"),
             ("channels", "channels-image-post"),
+            ("bili", "bili"),
         ] {
             let entry = &manifest["platforms"][id];
             assert_eq!(entry["status"], "built", "{id}");
@@ -1136,7 +1189,7 @@ mod tests {
         let next = manifest["next_step"].as_str().unwrap();
         assert!(next.starts_with("moonpub publish-all "), "{next}");
         assert!(
-            next.contains("--platforms xhs,douyin,kuaishou,wechat-channels"),
+            next.contains("--platforms xhs,douyin,kuaishou,wechat-channels,bili"),
             "{next}"
         );
         for flag in [
@@ -1144,6 +1197,7 @@ mod tests {
             "--douyin-package",
             "--kuaishou-package",
             "--channels-package",
+            "--bili-package",
         ] {
             assert!(next.contains(flag), "missing {flag} in {next}");
         }
@@ -1163,6 +1217,17 @@ mod tests {
         assert_eq!(
             read_json(&out.join("channels-image-post/compliance.json"))["publish_action"],
             "manual"
+        );
+        assert_eq!(
+            read_json(&out.join("bili/manifest.json"))["publish_action"],
+            "none"
+        );
+        let bili_text = fs::read_to_string(out.join("bili/text.txt")).unwrap();
+        assert!(bili_text.contains("#工具# #效率#"), "{bili_text}");
+        assert!(
+            fs::read_to_string(out.join("bili/README.md"))
+                .unwrap()
+                .contains("--bili-package")
         );
         assert_eq!(
             fs::read_to_string(out.join("channels-image-post/title.txt"))
@@ -1218,16 +1283,17 @@ mod tests {
                 .contains("公众号")
         );
         assert!(manifest["platforms"]["xhs"]["overall_passed"].is_null());
-        for id in ["douyin", "kuaishou", "channels"] {
+        for id in ["douyin", "kuaishou", "channels", "bili"] {
             assert_eq!(manifest["platforms"][id]["status"], "built", "{id}");
             assert_eq!(manifest["platforms"][id]["overall_passed"], true, "{id}");
         }
         let next = manifest["next_step"].as_str().unwrap();
         assert!(
-            next.contains("--platforms douyin,kuaishou,wechat-channels"),
+            next.contains("--platforms douyin,kuaishou,wechat-channels,bili"),
             "{next}"
         );
         assert!(next.contains("--kuaishou-package"), "{next}");
+        assert!(next.contains("--bili-package"), "{next}");
         assert!(!next.contains("--xhs-package"), "{next}");
 
         let out_two = root.join("pkg-allowed");
@@ -1286,6 +1352,11 @@ mod tests {
         );
         let xhs_compliance = read_json(&out.join("xhs/compliance.json"));
         assert_eq!(xhs_compliance["topic_tags"], json!(["工具", "效率"]));
+        let bili_checks = read_json(&out.join("bili/checks.json"));
+        assert_eq!(bili_checks["ai_declaration_required"], true);
+        let bili_text = fs::read_to_string(out.join("bili/text.txt")).unwrap();
+        assert!(bili_text.contains("自定义正文，不含日期。"));
+        assert!(bili_text.contains("#工具# #效率#"), "{bili_text}");
     }
 
     #[test]
@@ -1325,6 +1396,9 @@ mod tests {
         assert_eq!(xhs_compliance["source_kind"], "cards");
         assert_eq!(xhs_compliance["notes"][0]["title"], "三个工具");
         assert!(!out.join("channels-image-post/title.txt").exists());
+        let bili_checks = read_json(&out.join("bili/checks.json"));
+        assert_eq!(bili_checks["passed"], true);
+        assert_eq!(bili_checks["text_is_placeholder"], true);
     }
 
     #[test]
@@ -1334,12 +1408,13 @@ mod tests {
         let text = run_package_all(&root, &args, false).unwrap();
         assert!(text.contains("[跳过] 抖音（未选择）"), "{text}");
         assert!(text.contains("[跳过] 快手（未选择）"), "{text}");
+        assert!(text.contains("[跳过] B 站（未选择）"), "{text}");
         assert!(text.contains("[通过] 视频号"), "{text}");
         assert!(!text.contains("mark-published"), "{text}");
         let out = root.join("pkg");
         let manifest = read_json(&out.join("manifest.json"));
         assert_eq!(manifest["inputs"]["platforms"], json!(["xhs", "channels"]));
-        for id in ["douyin", "kuaishou"] {
+        for id in ["douyin", "kuaishou", "bili"] {
             assert_eq!(manifest["platforms"][id]["status"], "skipped", "{id}");
             assert!(
                 manifest["platforms"][id]["overall_passed"].is_null(),
@@ -1349,11 +1424,13 @@ mod tests {
         }
         assert!(!out.join("douyin").exists());
         assert!(!out.join("kuaishou").exists());
+        assert!(!out.join("bili").exists());
         let next = manifest["next_step"].as_str().unwrap();
         assert!(next.contains("--platforms xhs,wechat-channels"), "{next}");
         assert!(next.contains("--xhs-package"), "{next}");
         assert!(next.contains("--channels-package"), "{next}");
         assert!(!next.contains("--douyin-package"), "{next}");
+        assert!(!next.contains("--bili-package"), "{next}");
     }
 
     #[test]
@@ -1370,6 +1447,9 @@ mod tests {
         assert_eq!(compliance["max_images_per_note"], 18);
         let douyin_manifest = read_json(&out.join("douyin/manifest.json"));
         assert_eq!(douyin_manifest["schema"], "douyin-package/v1");
+        assert_eq!(manifest["platforms"]["bili"]["status"], "built");
+        let bili_checks = read_json(&out.join("bili/checks.json"));
+        assert_eq!(bili_checks["image_count_limit"], 9);
     }
 
     #[test]
@@ -1401,7 +1481,7 @@ mod tests {
                 .unwrap()
                 .contains("话题最多 5 个")
         );
-        for id in ["xhs", "kuaishou", "channels"] {
+        for id in ["xhs", "kuaishou", "channels", "bili"] {
             assert_eq!(manifest["platforms"][id]["status"], "built", "{id}");
         }
         let next = manifest["next_step"].as_str().unwrap();
@@ -1430,10 +1510,11 @@ mod tests {
         );
         let next = manifest["next_step"].as_str().unwrap();
         assert!(
-            next.contains("--platforms xhs,kuaishou,wechat-channels"),
+            next.contains("--platforms xhs,kuaishou,wechat-channels,bili"),
             "{next}"
         );
         assert!(next.contains("--kuaishou-package"), "{next}");
+        assert!(next.contains("--bili-package"), "{next}");
         assert!(!next.contains("--douyin-package"), "{next}");
     }
 
@@ -1448,6 +1529,7 @@ mod tests {
         assert!(text.contains("[未通过] 抖音"), "{text}");
         assert!(text.contains("[未通过] 快手"), "{text}");
         assert!(text.contains("[未通过] 视频号"), "{text}");
+        assert!(text.contains("[未通过] B 站"), "{text}");
         assert!(
             text.contains("没有可直接交给 publish-all 的通过包"),
             "{text}"
@@ -1457,10 +1539,10 @@ mod tests {
         assert_eq!(manifest["failed_platforms"], json!([]));
         assert_eq!(
             manifest["not_passed_platforms"],
-            json!(["xhs", "douyin", "kuaishou", "channels"])
+            json!(["xhs", "douyin", "kuaishou", "channels", "bili"])
         );
         assert!(manifest["next_step"].is_null());
-        for id in ["xhs", "douyin", "kuaishou", "channels"] {
+        for id in ["xhs", "douyin", "kuaishou", "channels", "bili"] {
             assert_eq!(manifest["platforms"][id]["status"], "built", "{id}");
             assert_eq!(manifest["platforms"][id]["overall_passed"], false, "{id}");
             assert!(
@@ -1474,6 +1556,10 @@ mod tests {
         );
         assert_eq!(
             manifest["platforms"]["kuaishou"]["failure_hint"],
+            "禁词命中 www."
+        );
+        assert_eq!(
+            manifest["platforms"]["bili"]["failure_hint"],
             "禁词命中 www."
         );
     }
@@ -1522,6 +1608,21 @@ mod tests {
         assert_eq!(
             platform_failure_hint(PackagePlatform::Xhs, &explicit, Some(false)).as_deref(),
             Some("自带的提示")
+        );
+        let long_text = json!({"forbidden_hits": [], "text_chars": 2001});
+        assert_eq!(
+            platform_failure_hint(PackagePlatform::Bili, &long_text, Some(false)).as_deref(),
+            Some("正文 2001 字超过 2000 字上限")
+        );
+        let exact_text = json!({"forbidden_hits": [], "text_chars": 2000});
+        assert_eq!(
+            platform_failure_hint(PackagePlatform::Bili, &exact_text, Some(false)).as_deref(),
+            Some("未通过，详见该平台包内 checks.json / compliance.json")
+        );
+        let bili_both = json!({"forbidden_hits": ["扫码"], "text_chars": 2001});
+        assert_eq!(
+            platform_failure_hint(PackagePlatform::Bili, &bili_both, Some(false)).as_deref(),
+            Some("禁词命中 扫码；正文 2001 字超过 2000 字上限")
         );
     }
 
