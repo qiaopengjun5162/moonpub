@@ -29,8 +29,8 @@
 #   ./scripts/mutants.sh --selftest          # 只验证判读逻辑本身会红（不跑 cargo-mutants）
 #   ./scripts/mutants.sh --audit-exclusions  # 只审计 .cargo/mutants.toml 的 exclude_re 还有没有命中
 #
-# 真实跑之前会自动先做一次 --audit-exclusions（37 轮 `--list`，不编译）：一条 exclude_re 谁都没匹配上时
-# cargo-mutants 一个字都不说，那 8 个本该被排掉的变异体只是静默回到「待跑」，要等小时级
+# 真实跑之前会自动先做一次 --audit-exclusions（「条目数 + 1」轮 `--list`，不编译）：一条 exclude_re 谁都没匹配上时
+# cargo-mutants 一个字都不说，那批本该被排掉的变异体只是静默回到「待跑」，要等小时级
 # 跑完才看得见。理由与实测经过见 docs/TEST_COVERAGE_ZH.md「钉死坐标在这份表里已经漂过五次」。
 #
 # 退出码：0 全被抓住 / 1 有存活（要看），或排除表里有死条目 / 2 用法错 / 3 工具版本不符 /

@@ -96,7 +96,7 @@ why = "xhs-evidence.sh --selftest 用临时合规包证明证据缺陷全被拒�
 coverage = "selftest"
 name = "mutants-selftest"
 script = "scripts/mutants.sh"
-why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。同一入口还喂 audit_verdict_from 与 exclude_re 解析器：零命中未声明、标了在途却开始命中、命中数非数字、counts 整表为空、行残缺、只认一种引号会少算条目，各自变红；全命中与合法在途不许误报。场景数与预期退出码由脚本自己打印，不在这写死"
+why = "mutants.sh --selftest 合成 mutants.out 残留喂给同一个 verdict_from：结论数<计划数、outcomes.json 缺失、四个 .txt 全空、计划清单缺失或为空数组须退回 --list、工具非 0 却无存活无超时，这些坏形态各自变红；完整跑、真有存活、真有超时三种好形态不许误报。同一入口还喂 audit_verdict_from 与 exclude_re 解析器：零命中未声明、标了在途却开始命中、命中数非数字、counts 整表为空、行残缺、只认一种引号会少算条目，各自变红；全命中与合法在途不许误报。场景数与预期退出码由脚本自己打印，不在这写死。同一个脚本在 CI 还有第二个调用点（`build.yml` 的 `./scripts/mutants.sh --install --audit-exclusions`，真量 `.cargo/mutants.toml`），它不在 `just check` 链里所以不归本表管，也不靠本表守：那条调用点由 `tests/gates_selftest_contract.rs::the_exclusion_audit_is_wired_into_ci` 在 nextest 侧对账（invariants.toml id=80）"
 
 # 它守的是 docs/RELEASE_CHECKLIST.md 里「下载资产跑一次真实 smoke，不要只信 CI success」
 # 这条只有人工 runbook 的约定。两个调用点各自证明不同的东西：build.yml 跑的是 shim

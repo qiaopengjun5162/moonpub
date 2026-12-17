@@ -92,6 +92,15 @@ jobs:
       - name: Mutation verdict selftest
         run: ./scripts/mutants.sh --selftest
 
+      # 排除表零命中审计。一条 exclude_re 谁都没匹配上时 cargo-mutants 一个字都不说：
+      # 钉死的坐标漂移后，那批变异体只是静默回到「待跑」，等小时级的轮跑完才看得见。
+      # 2026-12-17 的 #471 第一次被它拦下，靠的是有人恰好要跑变异轮——「有审计工具」
+      # 不等于「工具被人碰到了」。现在每个 PR 都跑：不编译、不跑测试，成本是装一次脚本
+      # 自己钉住的那个 cargo-mutants 版本（已装则跳过）加「条目数 + 1」轮 --list。
+      # 挂进步骤而不是新开 job：新 job 不在分支保护的必过清单里，红了自己不挡合并。
+      - name: Mutation exclusion registry audited
+        run: ./scripts/mutants.sh --install --audit-exclusions
+
       # 已发布 release 资产对账器的自测：只用合成资产目录证明「少资产 / 校验和不符 /
       # 名字带错 tag」会红，不联网。跑的是 shim 而不是直接调二进制：`scripts/release-smoke.sh`
       # 那行 `exec cargo run` 本身也得有人验，而它真正的对账调用点只在
