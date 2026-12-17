@@ -1,6 +1,9 @@
 ---
 name: moonpub-pr-merge
+display_name: PR 冲突收口助手
 description: Resolve merge conflicts and deliver a moonpub PR from an isolated worktree without tripping the ratchets or racing concurrent sessions. Use when the user says "解决冲突" with a PR link, asks to rebase/merge origin/main into a feature branch, or when a PR shows CONFLICTING. Encodes the reusable disciplines absorbed from LayerFS's develop-in-layerfs skill (freshness, one-writer-per-branch, guard every write, never force) plus moonpub's local gate list and the four ratchet numbers that must be re-measured on the merge tree.
+description_zh: 在隔离 worktree 中把 origin/main 合进 moonpub PR 分支、解冲突、在合并树上实测四类账面并跑全部门禁，推送前复核远端 head 不被并发覆盖；用户明确要求时按 Conventional Commits 提交、等 CI 全绿 squash 合并并清理 worktree。
+version: 1.0.0
 agent_created: true
 ---
 
@@ -10,7 +13,7 @@ agent_created: true
 
 ## 为什么需要这份 skill
 
-`just check` 不含 `check-clean.sh`，但 CI 的 `test` job 含。#401 和 #408 两次本地全绿、CI 打回，都是漏了这一项。本 skill 的门禁清单由 `scripts/merge-gates.sh` 固化，不要凭记忆挑着跑。
+`just check` 现已通过 `clean` 依赖跑 `check-clean.sh`（含 `--selftest`），CI 的 `test` job 同样跑；#401 和 #408 两次本地全绿、CI 打回，就是当年漏了这一项。本 skill 的门禁清单仍由 `scripts/merge-gates.sh` 固化，不要凭记忆挑着跑。
 
 ## 吸收自 LayerFS 的纪律（只取可迁移的通用部分）
 
@@ -19,7 +22,7 @@ agent_created: true
 | LayerFS 纪律 | moonpub 落点 |
 | --- | --- |
 | One writer per Branch，工作只通过 merge 汇合 | 每个 PR 一个隔离 worktree，主工作区那批 WIP 一律不碰 |
-| 挂载/沙箱是一次性的，未提交的工作会随它消失 | 隔离 worktree 里的编辑尽快提交；会话中断后worktree 被清理就全丢 |
+| 挂载/沙箱是一次性的，未提交的工作会随它消失 | 隔离 worktree 里的编辑尽快提交；会话中断后 worktree 被清理就全丢 |
 | 复用构建产物前先做 freshness；变更后 touch 再构建 | 合并后所有门禁**在合并树上重跑**，不沿用合并前的测试结果；evidence 同理（见下） |
 | 每次 write 都要 guard，write 后要确认落地 | 每次 `git push` 前后都 `gh pr view <n> --json headRefOid` 复核远端 head 未变 |
 | Exit 3 = 结果未知，先读状态再重试 | 门禁失败先读完整输出判断根因，不要盲目重试或 `--bless` 换绿 |
@@ -31,7 +34,7 @@ agent_created: true
 ### 两条对 Rust 特别有价值的细节（来自 `examples/rust-layerfs.md`）
 
 - **freshness（新鲜度）**：合并/切换分支后，被改动文件的 mtime 可能看起来比构建产物旧，cargo 按文件时间判断就会拿陈旧产物当新的。解法是把变更文件 `touch` 一遍再构建。moonpub 的对应场景：合并树里所有门禁必须重跑，且不同构建配置不能混用同一 target（LayerFS 实测 `cargo build --tests` 与 `cargo test --no-run` 在同一挂载上差 5 秒 vs 435 秒）。
-- **test tiers（分层测试）**：别缩小构建，只缩小运行——构建始终按 main 那套命令做（`cargo test --workspace --tests --no-run`），改动后先跑单个测试可执行文件，只在 main 前进后跑全量。moonpub 的合并场景特殊：冲突改变了账本/索引，门禁本来就跑全套 nextest，这条主要用于日常开发而非合并收口。
+- **test tiers（分层测试）**：别缩小构建，只缩小运行——构建始终按 main 那套命令做（`cargo nextest run --all-features --no-run`），改动后先跑单个测试可执行文件，只在 main 前进后跑全量。moonpub 的合并场景特殊：冲突改变了账本/索引，门禁本来就跑全套 nextest，这条主要用于日常开发而非合并收口。
 
 ## 标准流程
 
@@ -104,7 +107,7 @@ git worktree prune
 git status --short                                      # 与主工作区 WIP 数量对齐
 ```
 
-**不点合并按钮**——那是判断节点，留给用户。
+**默认不点合并按钮**——留在 CLEAN 状态作为判断节点，留给用户。若用户明确说了「提交 / 合并」（或任务本身就要求合并），则用 Conventional Commits 提交、推送、等 `gh pr checks <n>` 全绿后 `gh pr merge <n> --squash --delete-branch`；分支被 worktree 检出的时候 git 不会自动删本地分支，需要先 `git worktree remove --force target/wt-<n>` 再 `git branch -D pr<n>-fix`（合并后本地 worktree 分支以 `git diff --stat` 核对与会话提交一致）。
 
 ## 四类账面：必须在合并树上实测，绝不手抄任何一侧
 
@@ -114,7 +117,7 @@ git status --short                                      # 与主工作区 WIP �
 
 ```bash
 # 临时把 assert!(lines <= N) 改成 assert!(lines <= 0)
-cargo test --lib overview_fits_on_one_screen 2>&1 | grep 'overview grew'
+cargo nextest run --all-features --lib overview_fits_on_one_screen 2>&1 | grep 'overview grew'
 # 读出 "overview grew to N lines"，写回断言 N，并更新注释点名新增的命令
 ```
 
@@ -123,7 +126,7 @@ cargo test --lib overview_fits_on_one_screen 2>&1 | grep 'overview grew'
 **直接跑门禁读它的报错，不要临时设 0。** `check-clean.rs::audit_one` 本来就打印「`账面 X、实测 Y（涨了/降了）`」和「`未登记 clean.toml`」——实测值白送，绕一圈设 0 反而会踩 why 长度下限被拒（#405 就踩过）：
 
 ```bash
-./scripts/check-clean.sh 2>&1 | tee /tmp/clean.out
+./scripts/check-clean.sh 2>&1 | tee target/clean.out
 # 报错形如：
 #   src/app.rs::run 的 lines 账面 1036、实测 1068（涨了）：涨了必须继续拆…   ← 写回 1068
 #   src/cli.rs::parse_command 的 lines = 398 超过上限 100，且未登记 clean.toml  ← 新债，加 [[debt]] + why
@@ -138,18 +141,18 @@ cargo test --lib overview_fits_on_one_screen 2>&1 | grep 'overview grew'
 
 条数按 `tests/doc_version_contract.rs` 的算法算（每个 `##` 标题节下、顶层 `-` 列表行计数），字节数 `wc -c`：
 
-```python
-doc = 'docs/ARCHITECTURE_BOUNDARIES_ZH.md'
-real = []
-for line in open(doc, encoding='utf-8'):
-    line = line.rstrip('\n')
-    if line.startswith('## '):
-        real.append([line[3:].strip(), 0])
-    elif line.startswith('- ') and real:
-        real[-1][1] += 1
-import os
-print('总条数:', sum(c for _, c in real), '字节:', os.path.getsize(doc))
-# 同时打印每个分节数，核对 AGENTS.md 每节 "（K 条）" 是否一致
+```bash
+awk '
+  /^## / { title = $0; sub(/^## /, "", title); sections[++n] = title; count[n] = 0; next }
+  /^- / { if (n) count[n]++ }
+  END {
+    total = 0
+    for (i = 1; i <= n; i++) { printf "%s: %d\n", sections[i], count[i]; total += count[i] }
+    printf "总条数: %d\n", total
+  }
+' docs/ARCHITECTURE_BOUNDARIES_ZH.md
+wc -c < docs/ARCHITECTURE_BOUNDARIES_ZH.md   # 字节数（写回 AGENTS.md 的 M 字节）
+# 同时核对每个分节数是否与 AGENTS.md 每节 "（K 条）" 一致
 ```
 
 写回 AGENTS.md 的 `共 N 条、M 字节（`wc -c`）` 一行。两侧数字通常都不对。
@@ -170,8 +173,8 @@ grep -n '^id = ' invariants.toml             # 看是否有重复/缺口
 形近字坑真实发生过（"手抄"被写成形近字，typos 钩子没拦住）。自查时用码点构造那个字，别在文档里写出它本身，否则自查会命中文档自己：
 
 ```bash
-python3 -c "d=open('<file>','rb').read(); print('U+FFFD:', d.count(b'\xef\xbf\xbd'))"
-python3 -c "import sys; bad=chr(0x62F1); print([ (i+1,l) for i,l in enumerate(open('<file>',encoding='utf-8')) if bad in l ])"   # 应为空
+grep -c $'\xef\xbf\xbd' '<file>' || true                     # U+FFFD 替换字符，应为 0
+LC_ALL=C grep -n "$(printf '\346\213\261')" '<file>' || true  # 形近字 U+62F1，应无输出
 ```
 
 ## Done when
@@ -180,16 +183,16 @@ python3 -c "import sys; bad=chr(0x62F1); print([ (i+1,l) for i,l in enumerate(op
 - 本地 `./scripts/merge-gates.sh` 全绿
 - 四类账面都在合并树上实测过，注释/why 写明来源
 - 主工作区 WIP 数量与开始时一致，隔离 worktree 已清理
-- 没有点合并按钮
+- 默认未点合并按钮；用户明确要求合并时，PR 已 squash 合并、worktree 与本地分支均已清理
 
 ## 门禁脚本自身的验证（`merge-gates.sh` 不是恒真）
 
 脚本本身也要证明「有问题会红、没问题不误报」，否则它只是个假绿灯。首次落地时已在基于 `origin/main` 的干净 worktree 做过一次，换 main 后可按同法复验：
 
 ```bash
-# 正向：干净树上应全绿
-./scripts/merge-gates.sh            # full: 11 passed, 0 failed
-./scripts/merge-gates.sh --fast     # fast: 7 passed / 0 failed / 2 SKIP(--fast)
+# 正向：干净树上应全绿（看末尾 passed / failed 汇总）
+./scripts/merge-gates.sh            # full：应全绿
+./scripts/merge-gates.sh --fast     # fast：应 0 failed（被 --fast 跳过的项标 SKIP）
 
 # 负向 1：注入冲突标记，应在 "conflict markers" 处 FAIL、exit 1
 printf '\n<<<<<<< fake\n' >> src/lib.rs

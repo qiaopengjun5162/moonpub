@@ -236,7 +236,7 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - **字段上限是 2026-12-17 实测、UTF-16 口径**：名称 15、Skill ID 128（仅 ASCII 字母数字与连字符）、简介 1000、详细介绍 10000，均按页面 `value.length`（即 UTF-16 code unit，`field_units`）在打开浏览器前本地校验；选择器与上限写死在源码里，不静默跟随改版。填表后必须回读逐字段严格比对，不一致要报错（页面可能截断超长内容或改版）。
 - **成功只认页面 toast**：`发布成功` / `发布新版本成功` 才算提交成功，失败 toast `发布 Skill 失败` 记为错误。回执只写 `submitted` 与 `outcome`，**不得声称「审核通过」或「已上架」**——审核结果与发布页上架只能人工到创作中心确认；超时提示必须先到创作中心确认，不要直接重试以免重复发布同一版本。
 - **不接统一发布台账**（与 `xhs-analyze` / `xhs-keywords` 同先例）：它上传的是 skill 包，没有文章 slug；共用独立的小红书 Chrome profile/登录态（`~/.config/moonpub/xhs-*` 与 `xhs::ensure_login`），`--temporary-profile` 只隔离 Chrome user-data-dir。2026-12-17 真机：刚扫码登录后第一次导航 `/new/skill-hub` 可能被 `/login?redirectReason=401` 踢回登录页（登录态尚未落稳）；`xhs::wait_logged_in` 必须连续命中创作者域登录态 URL `LOGIN_STABLE_POLLS` 次才算登录完成，`xhs_skill::enter_hub` 检测到登录重定向时重放已保存的 `xhs-session.json` 后再导航一次，两次都失败才报错并提示 `--headed` 重新扫码，不要求用户重扫。
-- **打包确定性**：目录在本地打成 stored zip（固定 DOS 时间、条目排序、UTF-8 文件名、跳过 `.git` / `__MACOSX` / `.DS_Store`、拒绝符号链接），同目录两次打包字节一致、SHA-256 可复算；已有 `.zip` 原样上传，但先校验 EOCD、中央目录、条目定义法（stored 或 deflate，带未压缩长度上限与 CRC 校验）、根/单层 `SKILL.md` 及大小上限，拒绝分卷与 ZIP64。
+- **打包确定性**：目录在本地打成 stored zip（固定 DOS 时间、条目排序、UTF-8 文件名、跳过 `.git` / `__MACOSX` / `__pycache__` / `.pytest_cache` / `.mypy_cache` / `.ruff_cache` / `.DS_Store` / `Thumbs.db` / `*.pyc` / `*.pyo`、拒绝符号链接），同目录两次打包字节一致、SHA-256 可复算；已有 `.zip` 原样上传，但先校验 EOCD、中央目录、条目定义法（stored 或 deflate，带未压缩长度上限与 CRC 校验）、根/单层 `SKILL.md` 及大小上限，拒绝分卷与 ZIP64。表单默认值按 `display_name`（`displayName`）> `name` > 目录名取名称、`description_zh`（`descriptionZh`）> `description` 取简介、正文取详细介绍；命令行 flag 优先于 frontmatter，超限报错必须点明可用的覆盖 flag 与对应 frontmatter key。
 
 ## 外链可达性探测（linkcheck）
 

@@ -253,8 +253,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
 - `xhs-skill-upload` 默认预演（不打开浏览器、不联网）：校验本地 skill 目录或
   `.zip`（根目录 `SKILL.md`、字段长度、单文件 10MB / 总大小 30MB、页面 8 个
   场景标签）并打印提交计划。目录会在本地打成确定性 stored zip（固定时间戳、
-  条目排序、跳过 `.git` / `__MACOSX` / `.DS_Store`、拒绝符号链接）；已有 zip
-  校验 EOCD、条目 CRC 与 SKILL.md 后原样上传。`--execute` 打开
+  条目排序、跳过 `.git` / `__MACOSX` / `__pycache__` / `.pytest_cache` /
+  `.mypy_cache` / `.ruff_cache` / `.DS_Store` / `Thumbs.db` / `*.pyc` / `*.pyo`、
+  拒绝符号链接）；已有 zip 校验 EOCD、条目 CRC 与 SKILL.md 后原样上传。表单默认值：
+  名称取 `display_name`（或 `displayName`）> `name` > 目录名，简介取 `description_zh`
+  （或 `descriptionZh`）> `description`，详细介绍取正文；flag 覆盖一切，超限报错会
+  点明可用哪个 flag 与 frontmatter key。`--execute` 打开
   `https://creator.xiaohongshu.com/new/skill-hub`、点「上传Skill」、用
   `DOM.setFileInputFiles` 注入 zip、用可信鼠标点击加原生 setter 填写两步表单、
   切换 `--tag` 指定的标签并点「发布Skill」。只实现了原创来源分支（2026-12-17
