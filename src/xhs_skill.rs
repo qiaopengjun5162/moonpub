@@ -30,11 +30,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::layout::Point;
+use chromiumoxide::{Browser, Page};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -1011,7 +1011,7 @@ async fn run_browser_flow(
         .map_err(|e| format!("解析临时 zip 路径失败：{e}"))?
         .to_string_lossy()
         .into_owned();
-    navigate_to_hub(&page).await?;
+    enter_hub(&guard.browser, &page).await?;
     click_upload_button(&page).await?;
     attach_zip(&page, &zip_path).await?;
     wait_upload_done(&page).await?;
@@ -1088,6 +1088,46 @@ async fn navigate_to_hub(page: &Page) -> Result<(), String> {
     }
 }
 
+async fn current_url(page: &Page) -> String {
+    page.url().await.ok().flatten().unwrap_or_default()
+}
+
+/// 当前页面是否被踢回创作者登录页（如 `/login?redirectReason=401&lastUrl=...`）。
+fn is_login_redirect(url: &str) -> bool {
+    url.contains("creator.xiaohongshu.com") && url.to_ascii_lowercase().contains("/login")
+}
+
+/// 打开 RedSkill 页；若被重定向回登录页，重放一次已保存登录态再进。
+///
+/// 2026-12-17 真机：刚扫码登录后立刻导航 `/new/skill-hub` 会撞上
+/// `/login?source=&redirectReason=401&lastUrl=%2Fnew%2Fskill-hub`，同一份 cookie 立刻重跑
+/// 却能恢复——登录态本身有效，只是首次跳转未落稳。这里重放 `xhs-session.json` 并再导航
+/// 一次，不让用户白白重扫。
+async fn enter_hub(browser: &Browser, page: &Page) -> Result<(), String> {
+    navigate_to_hub(page).await?;
+    let first = current_url(page).await;
+    if !is_login_redirect(&first) {
+        return Ok(());
+    }
+    cdp::sleep_ms(800).await;
+    if let crate::xhs::RestoreOutcome::Failed(failure) =
+        crate::xhs::restore_session(browser, page).await
+    {
+        return Err(format!(
+            "打开 RedSkill 页面被重定向到登录页（{first}），重放已保存登录态失败（{}）；请用 --headed 重新扫码后再试",
+            failure.as_str()
+        ));
+    }
+    navigate_to_hub(page).await?;
+    let second = current_url(page).await;
+    if is_login_redirect(&second) {
+        return Err(format!(
+            "打开 RedSkill 页面仍被重定向到登录页（{second}）：登录态未生效或已过期，请用 --headed 重新扫码后再试"
+        ));
+    }
+    Ok(())
+}
+
 const UPLOAD_BTN_JS: &str = r#"(() => {
   const btns = Array.from(document.querySelectorAll('.skill-hub-index button, .skill-home button, .skill-home__empty-btn, .microapp-container button, button'));
   const hit = btns.find(e => (e.innerText || '').trim().replace(/\s+/g, '').includes('上传Skill') && e.getClientRects().length > 0);
@@ -1107,7 +1147,12 @@ async fn click_upload_button(page: &Page) -> Result<(), String> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            let url = page.url().await.ok().flatten().unwrap_or_default();
+            let url = current_url(page).await;
+            if is_login_redirect(&url) {
+                return Err(format!(
+                    "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms：页面被重定向到登录页（{url}）；请确认登录态生效，或用 --headed 重新扫码"
+                ));
+            }
             return Err(format!(
                 "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms（当前 {url}）；请确认已登录且创作中心页面正常"
             ));
@@ -2075,5 +2120,24 @@ mod tests {
         assert!(js.contains(r#""line1\nline2""#), "{js}");
         assert!(!js.contains("@NAME@"));
         assert!(!js.contains("@DETAILS@"));
+    }
+
+    #[test]
+    fn login_redirect_detection_covers_the_real_401_bounce() {
+        assert!(is_login_redirect(
+            "https://creator.xiaohongshu.com/login?source=&redirectReason=401&lastUrl=%252Fnew%252Fskill-hub"
+        ));
+        assert!(is_login_redirect(
+            "https://creator.xiaohongshu.com/LOGIN?x=1"
+        ));
+        assert!(!is_login_redirect(
+            "https://creator.xiaohongshu.com/new/skill-hub"
+        ));
+        assert!(!is_login_redirect(
+            "https://creator.xiaohongshu.com/new/home"
+        ));
+        assert!(!is_login_redirect("https://www.xiaohongshu.com/login"));
+        assert!(!is_login_redirect("about:blank"));
+        assert!(!is_login_redirect(""));
     }
 }

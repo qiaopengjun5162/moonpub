@@ -3825,6 +3825,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **可迁移的部分：** 取证工具返回的是「一个自洽的答案」，不是「一个足以定性的答案」。`gh release list` 那四行都是真数据，只是不是全部数据；把自洽当充分，结论就会在下一次取证时被推翻 —— 而这一次它已经先被抄进了 main 上的记录。凡是靠「我扫了一眼列表」得出的计数、状态或定性，落笔前要能回答两个问题：这个接口给的是全量还是第一页，以及它返回的对象是不是我以为的那个对象。
 
+## 2026-12-18 刚扫码登录后第一次跳 `/new/skill-hub` 被 401 踢回登录页：登录「命中一次」不等于「落稳」
+
+**现象：** 2026-12-17 真机首次跑 `moonpub xhs-skill-upload .workbuddy/skills/moonpub-wechat-publish ... --execute --headed`：`--headed` 下扫码后日志显示 `登录完成，已保存 15 条小红书 cookie`，落点 `https://creator.xiaohongshu.com/`；紧接着导航 `/new/skill-hub` 被重定向到 `https://creator.xiaohongshu.com/login?source=&redirectReason=401&lastUrl=%252Fnew%252Fskill-hub`，等 30s 找不到「上传Skill」按钮，报 `automation_failed`（退出码 1，`error/v1`）。同一份 `xhs-session.json` 立刻重跑，日志变成 `小红书登录态已恢复（https://creator.xiaohongshu.com/new/home）`，上传与提交一次成功。
+
+**根因：** `xhs::wait_logged_in` 每 500ms 轮询 URL，**第一次**看到 `creator.xiaohongshu.com` 且不含 `/login` 就判定登录完成并返回；扫码后页面会先闪到创作者根路径 `https://creator.xiaohongshu.com/` 再跳 `/new/home`，`ensure_login` 在根路径这一刻就保存并离开，服务端会话尚未落稳。`xhs_skill::run_browser_flow` 随后的导航撞上 401 被踢回 `/login`，而 `click_upload_button` 只在页面里等按钮，既没识别「被踢回登录页」这个状态，也没有重放刚保存的 cookie 去重试。
+
+**修复：** ① `src/xhs.rs`：新增 `LOGIN_STABLE_POLLS = 2`，`wait_logged_in` 改为连续命中「创作者域且非 `/login`」两次才返回（未命中清零重计），让登录态落稳后再保存会话；`restore_session` 提为 `pub(crate)` 供技能上传模块复用。② `src/xhs_skill.rs`：新增 `current_url`、`is_login_redirect`（创作者域且路径含 `/login`，大小写不敏感）与 `enter_hub`——首次导航后若检测到登录重定向，等 800ms 重放 `xhs::restore_session`（读 `xhs-session.json` 注入 cookie、回创作者首页、再等登录态）并重新导航一次；重放失败或第二次仍被重定向则返回带实际 URL 的明确错误，提示用 `--headed` 重新扫码。③ `click_upload_button` 超时文案区分「被重定向到登录页」与「页面正常但按钮未出现」。④ 单测 `login_redirect_detection_covers_the_real_401_bounce` 覆盖真实 401 重定向 URL、大写 `/LOGIN`、正常 `/new/skill-hub` 与 `/new/home`、`www` 域 `/login`、`about:blank`、空串。
+
+**防复发：** ① 「已登录」是**时序稳定性判断**，不是单次 URL 采样：涉及刚扫码/save_session 的路径必须连续命中多次（`LOGIN_STABLE_POLLS`），只命中一次就离开会把未落稳的会话写进磁盘并让下一步失败。② 浏览器自动化遇到「导航后落到登录页」要把它当成可恢复状态而不是普通等元素超时：先重放已保存会话再导航一次，仍失败才要求人工重新扫码——用户刚扫完码被要求再扫一次，是修复没做完的信号。③ 判据写成纯函数（`is_login_redirect`）并加单测钉住真实 URL 形状，超时错误文案也要区分登录重定向，方便下次一眼定位。
+
+**证据：** 同一命令先后两次真实运行日志（2026-12-17）：首次扫码后落点 `https://creator.xiaohongshu.com/`，导航被重定向到 `https://creator.xiaohongshu.com/login?source=&redirectReason=401&lastUrl=%252Fnew%252Fskill-hub` 并超时；立即重跑恢复落点 `https://creator.xiaohongshu.com/new/home`，页面返回 `submitted: true` / `outcome: "发布成功"`（zip sha256 `a111b8fe3446be041dd807b83f73c079e49f535a452b7b95e0833af443392387`）。代码侧：`cargo nextest run --all-features -E 'binary(moonpub) & (test(xhs_skill) | test(xhs::tests))'` 全通过（含新单测）。**边界**：新 `wait_logged_in` 与 `enter_hub` 的重放分支只有纯函数判据与局部单测，未故意制造「扫码后立即 401」真机场景重跑验证；真实执行成功那次走的是已落稳会话的恢复路径。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
