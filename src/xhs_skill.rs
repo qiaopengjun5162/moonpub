@@ -30,11 +30,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::layout::Point;
+use chromiumoxide::{Browser, Page};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -87,15 +87,22 @@ pub fn field_units(text: &str) -> usize {
 }
 
 /// `SKILL.md` 里本命令会用到的几个 frontmatter 字段与正文。
+///
+/// `display_name` / `description_zh`（也认驼峰 `displayName` / `descriptionZh`）是
+/// 社区 skill 常见的展示名/中文简介写法：`name` / `description` 常是 ASCII slug 与
+/// 英文长描述，直接投稿经常顶到页面 15 / 1000 上限，所以展示名与中文简介单独存。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SkillMd {
     pub name: Option<String>,
+    pub display_name: Option<String>,
     pub description: Option<String>,
+    pub description_zh: Option<String>,
     pub version: Option<String>,
     pub body: String,
 }
 
-/// 轻量 frontmatter 解析：只认顶层 `name` / `description` / `version` 三个 key。
+/// 轻量 frontmatter 解析：只认顶层 `name` / `display_name`（`displayName`）/ `description` /
+/// `description_zh`（`descriptionZh`）/ `version` 这几个 key。
 ///
 /// 不是完整 YAML parser——与 `article.rs::parse_frontmatter` 同一口径：`---` 包住的
 /// 头部逐行 `key: value`，成对引号会被剥掉，其余（嵌套、多行标量、数组）一律不碰。
@@ -115,7 +122,16 @@ pub fn parse_skill_md(raw: &str) -> SkillMd {
             continue;
         };
         let key = key.trim();
-        if !matches!(key, "name" | "description" | "version") {
+        if !matches!(
+            key,
+            "name"
+                | "display_name"
+                | "displayName"
+                | "description"
+                | "description_zh"
+                | "descriptionZh"
+                | "version"
+        ) {
             continue;
         }
         let value = value.trim();
@@ -131,7 +147,9 @@ pub fn parse_skill_md(raw: &str) -> SkillMd {
         }
         match key {
             "name" => out.name = Some(text),
+            "display_name" | "displayName" => out.display_name = Some(text),
             "description" => out.description = Some(text),
+            "description_zh" | "descriptionZh" => out.description_zh = Some(text),
             "version" => out.version = Some(text),
             _ => {}
         }
@@ -413,22 +431,31 @@ fn resolve_form(
     let raw_name = opts
         .name
         .clone()
+        .or_else(|| skill_md.display_name.clone())
         .or_else(|| skill_md.name.clone())
         .unwrap_or_else(|| humanize_stem(&stem));
     let name = raw_name.trim().to_owned();
-    validate_field("Skill 名称", &name, MAX_NAME_UNITS)?;
+    validate_field("Skill 名称", &name, MAX_NAME_UNITS).map_err(|err| {
+        format!(
+            "{err}；可用 --name 覆盖，或在 SKILL.md frontmatter 写 display_name（≤{MAX_NAME_UNITS} 单位）"
+        )
+    })?;
     let raw_id = opts.skill_id.clone().unwrap_or_else(|| slugify_id(&stem));
     let skill_id = raw_id.trim().to_owned();
     validate_skill_id(&skill_id)?;
     let raw_intro = opts
         .intro
         .clone()
+        .or_else(|| skill_md.description_zh.clone())
         .or_else(|| skill_md.description.clone())
         .unwrap_or_default();
     let intro = raw_intro.trim().to_owned();
-    validate_field("简介", &intro, MAX_INTRO_UNITS)?;
+    validate_field("简介", &intro, MAX_INTRO_UNITS)
+        .map_err(|err| format!("{err}；可用 --intro 覆盖，或在 frontmatter 写 description_zh"))?;
     let details = read_details(opts, skill_md)?.trim().to_owned();
-    validate_field("Skill 介绍", &details, MAX_DETAILS_UNITS)?;
+    validate_field("Skill 介绍", &details, MAX_DETAILS_UNITS).map_err(|err| {
+        format!("{err}；可用 --details-file 传入精简版（≤{MAX_DETAILS_UNITS} 单位）")
+    })?;
     let raw_version = opts
         .version
         .clone()
@@ -482,9 +509,9 @@ fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
     })
 }
 
-/// 递归收集目录里的普通文件（跳过 `.git` / `__MACOSX` / `.DS_Store`），
-/// 遇到符号链接直接拒绝（避免把目录外的文件打进包里）；结果按相对路径排序，
-/// 保证同一目录多次打包得到逐字节相同的 zip。
+/// 递归收集目录里的普通文件（跳过版本库、系统元数据与 Python 工具缓存，见
+/// [`is_noise_dir`] / [`is_noise_file`]），遇到符号链接直接拒绝（避免把目录外的
+/// 文件打进包里）；结果按相对路径排序，保证同一目录多次打包得到逐字节相同的 zip。
 fn collect_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
     let mut stack = vec![root.to_path_buf()];
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
@@ -507,12 +534,11 @@ fn collect_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let skip_dir = matches!(name.as_str(), ".git" | "__MACOSX");
-            if meta.is_dir() && !skip_dir {
+            if meta.is_dir() && !is_noise_dir(&name) {
                 stack.push(path);
                 continue;
             }
-            if meta.is_file() && name != ".DS_Store" {
+            if meta.is_file() && !is_noise_file(&name) {
                 let rel = path
                     .strip_prefix(root)
                     .ok()
@@ -525,6 +551,23 @@ fn collect_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+/// 打包时跳过的目录：版本库、macOS 压缩残留、Python 字节码与测试/lint 缓存。
+fn is_noise_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "__MACOSX" | "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache"
+    )
+}
+
+/// 打包时跳过的单文件噪音：系统元数据与 Python 字节码。
+fn is_noise_file(name: &str) -> bool {
+    if matches!(name, ".DS_Store" | "Thumbs.db") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".pyc") || lower.ends_with(".pyo")
 }
 
 fn load_directory(root: &Path) -> Result<Bundle, String> {
@@ -1011,7 +1054,7 @@ async fn run_browser_flow(
         .map_err(|e| format!("解析临时 zip 路径失败：{e}"))?
         .to_string_lossy()
         .into_owned();
-    navigate_to_hub(&page).await?;
+    enter_hub(&guard.browser, &page).await?;
     click_upload_button(&page).await?;
     attach_zip(&page, &zip_path).await?;
     wait_upload_done(&page).await?;
@@ -1088,6 +1131,46 @@ async fn navigate_to_hub(page: &Page) -> Result<(), String> {
     }
 }
 
+async fn current_url(page: &Page) -> String {
+    page.url().await.ok().flatten().unwrap_or_default()
+}
+
+/// 当前页面是否被踢回创作者登录页（如 `/login?redirectReason=401&lastUrl=...`）。
+fn is_login_redirect(url: &str) -> bool {
+    url.contains("creator.xiaohongshu.com") && url.to_ascii_lowercase().contains("/login")
+}
+
+/// 打开 RedSkill 页；若被重定向回登录页，重放一次已保存登录态再进。
+///
+/// 2026-12-17 真机：刚扫码登录后立刻导航 `/new/skill-hub` 会撞上
+/// `/login?source=&redirectReason=401&lastUrl=%2Fnew%2Fskill-hub`，同一份 cookie 立刻重跑
+/// 却能恢复——登录态本身有效，只是首次跳转未落稳。这里重放 `xhs-session.json` 并再导航
+/// 一次，不让用户白白重扫。
+async fn enter_hub(browser: &Browser, page: &Page) -> Result<(), String> {
+    navigate_to_hub(page).await?;
+    let first = current_url(page).await;
+    if !is_login_redirect(&first) {
+        return Ok(());
+    }
+    cdp::sleep_ms(800).await;
+    if let crate::xhs::RestoreOutcome::Failed(failure) =
+        crate::xhs::restore_session(browser, page).await
+    {
+        return Err(format!(
+            "打开 RedSkill 页面被重定向到登录页（{first}），重放已保存登录态失败（{}）；请用 --headed 重新扫码后再试",
+            failure.as_str()
+        ));
+    }
+    navigate_to_hub(page).await?;
+    let second = current_url(page).await;
+    if is_login_redirect(&second) {
+        return Err(format!(
+            "打开 RedSkill 页面仍被重定向到登录页（{second}）：登录态未生效或已过期，请用 --headed 重新扫码后再试"
+        ));
+    }
+    Ok(())
+}
+
 const UPLOAD_BTN_JS: &str = r#"(() => {
   const btns = Array.from(document.querySelectorAll('.skill-hub-index button, .skill-home button, .skill-home__empty-btn, .microapp-container button, button'));
   const hit = btns.find(e => (e.innerText || '').trim().replace(/\s+/g, '').includes('上传Skill') && e.getClientRects().length > 0);
@@ -1107,7 +1190,12 @@ async fn click_upload_button(page: &Page) -> Result<(), String> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            let url = page.url().await.ok().flatten().unwrap_or_default();
+            let url = current_url(page).await;
+            if is_login_redirect(&url) {
+                return Err(format!(
+                    "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms：页面被重定向到登录页（{url}）；请确认登录态生效，或用 --headed 重新扫码"
+                ));
+            }
             return Err(format!(
                 "等待「上传Skill」按钮超时 {UPLOAD_BTN_WAIT_MS}ms（当前 {url}）；请确认已登录且创作中心页面正常"
             ));
@@ -1771,6 +1859,82 @@ mod tests {
     }
 
     #[test]
+    fn parse_skill_md_reads_display_name_and_description_zh() {
+        let raw = "---\nname: my-cool-skill\ndisplay_name: 酷技能\ndescription_zh: 中文简介\nversion: 1.0.0\n---\nbody";
+        let parsed = parse_skill_md(raw);
+        assert_eq!(parsed.display_name.as_deref(), Some("酷技能"));
+        assert_eq!(parsed.description_zh.as_deref(), Some("中文简介"));
+        assert_eq!(parsed.name.as_deref(), Some("my-cool-skill"));
+
+        let camel = parse_skill_md(
+            "---\ndisplayName: 驼峰名\ndescriptionZh: >\n  折叠简介\nversion: 1.0.0\n---\nbody",
+        );
+        assert_eq!(camel.display_name.as_deref(), Some("驼峰名"));
+        assert_eq!(camel.description_zh.as_deref(), Some("折叠简介"));
+    }
+
+    #[test]
+    fn frontmatter_display_fields_beat_slug_but_lose_to_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("long-ascii-skill-name");
+        write_file(
+            &dir.join("SKILL.md"),
+            "---\nname: long-ascii-skill-name\ndisplay_name: 中文展示名\ndescription: a very long english description\ndescription_zh: 一句话中文简介\nversion: 1.0.0\n---\nbody"
+                .as_bytes(),
+        );
+        let prepared = prepare(&base_options(&dir)).unwrap();
+        assert_eq!(prepared.form.name, "中文展示名");
+        assert_eq!(prepared.form.intro, "一句话中文简介");
+
+        let mut opts = base_options(&dir);
+        opts.name = Some("命令行名称".to_owned());
+        opts.intro = Some("命令行简介".to_owned());
+        let prepared = prepare(&opts).unwrap();
+        assert_eq!(prepared.form.name, "命令行名称");
+        assert_eq!(prepared.form.intro, "命令行简介");
+    }
+
+    #[test]
+    fn overlong_defaults_point_at_override_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("too-long");
+        write_file(
+            &dir.join("SKILL.md"),
+            format!(
+                "---\nname: {}\nversion: 1.0.0\n---\nbody",
+                "a".repeat(MAX_NAME_UNITS + 1)
+            )
+            .as_bytes(),
+        );
+        let err = prepare(&base_options(&dir)).unwrap_err();
+        assert!(err.contains("--name"), "{err}");
+        assert!(err.contains("display_name"), "{err}");
+
+        write_file(
+            &dir.join("SKILL.md"),
+            format!(
+                "---\nname: ok\ndescription: {}\nversion: 1.0.0\n---\nbody",
+                "简".repeat(MAX_INTRO_UNITS + 1)
+            )
+            .as_bytes(),
+        );
+        let err = prepare(&base_options(&dir)).unwrap_err();
+        assert!(err.contains("--intro"), "{err}");
+        assert!(err.contains("description_zh"), "{err}");
+
+        write_file(
+            &dir.join("SKILL.md"),
+            format!(
+                "---\nname: ok\ndescription: 短简介\nversion: 1.0.0\n---\n{}",
+                "字".repeat(MAX_DETAILS_UNITS + 1)
+            )
+            .as_bytes(),
+        );
+        let err = prepare(&base_options(&dir)).unwrap_err();
+        assert!(err.contains("--details-file"), "{err}");
+    }
+
+    #[test]
     fn directory_bundle_skips_vcs_noise_and_keeps_sorted_entries() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("pack");
@@ -1778,6 +1942,13 @@ mod tests {
         write_file(&dir.join(".git/config"), b"x");
         write_file(&dir.join(".DS_Store"), b"x");
         write_file(&dir.join("__MACOSX/._SKILL.md"), b"x");
+        write_file(&dir.join("__pycache__/mod.cpython-312.pyc"), b"x");
+        write_file(&dir.join("scripts/gen.pyc"), b"x");
+        write_file(&dir.join("scripts/gen.pyo"), b"x");
+        write_file(&dir.join(".pytest_cache/v/cache/nodeids"), b"x");
+        write_file(&dir.join(".mypy_cache/3.12/x.json"), b"x");
+        write_file(&dir.join(".ruff_cache/0.6/x"), b"x");
+        write_file(&dir.join("Thumbs.db"), b"x");
         write_file(&dir.join("b.txt"), b"b");
         write_file(&dir.join("a/z.txt"), b"z");
         let bundle = load_directory(&dir).unwrap();
@@ -2075,5 +2246,24 @@ mod tests {
         assert!(js.contains(r#""line1\nline2""#), "{js}");
         assert!(!js.contains("@NAME@"));
         assert!(!js.contains("@DETAILS@"));
+    }
+
+    #[test]
+    fn login_redirect_detection_covers_the_real_401_bounce() {
+        assert!(is_login_redirect(
+            "https://creator.xiaohongshu.com/login?source=&redirectReason=401&lastUrl=%252Fnew%252Fskill-hub"
+        ));
+        assert!(is_login_redirect(
+            "https://creator.xiaohongshu.com/LOGIN?x=1"
+        ));
+        assert!(!is_login_redirect(
+            "https://creator.xiaohongshu.com/new/skill-hub"
+        ));
+        assert!(!is_login_redirect(
+            "https://creator.xiaohongshu.com/new/home"
+        ));
+        assert!(!is_login_redirect("https://www.xiaohongshu.com/login"));
+        assert!(!is_login_redirect("about:blank"));
+        assert!(!is_login_redirect(""));
     }
 }
