@@ -1049,6 +1049,126 @@ pub(crate) fn run_kuaishou_publish_command(
     }
 }
 
+/// 独立 `xhs-analyze`：只读账号诊断，输出 JSON 或人类可读报告。
+pub(crate) fn run_xhs_analyze_command(command: &Command, json: bool) -> Result<String, AppError> {
+    let Command::XhsAnalyze {
+        limit,
+        headed,
+        temporary_profile,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("xhs-analyze".to_owned()));
+    };
+    let opts = crate::xhs_analyze::AnalyzeOptions {
+        limit: *limit,
+        headed: *headed,
+        temporary_profile: *temporary_profile,
+    };
+    let report = crate::xhs_analyze::run_xhs_analyze(&opts)
+        .map_err(|message| AppError::AutomationFailed { message })?;
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::xhs_analyze::report_text(&report))
+    }
+}
+
+/// 独立 `xhs-keywords`：读公开搜索下拉词，输出 JSON 或人类可读报告。
+pub(crate) fn run_xhs_keywords_command(command: &Command, json: bool) -> Result<String, AppError> {
+    let Command::XhsKeywords {
+        seed,
+        depth,
+        headless,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("xhs-keywords".to_owned()));
+    };
+    let opts = crate::xhs_keywords::KeywordsOptions {
+        seed: seed.clone(),
+        depth: *depth,
+        headless: *headless,
+        // --json 时不往 stdout 打进度，否则结构化输出会被污染。
+        quiet: json,
+    };
+    let report = crate::xhs_keywords::run_xhs_keywords(&opts)
+        .map_err(|message| AppError::AutomationFailed { message })?;
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::xhs_keywords::report_text(&report))
+    }
+}
+
+/// 独立 `xhs-skill-upload`：本地校验/打包 + 可选浏览器上传发布。
+///
+/// 不接统一发布台账：台账按文章 slug 记账，Skill 上传没有文章概念（同
+/// `xhs-analyze` / `xhs-keywords` 的先例）；写操作默认预演，`--execute` 才碰平台。
+pub(crate) fn run_xhs_skill_upload_command(
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::XhsSkillUpload {
+        source,
+        name,
+        skill_id,
+        intro,
+        details,
+        details_file,
+        version,
+        tags,
+        execute,
+        headed,
+        temporary_profile,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("xhs-skill-upload".to_owned()));
+    };
+    let opts = crate::xhs_skill::SkillUploadOptions {
+        source: source.clone(),
+        name: name.clone(),
+        skill_id: skill_id.clone(),
+        intro: intro.clone(),
+        details: details.clone(),
+        details_file: details_file.clone(),
+        version: version.clone(),
+        tags: tags.clone(),
+        execute: *execute,
+        headed: *headed,
+        temporary_profile: *temporary_profile,
+        quiet: json,
+    };
+    let report =
+        crate::xhs_skill::run_xhs_skill_upload(&opts).map_err(map_xhs_skill_upload_error)?;
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: source.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::xhs_skill::report_text(&report))
+    }
+}
+
+/// RedSkill 上传失败按阶段归因：打开浏览器之前的校验/打包失败是本地构建问题，
+/// 浏览器阶段才是自动化失败（与 `xhs-publish` 同一口径）。
+fn map_xhs_skill_upload_error(stage: crate::xhs_skill::SkillUploadError) -> AppError {
+    match stage {
+        crate::xhs_skill::SkillUploadError::Browser(message) => {
+            AppError::AutomationFailed { message }
+        }
+        crate::xhs_skill::SkillUploadError::Preflight(message) => AppError::BuildFailed {
+            step: "xhs-skill-upload",
+            message,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

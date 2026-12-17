@@ -809,6 +809,21 @@ pub enum Command {
         depth: usize,
         headless: bool,
     },
+    /// 小红书 RedSkill 上传：把本地 Agent Skill（目录或 zip）提交到创作中心；
+    /// 默认预演，`--execute` 才打开浏览器上传并点击「发布Skill」。
+    XhsSkillUpload {
+        source: PathBuf,
+        name: Option<String>,
+        skill_id: Option<String>,
+        intro: Option<String>,
+        details: Option<String>,
+        details_file: Option<PathBuf>,
+        version: Option<String>,
+        tags: Vec<String>,
+        execute: bool,
+        headed: bool,
+        temporary_profile: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -873,6 +888,7 @@ impl Command {
                 | Self::XhsPublish { .. }
                 | Self::XhsAnalyze { .. }
                 | Self::XhsKeywords { .. }
+                | Self::XhsSkillUpload { .. }
                 | Self::XhsPackage { .. }
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
@@ -1547,6 +1563,7 @@ fn parse_command(
         "douyin-publish" => parse_douyin_publish(rest)?,
         "xhs-analyze" => parse_xhs_analyze(rest)?,
         "xhs-keywords" => parse_xhs_keywords(rest)?,
+        "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
@@ -2013,6 +2030,72 @@ fn parse_xhs_keywords(rest: &[String]) -> Result<Command, AppError> {
         seed,
         depth,
         headless,
+    })
+}
+
+const XHS_SKILL_UPLOAD_USAGE: &str = "xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]";
+
+/// `xhs-skill-upload`：把本地 Agent Skill（目录或 zip）提交到小红书 RedSkill。
+///
+/// `--tag` 是唯一可重复的带值 flag（页面 8 个场景标签多选）；`--details` 与
+/// `--details-file` 互斥，校验在 `Tokens` 之后显式做，报 `UnknownOption` 与其它
+/// 互斥 flag 同形。
+fn parse_xhs_skill_upload(rest: &[String]) -> Result<Command, AppError> {
+    let (source, tokens) = path_and_flags_with_values(
+        rest,
+        XHS_SKILL_UPLOAD_USAGE,
+        &[
+            "--name",
+            "--skill-id",
+            "--intro",
+            "--details",
+            "--details-file",
+            "--version",
+            "--tag",
+        ],
+    )?;
+    let mut name = None;
+    let mut skill_id = None;
+    let mut intro = None;
+    let mut details = None;
+    let mut details_file = None;
+    let mut version = None;
+    let mut tags = Vec::new();
+    let mut execute = false;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    Tokens::from_tokens(&tokens)
+        .text_once("--name", &mut name)
+        .text_once("--skill-id", &mut skill_id)
+        .text_once("--intro", &mut intro)
+        .text_once("--details", &mut details)
+        .path_once("--details-file", &mut details_file)
+        .text_once("--version", &mut version)
+        .val("--tag", "--tag", |value| {
+            tags.push(value);
+            Ok(())
+        })
+        .flag("--execute", &mut execute)
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    if details.is_some() && details_file.is_some() {
+        return Err(AppError::UnknownOption(
+            "--details conflicts with --details-file".to_owned(),
+        ));
+    }
+    Ok(Command::XhsSkillUpload {
+        source,
+        name,
+        skill_id,
+        intro,
+        details,
+        details_file,
+        version,
+        tags,
+        execute,
+        headed,
+        temporary_profile,
     })
 }
 
@@ -2781,6 +2864,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     // registered commands whose trailing `--json` the parser has to swallow.
     "xhs-analyze",
     "xhs-keywords",
+    "xhs-skill-upload",
     // Both declare `has_structured_json_output()`, and `cover-safe-zone`'s
     // notes advertise `--json` for a structured verdict; neither was listed.
     "cover-gallery",
@@ -3715,6 +3799,46 @@ mod tests {
         (
             "xhs-keywords 种子 --bogus",
             "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "xhs-skill-upload",
+            "Err(MissingValue(\"xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]\"))",
+        ),
+        (
+            "xhs-skill-upload ./my-skill",
+            "Ok(XhsSkillUpload { source: \"./my-skill\", name: None, skill_id: None, intro: None, details: None, details_file: None, version: None, tags: [], execute: false, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --tag 编程开发 --tag 效率工具 --execute --headed --temporary-profile",
+            "Ok(XhsSkillUpload { source: \"./my-skill\", name: None, skill_id: None, intro: None, details: None, details_file: None, version: None, tags: [\"编程开发\", \"效率工具\"], execute: true, headed: true, temporary_profile: true })",
+        ),
+        (
+            "xhs-skill-upload --name 测试 --skill-id my-skill --version 1.0.0 --intro 简介 --details 介绍 ./my-skill.zip",
+            "Ok(XhsSkillUpload { source: \"./my-skill.zip\", name: Some(\"测试\"), skill_id: Some(\"my-skill\"), intro: Some(\"简介\"), details: Some(\"介绍\"), details_file: None, version: Some(\"1.0.0\"), tags: [], execute: false, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --details-file notes.md",
+            "Ok(XhsSkillUpload { source: \"./my-skill\", name: None, skill_id: None, intro: None, details: None, details_file: Some(\"notes.md\"), version: None, tags: [], execute: false, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --details a --details-file b.md",
+            "Err(UnknownOption(\"--details conflicts with --details-file\"))",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --name a --name b",
+            "Err(UnknownOption(\"--name (repeated)\"))",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --tag",
+            "Err(MissingValue(\"--tag\"))",
+        ),
+        (
+            "xhs-skill-upload ./my-skill --bogus",
+            "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "xhs-skill-upload ./my-skill extra",
+            "Err(UnknownCommand(\"extra\"))",
         ),
         (
             "radar",

@@ -478,6 +478,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-skill-upload",
+        group: Group::Publish,
+        usage: "xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]",
+        summary: "Upload a local Agent Skill to Xiaohongshu RedSkill (dry-run by default; --execute publishes)",
+        notes: &[
+            "Default is DRY RUN: validates the local skill directory/zip (SKILL.md, field lengths, file size limits, tags) and prints the plan; no browser is opened and no network request is made. --execute really opens the RedSkill page, uploads the zip and clicks the publish button.",
+            "Input is either a directory containing SKILL.md at its root (packaged locally into a deterministic stored zip with fixed timestamps and sorted entries) or an existing .zip carrying SKILL.md. Defaults for the form come from SKILL.md frontmatter/body and the file name; --name / --skill-id / --intro / --details or --details-file / --version override them.",
+            "Only the original-source branch of the upload page is implemented (it is the page default); the repost branch was not calibrated on 2026-12-17 and is rejected if selected rather than blind-clicked.",
+            "Limits measured on the live page (2026-12-17): skill name 15 units, skill id 128 chars (ASCII letters, digits and hyphens), intro 1000 units, details 10000 units (counted as JS value.length, i.e. UTF-16 code units, checked locally before the browser opens), single file 10MB, total 30MB. --tag accepts only the page's 8 scene tags (productivity, content creation, learning, workplace, programming, daily decisions, finance, other; the exact Chinese labels are listed by the error message and in COMMANDS_ZH.md), repeatable or comma/pipe separated; unknown tags are rejected.",
+            "Does not call any private API: it drives the real page via CDP with trusted mouse clicks (the page ignores synthetic JS clicks for pickers), fills fields with native setters and injects the zip through DOM.setFileInputFiles. Success is judged ONLY by the page success toast; the page failure toast is reported as an error. Timeouts tell you to check the creator centre before retrying so a version is not submitted twice.",
+            "A submitted report never claims the skill was approved or listed: a success toast only means the publish request was accepted by the page. Review status and availability on the note editor are checked manually in the creator centre.",
+            "Shares the separate Xiaohongshu Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*); --headed scans the login QR once and --temporary-profile isolates only the Chrome user-data-dir (the session still saves to xhs-session.json). No article slug or unified publish ledger: this command uploads a skill bundle, not an article.",
+            "Failures before the browser opens (missing SKILL.md, oversized file, bad field, unknown tag, bad zip) are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured xhs-skill-upload/v1 report.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
         usage: "login [--temporary-profile]",
@@ -1326,12 +1342,13 @@ mod tests {
         // `publish-status` / `publish-all` (2026-12-16) to 94,
         // `kuaishou-publish` (2026-12-16) to 95, and
         // `package-all` (2026-12-16) to 96, `publish-tupian`
-        // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98 —
-        // eighteen lines past a strict 80-row terminal. This guard catches
+        // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
+        // `xhs-skill-upload` (2026-12-17) to 99 —
+        // nineteen lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 98, "overview grew to {lines} lines");
+        assert!(lines <= 99, "overview grew to {lines} lines");
     }
 
     #[test]

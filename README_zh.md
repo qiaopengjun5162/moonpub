@@ -728,6 +728,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，还可按内容加可选设置——`--music <关键词\|auto>`（搜索并添加第一条结果；`auto`/根据内容 最多按内容试 3 个词，都找不到时回退默认热门音乐第一首）、`--hotspot <关键词\|auto>`（关联第一条匹配热点，平台搜不到时软跳过并打印原因与当前热榜；`auto`/根据内容 按内容最多试 3 次，全不匹配就不关联）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
+| `moonpub xhs-skill-upload` | 把本地 Agent Skill（含 `SKILL.md` 的目录或 `.zip`）上传到小红书 RedSkill；默认预演（只做本地校验与确定性打包，不开浏览器），`--execute` 驱动真实两步上传页并点发布；成功只认页面 toast，不声称审核通过 |
 
 ### 发布与平台后台
 

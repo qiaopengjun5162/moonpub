@@ -86,6 +86,7 @@ mod xhs_intent;
 mod xhs_keywords;
 mod xhs_ledger;
 mod xhs_package;
+mod xhs_skill;
 mod youtube;
 
 pub use wechat::WechatClient;

@@ -12,7 +12,8 @@ use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::app_syndicate::{
     run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
     run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
-    run_xhs_publish_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+    run_xhs_analyze_command, run_xhs_keywords_command, run_xhs_publish_command,
+    run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
 };
 use crate::article::{article_slug, resolve_article_path};
 use crate::cli::{Command, Options, PreviewOptions};
@@ -1062,53 +1063,10 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             options.json,
         ),
         Command::PackageAll(args) => run_package_all(&options.articles, args, options.json),
-        Command::XhsAnalyze {
-            limit,
-            headed,
-            temporary_profile,
-        } => {
-            let opts = crate::xhs_analyze::AnalyzeOptions {
-                limit: *limit,
-                headed: *headed,
-                temporary_profile: *temporary_profile,
-            };
-            let report = crate::xhs_analyze::run_xhs_analyze(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
-                        path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                Ok(crate::xhs_analyze::report_text(&report))
-            }
-        }
-        Command::XhsKeywords {
-            seed,
-            depth,
-            headless,
-        } => {
-            let opts = crate::xhs_keywords::KeywordsOptions {
-                seed: seed.clone(),
-                depth: *depth,
-                headless: *headless,
-                // --json 时不往 stdout 打进度，否则结构化输出会被污染。
-                quiet: options.json,
-            };
-            let report = crate::xhs_keywords::run_xhs_keywords(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
-                        path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                Ok(crate::xhs_keywords::report_text(&report))
-            }
+        Command::XhsAnalyze { .. } => run_xhs_analyze_command(&options.command, options.json),
+        Command::XhsKeywords { .. } => run_xhs_keywords_command(&options.command, options.json),
+        Command::XhsSkillUpload { .. } => {
+            run_xhs_skill_upload_command(&options.command, options.json)
         }
         Command::Capabilities => {
             if options.json {

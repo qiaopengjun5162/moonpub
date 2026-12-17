@@ -228,6 +228,16 @@ agent 每次会话都要整份读入，等于把预算花在无法定位的长�
 - 意图标签是**只加不改**的结构化输出：`KeywordsReport.nodes[].suggestions` 保持字符串数组不变，标签只加在报告级 `intent`（`method` 说明这是本地启发式、`counts` 四个阶段计数、`keywords[]` 每个不重复词一条 `{keyword, stage, cue, signals}`）；`intent.keywords` 必须与 `unique_keywords` 用同一份排序去重集合产出（`all_keywords`），两者长度相等由 `intent_keywords_cover_exactly_the_unique_set` 钉住。不要把 `suggestions` 改成对象数组——词和标签分开存放，下游才能只读词或只读标签。
 - 明确**不做**的两件事：不做 6 类关键词（品类/痛点/场景/竞品/人群/长尾）分类——那需要行业词典或平台后台数据，句式启发式做不了，硬做就是假装分好了类；不做千帆商家后台热搜词采集——它要商家后台登录态，与本命令「不登录是硬约束」直接相反，要做必须单开一条链路并单独定边界，不能顺手挂进 `xhs-keywords`。
 
+## 小红书 Skill 上传（xhs-skill-upload）
+
+- `xhs-skill-upload`（`src/xhs_skill.rs`）**默认预演、零浏览器零网络**：只校验本地 skill 目录/`.zip`（根目录 `SKILL.md`、字段长度、单文件 10MB / 总 30MB、页面 8 个场景标签）并打印提交计划；只有 `--execute` 才打开 `https://creator.xiaohongshu.com/new/skill-hub` 触达平台。本地校验失败归 `build_failed`（退出码 65，`step="xhs-skill-upload"`），只有进入浏览器会话后的失败才是自动化错误。
+- **只走真实页面 CDP，不调用私有或签名接口**：页面自己发 `POST /api/sns/v1/creator/red_skill/submit_skill_version`（请求体页面加密）。实测页面忽略 `isTrusted=false` 的 JS 合成点击，所以按钮必须先用 `getBoundingClientRect` 取坐标再发 CDP 可信鼠标事件；字段用原生 prototype setter + input/change 事件填写；zip 通过 `DOM.getDocument(pierce)` + `DOM.querySelector(root, "input[type=file][accept='.zip']")`（`node_id == 0` 表示未渲染，继续轮询）+ `DOM.setFileInputFiles` 注入。
+- **只实现原创来源分支**：来源单选 `.skill-upload__source-options input[value="original"]` 是页面默认值；`repost` 分支 2026-12-17 未校准，检测到被选中就报错拒绝，不盲点。
+- **字段上限是 2026-12-17 实测、UTF-16 口径**：名称 15、Skill ID 128（仅 ASCII 字母数字与连字符）、简介 1000、详细介绍 10000，均按页面 `value.length`（即 UTF-16 code unit，`field_units`）在打开浏览器前本地校验；选择器与上限写死在源码里，不静默跟随改版。填表后必须回读逐字段严格比对，不一致要报错（页面可能截断超长内容或改版）。
+- **成功只认页面 toast**：`发布成功` / `发布新版本成功` 才算提交成功，失败 toast `发布 Skill 失败` 记为错误。回执只写 `submitted` 与 `outcome`，**不得声称「审核通过」或「已上架」**——审核结果与发布页上架只能人工到创作中心确认；超时提示必须先到创作中心确认，不要直接重试以免重复发布同一版本。
+- **不接统一发布台账**（与 `xhs-analyze` / `xhs-keywords` 同先例）：它上传的是 skill 包，没有文章 slug；共用独立的小红书 Chrome profile/登录态（`~/.config/moonpub/xhs-*` 与 `xhs::ensure_login`），`--temporary-profile` 只隔离 Chrome user-data-dir。
+- **打包确定性**：目录在本地打成 stored zip（固定 DOS 时间、条目排序、UTF-8 文件名、跳过 `.git` / `__MACOSX` / `.DS_Store`、拒绝符号链接），同目录两次打包字节一致、SHA-256 可复算；已有 `.zip` 原样上传，但先校验 EOCD、中央目录、条目定义法（stored 或 deflate，带未压缩长度上限与 CRC 校验）、根/单层 `SKILL.md` 及大小上限，拒绝分卷与 ZIP64。
+
 ## 外链可达性探测（linkcheck）
 
 - `preflight` 的默认路径必须是**零出站**：`src/linkcheck.rs` 只在显式 `--links`（`PreflightOptions::check_links = true`）时被调用，关掉时连 HTML 都不扫外链。这条不是风格偏好，是已经写出去的对外承诺——`src/help.rs` 与 `docs/COMMANDS.md` / `docs/COMMANDS_ZH.md` 都说「不加 `--links` 一个出站请求都不发」，用户在离线环境、内网机器或 CI 里跑 `preflight` 能拿到稳定结论全靠它。守卫 `src/preflight.rs::preflight_without_links_stays_offline` 不只断言「报告里没有 `links` 这一格」，还断言夹具的 `hits()` 为空——**只查报告等于没查网络**：请求发出去了但结果被丢弃，那种漏网只看断言结构是抓不到的（已登记 `invariants.toml` id=58）。
