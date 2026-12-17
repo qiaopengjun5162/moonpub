@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::cli::flag_value;
 use crate::error::AppError;
 
+use super::article::{self, ArticlePlan};
 use super::auth::{BiliAccount, COOKIE_ENV};
 use super::client::BiliClient;
 use super::image_post::{self, PostImagesPlan};
@@ -68,6 +69,8 @@ pub enum BiliCommand {
     Login,
     Submit(SubmitPlan),
     PostImages(PostImagesPlan),
+    /// B 站专栏长文：先存草稿，再提交审核；默认只预演。
+    Article(ArticlePlan),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +109,7 @@ impl BiliCommand {
             Self::Search { .. } | Self::Popular { .. } | Self::View { .. } => Risk::PublicRead,
             Self::Whoami | Self::Stat { .. } | Self::Subtitle { .. } => Risk::PrivateRead,
             Self::Login => Risk::Session,
-            Self::Submit(_) | Self::PostImages(_) => Risk::Mutating,
+            Self::Submit(_) | Self::PostImages(_) | Self::Article(_) => Risk::Mutating,
         }
     }
 }
@@ -114,7 +117,7 @@ impl BiliCommand {
 pub(crate) fn parse_bili_command(args: &[String]) -> Result<BiliCommand, AppError> {
     let Some(sub) = args.first() else {
         return Err(AppError::MissingValue(
-            "bili <login|search|popular|view|subtitle|whoami|stat|submit|images>",
+            "bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article>",
         ));
     };
 
@@ -128,6 +131,7 @@ pub(crate) fn parse_bili_command(args: &[String]) -> Result<BiliCommand, AppErro
         "stat" => parse_stat(&args[1..]),
         "submit" => parse_submit(&args[1..]),
         "images" => parse_post_images(&args[1..]),
+        "article" => parse_article(&args[1..]),
         value => Err(AppError::UnknownCommand(format!("bili {value}"))),
     }
 }
@@ -410,6 +414,40 @@ fn parse_post_images(args: &[String]) -> Result<BiliCommand, AppError> {
     }))
 }
 
+const ARTICLE_VALUE_FLAGS: &[&str] = &["--title", "--file", "--category", "--article"];
+
+/// 专栏分类只收常见几个名字，其余直接给数字 ID；不猜「读书笔记」属于哪一类。
+fn category_id(raw: Option<&str>) -> Result<String, AppError> {
+    match raw.unwrap_or("学习") {
+        "学习" | "learn" => Ok("34".to_owned()),
+        "人文历史" => Ok("25".to_owned()),
+        "生活" | "日常" => Ok("15".to_owned()),
+        "数码" | "科技" => Ok("26".to_owned()),
+        value if !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()) => {
+            Ok(value.to_owned())
+        }
+        value => Err(AppError::UnknownOption(format!("--category {value}"))),
+    }
+}
+
+fn parse_article(args: &[String]) -> Result<BiliCommand, AppError> {
+    let tokens = split(
+        args,
+        ARTICLE_VALUE_FLAGS,
+        &["--execute", "--draft-only"],
+        &[],
+    )?;
+    tokens.no_positionals()?;
+    Ok(BiliCommand::Article(ArticlePlan {
+        title: tokens.require("--title")?,
+        file: PathBuf::from(tokens.require("--file")?),
+        category: category_id(tokens.value("--category"))?,
+        draft_only: tokens.switches.contains(&"--draft-only"),
+        execute: tokens.switches.contains(&"--execute"),
+        article: tokens.value("--article").map(PathBuf::from),
+    }))
+}
+
 /// 这个风险级别要不要读凭据。
 ///
 /// 公开只读**不读**：`SESSDATA` 没必要、也不该出现在公开接口的请求里。
@@ -472,6 +510,7 @@ pub(crate) fn run_bili(command: &BiliCommand) -> Result<String, AppError> {
         BiliCommand::Login => run_login(),
         BiliCommand::Submit(plan) => run_submit(plan),
         BiliCommand::PostImages(plan) => run_post_images(plan),
+        BiliCommand::Article(plan) => run_article(plan),
     }
 }
 
@@ -586,6 +625,52 @@ fn run_post_images(plan: &PostImagesPlan) -> Result<String, AppError> {
     let data = image_post::run(&client, client.require_account()?, plan)?;
 
     Ok(image_post::render_posted(&data))
+}
+
+fn run_article(plan: &ArticlePlan) -> Result<String, AppError> {
+    let body = article::prepare(plan)?;
+    if is_dry_run(Risk::Mutating, plan.execute) {
+        return Ok(article::render_plan(plan, &body));
+    }
+    let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
+    let client = BiliClient::new(Some(account));
+    let data = article::run(&client, client.require_account()?, plan)?;
+    Ok(render_article(plan, &data))
+}
+
+fn render_article(plan: &ArticlePlan, data: &Value) -> String {
+    let mut out = format!("risk: {}\n", Risk::Mutating.label());
+    if plan.draft_only {
+        out.push_str("draft saved (not submitted):\n");
+    } else {
+        out.push_str("article submitted:\n");
+    }
+    out.push_str(&format!("draft aid: {}\n", pretty_text(data, "/draft_aid")));
+    out.push_str(&format!("edit url: {}\n", pretty_text(data, "/edit_url")));
+    out.push_str(&format!("category: {}\n", pretty_text(data, "/category")));
+    out.push_str(&format!(
+        "visible chars: {}\n",
+        pretty_text(data, "/visible_chars")
+    ));
+    if !plan.draft_only {
+        out.push_str(&format!("cvid: {}\n", pretty_text(data, "/cvid")));
+        out.push_str(&format!("state: {}\n", pretty_text(data, "/state")));
+        out.push_str(&format!("url: {}\n", pretty_text(data, "/url")));
+        out.push_str(
+            "state -2 means pending review; the URL only goes live after B 站 approves it.\n",
+        );
+    }
+    out
+}
+
+fn pretty_text(value: &Value, path: &str) -> String {
+    value
+        .pointer(path)
+        .map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 // ── 输出 ────────────────────────────────────────────────────────────────────

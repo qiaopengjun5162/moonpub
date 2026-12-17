@@ -763,8 +763,8 @@ moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       Store and analyze platform trend samples
-moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
-                                      Read bilibili; submit an archive only with --execute
+moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
+                                      Read bilibili; submit an archive or 专栏 article only with --execute
 moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
                                       Read Xiaohongshu search suggestions; read-only, never logs in
 moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]

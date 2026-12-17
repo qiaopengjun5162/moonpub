@@ -535,6 +535,19 @@ impl BiliClient {
         url: &str,
         form: &[(String, String)],
     ) -> Result<String, AppError> {
+        self.post_form_on(url, form, referer_for(url))
+    }
+
+    /// 同 [`Self::post_form`]，但 Referer 由调用方指定。
+    ///
+    /// 创作中心（`x/article/creative/*`）只认 `https://member.bilibili.com/`，
+    /// 而常规 API 用的是首页 Referer；两个口径不能混，所以显式留一个入口。
+    pub(crate) fn post_form_on(
+        &self,
+        url: &str,
+        form: &[(String, String)],
+        referer: &str,
+    ) -> Result<String, AppError> {
         let agent = http_client::agent_for(url)?;
         let pairs: Vec<(&str, &str)> = form
             .iter()
@@ -543,7 +556,7 @@ impl BiliClient {
         let mut request = agent
             .post(url)
             .set("User-Agent", USER_AGENT)
-            .set("Referer", referer_for(url));
+            .set("Referer", referer);
         if let Some(account) = &self.account {
             request = request.set("Cookie", &account.cookie_header());
         }
