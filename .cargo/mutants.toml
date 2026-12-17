@@ -49,6 +49,11 @@ exclude_globs = ["src/property_tests.rs"]
 # 1 行（455 → 456），只有 copy_risk.rs 这一条失配。它能在 main 上无人看见，是因为
 # `--audit-exclusions` 只在真人起 `./scripts/mutants.sh` 时才跑——不在 `just check`、
 # 不在 CI，所以「有审计工具」不等于「工具被人碰到了」。
+# 那句只在 2026-12-18 之前成立：从那天起 `build.yml` 的 test job 多了一步
+# `./scripts/mutants.sh --install --audit-exclusions`，每个 PR 与每次 push main 都跑，
+# 而「那一步还在不在」由 `tests/gates_selftest_contract.rs::the_exclusion_audit_is_wired_into_ci`
+# 守住（登记在 invariants.toml id=80）。审计本身依旧不进 `just check`：它要装
+# cargo-mutants 并按「条目数 + 1」轮生成清单，本地快速验收档养不起。
 exclude_re = [
   # mask_html_comment 只把注释内容换成等长空格，而空格数量不参与任何匹配：
   # scan_line 按 `line[from..].find(word)` 找词，is_exempt 只看词后的下一个字符，

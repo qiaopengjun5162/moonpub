@@ -226,13 +226,19 @@ fn the_real_repository_passes_its_own_gate() {
 /// `selftest` 按 token 匹配，所以 `--selftest` 与裸子命令 `xhs-evidence.sh selftest`
 /// 两种写法都算）。
 fn calls_selftest(workflows: &str, script: &str) -> bool {
-    non_comment_lines(workflows).any(|line| line.contains(script) && carries_selftest_token(line))
+    non_comment_lines(workflows).any(|line| {
+        let live = executable_part(line);
+        live.contains(script) && carries_selftest_token(live)
+    })
 }
 
 /// 「调用了这个脚本，且那一行没有 `selftest` token」—— 量仓库的那条也得留在 CI 里，
 /// 否则只剩自测、真实对账反而没人跑。
 fn calls_without_selftest(workflows: &str, script: &str) -> bool {
-    non_comment_lines(workflows).any(|line| line.contains(script) && !carries_selftest_token(line))
+    non_comment_lines(workflows).any(|line| {
+        let live = executable_part(line);
+        live.contains(script) && !carries_selftest_token(live)
+    })
 }
 
 fn non_comment_lines(workflows: &str) -> impl Iterator<Item = &str> {
@@ -245,6 +251,36 @@ fn non_comment_lines(workflows: &str) -> impl Iterator<Item = &str> {
 fn carries_selftest_token(line: &str) -> bool {
     line.split(|c: char| !c.is_alphanumeric())
         .any(|token| token == "selftest")
+}
+
+/// 剥掉行内注释，返回「这一行真正会被执行的那截」。
+///
+/// 只过滤「整行以 `#` 开头」不够，而且这不是假想形状：注入回验时把调用行写成
+/// `run: echo ok  # ./scripts/mutants.sh --audit-exclusions`（YAML flow scalar，`#` 之后
+/// 不会被执行），只看行首的判据仍然算命中——假绿。两种情形下「` #` 之后」都不是调用：
+/// flow scalar 里它是 YAML 注释；block scalar 里那一行最终交给 shell，shell 同样把
+/// ` #` 之后当注释。只在 `#` 位于行首或前面是空白时剥，不吃 `foo#bar` 这种词中间的井号。
+fn executable_part(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+/// 「这一行调用了这个脚本，并且把 `flag` 当作一个完整的 shell 词写了」。
+///
+/// 它不能复用 `carries_selftest_token`：那个按「非字母数字」切 token，而
+/// `--audit-exclusions` 自己就含 `-`，切完只剩 `audit` 与 `exclusions` 两段，
+/// 于是 `--audit-list` 这种根本不存在的写法也会被算成调用点。这里按空白切 shell
+/// 词并要求全等：写错一个字符、把标志包进引号或拼到别的词后面，都判否。
+fn calls_with_flag(workflows: &str, script: &str, flag: &str) -> bool {
+    non_comment_lines(workflows).any(|line| {
+        let live = executable_part(line);
+        live.contains(script) && live.split_whitespace().any(|w| w == flag)
+    })
 }
 
 /// 真仓库的 CI 文本：`.github/workflows/*.yml|yaml` 全拼，与 `check-gates` 取的是同一批文件。
@@ -265,13 +301,49 @@ fn real_workflows() -> String {
     buf
 }
 
-/// 判据不是恒真：三种坏形状必须判否，两种写法必须判是。抄一条真仓库里没有的形状也算
-/// 数 —— 这条测试的唯一职责是「下面那两条真仓库断言不是空气」。
+/// 判据不是恒真也不是恒假：正常行与裸子命令写法必须判是，整行注释、行内 ` #` 之后的
+/// 那截、只调用不带标志、同名标志挂在别的脚本行、多行输入里目标不在首行，全部必须判否；
+/// 而真调用后面跟注释不许误判成缺失。注入回验当场堵住了「行内 ` #`」那个假绿（见
+/// `executable_part` 的注释），这条测试的职责是保证那个洞不会再被重新打开。
 #[test]
 fn the_call_site_rule_is_not_vacuously_true() {
     assert!(
         calls_selftest("      ./scripts/x.sh --selftest\n", "x.sh"),
         "带标志的正常调用必须算"
+    );
+    assert!(
+        calls_selftest(
+            "      ./scripts/other.sh --version\n      ./scripts/x.sh --selftest\n",
+            "x.sh"
+        ),
+        "多行 workflow 里目标行在哪个位置都要算（证明不是只看了第一行）"
+    );
+    assert!(
+        !calls_selftest("      ./scripts/x.sh --install\n", "x.sh"),
+        "只调用不带 selftest 不算自测调用点"
+    );
+    // 行内注释那一截不会被执行：它既不能冒充「跑了 --selftest」，也不能冒充「跑了量仓库那条」。
+    assert!(
+        !calls_selftest(
+            "      ./scripts/x.sh --install # ./scripts/x.sh --selftest\n",
+            "x.sh"
+        ),
+        "同一行里被注释掉的 --selftest 不能算自测调用点（这正是注入第一次抓到的假绿形状）"
+    );
+    assert!(
+        !calls_selftest(
+            "      ./scripts/x.sh --install  # ./scripts/x.sh --selftest\n",
+            "x.sh"
+        ),
+        "井号前两个空格不能成为绕过（空白种类不该改变结论）"
+    );
+    assert!(
+        !calls_without_selftest("        run: echo ok  # ./scripts/x.sh\n", "x.sh"),
+        "量仓库那条也不能靠注释里的脚本名充数"
+    );
+    assert!(
+        calls_selftest("      ./scripts/x.sh --selftest # 给人类的注释\n", "x.sh"),
+        "真调用后面的注释不许误判成缺失（判据不许倒过来变恒假）"
     );
     assert!(
         calls_selftest("      ./scripts/x.sh selftest\n", "x.sh"),
@@ -302,6 +374,94 @@ fn the_call_site_rule_is_not_vacuously_true() {
     );
 }
 
+/// 新判据也不是恒真 / 恒假。两类重点：那个连字符（按非字母数字切 token 的实现会把
+/// `--audit-list` 也算成命中，那「标志拼错」和「标志没写」在门禁眼里就是一样的），
+/// 和行内 ` #`（注入回验第一次跑就抓到的假绿：只看行首不以 `#` 开头，就会把
+/// flow scalar 里永远不会执行的那截当成调用点）。
+#[test]
+fn the_flag_call_site_rule_is_not_vacuously_true() {
+    assert!(
+        calls_with_flag(
+            "      ./scripts/m.sh --install --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "正常的带标志调用必须算"
+    );
+    assert!(
+        !calls_with_flag(
+            "      # ./scripts/m.sh --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "整行注释不是调用点——这道门禁要防的正是「接了又被人注释掉」"
+    );
+    assert!(
+        !calls_with_flag(
+            "      ./scripts/other.sh --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "别的脚本行上的同名标志不算"
+    );
+    assert!(
+        !calls_with_flag(
+            "      ./scripts/m.sh --install\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "只装不审计不算"
+    );
+    assert!(
+        !calls_with_flag(
+            "      ./scripts/m.sh --audit-list\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "拼错的近义标志必须判否（按非字母数字切 token 的写法会在这里误判成是）"
+    );
+    assert!(
+        !calls_with_flag(
+            "      ./scripts/m.sh --audit-exclusionsx\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "多了后缀的词必须判否（子串匹配的写法在这里会误判成是，而那个脚本并不存在）"
+    );
+    assert!(
+        !calls_with_flag(
+            "        run: echo ok  # ./scripts/m.sh --install --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "flow scalar 里 ` #` 之后的调用不是调用点：把它算上就是「接线被注释掉了却报绿」"
+    );
+    assert!(
+        !calls_with_flag(
+            "        run: echo ./scripts/m.sh # --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "脚本名在注释前、标志在注释后：拆开看两边都不成立"
+    );
+    assert!(
+        calls_with_flag(
+            "        run: ./scripts/m.sh --install --audit-exclusions  # 给人类的注释\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "真调用后面的注释不许误判成缺失（判据不许倒过来变恒假）"
+    );
+    assert!(
+        calls_with_flag(
+            "        run: cargo build\n        ./scripts/m.sh --audit-exclusions\n",
+            "m.sh",
+            "--audit-exclusions"
+        ),
+        "多行 run 块里目标不在首行也要算（证明不是只看了第一行）"
+    );
+}
+
 /// 审计者的两条调用点必须在 CI 里：`--selftest`（证明这把尺本身会红）与不带标志的那条
 /// （真的量本仓库）。少任一条，本轮接的那三道门禁之外没人会发现。
 #[test]
@@ -326,5 +486,18 @@ fn the_auditor_also_runs_the_real_reconciliation_in_ci() {
         calls_without_selftest(&wf, "scripts/check-gates.sh"),
         "CI 里只有 `check-gates.sh --selftest` 而没有不带标志的那条 —— 真实仓库的 gates.toml \
          对账就不会在任何 runner 里执行（本轮修的正是这一类形状）"
+    );
+}
+
+/// 排除表审计的 CI 调用点。它只有一个调用点（不像 `--selftest` 那样另有 Justfile 半边），
+/// 所以删掉那行不会让任何已有门禁变红；而它量的是 `.cargo/mutants.toml`，那张表在 main
+/// 上坏掉只会让下一次变异轮静默多挂十几个 Timeout —— 正是 2026-12-16 那轮修的形状。
+#[test]
+fn the_exclusion_audit_is_wired_into_ci() {
+    let wf = real_workflows();
+    assert!(
+        calls_with_flag(&wf, "scripts/mutants.sh", "--audit-exclusions"),
+        "CI 里没有任何非注释行调用 scripts/mutants.sh 并带 --audit-exclusions —— 排除表的零命中 \
+         审计退回「只在真人主动起脚本时才跑」，死条目只靠下一次跑变异轮的人发现"
     );
 }
