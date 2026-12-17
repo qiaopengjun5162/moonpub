@@ -552,6 +552,22 @@ impl Drop for BrowserGuard {
     }
 }
 
+/// 把 chromiumoxide 的裸 `launch: ...` 错误翻成可执行的下一步。
+///
+/// 2026-12-18 实测：同一个 xhs profile 已被另一个 moonpub / Chrome 进程占用时，
+/// Chrome 只吐 `SingletonLock: File exists (17)` 与 `ProcessSingleton` 两行英文，
+/// 用户看到的是「浏览器启动失败」，不会想到是另一个窗口占着目录。语义与
+/// `cdp::browser_launch_error_message` 一致，只是这边持有的是 profile 路径。
+pub(crate) fn xhs_launch_error_message(error: &str, profile: &Path) -> String {
+    if error.contains("SingletonLock") || error.contains("ProcessSingleton") {
+        return format!(
+            "launch: 小红书浏览器 profile 已被另一个 Chrome / moonpub 进程占用（{}）。先关闭已打开的 moonpub 自动化 Chrome 窗口，或加 --temporary-profile 用一次性隔离 profile 重跑。",
+            profile.display()
+        );
+    }
+    format!("launch: {error}")
+}
+
 pub(crate) async fn open_browser(headed: bool, temporary: bool) -> Result<BrowserGuard, String> {
     let (profile, temp_dir) = if temporary {
         let dir = std::env::temp_dir().join(format!(
@@ -569,7 +585,7 @@ pub(crate) async fn open_browser(headed: bool, temporary: bool) -> Result<Browse
     };
     let mut config = chromiumoxide::browser::BrowserConfig::builder()
         .no_sandbox()
-        .user_data_dir(profile);
+        .user_data_dir(profile.clone());
     if headed {
         config = config.with_head().arg("--start-maximized");
     } else {
@@ -577,7 +593,7 @@ pub(crate) async fn open_browser(headed: bool, temporary: bool) -> Result<Browse
     }
     let (browser, mut handler) = Browser::launch(config.build().map_err(|e| e.to_string())?)
         .await
-        .map_err(|e| format!("launch: {e}"))?;
+        .map_err(|e| xhs_launch_error_message(&e.to_string(), &profile))?;
     tokio::task::spawn(async move {
         while let Some(h) = handler.next().await {
             if h.is_err() {
@@ -585,7 +601,16 @@ pub(crate) async fn open_browser(headed: bool, temporary: bool) -> Result<Browse
             }
         }
     });
-    let pages = browser.pages().await.map_err(|e| e.to_string())?;
+    let mut pages = browser.pages().await.map_err(|e| e.to_string())?;
+    // 2026-12-18 实测：新起的 Chrome 偶尔第一拍拿不到任何 page target，
+    // 直接判空会让 `pages.into_iter().next()` 落到新建 about:blank 分支。
+    for _ in 0..50 {
+        if !pages.is_empty() {
+            break;
+        }
+        cdp::sleep_ms(100).await;
+        pages = browser.pages().await.map_err(|e| e.to_string())?;
+    }
     let page = match pages.into_iter().next() {
         Some(p) => p,
         None => browser
@@ -729,8 +754,19 @@ fn restore_wait_secs_from(raw: Option<&str>) -> u64 {
 /// `goto(...).is_err()` 直接早退，等于把「浏览器还在加载」误报成「登录态不可用」。
 /// 导航命令发出去就已生效，所以这里忽略结局，真实状态交给后续轮询判断。
 async fn goto_creator(page: &Page) {
-    let _ =
+    let navigated =
         tokio::time::timeout(Duration::from_secs(NAV_BUDGET_SECS), page.goto(XHS_CREATOR)).await;
+    let needs_fallback = !matches!(navigated, Ok(Ok(_)));
+    if needs_fallback {
+        // 2026-12-18 实测：默认 profile 下 `Page.navigate` 有时在 10s 预算内不回包，
+        // 但页面实际已开始跳转；再补一次限时的 JS 跳转兜底，真实登录态仍交给
+        // `wait_logged_in` 轮询 URL 判定，不在这里把「回包慢」当成失败。
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            page.evaluate("location.href='https://creator.xiaohongshu.com/'"),
+        )
+        .await;
+    }
 }
 
 /// 打开发布页，同样不把「`load` 事件没来」当成导航失败。
@@ -864,17 +900,20 @@ impl SessionSave {
     /// 打印真实结局。临时 profile 也照写不误——`--temporary-profile` 隔离的是
     /// Chrome 的 user-data-dir，`xhs-session.json` 是登录态本身，丢掉它等于
     /// 让人白扫一次码（2026-12-14 实发就栽在这）。
+    ///
+    /// 进度一律写 stderr：`--json` 调用的 stdout 只能有一个结构化报告，登录过程
+    /// 插进去的「已保存 N 条 cookie」会让 `| jq` 直接解析失败（2026-12-18 实测）。
     pub(crate) fn report(&self) {
         match self {
-            Self::Saved(count) => println!(
+            Self::Saved(count) => eprintln!(
                 "  ✅ 登录完成，已保存 {count} 条小红书 cookie → {}",
                 xhs_session_file().display()
             ),
             Self::Empty => {
-                println!("  ⚠ 浏览器没有给出任何 xiaohongshu cookie，保留原有登录态文件不覆盖")
+                eprintln!("  ⚠ 浏览器没有给出任何 xiaohongshu cookie，保留原有登录态文件不覆盖")
             }
             Self::Failed(reason) => {
-                println!("  ⚠ 登录态保存失败（{reason}）；本次发布可用，下次要重新扫码");
+                eprintln!("  ⚠ 登录态保存失败（{reason}）；本次发布可用，下次要重新扫码");
             }
         }
     }
@@ -915,17 +954,18 @@ pub(crate) async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Resu
     // 临时 profile 也先试恢复：登录态在 session 文件里，不在 profile 目录里。
     match restore_session(&guard.browser, &guard.page).await {
         RestoreOutcome::LoggedIn(url) => {
-            println!("  ✅ 小红书登录态已恢复（{url}）");
+            eprintln!("  ✅ 小红书登录态已恢复（{url}）");
             return Ok(());
         }
         RestoreOutcome::Failed(failure) => {
             if !headed {
                 return Err(failure.hint(&xhs_session_file(), restore_wait_secs()));
             }
-            println!("  ⚠ 登录态不可用（{}），转为扫码登录", failure.as_str());
+            eprintln!("  ⚠ 登录态不可用（{}），转为扫码登录", failure.as_str());
         }
     }
-    println!("▶ 请在打开的浏览器里扫码登录小红书创作者中心…");
+    // 登录进度写 stderr：`--json` 的成功 stdout 只能有结构化报告（见 SessionSave::report）。
+    eprintln!("▶ 请在打开的浏览器里扫码登录小红书创作者中心…");
     goto_creator(&guard.page).await;
     let url = wait_logged_in(&guard.page, cdp::login_wait_secs()).await;
     if url.is_empty() {
@@ -934,9 +974,9 @@ pub(crate) async fn ensure_login(guard: &mut BrowserGuard, headed: bool) -> Resu
     let saved = save_session(&guard.browser).await;
     saved.report();
     if let Some(note) = temporary_profile_note(guard.temporary) {
-        println!("{note}");
+        eprintln!("{note}");
     }
-    println!("  登录落点：{url}");
+    eprintln!("  登录落点：{url}");
     Ok(())
 }
 
@@ -2765,7 +2805,7 @@ mod tests {
         original_switch_js, package_source_fingerprint, parse_note_md, plan_publish_clicks,
         probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
         publish_state_js, restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
-        temporary_profile_note, title_len, upload_images, xhs_logged_in,
+        temporary_profile_note, title_len, upload_images, xhs_launch_error_message, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -2848,6 +2888,26 @@ mod tests {
         );
         assert!(note.contains("下次"), "要说清下次要不要重扫: {note}");
         assert_eq!(temporary_profile_note(false), None, "正常运行不该多一句");
+    }
+
+    /// 同一 profile 被另一个 Chrome / moonpub 占住时，不能只丢一串裸 Chrome stderr。
+    #[test]
+    fn launch_error_maps_profile_lock_to_an_actionable_hint() {
+        let profile = Path::new("/tmp/xhs-profile");
+        for raw in [
+            "SingletonLock: File exists (17)",
+            "Failed to create a ProcessSingleton for your profile directory.",
+        ] {
+            let msg = xhs_launch_error_message(raw, profile);
+            assert!(msg.contains("--temporary-profile"), "{msg}");
+            assert!(msg.contains("/tmp/xhs-profile"), "{msg}");
+            assert!(
+                !msg.contains("SingletonLock: File exists"),
+                "既有下一步就别再吐原始 stderr: {msg}"
+            );
+        }
+        let other = xhs_launch_error_message("executable not found", profile);
+        assert_eq!(other, "launch: executable not found");
     }
 
     #[test]
