@@ -415,6 +415,8 @@ pub struct PublishAllArgs {
     pub kuaishou_package: Option<PathBuf>,
     /// 仅配合 `--execute` 生效：让 `publish-all` 也替快手点发布；缺省仍停在发布前。
     pub kuaishou_confirm_publish: bool,
+    /// B 站图文离线包（`package-all` 输出）；走 `bili images` 车道。
+    pub bili_package: Option<PathBuf>,
     pub bili_video: Option<PathBuf>,
     pub bili_images: Vec<PathBuf>,
     pub bili_text: Option<String>,
@@ -2468,7 +2470,7 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
@@ -2482,6 +2484,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
             "--channels-package",
             "--douyin-package",
             "--kuaishou-package",
+            "--bili-package",
             "--bili-video",
             "--bili-image",
             "--bili-text",
@@ -2509,6 +2512,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         douyin_confirm_publish: false,
         kuaishou_package: None,
         kuaishou_confirm_publish: false,
+        bili_package: None,
         bili_video: None,
         bili_images: Vec::new(),
         bili_text: None,
@@ -2546,6 +2550,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         .path_once("--channels-package", &mut args.channels_package)
         .path_once("--douyin-package", &mut args.douyin_package)
         .path_once("--kuaishou-package", &mut args.kuaishou_package)
+        .path_once("--bili-package", &mut args.bili_package)
         .path_once("--bili-video", &mut args.bili_video)
         .val("--bili-image", "--bili-image", |value| {
             bili_images.push(PathBuf::from(value));
@@ -2566,9 +2571,9 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
     Ok(Command::PublishAll(args))
 }
 
-const PACKAGE_ALL_USAGE: &str = "package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]";
+const PACKAGE_ALL_USAGE: &str = "package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]";
 
-/// `package-all`：一份素材（文章 + 卡片目录 + 可选发布文案）离线出四个平台的合规包，
+/// `package-all`：一份素材（文章 + 卡片目录 + 可选发布文案）离线出五个平台的合规包，
 /// 写 `<out>/manifest.json` 并给出 `publish-all` 预演命令；不登录、不上传、不发布。
 fn parse_package_all(rest: &[String]) -> Result<Command, AppError> {
     let (article, tokens) = path_and_flags_with_values(
@@ -4387,7 +4392,7 @@ mod tests {
                 "{bad}: {err:?}"
             );
         }
-        for bad in ["wechat", "bili", "youtube", " , "] {
+        for bad in ["wechat", "youtube", "tiktok", " , "] {
             let err = parse(&["demo.md", "--out", "/tmp/pkg", "--platforms", bad]).unwrap_err();
             assert!(matches!(err, AppError::UnknownOption(_)), "{bad}: {err:?}");
         }

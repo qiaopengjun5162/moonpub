@@ -301,18 +301,20 @@ moonpub xhs-publish <pkg> --note note-01 --execute --headed
 moonpub bili images --text "<正文>" --image <slug>.cards/01.png --image <slug>.cards/02.png --execute
 ```
 
-一份素材一次出四个平台的离线包（小红书 / 抖音 / 快手 / 视频号图文），不用分别准备输入：
+一份素材一次出五个平台的离线包（小红书 / 抖音 / 快手 / 视频号图文 / B 站图文动态），不用分别准备输入：
 
 ```bash
 moonpub package-all article.md --out <pkg> --tags '写作|工具'   # 默认读 <slug>.cards 与 <slug>.publish-copy.md；显式参数优先、不代写
-moonpub publish-all article.md --platforms xhs,douyin,wechat-channels \
-  --xhs-package <pkg>/xhs --douyin-package <pkg>/douyin \
-  --channels-package <pkg>/channels-image-post                     # package-all 的 next_step 就是这条预演命令（不加 --execute 不发布）
+moonpub publish-all article.md --platforms xhs,douyin,kuaishou,wechat-channels,bili \
+  --xhs-package <pkg>/xhs --douyin-package <pkg>/douyin --kuaishou-package <pkg>/kuaishou \
+  --channels-package <pkg>/channels-image-post --bili-package <pkg>/bili   # package-all 的 next_step 就是这条预演命令（不加 --execute 不发布）
 ```
 
 - `package-all` 只出离线包（不登录/不上传/不发布），写 `<pkg>/manifest.json`（`package-all/v1`）；
   默认发布文案的标签含「公众号运营」时小红书会按禁词报错，加 `--allow-terms 公众号` 或 `--tags` 改标签重跑。
+- B 站包只收 jpg/jpeg/png/gif（1..=9 张），正文超过 2000 字或命中禁词会让该包 `checks.json` 的 `passed` 为 false 并列进 `not_passed_platforms`；发布文案缺失时正文是占位符（`text_is_placeholder`），日期与 AI 声明只标记人工核实。
 - 快手默认停在人工点发布前：`publish-all --execute` 会调用 `kuaishou-publish` 填表，加 `--kuaishou-confirm-publish` 才在同一条命令里点发布（选择器来自第三方开源实现，首次先 `kuaishou-publish --probe`），发布后用 `moonpub mark-published article.md --platform kuaishou --url <链接>` 记台账。
+- B 站图文动态由 `--bili-package <pkg>/bili` 发出（内部读 `text.txt` 与 `assets/` 后调 `bili images --text ... --image ... --execute`），回执只到 `PackageReady`；核实后用 `moonpub mark-published article.md --platform bili --url <链接>` 记台账。也可以直接复用同一批卡片（见上面第 5 步）。
 
 同一篇文章跨平台跑多了，「哪个平台发过没有」交给统一台账，不用再靠记忆：
 

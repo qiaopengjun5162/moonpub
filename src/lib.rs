@@ -51,6 +51,7 @@ pub mod system;
 
 mod ai_flavor;
 mod bili;
+mod bili_package;
 mod card_html;
 mod cards;
 mod cdp;

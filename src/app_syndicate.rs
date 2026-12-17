@@ -646,6 +646,16 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
         }
         return Ok(argv);
     }
+    if let Some(package) = &args.bili_package {
+        let loaded = crate::bili_package::load_package(package)?;
+        let mut argv = vec!["images".to_owned(), "--text".to_owned(), loaded.text];
+        for image in &loaded.images {
+            argv.push("--image".to_owned());
+            argv.push(image.display().to_string());
+        }
+        argv.push("--execute".to_owned());
+        return Ok(argv);
+    }
     let Some(text) = &args.bili_text else {
         return Err("缺少 --bili-text（B 站图文动态必填正文）".to_owned());
     };
@@ -1075,6 +1085,7 @@ mod tests {
             douyin_confirm_publish: false,
             kuaishou_package: None,
             kuaishou_confirm_publish: false,
+            bili_package: None,
             bili_video: None,
             bili_images: Vec::new(),
             bili_text: None,
@@ -1386,6 +1397,69 @@ mod tests {
         let step = Platform::Kuaishou.next_step();
         assert!(step.contains("--kuaishou-confirm-publish"), "{step}");
         assert!(step.contains("PackageReady"), "{step}");
+    }
+
+    #[test]
+    fn bili_next_step_mentions_package_ready_and_mark_published() {
+        let step = Platform::Bili.next_step();
+        assert!(step.contains("PackageReady"), "{step}");
+        assert!(step.contains("mark-published"), "{step}");
+    }
+
+    #[test]
+    fn bili_package_argv_reads_text_and_images_into_images_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cards");
+        std::fs::create_dir_all(&src).unwrap();
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([1, 2, 3]),
+        ));
+        img.save(src.join("01.png")).unwrap();
+        img.save(src.join("02.png")).unwrap();
+        let body = dir.path().join("body.txt");
+        std::fs::write(&body, "正文一段。\n").unwrap();
+        let pkg = dir.path().join("bili-pkg");
+        crate::bili_package::build_package(&crate::bili_package::BiliPackageOptions {
+            src,
+            out: pkg.clone(),
+            text_file: Some(body.to_string_lossy().into_owned()),
+            tags: Some("工具".to_owned()),
+            max_images: crate::bili_package::MAX_IMAGES,
+            ai_generated: false,
+        })
+        .unwrap();
+
+        let mut args = publish_args("fresh.md");
+        args.bili_package = Some(pkg.clone());
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let argv = super::bili_argv(&ctx).unwrap();
+        assert_eq!(argv[0], "images");
+        assert_eq!(argv[1], "--text");
+        assert_eq!(argv[2], "正文一段。\n\n#工具#");
+        assert_eq!(argv[3], "--image");
+        assert!(argv[4].ends_with("assets/01.png"), "{}", argv[4]);
+        assert_eq!(argv[5], "--image");
+        assert!(argv[6].ends_with("assets/02.png"), "{}", argv[6]);
+        assert_eq!(argv[7], "--execute");
+        assert_eq!(argv.len(), 8);
+        // 拼出来的 argv 必须能被真正的 bili 解析器接住。
+        assert!(parse_bili_command(&argv).is_ok());
+
+        // checks.passed=false 的包执行层拒绝，且在碰网络前就失败。
+        let mut checks: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pkg.join("checks.json")).unwrap())
+                .unwrap();
+        checks["passed"] = serde_json::json!(false);
+        std::fs::write(pkg.join("checks.json"), checks.to_string()).unwrap();
+        let err = execute_platform(&ctx, Platform::Bili).unwrap_err();
+        assert!(matches!(err, AppError::MissingValueString(_)), "{err:?}");
     }
 
     #[test]
