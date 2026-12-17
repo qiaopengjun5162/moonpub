@@ -1,2 +1,10 @@
+# GitHub Pages 用 Jekyll 3.10 构建本目录（.github 未覆盖，走默认的 jekyll-build-pages）。
+# Jekyll 在 Markdown 转 HTML 前先跑 Liquid，且 `has_liquid_construct?` 只做子串判断：
+# 正文里只要出现原样的 `{{` 或 `{%` 就整篇交给 Liquid；未闭合的 `{{` 会让整站构建失败
+# （2026-12-17 实测 #475 起因工程教训/架构边界里的 `${{` 连续失败）。
+# 文档里要展示这类写法请改 HTML 实体（如 `<code>$&#123;&#123; &#125;&#125;</code>`），
+# 渲染结果一致而 Jekyll 不再解析；守卫是 tests/doc_version_contract.rs 的
+# `docs_never_feed_raw_liquid_delimiters_to_jekyll`。
+# 下面 exclude 的目录不参与构建，允许保留原样的定界符。
 exclude:
   - superpowers/
