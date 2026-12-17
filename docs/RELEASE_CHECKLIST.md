@@ -263,7 +263,9 @@ gh release view vX.Y.Z --json isDraft,assets \
 
 **每次发版都要做（不要只信 CI success）**：
 
-先看机检有没有报绿：`gh run list --workflow release-asset-smoke.yml --limit 3`，**并且核它真的产出过 job**（`gh run view <id> --json jobs` 非空）。一条 0 个 job 的失败 run 说明的是 workflow 文件本身被判无效（2026-12-17 撞过：`run:` 块的注释里写了空插值），跟资产好坏无关 —— 「没有红叉」和「跑过了」是两件事，`gh pr checks` 出现那五个 job 才算 CI 真的在跑。`gh pr checks` 报 `no checks reported` 时有两条**都完全静默**的成因，按核对成本从低到高查：先 `gh pr view <n> --json mergeable,mergeStateStatus`——PR 处于 `CONFLICTING` 时 GitHub 根本不跑 `pull_request` 工作流（run 要落在它临时造的 merge ref 上，官方行为），这与 workflow 文件好坏无关；再才怀疑文件被判无效。2026-12-17 两条同时撞中，起初把前者误记成了后者。它也不覆盖你本机平台的实际运行，所以下面两步仍然要做。
+**机检不会自己跑，发版后要手动点一次**：`gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z`（不填 tag = 用 `latest`）。`on: release: [published]` 只是聊胜于无的兜底——release-please 用默认 `GITHUB_TOKEN` 建 release，GitHub 规定该 token 产生的事件不触发其它 workflow，所以别指望发布自动带出这条 run（2026-12-17 v0.4.58 实测：发布后 2 分钟那条绿 run 是人工点的，`event=workflow_dispatch`）。点完必须核到三层输出：`SELFTEST OK：13 个场景全过` / 解包后 `moonpub X.Y.Z` + `rendered` / `[release-smoke] OK：11 个资产齐全且 sha256 一致、--version 输出与 tag vX.Y.Z 一致`。**判绿要绑 run id / job id，别绑 job 名**：2026-12-17 连跑四条 dispatch，job 全叫 `reconcile`，同时挂在 main HEAD `0617008` 的 check 列表上，两条 success 加两条 failure（failure 那两条是刻意的负向对照，不是回归）。按名字数一眼看去就是「main 有红叉」。
+
+先看机检有没有报绿：`gh run list --workflow release-asset-smoke.yml --limit 3`，**并且核它真的产出过 job**（`gh run view <id> --json jobs` 非空）。一条 0 个 job 的失败 run 说明的是 workflow 文件本身被判无效（2026-12-17 撞过：`run:` 块的注释里写了空插值），跟资产好坏无关 —— 「没有红叉」和「跑过了」是两件事，`gh pr checks` 出现那五个 job 才算 CI 真的在跑。`gh pr checks` 报 `no checks reported` 时有两条**都完全静默**的成因，按核对成本从低到高查：先 `gh pr view <n> --json mergeable,mergeStateStatus`——PR 处于 `CONFLICTING` 时 GitHub 根本不跑 `pull_request` 工作流（run 要落在它临时造的 merge ref 上，官方行为），这与 workflow 文件好坏无关；再才怀疑文件被判无效。2026-12-17 两条同时撞中，起初把前者误记成了后者。它也不覆盖你本机平台的实际运行，所以下面两步仍然要做。**想知道这把尺还灵不灵，做一次负向对照**（2026-12-17 就这么干过，run `50093719244`）：`gh release create v9.9.9 --draft` 造一条无资产草稿 → `-f tag=v9.9.9` 点火 → 预期第 7 步把 `release not found` 软成 `::warning::`、第 8 步打印「linux-amd64 资产不在」后 exit 0、第 9 步打印 `[release-smoke] 发现 11 处不符` 并逐条 `缺资产`（含 `moonpub-obsidian-plugin-v9.9.9.zip`，插件包名跟着 tag 走）以 rc=1 收口 → `gh release delete v9.9.9 --yes` 删净，再核 `/git/ref/tags/v9.9.9` 是 404、`gh release list` 的 draft 数回到原值。**更好的靶子是仓库里现成的历史发布**：`-f tag=v0.4.8` 完全只读就能验红（它 `draft=false` 且 0 资产，第 7 步打印 `no assets to download`）。两条路径的 `gh` 报错不同名（draft 无 tag object 是 `release not found`，已发布无资产是 `no assets to download`）但后果相同：空目录 → 逐条 `缺资产` → rc=1，2026-12-17 两条都在 GitHub 上实测过（run `50093719244` 与 `50095651193`）。真正没在 CI 上验过的是「资产已上传但内容截断」——那只有 `sha256` 会红。也别顺手清 `/releases` 里那些 `Draft` 行：实测它们是 release-please 建的空壳，每条都有同名已发布对象带满资产，不进 `latest`、不影响安装链接。顺手核了一个一直写在本文档里但从没量过的前提：`gh api repos/…/releases?per_page=100` 全量 **73 条 = 63 已发布 + 10 draft**，其中「已发布且 0 资产」的还有 **4 条**（v0.4.8 / v0.3.1 / v0.3.0 / v0.1.0，都是自动化之前的早期发布）。所以「已发布但 0 资产」这个形状根本不用造，仓库里就有现成的历史靶子，`-f tag=v0.4.8` 一条只读 dispatch 就能验红。
 
 ```bash
 # 1. 下载本机平台的资产，与 .sha256 逐字节比对
@@ -300,6 +302,9 @@ CI 绿只说明源码能编译、测试能过；它不证明**发出去的那个
 - [x] v0.4.1 macOS ARM64 release 资产可运行 `moonpub --version`，输出 `moonpub 0.4.1`。
 - [x] 用 v0.4.1 macOS ARM64 release 二进制跑通本地无凭证体验：`init` → `new` → `render` → `cover` → `check`。
 - [x] release workflow 在 `windows-latest` 上解压 `moonpub-windows-amd64.zip` 并跑通 `--version` → `--help` → `init` → `new` → `render` → `check`。
+- [x] 2026-12-17：`release-asset-smoke` 首次在 GitHub 上真跑，`50091294694` 对 v0.4.58（latest fallback）与 `50093023764` 对 v0.4.44（显式非 latest tag）两条 success。
+- [x] 2026-12-17：同 workflow 的负向对照 `50093719244` 对一次性空草稿 v9.9.9 真的红（`release not found` → 11 条 `缺资产`、rc=1），草稿已删净、无 tag 残留。
+- [x] 2026-12-17：同 workflow 对现成的历史 0 资产发布 v0.4.8（`draft=false`、0 资产）也真的红（`50095651193`，`no assets to download` → 11 条 `缺资产`、rc=1），全程只读。
 - [x] v0.4.1 tag 初次触发 release workflow，但 macOS ARM64 build 因 `ring` + `target-cpu=native` 失败，未产出 release 资产。
 - [x] 如果更新了 README 中的版本号，确认链接可下载。
 - [x] 记录真实验证结果到 `PROGRESS.md`，不要把本地测试说成真实微信验证。
