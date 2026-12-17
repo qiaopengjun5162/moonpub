@@ -86,13 +86,16 @@ rebase 后复跑（`463df63` + 本笔）：
 2. 换成「深缩进 + 短正文」：40 个空格 + `${{ a }}` 得 `inner = 43`、`width = 3`，`inner - width` 回到行内、仍能重新命中同一个 `${{` → 才是真实的死循环形状。测试同时断言 `inner > width` 与 `deep[inner - width..]` 含 `${{`。
 3. `format!` 里写 `${{` 要写成 `${{{{`：`{{` / `}}` 本身是转义。第一次漏写让 `.expect("有插值")` 直接 panic——这正是上一轮 `the_scenario_matrix_carries_every_group` 存在的原因，本窗口又踩了一次。
 4. 新单测 `scenario_passes_rejects_each_way_of_being_wrong` 原本断言 `scenario_passes(&red, 2, …)` 为真（即保留「退码 2 免掉点名」的豁免），但那条红场景 `want == 1` 使 `got == s.want` 恒假。查下来发现豁免本身在真实矩阵上永不触发：唯一 `want: 2` 的场景 `action: None`，`is_none_or` 直接短路。于是删掉豁免、把断言反转，它接住的正是首轮 `422:17`。
-5. `.cargo/mutants.toml` 被编辑工具整体从 2 空格重排成 4 空格（410 insertions / 377 deletions），`taplo check` 一字不说。`git checkout` 回滚后按 2 空格重贴，`git diff --numstat` 收成 `33 0`，`taplo fmt --option reorder_keys=true --check` rc=0。**这是同一个坑第二次触发**，上轮已在 PROGRESS 写下判据还是重犯了。
+5. `.cargo/mutants.toml` 被编辑工具整体从 2 空格重排成 4 空格（410 insertions / 377 deletions），`taplo check` 一字不说。`git checkout` 回滚后按 2 空格重贴，`git diff --numstat` 收成 `34 0`，`taplo fmt --option reorder_keys=true --check` rc=0。**这是同一个坑第二次触发**，上轮已在 PROGRESS 写下判据还是重犯了。（落地后回查 `git show --numstat 37b2983 -- .cargo/mutants.toml` 是 34 insertions / 0 deletions；本轮记录原先写的 `33 0` 是当时按数组条目心算的，见下面「证据」里的纠正条。）
 
 ## 证据
 
-- 提交：本轮 head（squash 落地号由下一轮回查）
+- 提交链：`88dc5a6`（#479 落地，变异轮基线）→ 本地首笔 → rebase 到 `463df63`（v0.4.57）并把重跑后的数字写回 → `0e772fb`（PR #484 头）→ squash 落地 main 为 **`37b2983`**（`mergedAt=2026-12-17T03:28:11Z`）。落地判据不是提交数而是内容：`git diff --stat 0e772fb origin/main` **为空**，被测树与 main 逐字节一致。
 - 变异归档：`target/mutants.out.ca/`（首轮）、`target/mutants.out.ca2/`（第二轮，0 存活）
 - 日志：`target/mut-ca.log`、`target/mut-ca2.log`、`target/list-post-rebase.txt`、`target/audit-rebase.log`
+- CI run：PR #484 五个 job 全 SUCCESS，同一个 run `49967471734`（test `154017337427` / coverage `154017337576` / msrv `154017337040` / secret-scan `154017337799` / windows-smoke `154017337672`）。判据是「这五个 job 出现在 `gh api …/commits/0e772fb/check-runs`」，不是「PR 上没有红叉」。
+- 远端证据（从 `test` / `coverage` job 自己的日志逐条摘出，`target/ci-484-test.log`、`target/ci-484-cov.log`，不是看脚本总结句）：`Summary [60.023s] 2677 tests run: 2677 passed, 2 skipped`；9 条契约测试是该次 run 的第 2459 / 2461–2468 个测试且全 PASS，binary `moonpub::actions_selftest_contract`；`moonpub::bin/check-actions tests::` 去重正好 21 条；同一次 run 打出「不变量守卫对齐：78 条（auto 77 / manual 1，上限 2）」（即 id=78 追加的那批 `also` 在远端解析正常）、「[check-actions] selftest OK：10 个场景全过」、「[check-actions] OK：53 处 uses: 全部登记…38 处插值表达式全部可解析」、「代码形态在预算内：2411 个生产函数…在册历史债 31 笔」、「[check-gates] OK：12 道门禁」。`coverage` job 的报表行 `bin/check-actions.rs … 98.79%` 与 `TOTAL … 81.71%`、尾句 `Coverage floor OK (lines >= 78%)` 与本地逐字相同。
+- **落地后回查纠正两处写错的数字**：① `invariants.toml` id=78 的 `also` 是 **8 → 15 条**（原文误作 9 → 16），判据是对两棵树各数一遍（`git show 463df63:invariants.toml` / `git show 37b2983:invariants.toml` 里该段的带引号条目）；② `.cargo/mutants.toml` 的最小 diff 是 **34 insertions / 0 deletions**（原文误作 `33 0`）。两处错是同一个形状：数字来自「我记得改了多少」而不是「从落地的树上数出来的」——回查必须回到 git 对象，不能回到记忆。
 - 复算命令：
 
   ```bash
@@ -100,6 +103,10 @@ rebase 后复跑（`463df63` + 本笔）：
   grep 'check-actions.rs:195:' target/list-post-rebase.txt        # 只剩两条 `with *`
   ./scripts/mutants.sh --audit-exclusions
   cargo nextest run --all-features --bin check-actions --test actions_selftest_contract   # 30 passed
+  # 落地后回查那两处纠正的数字（invariants.toml 里 also 按字母序排在 id 前面，所以只能按名字前缀数）
+  git show 463df63:invariants.toml | grep -cE '^  "(src/bin/check-actions\.rs|tests/actions_selftest_contract\.rs)::'   # 8
+  git show 37b2983:invariants.toml | grep -cE '^  "(src/bin/check-actions\.rs|tests/actions_selftest_contract\.rs)::'   # 15
+  git show --numstat --format='' 37b2983 -- .cargo/mutants.toml   # 34  0
   ```
 
 ## 能写成什么
