@@ -2,6 +2,29 @@
 
 All notable changes to MoonPub.
 
+## [0.4.57](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.56...v0.4.57) (2026-12-17)
+
+
+### Features
+
+* add bili image-post package to package-all and publish-all ([#481](https://github.com/qiaopengjun5162/moonpub/issues/481)) ([d204248](https://github.com/qiaopengjun5162/moonpub/commit/d204248c076ba0bb36184bffe9ca6547a555e245))
+* **release:** reconcile published release assets ([#475](https://github.com/qiaopengjun5162/moonpub/issues/475)) ([ed6fe3d](https://github.com/qiaopengjun5162/moonpub/commit/ed6fe3df1866e6c0897f013a13c3c8ed3fc3aa28))
+* **wechat-image:** add newspic preview/publish automation with full pre-publish settings ([#473](https://github.com/qiaopengjun5162/moonpub/issues/473)) ([1673eb8](https://github.com/qiaopengjun5162/moonpub/commit/1673eb81da4e945b6d15ca3bdb41c17f0a32705a))
+* **wechat-image:** guard newspic publish with preview receipts and add inspect command ([#474](https://github.com/qiaopengjun5162/moonpub/issues/474)) ([83dbe76](https://github.com/qiaopengjun5162/moonpub/commit/83dbe769739a09e8e18c5e90b709d39c458689d0))
+
+
+### Bug Fixes
+
+* **douyin:** harden publish form filling and pre-publish verification ([#480](https://github.com/qiaopengjun5162/moonpub/issues/480)) ([25c16b8](https://github.com/qiaopengjun5162/moonpub/commit/25c16b8a0ee5a06cc2a642668f7376eea5b96584))
+* **mutants:** re-pin the copy_risk exclusion coordinate drifted by [#471](https://github.com/qiaopengjun5162/moonpub/issues/471) ([#478](https://github.com/qiaopengjun5162/moonpub/issues/478)) ([b2da2ab](https://github.com/qiaopengjun5162/moonpub/commit/b2da2ab46db1959afeb9bb64776fd5d69a1cdadd))
+* **rescue:** merge stranded worktree fixes and tighten clean ledger ([#476](https://github.com/qiaopengjun5162/moonpub/issues/476)) ([1e13bad](https://github.com/qiaopengjun5162/moonpub/commit/1e13bad4ecda0da5f89e3699f899a108504471e8))
+* **xhs:** exclude unchecked in original-declaration modal and click the checkbox via DOM ([#477](https://github.com/qiaopengjun5162/moonpub/issues/477)) ([2345408](https://github.com/qiaopengjun5162/moonpub/commit/2345408aacf01587183f670d38772a3b80c8d244))
+
+
+### Refactoring
+
+* **copy_risk:** split mask_non_prose link-target loop behind a golden table ([#471](https://github.com/qiaopengjun5162/moonpub/issues/471)) ([694eb07](https://github.com/qiaopengjun5162/moonpub/commit/694eb07afebca6b3f051dbe3adcc6a85a4cb8b36))
+
 ## [0.4.56](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.55...v0.4.56) (2026-12-16)
 
 
