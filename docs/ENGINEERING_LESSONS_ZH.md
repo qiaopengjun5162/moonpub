@@ -3837,6 +3837,18 @@ squash 又叠了一层：改动进 main、提交留在图外（见本文同日�
 
 **证据：** 同一命令先后两次真实运行日志（2026-12-17）：首次扫码后落点 `https://creator.xiaohongshu.com/`，导航被重定向到 `https://creator.xiaohongshu.com/login?source=&redirectReason=401&lastUrl=%252Fnew%252Fskill-hub` 并超时；立即重跑恢复落点 `https://creator.xiaohongshu.com/new/home`，页面返回 `submitted: true` / `outcome: "发布成功"`（zip sha256 `a111b8fe3446be041dd807b83f73c079e49f535a452b7b95e0833af443392387`）。代码侧：`cargo nextest run --all-features -E 'binary(moonpub) & (test(xhs_skill) | test(xhs::tests))'` 全通过（含新单测）。**边界**：新 `wait_logged_in` 与 `enter_hub` 的重放分支只有纯函数判据与局部单测，未故意制造「扫码后立即 401」真机场景重跑验证；真实执行成功那次走的是已落稳会话的恢复路径。
 
+## 2026-12-18 本地 skill 直接投稿 RedSkill：展示名/中文简介不识别，`__pycache__` 会被打进公开 zip
+
+**现象：** 用 `moonpub xhs-skill-upload` 预演 `~/.workbuddy/skills/` 下的本地 Agent Skill 时，绝大多数社区 skill 直接失败在「Skill 名称超出平台上限：21/15」或「Skill 介绍超出平台上限」：这些 skill 的 frontmatter 用 ASCII slug 作 `name`、用很长的英文作 `description`，可读中文名与中文简介分别写在 `display_name` / `description_zh`（或驼峰 `displayName` / `descriptionZh`），而命令只认 `name` / `description` / `version`。同时实测 `~/.workbuddy/skills/moonpub-photo-article/scripts/__pycache__/*.pyc` 这类 Python 缓存会被原样打进上传到公开平台的 zip；`.workbuddy/skills/moonpub-pr-merge` 还缺 `version`，正文里留着过时的门禁描述与 Python 片段。
+
+**根因：** ① `src/xhs_skill.rs::parse_skill_md` 的 key 白名单只有 `name` / `description` / `version`，把社区常用的展示字段整段丢掉，`resolve_form` 只能退回超长的 slug；② `collect_files` 只跳过 `.git` / `__MACOSX` / `.DS_Store`，把工具生成的缓存当普通文件收进包；③ 校验失败信息只报「超出上限」，不告诉用户用哪个 flag 或 frontmatter key 能解。
+
+**修复：** ① `SkillMd` 增加 `display_name` / `description_zh`，`parse_skill_md` 兼容 `display_name` / `displayName` / `description_zh` / `descriptionZh`（仍是轻量手写解析，不变成 YAML parser）；② `resolve_form` 默认优先级改为：名称 `--name` > `display_name` > `name` > 目录名，简介 `--intro` > `description_zh` > `description`，详细介绍仍取正文（`--details` / `--details-file` 覆盖）；③ `collect_files` 新增 `is_noise_dir` / `is_noise_file`，跳过 `.git` / `__MACOSX` / `__pycache__` / `.pytest_cache` / `.mypy_cache` / `.ruff_cache` 目录与 `.DS_Store` / `Thumbs.db` / `*.pyc` / `*.pyo` 文件；④ 名称/简介/详细介绍超限的报错追加「可用 --name / --intro / --details-file 覆盖，或在 frontmatter 写 display_name / description_zh」；⑤ 同步 `help.rs` notes、`COMMANDS.md`、`COMMANDS_ZH.md`、`ARCHITECTURE_BOUNDARIES_ZH.md`（`wc -c` 163683 → 164068，`AGENTS.md` 同步）与 `.workbuddy/skills/moonpub-pr-merge/SKILL.md` 的展示字段、`version: 1.0.0` 与过时内容。
+
+**防复发：** ① 解析外部工具链常见的展示字段时，默认值优先级要归一成一条清楚的链并写进 help 与文档，不能只认自家写的 key；② 打包公开包前任何本地工具缓存都不该进入 zip，新增噪音类型时同步单测；③ 预演失败信息要能直接告诉用户下一步用哪个 flag / key，而不是只报超限数字。
+
+**证据：** 新增单测 `parse_skill_md_reads_display_name_and_description_zh`、`frontmatter_display_fields_beat_slug_but_lose_to_flags`、`overlong_defaults_point_at_override_flags`，扩展 `directory_bundle_skips_vcs_noise_and_keeps_sorted_entries` 覆盖 7 类缓存噪音；`cargo nextest run --all-features -E 'binary(moonpub) & (test(xhs_skill) | test(doc_version_contract))'` 25 passed；`cargo run --bin moonpub -- xhs-skill-upload .workbuddy/skills/moonpub-pr-merge --tag 编程开发 --tag 效率工具 --json` 预演通过（名称 9 单位、简介 150 单位、详细介绍 7549 单位）。**边界**：只改本地预演/打包与默认值解析，真实页面提交分支未改；`~/.workbuddy/skills/` 其余 skill 的 preflight 仍可能因正文 >10000 单位失败，需要作者写精简版 `--details-file`。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

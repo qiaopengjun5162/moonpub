@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # One-shot gate battery for a worktree that just merged origin/main.
 #
-# Why this exists: `just check` does NOT include check-clean.sh, but CI's test
-# job does. PR #401 and #408 both passed local checks and then went red in CI
-# because the clean.toml ratchet was not re-measured. Run this instead of
-# remembering a checklist.
+# Why this exists: PR #401 and #408 passed local `just check` and then went red in
+# CI because the clean.toml ratchet was not re-measured. `just check` now includes
+# check-clean.sh via the `clean` dependency, but this script still pins the whole
+# gate list so it is run from memory instead of a remembered checklist.
 #
 # Usage: ./scripts/merge-gates.sh [--fast] [worktree-dir]
 #        --fast skips the heavy gates (fmt/clippy/nextest/check-actions) and

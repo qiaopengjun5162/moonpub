@@ -306,9 +306,14 @@ Behavior notes:
   directory or `.zip` (root `SKILL.md`, field lengths, per-file 10MB / total
   30MB limits, the page's 8 scene tags) and prints the plan without opening a
   browser. A directory is packed into a deterministic stored zip (fixed
-  timestamps, sorted entries, skipping `.git` / `__MACOSX` / `.DS_Store`, no
-  symlinks); an existing zip is uploaded as-is after checking its EOCD, entry
-  CRCs and SKILL.md. `--execute` opens
+  timestamps, sorted entries, skipping `.git` / `__MACOSX` / `__pycache__` /
+  `.pytest_cache` / `.mypy_cache` / `.ruff_cache` / `.DS_Store` / `Thumbs.db` /
+  `*.pyc` / `*.pyo`, no symlinks); an existing zip is uploaded as-is after
+  checking its EOCD, entry CRCs and SKILL.md. Form defaults come from
+  `SKILL.md`: name prefers `display_name` (or `displayName`) over `name` over the
+  directory name, intro prefers `description_zh` (or `descriptionZh`) over
+  `description`, details are the body; flags override them and over-limit errors
+  name the flag and frontmatter key to use. `--execute` opens
   `https://creator.xiaohongshu.com/new/skill-hub`, clicks "上传Skill", injects
   the zip through `DOM.setFileInputFiles`, fills the two-step form with
   trusted mouse clicks and native value setters, toggles the requested tags
