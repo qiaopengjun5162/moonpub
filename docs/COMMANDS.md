@@ -179,6 +179,13 @@ moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe]
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       Read-only diagnosis of your own account's notes: views / likes /
                                       collects / comments / shares, publish hours, title-length buckets
+
+moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+                                      Upload a local Agent Skill (directory with SKILL.md or a .zip)
+                                      to Xiaohongshu RedSkill; DEFAULT = dry run that validates and
+                                      packages locally only. --execute drives the real upload page
+                                      and clicks publish; success is only the page toast, never
+                                      "approved" or "listed".
 ```
 
 ### Kuaishou compliance package (offline)
@@ -294,6 +301,25 @@ Behavior notes:
   Single-note deep metrics (impressions, cover click-through, hourly curves)
   live behind another signed endpoint whose page entry was not verified, so the
   command does not offer them.
+
+- `xhs-skill-upload` is DRY RUN by default: it validates the local skill
+  directory or `.zip` (root `SKILL.md`, field lengths, per-file 10MB / total
+  30MB limits, the page's 8 scene tags) and prints the plan without opening a
+  browser. A directory is packed into a deterministic stored zip (fixed
+  timestamps, sorted entries, skipping `.git` / `__MACOSX` / `.DS_Store`, no
+  symlinks); an existing zip is uploaded as-is after checking its EOCD, entry
+  CRCs and SKILL.md. `--execute` opens
+  `https://creator.xiaohongshu.com/new/skill-hub`, clicks "上传Skill", injects
+  the zip through `DOM.setFileInputFiles`, fills the two-step form with
+  trusted mouse clicks and native value setters, toggles the requested tags
+  and clicks "发布Skill". Only the original-source branch is implemented (the
+  repost branch was not calibrated on 2026-12-17 and is rejected if selected).
+  Success is judged only by the page toast (`发布成功` / `发布新版本成功`); a
+  success report sets `submitted` and never claims the skill was approved or
+  listed. Failures before the browser opens are local build failures (exit 65,
+  `--json` code `build_failed`); `--json` returns the `xhs-skill-upload/v1`
+  report. No unified publish ledger: this uploads a skill bundle, not an
+  article.
 
 - Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
   `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
@@ -765,6 +791,8 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       Store and analyze platform trend samples
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       Read bilibili; submit an archive or 专栏 article only with --execute
+moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+                                      Upload a local Agent Skill to Xiaohongshu RedSkill; dry-run by default, --execute publishes
 moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
                                       Read Xiaohongshu search suggestions; read-only, never logs in
 moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]

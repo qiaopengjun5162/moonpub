@@ -14,6 +14,11 @@ anyhow = "1"
 base64 = "0.22"
 blake3 = "1"
 chromiumoxide = "0.9.1"
+# xhs-skill-upload: hand-rolled stored zip writer (deterministic bytes) and
+# Deflate extraction of SKILL.md from an existing zip. Both are already in the
+# tree transitively; promoting them avoids a full zip crate for two tiny jobs.
+crc32fast = "1"
+flate2 = "1"
 fs2 = "0.4"
 # Set fixture mtimes in the xhs-evidence checker's selftest. std::fs::set_times
 # is stable only in 1.99, above this crate's 1.88 MSRV; filetime covers 1.88.

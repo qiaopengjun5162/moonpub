@@ -234,6 +234,7 @@ moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
 moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
+moonpub xhs-skill-upload <skill-dir> --tag 编程开发          # dry-run RedSkill upload plan; add --execute to publish for real
 ```
 
 ### v0.4.1 Demo Output
@@ -792,6 +793,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub kuaishou-publish` | Fill a `kuaishou-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` uploads images/single video and fills title/body/up to 3 topics plus optional post settings — `--music <keyword\|auto>` (adds the first search result; `auto`/`根据内容` tries up to 3 content-derived keywords, then falls back to the first default/popular track), `--hotspot <keyword\|auto>` (links the first match; `auto`/`根据内容` tries up to 3 content-derived keywords against the current platform hot board and links nothing when all miss, printing the board) and `--declare <text>` (e.g. `个人观点` → `个人观点，仅供参考`) — but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, confirms the modal if present, checks the video manager) yet never claims Published without platform proof. The image-text flow (upload, description, publish click, manager-page check, optional music/hot-topic/declaration settings) was calibrated on a real Kuaishou account on 2026-12-16; selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus that calibration, and the video flow is not yet calibrated on a real account — run `--probe` first; see `help kuaishou-publish`. Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
+| `moonpub xhs-skill-upload` | Upload a local Agent Skill (a directory with `SKILL.md`, or a `.zip`) to Xiaohongshu RedSkill; dry-run by default (local validation + deterministic zip, no browser), `--execute` drives the real two-step upload page and clicks publish; success is only the page toast and never claims review approval |
 
 ### Publish & platform backends
 

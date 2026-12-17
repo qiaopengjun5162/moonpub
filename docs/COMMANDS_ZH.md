@@ -158,6 +158,12 @@ moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe]
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
                                       发布时段分布、标题长度分桶
+
+moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+                                      把本地 Agent Skill（含 SKILL.md 的目录或 .zip）上传到
+                                      小红书 RedSkill；默认预演，只做本地校验与打包；
+                                      --execute 才打开真实上传页并点发布，成功只认页面 toast，
+                                      不声称审核通过或已上架。
 ```
 
 ### 快手合规包（全程离线，由人发布）
@@ -243,6 +249,20 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   用 CDP 读响应体。`--limit N` 是篇数不是页数（页面每次请求 10 篇）；读到够数
   或连续两次滚动没等到新页就收手。单篇深度指标（曝光、封面点击率、小时曲线）
   在另一个签名接口里，页面入口没验出来，所以本命令不提供。
+
+- `xhs-skill-upload` 默认预演（不打开浏览器、不联网）：校验本地 skill 目录或
+  `.zip`（根目录 `SKILL.md`、字段长度、单文件 10MB / 总大小 30MB、页面 8 个
+  场景标签）并打印提交计划。目录会在本地打成确定性 stored zip（固定时间戳、
+  条目排序、跳过 `.git` / `__MACOSX` / `.DS_Store`、拒绝符号链接）；已有 zip
+  校验 EOCD、条目 CRC 与 SKILL.md 后原样上传。`--execute` 打开
+  `https://creator.xiaohongshu.com/new/skill-hub`、点「上传Skill」、用
+  `DOM.setFileInputFiles` 注入 zip、用可信鼠标点击加原生 setter 填写两步表单、
+  切换 `--tag` 指定的标签并点「发布Skill」。只实现了原创来源分支（2026-12-17
+  未校准 repost，探测到被选中就拒绝）。成功只认页面 toast（`发布成功` /
+  `发布新版本成功`），回执只写 `submitted`，**不写「审核通过」或「已上架」**。
+  打开浏览器之前的失败归本地构建失败（退出码 65，`--json` 代码
+  `build_failed`）；`--json` 返回 `xhs-skill-upload/v1` 报告。不接统一发布
+  台账：它上传的是 skill 包，不是文章。
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
@@ -615,6 +635,8 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
+moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+                                      上传本地 Agent Skill 到小红书 RedSkill；默认预演，--execute 才发布
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
                                       读小红书搜索下拉词；只读、不登录
 moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
