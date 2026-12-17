@@ -224,18 +224,21 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
                                      diagnostic, fills and clicks nothing; screenshots go to
                                      <package>/publish-log/. --execute: independent Chrome profile,
                                      opens creator.douyin.com, switches to the image-text tab,
-                                     uploads images (in-page retry on failure), fills title/body,
-                                     confirms each hashtag as a real topic tag, and applies post
-                                     settings (declaration, cover, music from manifest.music or the
-                                     first default/popular item, hot topic, collection) as soft-fail
-                                     steps — STOPS before publish. --confirm-publish
-                                     (requires --execute) enables the publish branch: hard-gates
-                                     draft labels, clicks publish, waits up to five minutes for
+                                     uploads images (in-page retry on failure), fills title/body
+                                     (paragraph by paragraph with real Enter keys), confirms each
+                                     hashtag as a real topic tag, and applies post settings
+                                     (declaration, music from manifest.music or the first
+                                     default/popular item, hot topic, collection) as soft-fail
+                                     steps — STOPS before publish (cover stays the default first
+                                     image; 编辑封面 is not opened). --confirm-publish
+                                     (requires --execute) enables the publish branch: pre-checks
+                                     URL / title / every body paragraph first, hard-gates draft
+                                     labels, clicks publish, waits up to five minutes for
                                      SMS/device verification (never solves it) and checks the
                                      content manager by title, but the receipt never claims
                                      Published without platform-side proof. Captcha/rate-limit
                                      stops and keeps the scene. Selectors are centralised
-                                     constants from a 2026-08-28 real-device run plus 2026-12-15/16
+                                     constants from a 2026-08-28 real-device run plus 2026-12-15/16/17
                                      on-machine calibration — run --probe first.
 ```
 

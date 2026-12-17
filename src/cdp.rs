@@ -72,7 +72,8 @@ pub async fn shot(page: &Page, path: &std::path::Path) {
     let params = chromiumoxide::page::ScreenshotParams::builder()
         .full_page(true)
         .build();
-    page.save_screenshot(params, path).await.ok();
+    // 截图只是存证：页面 target 无响应时不能把主流程一起无限挂住（真机 2026-12-17 踩过）。
+    let _ = tokio::time::timeout(Duration::from_secs(15), page.save_screenshot(params, path)).await;
 }
 
 // ── click helpers ─────────────────────────────────────────────────────────────
