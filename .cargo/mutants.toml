@@ -450,6 +450,40 @@ exclude_re = [
   'browser\.rs:[0-9]+:5: replace (evaluate|click_first_visible|set_files|wait_for_candidates|wait_for_video_id) .* with ',
   'browser\.rs:[0-9]+:[0-9]+: .* in (evaluate|click_first_visible|set_files|wait_for_candidates|wait_for_video_id)$',
   'browser\.rs:[0-9]+:[0-9]+: delete ! in upload_async$',
+
+  # 2026-12-17（#475 同日第二轮）：`src/bin/check-actions.rs` 的首轮 scoped 变异（108 个 =
+  # 81 caught /
+  # 21 missed / 1 timeout / 5 unviable，48 分钟）。19 条存活补了判据或反向用例，这 2 条走
+  # 排除，都在 `expression_problems` 扫描循环的游标前进量 `from = inner_from + width + 2`
+  # 上（`width` 是 `${{` 之后到 `}}` 的距离，所以 `+ 2` 正是跳过收尾的 `}}`）。
+  #
+  # 补完后的第二轮：118 个 = 113 caught / **0 missed / 0 timeout** / 5 unviable（新增的四个
+  # 函数多带 12 个变异点，再减去这里排掉的 2 个，同样 48 分钟）。下面两条只在第一轮的红
+  # 字里成立过，改完 `expression_problems` 必须重跑，不能当它们永远如此。
+  #
+  # 195:39（`width + 2` → `width - 2`）是**等价变异**：回退落点与真实落点之间那 2 个字节
+  # 正是收尾的 `}}`，而 `${{` 不可能从 `}` 起匹配，所以两种写法找到的下一条完全相同，
+  # `checked` 与问题集合都不变。与 `linkcheck.rs:169:44` 同形（那里是跳过收尾引号）。
+  #
+  # 195:31（`inner_from + width` → `inner_from - width`）**不是等价变异，也不是测试缺口**，
+  # 是第三种情况：真实 `run:` 块里插值往往在行内很深处，`inner_from > width` 时游标直接
+  # 倒退，同一轮 `find("${{")` 反复命中同一个起点 → 函数**永不返回**，没有任何可断言的
+  # 中间状态。实测证据（本轮唯一的 Timeout）：`TIMEOUT src/bin/check-actions.rs:195:31:
+  # replace + with - in expression_problems in 1s build + 304s test`，阈值就是基线 30 秒
+  # × 10 倍 —— 与 `md5.rs:104:25` 同一条处置口径。两个前提（倒退后仍是合法下标、倒退后的
+  # 窗口仍含同一个 `${{`）由
+  # `bin/check-actions.rs::tests::excluded_cursor_advances_keep_their_premises` 钉住。
+  #
+  # 已考虑但本轮**没有**做的替代方案：把前进量写成 saturating 减法或加
+  # `debug_assert!(next > from)`，让死循环变 panic 从而可被抓住。推演后放弃：同行另一个
+  # 算子 `> → >=`（块结束判据）与它配合会造出「next == from」的新死循环 / 新存活，等于把
+  # 一个说不清的洞换成两个。改前进量本身属于另一轮，留给操作者决定。
+  #
+  # 复核办法：`cargo mutants --list --file src/bin/check-actions.rs` 应给 118 条，且
+  # `grep '195:.* with -'` 为空。同列的两条 `+ → *` 仍在列表里，第一轮实测都是 caught，
+  # 不能一起排掉。
+  "check-actions.rs:195:39: replace [+] with [-] in expression_problems",
+  "check-actions.rs:195:31: replace [+] with [-] in expression_problems",
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，
