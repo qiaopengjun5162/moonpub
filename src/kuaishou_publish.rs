@@ -100,8 +100,9 @@ pub const UPLOAD_DONE_KEYWORDS: &[&str] = &["上传完成", "上传成功", "重
 
 /// 快手编辑器只认前 3 个话题（第三方开源实现口径，本仓库尚无真机校准）。
 const MAX_TAGS: usize = 3;
-/// 描述总长本地保守上限（含标题与话题；第三方常见的 1000 字口径，不是快手一手规格）。
-const CAPTION_LIMIT: usize = 1000;
+/// 描述总长上限（含标题、正文、话题与换行；2026-12-17 真机校准：526 字符被平台
+/// 「描述超过字数限制」拒绝，删掉重复话题行后 488 字符通过，平台实际口径为 500）。
+const CAPTION_LIMIT: usize = 500;
 /// 单个 CDP 调用超时（毫秒）。
 const CDP_CALL_TIMEOUT_MS: u64 = 15_000;
 /// `kuaishou-package` 缺省标题占位（与打包器一致）。
@@ -574,7 +575,7 @@ fn copy_from_package(
     let desc_chars = description.chars().count();
     if desc_chars > CAPTION_LIMIT {
         return Err(format!(
-            "描述共 {desc_chars} 个字符，超过本地保守上限 {CAPTION_LIMIT}（第三方开源口径、非快手一手规格，含标题与话题），拒绝填表"
+            "描述共 {desc_chars} 个字符，超过描述上限 {CAPTION_LIMIT}（含标题、正文与话题；2026-12-17 真机校准：526 字符被平台拒绝、488 字符通过），拒绝填表"
         ));
     }
     Ok((title, description, tags, tags_skipped))
@@ -2432,18 +2433,18 @@ mod tests {
     }
 
     #[test]
-    fn plan_rejects_description_over_local_limit_and_allows_exact_limit() {
+    fn plan_rejects_description_over_limit_and_allows_exact_limit() {
         let root = temp_dir("limit");
-        // description = "T\n\n" + body（1 + 2 + 997 = 1000）。
+        // description = "T\n\n" + body（1 + 2 + 497 = 500）。
         let ok = root.join("ok");
-        write_package(&ok, "T", &"文".repeat(997), &[], &[("01.jpg", "image")]);
+        write_package(&ok, "T", &"文".repeat(497), &[], &[("01.jpg", "image")]);
         let plan = plan_from_package(&ok).unwrap();
         assert_eq!(plan.description.chars().count(), CAPTION_LIMIT);
 
         let over = root.join("over");
-        write_package(&over, "T", &"文".repeat(998), &[], &[("01.jpg", "image")]);
+        write_package(&over, "T", &"文".repeat(498), &[], &[("01.jpg", "image")]);
         let err = plan_from_package(&over).unwrap_err();
-        assert!(err.contains("1001") && err.contains("1000"), "{err}");
+        assert!(err.contains("501") && err.contains("500"), "{err}");
 
         let _ = fs::remove_dir_all(&root);
     }
