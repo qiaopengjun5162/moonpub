@@ -658,15 +658,26 @@ pub(crate) fn note_plan_passes(
     check_passed && count_ok && title_ok && body_ok
 }
 
+/// 连续命中几次「已登录 URL」才认为登录完成。
+/// 2026-12-17 真机：扫码后页面先闪到 `https://creator.xiaohongshu.com/` 再跳 `/new/home`，
+/// 单次命中就保存会话并离开，紧接着的 `/new/skill-hub` 导航会被 `redirectReason=401`
+/// 踢回登录页（同一份 cookie 立刻重跑却能恢复）。多等一拍让登录落地稳定。
+const LOGIN_STABLE_POLLS: u32 = 2;
+
 /// 等到真正登录（URL 从 login 跳到创作者非登录页），返回该 URL；超时返回空串。
 /// 与 cdp::wait_url（等 URL「含」某串）相反，这里等的是「不含 /login」。
 async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let mut streak = 0u32;
     loop {
-        if let Some(u) = page.url().await.unwrap_or(None)
-            && xhs_logged_in(&u)
-        {
-            return u;
+        match page.url().await.unwrap_or(None) {
+            Some(u) if xhs_logged_in(&u) => {
+                streak += 1;
+                if streak >= LOGIN_STABLE_POLLS {
+                    return u;
+                }
+            }
+            _ => streak = 0,
         }
         if std::time::Instant::now() >= deadline {
             return String::new();
@@ -799,7 +810,7 @@ pub(crate) enum RestoreOutcome {
     Failed(RestoreFailure),
 }
 
-async fn restore_session(browser: &Browser, page: &Page) -> RestoreOutcome {
+pub(crate) async fn restore_session(browser: &Browser, page: &Page) -> RestoreOutcome {
     let path = xhs_session_file();
     let Ok(json) = std::fs::read_to_string(&path) else {
         return RestoreOutcome::Failed(RestoreFailure::Missing);
