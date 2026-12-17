@@ -613,8 +613,8 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
-moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...
-                                      读取 B 站；只有 --execute 才真的投稿
+moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
+                                      读取 B 站；只有 --execute 才真的投稿（含专栏长文）
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
                                       读小红书搜索下拉词；只读、不登录
 moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]

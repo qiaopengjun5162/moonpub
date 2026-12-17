@@ -788,7 +788,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "bili",
         group: Group::Import,
-        usage: "bili <login|search|popular|view|subtitle|whoami|stat|submit|images> ...",
+        usage: "bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...",
         summary: "Read bilibili; submit an archive only with --execute",
         notes: &[
             "bili login — opens a dedicated Chrome profile and waits for you to scan the QR code; saves the session to ~/.config/moonpub/bili-session.json (mode 600) so no BILI_COOKIE is needed afterwards; set MOONPUB_BILI_LOGIN_TIMEOUT_SECS to wait longer than 120s",
@@ -801,8 +801,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs a session (bili login) or BILI_COOKIE",
             "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] — DRY RUN by default; --execute really uploads and submits; with --article the unified publish ledger blocks already-published articles and records the package-ready result",
             "bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
+            "bili article --title <text> --file <article.md> [--category <name-or-id>] [--draft-only] [--article <article.md>] — posts a long-form Bilibili article; the body must have 200-20000 visible characters and the title at most 40; DRY RUN by default, --execute saves a draft then submits it for review, --draft-only stops after saving; published articles cannot be edited, so review the dry run first",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
-            "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute do. BILI_COOKIE overrides the saved session.",
+            "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute / article --execute do. BILI_COOKIE overrides the saved session.",
         ],
     },
     CommandSpec {

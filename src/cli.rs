@@ -3725,7 +3725,7 @@ mod tests {
         ("wiki bogus", "Err(UnknownCommand(\"wiki bogus\"))"),
         (
             "bili",
-            "Err(MissingValue(\"bili <login|search|popular|view|subtitle|whoami|stat|submit|images>\"))",
+            "Err(MissingValue(\"bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article>\"))",
         ),
         ("bili bogus", "Err(UnknownCommand(\"bili bogus\"))"),
         ("intake", "Err(MissingValue(\"intake <source> <file>\"))"),

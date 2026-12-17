@@ -18,6 +18,7 @@
 //! dry-run。**账号风险由操作者自担**；本模块不模拟互动、不做高频请求、不绕过
 //! 任何访问控制。
 
+mod article;
 mod auth;
 mod cli;
 mod client;
