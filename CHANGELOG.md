@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.60](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.59...v0.4.60) (2026-12-18)
+
+
+### Features
+
+* **twitter:** add X compose lane and xhs video notes ([#513](https://github.com/qiaopengjun5162/moonpub/issues/513)) ([e8ca859](https://github.com/qiaopengjun5162/moonpub/commit/e8ca859ac504a0b68c213f7e951fc664c5127cc1))
+
+
+### Bug Fixes
+
+* **ci:** clear RUSTFLAGS in release-asset-smoke job ([#511](https://github.com/qiaopengjun5162/moonpub/issues/511)) ([3b0360a](https://github.com/qiaopengjun5162/moonpub/commit/3b0360a77579d04cb4616a9a1b92440d4e9dab6a))
+
 ## [0.4.59](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.58...v0.4.59) (2026-12-18)
 
 
