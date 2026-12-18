@@ -357,7 +357,11 @@ Behavior notes:
   browser opens (package preflight, compliance gate, ledger fingerprint, ledger refusal) reports as
   a local build failure — `--json` `code: "build_failed"`, exit 65 — instead of borrowing the
   `browser automation failed` heading and sending someone to debug a Chrome that never started.
-  The same applies to `cards`, `xhs-package` and `photo-article`.
+  The same applies to `cards`, `xhs-package` and `photo-article`. A failure inside the browser on
+  a non-WeChat platform reports `platform_automation_failed` (exit 1) with a command-specific
+  `next_step` (for `xhs-publish`, `moonpub xhs-publish <package> --all`) instead of
+  `moonpub wechat-health`; local build failures of `douyin-package`, `channels-package`,
+  `channels-image-post` and `kuaishou-package` report `build_failed` (exit 65).
 
 - `new`, `render`, `check` and `preview` each end with a `next:` / `step:` pair:
   the command that moves the bundle forward, plus one line of why. Before the

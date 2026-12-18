@@ -215,8 +215,21 @@ pub enum AppError {
     /// 不复用 `AutomationFailed`：那一条的 `first_check` / `next_step` / `lesson`
     /// 全是微信公众号通道形状（`moonpub wechat-health`），拿它报 RedSkill 上传
     /// 失败会把用户送去查一个完全无关的东西（2026-12-18 多 skill 实发实测）。
+    /// 比 `PlatformAutomationFailed` 更专：这条命令有自己的实发教训与 `--headed` 重扫
+    /// 建议，先落这个码，跨平台通用码只接其余通道。
     #[error("xhs-skill-upload failed: {message}")]
     XhsSkillUploadFailed { message: String },
+
+    /// 非微信平台的浏览器自动化失败（小红书 / 抖音 / 快手 / 视频号 / B 站登录 /
+    /// YouTube 上传 / 多平台 `publish-all`）。
+    ///
+    /// 不复用 `AutomationFailed`：那条的 `first_check` 与 `next_step` 都指向
+    /// `moonpub wechat-health`（微信通道的健康检查），拿它报小红书/抖音失败
+    /// 等于把人送到一台无关的机器前。拆码的理由与 `BuildFailed` / `BiliApi` 同一条：
+    /// 诊断路径不同，就不该共用一套建议。`xhs-skill-upload` 的浏览器臂走更专的
+    /// `XhsSkillUploadFailed`。
+    #[error("platform browser automation failed: {message}")]
+    PlatformAutomationFailed { message: String },
 
     /// 本地构建环节失败：没碰浏览器，也没发任何请求。
     ///

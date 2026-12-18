@@ -291,6 +291,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
 - `xhs-publish` 的失败按阶段贴标签：开浏览器之前判出来的（包预检、合规门禁、台账指纹、台账拒绝）
   报本地构建失败（`--json` 的 `code: "build_failed"` / 退出码 65），不再顶着 `browser automation failed`
   把人支去查一个根本没开的浏览器；`cards` / `xhs-package` / `photo-article` 的同类失败同理。
+  进入浏览器之后的失败若发生在非微信平台，报 `platform_automation_failed`（退出码 1），
+  `next_step` 按命令分派（如 `xhs-publish` → `moonpub xhs-publish <package> --all`），
+  不再指向 `moonpub wechat-health`；`douyin-package` / `channels-package` /
+  `channels-image-post` / `kuaishou-package` 的本地构建失败同样归 `build_failed`（退出码 65）。
 
 - `new`、`render`、`check`、`preview` 的输出都以 `next:` / `step:` 收尾：
   给出推进这条链的命令，外加一行理由。包还没渲染时建议 `render`；渲染完

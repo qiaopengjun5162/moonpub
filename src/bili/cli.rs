@@ -529,7 +529,8 @@ fn run_subtitle(bvid: &str, page: u32) -> Result<String, AppError> {
 fn run_login() -> Result<String, AppError> {
     // 登录失败的原因（没 Chrome、超时、扫码没完成）都是浏览器自动化层面的，
     // 不是 B 站接口返回的错误码，所以不走 `BiliApi`——后者会把 `code 0` 印给人看。
-    let message = login::login().map_err(|message| AppError::AutomationFailed { message })?;
+    let message =
+        login::login().map_err(|message| AppError::PlatformAutomationFailed { message })?;
     Ok(format!("risk: {}\n{message}\n", Risk::Session.label()))
 }
 

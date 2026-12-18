@@ -68,7 +68,7 @@ fn run_douyin_package_command(command: &Command, json: bool) -> Result<String, A
         ai_generated: *ai_generated,
     };
     let compliance = crate::douyin_package::build_package(&opts)
-        .map_err(|m| AppError::AutomationFailed { message: m })?;
+        .map_err(|m| build_failed("douyin-package", m))?;
     if json {
         serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
             path: out.clone(),
@@ -965,7 +965,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 allow_terms: allow_terms.clone(),
             };
             let compliance = crate::channels_package::build_package(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
+                .map_err(|m| build_failed("channels-package", m))?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
@@ -992,7 +992,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 allow_terms: allow_terms.clone(),
             };
             let compliance = crate::channels_image_post::build_package(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
+                .map_err(|m| build_failed("channels-image-post", m))?;
             if options.json {
                 Ok(
                     serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
@@ -1023,7 +1023,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 ai_generated: *ai_generated,
             };
             let compliance = crate::kuaishou_package::build_package(&opts)
-                .map_err(|m| AppError::AutomationFailed { message: m })?;
+                .map_err(|m| build_failed("kuaishou-package", m))?;
             if options.json {
                 serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
                     path: out.clone(),
@@ -1307,7 +1307,9 @@ fn build_failed(step: &'static str, message: String) -> AppError {
 /// 小红书发布失败按阶段归因：预检拒绝是本地构建问题，浏览器阶段才算自动化失败。
 pub(crate) fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppError {
     match stage {
-        crate::xhs::XhsPublishError::Browser(message) => AppError::AutomationFailed { message },
+        crate::xhs::XhsPublishError::Browser(message) => {
+            AppError::PlatformAutomationFailed { message }
+        }
         crate::xhs::XhsPublishError::Preflight(message) => build_failed("xhs-publish", message),
     }
 }
@@ -2756,6 +2758,80 @@ mod tests {
         assert!(html_path.exists(), "{}", html_path.display());
         assert_eq!(html_path, root.join("Articles/drafts/day1.html"));
 
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 四个 `*-package` 的本地构建失败曾还挂在 `AutomationFailed`
+    /// （next_step 指到 `moonpub wechat-health`）；它们根本没开浏览器。
+    /// 这条端到端走 `run()`，钉住 `step` 是各命令自己的名字，而不是兜底码。
+    #[test]
+    fn package_build_failures_are_local_build_failures_with_their_own_step()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("package-build-failed")?;
+        let missing = root.join("no-such-input");
+        let out = root.join("out");
+        let commands = [
+            (
+                "douyin-package",
+                Command::DouyinPackage {
+                    src: missing.clone(),
+                    out: out.clone(),
+                    title: None,
+                    caption_file: None,
+                    tags: None,
+                    music: None,
+                    max_images: 9,
+                    ai_generated: false,
+                },
+            ),
+            (
+                "channels-package",
+                Command::ChannelsPackage {
+                    video: missing.clone(),
+                    out: out.clone(),
+                    copy_file: None,
+                    allow_terms: None,
+                },
+            ),
+            (
+                "channels-image-post",
+                Command::ChannelsImagePost {
+                    images_dir: missing.clone(),
+                    out: out.clone(),
+                    copy_file: None,
+                    title_file: None,
+                    allow_terms: None,
+                },
+            ),
+            (
+                "kuaishou-package",
+                Command::KuaishouPackage {
+                    src: missing.clone(),
+                    out: out.clone(),
+                    title: None,
+                    caption_file: None,
+                    tags: None,
+                    max_images: 9,
+                    ai_generated: false,
+                },
+            ),
+        ];
+        for (expected_step, command) in commands {
+            let err = run(&Options {
+                articles: root.clone(),
+                command,
+                json: false,
+                config: None,
+            })
+            .expect_err("missing input must fail");
+            match err {
+                crate::error::AppError::BuildFailed { step, .. } => {
+                    assert_eq!(step, expected_step);
+                }
+                other => panic!("{expected_step} did not report BuildFailed: {other:?}"),
+            }
+        }
         fs::remove_dir_all(root)?;
         Ok(())
     }
