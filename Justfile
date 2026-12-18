@@ -1,13 +1,24 @@
 default:
     @just --list
 
-# 代码格式化
+# 代码格式化（写模式：会改文件，恒退 0，所以不进 fast/check 链）
 fmt:
     cargo fmt
 
-# TOML 格式化
+# TOML 格式化（写模式：同上，只用来修，不用来卡）
 taplo-fmt:
     taplo fmt --option reorder_keys=true
+
+# 格式检查（只读，进 fast/check 链）。2026-12-18：链上原先挂的是上面两条写模式
+# recipe，而 gates.toml 给它们写的 why 是「--check 即非零退出」——格式化器改完
+# 文件退 0，两道格式门禁在任何树上都不可能失败（实测 taplo 0.10.0：写模式 rc=0 且
+# 静默改文件，同一份漂移 --check rc=1）。检查与修复分成两条 recipe，登记表描述的那条
+# 才是真跑的那条；flag 一致性由 check-gates 机械锁定。
+fmt-check:
+    cargo fmt --all -- --check
+
+taplo-check:
+    taplo fmt --option reorder_keys=true --check
 
 # 静态分析 (零容忍)
 clippy:
@@ -74,10 +85,10 @@ install:
 # 留在全量档即可。除 deny 外其余全跑（这里不写「几道」：成员数写在注释里就一定会过期，
 # 真实成员由 check-gates 对账 Justfile 与 gates.toml）；含 test 与 invariants，
 # 快速档不会退化成「只查格式就报绿」。fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt taplo-fmt clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
+fast: fmt-check taplo-check clippy test typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt taplo-fmt clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
+check: fmt-check taplo-check clippy test deny typos invariants clean xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:

@@ -24,6 +24,11 @@
 #             ENGINEERING_LESSONS：三道门禁登记了 selftest、脚本也真支持，但没有任何
 #             runner 调用过它们，把判定函数换成恒绿，just check 与 CI 照样全绿。
 #   tool      编译器/格式化/依赖审计工具本身：-D warnings / --check / deny 天然对坏输入红
+#             但「天然红」只在只读参数下成立，所以 tool 条目的 why 里声称的每一个 flag
+#             都必须真的出现在 Justfile 对应 recipe 的命令行里（注释行不算），否则红。
+#             起因见 2026-12-18 的 ENGINEERING_LESSONS：`fmt` / `taplo-fmt` 两道登记的
+#             是 `--check` 语义，recipe 跑的却是写模式（改完文件退 0），两道格式门禁在任何
+#             树上都不可能失败
 #   runner    测试运行器（nextest）：测试失败即非零退出，负向由断言本身保证
 #   manual    无法机器判定，写明理由；manual 数量有上限，防止整张表退化成借口
 #
@@ -35,13 +40,13 @@
 
 [[gate]]
 coverage = "tool"
-name = "fmt"
-why = "cargo fmt --all -- --check：缩进/换行不符即非零退出，无需造样本"
+name = "fmt-check"
+why = "cargo fmt --all -- --check：缩进/换行不符即非零退出，无需造样本；写模式的那条叫 `just fmt`，不进 check 链"
 
 [[gate]]
 coverage = "tool"
-name = "taplo-fmt"
-why = "taplo fmt --check：TOML 格式不符即非零退出"
+name = "taplo-check"
+why = "taplo fmt --option reorder_keys=true --check：TOML 缩进与键序不符即非零退出（2026-12-18 实测 taplo 0.10.0：一份键序颠倒的文件上写模式退 0 并静默改文件，同一条漂移交给 --check 退 1）。写模式的那条叫 `just taplo-fmt`，不进 check 链；边界：CI 的 test job 至今没有 TOML 格式步骤，这一道当前只由本地链与 pre-commit 覆盖"
 
 [[gate]]
 coverage = "tool"

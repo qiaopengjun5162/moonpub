@@ -146,6 +146,78 @@ fn check_deps(root: &Path) -> Result<Deps, BadInput> {
     Ok((deps, fast, recipes, text))
 }
 
+/// Flag tokens a piece of text claims: runs that start with `-` right after a word
+/// boundary (string start, whitespace, or a backtick) and continue with `-`, ASCII
+/// alphanumerics, `_` or `.`.
+///
+/// Two shapes are deliberately left out. A bare `--` is the end-of-options
+/// separator and has no name to verify. And a dash glued to whatever precedes it
+/// (`ret=-1`, `check-gates.sh`) is a value or a hyphenated word, not a claim about
+/// a command line — counting those would turn the rule red over sentences that
+/// never mention a flag.
+fn claimed_flags(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let at_boundary = i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '`';
+        if !(chars[i] == '-' && at_boundary) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        let mut run = String::new();
+        while j < chars.len()
+            && (chars[j] == '-'
+                || chars[j].is_ascii_alphanumeric()
+                || chars[j] == '_'
+                || chars[j] == '.')
+        {
+            run.push(chars[j]);
+            j += 1;
+        }
+        // At least one character after the dashes, or it is a separator.
+        if run.chars().any(|c| c != '-') && !out.contains(&run) {
+            out.push(run);
+        }
+        i = j;
+    }
+    out
+}
+
+/// The command lines of one recipe: every indented line below its header, up to the
+/// next header or the first non-indented, non-blank line.
+///
+/// Blank lines are kept inside (just allows them); comment lines are dropped, so a
+/// comment cannot vouch for what the recipe runs. `None` means the recipe does not
+/// exist at all — a different problem, already reported by the name/recipe rule.
+fn recipe_body(justfile: &str, name: &str) -> Option<String> {
+    let mut body = String::new();
+    let mut found = false;
+    let mut inside = false;
+    for line in justfile.lines() {
+        if let Some((head, _)) = parse_recipe_line(line) {
+            inside = head == name;
+            found |= inside;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let indented = line.chars().next().is_none_or(|c| c.is_whitespace());
+        if indented {
+            let cmd = line.trim();
+            if !cmd.is_empty() && !cmd.starts_with('#') {
+                body.push_str(cmd);
+                body.push('\n');
+            }
+        } else if !line.trim().is_empty() {
+            inside = false;
+        }
+    }
+    found.then_some(body)
+}
+
 /// Does some line both invoke `script` and carry a `selftest` token?
 ///
 /// Comments are skipped on purpose: a Justfile comment saying 「`--selftest` 证明门禁
@@ -207,6 +279,83 @@ fn wiring_problems(root: &Path, name: &str, script: &str, justfile: &str) -> Vec
             "gate `{name}` 的 {script} selftest 调用只存在于本地链，.github/workflows 里没有——\
              CI 不会跑到它（本地绿、CI 不红正是这道门禁要防的形状）"
         ));
+    }
+    out
+}
+
+/// `coverage = "tool"` says “the tool itself turns red on bad input”. For a
+/// formatter that claim is exactly one flag wide, and the flag lives in the recipe.
+/// 2026-12-18: `gates.toml` registered `fmt` / `taplo-fmt` with a `why` reading
+/// `cargo fmt --all -- --check` / `taplo fmt --check`, while both recipes ran the
+/// *writing* variant — measured on taplo 0.10.0: write mode returns 0 and silently
+/// edits the tree, `--check` on the same drift returns 1. So the check chain carried
+/// two format gates that could not fail, and the table described behaviour nobody
+/// was running. Hence: every flag the `why` claims must appear in that recipe's body.
+fn flag_claim_problems(name: &str, why: &str, body: &str) -> Vec<String> {
+    let claimed = claimed_flags(why);
+    if claimed.is_empty() {
+        return Vec::new();
+    }
+    if body.trim().is_empty() {
+        return vec![format!(
+            "gate `{name}` 标 coverage=tool 且 why 声称 {claimed:?}，但 recipe 体是空的：没有命令行，flag 无从核对"
+        )];
+    }
+    let carried = claimed_flags(body);
+    claimed
+        .into_iter()
+        .filter(|f| !carried.contains(f))
+        .map(|f| {
+            format!(
+                "gate `{name}` 的 why 声称 flag `{f}`，但 Justfile 里该 recipe 的命令行没有它：登记的是只读检查，\
+                 实跑可能是改完文件退 0 的写模式"
+            )
+        })
+        .collect()
+}
+
+/// What a single gate's declaration is allowed to look like: `selftest` needs a
+/// script that exists and supports the flag, no other coverage may carry a `script`
+/// field, and a `tool` gate must actually run the flags its `why` claims.
+fn coverage_shape_problems(
+    root: &Path,
+    name: &str,
+    cov: &str,
+    script: Option<&str>,
+    why: &str,
+    justfile: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    match (cov, script) {
+        ("selftest", None) => {
+            out.push(format!(
+                "gate `{name}` coverage=selftest 但没写 script 字段"
+            ));
+        }
+        ("selftest", Some(script)) => {
+            let sp = root.join(script);
+            if !sp.is_file() {
+                out.push(format!("gate `{name}` 的 script 不存在: {script}"));
+            } else if !read_text(&sp).unwrap_or_default().contains("--selftest") {
+                out.push(format!(
+                    "gate `{name}` 声明 selftest 覆盖，但 {script} 里找不到 --selftest 标志"
+                ));
+            } else {
+                out.extend(wiring_problems(root, name, script, justfile));
+            }
+        }
+        (_, Some(_)) => out.push(format!(
+            "gate `{name}` coverage={cov} 不该带 script 字段（只有 selftest 需要）"
+        )),
+        _ => {}
+    }
+    // The flag claim only binds `tool` gates: for selftest / runner / manual the
+    // negative proof lives in the script or the assertions, and a `why` there is
+    // free to mention flags that belong to the script rather than to the recipe.
+    if cov == "tool"
+        && let Some(body) = recipe_body(justfile, name)
+    {
+        out.extend(flag_claim_problems(name, why, &body));
     }
     out
 }
@@ -304,29 +453,14 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
                 "gate `{name}` 在 check 依赖里却不是 Justfile recipe"
             ));
         }
-        match (cov, gate.script.as_deref()) {
-            ("selftest", None) => {
-                problems.push(format!(
-                    "gate `{name}` coverage=selftest 但没写 script 字段"
-                ));
-            }
-            ("selftest", Some(script)) => {
-                let sp = root.join(script);
-                if !sp.is_file() {
-                    problems.push(format!("gate `{name}` 的 script 不存在: {script}"));
-                } else if !read_text(&sp).unwrap_or_default().contains("--selftest") {
-                    problems.push(format!(
-                        "gate `{name}` 声明 selftest 覆盖，但 {script} 里找不到 --selftest 标志"
-                    ));
-                } else {
-                    problems.extend(wiring_problems(root, name, script, &justfile));
-                }
-            }
-            (_, Some(_)) => problems.push(format!(
-                "gate `{name}` coverage={cov} 不该带 script 字段（只有 selftest 需要）"
-            )),
-            _ => {}
-        }
+        problems.extend(coverage_shape_problems(
+            root,
+            name,
+            cov,
+            gate.script.as_deref(),
+            why,
+            &justfile,
+        ));
     }
     Ok(problems)
 }
@@ -336,9 +470,9 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
 // scenarios of the original checker so regression coverage is preserved.
 // ---------------------------------------------------------------------------
 
-const JUSTFILE: &str = "fmt:\n    echo fmt\nclippy:\n    echo clippy\ntest:\n    cargo nextest\n\
-deny:\n    cargo deny check\ninvariants:\n    ./scripts/check-invariants.sh --selftest\n\
-    ./scripts/check-invariants.sh\nfast: fmt clippy test invariants\ncheck: fmt clippy test deny invariants\n";
+// Bodies carry the real flags on purpose: a `coverage = "tool"` gate may only claim
+// a flag its recipe actually passes, so the baseline has to be a consistent repo.
+const JUSTFILE: &str = "fmt:\n    cargo fmt --all -- --check\nclippy:\n    cargo clippy -D warnings\ntest:\n    cargo nextest\ndeny:\n    cargo deny check\ninvariants:\n    ./scripts/check-invariants.sh --selftest\n    ./scripts/check-invariants.sh\nfast: fmt clippy test invariants\ncheck: fmt clippy test deny invariants\n";
 const WORKFLOW: &str = "jobs:\n  test:\n    steps:\n      - name: Invariant guards aligned\n\
         run: |\n          ./scripts/check-invariants.sh --selftest\n          ./scripts/check-invariants.sh\n";
 const SCRIPT: &str = "#!/usr/bin/env bash\n# supports --selftest\necho ok\n";
@@ -567,6 +701,68 @@ fn tier_cases() -> Vec<Case> {
     ]
 }
 
+/// Scenario group: the flag claim of a `coverage = "tool"` gate against the recipe
+/// body. The baseline is green only because the fixture's recipes pass the very
+/// flags their `why` names.
+fn flag_claim_cases() -> Vec<Case> {
+    vec![
+        (
+            "tool 门禁的 recipe 退回写模式（why 仍声称 --check）",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fmt:\n    cargo fmt --all -- --check",
+                    "fmt:\n    cargo fmt",
+                )
+            }),
+            true,
+        ),
+        (
+            "flag 只出现在 recipe 体内的注释行",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fmt:\n    cargo fmt --all -- --check",
+                    "fmt:\n    # cargo fmt --all -- --check\n    cargo fmt",
+                )
+            }),
+            true,
+        ),
+        (
+            "tool 门禁的 recipe 体被清空",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fmt:\n    cargo fmt --all -- --check",
+                    "fmt:",
+                )
+            }),
+            true,
+        ),
+        (
+            "why 不声称 flag 时，写模式 recipe 不误伤",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "why = \"cargo fmt --check 天然对坏输入红\"",
+                    "why = \"cargo fmt 系列天然对坏输入红，本行不列具体参数\"",
+                );
+                replace_in(
+                    r,
+                    "Justfile",
+                    "fmt:\n    cargo fmt --all -- --check",
+                    "fmt:\n    cargo fmt",
+                )
+            }),
+            false,
+        ),
+    ]
+}
+
 /// The whole matrix, in one place: every group must be non-empty and every group
 /// must reach the runner, otherwise a gate that silently loses its scenarios still
 /// prints SELFTEST OK.
@@ -575,6 +771,8 @@ fn scenario_cases() -> Vec<Case> {
     cases.extend(tier_cases());
     // 接线规则的场景单独造：基线之所以绿，只因为夹具里真的带着 selftest 调用点。
     cases.extend(wired_cases());
+    // flag 声称与 recipe 体的对账同理：基线绿只因为夹具的命令行真带着那些 flag。
+    cases.extend(flag_claim_cases());
     cases
 }
 
@@ -688,6 +886,7 @@ mod tests {
             ("registry", registry_cases()),
             ("tier", tier_cases()),
             ("wired", wired_cases()),
+            ("flag", flag_claim_cases()),
         ] {
             assert!(
                 !group.is_empty(),
@@ -700,6 +899,7 @@ mod tests {
             ("registry", registry_cases()),
             ("tier", tier_cases()),
             ("wired", wired_cases()),
+            ("flag", flag_claim_cases()),
         ] {
             for (name, _, _) in &group {
                 assert!(names.contains(name), "矩阵少了 {label} 组场景 {name:?}");
@@ -707,8 +907,11 @@ mod tests {
         }
         assert_eq!(
             all.len(),
-            registry_cases().len() + tier_cases().len() + wired_cases().len(),
-            "矩阵条数不等于三组之和，说明有场景被重复登记或被丢掉"
+            registry_cases().len()
+                + tier_cases().len()
+                + wired_cases().len()
+                + flag_claim_cases().len(),
+            "矩阵条数不等于四组之和，说明有场景被重复登记或被丢掉"
         );
     }
 
@@ -724,6 +927,100 @@ mod tests {
             1,
             "期望值翻转后 selftest 仍返回 0，它就是个恒绿空壳"
         );
+    }
+
+    /// 扫描器就是这条规则的全部边界：分隔符、贴在值前的连字符、带连字符的词都不能
+    /// 变成「声称」，否则一句没提 flag 的话也会把门禁拉红。
+    #[test]
+    fn flag_scanner_ignores_separators_and_attached_dashes() {
+        assert_eq!(
+            claimed_flags("cargo fmt --all -- --check：跑它"),
+            vec!["--all".to_owned(), "--check".to_owned()]
+        );
+        assert!(
+            claimed_flags("ret=-1 与 check-gates.sh 混在一句里").is_empty(),
+            "贴在 = 后的值与一个带连字符的文件名都不是 flag 声称"
+        );
+        assert_eq!(
+            claimed_flags("带 `--selftest` 的那行"),
+            vec!["--selftest".to_owned()]
+        );
+        assert!(claimed_flags("只查 Cargo.lock 的依赖漏洞，2026-12-18 实测").is_empty());
+    }
+
+    #[test]
+    fn recipe_body_keeps_commands_and_drops_comments() {
+        let justfile = "fmt:\n    # cargo fmt --check\n    cargo fmt\ntest:\n    cargo nextest\n";
+        assert_eq!(
+            recipe_body(justfile, "fmt").as_deref(),
+            Some("cargo fmt\n"),
+            "注释行不能替 recipe 担保它真跑了那个 flag"
+        );
+        assert_eq!(recipe_body(justfile, "nope"), None);
+    }
+
+    #[test]
+    fn write_mode_recipe_under_a_check_claim_names_the_missing_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "fmt:\n    cargo fmt --all -- --check",
+                "fmt:\n    cargo fmt",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("fmt") && p.contains("`--check`")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn empty_recipe_body_is_reported_once_not_per_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "Justfile",
+                "fmt:\n    cargo fmt --all -- --check",
+                "fmt:",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        let hits: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.contains("fmt") && p.contains("recipe 体是空的"))
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "{hits:?}：空体只该出一条，不是每个 flag 一条"
+        );
+    }
+
+    #[test]
+    fn a_tool_gate_without_flag_claims_tolerates_a_write_mode_body() {
+        // 反向场景：规则不许是「只要 recipe 里没 --check 就红」那种恒红判据。
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "gates.toml",
+                "why = \"cargo fmt --check 天然对坏输入红\"",
+                "why = \"cargo fmt 系列天然对坏输入红，本行不列具体参数\"",
+            );
+            replace_in(
+                r,
+                "Justfile",
+                "fmt:\n    cargo fmt --all -- --check",
+                "fmt:\n    cargo fmt",
+            )
+        });
+        assert_eq!(check(tmp.path()).unwrap(), Vec::<String>::new());
     }
 
     #[test]

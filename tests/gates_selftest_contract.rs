@@ -52,7 +52,7 @@ fn justfile(with_call_site: bool) -> String {
         "check: fmt test invariants deny",
         "fast: fmt test invariants",
         "fmt:",
-        "    cargo fmt",
+        "    cargo fmt --all -- --check",
         "test:",
         "    cargo nextest",
         "deny:",
