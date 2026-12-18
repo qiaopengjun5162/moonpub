@@ -76,6 +76,10 @@ pub enum ErrorCode {
     /// 模型输出被截断。单独一条是因为它的下一步与「通道坏了」完全相反：
     /// 不该重试、不该查额度，而该缩短输入或换一个输出上限更高的模型。
     AiOutputTruncated,
+    /// 小红书 RedSkill 上传在浏览器阶段失败。与 `AutomationFailed` 分开：
+    /// 后者的三个诊断字段全压在微信通道上，拿它报 RedSkill 会把人支去
+    /// `moonpub wechat-health`。
+    XhsSkillUploadFailed,
     InternalError,
 }
 
@@ -92,7 +96,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -130,6 +134,7 @@ impl ErrorCode {
         Self::AiConfigInvalid,
         Self::AiRequestFailed,
         Self::AiOutputTruncated,
+        Self::XhsSkillUploadFailed,
         Self::InternalError,
     ];
 
@@ -172,6 +177,7 @@ impl ErrorCode {
             Self::AiConfigInvalid => "ai_config_invalid",
             Self::AiRequestFailed => "ai_request_failed",
             Self::AiOutputTruncated => "ai_output_truncated",
+            Self::XhsSkillUploadFailed => "xhs_skill_upload_failed",
             Self::InternalError => "internal_error",
         }
     }
@@ -231,6 +237,7 @@ impl ErrorCode {
             Self::AiOutputTruncated => {
                 "The model's reply was cut off before it finished; nothing was written."
             }
+            Self::XhsSkillUploadFailed => "A Xiaohongshu RedSkill browser upload step failed.",
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -257,6 +264,7 @@ impl ErrorCode {
             // API 失败时先跑 status 看清「凭据到不到位」，再决定重试还是重新授权。
             Self::YoutubeApi => "moonpub youtube status",
             Self::YoutubeAuth => "moonpub youtube auth",
+            Self::XhsSkillUploadFailed => "moonpub xhs-skill-upload <skill-dir> --execute --headed",
             // 名字清单只有 `layout-recipes` 印得全（22 个正名 + 各自配哪套主题），
             // 让它当下一步比让人翻文档快。
             Self::InvalidCoverStyle => "moonpub layout-recipes",
@@ -336,6 +344,9 @@ impl ErrorCode {
             Self::AiOutputTruncated => {
                 "先确认这次输入有多长：截断是输出撞了上限，不是通道坏了，重试只会再烧一次额度；缩短输入或换输出上限更高的模型（`[ai] model`）。"
             }
+            Self::XhsSkillUploadFailed => {
+                "先读报错里的平台提示/落地 URL：登录态问题用 `--headed` 重扫；发布类拒绝先去小红书创作中心确认是否已提交，别直接重复提交同一版本。"
+            }
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
             }
@@ -387,6 +398,9 @@ impl ErrorCode {
             Self::StaleRender => lesson("产物存在不等于产物是新的：`push` 一直在推上一版 HTML"),
             Self::CookieSessionRequired => lesson("持久 Chrome profile 被占用不是 token 失效"),
             Self::AutomationFailed => lesson("后台配置的 ✅ 必须读落库状态，不能信点击日志"),
+            Self::XhsSkillUploadFailed => lesson(
+                "2026-12-18 小红书 RedSkill 批量实发：登录恢复只等不重放、场景标签晚渲染、非常规扩展名被平台过滤",
+            ),
             Self::BuildFailed => {
                 lesson("本地构建失败借了 `browser automation failed`：报错文案把排障支去了 Chrome")
             }
@@ -458,6 +472,7 @@ impl ErrorCode {
             Self::IoError
             | Self::PushFailed
             | Self::AutomationFailed
+            | Self::XhsSkillUploadFailed
             | Self::ReleaseGateIncomplete
             | Self::PreflightGateFailed
             | Self::ImageGenerationFailed
@@ -658,10 +673,9 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::StaleRender,
             "moonpub render <article.md>".to_owned(),
         ),
-        AppError::AutomationFailed { .. } => (
-            ErrorCode::AutomationFailed,
-            "moonpub wechat-health".to_owned(),
-        ),
+        AppError::AutomationFailed { .. } | AppError::XhsSkillUploadFailed { .. } => {
+            classify_automation_error(app_error).expect("both automation variants are classified")
+        }
         AppError::BuildFailed { step, .. } => (
             ErrorCode::BuildFailed,
             build_failed_next_step(step).to_owned(),
@@ -713,6 +727,22 @@ fn classify_ai_error(error: &AppError) -> Option<(ErrorCode, String)> {
         AppError::AiOutputTruncated { .. } => Some((
             ErrorCode::AiOutputTruncated,
             "moonpub help <command>".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// 浏览器自动化失败按平台区分下一步：微信与 RedSkill 的排障入口完全不同，
+/// 不能把 RedSkill 上传失败送去看 `moonpub wechat-health`。
+fn classify_automation_error(error: &AppError) -> Option<(ErrorCode, String)> {
+    match error {
+        AppError::AutomationFailed { .. } => Some((
+            ErrorCode::AutomationFailed,
+            "moonpub wechat-health".to_owned(),
+        )),
+        AppError::XhsSkillUploadFailed { .. } => Some((
+            ErrorCode::XhsSkillUploadFailed,
+            "moonpub xhs-skill-upload <skill-dir> --execute --headed".to_owned(),
         )),
         _ => None,
     }
@@ -1008,6 +1038,10 @@ mod tests {
             .into(),
             AppError::AutomationFailed {
                 message: "timeout".into(),
+            }
+            .into(),
+            AppError::XhsSkillUploadFailed {
+                message: "平台返回发布失败提示：已过滤不支持的文件格式".into(),
             }
             .into(),
             AppError::CookieSessionRequired {

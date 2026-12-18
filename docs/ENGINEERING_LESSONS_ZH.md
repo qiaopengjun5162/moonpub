@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-18 小红书 RedSkill 批量实发：登录恢复只等不重放、场景标签晚渲染、非常规扩展名被平台过滤
+
+**现象：** 2026-12-18 用 `moonpub xhs-skill-upload ... --execute --json` 连续发布本地 Rust skill。`--headed` 扫码后两条均成功（`submitted: true` / `outcome: "发布成功"`）；但随后 headless 重试先后在 25s、60s、90s 均报「小红书登录态在 Ns 内没有落到已登录页」，改用 `--headed` 回落后立刻通过；一次恢复成功后又在已填好的表单上报「找不到场景标签『编程开发』（页面标签可能改版）」。`rust-worktree-merge` 首次提交则被平台拒绝并 toast「已过滤不支持的文件格式」——zip 里带 `scripts/merge-gates.sh.template`。另外浏览器阶段失败走 `automation_failed`，`error/v1` 的 `first_check` / `next_step` 把人送去 `moonpub wechat-health`，与 RedSkill 上传无关。
+
+**根因：** ① `restore_session` 注入 cookie 后只调用 `wait_logged_in` 纯轮询 URL，首次 `goto_creator` 冷启动有概率停在空白页或先被弹到 `/login`，不重放导航就只能白等到超时；默认预算 `DEFAULT_RESTORE_WAIT_SECS=25` 也低于文件内早已记录的 53.6 秒 SPA 稳定实测。② `.skill-form__tag` 选项与表单字段渲染不同步，旧 `ensure_tags` 一次探针未命中即失败，且不报告页面实际渲染了哪些标签。③ 平台的 zip 文件过滤规则不认 `.template` 这类非常规扩展名，只返回一句通用 toast，本地没有任何提示。④ 错误分类复用 `AutomationFailed` 借用了微信通道的诊断形状。
+
+**修复：** ① `src/xhs.rs`：默认恢复等待提到 60s 并用 `const _: () = assert!(DEFAULT_RESTORE_WAIT_SECS > 53)` 锁死；新增 `restore_nav_needs_retry` 与 `wait_restored_login`，页面停在空白 / `about:` / `chrome://` / 非创作者域 / `/login` 满 1.5s 后重放一次 `goto_creator`，之后仍需连续两次命中已登录 URL 才返回。② `src/xhs_skill.rs`：新增 `TAG_READY_WAIT_MS = 8_000`，`ensure_tags` 在预算内轮询标签出现，`tag_probe_js` 返回 `rendered` 列表，超时错误写出等待秒数与已渲染标签；`classify_publish_state` 对含「文件格式」的失败 toast 追加提示「检查 skill 包内是否有平台不支持的扩展名，如 .template；改为常见扩展名后重试」。③ `src/error.rs` / `src/app_syndicate.rs` / `src/protocol/error.rs`：新增 `AppError::XhsSkillUploadFailed` 与 `ErrorCode::XhsSkillUploadFailed`（`error/v1` code `xhs_skill_upload_failed`，`ALL` 38→39），`next_step` 改为 `moonpub xhs-skill-upload <skill-dir> --execute --headed`，不再指向 `wechat-health`。
+
+**防复发：** ① 登录恢复不能只等不重放：SPA 冷启动首次导航是瞬时态，重放一次比盲等满预算有效，预算默认值要与实测秒数绑定而不是凭感觉填。② 「找不到某元素」的错误必须带上实际存在的同类元素，晚渲染的控件用轮询等而不是一次探针定生死；③ 平台静默过滤类失败（文件格式、不支持扩展名）要把常见坑写进错误提示，打包前尽量用常见扩展名；④ 浏览器自动化失败不能默认归到微信通道的 `AutomationFailed`，不同平台的错误诊断要分开。
+
+**证据：** 两条真实提交 JSON（`/tmp/exec-rust-ci.json`、`/tmp/exec-rust-merge.json`）：`rust-nextjs-wasm-ci-uplift`（名称「Rust WASM CI加固」14 单位、详细介绍 3947 单位、zip sha256 `84eab56479546d74c00de25800d4c0acff4bc7ea84530f7a3922e29eb11a74ab`）与 `rust-worktree-merge`（名称「Rust 冲突收口」9 单位、详细介绍 5228 单位、zip sha256 `f857e3a675581e825582dfc04ece0f1973f50db8a25e56ca425935d990d73876`）均 `submitted: true` / `outcome: "发布成功"`，`tags: ["编程开发"]`。失败样本：`rust-worktree-merge` 改名前平台 toast「已过滤不支持的文件格式」；headless 多次报「登录态在 25s/60s/90s 内没有落到已登录页」；恢复后报「找不到场景标签『编程开发』」。单测新增 `restore_nav_needs_retry_detects_transient_navigation_states`、扩充 `free_point_helper_and_probes_reject_obstructed_clicks` 与 `publish_state_classification_and_timeout_diagnostics_cover_all_branches`。**边界：** 平台 toast「发布成功」只代表提交成功，不代表审核通过或已上架；上述代码修复本身尚未在改后重新跑真机 RedSkill 提交，仍以单测与全量门禁验证为准。
+
 ### 抖音图文真机发布五连坑：正文段间字面 `*`、相对路径挂死、热点焦点写进标题、封面页卸载表单、发布前没有自检
 
 **现象：** 2026-12-17 用竖版橄榄橙卡真发《读不下去的书，就别读了》抖音图文时，填表链路出现五类只在真机暴露的静默失败：① 正文一次性 `InsertText` 含 `\n\n`，编辑器框里看似正常，手机预览每段前多出字面 `*`；② 素材用相对路径传给 `DOM.setFileInputFiles` 直接挂死；③ 关联热点框点击后未真正获得焦点，后续 `InsertText` 把查询词写进仍持焦点的标题框（标题被写成 Web3 再被清空），清空逻辑也只按 activeElement 盲清；④ 填完后 `set_cover` 点「编辑封面」跳到独立 `content/publish/poster` 页并卸载填好的表单，合集下拉选择后弹层还开着；⑤ 点「发布」前只看按钮文案，标题被改坏、正文缺失或 URL 跑偏都可能照样点下去。另外页面 target 无响应时 `save_screenshot` 会把主流程无限挂住。

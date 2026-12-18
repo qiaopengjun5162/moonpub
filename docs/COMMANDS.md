@@ -322,9 +322,14 @@ Behavior notes:
   Success is judged only by the page toast (`发布成功` / `发布新版本成功`); a
   success report sets `submitted` and never claims the skill was approved or
   listed. Failures before the browser opens are local build failures (exit 65,
-  `--json` code `build_failed`); `--json` returns the `xhs-skill-upload/v1`
-  report. No unified publish ledger: this uploads a skill bundle, not an
-  article.
+  `--json` code `build_failed`); failures inside the browser session report
+  `--json` code `xhs_skill_upload_failed` (exit 1), not the WeChat-shaped
+  `automation_failed`. Login restore replays the creator navigation once when
+  the first load stalls on a blank / `about:` / `chrome://` / `/login` page, tag
+  selection polls up to 8s for the tag chips to render, and a platform toast
+  about unsupported file formats adds a hint to check for extensions such as
+  `.template`. `--json` returns the `xhs-skill-upload/v1` report. No unified
+  publish ledger: this uploads a skill bundle, not an article.
 
 - Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
   `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs

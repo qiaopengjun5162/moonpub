@@ -78,6 +78,7 @@ const FILE_INPUT_WAIT_MS: u64 = 20_000;
 const UPLOAD_DONE_WAIT_MS: u64 = 60_000;
 const FORM_WAIT_MS: u64 = 20_000;
 const PUBLISH_ENABLE_WAIT_MS: u64 = 15_000;
+const TAG_READY_WAIT_MS: u64 = 8_000;
 const RESULT_WAIT_MS: u64 = 45_000;
 const POLL_MS: u64 = 300;
 
@@ -1552,8 +1553,9 @@ async fn fill_form(page: &Page, form: &SkillForm) -> Result<(), String> {
 fn tag_probe_js(label_literal: &str) -> String {
     format!(
         r#"(() => {{
-  const tag = Array.from(document.querySelectorAll('.skill-form__tag')).find(e => (e.innerText || '').trim() === {label_literal});
-  if (!tag) return JSON.stringify({{ok:false}});
+  const all = Array.from(document.querySelectorAll('.skill-form__tag'));
+  const tag = all.find(e => (e.innerText || '').trim() === {label_literal});
+  if (!tag) return JSON.stringify({{ok:false, rendered: all.map(e => (e.innerText || '').trim()).filter(Boolean)}});
   tag.scrollIntoView({{block:'center', behavior:'instant'}});
   const r = tag.getBoundingClientRect();
   const fp = (window.__moonpubFreePoint ? window.__moonpubFreePoint(tag, r) : {{x: r.left + r.width/2, y: r.top + r.height/2, blocker: ''}});
@@ -1589,10 +1591,35 @@ async fn wait_tag_active(page: &Page, label_literal: &str, wait_ms: u64) -> bool
 async fn ensure_tags(page: &Page, tags: &[String]) -> Result<(), String> {
     for label in tags {
         let literal = serde_json::to_string(label).map_err(|e| e.to_string())?;
-        let state = parse_state(&eval_str(page, &tag_probe_js(&literal)).await);
+        // 2026-12-18 真机：表单字段已可填，但 `.skill-form__tag` 选项偶发晚渲染，
+        // 一次探针没找到就退出会误报「页面标签可能改版」。在预算内轮询等它出现。
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(TAG_READY_WAIT_MS);
+        let state = loop {
+            let state = parse_state(&eval_str(page, &tag_probe_js(&literal)).await);
+            if state["ok"] == true || tokio::time::Instant::now() >= deadline {
+                break state;
+            }
+            cdp::sleep_ms(250).await;
+        };
         if state["ok"] != true {
+            let rendered = state["rendered"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                })
+                .unwrap_or_default();
+            let rendered = if rendered.is_empty() {
+                "页面当前没有任何 .skill-form__tag 元素".to_owned()
+            } else {
+                format!("页面已渲染的标签：{rendered}")
+            };
             return Err(format!(
-                "找不到场景标签「{label}」（页面标签可能改版）：{}",
+                "找不到场景标签「{label}」（等了 {}s，页面标签可能改版或未渲染；{rendered}）：{}",
+                TAG_READY_WAIT_MS / 1000,
                 body_snippet(page, 200).await
             ));
         }
@@ -1745,7 +1772,12 @@ fn classify_publish_state(state: &serde_json::Value) -> PublishOutcome {
         } else {
             toast_text
         };
-        return PublishOutcome::Failed(format!("平台返回发布失败提示：{message}"));
+        let hint = if message.contains("文件格式") {
+            "（检查 skill 包内是否有平台不支持的扩展名，如 .template；改为常见扩展名后重试）"
+        } else {
+            ""
+        };
+        return PublishOutcome::Failed(format!("平台返回发布失败提示：{message}{hint}"));
     }
     let body = state["body"].as_str().unwrap_or_default();
     let tail = state["tail"].as_str().unwrap_or_default();
@@ -2488,6 +2520,9 @@ mod tests {
         let tag_probe = tag_probe_js("\"效率工具\"");
         assert!(tag_probe.contains("__moonpubFreePoint"));
         assert!(tag_probe.contains("blocker"));
+        // 2026-12-18 真机：标签晚渲染时只报「找不到」看不到页面实际有什么，
+        // 探针要把已渲染的标签列表带回诊断。
+        assert!(tag_probe.contains("rendered:"), "{tag_probe}");
         let state = serde_json::json!({"blocker": "SPAN|chat-fab-tip|智能客服"});
         let message = blocked_message("发布Skill", &state);
         assert!(message.contains("遮挡"), "{message}");
@@ -2524,6 +2559,10 @@ mod tests {
         assert_eq!(
             classify_publish_state(&failed),
             PublishOutcome::Failed("平台返回发布失败提示：发布 Skill 失败，请稍后重试".to_owned())
+        );
+        assert!(
+            !matches!(&classify_publish_state(&failed), PublishOutcome::Failed(message) if message.contains(".template")),
+            "普通失败不该套上文件格式提示"
         );
         let failed_body = serde_json::json!({"toasts": [], "body": "发布 Skill 失败"});
         assert_eq!(
@@ -2566,6 +2605,25 @@ mod tests {
                 "{dynamic}"
             );
         }
+        // 2026-12-18 真机：zip 里带 `.template` 这类非常规扩展名，平台静默过滤后只吐
+        // 一句「已过滤不支持的文件格式」。失败信息要把它翻成可动作的提示。
+        let filtered = serde_json::json!({
+            "toasts": ["已过滤不支持的文件格式"],
+            "form": true,
+            "busy": false
+        });
+        let PublishOutcome::Failed(filtered_message) = classify_publish_state(&filtered) else {
+            panic!("file-format toast must classify as Failed");
+        };
+        assert!(
+            filtered_message.contains("已过滤不支持的文件格式"),
+            "{filtered_message}"
+        );
+        assert!(filtered_message.contains(".template"), "{filtered_message}");
+        assert!(
+            filtered_message.contains("改为常见扩展名后重试"),
+            "{filtered_message}"
+        );
         let neutral_toast =
             serde_json::json!({"toasts": ["正在提交，请稍候"], "form": true, "busy": true});
         assert_eq!(
