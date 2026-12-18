@@ -40,6 +40,7 @@ Supported destinations today (each with its own documented risk level — see
 | Kuaishou | Offline compliance package (EXIF/GPS stripped, SHA-256 manifest); `kuaishou-publish --probe` / `--execute` fills the creator form and stops before publish (image-text flow calibrated on a real account 2026-12-16; video selectors still from third-party implementations, run `--probe` first) |
 | bilibili | Search / popular / video detail / creator stats; `bili submit` and `bili images` dry-run by default |
 | YouTube | Official Data API v3 when OAuth credentials exist; Studio upload automation otherwise — dry-run by default |
+| X (Twitter) | Text + up to 4 images or 1 video posted through the x.com composer in a dedicated Chrome profile (`twitter-publish`); dry-run / `--probe` / `--execute` |
 | Zola blog | Local file export |
 
 Also in the box: intake from Feishu Minutes, photo sets and video; `radar` / `wiki` / `fetch`
@@ -236,6 +237,9 @@ moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; 
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
 moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
 moonpub xhs-skill-upload <skill-dir> --tag 编程开发          # dry-run RedSkill upload plan; add --execute to publish for real
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt  # dry-run X plan: 280-weighted check + media rules, no browser
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --probe    # read-only X composer DOM snapshot
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --execute  # post one tweet to X in a dedicated profile
 ```
 
 ### v0.4.1 Demo Output
@@ -824,6 +828,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub publish-all` | Unified publish across platforms: skips already-published and package-ready entries, plans or runs (`--execute`) the rest, and reports per-platform results and ledger states; `--explain` prints the per-platform plan (action, rule code, reason) without executing even with `--execute` (`--json` for publish-plan/v1, otherwise publish-all/v1) |
 | `moonpub export` | Generic export entrypoint |
 | `moonpub youtube` | Publish a video to YouTube: the official Data API v3 when the OAuth credentials exist, the Studio upload page on a dedicated Chrome profile otherwise (DRY RUN by default) |
+| `moonpub twitter-publish` | Post text plus up to 4 images or 1 video to X (Twitter) through x.com/compose/post in a dedicated Chrome profile: dry-run by default, `--probe` read-only DOM snapshot, `--execute` posts for real; text capped at 280 weighted characters, images and video cannot be mixed; receipt records Published only when the `CreateTweet` response carried a tweet id and the readback matched. Pass `--article` to gate on and record the unified publish ledger |
 
 `moonpub youtube` picks its own route: with `YOUTUBE_CLIENT_ID` +
 `YOUTUBE_CLIENT_SECRET` + a refresh token it uses the official YouTube Data API

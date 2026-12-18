@@ -50,10 +50,12 @@ pub enum Platform {
     Douyin,
     #[serde(rename = "kuaishou")]
     Kuaishou,
+    #[serde(rename = "twitter")]
+    Twitter,
 }
 
 impl Platform {
-    /// 展示与遍历的固定顺序：公众号 → 小红书 → 视频号 → B 站 → YouTube → 抖音 → 快手。
+    /// 展示与遍历的固定顺序：公众号 → 小红书 → 视频号 → B 站 → YouTube → 抖音 → 快手 → X（推特）。
     pub const ALL: &'static [Platform] = &[
         Platform::Wechat,
         Platform::Xhs,
@@ -62,6 +64,7 @@ impl Platform {
         Platform::Youtube,
         Platform::Douyin,
         Platform::Kuaishou,
+        Platform::Twitter,
     ];
 
     /// 稳定机器标识，进台账、JSON 与回执。
@@ -74,6 +77,7 @@ impl Platform {
             Self::Youtube => "youtube",
             Self::Douyin => "douyin",
             Self::Kuaishou => "kuaishou",
+            Self::Twitter => "twitter",
         }
     }
 
@@ -87,6 +91,7 @@ impl Platform {
             Self::Youtube => "YouTube",
             Self::Douyin => "抖音",
             Self::Kuaishou => "快手",
+            Self::Twitter => "X（推特）",
         }
     }
 
@@ -104,6 +109,7 @@ impl Platform {
             "youtube" | "yt" | "油管" => Some(Self::Youtube),
             "douyin" | "dy" | "抖音" => Some(Self::Douyin),
             "kuaishou" | "ks" | "快手" => Some(Self::Kuaishou),
+            "twitter" | "x" | "x.com" | "推特" => Some(Self::Twitter),
             _ => None,
         }
     }
@@ -158,6 +164,9 @@ impl Platform {
             }
             Self::Kuaishou => {
                 "moonpub publish-all <article.md> --kuaishou-package <dir> --execute --kuaishou-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform kuaishou）"
+            }
+            Self::Twitter => {
+                "moonpub twitter-publish <media...> --text-file <文案> --execute --article <article.md>（默认预演；未接入 publish-all）"
             }
         }
     }

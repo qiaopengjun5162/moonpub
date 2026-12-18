@@ -24,12 +24,15 @@
 //!
 //! 被单测覆盖的是**判据**：候选 file input 怎么选（ [`pick_file_input`] ）、字段回读算不
 //! 算写进去了（[`check_field`]）、发布能不能被确认（[`Staged::confirmed`]）、发布闸门
-//! （[`publish_gate`]）、以及探针 JS 只做读取不做操作（字符串钉死）。
+//! （[`publish_gate`]）、页面错误条判据（[`status_blocking_error`]）、以及探针/写值
+//! JS 的形状（只读、转义、事件名）。
 //!
-//! **CDP 调用序列本身没有被任何测试覆盖**——真机页面结构必须在登录后的 Studio 里才看得
-//! 到，CI 里造不出来。下面那些 `*_SELECTORS` 常量是**未经真机验证的猜测**，这一点与
-//! [`crate::xhs`] 模块头写明的口径相同。因此「本模块有 N 条测试」绝不能被读成
-//! 「自动化发布能跑通」：能跑通与否只有真机冒烟能回答。
+//! **CDP 调用序列本身没有被任何测试覆盖**。选择器与流程（`ytcp-uploads-dialog`、
+//! `#title-textarea #textbox`、`#next-button` 多步、可见性单选、`#done-button`、
+//! 分享弹窗链接）取自公开的 Studio 自动化项目（creatorhub、fawazahmed0/youtube-uploader、
+//! linouk23/youtube_uploader_selenium），并已用本机登录后的 Studio 上传页做过页面结构
+//! 探测；改版仍可能让它们失效——所以 [`Staged::confirmed`] 坚持「按钮点了 + 视频 id
+//! 读到了 + 字段回读一致」三条同时成立才算发布。能跑通与否最终只有真机冒烟能回答。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -39,6 +42,7 @@ use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
 use futures::StreamExt;
 use serde_json::Value;
 
@@ -55,22 +59,162 @@ const INDEX_ATTR: &str = "data-moonpub-i";
 /// 被选中的那个 input 的标记属性；CDP 侧就按它查 node_id。
 const CHOSEN_ATTR: &str = "data-moonpub-chosen";
 
-/// 详情表单里的标题输入框候选。
-///
-/// **未经真机验证。** 多条候选是刻意的：Studio 的详情面板改版过几次，只写一条选择器
-/// 意味着「改版即失败」。命中数不是 1 时 [`click_or_fill`] 一侧会软失败并要求人工，
-/// 而不是随便挑一个。
-const TITLE_SELECTORS: &[&str] = &[
-    "input#video-title-input",
-    "#name-input input",
-    "input[aria-label]",
+// 选择器取自公开的 Studio 自动化项目（creatorhub、fawazahmed0/youtube-uploader、
+// linouk23/youtube_uploader_selenium 等）：它们都对着 `ytcp-uploads-dialog` 这一套
+// Polymer（ShadyDOM）组件操作。
+
+/// 详情编辑区（上传完成后 Studio 自动跳到这一步）。
+const STUDIO_EDITOR_SELECTORS: &[&str] = &[
+    "ytcp-video-metadata-editor#details",
+    "ytcp-video-metadata-editor",
+    "#title-textarea #textbox[contenteditable=\"true\"]",
 ];
 
-/// 描述输入框候选。
-const DESCRIPTION_SELECTORS: &[&str] = &["textarea#description", "div#description textarea"];
+/// 标题输入框候选。
+///
+/// Studio 的标题是 `contenteditable` 的 `#textbox`（不是 `textarea`/`input`），
+/// 所以只能走「聚焦 + 插入文本」，且必须回读 `innerText`。多候选是刻意的：
+/// Studio 改版过几次，写死一条等于改版即失败。
+const TITLE_SELECTORS: &[&str] = &[
+    "#title-textarea #textbox[contenteditable=\"true\"]",
+    "ytcp-social-suggestions-textbox#title-textarea #textbox",
+    "#textbox[aria-label*=\"title\" i]",
+    "#textbox[aria-label*=\"标题\"]",
+    "#title-textarea #textbox",
+];
 
-/// 发布按钮候选。
-const PUBLISH_SELECTORS: &[&str] = &["button#publish", "#action-button-share-url button"];
+/// 描述输入框候选（同样是 contenteditable）。
+const DESCRIPTION_SELECTORS: &[&str] = &[
+    "#description-container #child-input #textbox[contenteditable=\"true\"]",
+    "#description-textarea #textbox[contenteditable=\"true\"]",
+    "#description-container #textbox",
+];
+
+/// 「是否为儿童打造」的互斥单选。不显式选一项时 Studio 不允许进入下一步。
+const MADE_FOR_KIDS_YES: &[&str] = &[
+    "tp-yt-paper-radio-button[name=\"VIDEO_MADE_FOR_KIDS_MFK\"]",
+    "[name=\"VIDEO_MADE_FOR_KIDS_MFK\"]",
+];
+const MADE_FOR_KIDS_NO: &[&str] = &[
+    "tp-yt-paper-radio-button[name=\"VIDEO_MADE_FOR_KIDS_NOT_MFK\"]",
+    "[name=\"VIDEO_MADE_FOR_KIDS_NOT_MFK\"]",
+];
+
+/// 下一步（详情 → 视频元素 → 检查 → 可见性）；每一步都是同一个 `#next-button`。
+const NEXT_SELECTORS: &[&str] = &["#next-button", "ytcp-button#next-button"];
+
+/// 最终提交按钮。Studio 是 `#done-button`（不是 `#publish`），公开/不公开/私享
+/// 三档共用同一个按钮。
+const DONE_SELECTORS: &[&str] = &["#done-button", "ytcp-button#done-button"];
+
+/// 可见性三档的单选 name（与 [`Privacy::wire`] 大写对应）。
+const VISIBILITY_PUBLIC: &[&str] = &[
+    "tp-yt-paper-radio-button[name=\"PUBLIC\"]",
+    "[name=\"PUBLIC\"]",
+];
+const VISIBILITY_UNLISTED: &[&str] = &[
+    "tp-yt-paper-radio-button[name=\"UNLISTED\"]",
+    "[name=\"UNLISTED\"]",
+];
+const VISIBILITY_PRIVATE: &[&str] = &[
+    "tp-yt-paper-radio-button[name=\"PRIVATE\"]",
+    "[name=\"PRIVATE\"]",
+];
+
+/// 视频链接元素（`youtu.be/<id>` 或 `/shorts/<id>`），分享弹窗里出现。
+const VIDEO_LINK_SELECTORS: &[&str] = &[
+    "a#video-link",
+    "ytcp-video-share-dialog a#share-url",
+    "a.ytcp-video-info[href*=\"youtu.be\"]",
+    "a.ytcp-video-info[href*=\"youtube.com\"]",
+    ".video-url-fadeable a[href]",
+];
+
+/// 可见性单选的选择器。
+fn visibility_selectors(privacy: Privacy) -> &'static [&'static str] {
+    match privacy {
+        Privacy::Public => VISIBILITY_PUBLIC,
+        Privacy::Unlisted => VISIBILITY_UNLISTED,
+        Privacy::Private => VISIBILITY_PRIVATE,
+    }
+}
+
+/// 读 Studio 页面状态（错误条、上传进度、检查状态、分享弹窗是否出现）。
+///
+/// 只读，不写。错误的判据([`status_blocking_error`])是纯函数、有测试：上传失败时
+/// Studio 会在 `.error-area` 里写「Daily upload limit reached / 上传上限」之类，
+/// 不先读它就会一路等到超时，报出一句看不出原因的「没能确认发布」。
+pub(crate) fn page_status_js() -> String {
+    r#"(() => {
+  const q = (sel) => document.querySelector(sel);
+  const err = q('.error-area.style-scope.ytcp-uploads-dialog, .error-area');
+  const errText = err ? String(err.innerText || '').trim().slice(0, 200) : '';
+  const prog = q('ytcp-video-upload-progress .progress-label, ytcp-video-upload-progress span');
+  const progText = prog ? String(prog.innerText || '').trim().slice(0, 80) : '';
+  const checksEl = q('ytcp-video-upload-progress[checks-summary-status-v2]');
+  const checksStatus = checksEl ? String(checksEl.getAttribute('checks-summary-status-v2') || '') : '';
+  const share = !!q('ytcp-video-share-dialog');
+  const dialog = !!q('ytcp-uploads-dialog');
+  return JSON.stringify({ err: errText, progress: progText, checks: checksStatus, share: share, dialog: dialog });
+})()"#
+        .to_owned()
+}
+
+/// [`page_status_js`] 读回来的页面状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PageStatus {
+    pub(crate) err: String,
+    pub(crate) progress: String,
+    pub(crate) checks: String,
+    pub(crate) share: bool,
+    pub(crate) dialog: bool,
+}
+
+/// 解析页面状态 JSON；读不懂返回 `None`（当成「这一轮没读到」，继续轮询）。
+fn parse_page_status(raw: &str) -> Option<PageStatus> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    Some(PageStatus {
+        err: field_str(&value, "err"),
+        progress: field_str(&value, "progress"),
+        checks: field_str(&value, "checks"),
+        share: value.get("share").and_then(Value::as_bool).unwrap_or(false),
+        dialog: value
+            .get("dialog")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// 页面错误条里有没有「立即停手」的硬错。软提示（例如需要人工确认的弹窗）不算。
+pub(crate) fn status_blocking_error(status: &PageStatus) -> Option<String> {
+    let text = status.err.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(120).collect())
+}
+
+/// 浏览器出站代理（可选）。设置 `MOONPUB_YOUTUBE_PROXY=http://127.0.0.1:7890` 时
+/// Chrome 走该代理；留空则按系统网络。YouTube 需要能直连外网（或本机代理），
+/// Chrome 不读 `HTTPS_PROXY` 环境变量，所以必须显式传 `--proxy-server`。
+fn proxy_server() -> Option<String> {
+    std::env::var("MOONPUB_YOUTUBE_PROXY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// 纯函数：这个 URL 是不是 Google 登录页。用来在轮询等待期间提示人去扫码/登录。
+fn is_login_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("accounts.google.com")
+        || lower.contains("accounts.youtube.com")
+        || lower.contains("/signin")
+        || lower.contains("servicelogin")
+}
 
 /// 等页面就绪的默认时长（秒）。视频上传本身可能很久，这里只等**页面**出现可操作结构。
 fn wait_secs() -> u64 {
@@ -135,6 +279,12 @@ pub(crate) struct InputCandidate {
     pub(crate) label: String,
     /// 是否真的可见（`getClientRects()` 非空）。
     pub(crate) visible: bool,
+    /// 是否位于 Studio 的上传弹窗内（`ytcp-uploads-dialog` / `ytcp-uploads-file-picker`）。
+    ///
+    /// Studio 的视频 file input 是隐藏的：点「选择文件」/拖拽才是给用户的入口，
+    /// 背后那个 `input[name=Filedata]` 永远 `display:none`。所以「隐藏」在这里不是
+    /// 排除理由，`studio=true` 的隐藏 input 恰恰是唯一正确的目标。
+    pub(crate) studio: bool,
 }
 
 /// `accept` 是否表示「这个 input 收视频」。
@@ -189,25 +339,41 @@ impl Pick {
 
 /// 从候选里挑要注入的那一个。
 ///
-/// 不可见的 input 一定排除：Studio 会为「拖拽区」「按钮区」各留一个同样 accept 的
-/// input，其中一个 `display:none`。按出现顺序取第一个会在改版后静默选中隐藏的那个。
+/// 优先「可见且收视频」的候选；一个可见命中都没有时，才允许落到**藏在 Studio 上传
+/// 弹窗里的隐藏 input**（`studio=true`）。理由见 [`InputCandidate::studio`]：
+/// Studio 视频口本来就不渲染，按「必须可见」筛会把唯一的正确答案排除掉——这正是
+/// 「上传页里等不到 file input」的根因。
 pub(crate) fn pick_file_input(candidates: &[InputCandidate]) -> Pick {
-    let hits: Vec<usize> = candidates
+    if candidates.is_empty() {
+        return Pick::Empty;
+    }
+    let video_hits: Vec<usize> = candidates
         .iter()
         .enumerate()
-        .filter(|(_, candidate)| candidate.visible && accepts_video(&candidate.accept))
+        .filter(|(_, candidate)| accepts_video(&candidate.accept))
         .map(|(index, _)| index)
         .collect();
-    match hits.len() {
-        0 => {
-            if candidates.is_empty() {
-                Pick::Empty
-            } else {
-                Pick::WrongPage
-            }
-        }
-        1 => Pick::Ready(hits[0]),
-        _ => Pick::Ambiguous(hits),
+    let visible: Vec<usize> = video_hits
+        .iter()
+        .copied()
+        .filter(|index| candidates[*index].visible)
+        .collect();
+    match visible.len() {
+        1 => return Pick::Ready(visible[0]),
+        2.. => return Pick::Ambiguous(visible),
+        _ => {}
+    }
+    // 没有可见命中：只放宽到 Studio 上传弹窗里的隐藏 input（缩略图 input 是
+    // image/*，已被 accepts_video 排除）。
+    let studio: Vec<usize> = video_hits
+        .iter()
+        .copied()
+        .filter(|index| candidates[*index].studio)
+        .collect();
+    match studio.len() {
+        1 => Pick::Ready(studio[0]),
+        2.. => Pick::Ambiguous(studio),
+        _ => Pick::WrongPage,
     }
 }
 
@@ -234,6 +400,7 @@ fn parse_candidates(raw: Option<&str>) -> Vec<InputCandidate> {
                 .get("visible")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            studio: item.get("studio").and_then(Value::as_bool).unwrap_or(false),
         })
         .collect()
 }
@@ -262,6 +429,7 @@ pub(crate) fn probe_js() -> String {
         accept: el.accept || '',
         label: el.name || el.id || el.getAttribute('aria-label') || '',
         visible: el.getClientRects().length > 0,
+        studio: !!el.closest('ytcp-uploads-dialog, ytcp-uploads-file-picker'),
       }});
     }}
     for (const el of root.querySelectorAll('*')) {{
@@ -295,12 +463,83 @@ pub(crate) fn choose_js(index: usize) -> String {
     )
 }
 
-/// 往一个候选框写值并回读最终值。返回 `null` 表示没找到。
+/// 页内查找一段 JS（穿透 shadow DOM）：在 document 与所有 shadow root 里按候选顺序找。
 ///
-/// 三件事一起做（写、派发 `input`/`change`、回读）是为了把「JS 没报错」与「页面真的
-/// 收到了这段文字」分开：前者在本项目的既有教训里被反复证明不等于后者。
-pub(crate) fn write_field_js(selectors: &[&str], value: &str) -> String {
-    // `json!` 负责转义：标题里带引号、反斜杠、换行是常态，手写转义迟早漏一种。
+/// Studio（Polymer + ShadyDOM）绝大部分节点在 light DOM，但旧组件把 `#textbox`
+/// 放进 shadow root 的版本也出现过，所以递归兜一层。写成 JS 片段供两个脚本共用。
+const FIND_SNIPPET: &str = r#"
+  const find = (root, sels) => {
+    for (const sel of sels) {
+      const el = root.querySelector(sel);
+      if (el) return el;
+    }
+    for (const host of root.querySelectorAll('*')) {
+      if (!host.shadowRoot) continue;
+      const el = find(host.shadowRoot, sels);
+      if (el) return el;
+    }
+    return null;
+  };"#;
+
+/// 聚焦 + 全选候选框内容（输入前必须把旧内容选掉，否则 `insertText` 会追加）。
+///
+/// 返回 `"contenteditable"` / `"input"` / `"absent"`。为什么用「先全选 + CDP
+/// `Input.insertText`」而不是 JS 直接赋 `.value`：Studio 的标题与描述是 Polymer 的
+/// `contenteditable` 节点（根本没有 `.value`），且框架只认真实编辑事件——公开的
+/// Playwright/Puppeteer 上传器（creatorhub、youtube-uploader）都是「点开 → Ctrl+A →
+/// Backspace → insertText」，合成 `input` 事件在某些版本上不被接受。
+pub(crate) fn focus_and_select_js(selectors: &[&str]) -> String {
+    let list = Value::Array(
+        selectors
+            .iter()
+            .map(|s| Value::String((*s).to_owned()))
+            .collect(),
+    );
+    format!(
+        r#"(() => {{{FIND_SNIPPET}
+  const el = find(document, {list});
+  if (!el) return 'absent';
+  el.focus();
+  const editable = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+  try {{
+    if (editable) {{
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return 'contenteditable';
+    }}
+    if (typeof el.select === 'function') el.select();
+    else el.value = '';
+    return 'input';
+  }} catch (e) {{
+    return 'absent';
+  }}
+}})()"#
+    )
+}
+
+/// 回读候选框当前内容：contenteditable 读 `innerText`，input/textarea 读 `value`。
+pub(crate) fn read_field_js(selectors: &[&str]) -> String {
+    let list = Value::Array(
+        selectors
+            .iter()
+            .map(|s| Value::String((*s).to_owned()))
+            .collect(),
+    );
+    format!(
+        r#"(() => {{{FIND_SNIPPET}
+  const el = find(document, {list});
+  if (!el) return null;
+  const editable = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+  return editable ? String(el.innerText || '') : String(el.value || '');
+}})()"#
+    )
+}
+
+/// CDP `Input.insertText` 没成时的 JS 兜底：`execCommand('insertText')` + 合成 `input`。
+pub(crate) fn fallback_insert_js(selectors: &[&str], value: &str) -> String {
     let list = Value::Array(
         selectors
             .iter()
@@ -309,28 +548,21 @@ pub(crate) fn write_field_js(selectors: &[&str], value: &str) -> String {
     );
     let payload = Value::String(value.to_owned());
     format!(
-        r#"(() => {{
-  const sels = {list};
-  const want = {payload};
-  const find = (root) => {{
-    for (const sel of sels) {{
-      const el = root.querySelector(sel);
-      if (el) return el;
-    }}
-    for (const host of root.querySelectorAll('*')) {{
-      if (!host.shadowRoot) continue;
-      const el = find(host.shadowRoot);
-      if (el) return el;
-    }}
-    return null;
-  }};
-  const el = find(document);
+        r#"(() => {{{FIND_SNIPPET}
+  const el = find(document, {list});
   if (!el) return null;
+  const want = {payload};
   el.focus();
-  el.value = want;
-  el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-  el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-  return el.value;
+  const editable = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+  let ok = false;
+  try {{ ok = document.execCommand('insertText', false, want); }} catch (e) {{}}
+  if (!ok) {{
+    if (editable) el.textContent = want;
+    else el.value = want;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }}
+  return editable ? String(el.innerText || '') : String(el.value || '');
 }})()"#
     )
 }
@@ -394,14 +626,38 @@ impl PublishGate {
 /// `public` 单独拦一道，是因为它同时满足「不可逆」和「页面结构未真机实测」：一次错误
 /// 的点击会把一条视频放到全平台，而本模块没有任何真机证据能保证那一步是对的。
 /// `private` / `unlisted` 可撤，才允许 `--execute` 一路走完。
+///
+/// 显式设置 `MOONPUB_YOUTUBE_ALLOW_PUBLIC=1` 时放行 public：页面流程已按 Studio 真实
+/// 结构校准（见 `upload_async` 的步骤），闸门从「结构没验证」降级成人**主动同意**。
 pub(crate) fn publish_gate(execute: bool, privacy: Privacy) -> PublishGate {
+    publish_gate_with(execute, privacy, allow_public_from_env())
+}
+
+/// 纯判据：`allow_public` 由调用方给，测试不碰环境变量。
+pub(crate) fn publish_gate_with(
+    execute: bool,
+    privacy: Privacy,
+    allow_public: bool,
+) -> PublishGate {
     if !execute {
         return PublishGate::Hold(HOLD_PREVIEW);
     }
-    if privacy == Privacy::Public {
+    if privacy == Privacy::Public && !allow_public {
         return PublishGate::Hold(HOLD_PUBLIC);
     }
     PublishGate::Publish
+}
+
+/// `MOONPUB_YOUTUBE_ALLOW_PUBLIC` 是否被显式打开（`1`/`true`/`yes`）。
+fn allow_public_from_env() -> bool {
+    std::env::var("MOONPUB_YOUTUBE_ALLOW_PUBLIC")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
 }
 
 /// 一次自动化跑完后的事实。
@@ -495,14 +751,94 @@ pub(crate) fn upload(checked: &CheckedPlan) -> Result<Staged, String> {
     runtime.block_on(upload_async(checked))
 }
 
-async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
-    // 永远 headed：这条车道随时可能要求人来收尾，headless 下「软失败」等于「静默失败」。
+/// 选注入目标：返回候选 file input 的下标。
+///
+/// probe 校准模式与「选不出来」两种情况都在这里收口：前者只落盘页面事实，后者把窗口
+/// 留给人手动登录/上传——直接在那个窗口里操作，比重开一个浏览器有用。
+async fn pick_upload_target(page: &Page, timeout: Duration) -> Result<usize, String> {
+    let candidates = wait_for_candidates(page, timeout).await;
+    let pick = pick_file_input(&candidates);
+    if let Some(dir) = probe_dir() {
+        // 校准模式：只把页面事实落盘，不注入、不点击。
+        let summary = dump_debug(page, timeout, &dir).await;
+        return Err(format!(
+            "probe 已落盘：{}（{}）",
+            dir.display(),
+            summary.join("; ")
+        ));
+    }
+    let Some(index) = pick.index() else {
+        let reason = match pick {
+            Pick::Empty => "上传页里等不到 file input：十有八九是没登录，或页面已改版".to_owned(),
+            Pick::WrongPage => "页面上的 file input 没有一个接受视频：停在原样，未注入".to_owned(),
+            Pick::Ambiguous(list) => format!(
+                "有 {} 个候选 file input（{list:?}），无法确定哪个是视频上传口：停在原样，未注入",
+                list.len()
+            ),
+            Pick::Ready(_) => unreachable!("上面已经取到过 index"),
+        };
+        let staged = Staged {
+            video_id: None,
+            verified: Vec::new(),
+            problem: Vec::new(),
+            publish_clicked: false,
+            notes: vec![reason.clone()],
+        };
+        hold_open(&staged);
+        return Err(reason);
+    };
+    Ok(index)
+}
+
+/// 起一个带本机登录态的 headed Studio 浏览器，并把 CDP 事件流挂到后台任务。
+///
+/// 永远 headed：这条车道随时可能要求人来收尾，headless 下「软失败」等于「静默失败」。
+async fn launch_browser() -> Result<Browser, String> {
+    // 手工列默认参数而不用 chromiumoxide 的 DEFAULT_ARGS：后者带 `--enable-automation`，
+    // Google 登录页会据此直接拒绝（「此浏览器或应用可能不安全」）。
+    // 注意：chromiumoxide 的 `args()` 会给每一项自动补 `--`，所以这里**不能**再自带 `--`，
+    // 否则会变成 `----no-first-run` 这种非法参数被 Chrome 忽略。
+    let mut builder = chromiumoxide::BrowserConfig::builder()
+        .no_sandbox()
+        .user_data_dir(profile_dir())
+        .with_head()
+        .hide()
+        .disable_default_args()
+        .args([
+            "no-first-run",
+            "no-default-browser-check",
+            "disable-background-networking",
+            "disable-background-timer-throttling",
+            "disable-backgrounding-occluded-windows",
+            "disable-breakpad",
+            "disable-client-side-phishing-detection",
+            "disable-component-extensions-with-background-pages",
+            "disable-default-apps",
+            "disable-dev-shm-usage",
+            "disable-features=TranslateUI",
+            "disable-hang-monitor",
+            "disable-ipc-flooding-protection",
+            "disable-popup-blocking",
+            "disable-prompt-on-repost",
+            "disable-renderer-backgrounding",
+            "disable-sync",
+            "disable-quic",
+            "force-color-profile=srgb",
+            "metrics-recording-only",
+            // 不要加 `use-mock-keychain`：macOS 上 Chrome 的 cookie 是用 v11 应用绑定密钥
+            // 加密的，mock keychain 的密钥不跨进程持久；下一次启动就解不开上一轮登录写入的
+            // cookie，Chrome 会直接把 SID 之类的会话 cookie 当坏数据清掉 → 每次启动都要求
+            // 重新登录。用系统真实 Keychain（默认行为）登录态才能留存。
+            "password-store=basic",
+            "lang=zh-CN",
+            "start-maximized",
+        ]);
+    if let Some(proxy) = proxy_server() {
+        eprintln!("ℹ YouTube 浏览器代理：{proxy}");
+        builder = builder.arg(format!("proxy-server={proxy}"));
+    }
     let config = Browser::launch(
-        chromiumoxide::BrowserConfig::builder()
-            .no_sandbox()
-            .user_data_dir(profile_dir())
-            .with_head()
-            .arg("--start-maximized")
+        builder
             .build()
             .map_err(|error| format!("browser config: {error}"))?,
     )
@@ -516,95 +852,119 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
             }
         }
     });
+    Ok(browser)
+}
 
-    let page = browser
-        .new_page(UPLOAD_URL)
-        .await
-        .map_err(|e| format!("open {UPLOAD_URL}: {e}"))?;
-    let timeout = Duration::from_millis(cdp_timeout_ms());
+async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
+    let mut browser = launch_browser().await?;
 
-    let candidates = wait_for_candidates(&page, timeout).await;
-    let pick = pick_file_input(&candidates);
-    let Some(index) = pick.index() else {
-        let reason = match pick {
-            Pick::Empty => "上传页里等不到 file input：十有八九是没登录，或页面已改版".to_owned(),
-            Pick::WrongPage => "页面上的 file input 没有一个接受视频：停在原样，未注入".to_owned(),
-            Pick::Ambiguous(list) => format!(
-                "有 {} 个候选 file input（{list:?}），无法确定哪个是视频上传口：停在原样，未注入",
-                list.len()
-            ),
-            Pick::Ready(_) => unreachable!("上面已经取到过 index"),
-        };
-        // 页面不可操作也要把窗口留给人：直接在那个窗口里登录/手动上传，比重开一个
-        // 浏览器有用。抛错前先收一次回车。
-        let staged = Staged {
+    // 整段流程包在 async 块里，结束后统一优雅关浏览器：
+    // 直接 drop 会 kill Chrome，登录 cookie 的 SQLite 事务来不及提交 → 下次启动又回到未登录。
+    let result: Result<Staged, String> = async {
+        let page = browser
+            .new_page(UPLOAD_URL)
+            .await
+            .map_err(|e| format!("open {UPLOAD_URL}: {e}"))?;
+        let timeout = Duration::from_millis(cdp_timeout_ms());
+
+        let index = pick_upload_target(&page, timeout).await?;
+
+        let mut staged = Staged {
             video_id: None,
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: false,
-            notes: vec![reason.clone()],
+            notes: Vec::new(),
         };
-        hold_open(&staged);
-        return Err(reason);
-    };
 
-    let mut staged = Staged {
-        video_id: None,
-        verified: Vec::new(),
-        problem: Vec::new(),
-        publish_clicked: false,
-        notes: Vec::new(),
-    };
-
-    // 标记 + CDP 定位 + 注入。注入用 setFileInputFiles，绝不点按钮——那会弹系统文件框。
-    let marked = evaluate(&page, &choose_js(index), timeout).await;
-    if rejects_marked(marked.as_ref()) {
-        staged.notes.push(format!(
-            "标记阶段命中的 file input 数不是 1（实际 {marked:?}），注入未执行"
-        ));
-        return Ok(finish(staged));
-    }
-    if let Err(error) = set_files(&page, checked).await {
-        staged.notes.push(format!("注入失败：{error}"));
-        return Ok(finish(staged));
-    }
-
-    // 填标题与描述，逐个回读。
-    let title = write_field(&page, TITLE_SELECTORS, &checked.plan.title, timeout).await;
-    classify(&mut staged, "title", title);
-    let description = write_field(
-        &page,
-        DESCRIPTION_SELECTORS,
-        &checked.plan.description,
-        timeout,
-    )
-    .await;
-    classify(&mut staged, "description", description);
-
-    match publish_gate(checked.plan.execute, checked.plan.privacy) {
-        PublishGate::Hold(reason) => {
-            staged.notes.push(reason.to_owned());
+        // 标记 + CDP 定位 + 注入。注入用 setFileInputFiles，绝不点按钮——那会弹系统文件框。
+        let marked = evaluate(&page, &choose_js(index), timeout).await;
+        if rejects_marked(marked.as_ref()) {
+            staged.notes.push(format!(
+                "标记阶段命中的 file input 数不是 1（实际 {marked:?}），注入未执行"
+            ));
             return Ok(finish(staged));
         }
-        PublishGate::Publish => {}
-    }
+        if let Err(error) = set_files(&page, checked).await {
+            staged.notes.push(format!("注入失败：{error}"));
+            return Ok(finish(staged));
+        }
 
-    // 发布按钮：坐标点击（trusted），沿用本项目对 picker 类弹窗的既有结论——
-    // JS 合成点击在这类框架里点了没反应。
-    if !click_first_visible(&page, PUBLISH_SELECTORS, timeout).await {
-        staged
-            .notes
-            .push("没找到唯一的发布按钮：视频已上传，请在浏览器里手动发布".to_owned());
-        return Ok(finish(staged));
+        // Studio 收下文件后会跳到详情编辑页（标题 / 简介这一步）。等不到就别往下走。
+        if !wait_for_any_visible(&page, STUDIO_EDITOR_SELECTORS, timeout, wait_secs()).await {
+            staged
+                .notes
+                .push("注入后没等到 Studio 详情编辑页：请检查浏览器里上传是否开始".to_owned());
+            return Ok(finish(staged));
+        }
+
+        // 填标题与描述，逐个回读（contenteditable：聚焦 → 全选 → CDP insertText）。
+        let title = write_field(&page, TITLE_SELECTORS, &checked.plan.title, timeout).await;
+        classify(&mut staged, "title", title);
+        let description = write_field(
+            &page,
+            DESCRIPTION_SELECTORS,
+            &checked.plan.description,
+            timeout,
+        )
+        .await;
+        classify(&mut staged, "description", description);
+
+        // 儿童向声明：必须显式选一项才能点 Next。没给 --kids 时选「不是为儿童打造」
+        // （Studio 默认口径），--kids yes 才选 MFK。
+        let kids = if checked.plan.made_for_kids == Some(true) {
+            MADE_FOR_KIDS_YES
+        } else {
+            MADE_FOR_KIDS_NO
+        };
+        let _ = click_first_visible(&page, kids, timeout).await;
+
+        match publish_gate(checked.plan.execute, checked.plan.privacy) {
+            PublishGate::Hold(reason) => {
+                staged.notes.push(reason.to_owned());
+                return Ok(finish(staged));
+            }
+            PublishGate::Publish => {}
+        }
+
+        // 详情 → 视频元素 → 检查 → 可见性：逐步点 Next，直到可见性单选出现。
+        if let Err(reason) = advance_to_visibility(&page, timeout).await {
+            staged.notes.push(reason);
+            return Ok(finish(staged));
+        }
+        // 选可见性（public / unlisted / private 三档互斥单选）。
+        if !click_first_visible(&page, visibility_selectors(checked.plan.privacy), timeout).await {
+            staged
+                .notes
+                .push("没找到可见性单选：页面结构可能又改了，停在原样".to_owned());
+            return Ok(finish(staged));
+        }
+        // 最终提交：Studio 的 `#done-button`（三档可见性共用）。
+        if !click_first_visible(&page, DONE_SELECTORS, timeout).await {
+            staged
+                .notes
+                .push("没找到 #done-button：视频已填好，请在浏览器里手动点发布".to_owned());
+            return Ok(finish(staged));
+        }
+        staged.publish_clicked = true;
+        staged.video_id = wait_for_publish_result(&page, timeout, &mut staged).await;
+        if staged.video_id.is_none() {
+            staged.notes.push(
+                "已点 #done-button 但没读到视频链接/id：请到 Studio 内容页核对，勿重跑".to_owned(),
+            );
+        }
+        Ok(finish(staged))
     }
-    staged.publish_clicked = true;
-    staged.video_id = wait_for_video_id(&page, timeout).await;
-    if staged.video_id.is_none() {
-        staged
-            .notes
-            .push("已点发布但没能从页面 URL 读到视频 id：需人工核对".to_owned());
+    .await;
+    // 优雅关闭：先 Browser.close（让 Chrome 把 cookie/偏好写盘），再等进程退出。
+    // 超时也不阻塞主流程；退出失败才回落到 drop 的 kill。
+    if tokio::time::timeout(Duration::from_secs(10), browser.close())
+        .await
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(5), browser.wait()).await;
     }
-    Ok(finish(staged))
+    result
 }
 
 /// 标记阶段返回的值是不是「不是恰好 1 个命中」。
@@ -660,10 +1020,116 @@ async fn evaluate(page: &Page, script: &str, within: Duration) -> Option<Value> 
     result.ok()?.value().cloned()
 }
 
+/// 校准模式的目标目录（`MOONPUB_YOUTUBE_PROBE_DIR`）；不设 = 正常上传。
+fn probe_dir() -> Option<PathBuf> {
+    std::env::var("MOONPUB_YOUTUBE_PROBE_DIR")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 读取当前 URL；页面无响应时不阻塞主循环。
+async fn page_url(page: &Page, timeout: Duration) -> Option<String> {
+    match tokio::time::timeout(timeout, page.url()).await {
+        Ok(Ok(url)) => url,
+        _ => None,
+    }
+}
+
+/// 把页面当前状态落盘（截图 + URL/正文 + 可交互元素清单）。失败也只是少一份证据，不抛错。
+async fn dump_debug(page: &Page, timeout: Duration, dir: &std::path::Path) -> Vec<String> {
+    let _ = std::fs::create_dir_all(dir);
+    let mut summary = Vec::new();
+    if let Some(url) = page_url(page, timeout).await {
+        summary.push(format!("url={url}"));
+    }
+    let params = chromiumoxide::page::ScreenshotParams::builder()
+        .full_page(false)
+        .build();
+    let shot = tokio::time::timeout(
+        Duration::from_secs(15),
+        page.save_screenshot(params, dir.join("probe.png")),
+    )
+    .await;
+    summary.push(format!(
+        "shot={}",
+        if shot.map(|result| result.is_ok()).unwrap_or(false) {
+            "probe.png"
+        } else {
+            "failed"
+        }
+    ));
+    if let Some(raw) = eval_text_as_string(evaluate(page, &probe_js(), timeout).await) {
+        let _ = std::fs::write(dir.join("candidates.json"), &raw);
+        summary.push(format!("candidates={} bytes", raw.len()));
+    }
+    if let Some(raw) = eval_text_as_string(evaluate(page, &probe_dump_js(), timeout).await) {
+        let _ = std::fs::write(dir.join("dom.json"), &raw);
+        summary.push(format!("dom={} bytes", raw.len()));
+    }
+    if let Some(text) =
+        eval_text_as_string(evaluate(page, "document.body.innerText.slice(0, 6000)", timeout).await)
+    {
+        let _ = std::fs::write(dir.join("body.txt"), &text);
+        summary.push(format!("body={} chars", text.chars().count()));
+    }
+    let _ = std::fs::write(dir.join("summary.txt"), summary.join("\n"));
+    summary
+}
+
+/// 把页面上可见的交互元素读回来（含 shadow DOM），供校准选择器。
+pub(crate) fn probe_dump_js() -> String {
+    r#"(() => {
+  const out = [];
+  const sel = 'input,textarea,button,a,[contenteditable="true"],[role="button"],[role="textbox"],[role="radio"],[role="checkbox"],[role="combobox"],ytcp-button,ytcp-textarea,ytcp-textbox,ytcp-social-suggestions-textbox,tp-yt-paper-radio-button,tp-yt-paper-toggle-button';
+  const walk = (root) => {
+    for (const el of root.querySelectorAll(sel)) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      out.push({
+        tag: el.tagName.toLowerCase(),
+        id: el.id || '',
+        cls: String(el.className || '').slice(0, 80),
+        name: el.getAttribute('name') || '',
+        role: el.getAttribute('role') || '',
+        type: el.getAttribute('type') || '',
+        accept: el.getAttribute('accept') || '',
+        ph: el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '',
+        aria: el.getAttribute('aria-label') || '',
+        label: (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80),
+        ce: el.getAttribute('contenteditable') || '',
+        value: (el.value || '').slice(0, 60),
+      });
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+  return JSON.stringify({ url: location.href, count: out.length, items: out });
+})()"#
+        .to_owned()
+}
+
 /// 轮询探针直到出现可判定的候选集，或超时。
+///
+/// 等待期间若停在 Google 登录页，只提示一次并继续等：登录是人工动作，窗口一直开着，
+/// 直到上传口出现或 `MOONPUB_YOUTUBE_WAIT_SECS` 用尽。
 async fn wait_for_candidates(page: &Page, timeout: Duration) -> Vec<InputCandidate> {
     let deadline = Instant::now() + Duration::from_secs(wait_secs());
+    let mut prompted = false;
     loop {
+        if let Some(url) = page_url(page, timeout).await
+            && is_login_url(&url)
+            && !prompted
+        {
+            eprintln!(
+                "▶ 检测到 Google 登录页：请在打开的浏览器窗口里登录 YouTube 账号（登录后自动继续，超时 {0} 秒）",
+                wait_secs()
+            );
+            prompted = true;
+        }
         if let Some(raw) = eval_text_as_string(evaluate(page, &probe_js(), timeout).await)
             && !raw.is_empty()
         {
@@ -719,33 +1185,67 @@ async fn set_files(page: &Page, checked: &CheckedPlan) -> Result<(), String> {
     Ok(())
 }
 
+/// 写一个字段并回读。
+///
+/// 步骤：JS 聚焦 + 全选旧内容 → CDP `Input.insertText`（trusted，产生原生编辑事件，
+/// Polymer 才认）→ JS 兜底 `execCommand('insertText')` → JS 回读比对。
 async fn write_field(page: &Page, selectors: &[&str], want: &str, timeout: Duration) -> FieldState {
-    let readback = evaluate(page, &write_field_js(selectors, want), timeout).await;
-    check_field(eval_text_as_string(readback).as_deref(), want)
+    if want.trim().is_empty() {
+        return FieldState::Verified;
+    }
+    let focused =
+        eval_text_as_string(evaluate(page, &focus_and_select_js(selectors), timeout).await);
+    if focused
+        .as_deref()
+        .is_none_or(|mode| mode.is_empty() || mode == "absent")
+    {
+        return FieldState::Absent;
+    }
+    let inserted = tokio::time::timeout(
+        timeout,
+        page.execute(InsertTextParams::new(want.to_owned())),
+    )
+    .await
+    .map(|result| result.is_ok())
+    .unwrap_or(false);
+    if !inserted {
+        evaluate(page, &fallback_insert_js(selectors, want), timeout).await;
+    }
+    let readback = eval_text_as_string(evaluate(page, &read_field_js(selectors), timeout).await);
+    check_field(readback.as_deref(), want)
 }
 
-/// 结构优先的 trusted 点击：恰好一个可见命中才点。
+/// 结构优先的 trusted 点击：取第一个可见且未禁用的命中，按视口坐标点（CDP 鼠标事件）。
+///
+/// 与旧版「必须恰好 1 个命中」的差别：Studio 的同一段结构里常有隐藏的同 id 节点，
+/// 而多候选列表里先命中的那条就是更具体的（例如 `tp-yt-paper-radio-button` 优先于
+/// 宽松的 `[name=...]`）。要求唯一命中会把「其实能点」误报成「找不到」。
 async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration) -> bool {
     let script = format!(
         r#"(() => {{
   const sels = {selectors};
-  const hits = [];
-  const walk = (root) => {{
+  const disabled = (el) => el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+  const pick = (root) => {{
     for (const sel of sels) {{
       for (const el of root.querySelectorAll(sel)) {{
-        if (el.getClientRects().length > 0) hits.push(el);
+        if (el.getClientRects().length === 0) continue;
+        if (disabled(el)) continue;
+        return el;
       }}
     }}
     for (const host of root.querySelectorAll('*')) {{
-      if (host.shadowRoot) walk(host.shadowRoot);
+      if (!host.shadowRoot) continue;
+      const el = pick(host.shadowRoot);
+      if (el) return el;
     }}
+    return null;
   }};
-  walk(document);
-  if (hits.length !== 1) return String(hits.length);
-  const box = hits[0].getBoundingClientRect();
-  hits[0].scrollIntoView({{ block: 'center', inline: 'center' }});
-  const after = hits[0].getBoundingClientRect();
-  return JSON.stringify({{ x: after.x + after.width / 2, y: after.y + after.height / 2, n: hits.length }});
+  const el = pick(document);
+  if (!el) return '';
+  try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return '';
+  return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
 }})()"#,
         selectors = Value::Array(
             selectors
@@ -774,25 +1274,165 @@ async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration)
         .is_ok()
 }
 
-/// 发布后等 URL 变成带 id 的形态。
-async fn wait_for_video_id(page: &Page, timeout: Duration) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(wait_secs());
+/// 轮询直到任一候选选择器「可见」，返回是否等到。
+async fn wait_for_any_visible(
+    page: &Page,
+    selectors: &[&str],
+    timeout: Duration,
+    secs: u64,
+) -> bool {
+    let list = Value::Array(
+        selectors
+            .iter()
+            .map(|s| Value::String((*s).to_owned()))
+            .collect(),
+    );
+    let script = format!(
+        r#"(() => {{
+  const sels = {list};
+  let hit = 0;
+  const walk = (root) => {{
+    for (const sel of sels) {{
+      for (const el of root.querySelectorAll(sel)) {{
+        if (el.getClientRects().length > 0) hit += 1;
+      }}
+    }}
+    for (const host of root.querySelectorAll('*')) {{
+      if (host.shadowRoot) walk(host.shadowRoot);
+    }}
+  }};
+  walk(document);
+  return String(hit);
+}})()"#
+    );
+    let deadline = Instant::now() + Duration::from_secs(secs.max(1));
     loop {
-        // `page.url()` 同样是一次 CDP 往返，页面崩了它也会永不返回；不能因为「只是个 getter」
-        // 就略过超时。单次卡住不致命，当成「这一轮没读到」继续轮询，由 deadline 兜底。
-        let url = match tokio::time::timeout(timeout, page.url()).await {
-            Ok(Ok(url)) => url,
-            _ => None,
-        };
-        if let Some(url) = url
+        if let Some(raw) = eval_text_as_string(evaluate(page, &script, timeout).await)
+            && raw != "0"
+            && !raw.is_empty()
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// 读一次页面状态（错误条/进度/检查/分享弹窗）。
+async fn read_status(page: &Page, timeout: Duration) -> Option<PageStatus> {
+    let raw = eval_text_as_string(evaluate(page, &page_status_js(), timeout).await)?;
+    parse_page_status(&raw)
+}
+
+/// 读 Studio 弹窗里出现的视频链接（`<a href=...>`）。
+async fn read_video_href(page: &Page, timeout: Duration) -> Option<String> {
+    let list = Value::Array(
+        VIDEO_LINK_SELECTORS
+            .iter()
+            .map(|s| Value::String((*s).to_owned()))
+            .collect(),
+    );
+    let script = format!(
+        r#"(() => {{
+  const sels = {list};
+  const pick = (root) => {{
+    for (const sel of sels) {{
+      for (const el of root.querySelectorAll(sel)) {{
+        const href = el.getAttribute('href') || '';
+        if (href) return href;
+      }}
+    }}
+    for (const host of root.querySelectorAll('*')) {{
+      if (!host.shadowRoot) continue;
+      const href = pick(host.shadowRoot);
+      if (href) return href;
+    }}
+    return '';
+  }};
+  return pick(document);
+}})()"#
+    );
+    let href = eval_text_as_string(evaluate(page, &script, timeout).await)?;
+    (!href.is_empty()).then_some(href)
+}
+
+/// 从详情页一路点 `#next-button` 到可见性步骤，直到三档单选之一可见。
+///
+/// 途中先看错误条：Studio 的「Daily upload limit reached / 上传上限」之类只显示在
+/// `.error-area`，不看它就会一路空等到超时，报一句没有信息量的「超时」。
+async fn advance_to_visibility(page: &Page, timeout: Duration) -> Result<(), String> {
+    let all_visibility: &[&str] = &[
+        "tp-yt-paper-radio-button[name=\"PUBLIC\"]",
+        "tp-yt-paper-radio-button[name=\"UNLISTED\"]",
+        "tp-yt-paper-radio-button[name=\"PRIVATE\"]",
+        "[name=\"PUBLIC\"]",
+        "[name=\"UNLISTED\"]",
+        "[name=\"PRIVATE\"]",
+    ];
+    let deadline = Instant::now() + Duration::from_secs(wait_secs().max(60));
+    let mut clicks = 0u32;
+    loop {
+        if wait_for_any_visible(page, all_visibility, timeout, 1).await {
+            return Ok(());
+        }
+        if let Some(status) = read_status(page, timeout).await
+            && let Some(err) = status_blocking_error(&status)
+        {
+            return Err(format!("Studio 报错：{err}"));
+        }
+        if Instant::now() >= deadline {
+            let progress = read_status(page, timeout)
+                .await
+                .map(|s| s.progress)
+                .unwrap_or_default();
+            return Err(if progress.is_empty() {
+                "等待可见性步骤超时：上传/检查可能尚未完成".to_owned()
+            } else {
+                format!("等待可见性步骤超时（页面进度：{progress}）")
+            });
+        }
+        if clicks < 8 && click_first_visible(page, NEXT_SELECTORS, timeout).await {
+            clicks += 1;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    }
+}
+
+/// 点完 `#done-button` 后等结果：视频链接 / 视频 id，或页面错误条。
+async fn wait_for_publish_result(
+    page: &Page,
+    timeout: Duration,
+    staged: &mut Staged,
+) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(wait_secs().max(60));
+    loop {
+        // 1) 页面已跳到带 id 的成品页/编辑页 URL。
+        if let Some(url) = page_url(page, timeout).await
             && let Some(id) = video_id_from_url(&url)
         {
             return Some(id);
         }
+        // 2) 分享弹窗/弹窗里的视频链接。
+        if let Some(href) = read_video_href(page, timeout).await
+            && let Some(id) = video_id_from_url(&href)
+        {
+            return Some(id);
+        }
+        // 3) 错误条。
+        if let Some(status) = read_status(page, timeout).await
+            && let Some(err) = status_blocking_error(&status)
+        {
+            staged.notes.push(format!("Studio 报错：{err}"));
+            return None;
+        }
         if Instant::now() >= deadline {
             return None;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
     }
 }
 
@@ -805,6 +1445,15 @@ mod tests {
             accept: accept.to_owned(),
             label: String::new(),
             visible,
+            studio: false,
+        }
+    }
+
+    fn studio_candidate(accept: &str, visible: bool) -> InputCandidate {
+        InputCandidate {
+            studio: true,
+            label: "Filedata".to_owned(),
+            ..candidate(accept, visible)
         }
     }
 
@@ -917,6 +1566,30 @@ mod tests {
             pick_file_input(&[candidate("image/*", true), candidate("video/*", false)]),
             Pick::WrongPage
         );
+
+        // Studio 的实际形状：视频 file input 藏在 `ytcp-uploads-file-picker` 里且
+        // display:none（studio=true）；缩略图 input 则可见但只收 image/*。必须选中
+        // 那个隐藏的上传口——旧判据「必须可见」会在这里报「等不到 file input」。
+        assert_eq!(
+            pick_file_input(&[studio_candidate("", false), candidate("image/*", true),]),
+            Pick::Ready(0)
+        );
+        // Studio 弹窗里有多个收视频的隐藏 input：不猜。
+        assert_eq!(
+            pick_file_input(&[
+                studio_candidate("", false),
+                studio_candidate("video/*", false),
+            ]),
+            Pick::Ambiguous(vec![0, 1])
+        );
+        // 可见且收视频的候选仍优先于隐藏的 Studio input。
+        assert_eq!(
+            pick_file_input(&[
+                studio_candidate("video/*", false),
+                candidate("video/*", true),
+            ]),
+            Pick::Ready(1)
+        );
     }
 
     #[test]
@@ -989,23 +1662,59 @@ mod tests {
         }
     }
 
-    /// 写值脚本必须自己回读，且把事件派发出去（Polymer 绑的是原生 input 事件）。
+    /// 写字段的三段脚本：聚焦全选只碰选区、回读用 innerText/value、兜底才派发 input。
     #[test]
-    fn write_field_scripts_do_their_own_readback() {
-        let js = write_field_js(&["input#title"], "带\"引号\"和\\反斜杠的标题");
+    fn field_scripts_match_studio_shapes() {
+        // 聚焦脚本：contenteditable 走 Range 全选，返回模式字符串。
+        let focus = focus_and_select_js(&["#title-textarea #textbox"]);
+        assert!(focus.contains("isContentEditable"), "{focus}");
+        assert!(focus.contains("selectNodeContents"), "{focus}");
         assert!(
-            js.contains("dispatchEvent"),
-            "不派发 input 事件框架收不到: {js}"
+            focus.contains("shadowRoot"),
+            "候选要能穿透 shadow DOM: {focus}"
         );
-        assert!(js.contains("'input'"), "事件名必须是 input");
-        assert!(js.contains("return el.value"), "写完必须回读: {js}");
-        assert!(js.contains("shadowRoot"), "候选要能穿透 shadow DOM: {js}");
-        // 转义由 serde_json 负责，原文里的引号必须被转义而不是裸进去。
-        assert!(js.contains(r#"\""#), "引号要转义: {js}");
-        assert!(!js.contains(".submit("), "写值脚本不许提交: {js}");
+        assert!(!focus.contains(".submit("), "{focus}");
+        assert!(!focus.contains("setFileInputFiles"), "{focus}");
+
+        // 回读脚本：contenteditable 读 innerText，普通输入框读 value。
+        let read = read_field_js(&["#title-textarea #textbox"]);
+        assert!(read.contains("innerText"), "{read}");
+        assert!(read.contains("el.value"), "{read}");
+
+        // 兜底插入：execCommand('insertText') + 合成 input 事件（Polymer 才收）。
+        let insert = fallback_insert_js(&["input#title"], "带\"引号\"和\\反斜杠的标题");
+        assert!(insert.contains("execCommand('insertText'"), "{insert}");
         assert!(
-            !js.contains("setFileInputFiles"),
-            "写值脚本不许注入文件: {js}"
+            insert.contains("dispatchEvent"),
+            "兜底也要派发事件: {insert}"
+        );
+        assert!(insert.contains("'input'"), "{insert}");
+        // 引号由 serde_json 转义，不能裸进字符串字面量。
+        assert!(insert.contains(r#"\""#), "引号要转义: {insert}");
+        assert!(!insert.contains(".submit("), "{insert}");
+    }
+
+    /// 页面状态 JSON 解析：坏输入算没读到；错误条非空才算硬错。
+    #[test]
+    fn page_status_parses_and_flags_errors() {
+        assert!(parse_page_status("not json").is_none());
+        assert!(parse_page_status("[]").is_none());
+        let clean = parse_page_status(
+            r#"{"err":"","progress":"Uploading 50%","checks":"","share":false,"dialog":true}"#,
+        )
+        .expect("合法 JSON");
+        assert_eq!(clean.progress, "Uploading 50%");
+        assert!(clean.dialog && !clean.share);
+        assert_eq!(status_blocking_error(&clean), None);
+        assert_eq!(status_blocking_error(&PageStatus::default()), None);
+
+        let failed = parse_page_status(
+            r#"{"err":"Daily upload limit reached","progress":"","checks":"","share":false,"dialog":true}"#,
+        )
+        .expect("合法 JSON");
+        assert_eq!(
+            status_blocking_error(&failed).as_deref(),
+            Some("Daily upload limit reached")
         );
     }
 
@@ -1042,20 +1751,31 @@ mod tests {
     fn public_videos_are_never_published_by_automation() {
         // 没 --execute：任何隐私档都停。
         assert_eq!(
-            publish_gate(false, Privacy::Private),
+            publish_gate_with(false, Privacy::Private, false),
             PublishGate::Hold(HOLD_PREVIEW)
         );
         assert_eq!(
-            publish_gate(false, Privacy::Public),
+            publish_gate_with(false, Privacy::Public, true),
             PublishGate::Hold(HOLD_PREVIEW),
             "闸门顺序反了会让预演变成真发布 public"
         );
-        // 有 --execute：可撤的两档放行，public 拦住。
-        assert_eq!(publish_gate(true, Privacy::Private), PublishGate::Publish);
-        assert_eq!(publish_gate(true, Privacy::Unlisted), PublishGate::Publish);
+        // 有 --execute：可撤的两档放行，public 默认拦住。
         assert_eq!(
-            publish_gate(true, Privacy::Public),
+            publish_gate_with(true, Privacy::Private, false),
+            PublishGate::Publish
+        );
+        assert_eq!(
+            publish_gate_with(true, Privacy::Unlisted, false),
+            PublishGate::Publish
+        );
+        assert_eq!(
+            publish_gate_with(true, Privacy::Public, false),
             PublishGate::Hold(HOLD_PUBLIC)
+        );
+        // 显式同意（MOONPUB_YOUTUBE_ALLOW_PUBLIC=1）后 public 才放行。
+        assert_eq!(
+            publish_gate_with(true, Privacy::Public, true),
+            PublishGate::Publish
         );
     }
 

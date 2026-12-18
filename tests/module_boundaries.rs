@@ -287,6 +287,41 @@ const RULES: &[Rule] = &[
         ],
         why: "YouTube 是独立平台适配层：OAuth、resumable 上传和 Studio 页面只该认识 http_client / error / receipt 与 cli::flag_value（`cli` 不禁，因为 bili::cli 与 radar::cli 同样依赖它）。禁 `cdp` 是因为那是微信的浏览器通道——profile 目录和 CDP 超时各自是被真机坑逼出来的判据，共一条依赖就等于共一份漂移",
     },
+    // 2026-12-18 新增：X（推特）浏览器发帖车道与其它平台共享的是同一条「真 Chrome CDP +
+    // 独立 profile + 优雅关闭」经验（2026-12-18 才在 YouTube 车道上踩实 cookie 落盘的坑），
+    // 但登录态、选择器和回执判据各自独立：一旦 import 别的平台实现或微信的 `cdp` 通道，
+    // 一个平台的改版/登录失效会把另一条链路一起带下去。
+    Rule {
+        module: "twitter_publish",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_syndicate",
+            "app_support",
+            "bili",
+            "cdp",
+            "channels_publish",
+            "cover",
+            "douyin_publish",
+            "kuaishou_publish",
+            "markdown",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "wechat",
+            "xhs",
+            "xhs_ledger",
+            "xhs_package",
+            "youtube",
+        ],
+        why: "X（推特）是独立平台适配层：只该认识 chromiumoxide / receipt / serde；profile 目录、登录等待、CreateTweet 响应解析与发布确认判据都是这一条车道单独校准出来的，不许反向依赖其它平台实现或命令层",
+    },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
@@ -581,6 +616,7 @@ fn the_scanner_actually_sees_dependencies() {
         "xhs_package->image_frame",
         "publish_plan->publish_ledger",
         "publish_plan->cli",
+        "twitter_publish->receipt",
     ] {
         assert!(
             edges.contains_key(known),

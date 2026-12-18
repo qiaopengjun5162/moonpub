@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::image_frame::{self, Fit, Frame};
 use crate::xhs::title_len;
@@ -109,6 +110,8 @@ const DEFAULT_TAGS: &[&str] = &["随手拍", "生活记录"];
 
 /// 输入图片格式：与 `photo_article.py::IMG_EXT` 一致。
 const IMG_EXT: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
+/// 视频素材格式（小红书视频笔记，2026-12-18 新增）。
+const VIDEO_EXT: &[&str] = &[".mp4", ".mov"];
 
 const TIME_LABEL_FILE: &str = "文件时间（非拍摄时间）";
 const TIME_LABEL_SHOT: &str = "拍摄时间";
@@ -679,6 +682,13 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     let src = fs::canonicalize(&opts.src)
         .map_err(|e| format!("找不到来源目录 {}：{e}", opts.src.display()))?;
     let card_mode = opts.cards.is_some();
+    // 视频笔记模式：源目录没有图片、有 1 个视频（mp4/mov）时走独立视频包分支。
+    if !card_mode {
+        let videos = collect_video_sources(&src)?;
+        if !videos.is_empty() && collect_sources(&src).is_err() {
+            return build_video_package(opts, &src, &waived, &tags, &videos);
+        }
+    }
     let mut card_images = CardImages::default();
     let mut cards_dir: Option<PathBuf> = None;
     let sources: Vec<PathBuf> = if card_mode {
@@ -711,19 +721,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     }
     // 卡片模式下不重排：manifest 的 `index` 就是发布顺序，再按文件名排一次会把
     // 「编号 -> 顺序」的唯一真源换掉（照片模式已在 collect_sources 里排过）。
-    let input_formats: Vec<String> = {
-        let mut set = BTreeSet::new();
-        for p in &sources {
-            set.insert(format!(
-                ".{}",
-                p.extension()
-                    .and_then(|x| x.to_str())
-                    .unwrap_or("")
-                    .to_lowercase()
-            ));
-        }
-        set.into_iter().collect()
-    };
+    let input_formats = input_formats(&sources);
 
     let md = opts
         .article
@@ -894,7 +892,6 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         // 广告法极限词：只提示不拦。照片笔记里「第一次去」「最好的季节」是常态，
         // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，
         // 见 src/copy_risk.rs 顶部注释）。所以 copy_risk 不参与 passed 判定。
-        let copy_risk = crate::copy_risk::scan_markdown(&copy);
         let check = json!({
             "note": idx,
             "title": title,
@@ -906,16 +903,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "all_exif_gps_stripped": exif_ok,
             "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
             "allowed_terms": waived,
-            "copy_risk": {
-                "blocking": false,
-                "hits": copy_risk.hits.iter().map(|h| json!({
-                    "rule_id": h.rule_id,
-                    "level": h.level.label(),
-                    "word": h.word,
-                    "origin": h.origin,
-                })).collect::<Vec<_>>(),
-                "summary": copy_risk.summary(),
-            },
+            "copy_risk": copy_risk_json(&copy),
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_source.clone(),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
@@ -1036,6 +1024,221 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     Ok(compliance)
 }
 
+/// 源图扩展名去重集合（小写、带点）：写进 compliance 方便回看打过哪些格式。
+fn input_formats(sources: &[PathBuf]) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for p in sources {
+        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+        set.insert(format!(".{}", ext.to_lowercase()));
+    }
+    set.into_iter().collect()
+}
+
+/// 广告法极限词段落：只提示不拦，两个打包入口共用同一形状，避免各自漂移。
+/// 照片笔记里「第一次去」「最好的季节」是常态，硬拦会让真问题反而被淹掉
+/// （与 preflight 同一取舍，见 src/copy_risk.rs 顶部注释）。
+fn copy_risk_json(copy: &str) -> Value {
+    let risk = crate::copy_risk::scan_markdown(copy);
+    json!({
+        "blocking": false,
+        "hits": risk.hits.iter().map(|h| json!({
+            "rule_id": h.rule_id,
+            "level": h.level.label(),
+            "word": h.word,
+            "origin": h.origin,
+        })).collect::<Vec<_>>(),
+        "summary": risk.summary(),
+    })
+}
+
+/// 小红书视频笔记合规包（2026-12-18 新增）：恰好 1 个 mp4/mov + 人工标题/正文。
+/// 与图文包同一条守卫链：标题 ≤20 字、禁词、日期只能来自文章正文已写的事实。
+fn build_video_package(
+    opts: &XhsPackageOptions,
+    src: &Path,
+    waived: &[String],
+    tags: &[String],
+    videos: &[PathBuf],
+) -> Result<Value, String> {
+    if videos.len() != 1 {
+        return Err(format!(
+            "视频笔记包只支持恰好 1 个视频，{} 里找到 {} 个",
+            src.display(),
+            videos.len()
+        ));
+    }
+    let (title, copy, allowed) = video_note_copy(opts, src, tags)?;
+    let bad_dates = verify_copy_facts(&copy, &allowed);
+    if !bad_dates.is_empty() {
+        return Err(format!(
+            "note-01 正文含非事实日期 {bad_dates:?}；允许的日期集合为 {allowed:?}。拒绝生成。"
+        ));
+    }
+    let copy_check = forbidden_hits(&copy, waived);
+    let title_ok = title_len(&title) <= TITLE_LIMIT;
+
+    let video = &videos[0];
+    let out = &opts.out;
+    fs::create_dir_all(out).map_err(|e| format!("创建输出目录失败：{e}"))?;
+    let note_dir = out.join("note-01");
+    let video_dir = note_dir.join("video");
+    fs::create_dir_all(&video_dir)
+        .map_err(|e| format!("创建 {} 失败：{e}", video_dir.display()))?;
+    let ext = video
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("mp4")
+        .to_lowercase();
+    let name = format!("01.{ext}");
+    let dst = video_dir.join(&name);
+    fs::copy(video, &dst).map_err(|e| {
+        format!(
+            "复制视频失败（{} → {}）：{e}",
+            video.display(),
+            dst.display()
+        )
+    })?;
+    let bytes = fs::read(video).map_err(|e| format!("读视频失败：{e}"))?;
+    let sha = format!("{:x}", Sha256::digest(&bytes));
+    fs::write(note_dir.join("note.md"), &copy).map_err(|e| format!("写 note.md 失败：{e}"))?;
+    fs::write(note_dir.join("upload-order.txt"), format!("video/{name}\n"))
+        .map_err(|e| format!("写 upload-order.txt 失败：{e}"))?;
+
+    let passed = title_ok && copy_check.is_empty() && bad_dates.is_empty();
+    let check = json!({
+        "note": 1,
+        "title": title,
+        "title_within_limit": title_ok,
+        "image_count": 0,
+        "video_count": 1,
+        "video_file": format!("video/{name}"),
+        "video_bytes": bytes.len(),
+        "video_sha256": sha,
+        "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
+        "allowed_terms": waived,
+        "copy_risk": copy_risk_json(&copy),
+        "copy_dates_all_from_facts": bad_dates.is_empty(),
+        "passed": passed,
+    });
+    write_json(&note_dir.join("checks.json"), &check)?;
+
+    let fingerprint = source_fingerprint(src, opts.article.as_deref(), None)?;
+    let blocking = dedup_reasons(blocking_reasons(&check).into_iter());
+    let compliance = json!({
+        "built_at": iso_now(),
+        "source_kind": "video",
+        "media_type": "video",
+        "source_archive": src.display().to_string(),
+        "source_article": opts.article,
+        "source_video_count": videos.len(),
+        "source_fingerprint": fingerprint,
+        "note_count": 1,
+        "max_images_per_note": opts.max_images,
+        "title_limit": TITLE_LIMIT,
+        "topic_tags": tags,
+        "allowed_terms": waived,
+        "blocking_reasons": blocking,
+        "publish_action": "none",
+        "notes": [check],
+        "manual_visual_review": {
+            "status": "打包器只做确定性检查；发布前仍需用户完整看一遍视频确认",
+            "checked_for": ["画面内容", "配乐授权/版权", "字幕与卡片文字", "站外导流（微信/二维码/外链）"],
+            "result": "程序不判断画面与配乐观感，人工终审未完成",
+        },
+        "overall_passed": passed,
+    });
+    write_json(&out.join("compliance.json"), &compliance)?;
+    let readme = format!(
+        "# 小红书视频笔记合规素材包（未发布）\n\n\
+         - 来源归档：`{}`\n\
+         - 视频 1 个：`video/{name}`（{} 字节，sha256 `{}`）；原样复制不转码。\n\
+         - 标题控制在 {TITLE_LIMIT} 字内；话题标签保留在正文末尾。\n\
+         - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
+         - **本包不会自动发布**；`xhs-publish --execute` 会走视频投稿 tab 上传并发布。\n\n\
+         发布前人工清单：\n\n\
+         1. 完整看一遍视频，确认画面/字幕/配乐可发布（配乐版权由发布账号承担）。\n\
+         2. 确认文案无站外导流（微信/二维码/外链/口令/联系方式）。\n\
+         3. 确认标题、话题标签符合当期平台规则。\n",
+        src.display(),
+        bytes.len(),
+        sha,
+    );
+    fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
+    Ok(compliance)
+}
+
+/// 视频包的标题与正文：标题只从 --titles/--title-base 取、正文只从 --copy-file 读，
+/// 两者都不替人编；日期事实源与卡片模式同尺（文章正文写过的日期才允许引用）。
+fn video_note_copy(
+    opts: &XhsPackageOptions,
+    src: &Path,
+    tags: &[String],
+) -> Result<(String, String, BTreeSet<String>), String> {
+    let title = opts
+        .titles
+        .as_deref()
+        .and_then(|raw| raw.split('|').map(str::trim).find(|t| !t.is_empty()))
+        .map(ToOwned::to_owned)
+        .or_else(|| opts.title_base.clone())
+        .ok_or_else(|| {
+            "视频包需要 --titles <标题> 或 --title-base <标题>（不替人编标题）".to_owned()
+        })?;
+    let body_paragraph = opts
+        .copy_file
+        .as_ref()
+        .map(|p| {
+            fs::read_to_string(p)
+                .map(|s| s.trim().to_owned())
+                .map_err(|e| format!("读取 --copy-file {p} 失败：{e}"))
+        })
+        .transpose()?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "视频包需要 --copy-file <正文文件>（视频文案由人/模型撰写，不自动编）".to_owned()
+        })?;
+    let md = opts
+        .article
+        .as_ref()
+        .and_then(|name| fs::read_to_string(src.join(name)).ok())
+        .unwrap_or_default();
+    let allowed: BTreeSet<String> = scan_dates(&md).into_iter().map(|(_, iso)| iso).collect();
+    let body_lines = [
+        format!("# {title}"),
+        String::new(),
+        body_paragraph,
+        String::new(),
+        tags.iter()
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        String::new(),
+    ];
+    Ok((title, body_lines.join("\n"), allowed))
+}
+
+/// 列出归档里参与打包的源视频（已排序）：源目录本身与 `assets/` 子目录都看。
+fn collect_video_sources(src: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for dir in [src.to_path_buf(), src.join("assets")] {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut vids: Vec<PathBuf> = fs::read_dir(&dir)
+            .map_err(|e| format!("读取视频目录 {} 失败：{e}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        VIDEO_EXT.contains(&format!(".{}", x.to_lowercase()).as_str())
+                    })
+            })
+            .collect();
+        vids.sort();
+        out.extend(vids);
+    }
+    Ok(out)
+}
+
 /// 列出归档里参与打包的源图片（已排序）。
 ///
 /// 打包与指纹复核共用这一份枚举：两处各写一遍过滤规则，迟早会在「加一种输入格式」
@@ -1083,7 +1286,17 @@ pub(crate) fn source_fingerprint(
     // 而报错信息指向一个根本不存在的目录。
     let sources = match cards {
         Some(dir) => read_card_dir(dir)?.paths,
-        None => collect_sources(src)?,
+        None => match collect_sources(src) {
+            Ok(paths) => paths,
+            Err(image_err) => {
+                // 视频包没有 assets 图片：改按视频源算指纹（与打包分支同一解析器）。
+                let vids = collect_video_sources(src)?;
+                if vids.is_empty() {
+                    return Err(image_err);
+                }
+                vids
+            }
+        },
     };
     let mut hasher = blake3::Hasher::new();
     let article_name = article.unwrap_or("");

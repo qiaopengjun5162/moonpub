@@ -143,6 +143,12 @@ fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
             .kuaishou_package
             .is_none()
             .then_some("--kuaishou-package <dir>"),
+        Platform::Twitter => {
+            return Some(format!(
+                "缺少 --twitter-media（publish-all 未接入 X（推特）；{}）",
+                platform.next_step()
+            ));
+        }
     }?;
     Some(format!("缺少 {missing}；{}", platform.next_step()))
 }
@@ -197,6 +203,10 @@ fn ready_reason(args: &PublishAllArgs, platform: Platform) -> String {
                 .map(|path| path.display().to_string())
                 .unwrap_or_default()
         ),
+        Platform::Twitter => {
+            "未接入 publish-all：请直接运行 moonpub twitter-publish <media...> --text-file <文案>"
+                .to_owned()
+        }
     }
 }
 
@@ -398,6 +408,7 @@ mod tests {
             (Platform::Kuaishou, "--kuaishou-package"),
             (Platform::Youtube, "--youtube-video"),
             (Platform::Bili, "--bili-video"),
+            (Platform::Twitter, "twitter-publish"),
         ] {
             let row = entry(&plan, platform);
             assert_eq!(row.action, PlanAction::Skip, "{platform:?}");

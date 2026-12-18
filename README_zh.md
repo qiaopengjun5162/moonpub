@@ -28,6 +28,7 @@ MoonPub 是一个**本地优先的多平台发布工作台**——不是托管 S
 | 快手 | 离线合规包（剥离 EXIF/GPS、SHA-256 清单）；`kuaishou-publish --probe` / `--execute` 填表并停在发表前（图文链路已 2026-12-16 真机校准；视频链路选择器仍来自第三方开源实现，首次先 `--probe`） |
 | B 站 | 搜索 / 热门 / 视频详情 / UP 主数据；`bili submit` 与 `bili images` 默认预演 |
 | YouTube | 有 OAuth 凭据时走官方 Data API v3；否则走 Studio 上传自动化——默认预演 |
+| X（推特） | 在独立 Chrome profile 里通过 x.com 发帖框发文字 + 最多 4 张图或 1 个视频（`twitter-publish`）；默认预演 / `--probe` / `--execute` |
 | Zola 博客 | 本地文件导出 |
 
 还有这些也在盒子里：飞书秒记、照片组与视频的素材摄入；`radar` / `wiki` / `fetch` 用于选题与调研；可选的 AI 写作命令（`write` / `expand` / `polish` / `humanize`）；Obsidian 插件与 MCP server；31 套正文主题、22 套封面风格与 20 种 Block 模板。
@@ -184,6 +185,9 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 moonpub render article.md
 moonpub preview article.md
 moonpub ship article.md --style literary
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt  # X 预演：校验 280 加权与媒体规则，不开浏览器
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --probe    # 只读抓 X 发帖框页面结构
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --execute  # 在独立 profile 里发一条推文
 ```
 
 ## v0.4.1 演示效果
@@ -730,6 +734,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 | `moonpub xhs-skill-upload` | 把本地 Agent Skill（含 `SKILL.md` 的目录或 `.zip`）上传到小红书 RedSkill；默认预演（只做本地校验与确定性打包，不开浏览器），`--execute` 驱动真实两步上传页并点发布；成功只认页面 toast，不声称审核通过 |
+| `moonpub twitter-publish` | 在独立 Chrome profile 里通过 x.com/compose/post 发文字 + 最多 4 张图或 1 个视频：默认预演，`--probe` 只读 DOM 快照，`--execute` 真发；文字上限 280 加权字符（中文按 2、链接按 23），图片与视频不能混放；只有 `CreateTweet` 响应带回推文 id 且回读一致才记 Published。传 `--article` 可过统一发布台账闸门并入账 |
 
 ### 发布与平台后台
 

@@ -440,6 +440,9 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
                                     [--privacy private|unlisted|public] [--via auto|api|browser]
                                     [--kids yes|no] [--execute]
                                       默认预演；--execute 才真的上传
+moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [--execute] [--probe] [--article <article.md>]
+                                      在独立 Chrome profile 里通过 x.com 发帖框发一条推文；
+                                      默认预演，--probe 只读 DOM 快照，--execute 才真发
 ```
 
 行为说明：
@@ -632,6 +635,36 @@ youtube 行为说明：
   么选、字段回读算不算写进去、发布闸门、能否确认）有单测。但自动化车道的 **CDP 调用
   序列没有任何测试覆盖，也从未在真实 YouTube 账号上跑过**——那些选择器是未验证的猜测，
   口径与 `src/xhs.rs` 模块头写明的相同。
+
+twitter-publish 行为说明：
+
+- **一次只发一条推文，只走浏览器车道**：没有 API 车道——2026 年 2 月起 X API 对新开发者
+  按量付费、无免费档（发帖 $0.015/条，带链接 $0.20/条），所以本命令在独立 Chrome profile
+  （`~/.config/moonpub/twitter-chrome-profile`，不与微信 / 小红书 / B 站 / YouTube 共用）
+  里打开发帖入口 `https://x.com/compose/post`。登录由人首次在打开的窗口里完成（用户名密码
+  再加 X 要求的两步验证，程序绝不解验证码）；`MOONPUB_TWITTER_PROXY` 给 Chrome 传
+  `--proxy-server`（Chrome 不读 `HTTPS_PROXY`）。
+- **开浏览器前先过本地校验**：文字上限 280 加权字符（中文按 2、拉丁字符按 1、链接按 t.co
+  23 计）；媒体最多 4 张图（jpg/jpeg/png/webp/gif）或恰好 1 个视频（mp4/mov/m4v/webm）；
+  图片与视频混放、超过 4 个媒体、未知扩展名直接拒绝。`--text` 与 `--text-file` 同时给会报
+  错，不会静默挑一个。
+- **`--probe` 只读**：把 `probe.png`、`candidates.json`、`dom.json`、`body.txt`、
+  `summary.txt` 落到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`），不填、
+  不注入、不点击；`--probe` 与 `--execute` 不能同时用。
+- **Published 只认服务端证据**：只有真点了发帖按钮、截到 `CreateTweet` GraphQL 响应里的推文
+  id、且文字/媒体回读一致才记 `Published`，链接为
+  `https://x.com/<screen_name>/status/<id>`（响应缺账号名时退到 `/i/status/<id>`）。
+  其它结局一律 `PackageReady`，最后一条 note 说明原因，浏览器窗口保持打开直到回车
+  （stdin EOF 后由 `MOONPUB_TWITTER_HOLD_SECS` 决定留场秒数），避免掐掉正在上传的视频。
+- **等待旋钮**：`MOONPUB_TWITTER_WAIT_SECS`（默认 180）限等登录/发帖框与发帖结果；
+  `MOONPUB_TWITTER_MEDIA_WAIT_SECS`（默认 300）限等图片/视频上传与转码；
+  `MOONPUB_TWITTER_CDP_TIMEOUT_MS`（默认 15000）限单次 CDP 调用。
+- **台账**：传 `--article` 时，统一发布台账在 `twitter` 已标记发布时拦截、成功后按回执入账。
+  `publish-all` 暂未接入 twitter 输入参数，请直接跑 `twitter-publish`；需要人工核验时用
+  `mark-published --platform twitter --url <url>` 记账。
+- **验证边界**：单测覆盖判据与解析层（加权字数、计划校验、file input 候选选择、文字归一化
+  回读、`CreateTweet` 响应解析、媒体就绪判据、回执映射）。CDP 调用序列只靠真实账号冒烟
+  验证；选择器集中在 `src/twitter_publish.rs` 常量里，2026-12-18 已按真实发帖框校准。
 
 ## 导入与研究
 

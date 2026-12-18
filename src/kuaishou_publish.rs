@@ -1737,6 +1737,46 @@ async fn upload_via_marked_input(
 }
 
 /// 发布确认弹窗主按钮 JS：只在 AntD 居中确认弹窗内找 primary 按钮，不全局盲点。
+/// 「作品信息（1/4）」引导弹窗：新版上传视频并填完描述后自动弹出，带遮罩挡住
+/// 发布按钮。只认弹窗本体（文案很短且含「作品信息」「下一步」），点它的关闭 X。
+const WORK_INFO_MODAL_CLOSE_JS: &str = r#"(() => {
+  const els = [...document.querySelectorAll('div,section')];
+  for (const m of els) {
+    const t = m.innerText || '';
+    if (!t.includes('作品信息') || !t.includes('下一步')) continue;
+    if (t.length > 120) continue;
+    const close = m.querySelector('.ant-modal-close, [aria-label="Close"], [class*="modal-close"]');
+    if (!close) continue;
+    const r = close.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    }
+  }
+  return '';
+})()"#;
+
+/// 关掉「作品信息」引导弹窗（软失败：没有就继续）。关掉后遮罩同步消失，发布按钮可点。
+async fn close_work_info_modal(page: &Page) -> bool {
+    let raw = page
+        .evaluate(WORK_INFO_MODAL_CLOSE_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let Some((x, y)) = parse_xy(&raw) else {
+        return false;
+    };
+    let ok = page.click(Point { x, y }).await.is_ok();
+    if ok {
+        cdp::sleep_ms(1_000).await;
+    }
+    println!(
+        "  · 作品信息引导弹窗：{}",
+        if ok { "已关闭" } else { "关闭失败" }
+    );
+    ok
+}
+
 const CONFIRM_MODAL_JS: &str = r#"(() => {
   const labels = ['确认发布', '确认', '确定'];
   const modals = [...document.querySelectorAll('div.ant-modal-confirm-centered')]
@@ -1800,6 +1840,8 @@ async fn publish_and_verify(
     plan: &KuaishouPlan,
     log_dir: &Path,
 ) -> Result<(Option<String>, String), String> {
+    // 新版「作品信息 1/4」引导弹窗会盖住发布按钮：先关掉再读按钮/点发布。
+    close_work_info_modal(page).await;
     let button_text = read_publish_button_text(page).await;
     check_publish_button_text(button_text.as_deref())?;
     cdp::shot(page, &log_dir.join("02b_before_publish_click.png")).await;

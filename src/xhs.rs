@@ -204,6 +204,9 @@ pub struct NotePlan {
     pub body: String,
     pub images: Vec<PathBuf>,
     pub image_count: usize,
+    /// 视频笔记包的单视频（`note-01/video/01.mp4`，2026-12-18 新增）；图文笔记为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<PathBuf>,
     pub passed: bool,
 }
 
@@ -395,24 +398,13 @@ fn collect_hashtags(line: &str, tags: &mut Vec<String>) {
     }
 }
 
-/// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
-pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
-    let compliance_path = package.join("compliance.json");
-    let raw = std::fs::read_to_string(&compliance_path)
-        .map_err(|e| format!("找不到合规包 {}：{e}", compliance_path.display()))?;
-    let compliance: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("compliance.json 解析失败：{e}"))?;
-    if compliance["overall_passed"].as_bool() != Some(true) {
-        return Err("compliance.json 的 overall_passed 不是 true，拒绝发布".to_owned());
-    }
-    if compliance["publish_action"].as_str() != Some("none") {
-        return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
-    }
-
-    // 源指纹：compliance.json 记的是打包那一刻的源内容。返工、换图、改图注之后源变了，
-    // 旧包必须作废 —— 它的 overall_passed 只对打包那一刻的源成立。
-    // 复核不了（源目录没了、老包没记指纹）只警告：那种情况下硬拦会把一个本来能发的包
-    // 拦死，但静默跳过等于守卫悄悄失效，所以必须留下 warnings。
+/// 复核源指纹：源变过直接拒绝；复核不了或旧包没有指纹只记警告。
+///
+/// 源指纹：compliance.json 记的是打包那一刻的源内容。返工、换图、改图注之后源变了，
+/// 旧包必须作废 —— 它的 overall_passed 只对打包那一刻的源成立。
+/// 复核不了（源目录没了、老包没记指纹）只警告：那种情况下硬拦会把一个本来能发的包
+/// 拦死，但静默跳过等于守卫悄悄失效，所以必须留下 warnings。
+fn check_source_fingerprint(compliance: &serde_json::Value) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     match compliance["source_fingerprint"].as_str() {
         Some(expected) => {
@@ -440,6 +432,88 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
                 .to_owned(),
         ),
     }
+    Ok(warnings)
+}
+
+/// 读取篇目目录的媒体清单（images/*.jpg 与 video/*.mp4|mov）；缺 images 也没有 video 目录时报错。
+fn load_note_media(dir: &Path, name: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let img_dir = dir.join("images");
+    // 视频笔记包没有 images 目录（只有 video/）；图文包缺 images 仍按原错误报。
+    let mut images: Vec<PathBuf> = if img_dir.is_dir() {
+        std::fs::read_dir(&img_dir)
+            .map_err(|e| format!("{name} 缺少 images 目录：{e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("jpg"))
+            })
+            .collect()
+    } else if dir.join("video").is_dir() {
+        Vec::new()
+    } else {
+        return Err(format!(
+            "{name} 缺少 images 目录：No such file or directory (os error 2)"
+        ));
+    };
+    images.sort();
+
+    // 视频笔记包：note-*/video/ 下的 mp4/mov（最多 1 个；图文包没有这个目录）。
+    let video_dir = dir.join("video");
+    let mut videos: Vec<PathBuf> = if video_dir.is_dir() {
+        std::fs::read_dir(&video_dir)
+            .map_err(|e| format!("读取 {name} video 目录失败：{e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        x.eq_ignore_ascii_case("mp4") || x.eq_ignore_ascii_case("mov")
+                    })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    videos.sort();
+    Ok((images, videos))
+}
+
+/// 逐篇硬门禁：纯判定（note_plan_passes / video_plan_passes）+ 媒体存在（需查文件系统）。
+fn note_media_passed(
+    check_passed: bool,
+    title: &str,
+    body: &str,
+    images: &[PathBuf],
+    videos: &[PathBuf],
+) -> bool {
+    let files_ok = images.iter().chain(videos.iter()).all(|p| p.exists());
+    if videos.is_empty() {
+        note_plan_passes(check_passed, images.len(), title, body) && files_ok
+    } else {
+        // 视频笔记：必须恰好 1 个视频、无图片（不混装），标题/正文/校验项同等对待。
+        files_ok
+            && videos.len() == 1
+            && images.is_empty()
+            && video_plan_passes(check_passed, title, body)
+    }
+}
+
+/// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
+pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
+    let compliance_path = package.join("compliance.json");
+    let raw = std::fs::read_to_string(&compliance_path)
+        .map_err(|e| format!("找不到合规包 {}：{e}", compliance_path.display()))?;
+    let compliance: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("compliance.json 解析失败：{e}"))?;
+    if compliance["overall_passed"].as_bool() != Some(true) {
+        return Err("compliance.json 的 overall_passed 不是 true，拒绝发布".to_owned());
+    }
+    if compliance["publish_action"].as_str() != Some("none") {
+        return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
+    }
+
+    let warnings = check_source_fingerprint(&compliance)?;
 
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
         .map_err(|e| format!("读取包目录失败：{e}"))?
@@ -484,23 +558,9 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
             .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
         let (title, body) = parse_note_md(&note_md);
 
-        let img_dir = dir.join("images");
-        let mut images: Vec<PathBuf> = std::fs::read_dir(&img_dir)
-            .map_err(|e| format!("{name} 缺少 images 目录：{e}"))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| x.eq_ignore_ascii_case("jpg"))
-            })
-            .collect();
-        images.sort();
-
-        // 硬门禁：篇数、逐篇校验、标题长度、正文长度（纯判定）+ 图片存在（需查文件系统）。
-        // 纯判定抽到 note_plan_passes，属性测试直接钉它的输出契约。
-        let files_ok = images.iter().all(|p| p.exists());
-        let passed = note_plan_passes(check_passed, images.len(), &title, &body) && files_ok;
+        let (images, videos) = load_note_media(&dir, &name)?;
+        let video = videos.first().cloned();
+        let passed = note_media_passed(check_passed, &title, &body, &images, &videos);
 
         plans.push(NotePlan {
             name,
@@ -508,6 +568,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
             body,
             image_count: images.len(),
             images,
+            video,
             passed,
         });
     }
@@ -681,6 +742,14 @@ pub(crate) fn note_plan_passes(
     let title_ok = !title.is_empty() && title_len(title) <= MAX_TITLE_UNITS;
     let body_ok = !body.is_empty() && body.chars().count() <= BODY_MAX_CHARS;
     check_passed && count_ok && title_ok && body_ok
+}
+
+/// 视频笔记的预检门禁：媒体个数（单视频、不混图）在调用方检查，这里只判
+/// 校验项与标题/正文（与图文完全同一把尺子）。
+pub(crate) fn video_plan_passes(check_passed: bool, title: &str, body: &str) -> bool {
+    let title_ok = !title.is_empty() && title_len(title) <= MAX_TITLE_UNITS;
+    let body_ok = !body.is_empty() && body.chars().count() <= BODY_MAX_CHARS;
+    check_passed && title_ok && body_ok
 }
 
 /// 连续命中几次「已登录 URL」才认为登录完成。
@@ -1279,6 +1348,102 @@ async fn upload_images(page: &Page, files: &[PathBuf]) -> Result<(), String> {
         Some(Err(e)) => Err(format!("上传图片: {e}")),
         None => Err(format!(
             "上传图片超时（{CDP_CALL_TIMEOUT_MS}ms，页面可能已崩溃）；未填、未发布"
+        )),
+    }
+}
+
+/// 给「可见的视频上传 input」打标记（视频 tab 的 accept 是 .mp4/.mov/...；
+/// 递归 shadow root，与图片标记同一套 DOM 走法）。
+fn mark_video_upload_js() -> &'static str {
+    r#"(() => {
+      const VIDEO = /\.(mp4|mov|flv|f4v|mkv|rm|rmvb|m4v|mpg|mpeg|ts)|video\//i;
+      const roots = [];
+      const walk = (r) => { roots.push(r); let a; try { a = r.querySelectorAll('*'); } catch(e){ return; }
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); };
+      walk(document);
+      let best = null;
+      for (const r of roots) {
+        for (const el of r.querySelectorAll('input[type=file]')) {
+          if (el.offsetParent === null) continue;
+          const acc = el.getAttribute('accept') || '';
+          const cls = el.getAttribute('class') || '';
+          if (!VIDEO.test(acc) && !/upload-input/.test(cls)) continue;
+          el.setAttribute('data-moonpub-upload', '1');
+          if (!best) best = acc || cls;
+        }
+      }
+      return best === null ? '' : ('ok:' + best);
+    })()"#
+}
+
+/// 用 CDP 把本地视频塞进发布页的视频上传 input（与图片同路径；调用前先打标记）。
+async fn upload_video_file(page: &Page, files: &[PathBuf], log_dir: &Path) -> Result<(), String> {
+    let mut mark_raw = String::new();
+    for _ in 0..20 {
+        mark_raw = match cdp_with_timeout(
+            page.evaluate(mark_video_upload_js()),
+            CDP_CALL_TIMEOUT_MS,
+        )
+        .await
+        {
+            Some(Ok(v)) => v
+                .value()
+                .and_then(|x| x.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            Some(Err(e)) => {
+                return Err(format!("标记视频上传 input 失败：{e}；未填、未发布"));
+            }
+            None => {
+                return Err(format!(
+                    "标记视频上传 input 超时（{CDP_CALL_TIMEOUT_MS}ms）；未填、未发布"
+                ));
+            }
+        };
+        if mark_raw.starts_with("ok:") {
+            break;
+        }
+        cdp::sleep_ms(500).await;
+    }
+    if !mark_raw.starts_with("ok:") {
+        let _ = cdp_with_timeout(
+            cdp::shot(page, &log_dir.join("00_video_no_input.png")),
+            CDP_CALL_TIMEOUT_MS,
+        )
+        .await;
+        return Err(format!(
+            "发布页没有可见的视频上传 input（标记结果={mark_raw}）；未填、未发布"
+        ));
+    }
+    let doc = page
+        .execute(GetDocumentParams::builder().depth(0).pierce(true).build())
+        .await
+        .map_err(|e| format!("DOM.getDocument: {e}"))?;
+    let query = page
+        .execute(QuerySelectorParams::new(
+            doc.result.root.node_id,
+            "input[data-moonpub-upload='1']",
+        ))
+        .await
+        .map_err(|e| format!("查询视频 file input: {e}"))?;
+    let id = query.result.node_id;
+    if serde_json::to_value(id).ok().and_then(|v| v.as_u64()) == Some(0) {
+        return Err("打了标记的视频 file input 在 CDP DOM 里找不到；未填、未发布".to_owned());
+    }
+    let params = SetFileInputFilesParams::builder()
+        .files(
+            files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<String>>(),
+        )
+        .node_id(id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    match cdp_with_timeout(page.execute(params), CDP_CALL_TIMEOUT_MS).await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(format!("上传视频: {e}")),
+        None => Err(format!(
+            "上传视频超时（{CDP_CALL_TIMEOUT_MS}ms，页面可能已崩溃）；未填、未发布"
         )),
     }
 }
@@ -1938,11 +2103,41 @@ async fn fill_field(page: &Page, selectors: &[&str], text: &str, jitter: &mut Ji
     false
 }
 
+/// 发布前的收尾准备：关引导弹窗 → 开原创声明 → 收原创权益浮层 → 按需 dump DOM。
+/// 纯 UI 准备，不判定发布成败；原创声明失败只提示、不拦整篇发布。
+async fn prepare_before_publish(page: &Page, jitter: &mut Jitter) {
+    // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
+    // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
+    let dismissed = page
+        .evaluate(dismiss_onboarding_js().as_str())
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    if !dismissed.is_empty() {
+        println!("  · 关闭引导弹窗：{dismissed}");
+        cdp::sleep_ms(jitter.between(400, 900)).await;
+    }
+    // 内容设置里的「原创声明」默认关着（真机 2026-12-15 截图）；先打开再发。
+    // 它是平台附加能力，找不到/点不动只提示、不拦整篇发布。
+    match toggle_original_declaration(page, jitter).await {
+        Ok(note) => println!("  · 原创声明：{note}"),
+        Err(e) => println!("  ⚠ 原创声明未设上（不拦发布）：{e}"),
+    }
+    // 打开原创声明后可能残留「获得以下权益…」浮层，盖住发布按钮（真机 2026-12-15 实测）。
+    dismiss_original_overlay(page, jitter).await;
+    // 排障后门：MOONPUB_XHS_DUMP_DOM=<path> 把发布前的页面 HTML 落盘，看清设置项真实 DOM。
+    dump_dom_if_requested(page).await;
+}
+
 async fn publish_one(
     guard: &mut BrowserGuard,
     plan: &NotePlan,
     log_dir: &Path,
 ) -> Result<PublishReceipt, String> {
+    if plan.video.is_some() {
+        return publish_video_one(guard, plan, log_dir).await;
+    }
     std::fs::create_dir_all(log_dir).ok();
     let page = &guard.page;
     let mut jitter = Jitter::from_time();
@@ -2028,28 +2223,7 @@ async fn publish_one(
     if !wait_publish_ready(page, &mut jitter).await {
         return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
     }
-    // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
-    // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
-    let dismissed = page
-        .evaluate(dismiss_onboarding_js().as_str())
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-        .unwrap_or_default();
-    if !dismissed.is_empty() {
-        println!("  · 关闭引导弹窗：{dismissed}");
-        cdp::sleep_ms(jitter.between(400, 900)).await;
-    }
-    // 内容设置里的「原创声明」默认关着（真机 2026-12-15 截图）；先打开再发。
-    // 它是平台附加能力，找不到/点不动只提示、不拦整篇发布。
-    match toggle_original_declaration(page, &mut jitter).await {
-        Ok(note) => println!("  · 原创声明：{note}"),
-        Err(e) => println!("  ⚠ 原创声明未设上（不拦发布）：{e}"),
-    }
-    // 打开原创声明后可能残留「获得以下权益…」浮层，盖住发布按钮（真机 2026-12-15 实测）。
-    dismiss_original_overlay(page, &mut jitter).await;
-    // 排障后门：MOONPUB_XHS_DUMP_DOM=<path> 把发布前的页面 HTML 落盘，看清设置项真实 DOM。
-    dump_dom_if_requested(page).await;
+    prepare_before_publish(page, &mut jitter).await;
 
     let url_before = page.url().await.unwrap_or(None).unwrap_or_default();
     // 发布按钮优先按自定义元素 <xhs-publish-btn> 的 JS 坐标点击（真机铁证：文本/XPath
@@ -2060,6 +2234,92 @@ async fn publish_one(
         return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
     }
     // 关键修复：点了 ≠ 发出去了。轮询落地状态，只有拿到明确证据才确认成功。
+    let (outcome, url_after) = wait_for_publish_outcome(page, &url_before, &mut jitter).await;
+    let screenshot = log_dir.join(format!("{}.png", plan.name));
+    cdp::shot(page, &screenshot).await;
+    if outcome == PublishOutcome::LoginExpired {
+        return Err(format!(
+            "点击发布后登录态失效（被踢回登录页），可能未发布；请到小红书后台确认。截图：{}",
+            screenshot.display()
+        ));
+    }
+    let published = outcome == PublishOutcome::Succeeded;
+    if !published {
+        let where_to = if url_after == url_before {
+            "仍停在发布页".to_owned()
+        } else {
+            format!("已跳转到 {url_after}，但没有发布成功标志（可能存成了草稿）")
+        };
+        println!(
+            "  ⚠ 已点击发布，{where_to}；按「未确认」处理，请到小红书后台核实（截图：{}）",
+            screenshot.display()
+        );
+    }
+    Ok(PublishReceipt {
+        note: plan.name.clone(),
+        url_after,
+        screenshot,
+        published,
+    })
+}
+
+/// 视频笔记发布（2026-12-18 新增）：默认视频 tab → 上传 mp4 → 等标题框 → 填标题/正文
+/// → 原创声明 → 点发布 → 轮询落地证据。成功判据与图文共用 `wait_for_publish_outcome`。
+async fn publish_video_one(
+    guard: &mut BrowserGuard,
+    plan: &NotePlan,
+    log_dir: &Path,
+) -> Result<PublishReceipt, String> {
+    std::fs::create_dir_all(log_dir).ok();
+    let page = &guard.page;
+    let mut jitter = Jitter::from_time();
+    goto_publish(page).await;
+    wait_publish_page_ready(page).await;
+    cdp::sleep_ms(jitter.between(600, 1_400)).await;
+    let Some(video) = &plan.video else {
+        return Err("视频笔记缺少 video 路径；未发布".to_owned());
+    };
+    // 默认就在「上传视频」tab：不点图文 tab。
+    let events = spawn_event_log(page);
+    let staging = UploadStaging::new()?;
+    let staged = staging.stage(std::slice::from_ref(video))?;
+    upload_video_file(page, &staged, log_dir).await?;
+    let UploadProbe { url: url_now, .. } = log_after_upload_probe(page, log_dir, &plan.name).await;
+    // 视频上传/转码比图片慢：给 120s 等标题框出现。
+    if let Err(e) = wait_editor_ready(page, log_dir, &plan.name, &events, 120_000).await {
+        return Err(format!("{e}（上传后即时 url={url_now}）"));
+    }
+    if stop_after_upload_requested(std::env::var("MOONPUB_XHS_STOP_AFTER_UPLOAD").ok()) {
+        let shot = log_dir.join(format!("{}.uploaded.png", plan.name));
+        let _ = cdp_with_timeout(cdp::shot(page, &shot), CDP_CALL_TIMEOUT_MS).await;
+        return Err(format!(
+            "已按 MOONPUB_XHS_STOP_AFTER_UPLOAD 停在视频编辑态；未填、未发布。截图：{}",
+            shot.display()
+        ));
+    }
+    cdp::sleep_ms(jitter.between(800, 1_800)).await;
+
+    let title_ok = fill_field(page, TITLE_SELECTORS, &plan.title, &mut jitter).await;
+    if !title_ok {
+        return Err("找不到标题输入框（页面结构可能已变化）".to_owned());
+    }
+    cdp::sleep_ms(jitter.between(400, 900)).await;
+    let body_ok = fill_field(page, CONTENT_SELECTORS, &plan.body, &mut jitter).await;
+    if !body_ok {
+        return Err("找不到正文输入框（页面结构可能已变化）".to_owned());
+    }
+    cdp::sleep_ms(jitter.between(1_000, 2_200)).await;
+    if !wait_publish_ready(page, &mut jitter).await {
+        return Err("等待发布按钮可点击超时（内容可能未就绪）；未发布".to_owned());
+    }
+    prepare_before_publish(page, &mut jitter).await;
+
+    let url_before = page.url().await.unwrap_or(None).unwrap_or_default();
+    let clicked = click_publish_button(page, &mut jitter, &url_before).await
+        || find_and_human_click(page, PUBLISH_XPATH, &mut jitter).await;
+    if !clicked {
+        return Err("找不到发布按钮；未发布，请到浏览器里确认".to_owned());
+    }
     let (outcome, url_after) = wait_for_publish_outcome(page, &url_before, &mut jitter).await;
     let screenshot = log_dir.join(format!("{}.png", plan.name));
     cdp::shot(page, &screenshot).await;
@@ -2708,6 +2968,53 @@ pub enum XhsPublishError {
     Browser(String),
 }
 
+/// 开浏览器之前的台账预筛：把「同一份内容发过了」「24 小时额度用尽」的篇目摘掉，
+/// 命中项写进 `report.skipped`，返回 `(待发篇目, 内容指纹)`。
+/// 只查本次运行之前的台账：同一个包里的多篇共享同一个源指纹，不能互相拦。
+fn filter_publishable_notes(
+    notes: &[NotePlan],
+    ledger: &Ledger,
+    cap: usize,
+    bypass: bool,
+    source_fp: Option<&str>,
+    report: &mut XhsReport,
+) -> Result<Vec<(NotePlan, String)>, XhsPublishError> {
+    let mut pending: Vec<(NotePlan, String)> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
+    for plan in notes {
+        let mut media = plan.images.clone();
+        if let Some(video) = &plan.video {
+            media.push(video.clone());
+        }
+        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &media)
+            .map_err(XhsPublishError::Preflight)?;
+        if !bypass
+            && let Some(reason) =
+                ledger.decide(&fingerprint, source_fp, xhs_ledger::unix_now(), cap)
+        {
+            let reason_text = reason.text();
+            println!("⏭ 跳过 {}：{reason_text}", plan.name);
+            report.skipped.push(SkippedNote {
+                note: plan.name.clone(),
+                code: reason.code().to_owned(),
+                reason: reason_text.clone(),
+            });
+            refusals.push(format!("{}：{reason_text}", plan.name));
+            continue;
+        }
+        pending.push((plan.clone(), fingerprint));
+    }
+    if pending.is_empty() {
+        // 一篇都没发：不是「成功」，必须让调用方拿到非零结果，否则调度器
+        // 会以为发过了。原因逐条带出去，不吞掉。
+        return Err(XhsPublishError::Preflight(format!(
+            "台账拒绝发布，本次未打开发布页：\n  {}",
+            refusals.join("\n  ")
+        )));
+    }
+    Ok(pending)
+}
+
 /// 执行入口：先预检（纯本地、无副作用），通过后才碰浏览器。
 pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublishError> {
     let mut report = plan_package(&opts.package, opts.note.as_deref(), opts.all)
@@ -2738,7 +3045,6 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
     if let Some(warning) = ledger_warning {
         println!("  ⚠ {warning}");
     }
-    let cap = xhs_ledger::daily_cap();
     let bypass = xhs_ledger::ignore_ledger();
     if bypass {
         println!(
@@ -2746,44 +3052,18 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
             xhs_ledger::IGNORE_ENV
         );
     }
-    let mut pending: Vec<(NotePlan, String)> = Vec::new();
-    let mut refusals: Vec<String> = Vec::new();
     // 源级去重：同一份源素材重新分批、改标题正文后内容指纹全变，但合规包里的
     // source_fingerprint 不变。2026-12-15 真机就是在这里漏掉了 12-11 已发过的
-    // 同一批照片。注意在预循环里只查「本次运行之前」的台账：同一个包里的多篇
-    // 共享同一个源指纹，不能互相拦。
+    // 同一批照片。
     let source_fp = package_source_fingerprint(&opts.package);
-    for plan in &notes {
-        let fingerprint = xhs_ledger::plan_fingerprint(&plan.title, &plan.body, &plan.images)
-            .map_err(XhsPublishError::Preflight)?;
-        if !bypass
-            && let Some(reason) = ledger.decide(
-                &fingerprint,
-                source_fp.as_deref(),
-                xhs_ledger::unix_now(),
-                cap,
-            )
-        {
-            let reason_text = reason.text();
-            println!("⏭ 跳过 {}：{reason_text}", plan.name);
-            report.skipped.push(SkippedNote {
-                note: plan.name.clone(),
-                code: reason.code().to_owned(),
-                reason: reason_text.clone(),
-            });
-            refusals.push(format!("{}：{reason_text}", plan.name));
-            continue;
-        }
-        pending.push((plan.clone(), fingerprint));
-    }
-    if pending.is_empty() {
-        // 一篇都没发：不是「成功」，必须让调用方拿到非零结果，否则调度器
-        // 会以为发过了。原因逐条带出去，不吞掉。
-        return Err(XhsPublishError::Preflight(format!(
-            "台账拒绝发布，本次未打开发布页：\n  {}",
-            refusals.join("\n  ")
-        )));
-    }
+    let pending = filter_publishable_notes(
+        &notes,
+        &ledger,
+        xhs_ledger::daily_cap(),
+        bypass,
+        source_fp.as_deref(),
+        &mut report,
+    )?;
 
     cdp::run(async move {
         let mut guard = open_browser(headed, temporary).await?;
@@ -2793,7 +3073,11 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
                 println!("▶ 冷却 {interval} 秒（低频保护）…");
                 tokio::time::sleep(Duration::from_secs(interval)).await;
             }
-            println!("▶ 发布 {}（{} 张图）…", plan.name, plan.image_count);
+            if plan.video.is_some() {
+                println!("▶ 发布 {}（视频）…", plan.name);
+            } else {
+                println!("▶ 发布 {}（{} 张图）…", plan.name, plan.image_count);
+            }
             let receipt = publish_one(&mut guard, plan, &log_dir).await?;
             // 只把「确认发布成功」的入账。判据是「未确认」时不记——那一篇人工核实
             // 后还需要能重试，把「可能发出去」当「已发」会让真正该补发的一条永远发不出去。
@@ -3764,6 +4048,7 @@ mod tests {
                 body: String::new(),
                 images: vec![tmp.clone()],
                 image_count: 1,
+                video: None,
                 passed: true,
             };
             upload_images(page, &plan.images).await?;

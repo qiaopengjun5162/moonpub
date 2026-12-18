@@ -694,7 +694,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Record an article as published in the unified publish ledger",
         notes: &[
             "Default platform is wechat: keeps the historical behaviour (moves the ready bundle to Articles/published and writes status.jsonl).",
-            "Other platforms (xhs, wechat-channels, bili, youtube, douyin, kuaishou) only record a Published entry in the unified ledger; they never move bundle files.",
+            "Other platforms (xhs, wechat-channels, bili, youtube, douyin, kuaishou, twitter) only record a Published entry in the unified ledger; they never move bundle files.",
             "The entry is what `moonpub publish-status` reports and what `moonpub publish-all` uses to block already-published articles. MOONPUB_PUBLISH_IGNORE_LEDGER=1 bypasses the block deliberately.",
         ],
     },
@@ -707,7 +707,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Read-only: reads the unified publish ledger (.moonpub/publish-ledger.json under the articles root) plus the workspace stages; opens no browser and sends no request.",
             "States: already published, package ready (waiting for manual confirmation / verification), preview only, and not published with the next step for that platform.",
             "An old workspace with Articles/published/<slug>.md but no ledger entry is inferred as wechat published and the line says it was inferred.",
-            "Without an article argument, lists every slug known from the ledger or the workspace. --platforms accepts comma-separated names: wechat, xhs, wechat-channels, bili, youtube, douyin, kuaishou.",
+            "Without an article argument, lists every slug known from the ledger or the workspace. --platforms accepts comma-separated names: wechat, xhs, wechat-channels, bili, youtube, douyin, kuaishou, twitter.",
             "--json returns a publish-status/v1 payload with the ledger path, selected platforms and one row per article.",
         ],
     },
@@ -839,6 +839,22 @@ pub const COMMANDS: &[CommandSpec] = &[
             "The browser lane keeps the window open whenever publication cannot be confirmed (including on error): dropping the browser would abort an in-flight upload, and a re-run would then create a duplicate video.",
             "Two platform facts constrain retrying: an unverified (testing-status) OAuth app loses its grants after 7 days, and videos.insert has its own daily call bucket separate from the shared per-project quota. A quotaExceeded reply must therefore never be retried in a loop — retrying cannot raise the cap, it only spends the day's allowance faster. Current numbers: docs/COMMANDS.md, section youtube.",
             "MOONPUB_YOUTUBE_WAIT_SECS raises the browser lane's wait for the file input and for the post-publish video id (default 180); MOONPUB_YOUTUBE_CDP_TIMEOUT_MS caps a single CDP call (default 15000), because a crashed page makes CDP calls never return.",
+        ],
+    },
+    CommandSpec {
+        name: "twitter-publish",
+        group: Group::Publish,
+        usage: "twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--article <article.md>]",
+        summary: "Post text and media to X (Twitter) through the web composer in a dedicated browser profile",
+        notes: &[
+            "DRY RUN by default: validates the plan and prints the weighted text length without launching a browser; --execute opens x.com/compose/post in its own Chrome profile (~/.config/moonpub/twitter-chrome-profile, separate from WeChat / Xiaohongshu / bilibili / YouTube) and posts one tweet.",
+            "One tweet per run: text of at most 280 weighted characters (CJK counts 2, Latin 1, a URL counts 23 via t.co) plus at most 4 images (jpg/jpeg/png/webp/gif) or exactly 1 video (mp4/mov/m4v/webm); mixing images and a video, or more than 4 media, is rejected before the browser opens.",
+            "Login is done by you once in the opened window (username/password plus whatever second factor X asks for); the profile keeps the session, and the login prompt repeats until MOONPUB_TWITTER_WAIT_SECS (default 180) runs out.",
+            "The receipt records Published only when the CreateTweet response carried a tweet id and the text/media readback matched; otherwise the receipt stays PackageReady, the last note says why, and the browser window is held open until Enter so an in-flight upload is not aborted.",
+            "--probe is a read-only DOM snapshot (screenshot, visible controls, file-input candidates) written under MOONPUB_TWITTER_PROBE_DIR (default /tmp/moonpub-twitter-probe); it fills nothing, clicks nothing and never posts.",
+            "With --article the unified publish ledger blocks articles already marked published on twitter and records the receipt; publish-all has no twitter input yet, run twitter-publish directly and mark-published after review when needed.",
+            "MOONPUB_TWITTER_PROXY routes the browser through a proxy (Chrome ignores HTTPS_PROXY); MOONPUB_TWITTER_CDP_TIMEOUT_MS caps one CDP call (default 15000); MOONPUB_TWITTER_MEDIA_WAIT_SECS caps waiting for image/video processing (default 300); MOONPUB_TWITTER_HOLD_SECS keeps a failed window open after stdin EOF.",
+            "X may change the composer markup or show a login challenge at any time; selectors live as constants in src/twitter_publish.rs and were calibrated on a real account, run --probe first when a run stops early.",
         ],
     },
     CommandSpec {
@@ -1343,12 +1359,13 @@ mod tests {
         // `kuaishou-publish` (2026-12-16) to 95, and
         // `package-all` (2026-12-16) to 96, `publish-tupian`
         // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
-        // `xhs-skill-upload` (2026-12-17) to 99 —
-        // nineteen lines past a strict 80-row terminal. This guard catches
+        // `xhs-skill-upload` (2026-12-17) to 99, and
+        // `twitter-publish` (2026-12-18) to 100 —
+        // twenty lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 99, "overview grew to {lines} lines");
+        assert!(lines <= 100, "overview grew to {lines} lines");
     }
 
     #[test]
