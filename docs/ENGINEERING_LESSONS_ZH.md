@@ -3931,6 +3931,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **可迁移的部分：** 一条门禁的可信度不由它被写了多少次决定，而由「有没有另一个执行者去核对它说的那件事」决定。登记表、CI 定义、本地链三处各自描述同一道门禁时，只有把它们对账的第四方存在，描述才会被钉住；否则最诚实的一份是工具的实际退出码，而它不在任何评审视野里。
 
+## 2026-12-18 release-asset-smoke 在 Linux runner 上 `--selftest` 编译 SIGILL：job 漏了 `RUSTFLAGS: ""`
+
+**现象：** 发完 v0.4.59 手动跑 `release-asset-smoke.yml -f tag=v0.4.59`（run 50242115435），reconcile job 的「Prove the ruler goes red」步（`./scripts/release-smoke.sh --selftest`）在编译阶段以 `(signal: 4, SIGILL: illegal instruction)` 退出 101；同版本 release workflow 的 5 平台构建与 11 个资产上传全绿，本地下载发布资产跑 `init` → `new` → `render` → `check` 也通过。
+
+**根因：** `release-asset-smoke.yml` 是仓库里唯一会编译 Rust、却没有显式 `env: RUSTFLAGS: ""` 的 workflow job。`.cargo/config.toml` 里的 `target-cpu=native` 被带进 ubuntu runner 的编译命令（日志可见 `-C target-cpu=native`），生成的构建脚本/宏执行时遇到 CPU 不支持的指令直接 SIGILL。AGENTS.md 早已在 CI 规矩里写明「所有会编译 Rust 的 CI job 必须显式写 `env: RUSTFLAGS: ""`」，这个后加的 job 没有照抄。
+
+**修复：** 给 `reconcile` job 的 `env` 增加 `RUSTFLAGS: ""` 并注明原因；不改 workflow 其它逻辑。
+
+**防复发：** 新增会编译 Rust 的 CI job 一律从 `build.yml` / `release.yml` 照抄 `env: RUSTFLAGS: ""`；只看 release workflow 全绿不够，链外的事后对账 workflow 也必须真跑一次，否则这类配置缺口要等发版后才发现。
+
+**证据：** 失败 run 50242115435 的 reconcile 日志末尾：编译命令行带 `-C target-cpu=native`，随后 `signal: 4, SIGILL: illegal instruction`、`Process completed with exit code 101`。本地对 v0.4.59 发布资产（`releases/latest/download/moonpub-macos-arm64.tar.gz`）校验 sha256 并跑 `--version`（`moonpub 0.4.59`）、`--help`、`init`/`new`/`render`/`check` 均通过。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
