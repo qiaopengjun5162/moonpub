@@ -40,6 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # 与 build.yml / release.yml 同一条规矩：这个 job 会编译 Rust，必须显式清空
+      # RUSTFLAGS，否则继承 .cargo/config.toml 的 target-cpu=native，在 runner CPU
+      # 型号不同的批次上可能以 SIGILL 崩（2026-12-18 run 50242115435 实测）。
+      RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v5
 
