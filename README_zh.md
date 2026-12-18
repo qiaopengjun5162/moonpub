@@ -168,6 +168,7 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 - [docs/SPONSORSHIP_ZH.md](docs/SPONSORSHIP_ZH.md) 中文 / [docs/SPONSORSHIP.md](docs/SPONSORSHIP.md) English — 公益核心、可选赞助与不跨越的边界
 - [docs/EXECUTION_PLAN_ZH.md](docs/EXECUTION_PLAN_ZH.md) 中文 / [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) English
 - [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) 中文 / [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) English
+- [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) 各平台发布规则、限制、合规与真实发布台账
 - [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) 中文 / [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) English
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 

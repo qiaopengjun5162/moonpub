@@ -199,6 +199,7 @@ See:
 - [docs/SPONSORSHIP.md](docs/SPONSORSHIP.md) (English) / [docs/SPONSORSHIP_ZH.md](docs/SPONSORSHIP_ZH.md) (Chinese) — free core, optional support, and the boundaries we will not cross
 - [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) (English) / [docs/EXECUTION_PLAN_ZH.md](docs/EXECUTION_PLAN_ZH.md) (Chinese)
 - [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) (English) / [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) (Chinese)
+- [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) — platform content rules, limits, compliance gates and verified publish states
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) (English) / [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) (Chinese)
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 
