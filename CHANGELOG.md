@@ -2,6 +2,25 @@
 
 All notable changes to MoonPub.
 
+## [0.4.59](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.58...v0.4.59) (2026-12-18)
+
+
+### Features
+
+* **radar:** rescue title readability checks and one-line title candidates ([#504](https://github.com/qiaopengjun5162/moonpub/issues/504)) ([1e0fc37](https://github.com/qiaopengjun5162/moonpub/commit/1e0fc378f814b1bde82abcbf458bb943212fb394))
+* **xhs-skill-upload:** honor display_name/description_zh and skip cache noise ([#500](https://github.com/qiaopengjun5162/moonpub/issues/500)) ([c6d28b3](https://github.com/qiaopengjun5162/moonpub/commit/c6d28b34c059eec65ed54423213f1a2e4732234f))
+* **xhs:** upload Agent Skills to Xiaohongshu RedSkill ([#494](https://github.com/qiaopengjun5162/moonpub/issues/494)) ([b72a7b2](https://github.com/qiaopengjun5162/moonpub/commit/b72a7b28add56fc912730b31999cb803a3275155))
+
+
+### Bug Fixes
+
+* **errors:** 拆分非微信平台的浏览器失败码，吸收黑灯软件工厂反馈原则 ([#507](https://github.com/qiaopengjun5162/moonpub/issues/507)) ([c1bb67c](https://github.com/qiaopengjun5162/moonpub/commit/c1bb67cec8a1c825c88bd176d00e5a4946426df1))
+* **gates:** 登记表声称的 flag 必须是 recipe 真跑的那条（两道格式门禁原来恒真） ([#506](https://github.com/qiaopengjun5162/moonpub/issues/506)) ([35dd0df](https://github.com/qiaopengjun5162/moonpub/commit/35dd0df999168048dabeef4529d57a6300dabd6e))
+* **publish:** 快手描述上限改 500 并修复视频号图文真发 ([#495](https://github.com/qiaopengjun5162/moonpub/issues/495)) ([d510c55](https://github.com/qiaopengjun5162/moonpub/commit/d510c55b24789d20ca42b7ebeca2af3fe51cac5e))
+* **xhs-skill-upload:** avoid obstructed clicks and surface dynamic toast errors ([#503](https://github.com/qiaopengjun5162/moonpub/issues/503)) ([0c61701](https://github.com/qiaopengjun5162/moonpub/commit/0c61701481aa4a96e10c85d7dcb0726bf6c1f971))
+* **xhs-skill-upload:** retry login restore, wait for tags, classify failures ([#505](https://github.com/qiaopengjun5162/moonpub/issues/505)) ([52adcff](https://github.com/qiaopengjun5162/moonpub/commit/52adcffa35bbbbd81499c09e6ed22fc2f32d0a5e))
+* **xhs:** replay saved session when skill-hub bounces to login ([#499](https://github.com/qiaopengjun5162/moonpub/issues/499)) ([e236daf](https://github.com/qiaopengjun5162/moonpub/commit/e236daf5c8ed1d0000e4480b192c613aea3032ad))
+
 ## [0.4.58](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.57...v0.4.58) (2026-12-17)
 
 
