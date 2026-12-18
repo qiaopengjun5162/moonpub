@@ -711,13 +711,61 @@ async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     }
 }
 
+/// 恢复登录态时，首次导航可能停在空白/新标签页，或先弹到 `/login` 等 SPA 自己跳回。
+/// 2026-12-18 多 skill 实发实测：冷启动后的第一次导航有概率不落稳，`--headed` 回落到
+/// 第二次 `goto_creator` 立刻就到已登录页；`--headed` 关掉后只等不重放就会白等满预算。
+fn restore_nav_needs_retry(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("chrome://")
+        || lower.starts_with("about:")
+        || !lower.contains("creator.xiaohongshu.com")
+        || lower.contains("/login")
+}
+
+/// 恢复登录态的等待循环：在 `wait_logged_in` 基础上，若页面仍停在空白或登录页，
+/// 给 1.5 秒落地时间后重放一次 `goto_creator`，剩余预算继续等登录态连续命中两次。
+async fn wait_restored_login(page: &Page, timeout_secs: u64) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let mut streak = 0u32;
+    let mut retried = false;
+    let mut stalled_since: Option<std::time::Instant> = None;
+    loop {
+        let url = page.url().await.unwrap_or(None).unwrap_or_default();
+        if xhs_logged_in(&url) {
+            streak += 1;
+            if streak >= LOGIN_STABLE_POLLS {
+                return url;
+            }
+        } else {
+            streak = 0;
+            if !retried && restore_nav_needs_retry(&url) {
+                let since = *stalled_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= Duration::from_millis(1_500) {
+                    retried = true;
+                    stalled_since = None;
+                    goto_creator(page).await;
+                }
+            } else {
+                stalled_since = None;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return String::new();
+        }
+        cdp::sleep_ms(500).await;
+    }
+}
+
 /// 恢复登录态默认等待秒数：2026-12-13 拍脑袋写的 8 秒。
-const DEFAULT_RESTORE_WAIT_SECS: u64 = 25;
-/// 2026-12-14 实测 SPA 要 53.6 秒才稳定，退回 8 会重新引入误诊。这条放在常量旁边而不是
-/// 测试里：编译期就拦，删不掉也 `--skip` 不掉。
+/// 2026-12-14 实测 SPA 要 53.6 秒才稳定；2026-12-18 多 skill 实发又连续撞到
+/// 25 秒内不落登录页——默认值必须盖过实测稳定时间，不能再卡在 25。
+const DEFAULT_RESTORE_WAIT_SECS: u64 = 60;
+/// 把「实测要 53.6 秒」和默认值绑死：退回 25 或 8 都会重新引入误诊。
+/// 这条放在常量旁边而不是测试里：编译期就拦，删不掉也 `--skip` 不掉。
 const _: () = assert!(
-    DEFAULT_RESTORE_WAIT_SECS > 8,
-    "默认预算退回 8 秒会重新引入误诊"
+    DEFAULT_RESTORE_WAIT_SECS > 53,
+    "默认预算低于实测 SPA 稳定时间，会重新引入误诊"
 );
 
 /// `Page::goto` 自身的等待上限。chromiumoxide 的 `goto` 要等 `load` 事件，最长
@@ -874,7 +922,7 @@ pub(crate) async fn restore_session(browser: &Browser, page: &Page) -> RestoreOu
     // （URL 序列 chrome://new-tab-page/ → .../login → .../new/home）。
     // 轮询抓到那一瞬间的 /login，就会把明明有效的登录态判成不可用——
     // xhs-publish --probe 与 xhs-analyze 都因此报「登录态不可用」。
-    let url = wait_logged_in(page, restore_wait_secs()).await;
+    let url = wait_restored_login(page, restore_wait_secs()).await;
     if url.is_empty() {
         return RestoreOutcome::Failed(RestoreFailure::NotLoggedIn);
     }
@@ -2804,8 +2852,9 @@ mod tests {
         is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_modal_js,
         original_switch_js, package_source_fingerprint, parse_note_md, plan_publish_clicks,
         probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
-        publish_state_js, restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
-        temporary_profile_note, title_len, upload_images, xhs_launch_error_message, xhs_logged_in,
+        publish_state_js, restore_nav_needs_retry, restore_wait_secs_from, run_xhs_publish,
+        stop_after_upload_requested, temporary_profile_note, title_len, upload_images,
+        xhs_launch_error_message, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -2928,9 +2977,33 @@ mod tests {
             restore_wait_secs_from(Some("-1")),
             DEFAULT_RESTORE_WAIT_SECS
         );
-        // 默认值 >8 那条由常量旁边的 `const _: () = assert!(..)` 在编译期守住。
+        // 默认值 >53 那条由常量旁边的 `const _: () = assert!(..)` 在编译期守住。
         assert_eq!(restore_wait_secs_from(Some("90")), 90);
         assert_eq!(restore_wait_secs_from(Some(" 42 ")), 42);
+    }
+
+    /// 2026-12-18 多 skill 实发：冷启动后恢复登录态，`goto_creator` 一次导航可能停在
+    /// 空白页或先被弹到 `/login`，只等不重放会白等满预算；重放判据必须认出这些瞬时态，
+    /// 又不能把已登录的创作者页拖进反复导航。
+    #[test]
+    fn restore_nav_needs_retry_detects_transient_navigation_states() {
+        for transient in [
+            "",
+            "   ",
+            "about:blank",
+            "chrome://new-tab-page/",
+            "https://creator.xiaohongshu.com/login",
+            "https://creator.xiaohongshu.com/login?source=&redirectReason=401",
+            "https://www.xiaohongshu.com/explore",
+        ] {
+            assert!(restore_nav_needs_retry(transient), "{transient:?}");
+        }
+        assert!(!restore_nav_needs_retry(
+            "https://creator.xiaohongshu.com/new/home"
+        ));
+        assert!(!restore_nav_needs_retry(
+            "https://creator.xiaohongshu.com/new/skill-hub"
+        ));
     }
 
     /// 落地顺序第 1 步的验收线：引入中立回执**不许**改动 xhs 对外的字段名与顺序。
