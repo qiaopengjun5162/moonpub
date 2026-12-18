@@ -1,4 +1,5 @@
 use super::escape_json;
+use super::schema::{SchemaId, version};
 pub(crate) struct WorkflowRegistryEntry {
     pub id: &'static str,
     pub title: &'static str,
@@ -184,7 +185,8 @@ pub(crate) fn workflow_registry_json() -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"command\":\"workflow-registry\",\"schema_version\":\"workflow-registry/v1\",\"source\":\"built-in\",\"workflows\":[{}]}}",
+        "{{\"command\":\"workflow-registry\",\"schema_version\":\"{}\",\"source\":\"built-in\",\"workflows\":[{}]}}",
+        version(SchemaId::WorkflowRegistry),
         workflows
     )
 }

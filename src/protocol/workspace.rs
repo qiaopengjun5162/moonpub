@@ -1,5 +1,6 @@
+use super::schema::{SchemaId, version};
 use super::{escape_json, optional_json_string};
-use crate::status::{StatusFileEntry, StatusStageReport, next_action};
+use crate::status::{StatusFileEntry, StatusStageReport};
 
 /// 一个文件条目的 JSON。`status` 与 `workspace` 共用同一份，禁止各写一遍——
 /// 两处各写一遍的结果是加字段时必然漏一处，两个命令对同一个工作区给出不同字段集。
@@ -30,11 +31,12 @@ fn stage_json(stage: &StatusStageReport) -> String {
 }
 
 pub(crate) fn status_json(stages: &[StatusStageReport]) -> String {
-    let (next_command, next_step) = next_action(stages);
+    let (next_command, next_step) = super::next::compute(stages).into_pair();
 
     let stages_json = stages.iter().map(stage_json).collect::<Vec<_>>().join(",");
     format!(
-        "{{\"command\":\"status\",\"schema_version\":\"status/v1\",\"stages\":[{}],\"next_command\":\"{}\",\"next_step\":\"{}\"}}",
+        "{{\"command\":\"status\",\"schema_version\":\"{}\",\"stages\":[{}],\"next_command\":\"{}\",\"next_step\":\"{}\"}}",
+        version(SchemaId::Status),
         stages_json,
         escape_json(&next_command),
         escape_json(next_step)
@@ -42,7 +44,7 @@ pub(crate) fn status_json(stages: &[StatusStageReport]) -> String {
 }
 
 pub(crate) fn workspace_json(stages: &[StatusStageReport]) -> String {
-    let (next_command, next_step) = next_action(stages);
+    let (next_command, next_step) = super::next::compute(stages).into_pair();
     let total_articles = stages.iter().map(|stage| stage.files.len()).sum::<usize>();
     let stage_counts = stages
         .iter()
@@ -70,7 +72,7 @@ pub(crate) fn workspace_json(stages: &[StatusStageReport]) -> String {
         _ => "published library -> inspect previous bundles or start the next article",
     };
     let stages_json = stages.iter().map(stage_json).collect::<Vec<_>>().join(",");
-    let capabilities = crate::plugin::builtin_capabilities();
+    let capabilities = super::capabilities::workspace_view();
     let capabilities_json = capabilities
         .iter()
         .map(|capability| {
@@ -87,7 +89,8 @@ pub(crate) fn workspace_json(stages: &[StatusStageReport]) -> String {
         .join(",");
 
     format!(
-        "{{\"command\":\"workspace\",\"schema_version\":\"workspace/v1\",\"workspace_kind\":\"local-publishing-core\",\"entry_path\":\"{}\",\"entry_path_label\":\"{}\",\"total_articles\":{},\"stage_counts\":{{{}}},\"stages\":[{}],\"capabilities\":[{}],\"next_command\":\"{}\",\"next_step\":\"{}\"}}",
+        "{{\"command\":\"workspace\",\"schema_version\":\"{}\",\"workspace_kind\":\"local-publishing-core\",\"entry_path\":\"{}\",\"entry_path_label\":\"{}\",\"total_articles\":{},\"stage_counts\":{{{}}},\"stages\":[{}],\"capabilities\":[{}],\"next_command\":\"{}\",\"next_step\":\"{}\"}}",
+        version(SchemaId::Workspace),
         escape_json(entry_path),
         escape_json(entry_label),
         total_articles,
@@ -100,7 +103,7 @@ pub(crate) fn workspace_json(stages: &[StatusStageReport]) -> String {
 }
 
 pub(crate) fn workspace_text(stages: &[StatusStageReport]) -> String {
-    let (next_command, next_step) = next_action(stages);
+    let (next_command, next_step) = super::next::compute(stages).into_pair();
     let total_articles = stages.iter().map(|stage| stage.files.len()).sum::<usize>();
     let has_drafts = stages
         .iter()

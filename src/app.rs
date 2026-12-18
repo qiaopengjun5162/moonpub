@@ -1173,11 +1173,7 @@ fn doctor_report(options: &Options) -> DoctorReport {
         moonpub_version: env!("CARGO_PKG_VERSION"),
         articles_root: options.articles.clone(),
         config_status,
-        capabilities_summary: vec![
-            "local preview",
-            "draft generation",
-            "wechat draft push requires explicit action",
-        ],
+        capabilities_summary: crate::protocol::capabilities::doctor_view(),
         wechat_auth,
         ai_status,
         warnings,

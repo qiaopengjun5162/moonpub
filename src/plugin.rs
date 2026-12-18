@@ -4,7 +4,8 @@ use crate::config::Config;
 use crate::error::AppError;
 use crate::json_util::escape_json;
 
-const CAPABILITIES_SCHEMA_VERSION: &str = "capabilities/v1";
+const CAPABILITIES_SCHEMA_VERSION: &str =
+    crate::protocol::schema::version(crate::protocol::schema::SchemaId::Capabilities);
 
 /// 一条限制的数字是谁定的。
 ///

@@ -542,7 +542,7 @@ pub fn error_json(argv: &[String], error: &anyhow::Error) -> String {
     let command = infer_command(argv);
     let (code, next_step) = classify(error, command);
     let payload = ErrorPayload {
-        schema_version: "error/v1",
+        schema_version: super::schema::version(super::schema::SchemaId::Error),
         ok: false,
         command,
         error: ErrorDetail {
