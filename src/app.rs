@@ -12,8 +12,9 @@ use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::app_syndicate::{
     run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
     run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
-    run_xhs_analyze_command, run_xhs_keywords_command, run_xhs_publish_command,
-    run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
+    run_twitter_publish_command, run_xhs_analyze_command, run_xhs_keywords_command,
+    run_xhs_publish_command, run_xhs_skill_upload_command, run_youtube_command,
+    ship_wechat_article, ship_wechat_article_ai,
 };
 use crate::article::{article_slug, resolve_article_path};
 use crate::cli::{Command, Options, PreviewOptions};
@@ -41,6 +42,15 @@ use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
 use crate::wechat_image::{ImagePostRequest, run_image_post};
 use crate::wiki::run_wiki;
+
+/// `wiki` 子命令：仓库根取当前工作目录，导入与查询都在那里解析。
+fn run_wiki_in_cwd(command: &crate::wiki::WikiCommand) -> Result<String, AppError> {
+    let repo_root = std::env::current_dir().map_err(|source| AppError::Io {
+        path: std::path::PathBuf::from("."),
+        source,
+    })?;
+    run_wiki(command, &repo_root)
+}
 
 /// `douyin-package`：构造包选项并离线生成，返回 JSON 或人类可读摘要。
 fn run_douyin_package_command(command: &Command, json: bool) -> Result<String, AppError> {
@@ -809,15 +819,12 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
-        Command::Wiki(command) => {
-            let repo_root = std::env::current_dir().map_err(|source| AppError::Io {
-                path: std::path::PathBuf::from("."),
-                source,
-            })?;
-            run_wiki(command, &repo_root)
-        }
+        Command::Wiki(command) => run_wiki_in_cwd(command),
         Command::Bili(command) => run_bili_command(&options.articles, command),
         Command::Youtube(command) => run_youtube_command(&options.articles, command),
+        Command::TwitterPublish { .. } => {
+            run_twitter_publish_command(&options.articles, &options.command, options.json)
+        }
         Command::PhotoArticle {
             srcs,
             out,
@@ -1546,6 +1553,7 @@ mod tests {
                 images: Vec::new(),
                 image_count: 3,
                 passed: false,
+                video: None,
             }],
             receipts: vec![
                 PublishReceipt {

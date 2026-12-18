@@ -1100,19 +1100,26 @@ pub async fn probe_channels_publish_page(
     page.goto("https://channels.weixin.qq.com/platform/post/create")
         .await
         .map_err(|e| format!("channels publish nav: {e}"))?;
-    // 发表页是异步渲染的 SPA；登录页二维码 iframe 与 Wujie 子应用都需要时间挂载。
-    sleep_ms(2_500).await;
-
-    let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
-    // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
-    let current_url = sanitize_wechat_url(&raw_url);
-
-    let raw: String = page
-        .evaluate(crate::channels_publish::probe_script().as_str())
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
-        .unwrap_or_default();
+    // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
+    // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
+    // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
+    let mut current_url = String::new();
+    let mut raw = String::new();
+    for _ in 0..25 {
+        sleep_ms(1_000).await;
+        let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+        // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+        current_url = sanitize_wechat_url(&raw_url);
+        raw = page
+            .evaluate(crate::channels_publish::probe_script().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+            .unwrap_or_default();
+        if crate::channels_publish::probe_has_core_controls(&raw) {
+            break;
+        }
+    }
 
     drop(browser);
     Ok((current_url, raw))

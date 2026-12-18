@@ -843,6 +843,15 @@ pub enum Command {
     Wiki(WikiCommand),
     /// YouTube：有 OAuth 凭据走官方 Data API，没有就落到浏览器自动化；一律默认预演。
     Youtube(YoutubeCommand),
+    /// X（推特）浏览器自动化发帖：默认预演，--probe 只读诊断，--execute 才真发。
+    TwitterPublish {
+        media: Vec<PathBuf>,
+        text: Option<String>,
+        text_file: Option<PathBuf>,
+        execute: bool,
+        probe: bool,
+        article: Option<PathBuf>,
+    },
     Capabilities,
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
@@ -900,6 +909,7 @@ impl Command {
                 | Self::PublishAll(..)
                 | Self::PackageAll(..)
                 | Self::PhotoArticle { .. }
+                | Self::TwitterPublish { .. }
         )
     }
 }
@@ -1316,6 +1326,19 @@ impl<'a> Tokens<'a> {
     }
 }
 
+/// `intake`：三个素材来源共用「第一个位置参数是来源名」的形状。
+fn parse_intake(rest: &[String]) -> Result<Command, AppError> {
+    let source = rest
+        .get(1)
+        .ok_or(AppError::MissingValue("intake <source> <file>"))?;
+    match source.as_str() {
+        "feishu" => parse_intake_feishu(&rest[2..]),
+        "photos" => parse_intake_photos(&rest[2..]),
+        "video" => parse_intake_video(&rest[2..]),
+        other => Err(AppError::UnknownCommand(format!("intake {other}"))),
+    }
+}
+
 /// Parses the subcommand name and its trailing flags.
 ///
 /// `--json` has already been stripped by the caller for subcommands that
@@ -1568,17 +1591,8 @@ fn parse_command(
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
-        "intake" => {
-            let source = rest
-                .get(1)
-                .ok_or(AppError::MissingValue("intake <source> <file>"))?;
-            match source.as_str() {
-                "feishu" => parse_intake_feishu(&rest[2..])?,
-                "photos" => parse_intake_photos(&rest[2..])?,
-                "video" => parse_intake_video(&rest[2..])?,
-                other => return Err(AppError::UnknownCommand(format!("intake {other}"))),
-            }
-        }
+        "twitter-publish" => parse_twitter_publish(rest)?,
+        "intake" => parse_intake(rest)?,
         "capabilities" => bare(rest, Command::Capabilities)?,
         "version" => bare(rest, Command::Version)?,
         "help" => {
@@ -2456,6 +2470,93 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+fn parse_twitter_publish(rest: &[String]) -> Result<Command, AppError> {
+    const USAGE: &str = "twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--article <article.md>]";
+    let mut media: Vec<PathBuf> = Vec::new();
+    let mut text: Option<String> = None;
+    let mut text_file: Option<PathBuf> = None;
+    let mut article: Option<PathBuf> = None;
+    let mut execute = false;
+    let mut probe = false;
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = &rest[index];
+        match arg.as_str() {
+            "--execute" => {
+                execute = true;
+                index += 1;
+            }
+            "--probe" => {
+                probe = true;
+                index += 1;
+            }
+            "--text" => {
+                if text.is_some() {
+                    return Err(AppError::UnknownOption("--text (repeated)".to_owned()));
+                }
+                let value = rest
+                    .get(index + 1)
+                    .ok_or(AppError::MissingValue("--text"))?;
+                if looks_like_switch(value) {
+                    return Err(AppError::MissingValue("--text"));
+                }
+                text = Some(value.clone());
+                index += 2;
+            }
+            "--text-file" => {
+                if text_file.is_some() {
+                    return Err(AppError::UnknownOption("--text-file (repeated)".to_owned()));
+                }
+                let value = rest
+                    .get(index + 1)
+                    .ok_or(AppError::MissingValue("--text-file"))?;
+                if looks_like_switch(value) {
+                    return Err(AppError::MissingValue("--text-file"));
+                }
+                text_file = Some(PathBuf::from(value));
+                index += 2;
+            }
+            "--article" => {
+                if article.is_some() {
+                    return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
+                }
+                let value = rest
+                    .get(index + 1)
+                    .ok_or(AppError::MissingValue("--article"))?;
+                if looks_like_switch(value) {
+                    return Err(AppError::MissingValue("--article"));
+                }
+                article = Some(PathBuf::from(value));
+                index += 2;
+            }
+            v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
+            v => {
+                media.push(PathBuf::from(v));
+                index += 1;
+            }
+        }
+    }
+    if text.is_some() && text_file.is_some() {
+        return Err(AppError::MissingValue("--text 与 --text-file 只能给一个"));
+    }
+    if probe && execute {
+        return Err(AppError::MissingValue(
+            "--probe 只读诊断不能与 --execute 同时使用",
+        ));
+    }
+    if !probe && media.is_empty() && text.is_none() && text_file.is_none() {
+        return Err(AppError::MissingValue(USAGE));
+    }
+    Ok(Command::TwitterPublish {
+        media,
+        text,
+        text_file,
+        execute,
+        probe,
+        article,
+    })
+}
+
 fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
@@ -2865,6 +2966,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "xhs-analyze",
     "xhs-keywords",
     "xhs-skill-upload",
+    "twitter-publish",
     // Both declare `has_structured_json_output()`, and `cover-safe-zone`'s
     // notes advertise `--json` for a structured verdict; neither was listed.
     "cover-gallery",

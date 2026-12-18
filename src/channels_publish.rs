@@ -875,6 +875,12 @@ impl SelectorCalibration {
     }
 }
 
+/// 探测报告是否已含四类关键控件（供 cdp 层轮询就绪，与 --execute 同一判据）。
+pub fn probe_has_core_controls(raw_json: &str) -> bool {
+    let report = ChannelsProbeReport::from_observation("persistent", String::new(), raw_json);
+    SelectorCalibration::from_probe(&report).ready()
+}
+
 /// 读发布落地状态的 JS：递归所有 open shadow root 收集可见文本，
 /// 命中成功文案且 URL 离开发表页才算有明确成功证据。
 pub fn publish_state_js() -> &'static str {
@@ -1012,20 +1018,29 @@ async fn execute_once(
     page.goto(publish_url)
         .await
         .map_err(|e| format!("打开发表页失败：{e}"))?;
-    // Wujie 微前端壳 + 表单是异步渲染的：等页面壳菜单与表单节点都落好。
-    cdp::sleep_ms(7_000).await;
-
-    let raw_url = page.url().await.ok().flatten().unwrap_or_default();
-    let current_url = cdp::sanitize_wechat_url(&raw_url);
-    let probe_raw = page
-        .evaluate(probe_script().as_str())
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-        .unwrap_or_default();
-    let probe = ChannelsProbeReport::from_observation(mode_label, current_url.clone(), &probe_raw);
+    // Wujie 微前端壳 + 表单是异步渲染的：7 秒只是经验值，慢的时候上传框/发表按钮
+    // 还没挂上。轮询到关键控件齐了（最多约 35 秒）再派生校准，避免把未渲染完的
+    // DOM 误判成 not_calibrated；登录失效则立刻停。
+    let mut probe = ChannelsProbeReport::from_observation(mode_label, String::new(), "");
+    for _ in 0..35 {
+        cdp::sleep_ms(1_000).await;
+        let raw_url = page.url().await.ok().flatten().unwrap_or_default();
+        let current_url = cdp::sanitize_wechat_url(&raw_url);
+        let probe_raw = page
+            .evaluate(probe_script().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        probe = ChannelsProbeReport::from_observation(mode_label, current_url, &probe_raw);
+        // 刚 goto 完的空白页会被判成 NeedsLogin：只有四类控件都命中才算就绪，
+        // 未命中就一直轮询到 35 秒再由下游按真实 status 报错（登录失效/未校准）。
+        if SelectorCalibration::from_probe(&probe).ready() {
+            break;
+        }
+    }
     let calibration = SelectorCalibration::from_probe(&probe);
-    let url_before = current_url;
+    let url_before = probe.current_url.clone();
 
     let base = |status, notice, receipt| ChannelsExecuteReport {
         command: "channels-publish",
@@ -1100,8 +1115,12 @@ async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<(), S
     if let Err(e) = upload_media(page, upload_sels, &plan.media).await {
         return Err(format!("{e}；未发布"));
     }
-    // 图片要先传完 CDN 才会出现在「所选图片」里；等缩略图落位再填表/点发表。
-    cdp::sleep_ms(4_000).await;
+    // 图片要先传完 CDN 才会出现在「所选图片」里；视频还要等上传 + 封面生成完，
+    // 否则点发表时按钮仍是禁用态或校验不通过。
+    match plan.kind {
+        PublishKind::Video => wait_video_uploaded(page).await?,
+        PublishKind::Image => cdp::sleep_ms(4_000).await,
+    }
     if !plan.short_title.is_empty()
         && !fill_field(page, TITLE_SELECTORS, &plan.short_title, "data-mp-title").await?
     {
@@ -1179,6 +1198,78 @@ fn find_marked_node(node: &Node, attr: &str) -> Option<NodeId> {
 }
 
 /// 用 CDP 把素材塞进命中的 file input（真实浏览器输入，不是 JS 伪造）。
+/// 视频上传就绪探针（只读）：页面自己的「发表」按钮在视频上传/校验未完成时带
+/// `weui-desktop-btn_disabled` 类；同时上传中会出现「取消上传」/封面「生成中」。
+/// 返回 `{publish_found, publish_disabled, uploading}` JSON。
+pub fn video_upload_state_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => {
+        roots.push(r);
+        let all;
+        try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot);
+      };
+      walk(document);
+      let publishFound = false;
+      let publishDisabled = false;
+      let uploading = false;
+      for (const r of roots) {
+        let all;
+        try { all = r.querySelectorAll('*'); } catch (e) { continue; }
+        for (let i = 0; i < all.length; i++) {
+          const el = all[i];
+          if (el.offsetParent === null) continue;
+          if ((el.tagName || '').toLowerCase() === 'button') {
+            const t = (el.innerText || '').trim();
+            if (t === '发表') {
+              publishFound = true;
+              if (el.disabled === true || String(el.className || '').indexOf('disabled') >= 0) {
+                publishDisabled = true;
+              }
+            }
+          }
+          if (el.children.length !== 0) continue;
+          const t = (el.innerText || '').trim();
+          if (t === '取消上传' || t === '生成中') uploading = true;
+        }
+      }
+      return JSON.stringify({
+        publish_found: publishFound,
+        publish_disabled: publishDisabled,
+        uploading: uploading
+      });
+    })()"#
+}
+
+/// 等视频上传 + 表单校验通过（「发表」按钮从禁用变可用，最长 120 秒）。只读轮询，
+/// 不点任何按钮；超时直接报错，让流程停住而不是在未就绪的页面上盲点发表。
+async fn wait_video_uploaded(page: &Page) -> Result<(), String> {
+    for _ in 0..120 {
+        cdp::sleep_ms(1_000).await;
+        let raw = page
+            .evaluate(video_upload_state_js())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        if raw.is_empty() {
+            continue;
+        }
+        let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if state["publish_found"].as_bool() == Some(true)
+            && state["publish_disabled"].as_bool() == Some(false)
+            && state["uploading"].as_bool() == Some(false)
+        {
+            return Ok(());
+        }
+    }
+    Err(
+        "视频上传/表单校验 120s 内未就绪（发表按钮仍禁用），拒绝继续填表与点发表；未发布"
+            .to_owned(),
+    )
+}
+
 async fn upload_media(page: &Page, selectors: &[&str], media: &[PathBuf]) -> Result<(), String> {
     let js = mark_and_focus_js(selectors, "data-mp-upload");
     let marked = page

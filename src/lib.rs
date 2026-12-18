@@ -76,6 +76,7 @@ mod publish_steps;
 mod radar;
 mod theme;
 mod timefmt;
+mod twitter_publish;
 mod url_util;
 mod wechat;
 mod wechat_image;

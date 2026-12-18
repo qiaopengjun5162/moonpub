@@ -125,6 +125,52 @@ pub(crate) fn run_youtube_command(
     Ok(text)
 }
 
+/// 独立 `twitter-publish`：带 `--article` 时过统一台账闸门，并按回执入账。
+///
+/// 回执自己判断是否够 `Published`（点了按钮 + 截到推文 id + 字段回读一致），
+/// 这里只负责闸门与记账，不替它抬档。
+pub(crate) fn run_twitter_publish_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::TwitterPublish {
+        media,
+        text,
+        text_file,
+        execute,
+        probe,
+        article,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("twitter-publish".to_owned()));
+    };
+    let slug = article.as_deref().map(article_slug).transpose()?;
+    if *execute && let Some(slug) = &slug {
+        publish_ledger_gate(articles_dir, slug, Platform::Twitter)?;
+    }
+    let opts = crate::twitter_publish::TwitterPublishOptions {
+        media: media.clone(),
+        text: text.clone(),
+        text_file: text_file.clone(),
+        execute: *execute,
+        probe: *probe,
+    };
+    let report =
+        crate::twitter_publish::run_twitter_publish(&opts).map_err(platform_automation_failed)?;
+    if let Some(slug) = &slug {
+        record_publish_receipt(articles_dir, slug, &report.receipt)?;
+    }
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: std::path::PathBuf::from("twitter-publish"),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(report.render_text())
+    }
+}
+
 /// 公众号 `ship`：先过已发布闸门，成功推草稿后记 `PackageReady`（不是已发布）。
 pub(crate) fn ship_wechat_article(
     articles_dir: &Path,
@@ -491,6 +537,9 @@ fn execute_platform(
         Platform::Youtube => execute_youtube(ctx),
         Platform::Douyin => execute_douyin(ctx),
         Platform::Kuaishou => execute_kuaishou(ctx),
+        Platform::Twitter => Err(AppError::MissingValue(
+            "publish-all 未接入 twitter；请直接运行 moonpub twitter-publish",
+        )),
     }
 }
 

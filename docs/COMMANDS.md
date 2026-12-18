@@ -549,6 +549,9 @@ moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --t
                                     [--privacy private|unlisted|public] [--via auto|api|browser]
                                     [--kids yes|no] [--execute]
                                       Dry run by default; --execute really uploads
+moonpub twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--article <article.md>]
+                                      Post one tweet to X (Twitter) through the web composer in a dedicated Chrome profile;
+                                      dry run by default, --probe read-only DOM snapshot, --execute posts for real
 ```
 
 Behavior notes:
@@ -790,6 +793,52 @@ youtube behavior notes:
   The browser lane's **CDP call sequence is covered by no test and has never been
   run against a real YouTube account** — those selectors are unverified guesses,
   the same disclosure `src/xhs.rs` makes.
+
+twitter-publish behavior notes:
+
+- **One tweet per run, browser lane only.** There is no OAuth/API lane: since
+  February 2026 the X API is pay-per-use with no free tier (US$0.015 per post,
+  US$0.20 when the post contains a link), so this command drives
+  `https://x.com/compose/post` in a dedicated Chrome profile
+  (`~/.config/moonpub/twitter-chrome-profile`, never shared with the WeChat,
+  Xiaohongshu, bilibili or YouTube profiles). Login happens once by hand in the
+  opened window (username/password plus whatever second factor X asks for; the
+  command never solves a captcha or verification prompt). `MOONPUB_TWITTER_PROXY`
+  passes `--proxy-server` to Chrome (it ignores `HTTPS_PROXY`).
+- **Plan checks happen before the browser opens.** The text is capped at 280
+  weighted characters (CJK counts 2, Latin 1, a URL counts 23 via t.co). Media is
+  at most 4 images (jpg/jpeg/png/webp/gif) or exactly 1 video
+  (mp4/mov/m4v/webm); mixing images and a video, more than 4 media, or an unknown
+  extension is rejected up front. A `--text` / `--text-file` pair that names both
+  sources is rejected rather than silently picking one.
+- **`--probe` is read-only.** It dumps `probe.png`, `candidates.json`,
+  `dom.json`, `body.txt` and `summary.txt` under `MOONPUB_TWITTER_PROBE_DIR`
+  (default `/tmp/moonpub-twitter-probe`), fills nothing, injects nothing and
+  clicks nothing. `--probe` and `--execute` cannot be combined.
+- **Published requires server evidence.** The receipt records `Published` only
+  when the `CreateTweet` GraphQL response carried a tweet id, the button was
+  really clicked and the text/media readback matched; it then links
+  `https://x.com/<screen_name>/status/<id>` (or `/i/status/<id>` when the
+  response omitted the handle). Every other outcome is `PackageReady` with the
+  last note explaining why, and the browser window is held open until Enter (or
+  `MOONPUB_TWITTER_HOLD_SECS` after stdin EOF) so an in-flight upload is not
+  aborted.
+- **Waiting knobs.** `MOONPUB_TWITTER_WAIT_SECS` (default 180) bounds waiting
+  for the composer/login and for the post response;
+  `MOONPUB_TWITTER_MEDIA_WAIT_SECS` (default 300) bounds waiting for image/video
+  upload and processing; `MOONPUB_TWITTER_CDP_TIMEOUT_MS` (default 15000) caps a
+  single CDP call.
+- **Ledger.** With `--article` the unified publish ledger blocks an article
+  already marked published on `twitter` and records the receipt otherwise.
+  `publish-all` has no twitter input flags yet; run `twitter-publish` directly
+  and use `mark-published --platform twitter --url <url>` when manual
+  verification is needed.
+- **Verification boundary.** Unit tests cover the decision and parsing layer
+  (weighted length, plan validation, file-input candidate choice, text
+  normalisation/readback, `CreateTweet` response parsing, media-ready predicate,
+  receipt mapping). The CDP call sequence itself is verified only by a real
+  account run; selectors are centralised constants in `src/twitter_publish.rs`
+  and were calibrated against the live composer on 2026-12-18.
 
 ## Import & research
 

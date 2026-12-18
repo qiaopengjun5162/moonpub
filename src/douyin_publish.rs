@@ -59,6 +59,13 @@ pub const IMAGE_INPUT_SELECTORS: &[&str] = &[
     "input[type=file][accept*='.webp']",
     "input[type=file]",
 ];
+/// 视频上传 input 候选（真机 2026-12-18：视频投稿页 `accept` 是一长串视频扩展名）。
+pub const VIDEO_INPUT_SELECTORS: &[&str] = &[
+    "input[type=file][accept*='video']",
+    "input[type=file][accept*='.mp4']",
+    "input[type=file][accept*='.mov']",
+    "input[type=file]",
+];
 /// 切「发布图文」tab 的按钮文案（真机 douyin.py::select_note_mode 的四个候选）。
 pub const NOTE_MODE_LABELS: &[&str] = &["发布图文", "发图文", "图文", "图片"];
 /// 标题输入框候选（真机 douyin.py::title_selectors）。
@@ -74,6 +81,23 @@ pub const BODY_SELECTORS: &[&str] = &[
     "textarea[placeholder*='作品描述']",
     "[contenteditable='true'][data-placeholder*='描述']",
     "[contenteditable='true'][placeholder*='描述']",
+    "div[contenteditable='true']",
+    "textarea",
+];
+/// 视频投稿页「作品标题」输入框（占位「填写作品标题，为作品获得更多流量」，限 30 字）。
+/// 2026-12-18 真机：视频页是「作品描述」区里的第一行，placeholder 不含「标题」两字以外的语义。
+pub const VIDEO_TITLE_SELECTORS: &[&str] = &[
+    "input[placeholder*='填写作品标题']",
+    "textarea[placeholder*='填写作品标题']",
+    "input[placeholder*='作品标题']",
+    "textarea[placeholder*='作品标题']",
+];
+/// 视频投稿页「作品简介」输入框（占位「添加作品简介」，限 1000 字）。
+pub const VIDEO_BODY_SELECTORS: &[&str] = &[
+    "textarea[placeholder*='添加作品简介']",
+    "[contenteditable='true'][data-placeholder*='添加作品简介']",
+    "[contenteditable='true'][placeholder*='添加作品简介']",
+    "textarea[placeholder*='作品简介']",
     "div[contenteditable='true']",
     "textarea",
 ];
@@ -333,6 +357,73 @@ pub fn is_publish_button(text: &str) -> bool {
         .any(|p| lower.contains(&p.to_lowercase()))
 }
 
+/// 诊断模式：诊断的价值在留现场——先截图、打印 URL/登录态/正文片段，再自检。
+/// 未登录时如实报未登录，不误报 layout-changed（两者处置完全不同）。
+async fn run_probe(
+    page: &Page,
+    plan: DouyinPlan,
+    log_dir: &Path,
+    logged_in: bool,
+) -> Result<DouyinReport, String> {
+    std::fs::create_dir_all(log_dir).ok();
+    cdp::shot(page, &log_dir.join("probe.png")).await;
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    let body = body_text(page).await;
+    println!("[probe] URL={url}");
+    println!("[probe] logged_in={logged_in}");
+    let diag = page
+        .evaluate(
+            r#"(() => {
+              const ins = [];
+              const walk = (r) => {
+                let a; try { a = r.querySelectorAll('*'); } catch (e) { return; }
+                for (const e of a) {
+                  if (e.tagName === 'INPUT' && e.type === 'file') {
+                    ins.push({ accept: e.accept || '', vis: e.offsetParent !== null, html: e.outerHTML.slice(0, 200) });
+                  }
+                  if (e.shadowRoot) walk(e.shadowRoot);
+                }
+              };
+              walk(document);
+              const btns = [...document.querySelectorAll('button,div,span,a')]
+                .filter(e => (e.textContent || '').trim() === '上传视频')
+                .map(e => e.tagName + '|' + e.outerHTML.slice(0, 200));
+              return JSON.stringify({ inputs: ins, frames: window.frames.length, btns: btns.slice(0, 3) });
+            })()"#,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    println!("[probe] diag={diag}");
+    println!(
+        "[probe] body(前300字)={}",
+        body.chars().take(300).collect::<String>()
+    );
+    if !logged_in {
+        return Ok(probe_report(plan, log_dir, false));
+    }
+    let ready = wait_for_editor(page).await;
+    let dom = dom_snapshot(page).await;
+    println!(
+        "[probe] editor_ready={ready}, dom_selfcheck={:?}",
+        layout_selfcheck(&dom)
+    );
+    Ok(probe_report(plan, log_dir, true))
+}
+
+/// probe 模式的回执：不填、不发，只留下一张现场截图。
+fn probe_report(plan: DouyinPlan, log_dir: &Path, logged_in: bool) -> DouyinReport {
+    DouyinReport {
+        plan,
+        mode: "probe".to_owned(),
+        screenshot: Some(log_dir.join("probe.png")),
+        publish_button_text: None,
+        logged_in,
+        verified_state: None,
+    }
+}
+
 /// 命令入口。默认只规划不打开浏览器；`execute` 打开浏览器并填表，但仍停在发布前；
 /// 只有 `confirm_publish` 才允许进入"点发布"分支（且回执永远不虚报 Published）。
 pub fn run_douyin_publish(
@@ -365,42 +456,7 @@ pub fn run_douyin_publish(
 
         let logged_in = douyin_logged_in(&page).await;
         if probe {
-            // 诊断的价值在留现场：先截图、打印 URL/登录态/正文片段，再自检。
-            std::fs::create_dir_all(&log_dir).ok();
-            cdp::shot(&page, &log_dir.join("probe.png")).await;
-            let url = page.url().await.ok().flatten().unwrap_or_default();
-            let body = body_text(&page).await;
-            println!("[probe] URL={url}");
-            println!("[probe] logged_in={logged_in}");
-            println!(
-                "[probe] body(前300字)={}",
-                body.chars().take(300).collect::<String>()
-            );
-            // 未登录时如实报未登录，不要误报成 layout-changed（那是两种完全不同的处置）。
-            if !logged_in {
-                return Ok(DouyinReport {
-                    plan,
-                    mode: "probe".to_owned(),
-                    screenshot: Some(log_dir.join("probe.png")),
-                    publish_button_text: None,
-                    logged_in: false,
-                    verified_state: None,
-                });
-            }
-            let ready = wait_for_editor(&page).await;
-            let dom = dom_snapshot(&page).await;
-            println!(
-                "[probe] editor_ready={ready}, dom_selfcheck={:?}",
-                layout_selfcheck(&dom)
-            );
-            return Ok(DouyinReport {
-                plan,
-                mode: "probe".to_owned(),
-                screenshot: Some(log_dir.join("probe.png")),
-                publish_button_text: None,
-                logged_in: true,
-                verified_state: None,
-            });
+            return run_probe(&page, plan, &log_dir, logged_in).await;
         }
 
         // 未登录：保持有头浏览器打开，等本人扫码（超时用 MOONPUB_LOGIN_TIMEOUT_SECS）。
@@ -460,6 +516,9 @@ pub fn run_douyin_publish(
 
 /// 切图文 tab → 上传图片 → 填标题/正文，每步截图存证。不点发布。
 async fn fill_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(), String> {
+    if !plan.videos.is_empty() {
+        return fill_video_form(page, plan, log_dir).await;
+    }
     let tf = std::time::Instant::now();
     let switched = click_first_visible_text(page, NOTE_MODE_LABELS).await;
     println!(
@@ -511,6 +570,163 @@ async fn fill_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(),
     }
     cdp::shot(page, &log_dir.join("02_after_body.png")).await;
     Ok(())
+}
+
+/// 视频投稿（2026-12-18 真机校准）：默认「发布视频」tab 上传 mp4 → 等跳转作品发布编辑页。
+async fn fill_video_form(page: &Page, plan: &DouyinPlan, log_dir: &Path) -> Result<(), String> {
+    let Some(video) = plan.videos.first() else {
+        return Err("视频包没有视频素材，拒绝空表单投稿".to_owned());
+    };
+    upload_video(page, video).await?;
+    cdp::shot(page, &log_dir.join("01_after_upload.png")).await;
+    // 上传后平台要做预审并切到作品发布编辑页（出现「作品描述」）；逐步打印现场便于校准。
+    let mut last_url = String::new();
+    for i in 0..120 {
+        cdp::sleep_ms(1_000).await;
+        let url = page.url().await.ok().flatten().unwrap_or_default();
+        let body = body_text(page).await;
+        if url != last_url || i % 5 == 0 {
+            println!(
+                "  · 上传等待 {i}s url={url} body={}",
+                body.chars()
+                    .take(100)
+                    .collect::<String>()
+                    .replace('\n', " ")
+            );
+            last_url = url;
+        }
+        if body.contains("上传失败") {
+            return Err(format!(
+                "视频上传失败，未发布；现场 {}/01_after_upload.png",
+                log_dir.display()
+            ));
+        }
+        if body.contains("作品描述") || body.contains("作品标题") {
+            break;
+        }
+    }
+    // 等上传/解析真正完成：这些是上传中的标记，消失后才可填表/发布。
+    let mut uploaded = false;
+    for _ in 0..180 {
+        let body = body_text(page).await;
+        if body.contains("上传失败") {
+            return Err(format!(
+                "视频上传失败，未发布；现场 {}/01_after_upload.png",
+                log_dir.display()
+            ));
+        }
+        if !body.contains("取消上传")
+            && !body.contains("文件解析中")
+            && !body.contains("上传过程中请不要删除")
+        {
+            uploaded = true;
+            break;
+        }
+        cdp::sleep_ms(1_000).await;
+    }
+    if !uploaded {
+        return Err("视频上传/解析 180s 未完成，未发布".to_owned());
+    }
+    println!("  · 视频上传/解析完成");
+    cdp::sleep_ms(1_000).await;
+
+    if !fill_first(page, VIDEO_TITLE_SELECTORS, &plan.title).await {
+        return Err("找不到视频标题输入框（layout-changed），未发布".to_owned());
+    }
+    // 描述只填正文（去掉标题行与话题行）；话题随后逐个用联想确认成真标签。
+    let body_plain = strip_tag_line(&strip_leading_title(&plan.caption, &plan.title), &plan.tags);
+    if !fill_body_paragraphs(page, VIDEO_BODY_SELECTORS, &body_plain).await {
+        return Err("找不到视频描述输入框（layout-changed），未发布".to_owned());
+    }
+    for tag in &plan.tags {
+        confirm_topic(page, tag).await;
+    }
+    cdp::shot(page, &log_dir.join("02_after_body.png")).await;
+    Ok(())
+}
+
+/// 视频上传 input 打标记（与图片同构：只标记不提交，accept 必须匹配视频）。
+fn mark_video_upload_js(selectors: &[&str]) -> String {
+    let sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_owned());
+    format!(
+        r#"(() => {{
+      const VIDEO = /video\/|\.(mp4|mov|m4v|avi|mkv|flv|wmv|webm)/i;
+      const SELS = {sels};
+      const roots = [];
+      const walk = (r) => {{ roots.push(r); let a; try {{ a = r.querySelectorAll('*'); }} catch(e) {{ return; }}
+        for (let i=0;i<a.length;i++) if (a[i].shadowRoot) walk(a[i].shadowRoot); }};
+      walk(document);
+      let best = null;
+      for (const r of roots) {{
+        for (const sel of SELS) {{
+          for (const el of r.querySelectorAll(sel)) {{
+            if (el.offsetParent === null) continue;
+            const acc = el.getAttribute('accept') || '';
+            if (acc && !VIDEO.test(acc)) continue;
+            el.setAttribute('data-moonpub-upload', '1');
+            if (!best) best = acc;
+          }}
+        }}
+      }}
+      return best === null ? '' : ('ok:' + best);
+    }})()"#
+    )
+}
+
+/// 上传视频：JS 标记视频 input → CDP DOM.setFileInputFiles。
+async fn upload_video(page: &Page, file: &Path) -> Result<(), String> {
+    let mark = tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.evaluate(mark_video_upload_js(VIDEO_INPUT_SELECTORS)),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+    .unwrap_or_default();
+    if !mark.starts_with("ok:") {
+        return Err(format!(
+            "发布页没有可见的视频上传 input（标记={mark}）；未填、未发布"
+        ));
+    }
+    let doc = match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(GetDocumentParams::builder().depth(0).pierce(true).build()),
+    )
+    .await
+    {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => return Err(format!("DOM.getDocument: {e}")),
+        Err(_) => return Err("DOM.getDocument 超时".to_owned()),
+    };
+    let query = match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(QuerySelectorParams::new(
+            doc.result.root.node_id,
+            "input[data-moonpub-upload='1']",
+        )),
+    )
+    .await
+    {
+        Ok(Ok(q)) => q,
+        Ok(Err(e)) => return Err(format!("查询视频 file input: {e}")),
+        Err(_) => return Err("查询视频 file input 超时".to_owned()),
+    };
+    let params = SetFileInputFilesParams::builder()
+        .files(vec![file.to_string_lossy().into_owned()])
+        .node_id(query.result.node_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    match tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        page.execute(params),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!("上传视频: {e}")),
+        Err(_) => Err("上传视频超时（页面可能已崩溃）；未填、未发布".to_owned()),
+    }
 }
 
 /// 去掉正文末尾的话题行（话题改为用联想确认成真标签，不留在纯文本里）。
@@ -1071,7 +1287,12 @@ async fn publish_and_verify(
         return Err(format!("投稿页按钮文案 {text} 不是「发布」，拒绝点击"));
     }
     let url = page.url().await.ok().flatten().unwrap_or_default();
-    if !url.contains("content/post/image") {
+    let expected_seg = if plan.videos.is_empty() {
+        "content/post/image"
+    } else {
+        "content/post/video"
+    };
+    if !url.contains(expected_seg) {
         return Err(format!(
             "发布前校验失败：当前不在作品发布页（{url}），拒绝点发布"
         ));
@@ -1571,8 +1792,11 @@ async fn locate_publish_button(page: &Page) -> Option<serde_json::Value> {
 }
 
 /// 读投稿页标题输入框当前值（只读）：发布前确认标题没被其它步骤改动/清空。
+/// 视频页标题框占位「填写作品标题」，排在图文候选之前（互不命中，靠顺序即可）。
 async fn read_title_value(page: &Page) -> Option<String> {
-    let sels = serde_json::to_string(TITLE_SELECTORS).unwrap_or_else(|_| "[]".to_owned());
+    let mut sels: Vec<&str> = VIDEO_TITLE_SELECTORS.to_vec();
+    sels.extend_from_slice(TITLE_SELECTORS);
+    let sels = serde_json::to_string(&sels).unwrap_or_else(|_| "[]".to_owned());
     let js = format!(
         r#"(() => {{
           const SELS = {sels};
