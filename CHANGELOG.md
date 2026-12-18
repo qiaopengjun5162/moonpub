@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.61](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.60...v0.4.61) (2026-12-18)
+
+
+### Features
+
+* 协议底座统一 + 发布实时进度(schema/next/capabilities/progress/flow-ledger) ([#516](https://github.com/qiaopengjun5162/moonpub/issues/516)) ([134a3aa](https://github.com/qiaopengjun5162/moonpub/commit/134a3aae983b3bad7279b5f6d6f64b95103b6764))
+
 ## [0.4.60](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.59...v0.4.60) (2026-12-18)
 
 
