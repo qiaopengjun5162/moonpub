@@ -601,8 +601,8 @@ fn append_platform_word(detail: &mut String, upload: &api::Upload) {
 }
 
 fn run_browser_upload(checked: &CheckedPlan) -> ReceiptResult {
-    let staged =
-        browser::upload(checked).map_err(|message| AppError::AutomationFailed { message })?;
+    let staged = browser::upload(checked)
+        .map_err(|message| AppError::PlatformAutomationFailed { message })?;
     Ok(browser_receipt(&staged, checked))
 }
 

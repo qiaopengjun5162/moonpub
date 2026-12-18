@@ -45,6 +45,11 @@ pub enum ErrorCode {
     /// 下一步是改文章，不是查磁盘。
     CardOverflow,
     AutomationFailed,
+    /// 非微信平台的浏览器自动化失败（小红书 / 抖音 / 快手 / 视频号 / B 站登录 /
+    /// YouTube 上传 / 多平台 publish-all）。与 `AutomationFailed` 分开：后者的
+    /// `first_check` 与 `next_step` 都指向 `moonpub wechat-health`，跨平台失败
+    /// 照做只会查到一个无关的通道。
+    PlatformAutomationFailed,
     /// 本地构建环节（打包 / 切卡 / 照片成文）失败。与 `AutomationFailed` 分开：
     /// 这些路径上根本没开浏览器，合在一起会把人支去查 Chrome。
     BuildFailed,
@@ -96,7 +101,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -118,6 +123,7 @@ impl ErrorCode {
         Self::StaleRender,
         Self::CardOverflow,
         Self::AutomationFailed,
+        Self::PlatformAutomationFailed,
         Self::BuildFailed,
         Self::CookieSessionRequired,
         Self::EvidenceMissing,
@@ -161,6 +167,7 @@ impl ErrorCode {
             Self::StaleRender => "stale_render",
             Self::CardOverflow => "card_overflow",
             Self::AutomationFailed => "automation_failed",
+            Self::PlatformAutomationFailed => "platform_automation_failed",
             Self::BuildFailed => "build_failed",
             Self::CookieSessionRequired => "cookie_session_required",
             Self::EvidenceMissing => "evidence_missing",
@@ -207,6 +214,9 @@ impl ErrorCode {
             Self::StaleRender => "The rendered HTML predates the Markdown or the current renderer.",
             Self::CardOverflow => "Card text spills past the 1080x1440 canvas.",
             Self::AutomationFailed => "Browser automation did not complete.",
+            Self::PlatformAutomationFailed => {
+                "Browser automation on a non-WeChat platform did not complete."
+            }
             Self::BuildFailed => {
                 "A local build step failed; no browser was opened and nothing was uploaded."
             }
@@ -259,6 +269,7 @@ impl ErrorCode {
             | Self::ImagePrepFailed
             | Self::CoverGalleryFailed
             | Self::BiliApi
+            | Self::PlatformAutomationFailed
             | Self::AiOutputTruncated => "moonpub help <command>",
             // 授权回路失败时下一步是重跑它本身（换端口 / 完成浏览器里那一步），不是去读 help；
             // API 失败时先跑 status 看清「凭据到不到位」，再决定重试还是重新授权。
@@ -350,6 +361,9 @@ impl ErrorCode {
             Self::PushFailed | Self::AutomationFailed | Self::CookieSessionRequired => {
                 "先跑 `moonpub wechat-health`：区分凭证/IP 白名单/登录态，别直接重试。"
             }
+            Self::PlatformAutomationFailed => {
+                "先读消息里的平台与阶段（小红书 / 抖音 / 快手 / 视频号 / B 站 / YouTube）：这不是微信通道，跑 `moonpub wechat-health` 查不出任何东西；登录态失效才重新扫码，发布失败先看平台当页/截图与台账，别直接重试 --execute。"
+            }
             Self::BuildFailed => {
                 "先读消息里的路径与步骤名：这一类失败发生在开浏览器之前，查 Chrome 不会得到任何结果。"
             }
@@ -400,6 +414,9 @@ impl ErrorCode {
             Self::AutomationFailed => lesson("后台配置的 ✅ 必须读落库状态，不能信点击日志"),
             Self::XhsSkillUploadFailed => lesson(
                 "2026-12-18 小红书 RedSkill 批量实发：登录恢复只等不重放、场景标签晚渲染、非常规扩展名被平台过滤",
+            ),
+            Self::PlatformAutomationFailed => lesson(
+                "非微信平台的浏览器失败顶着 `automation_failed`：小红书/抖音失败也让人去跑 `moonpub wechat-health`",
             ),
             Self::BuildFailed => {
                 lesson("本地构建失败借了 `browser automation failed`：报错文案把排障支去了 Chrome")
@@ -473,6 +490,7 @@ impl ErrorCode {
             | Self::PushFailed
             | Self::AutomationFailed
             | Self::XhsSkillUploadFailed
+            | Self::PlatformAutomationFailed
             | Self::ReleaseGateIncomplete
             | Self::PreflightGateFailed
             | Self::ImageGenerationFailed
@@ -676,6 +694,7 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::AutomationFailed { .. } | AppError::XhsSkillUploadFailed { .. } => {
             classify_automation_error(app_error).expect("both automation variants are classified")
         }
+        AppError::PlatformAutomationFailed { .. } => platform_automation_class(command),
         AppError::BuildFailed { step, .. } => (
             ErrorCode::BuildFailed,
             build_failed_next_step(step).to_owned(),
@@ -748,6 +767,24 @@ fn classify_automation_error(error: &AppError) -> Option<(ErrorCode, String)> {
     }
 }
 
+/// 非微信浏览器失败：码固定，下一步按命令给——这些通道没有共同的诊断入口，
+/// 编一个「下一步」不如把用户送回他刚才那条命令的 help / 预检。
+/// `xhs-skill-upload` 的浏览器臂有更专的 `XhsSkillUploadFailed`，不走这里。
+fn platform_automation_class(command: Option<&str>) -> (ErrorCode, String) {
+    let next = match command {
+        Some("xhs-publish") => "moonpub xhs-publish <package> --all".to_owned(),
+        Some("xhs-skill-upload") => "moonpub xhs-skill-upload <skill-dir>".to_owned(),
+        Some("publish-all") => "moonpub publish-status".to_owned(),
+        Some("bili") => "moonpub bili login".to_owned(),
+        Some("youtube") => "moonpub youtube status".to_owned(),
+        Some(name) if crate::help::for_command(name).is_some() => {
+            format!("moonpub help {name}")
+        }
+        _ => "moonpub help".to_owned(),
+    };
+    (ErrorCode::PlatformAutomationFailed, next)
+}
+
 /// 本地构建失败按失败的 step 给出下一步：`classify()` 看得到 step，
 /// `example_next_step()` 看不到，所以单独收在这里。
 fn build_failed_next_step(step: &str) -> &'static str {
@@ -759,6 +796,10 @@ fn build_failed_next_step(step: &str) -> &'static str {
         "xhs-publish" => "moonpub xhs-publish <package> --all",
         // 不带 --execute 的 xhs-skill-upload 同样是纯本地预演，重跑零副作用。
         "xhs-skill-upload" => "moonpub xhs-skill-upload <skill-dir>",
+        "douyin-package" => "moonpub help douyin-package",
+        "channels-package" => "moonpub help channels-package",
+        "channels-image-post" => "moonpub help channels-image-post",
+        "kuaishou-package" => "moonpub help kuaishou-package",
         "publish-ledger" => "moonpub publish-status",
         _ => "moonpub help <command>",
     }
@@ -1044,6 +1085,10 @@ mod tests {
                 message: "平台返回发布失败提示：已过滤不支持的文件格式".into(),
             }
             .into(),
+            AppError::PlatformAutomationFailed {
+                message: "小红书发布页没等到 input[type=file]".into(),
+            }
+            .into(),
             AppError::CookieSessionRequired {
                 message: "expired".into(),
                 retry: "moonpub delete-draft 2247483648".into(),
@@ -1246,7 +1291,79 @@ mod tests {
             "moonpub xhs-skill-upload <skill-dir>"
         );
         assert_eq!(next_of("publish-ledger"), "moonpub publish-status");
+        assert_eq!(next_of("douyin-package"), "moonpub help douyin-package");
+        assert_eq!(next_of("channels-package"), "moonpub help channels-package");
+        assert_eq!(
+            next_of("channels-image-post"),
+            "moonpub help channels-image-post"
+        );
+        assert_eq!(next_of("kuaishou-package"), "moonpub help kuaishou-package");
         assert_eq!(next_of("brand-new"), "moonpub help <command>");
+    }
+
+    /// 非微信浏览器失败不许再共享 `automation_failed` 的微信体检套装。
+    /// 每个命令的 `next_step` 必须落在自己那条命令上，不再出现 `wechat-health`。
+    #[test]
+    fn platform_automation_failure_never_borrows_the_wechat_playbook() {
+        let platform = ErrorCode::PlatformAutomationFailed;
+        let wechat = ErrorCode::AutomationFailed;
+        assert_eq!(platform.as_str(), "platform_automation_failed");
+        assert_ne!(platform.summary(), wechat.summary());
+        assert_ne!(platform.first_check(), wechat.first_check());
+        assert_ne!(platform.example_next_step(), wechat.example_next_step());
+        // summary 必须说清是「非微信」，first_check 必须把「别跑 wechat-health」说破。
+        assert!(
+            platform.summary().contains("non-WeChat"),
+            "{}",
+            platform.summary()
+        );
+        let check = platform.first_check();
+        assert!(check.contains("wechat-health"), "{check}");
+        assert!(check.contains("这不是微信通道"), "{check}");
+
+        // 同一个码，下一步按命令给；未知命令退回 help，不编造命令。
+        let next_of = |command: Option<&str>| {
+            let error: anyhow::Error = AppError::PlatformAutomationFailed {
+                message: "boom".into(),
+            }
+            .into();
+            classify(&error, command).1
+        };
+        assert_eq!(
+            next_of(Some("xhs-publish")),
+            "moonpub xhs-publish <package> --all"
+        );
+        assert_eq!(
+            next_of(Some("xhs-skill-upload")),
+            "moonpub xhs-skill-upload <skill-dir>"
+        );
+        assert_eq!(next_of(Some("publish-all")), "moonpub publish-status");
+        assert_eq!(next_of(Some("bili")), "moonpub bili login");
+        assert_eq!(next_of(Some("youtube")), "moonpub youtube status");
+        assert_eq!(next_of(Some("xhs-keywords")), "moonpub help xhs-keywords");
+        assert_eq!(next_of(None), "moonpub help");
+        for command in [
+            Some("xhs-publish"),
+            Some("xhs-skill-upload"),
+            Some("publish-all"),
+            Some("bili"),
+            Some("youtube"),
+            None,
+        ] {
+            assert!(
+                !next_of(command).contains("wechat-health"),
+                "{command:?} still points at the WeChat health check"
+            );
+        }
+
+        let lesson = platform
+            .lesson()
+            .expect("platform_automation_failed must point at its recorded post-mortem");
+        assert_eq!(
+            lesson.heading,
+            "非微信平台的浏览器失败顶着 `automation_failed`：小红书/抖音失败也让人去跑 `moonpub wechat-health`"
+        );
+        assert_eq!(lesson.doc, "docs/ENGINEERING_LESSONS_ZH.md");
     }
 
     /// 三个 AI 码的文案是对外契约的一部分：`moonpub help errors` 和 `error/v1` 都直接

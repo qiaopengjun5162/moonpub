@@ -325,6 +325,11 @@
 
 ## 十一、用户分享的参考链接
 
+### B 站视频
+
+- 张汉东《Rust 与黑灯软件工厂》: <https://www.bilibili.com/video/BV1tSk6zJE2t>
+  - 吸收记录: `docs/BLACK_FACTORY_REFERENCE_ZH.md`
+
 ### Twitter/X 参考推文
 
 - wsl8297 教程: <https://x.com/wsl8297/status/2063516310798250395>

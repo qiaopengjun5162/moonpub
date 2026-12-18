@@ -30,8 +30,8 @@ use crate::receipt::{Execution, PublishReceipt, Skipped};
 use crate::status::{add_status, status_report};
 use crate::youtube::{YoutubeCommand, parse_youtube_command, run_youtube_capture};
 
-fn automation_failed(message: String) -> AppError {
-    AppError::AutomationFailed { message }
+fn platform_automation_failed(message: String) -> AppError {
+    AppError::PlatformAutomationFailed { message }
 }
 
 fn push_failed(message: String) -> AppError {
@@ -599,7 +599,7 @@ fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
         ctx.args.douyin_confirm_publish,
         false,
     )
-    .map_err(automation_failed)?;
+    .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
@@ -616,7 +616,7 @@ fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
         false,
         crate::kuaishou_publish::KuaishouSettings::default(),
     )
-    .map_err(automation_failed)?;
+    .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
@@ -760,7 +760,7 @@ fn finish_publish_all(
     json: bool,
 ) -> Result<String, AppError> {
     if !outcome.failures.is_empty() {
-        return Err(AppError::AutomationFailed {
+        return Err(AppError::PlatformAutomationFailed {
             message: format!(
                 "publish-all 有 {} 个平台失败（成功项已写入台账）：\n  - {}",
                 outcome.failures.len(),
@@ -851,7 +851,7 @@ fn run_xhs_probe_output(
     opts: &crate::xhs::XhsPublishOptions,
     json: bool,
 ) -> Result<String, AppError> {
-    let report = crate::xhs::run_xhs_probe(opts).map_err(automation_failed)?;
+    let report = crate::xhs::run_xhs_probe(opts).map_err(platform_automation_failed)?;
     if json {
         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
             path: package.to_path_buf(),
@@ -968,7 +968,7 @@ pub(crate) fn run_douyin_publish_command(
     }
     let report =
         crate::douyin_publish::run_douyin_publish(package, *execute, *confirm_publish, *probe)
-            .map_err(automation_failed)?;
+            .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
     if let Some(slug) = &slug {
         record_publish_receipt(articles_dir, slug, &neutral)?;
@@ -1021,7 +1021,7 @@ pub(crate) fn run_kuaishou_publish_command(
         *probe,
         settings,
     )
-    .map_err(automation_failed)?;
+    .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
     if let Some(slug) = &slug {
         record_publish_receipt(articles_dir, slug, &neutral)?;
@@ -1064,8 +1064,7 @@ pub(crate) fn run_xhs_analyze_command(command: &Command, json: bool) -> Result<S
         headed: *headed,
         temporary_profile: *temporary_profile,
     };
-    let report = crate::xhs_analyze::run_xhs_analyze(&opts)
-        .map_err(|message| AppError::AutomationFailed { message })?;
+    let report = crate::xhs_analyze::run_xhs_analyze(&opts).map_err(platform_automation_failed)?;
     if json {
         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
             path: std::path::PathBuf::from(crate::xhs_analyze::NOTE_MANAGER_URL),
@@ -1093,8 +1092,8 @@ pub(crate) fn run_xhs_keywords_command(command: &Command, json: bool) -> Result<
         // --json 时不往 stdout 打进度，否则结构化输出会被污染。
         quiet: json,
     };
-    let report = crate::xhs_keywords::run_xhs_keywords(&opts)
-        .map_err(|message| AppError::AutomationFailed { message })?;
+    let report =
+        crate::xhs_keywords::run_xhs_keywords(&opts).map_err(platform_automation_failed)?;
     if json {
         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
             path: std::path::PathBuf::from(crate::xhs_keywords::EXPLORE_URL),
@@ -1462,8 +1461,8 @@ mod tests {
         args.douyin_package = Some(PathBuf::from("missing-douyin-package"));
         args.execute = true;
         let err = run_publish_all(dir.path(), None, &args, false).unwrap_err();
-        let AppError::AutomationFailed { message } = err else {
-            panic!("expected AutomationFailed, got {err:?}");
+        let AppError::PlatformAutomationFailed { message } = err else {
+            panic!("expected PlatformAutomationFailed, got {err:?}");
         };
         assert!(message.contains("publish-all 有 1 个平台失败"), "{message}");
         assert!(message.contains("抖音（douyin）"), "{message}");
