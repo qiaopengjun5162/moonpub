@@ -993,3 +993,12 @@ id = 83
 kind = "auto"
 title = "能力三视图一致：workspace 内嵌 capabilities 与 registry 同源同条数"
 why = "workspace 内嵌 capabilities 与 capabilities 命令都必须派生自 plugin::builtin_capabilities，否则同一通道会在一处出现、另一处消失（三套清单漂移）。本守卫跑两个命令，断言 id 集与条数一一对应；doctor_view 的概览三行也被收敛到同一模块。"
+
+[[invariant]]
+also = ["tests/publish_progress_contract.rs::progress_is_silent_by_default"]
+gate = "test"
+guard = "tests/publish_progress_contract.rs::progress_ndjson_emits_events_to_stderr"
+id = 84
+kind = "auto"
+title = "进度事件 opt-in：--progress ndjson 才发事件，默认输出不变"
+why = "发布实时进度必须显式 opt-in：不带 --progress 时用 NullSink 零输出，保证既有 publish-all 输出逐字不变（否则下游解析会被进度行污染）；带 --progress ndjson 时每步以 NDJSON 写 stderr，供看到卡在哪、每步耗时。本守卫在进程边界跑两个命令对照：开则 stderr 有 progress-event/v1 事件，关则一条都没有。"

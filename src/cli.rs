@@ -405,6 +405,8 @@ pub struct PublishAllArgs {
     pub execute: bool,
     /// 只输出计划（动作 + 规则码 + 原因），即使同时带 `--execute` 也不产生副作用。
     pub explain: bool,
+    /// 进度事件输出模式：`Some("ndjson")` 时把每步进度以 NDJSON 写到 stderr（默认不输出）。
+    pub progress: Option<String>,
     pub headed: bool,
     pub temporary_profile: bool,
     pub xhs_package: Option<PathBuf>,
@@ -440,6 +442,9 @@ pub struct Options {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// `publish-all` 的输入参数本就很多，`PublishAll(PublishAllArgs)` 让枚举偏大；拆它会牵动
+// 全部构造与匹配点，风险不抵收益，故在此容忍（不为一个字段把整条命令 Box 化）。
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Init {
         path: PathBuf,
@@ -2654,10 +2659,42 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--progress ndjson]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
+/// `publish-all` 的空参数骨架（先填 article，其余由解析器逐个赋值）。
+fn default_publish_all_args(article: PathBuf) -> PublishAllArgs {
+    PublishAllArgs {
+        article,
+        platforms: Vec::new(),
+        execute: false,
+        explain: false,
+        progress: None,
+        headed: false,
+        temporary_profile: false,
+        xhs_package: None,
+        channels_package: None,
+        douyin_package: None,
+        douyin_confirm_publish: false,
+        kuaishou_package: None,
+        kuaishou_confirm_publish: false,
+        bili_package: None,
+        bili_video: None,
+        bili_images: Vec::new(),
+        bili_text: None,
+        bili_title: None,
+        bili_desc: None,
+        bili_tag: None,
+        bili_tid: None,
+        bili_cover: None,
+        youtube_video: None,
+        youtube_title: None,
+        youtube_desc: None,
+        youtube_privacy: None,
+    }
+}
+
 fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
     let (article, tokens) = path_and_flags_with_values(
         rest,
@@ -2681,40 +2718,19 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
             "--youtube-title",
             "--youtube-desc",
             "--youtube-privacy",
+            "--progress",
         ],
     )?;
-    let mut args = PublishAllArgs {
-        article,
-        platforms: Vec::new(),
-        execute: false,
-        explain: false,
-        headed: false,
-        temporary_profile: false,
-        xhs_package: None,
-        channels_package: None,
-        douyin_package: None,
-        douyin_confirm_publish: false,
-        kuaishou_package: None,
-        kuaishou_confirm_publish: false,
-        bili_package: None,
-        bili_video: None,
-        bili_images: Vec::new(),
-        bili_text: None,
-        bili_title: None,
-        bili_desc: None,
-        bili_tag: None,
-        bili_tid: None,
-        bili_cover: None,
-        youtube_video: None,
-        youtube_title: None,
-        youtube_desc: None,
-        youtube_privacy: None,
-    };
+    let mut args = default_publish_all_args(article);
     let mut platforms_set = false;
     let mut bili_images = Vec::new();
     Tokens::from_tokens(&tokens)
         .flag("--execute", &mut args.execute)
         .flag("--explain", &mut args.explain)
+        .val("--progress", "--progress", |value| {
+            args.progress = Some(value);
+            Ok(())
+        })
         .flag("--headed", &mut args.headed)
         .flag("--temporary-profile", &mut args.temporary_profile)
         .flag("--douyin-confirm-publish", &mut args.douyin_confirm_publish)

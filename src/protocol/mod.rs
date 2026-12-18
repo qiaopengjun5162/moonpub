@@ -31,7 +31,9 @@ pub(crate) fn optional_json_string(value: Option<&str>) -> String {
 }
 
 pub(crate) mod capabilities;
+pub(crate) mod flow_ledger;
 pub(crate) mod next;
+pub(crate) mod progress;
 pub(crate) mod schema;
 
 mod doctor;
