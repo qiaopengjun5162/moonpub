@@ -265,8 +265,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   未校准 repost，探测到被选中就拒绝）。成功只认页面 toast（`发布成功` /
   `发布新版本成功`），回执只写 `submitted`，**不写「审核通过」或「已上架」**。
   打开浏览器之前的失败归本地构建失败（退出码 65，`--json` 代码
-  `build_failed`）；`--json` 返回 `xhs-skill-upload/v1` 报告。不接统一发布
-  台账：它上传的是 skill 包，不是文章。
+  `build_failed`）；进入浏览器会话后的失败报 `--json` 代码 `xhs_skill_upload_failed`
+  （退出码 1），不再借用微信通道形状的 `automation_failed`。恢复登录态时，
+  首次导航停在空白 / `about:` / `chrome://` / `/login` 满 1.5 秒会重放一次创作者页导航；
+  场景标签在 8 秒预算内轮询等待渲染；平台返回含「文件格式」的失败 toast 会追加提示，
+  检查 skill 包内是否有 `.template` 这类不支持的扩展名。`--json` 返回
+  `xhs-skill-upload/v1` 报告。不接统一发布台账：它上传的是 skill 包，不是文章。
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了

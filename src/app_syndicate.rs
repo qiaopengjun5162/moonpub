@@ -1160,7 +1160,7 @@ pub(crate) fn run_xhs_skill_upload_command(
 fn map_xhs_skill_upload_error(stage: crate::xhs_skill::SkillUploadError) -> AppError {
     match stage {
         crate::xhs_skill::SkillUploadError::Browser(message) => {
-            AppError::AutomationFailed { message }
+            AppError::XhsSkillUploadFailed { message }
         }
         crate::xhs_skill::SkillUploadError::Preflight(message) => AppError::BuildFailed {
             step: "xhs-skill-upload",

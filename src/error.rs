@@ -210,6 +210,14 @@ pub enum AppError {
     #[error("browser automation failed: {message}")]
     AutomationFailed { message: String },
 
+    /// 小红书 RedSkill 上传在浏览器阶段失败。
+    ///
+    /// 不复用 `AutomationFailed`：那一条的 `first_check` / `next_step` / `lesson`
+    /// 全是微信公众号通道形状（`moonpub wechat-health`），拿它报 RedSkill 上传
+    /// 失败会把用户送去查一个完全无关的东西（2026-12-18 多 skill 实发实测）。
+    #[error("xhs-skill-upload failed: {message}")]
+    XhsSkillUploadFailed { message: String },
+
     /// 本地构建环节失败：没碰浏览器，也没发任何请求。
     ///
     /// 这几处以前统一挂 `AutomationFailed`，于是「台账里的图找不到」、「--group 写了
