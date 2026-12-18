@@ -977,3 +977,28 @@ id = 81
 kind = "auto"
 title = "门禁登记表声称的 flag 必须是 recipe 真跑的那条，tool 条目不许挂在写模式上"
 why = "2026-12-18 的现场：`gates.toml` 里 `fmt` 与 `taplo-fmt` 两条都标 `coverage = \"tool\"`（含义是「工具本身对坏输入天然红」），why 写的是 `--check` 语义，可 `Justfile` 里那两条 recipe 跑的是 `cargo fmt` 与 `taplo fmt --option reorder_keys=true`——写模式。格式化器把文件改对之后退 0，所以这两道门禁在任何一棵树上都不可能失败，登记表描述的、本地链跑的、CI 跑的三者互不相等（`.pre-commit-config.yaml` 的 taplo 钩子倒是真跑 `--check`，但 pre-commit 不是门禁链）。实测证据（taplo 0.10.0，树 = `origin/main` `3254526`）：一份键序颠倒的文件上 `taplo fmt` 退 0 并静默把内容改成正确顺序，同一条漂移交给 `taplo fmt --option reorder_keys=true --check` 退 1；全仓 12 个在册 TOML 在 `--check` 下本来就 rc=0，所以这道门禁可以生而绿，不是被迫放宽。修法是把「修」与「卡」拆成两条 recipe：`fmt` / `taplo-fmt` 保留写模式但不进链，新增 `fmt-check`（`cargo fmt --all -- --check`）与 `taplo-check` 进 `fast` 与 `check`，登记表条目随之改名并把 why 写成实跑的那条。一致性由 `check-gates` 机械锁定，判据是三个纯函数：`claimed_flags` 取 why 里位于串首/空白/反引号之后的 flag run（裸 `--` 是选项分隔符、没有名字可核；`ret=-1` 这种贴在值后的连字符与 `check-gates.sh` 这种带连字符的文件名不算声称，否则一句没提参数的事实描述就能把门禁拉红），`recipe_body` 只收 recipe header 下缩进的非注释命令行（注释行不许替 recipe 担保它真跑了那个 flag，与 `mentions_selftest` 同一套理由），`flag_claim_problems` 要求声称集合是命令行 flag 集合的子集，recipe 体为空时只报一条而不是每个 flag 一条。反向边界由 `a_tool_gate_without_flag_claims_tolerates_a_write_mode_body` 钉住：判据不是「recipe 里没有 `--check` 就红」那种恒红，why 不声称 flag 的 tool 条目照样容忍写模式。可证伪性：4 条场景进 `--selftest` 矩阵（16 → 20 场景，含退回写模式红 / flag 只在注释行红 / recipe 体清空红 / 不声称 flag 时不误伤绿），外加 5 条纯函数与整链单测；把改动退回原状（Justfile 写模式 + 登记表旧名）在同一棵树上跑出 3 条问题（`fmt` 缺 `--all`、`fmt` 缺 `--check`、`taplo-fmt` 缺 `--check`），改完真实仓库回到 rc=0 并报「12 道门禁与 check 链一致」。**边界**：① 它只证明「why 声称的 flag 出现在该 recipe 的命令行里」，不证明该 flag 语义正确，也不证明那条 recipe 真的被执行过——执行是 `just check` 与 CI 的事；② 作用域只有 `coverage = \"tool\"` 的条目，`selftest` / `runner` 条目的 why 里提到 flag 不在对账范围；③ CI 的 `test` job 至今没有 TOML 格式步骤（实测该 job 的 21 个步骤名里只有 `Check formatting` 那条是 `cargo fmt --all -- --check`），所以 `taplo-check` 目前只由本地链与 pre-commit 覆盖，把它接进 CI（钉版本的 `scripts/taplo.sh` + 预编译资产）是下一笔，不得把本条读成「CI 已经挡住 TOML 漂移」；④ `docs/wiki/**` 是 `moonpub wiki import` 的生成快照，front matter 里的 `source_hashes` 早已与当前树不符且自 #369 起未再更新，本轮不改它，真源是 `AGENTS.md` 指向的 `ARCHITECTURE_BOUNDARIES_ZH.md`。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/next_step_contract.rs::status_and_workspace_share_the_same_next_step"
+id = 82
+kind = "auto"
+title = "next_step 单一源：status 与 workspace 派生同一个下一步"
+why = "两处若各推一份，方向总漂移（一处说 render、一处说 check）。本守卫在同一工作区快照上跑 status 与 workspace 两个命令，断言 next_command / next_step 逐字相同；两者都经 protocol::next::compute → status::next_action，唯一实现源。边界：只覆盖工作区阶梯两面；doctor 的 next 是配置缺失逻辑、error 的 next 是错误码语义，语义不同不并入。"
+
+[[invariant]]
+gate = "test"
+guard = "tests/capabilities_consistency_contract.rs::workspace_capabilities_mirror_the_capability_registry"
+id = 83
+kind = "auto"
+title = "能力三视图一致：workspace 内嵌 capabilities 与 registry 同源同条数"
+why = "workspace 内嵌 capabilities 与 capabilities 命令都必须派生自 plugin::builtin_capabilities，否则同一通道会在一处出现、另一处消失（三套清单漂移）。本守卫跑两个命令，断言 id 集与条数一一对应；doctor_view 的概览三行也被收敛到同一模块。"
+
+[[invariant]]
+also = ["tests/publish_progress_contract.rs::progress_is_silent_by_default"]
+gate = "test"
+guard = "tests/publish_progress_contract.rs::progress_ndjson_emits_events_to_stderr"
+id = 84
+kind = "auto"
+title = "进度事件 opt-in：--progress ndjson 才发事件，默认输出不变"
+why = "发布实时进度必须显式 opt-in：不带 --progress 时用 NullSink 零输出，保证既有 publish-all 输出逐字不变（否则下游解析会被进度行污染）；带 --progress ndjson 时每步以 NDJSON 写 stderr，供看到卡在哪、每步耗时。本守卫在进程边界跑两个命令对照：开则 stderr 有 progress-event/v1 事件，关则一条都没有。"

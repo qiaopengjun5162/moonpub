@@ -1,3 +1,4 @@
+use super::schema::{SchemaId, version};
 use super::serialize_json;
 use crate::cdp::{WechatHealthReport, WechatHealthStatus};
 use serde::Serialize;
@@ -72,7 +73,7 @@ pub(crate) fn doctor_text(report: &DoctorReport) -> String {
 pub(crate) fn doctor_json(report: &DoctorReport) -> String {
     serialize_json(&DoctorJsonPayload {
         command: "doctor",
-        schema_version: "doctor/v1",
+        schema_version: version(SchemaId::Doctor),
         moonpub_version: report.moonpub_version,
         articles_root: report.articles_root.display().to_string(),
         config_status: report.config_status,
@@ -112,7 +113,7 @@ pub(crate) fn wechat_health_json(report: &WechatHealthReport) -> String {
     };
     serialize_json(&WechatHealthJsonPayload {
         command: "wechat-health",
-        schema_version: "wechat-health/v1",
+        schema_version: version(SchemaId::WechatHealth),
         status,
         profile_mode: report.profile_mode,
         session_file: report

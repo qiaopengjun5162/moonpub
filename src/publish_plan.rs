@@ -271,6 +271,7 @@ mod tests {
             platforms: Vec::new(),
             execute: false,
             explain: false,
+            progress: None,
             headed: false,
             temporary_profile: false,
             xhs_package: None,

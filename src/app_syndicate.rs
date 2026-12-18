@@ -24,6 +24,10 @@ use crate::bundle::{ArticleStage, move_article_bundle};
 use crate::cli::{Command, PublishAllArgs};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::protocol::flow_ledger::{self, FlowLedgerEntry, FlowState};
+use crate::protocol::progress::{
+    FlowKind, NdjsonSink, NullSink, ProgressCount, ProgressEvent, ProgressSink, StepPhase,
+};
 use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus};
 use crate::publish_plan::{self, PlanAction, PlanEntry, PublishPlan};
 use crate::receipt::{Execution, PublishReceipt, Skipped};
@@ -400,6 +404,9 @@ pub(crate) fn run_publish_all(
     if args.explain {
         return render_publish_plan(args, &plan, ignore_ledger, &ledger_path, json);
     }
+    // 可选 NDJSON 进度事件：默认 NullSink（零输出），既有的计划/执行输出逐字不变。
+    let mut sink = publish_progress_sink(args)?;
+    let total = plan.entries.len();
     let ctx = PublishAllCtx {
         articles_dir,
         config_path,
@@ -407,27 +414,156 @@ pub(crate) fn run_publish_all(
         args,
     };
     let mut outcome = PublishAllOutcome::default();
-    for entry in &plan.entries {
-        match entry.action {
-            PlanAction::Skip => outcome.receipts.push(skipped_receipt(
+    for (index, entry) in plan.entries.iter().enumerate() {
+        let progress = ProgressCount { done: index, total };
+        handle_plan_entry(
+            articles_dir,
+            &ctx,
+            entry,
+            progress,
+            sink.as_mut(),
+            &mut outcome,
+        );
+    }
+    finish_publish_all(articles_dir, args, &slug, &selected, outcome, json)
+}
+
+/// 处理计划里的一个平台条目：发对应进度事件、必要时执行并写流程台账。
+fn handle_plan_entry(
+    articles_dir: &Path,
+    ctx: &PublishAllCtx<'_>,
+    entry: &PlanEntry,
+    progress: ProgressCount,
+    sink: &mut dyn ProgressSink,
+    outcome: &mut PublishAllOutcome,
+) {
+    let step = entry.platform.id();
+    let slug = ctx.slug;
+    match entry.action {
+        PlanAction::Skip => {
+            sink.emit(
+                &ProgressEvent::new(FlowKind::Publish, slug, step, StepPhase::Skipped, progress)
+                    .rule(entry.rule)
+                    .detail(entry.reason.clone()),
+            );
+            outcome.receipts.push(skipped_receipt(
                 entry.platform,
                 entry.rule,
                 entry.reason.clone(),
-            )),
-            PlanAction::Execute if !args.execute => {
-                outcome.receipts.push(dry_run_receipt(entry.platform))
+            ));
+        }
+        PlanAction::Execute if !ctx.args.execute => {
+            sink.emit(
+                &ProgressEvent::new(FlowKind::Publish, slug, step, StepPhase::Skipped, progress)
+                    .rule("dry_run"),
+            );
+            outcome.receipts.push(dry_run_receipt(entry.platform));
+        }
+        PlanAction::Execute => {
+            let started = std::time::Instant::now();
+            sink.emit(&ProgressEvent::new(
+                FlowKind::Publish,
+                slug,
+                step,
+                StepPhase::Start,
+                progress,
+            ));
+            let result = execute_platform(ctx, entry.platform);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match result {
+                Ok(mut receipts) => {
+                    let detail = receipts
+                        .iter()
+                        .map(|receipt| receipt.detail.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    sink.emit(
+                        &ProgressEvent::new(
+                            FlowKind::Publish,
+                            slug,
+                            step,
+                            StepPhase::Done,
+                            progress,
+                        )
+                        .elapsed(elapsed_ms)
+                        .detail(detail),
+                    );
+                    record_flow_entries(articles_dir, slug, entry.platform, &receipts);
+                    outcome.receipts.append(&mut receipts);
+                }
+                Err(err) => {
+                    sink.emit(
+                        &ProgressEvent::new(
+                            FlowKind::Publish,
+                            slug,
+                            step,
+                            StepPhase::Failed,
+                            progress,
+                        )
+                        .elapsed(elapsed_ms)
+                        .detail(err.to_string()),
+                    );
+                    record_flow_failure(articles_dir, slug, entry.platform, &err);
+                    outcome.failures.push(format!(
+                        "{}（{}）：{err}",
+                        entry.platform.label(),
+                        entry.platform.id()
+                    ));
+                }
             }
-            PlanAction::Execute => match execute_platform(&ctx, entry.platform) {
-                Ok(mut receipts) => outcome.receipts.append(&mut receipts),
-                Err(err) => outcome.failures.push(format!(
-                    "{}（{}）：{err}",
-                    entry.platform.label(),
-                    entry.platform.id()
-                )),
-            },
         }
     }
-    finish_publish_all(articles_dir, args, &slug, &selected, outcome, json)
+}
+
+fn publish_progress_sink(args: &PublishAllArgs) -> Result<Box<dyn ProgressSink>, AppError> {
+    match args.progress.as_deref() {
+        None => Ok(Box::new(NullSink::default())),
+        Some("ndjson") => Ok(Box::new(NdjsonSink::new(std::io::stderr()))),
+        Some(other) => Err(AppError::UnknownOption(format!(
+            "--progress {other}（仅支持 ndjson）"
+        ))),
+    }
+}
+
+fn flow_state_of(execution: Execution) -> FlowState {
+    match execution {
+        Execution::Published => FlowState::Published,
+        Execution::PackageReady => FlowState::PackageReady,
+        Execution::Previewed => FlowState::Previewed,
+    }
+}
+
+fn record_flow_entries(dir: &Path, slug: &str, platform: Platform, receipts: &[PublishReceipt]) {
+    let path = flow_ledger::path(dir);
+    let at = publish_ledger::unix_now();
+    for receipt in receipts {
+        let mut entry = FlowLedgerEntry::new(
+            slug,
+            FlowKind::Publish,
+            platform.id(),
+            platform.id(),
+            flow_state_of(receipt.execution),
+            at,
+        );
+        entry.detail = receipt.detail.clone();
+        entry.next_step = platform.next_step().to_owned();
+        let _ = flow_ledger::append(&path, &entry);
+    }
+}
+
+fn record_flow_failure(dir: &Path, slug: &str, platform: Platform, err: &AppError) {
+    let path = flow_ledger::path(dir);
+    let at = publish_ledger::unix_now();
+    let mut entry = FlowLedgerEntry::new(
+        slug,
+        FlowKind::Publish,
+        platform.id(),
+        platform.id(),
+        FlowState::Failed,
+        at,
+    );
+    entry.detail = err.to_string();
+    let _ = flow_ledger::append(&path, &entry);
 }
 
 struct PublishAllCtx<'a> {
@@ -1257,6 +1393,7 @@ mod tests {
             platforms: Vec::new(),
             execute: false,
             explain: false,
+            progress: None,
             headed: false,
             temporary_profile: false,
             xhs_package: None,
