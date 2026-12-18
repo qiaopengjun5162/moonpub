@@ -362,11 +362,11 @@ exclude_re = [
   #
   # 逐条日志复核过（入口是 `mutants.out/outcomes.json` 的 `log_path`，不是按行列自己拼文件名——
   # 同一行列有多个变异体，第二个起带 `_001` 后缀，拼出来的名字指向别人的日志）：10 份日志
-  # **都有 `Compiling moonpub`**，所以结论成立；其中 `647:15`（重钉前是 `646:15`）的 `-=` 那份还带
+  # **都有 `Compiling moonpub`**，所以结论成立；其中 `654:15`（重钉前是 `647:15` → `646:15`）的 `-=` 那份还带
   # 16 个 FAILED，说明判据其实抓住了它，只是同一次运行里另有测试陷入死循环，整条才被记成 Timeout。
   #
-  # **绝不按函数名放宽**：同一族的 `659:20: replace += with -=`（下标退到 0 后 `bytes[0]` 是
-  # `<`、不是字母数字，循环正常退出）与 `667:19: replace += with -=` 是**被测试抓住的**，
+  # **绝不按函数名放宽**：同一族的 `666:20: replace += with -=`（下标退到 0 后 `bytes[0]` 是
+  # `<`、不是字母数字，循环正常退出）与 `674:19: replace += with -=` 是**被测试抓住的**，
   # 放宽匹配会把这两个真缺口一起盖掉。所以这里只钉坐标 + 具体替换值。
   #
   # 第五次漂移就在本文件进 main 之后：#427 squash 落地时 main 的 `next_reasoning_tag` 已从 641 行
@@ -378,11 +378,15 @@ exclude_re = [
   #   重钉前实测只有 **4**（160 → 156），即下面 5 条坐标全灭；重钉后 160 → 148。
   #   只看 `next_reasoning` 这一族则是 45 → 35，差值 10。
   # 别拿那个 45 当基数去反推：它随代码变，而差值只依赖这份排除表，更直接。
-  'ai\.rs:647:15: replace \+= with (-|\*)= in next_reasoning_tag',
-  'ai\.rs:659:20: replace \+= with \*= in next_reasoning_tag',
-  'ai\.rs:662:15: replace \+= with (-|\*)= in next_reasoning_tag',
-  'ai\.rs:667:19: replace \+= with \*= in next_reasoning_tag',
-  'ai\.rs:672:11: replace \+= with (-|\*)= in next_reasoning_tag',
+  #
+  # 第六次漂移（2026-12-18，#504 改写 `ARTICLE_SYSTEM_PROMPT` / `POLISH_SYSTEM_PROMPT` 标题段后
+  # `ai.rs` 前部净增 7 行）：坐标整体 +7（647→654、659→666、662→669、667→674、672→679），
+  # 复核口径不变，改后差值仍须是 12。
+  'ai\.rs:654:15: replace \+= with (-|\*)= in next_reasoning_tag',
+  'ai\.rs:666:20: replace \+= with \*= in next_reasoning_tag',
+  'ai\.rs:669:15: replace \+= with (-|\*)= in next_reasoning_tag',
+  'ai\.rs:674:19: replace \+= with \*= in next_reasoning_tag',
+  'ai\.rs:679:11: replace \+= with (-|\*)= in next_reasoning_tag',
   # 只排实测挂死的那两个替换值。同一位置还有 `with Some((0, 1))` 与 `with Some((1, 1))`：
   # 调用方 `strip_reasoning_tags` 只取元组第二位做 `pos = close_end`，close_end 为 1 时**仍在
   # 前进**，于是循环会结束、输出一份错位的正文——那是能断言、也该断言的形状，不能跟着排。
