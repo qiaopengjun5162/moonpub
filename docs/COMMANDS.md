@@ -815,6 +815,12 @@ twitter-publish behavior notes:
   `dom.json`, `body.txt` and `summary.txt` under `MOONPUB_TWITTER_PROBE_DIR`
   (default `/tmp/moonpub-twitter-probe`), fills nothing, injects nothing and
   clicks nothing. `--probe` and `--execute` cannot be combined.
+- **X's 2026-12 composer is a different DOM.** The compose dialog uses a plain
+  `textarea[aria-label^="What"]` and a `Post` button with no `data-testid`; the
+  media preview uses `blob:` URLs and the character counter is itself a
+  `role="progressbar"`. Both old and new selectors are pinned, and the character
+  counter is excluded from upload progress. `MOONPUB_TWITTER_HOLD_SECS` also
+  holds a `--probe` browser open for CDP inspection.
 - **Published requires server evidence.** The receipt records `Published` only
   when the `CreateTweet` GraphQL response carried a tweet id, the button was
   really clicked and the text/media readback matched; it then links
@@ -822,6 +828,11 @@ twitter-publish behavior notes:
   response omitted the handle). Every other outcome is `PackageReady` with the
   last note explaining why, and the browser window is held open until Enter (or
   `MOONPUB_TWITTER_HOLD_SECS` after stdin EOF) so an in-flight upload is not
+- **If the response is missed, stay unconfirmed.** On 2026-12-19 the button
+  click cleared the composer but the `CreateTweet` response was not captured by
+  CDP; the receipt stayed `PackageReady` and refused to claim success. Check
+  your profile on `x.com` before retrying, and if the post is there record it
+  with `mark-published --platform twitter --url <link>` instead of posting twice.
   aborted.
 - **Waiting knobs.** `MOONPUB_TWITTER_WAIT_SECS` (default 180) bounds waiting
   for the composer/login and for the post response;

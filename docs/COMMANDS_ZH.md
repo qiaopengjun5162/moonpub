@@ -651,6 +651,14 @@ twitter-publish 行为说明：
 - **`--probe` 只读**：把 `probe.png`、`candidates.json`、`dom.json`、`body.txt`、
   `summary.txt` 落到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`），不填、
   不注入、不点击；`--probe` 与 `--execute` 不能同时用。
+- **X 2026-12 的发帖框换了 DOM**：弹窗里是普通 `textarea[aria-label^="What"]`、提交按钮没有
+  `data-testid`、媒体预览用 `blob:` URL，而「249 of 280 characters」自己就是个
+  `role="progressbar"`（不能当上传进度）。新旧选择器都钉住，字数环被排除；`MOONPUB_TWITTER_HOLD_SECS`
+  也能让 `--probe` 留场供 CDP 核对。
+- **截不到响应时按未确认处理（2026-12-19 实测）**：真机曾出现「按钮已点、composer 已清空、但
+  `CreateTweet` 响应没被 CDP 捕获」的情况；此时回执停在 `PackageReady` 并提示「勿盲目重跑」。
+  请到 `x.com` 主页核对号上有没有这条；确已发出就用 `mark-published --platform twitter --url <链接>`
+  入账，不要重跑发帖。
 - **Published 只认服务端证据**：只有真点了发帖按钮、截到 `CreateTweet` GraphQL 响应里的推文
   id、且文字/媒体回读一致才记 `Published`，链接为
   `https://x.com/<screen_name>/status/<id>`（响应缺账号名时退到 `/i/status/<id>`）。
