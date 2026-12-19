@@ -95,6 +95,9 @@ const SUBMIT_SELECTORS: &[&str] = &[
     "[data-testid=\"tweetButtonInline\"]",
 ];
 
+/// 2026-12 新版发帖弹窗（xds-modal）里按钮没有 data-testid，只按可见文案 Post / 发布 / 发帖 认。
+const POST_BUTTON_LABELS: &[&str] = &["Post", "发布", "发帖"];
+
 /// 被跳过的机器可读原因。
 const SKIP_DRY_RUN: &str = "dry_run";
 
@@ -603,6 +606,11 @@ async fn run_session(
         if opts.probe {
             let dir = probe_dir();
             let summary = dump_debug(&page, timeout, &dir).await;
+            // 真机校准时留场：MOONPUB_TWITTER_HOLD_SECS=60 可在浏览器还开着时用 CDP 看页面。
+            if let Some(secs) = hold_secs() {
+                eprintln!("ℹ 探针留场 {secs} 秒（MOONPUB_TWITTER_HOLD_SECS），供 CDP 核对");
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+            }
             return Ok(SessionOutcome::Probed { dir, summary });
         }
         let bodies = spawn_create_tweet_collector(&page);
@@ -655,7 +663,8 @@ fn parse_page_state(raw: &str) -> Option<PageState> {
 fn page_state_js() -> &'static str {
     r#"(() => {
   const visible = (el) => !!el && el.getClientRects().length > 0;
-  const editor = document.querySelector('textarea[aria-label^="What"]') || document.querySelector('[data-testid="tweetTextarea_0"]');
+  const scope = document.querySelector('[role="dialog"]') || document;
+  const editor = scope.querySelector('textarea[aria-label^="What"]') || scope.querySelector('[data-testid="tweetTextarea_0"]');
   const loginBox = document.querySelector('input[autocomplete="username"], input[name="username_or_email"], input[name="text"], input[type="password"], [data-testid="loginButton"], [data-testid="LoginForm_Login_Button"]');
   return JSON.stringify({ url: location.href, editor: visible(editor), login: visible(loginBox) });
 })()"#
@@ -803,7 +812,8 @@ fn check_text(readback: Option<&str>, want: &str) -> FieldState {
 fn focus_and_select_js(selector: &str) -> String {
     format!(
         r#"(() => {{
-  const el = document.querySelector({sel});
+  const scope = document.querySelector('[role="dialog"]') || document;
+  const el = scope.querySelector({sel});
   if (!el) return 'absent';
   el.focus();
   const editable = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
@@ -829,7 +839,8 @@ fn focus_and_select_js(selector: &str) -> String {
 fn read_text_js(selector: &str) -> String {
     format!(
         r#"(() => {{
-  const el = document.querySelector({sel});
+  const scope = document.querySelector('[role="dialog"]') || document;
+  const el = scope.querySelector({sel});
   if (!el) return null;
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value || '');
   return String(el.innerText || el.textContent || '');
@@ -841,7 +852,8 @@ fn read_text_js(selector: &str) -> String {
 fn fallback_insert_js(selector: &str, value: &str) -> String {
     format!(
         r#"(() => {{
-  const el = document.querySelector({sel});
+  const scope = document.querySelector('[role="dialog"]') || document;
+  const el = scope.querySelector({sel});
   if (!el) return '';
   const want = {payload};
   el.focus();
@@ -913,7 +925,8 @@ fn parse_file_inputs(raw: &str) -> Vec<FileInput> {
 fn file_inputs_js() -> &'static str {
     r#"(() => {
   const out = [];
-  Array.from(document.querySelectorAll('input[type="file"]')).forEach((el, index) => out.push({
+  const scope = document.querySelector('[role="dialog"]') || document;
+  Array.from(scope.querySelectorAll('input[type="file"]')).forEach((el, index) => out.push({
     index: index,
     testid: el.getAttribute('data-testid') || '',
     accept: el.getAttribute('accept') || '',
@@ -953,7 +966,8 @@ fn pick_file_input(inputs: &[FileInput], kind: Option<MediaKind>) -> Option<usiz
 fn mark_file_input_js(index: usize) -> String {
     format!(
         r#"(() => {{
-  const list = Array.from(document.querySelectorAll('input[type="file"]'));
+  const scope = document.querySelector('[role="dialog"]') || document;
+  const list = Array.from(scope.querySelectorAll('input[type="file"]'));
   const el = list[{index}];
   if (!el) return '';
   el.setAttribute('data-moonpub-chosen', '1');
@@ -1023,13 +1037,29 @@ async fn set_files(page: &Page, files: &[PathBuf]) -> Result<(), String> {
 fn media_state_js() -> &'static str {
     r#"(() => {
   const visible = (el) => !!el && el.getClientRects().length > 0;
+  const scope = document.querySelector('[role="dialog"]') || document;
   const attachments = document.querySelector('[data-testid="attachments"]');
-  const images = attachments ? attachments.querySelectorAll('img').length : 0;
-  const videos = attachments ? attachments.querySelectorAll('video').length : 0;
-  const progress = document.querySelectorAll('[role="progressbar"]').length;
-  const button = document.querySelector('[data-testid="tweetButton"]') || document.querySelector('[data-testid="tweetButtonInline"]');
-  const disabled = !button || button.disabled === true || button.getAttribute('aria-disabled') === 'true' || !visible(button);
-  const toast = Array.from(document.querySelectorAll('[data-testid="toast"], [role="alert"]')).map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
+  let images = attachments ? attachments.querySelectorAll('img').length : 0;
+  let videos = attachments ? attachments.querySelectorAll('video').length : 0;
+  // 新版 xds-modal 没有 attachments 容器：媒体预览用 blob: URL，头像等站点图不是 blob:。
+  for (const el of scope.querySelectorAll('img, video')) {
+    if ((el.getAttribute('src') || '').startsWith('blob:')) {
+      if (el.tagName === 'IMG') images += 1; else videos += 1;
+    }
+  }
+  // X 新版把「249 of 280 characters」也做成 progressbar：它不是上传进度，必须排除。
+  const progress = Array.from(document.querySelectorAll('[role="progressbar"]')).filter((el) => !/character/i.test(el.getAttribute('aria-label') || '')).length;
+  const labels = ['Post', '发布', '发帖'];
+  let button = null;
+  const dialog = document.querySelector('[role="dialog"]');
+  if (dialog) {
+    for (const el of dialog.querySelectorAll('button, [role="button"]')) {
+      if (labels.includes((el.innerText || '').trim())) { button = el; break; }
+    }
+  }
+  if (!button) button = document.querySelector('[data-testid="tweetButton"]') || document.querySelector('[data-testid="tweetButtonInline"]');
+  const disabled = !button || button.disabled === true || button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true' || !visible(button);
+  const toast = Array.from(document.querySelectorAll('[data-testid="toast"], [role="alert"], [data-slot*="toast"]')).map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
   return JSON.stringify({ images: images, videos: videos, progress: progress, buttonEnabled: !disabled, toast: toast });
 })()"#
 }
@@ -1292,11 +1322,13 @@ async fn upload_in_page(
     }
 
     if !plan.media.is_empty() {
+        eprintln!("▶ 注入媒体（{} 件）…", plan.media.len());
         if let Err(reason) = inject_media(page, plan, timeout).await {
             staged.problems.push("media");
             staged.notes.push(format!("媒体注入失败：{reason}；未发布"));
             return staged;
         }
+        eprintln!("▶ 等媒体上传/转码完成…");
         match wait_for_media(page, plan, timeout).await {
             Ok(()) => staged.verified.push("media"),
             Err(reason) => {
@@ -1307,6 +1339,7 @@ async fn upload_in_page(
         }
     }
 
+    eprintln!("▶ 等发帖按钮可用…");
     if !wait_for_button(page, timeout).await {
         staged.problems.push("button");
         staged
@@ -1316,7 +1349,8 @@ async fn upload_in_page(
     }
 
     let before = bodies.lock().map(|guard| guard.len()).unwrap_or(0);
-    if !click_first_visible(page, SUBMIT_SELECTORS, timeout).await {
+    eprintln!("▶ 点击发帖按钮…");
+    if !click_post_button(page, timeout).await {
         staged
             .notes
             .push("没找到可点击的发帖按钮：未发布".to_owned());
@@ -1324,6 +1358,7 @@ async fn upload_in_page(
     }
     staged.publish_clicked = true;
 
+    eprintln!("▶ 等 CreateTweet 响应…");
     match wait_for_post_result(page, timeout, bodies, before, &mut staged).await {
         PostOutcome::Posted | PostOutcome::Rejected => {}
         PostOutcome::Timeout => staged.notes.push(
@@ -1374,32 +1409,55 @@ async fn wait_for_post_result(
     }
 }
 
-/// 结构优先的 trusted 点击：取第一个可见且未禁用的命中，按视口坐标点（CDP 鼠标事件）。
-async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration) -> bool {
+/// 新版弹窗的 Post 按钮：没有 data-testid，按可见文案在 dialog 内找；旧版选择器兜底。
+async fn click_post_button(page: &Page, timeout: Duration) -> bool {
     let script = format!(
         r#"(() => {{
-  const sels = {selectors};
-  const disabled = (el) => el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+  const labels = {labels};
+  const sels = {sels};
+  const ok = (el) => !!el && el.getClientRects().length > 0 && !(el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true');
+  const point = (el) => {{
+    try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return '';
+    return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
+  }};
+  // 不能退到 document 搜「Post」：首页左侧导航也有一个 Post 按钮，点它会打开新发帖框而不是发出去。
+  const dialog = document.querySelector('[role="dialog"]');
+  if (dialog) {{
+    for (const el of dialog.querySelectorAll('button, [role="button"]')) {{
+      if (!labels.includes((el.innerText || '').trim())) continue;
+      if (!ok(el)) continue;
+      const p = point(el); if (p) return p;
+    }}
+  }}
   for (const sel of sels) {{
     for (const el of document.querySelectorAll(sel)) {{
-      if (el.getClientRects().length === 0) continue;
-      if (disabled(el)) continue;
-      try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
+      if (!ok(el)) continue;
+      const p = point(el); if (p) return p;
     }}
   }}
   return '';
 }})()"#,
-        selectors = Value::Array(
-            selectors
+        labels = Value::Array(
+            POST_BUTTON_LABELS
+                .iter()
+                .map(|label| Value::String((*label).to_owned()))
+                .collect()
+        ),
+        sels = Value::Array(
+            SUBMIT_SELECTORS
                 .iter()
                 .map(|selector| Value::String((*selector).to_owned()))
                 .collect()
         )
     );
-    let Some(value) = evaluate(page, &script, timeout).await else {
+    click_at_point(page, &script, timeout).await
+}
+
+/// JS 返回 `{"x":..,"y":..}` 字符串时，用 CDP 可信鼠标事件点它。
+async fn click_at_point(page: &Page, script: &str, timeout: Duration) -> bool {
+    let Some(value) = evaluate(page, script, timeout).await else {
         return false;
     };
     let Some(point) = value
@@ -1623,6 +1681,17 @@ mod tests {
         );
         assert_ne!(PROFILE_DIR_NAME, "chrome-profile");
         assert_ne!(PROFILE_DIR_NAME, "youtube-chrome-profile");
+    }
+
+    #[test]
+    fn new_xds_composer_selectors_are_pinned_alongside_the_legacy_ones() {
+        // 2026-12 真机：新版弹窗是 textarea + 无 data-testid 的 Post 按钮 + blob: 预览。
+        assert!(TEXTAREA_SELECTOR.contains("textarea[aria-label^=\"What\"]"));
+        assert!(TEXTAREA_SELECTOR.contains("tweetTextarea_0"));
+        assert!(POST_BUTTON_LABELS.contains(&"Post"));
+        assert!(media_state_js().contains("blob:"));
+        assert!(media_state_js().contains("'Post', '发布', '发帖'"));
+        assert!(media_state_js().contains("/character/i"));
     }
 
     #[test]

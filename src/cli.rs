@@ -1596,7 +1596,7 @@ fn parse_command(
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
-        "twitter-publish" => parse_twitter_publish(rest)?,
+        "twitter-publish" => parse_twitter_publish(&rest[1..])?,
         "intake" => parse_intake(rest)?,
         "capabilities" => bare(rest, Command::Capabilities)?,
         "version" => bare(rest, Command::Version)?,
@@ -8127,6 +8127,34 @@ mod tests {
             }
         );
         assert!(options.command.has_structured_json_output());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_twitter_publish_without_swallowing_the_command_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "twitter-publish".to_owned(),
+            "/tmp/card-1.png".to_owned(),
+            "/tmp/card-2.png".to_owned(),
+            "--text-file".to_owned(),
+            "/tmp/tweet.txt".to_owned(),
+            "--execute".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::TwitterPublish {
+                media: vec![
+                    PathBuf::from("/tmp/card-1.png"),
+                    PathBuf::from("/tmp/card-2.png")
+                ],
+                text: None,
+                text_file: Some(PathBuf::from("/tmp/tweet.txt")),
+                execute: true,
+                probe: false,
+                article: None,
+            }
+        );
         Ok(())
     }
 
