@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.62](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.61...v0.4.62) (2026-12-19)
+
+
+### Bug Fixes
+
+* **twitter:** calibrate 2026 composer and CLI media parsing ([#520](https://github.com/qiaopengjun5162/moonpub/issues/520)) ([e6a4193](https://github.com/qiaopengjun5162/moonpub/commit/e6a4193fa73d5103aebff319907d1d7f41501637))
+
 ## [0.4.61](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.60...v0.4.61) (2026-12-18)
 
 
