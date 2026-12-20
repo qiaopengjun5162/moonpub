@@ -21,6 +21,8 @@
 - 新工具写在 `src/bin/`，shell 只做转发；**不允许**新增 `scripts/*.sh` 承载判定逻辑。
 - `release 只打包主二进制`，独立 bin 需本地构建，所以 CI 里必须走 `cargo run --bin`，不能假定预编译资产存在。
 
+补充口径（与 `AGENTS.md`「## 实现语言铁律」互指）：仓库维护的脚本/工具**一律用 Rust 实现**，**禁止新增 Python 脚本（`*.py`）**——含巡检/判定工具、对账脚本、一次性验证脚本与构建/发布辅助脚本；仅「万不得已或特殊情况」可例外，且必须在 PR 描述或 `writing/operations/` 操作记录写明理由与不可替代原因，标注「需用户确认 / 登记豁免」，经用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 后才可合入。守卫见 `tests/python_free_repo.rs` / `invariants.toml` id=85。
+
 ## 1. 冲突模型：为什么会撞，撞在哪
 
 三个**全局序列化点**，任何并行批次都不能同时写它们：
@@ -82,7 +84,7 @@
 | T003 | 80 个本地分支里真积压只有两处，其余是僵尸——但僵尸掩盖了真信号（本轮工具实测见 §8） | `landed-check.rs --hygiene`：列可删分支（state 为 `LANDED(*)` + 未被 worktree 检出），**只列不删** | 断言 `feat/publish-receipt-contract` 在可删列表；`docs/a21-receipt-mutants`（有未落地改动）不在 | T002 |
 | T004 | 13 个 worktree 中 `wt-syndicate` 与 `wt-wiki` 的检出分支已名存实亡（前者被从 `chore/evidence-a285338` 切到 `main`），没人知道哪个还活着 | 同 bin 补 worktree 占用面报告：脏路径数、最后 commit 日期、是否被开放 PR 使用 | `wt-receipt`（曾对应 OPEN PR #377）不得进「可回收」列表 | T003 |
 | T005 | `wt-clean` 里有未跟踪的 `src/bin/check-clean.rs`（代码形态棘轮门禁，见 §W1），未进任何分支，一次切分支就丢 | 把它提交到 `codex/clean-code-gate` 并开 PR，或明确作废 | 提交后 `git -C target/wt-clean status --porcelain -uall` 无该文件 | T001 |
-| T006 | `writing/assets/2026-12-13-radar-proxy-03-site-stats.py` 已在 main 里被跟踪，是仓库内唯一的 `.py`，与「一次性脚本也先写 Rust」的方向（`refactor/invariants-rust`、`refactor/xhs-evidence-rust`、`feat/rust-native-tooling`）相反 | 用 Rust 重写该脚本（进 `src/bin/`，遵 §0.1），删掉 `.py` | 新增一条守卫：`git ls-files '*.py'` 必须为空 | — |
+| T006 | `writing/assets/2026-12-13-radar-proxy-03-site-stats.py` 已在 main 里被跟踪，是仓库内唯一的 `.py`，与「一次性脚本也先写 Rust」的方向（`refactor/invariants-rust`、`refactor/xhs-evidence-rust`、`feat/rust-native-tooling`）相反 | **已处理（2026-12-20）**：脚本已 Rust 化为 `src/bin/site-stats.rs`（遵 §0.1），旧 `.py` 删除 | 守卫见 `tests/python_free_repo.rs`：`no_tracked_python_files` / `no_workspace_python_files_except_external_skills`；`git ls-files '*.py'` 为空 | — |
 | T007 | 本轮取证暴露：复用 shell 的 `for` 循环里 `$b` 与 zsh 函数目录名串台，输出不可信；三次长命令静默丢输出 | 把「长命令必须重定向到 `target/*.log` 再读」写进 `AGENTS.md` 常用验证段之外的一处操作性条款（避免与 W10 撞 `docs/`） | 文档 lint 通过；`./scripts/lint-docs.sh --changed` | — |
 | T008 | 本地 `main` 分支停在 `a285338`，落后 `origin/main`（现 `10d2e24`），任何从本地 `main` 起的新 worktree 都会一开始就落后 | `landed-check.rs --sync-main`：`fetch` + `--ff-only`，被占用或脏时明确报错而不是强切 | 合成场景：main 被某 worktree 检出且脏时，退出码非 0 且头指针不变 | T004 |
 | T009 | `feat/preflight-links` 远端分支在 squash 合并后仍存在（被 `wt-wiki` 检出，`--delete-branch` 会连带删 worktree），远端残留污染后续 PR 的分支候选列表 | 先 `git worktree remove target/wt-wiki`，再删远端分支；顺序写进 `landed-check.rs --gc` | `gh api repos/.../branches/feat/preflight-links` 返回 404 | T003,T004 |

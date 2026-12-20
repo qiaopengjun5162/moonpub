@@ -36,6 +36,10 @@ cd obsidian-plugin && npm ci && npm test && npm run build
 - [ ] 已更新相关 README / README_zh / docs / PROGRESS / 插件 README
 - [ ] 不需要文档更新（纯格式或机械改动）
 
+## 实现语言
+
+- [ ] 若引入 Python 例外，已在 PR 描述写明理由并标注「需用户确认 / 登记豁免」
+
 ## 生产边界
 
 如果改动触及以下任一边界，请说明风险点和回滚方式：

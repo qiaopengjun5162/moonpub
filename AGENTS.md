@@ -37,6 +37,13 @@ MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台
 - 文档版本口径铁律：活文档（README、`GETTING_STARTED`、`USER_GUIDE`、`USER_ONBOARDING*`、`index.html` / `slides.html` 等）里的安装链接一律写 `releases/latest/download/<asset>`，禁止写 `releases/download/vX.Y.Z`——每次发版都会过期，新人照装必拿到旧二进制（2026-11-06 修过一次仍漏了三份，见 ENGINEERING_LESSONS 2026-11-18）。只有历史快照才保留当时版本号（`RELEASE_NOTES_v*.md`、`RELEASE_GATE_v*.md`、`docs/LAUNCH_ARTICLE_ZH.md`）。`ROADMAP.md` 的「当前源码版本」必须等于 `Cargo.toml` 的 `version`。`docs/PROGRESS.md` 是给旧链接用的重定向存根，禁止再抄任何版本号或完成度摘要（统一看根目录 `PROGRESS.md`）。三条都由 `tests/doc_version_contract.rs` 锁住；新增快照文档要同步该测试白名单并写明理由。
 - 对外规模数字必须是门禁而非手抄：`docs/index.html` 的主题/封面套数由 `landing_page_catalog_numbers_match_source_registries` 对源码数组，`AGENT_PROTOCOL.md` 与 `src/help.rs` 的「N+ commands」由 `documented_command_count_lower_bound_matches_registry` 对 `help::COMMANDS`（「40+」表示 40–49，删到 39 或涨到 50 都红，数字从文档解析、真值从注册表取，不硬编码）。新增对外数字一律照此登记，别只写进文档。
 
+## 实现语言铁律
+
+- 仓库维护的脚本/工具一律用 Rust 实现（`src/bin/*.rs`；`scripts/*.sh` 只做转发壳）。
+- 禁止新增 Python 脚本（`*.py`）：包括巡检/判定工具、对账脚本、一次性验证脚本、构建/发布辅助脚本，以及留在 `writing/` 里的临时生成脚本。
+- 仅「万不得已或特殊情况」可以例外；例外必须在 PR 描述与 `writing/operations/` 操作记录里写明理由与不可替代原因，并标注「需用户确认 / 登记豁免」，完成用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 前不得合入。
+- 守卫：`tests/python_free_repo.rs` 检查跟踪与工作区零 `.py`（排除 `.agents/` 外部技能包），登记在 `invariants.toml` id=85。
+
 ## 常用验证
 
 ```bash
