@@ -21,7 +21,7 @@ pub const CARD_WIDTH: u32 = 1080;
 pub const CARD_HEIGHT: u32 = 1440;
 
 /// 文本区宽（px）：1080 画布减去左右各 120 的 `.card` padding。
-const TEXT_WIDTH: f64 = 840.0;
+pub const TEXT_WIDTH: f64 = 840.0;
 const LINE_HEIGHT: f64 = 1.6;
 
 /// 正文字号候选，从大到小。选「放得下的最大号」。
@@ -47,7 +47,7 @@ const HEAD_LINE_HEIGHT: f64 = 1.22;
 const BLOCK_GAP: f64 = 34.0;
 const ITEM_GAP: f64 = 26.0;
 /// `li { padding-left: 44px }` 之后列表项的真实可用宽度。
-const LIST_WIDTH: f64 = TEXT_WIDTH - 44.0;
+pub const LIST_WIDTH: f64 = TEXT_WIDTH - 44.0;
 /// 封面副信息：`.sub { font-size: 38px; line-height: 1.5; margin-top: 40px }`。
 const SUB_FONT: f64 = 38.0;
 const SUB_LINE_HEIGHT: f64 = 1.5;
@@ -167,7 +167,7 @@ fn break_units(text: &str) -> Vec<Unit<'_>> {
 ///
 /// 这个函数是整个排版模型的支点，所以它不是「估算」——`tests` 里用真卡句子对着
 /// Chrome 实测行数逐条钉死。
-fn wrapped_lines(text: &str, width_px: f64, font_px: f64) -> usize {
+pub fn wrapped_lines(text: &str, width_px: f64, font_px: f64) -> usize {
     wrapped_lines_with(text, width_px, font_px, char_em)
 }
 
@@ -1308,7 +1308,7 @@ mod tests {
         assert!(is_fence_marker("`````"), "五格围栏也是围栏");
     }
 
-    /// 代码块的高度模型对着 Chrome 实测钉：两枚真值都来自 `lines.py` 对
+    /// 代码块的高度模型对着 Chrome 实测钉：两枚真值都来自 `src/bin/card-fit-lines.rs` 对
     /// `/tmp/fence-probe/probe{2,3}.cards/02.html` 的输出（2026-12-15，同一份 CSS）。
     /// `pre` 上下 padding 各 26px，行盒 26 × 1.55 = 40.3px：
     /// 4 行 = 213.19px，3 行各折一次共 6 行 = 293.78px。
@@ -1406,5 +1406,19 @@ mod tests {
         // 整宽不是只改常量：44px 下一行容 19.09em，20 个箭头必须折。
         assert_eq!(wrapped_lines(&"→".repeat(19), TEXT_WIDTH, 44.0), 1);
         assert_eq!(wrapped_lines(&"→".repeat(20), TEXT_WIDTH, 44.0), 2);
+    }
+
+    /// 2026-12-14 的 26 个对账元素上，旧 `fit.py` 口径与现行模型恰好都是 0 不一致，
+    /// 单靠 evidence 区分不出两个模型。这里补三组能把它们劈开的夹具：旧口径把
+    /// `→`/`…` 与数字按 0.55em、空白不占宽，现行口径分别是 1.0 / 0.62 / 0.333em。
+    #[test]
+    fn current_model_disagrees_with_the_retired_fit_py_ruler() {
+        // 旧：20 × 0.55 = 11em ≤ 19.09em → 1 行；现行：20 × 1.0 → 2 行。
+        assert_eq!(wrapped_lines(&"→".repeat(20), TEXT_WIDTH, 44.0), 2);
+        // 旧：31 × 0.55 = 17.05em → 1 行；现行：31 × 0.62 = 19.22em → 2 行。
+        assert_eq!(wrapped_lines(&"0".repeat(31), TEXT_WIDTH, 44.0), 2);
+        // cap = 1.2em：旧口径丢掉空格，a+b=1.1em 同处一行 → 2 行；
+        // 现行口径空格占 0.333em，a+b+c 各占一行 → 3 行。
+        assert_eq!(wrapped_lines("a b c", 120.0, 100.0), 3);
     }
 }

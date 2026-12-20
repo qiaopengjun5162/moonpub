@@ -1002,3 +1002,16 @@ id = 84
 kind = "auto"
 title = "进度事件 opt-in：--progress ndjson 才发事件，默认输出不变"
 why = "发布实时进度必须显式 opt-in：不带 --progress 时用 NullSink 零输出，保证既有 publish-all 输出逐字不变（否则下游解析会被进度行污染）；带 --progress ndjson 时每步以 NDJSON 写 stderr，供看到卡在哪、每步耗时。本守卫在进程边界跑两个命令对照：开则 stderr 有 progress-event/v1 事件，关则一条都没有。"
+
+[[invariant]]
+also = [
+  "tests/python_free_repo.rs::no_workspace_python_files_except_external_skills",
+  "tests/python_free_repo.rs::exempt_entries_are_justified",
+  "tests/python_free_repo.rs::language_rule_is_documented",
+]
+gate = "test"
+guard = "tests/python_free_repo.rs::no_tracked_python_files"
+id = 85
+kind = "auto"
+title = "实现语言铁律：仓库脚本一律用 Rust，禁止新增 Python 脚本"
+why = "仓库维护的脚本/工具一律用 Rust 实现（`src/bin/*.rs`；`scripts/*.sh` 只做转发壳），禁止新增 `*.py`，包括巡检/判定工具、对账脚本、一次性验证脚本、构建/发布辅助脚本以及留在 `writing/` 里的临时生成脚本。Python 脚本没有类型检查、没有 `cargo nextest` 门禁覆盖、依赖各自环境里的解释器与包版本，2026-12-20 清零前的 `lines.py` / `compare.py` / `fit.py` / `site-stats.py` 各自与 Rust 真源分叉，最终把 `card-fit` 的宽度模型收回到 `card_html::wrapped_lines` 单一实现。仅「万不得已或特殊情况」可以例外：必须在 PR 描述与 `writing/operations/` 操作记录写明理由与不可替代原因，标注「需用户确认 / 登记豁免」，经用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS`（每条含路径/理由/确认日期）前不得合入。守卫四件事：`git ls-files '*.py'` 为空、工作区无 `.py`（排除 `.agents/` 外部技能包与 `target/` 等目录）、豁免条目理由与确认日期非空、`AGENTS.md` 与 `docs/TASK_BOARD_2026-12_ZH.md` 可检索语言铁律关键词；守卫自带 git sandbox 与合成目录单测证明扫描器会红而不是恒绿。"

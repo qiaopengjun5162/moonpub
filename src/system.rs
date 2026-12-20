@@ -26,7 +26,7 @@ const CHROME_CANDIDATES: [&str; 10] = [
 ];
 
 /// 在候选清单里找第一个真实存在的 Chrome，返回可执行的路径或命令名。
-pub(crate) fn find_chrome() -> Option<String> {
+pub fn find_chrome() -> Option<String> {
     if let Some(found) = find_chrome_with(default_probe) {
         return Some(found);
     }

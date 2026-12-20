@@ -15,25 +15,26 @@ BIN="${BIN:-$ROOT/target/debug/moonpub}"
 WORK="${WORK:-$(mktemp -d)}"
 OUT="$WORK/evidence"
 mkdir -p "$OUT"
-export PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}"
+
 
 cp "$DIR"/fixtures/*.md "$WORK/"
 cd "$WORK" || exit 1
 
 echo "===== A. renxing-cards.md（7 张，全装得下的那份真文章） ====="
 "$BIN" --articles . cards renxing-cards.md --png 2>&1 | tee "$OUT/08-cards-renxing.txt"
-python3 "$DIR/compare.py" renxing-cards.cards/*.html 2>&1 | tee "$OUT/09-compare-renxing.txt" |
-  tail -5
+cargo run --quiet --manifest-path "$ROOT/Cargo.toml" --bin card-fit-compare -- \
+  renxing-cards.cards/*.html 2>&1 | tee "$OUT/09-compare-renxing.txt" | tail -5
 
 echo
 echo "===== B. de-ruodian.md（5 张，第 4 节 386 字 = 装不下的那份） ====="
 "$BIN" --articles . cards de-ruodian.md --png 2>&1 | tee "$OUT/06-cards-deruodian-overflow.txt"
-python3 "$DIR/compare.py" de-ruodian.cards/*.html 2>&1 | tee "$OUT/10-compare-deruodian.txt" |
-  tail -5
+cargo run --quiet --manifest-path "$ROOT/Cargo.toml" --bin card-fit-compare -- \
+  de-ruodian.cards/*.html 2>&1 | tee "$OUT/10-compare-deruodian.txt" | tail -5
 
 echo
 echo "===== C. 逐张实测溢出像素（终审判据） ====="
-python3 "$DIR/lines.py" renxing-cards.cards/*.html de-ruodian.cards/*.html 2>&1 |
+cargo run --quiet --manifest-path "$ROOT/Cargo.toml" --bin card-fit-lines -- \
+  renxing-cards.cards/*.html de-ruodian.cards/*.html 2>&1 |
   grep -E '^## ' | tee "$OUT/11-measured-overflow.txt"
 
 echo

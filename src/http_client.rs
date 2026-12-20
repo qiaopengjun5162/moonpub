@@ -16,6 +16,7 @@
 //! 调用点只拿 [`agent_for`]，不再各自拼 builder；`tests/http_policy.rs` 扫
 //! 源码守住这条（`src/` 里除本文件外不许出现 `ureq::`）。
 
+use std::io::Read;
 use std::time::Duration;
 
 use crate::error::AppError;
@@ -83,6 +84,72 @@ pub(crate) fn agent_for(url: &str) -> Result<ureq::Agent, AppError> {
 /// 需要自定义超时的 agent（AI 生成可能要等两分钟，不能套 30 秒读超时）。
 pub(crate) fn agent_for_with(url: &str, timeouts: Timeouts) -> Result<ureq::Agent, AppError> {
     Ok(builder(url, timeouts)?.build())
+}
+
+/// 一次普通 GET 抓取的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchResult {
+    /// 响应状态码（非 2xx 走 `Err`，只有 2xx 才会到这里）。
+    pub status: u16,
+    /// 响应体（最多 [`MAX_FETCH_BODY_BYTES`] 字节）。
+    pub body: Vec<u8>,
+    /// 实际保留的字节数（截断时等于上限）。
+    pub downloaded_bytes: u64,
+    /// 响应体超过上限、被截断。
+    pub truncated: bool,
+}
+
+/// `src/bin/` 巡检工具读响应体的上限：一个排行榜首页不该把内存吃穿。
+pub const MAX_FETCH_BODY_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 带自定义 UA / Accept-Language 的 GET，走本文件统一的超时与代理策略。
+///
+/// 供 `src/bin/` 的离线巡检工具用，不公开 `ureq` 类型；非 2xx 与传输失败都压成
+/// 脱敏后的 `Err(String)`，调用方不需要再认识任何第三方错误形状。
+pub fn fetch_with_ua(
+    url: &str,
+    user_agent: &str,
+    accept_language: Option<&str>,
+    timeout: Duration,
+) -> Result<FetchResult, String> {
+    let timeouts = Timeouts {
+        connect: timeout,
+        read: timeout,
+        write: timeout,
+    };
+    let agent = agent_for_with(url, timeouts).map_err(|error| error.to_string())?;
+    let mut request = agent.get(url).set("User-Agent", user_agent);
+    if let Some(language) = accept_language {
+        request = request.set("Accept-Language", language);
+    }
+    let response = request.call().map_err(|error| {
+        let (status, body) = error_status_and_body(error);
+        match status {
+            Some(code) => format!("HTTP {code}: {}", body_preview(&body, 120)),
+            None => body,
+        }
+    })?;
+    let status = response.status();
+    let (body, truncated) = read_body_capped(response.into_reader(), MAX_FETCH_BODY_BYTES)
+        .map_err(|error| error.to_string())?;
+    let downloaded_bytes = body.len() as u64;
+    Ok(FetchResult {
+        status,
+        body,
+        downloaded_bytes,
+        truncated,
+    })
+}
+
+/// 最多读 `limit` 字节；多读 1 字节用来判定「后面还有」，不把整个响应读进内存。
+fn read_body_capped(reader: impl Read, limit: u64) -> Result<(Vec<u8>, bool), std::io::Error> {
+    let mut raw = Vec::new();
+    reader.take(limit.saturating_add(1)).read_to_end(&mut raw)?;
+    let truncated = raw.len() as u64 > limit;
+    if truncated {
+        raw.truncate(limit as usize);
+    }
+    Ok((raw, truncated))
 }
 
 /// 把一次调用错误拆成「HTTP 状态码 + 响应体」。
@@ -425,9 +492,10 @@ fn redact_url_query(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECT_TIMEOUT, DEFAULT_TIMEOUTS, IO_TIMEOUT, Timeouts, agent_direct, agent_for_with,
-        body_preview, debug_proxy_line, error_status_and_body, error_text, proxy_url_for,
-        redact_url_query, response_body_is_markup, scrub_url_credentials,
+        CONNECT_TIMEOUT, DEFAULT_TIMEOUTS, IO_TIMEOUT, MAX_FETCH_BODY_BYTES, Timeouts,
+        agent_direct, agent_for_with, body_preview, debug_proxy_line, error_status_and_body,
+        error_text, fetch_with_ua, proxy_url_for, read_body_capped, redact_url_query,
+        response_body_is_markup, scrub_url_credentials,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -708,6 +776,90 @@ mod tests {
                 "{label} timeout out of range: {value:?}"
             );
         }
+    }
+
+    #[test]
+    fn read_body_capped_marks_truncation_and_keeps_the_limit() {
+        let (body, truncated) = read_body_capped(&b"abcdef"[..], 4).expect("read");
+        assert_eq!(body, b"abcd");
+        assert!(truncated);
+        let (body, truncated) = read_body_capped(&b"abcdef"[..], 6).expect("read");
+        assert_eq!(body, b"abcdef");
+        assert!(!truncated);
+    }
+
+    /// `fetch_with_ua` 必须把自定义 UA / Accept-Language 真正发给对方，并把状态码、
+    /// 体与字节数原样交回——`site-stats` 的整张表都建立在这三个字段上。
+    #[test]
+    fn fetch_with_ua_returns_status_body_and_sends_the_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return Vec::new();
+            };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 512];
+            while !String::from_utf8_lossy(&request).contains("\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let body = "hello-card";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            request
+        });
+        let url = format!("http://{addr}/site");
+        let result = fetch_with_ua(
+            &url,
+            "MoonPubTest/1.0",
+            Some("zh-CN"),
+            Duration::from_secs(5),
+        )
+        .expect("fetch");
+        assert_eq!(result.status, 200);
+        assert_eq!(result.body, b"hello-card");
+        assert_eq!(result.downloaded_bytes, 10);
+        assert!(!result.truncated);
+        assert!(result.downloaded_bytes <= MAX_FETCH_BODY_BYTES);
+        let request = String::from_utf8_lossy(&handle.join().expect("server")).to_ascii_lowercase();
+        assert!(request.contains("user-agent: moonpubtest/1.0"), "{request}");
+        assert!(request.contains("accept-language: zh-cn"), "{request}");
+    }
+
+    /// 非 2xx 与传输失败都压成 `Err(String)`，且错误里不许出现 URL 上的凭据。
+    #[test]
+    fn fetch_with_ua_reports_errors_without_leaking_credentials() {
+        let closed = "http://127.0.0.1:1/site?token=APPSECRET";
+        let error = fetch_with_ua(closed, "MoonPubTest/1.0", None, Duration::from_secs(2))
+            .expect_err("closed port must fail");
+        assert!(!error.contains("APPSECRET"), "{error}");
+        assert!(!error.is_empty(), "错误原因要留下来");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut sink = [0u8; 512];
+                let _ = stream.read(&mut sink);
+                let body = "not found";
+                let response = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let url = format!("http://{addr}/missing");
+        let error = fetch_with_ua(&url, "MoonPubTest/1.0", None, Duration::from_secs(5))
+            .expect_err("404 must be an error");
+        assert!(error.contains("404"), "{error}");
+        handle.join().expect("server thread");
     }
 
     #[test]
