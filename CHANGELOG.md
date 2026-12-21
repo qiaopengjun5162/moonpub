@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.64](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.63...v0.4.64) (2026-12-21)
+
+
+### Features
+
+* **feedback:** 补上发布复盘闭环——xhs 指标自动同步与 7/30 天增长 ([#528](https://github.com/qiaopengjun5162/moonpub/issues/528)) ([75fe8a5](https://github.com/qiaopengjun5162/moonpub/commit/75fe8a53ba655b13edd8f1215fed744cb45eb429))
+
+
+### Bug Fixes
+
+* **browser:** add disable-gpu so CDP channels load in GPU-less sandboxes ([#530](https://github.com/qiaopengjun5162/moonpub/issues/530)) ([5388534](https://github.com/qiaopengjun5162/moonpub/commit/53885345a2705496b00cc2cbb21f266d4b98e288))
+
 ## [0.4.63](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.62...v0.4.63) (2026-12-20)
 
 
