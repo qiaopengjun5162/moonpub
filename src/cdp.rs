@@ -450,8 +450,8 @@ pub fn session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
     }
 }
 
-/// 只读版会话文件路径：不创建 `~/.config/moonpub` 目录（诊断命令不能写盘）。
-fn readonly_session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
+/// 只读版会话文件路径：不创建 `~/.config/moonpub` 目录（诊断与白名单辅助探测不能写盘）。
+pub fn readonly_session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
     match mode {
         BrowserProfileMode::Persistent => Some(session_file_path()),
         BrowserProfileMode::Temporary { .. } => None,

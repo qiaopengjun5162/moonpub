@@ -114,7 +114,7 @@ configure / 后台自动化：通过，原创声明、赞赏、留言、创作�
 
 ## 微信 IP 白名单与通道诊断人工验收（2026-12-21）
 
-> 当前状态：Phase 1（`40164` 专属错误与本地状态/只读诊断/`wechat-image` cookie 前置拒绝）已实现，本地模拟端点与二进制契约测试通过。**Phase 1 的真实账号人工验收：未执行（待用户环境验证）**。Phase 2（半自动辅助）**尚未支持/未实施**；Phase 3（cookie 贴图建草稿）**尚未支持/未实施**，替代路径见下文。
+> 当前状态：Phase 1（`40164` 专属错误与本地状态/只读诊断/`wechat-image` cookie 前置拒绝）已实现，本地模拟端点与二进制契约测试通过。**Phase 1 的真实账号人工验收：未执行（待用户环境验证）**。Phase 2（半自动辅助）**适配层已落地（8.1–8.4；显式命令入口按 D11/7.2 后置，9.3 登录后真机实测未执行，未实测前不猜 DOM）**；Phase 3（cookie 贴图建草稿）**尚未支持/未实施**，替代路径见下文。
 >
 > 本清单只列人工步骤和脱敏证据要求，自动化测试不替代真实账号验收，也不在 CI 中运行真实微信后台操作。
 
@@ -191,9 +191,31 @@ configure / 后台自动化：通过，原创声明、赞赏、留言、创作�
    - [ ] `doctor --json` 的 `whitelist` 回到 `state_readable = true`、`whitelist_blocked = false`、不再有 `current_ip`。
    - [ ] 微信后台的白名单/账号配置未被 MoonPub 自动修改。
 
-### Phase 2（半自动辅助）人工验收占位
+### Phase 2（半自动辅助）验收：适配层已落地，页面实测待执行
 
-**状态：尚未支持 / 未实施。** Phase 1 不新增 `wechat-whitelist` 命令；`[wechat].whitelist_policy = "browser_assist"` 仅作为合法配置值被校验，默认 `guide` 永不启动浏览器。本节的人工步骤与证据在 8.x–9.x 实施后补齐，当前不得写成已验证。
+**状态：适配层已落地（`src/whitelist_assist.rs` + `tests/whitelist_assist_contract.rs`）；显式 CLI 入口按 D11/7.2 后置，未塞进 `doctor` / `wechat-health`；9.3 登录后真机实测：未执行（待用户环境验证）。**
+
+已落地并可由自动化测试验证的部分：
+
+- 默认 `[wechat].whitelist_policy = "guide"` 永不启动浏览器、不写回执；`"browser_assist"` 仅表示“允许提供辅助”，绝不自动启动，写入前必须由用户就唯一目标 IP 当场二次确认。
+- 只处理本次 40164 观测到的最新 `current_ip`，不批量增删历史 IP；取消或未确认时零写入，回执保持 `save_result = not_attempted`、`user_confirmed_write = false`。
+- 保存后必须刷新页面重读复核：看到目标 IP 记 `readback_verified`、未看到记 `readback_mismatch`、读不到记 `saved_unverified`，不得仅凭点击宣称成功；可选 API 验证由命令层用既有 AppSecret 客户端至多请求一次，仍返回 40164 时 `api_verified = false` 且不自动重试。
+- 每次辅助开始先写一行初始 `not_attempted` 回执，结束时按 timestamp 用 `WhitelistReceiptStore::replace_receipt_at` upsert 成最终结果，一次流程在 `.moonpub/wechat-whitelist-receipts.jsonl` 有且仅有一条回执（最近 50 条滚动上限）；回执序列化字段只有 `schema_version` / `command` / `target_ip` / `page_verified` / `user_confirmed_write` / `save_result` / `api_verified` / `timestamp`，不含 cookie / token / 密码 / 带凭据 URL。
+- 所有浏览器单步等待显式 ≤15 秒（`MAX_BROWSER_STEP_WAIT_SECS`）且可取消，超时即软失败并回退官方入口与手动步骤。
+
+**未实测前不得写成已验证**：真实适配器 `CdpWhitelistPage` 只做只读会话检查（会话缺失/过期直接 `LoginRequired` 且不启动浏览器）与通用登录态探测，已登录也返回 `PageMismatch` 软失败；不猜 DOM/选择器、不点击、不保存。
+
+#### 9.3 登录后真机实测清单（待用户环境验证）
+
+- [ ] 已用 `moonpub login` 完成本机持久会话扫码；`.moonpub/cdp/session.json`（或实际会话文件）不提交、不粘贴进证据。
+- [ ] 登录后打开 `https://developers.weixin.qq.com/platform`，记录实际可达路径、白名单入口文案与结构、权限要求、页面状态（登录页 / 无权限 / 入口可见），截图脱敏（不得含 cookie、token、账号标识）。
+- [ ] 登录后打开 `https://developers.weixin.qq.com/console/product/mp/wxa110db6ca17c95a6?tab1=basicInfo&tab2=dev`，按上一条同样记录；确认白名单管理是否仍在旧后台 `https://mp.weixin.qq.com/` 的「设置与开发 → 基本配置 → IP 白名单」，或已迁移到新后台。
+- [ ] 只记录实测结果，不在代码中猜测选择器/action/字段；若新旧后台不一致，先补实测记录再评估真实适配器实现。
+- [ ] 识别页面结构匹配所需的稳定特征（DOM 结构、class、input value，不用纯 `textContent`）与保存后刷新复核的读取方式，作为后续替换 `CdpWhitelistPage` 实测分支的依据。
+- [ ] 未实测前：已登录也返回 `PageMismatch` 软失败，回执保持 `save_result = not_attempted`、`user_confirmed_write = false`，不得写成“辅助写入成功”。
+- [ ] 确认流程没有自动启动浏览器、没有自动重试（同一流程只尝试一次）、单步等待 ≤15 秒、取消时零写入。
+- [ ] 检查 `.moonpub/wechat-whitelist-receipts.jsonl`：字段集合恰为 8 个、无敏感值/带凭据 URL、同一 timestamp 仅一行、超过 50 条滚动裁剪。
+- [ ] 微信后台的白名单/账号配置未被 MoonPub 在未确认时自动修改。
 
 ### Phase 3（cookie 贴图建草稿）人工验收占位
 
@@ -204,13 +226,16 @@ configure / 后台自动化：通过，原创声明、赞赏、留言、创作�
 ```text
 日期：
 MoonPub 版本（Cargo.toml）：
-阶段：Phase 1（真实 40164）/ 非法配置 / cookie 贴图拒绝 / 其他
+阶段：Phase 1（真实 40164）/ Phase 2 适配层 / 非法配置 / cookie 贴图拒绝 / 其他
 执行状态：已执行 / 未执行（待用户环境验证）
 是否非 TTY --json：是 / 否
 退出码：
 40164 字段核对（errcode/current_ip/channel/configured_auth_method/retryable/drift_detected/suggested_actions 顺序）：通过 / 不通过 / 未执行
 next_step：
 是否提示 / 是否重试（次数）：
+Phase 2 回执检查（8 字段 / 无敏感值 / 同 timestamp 单行 upsert / ≤50 条）：通过 / 不通过 / 未执行
+Phase 2 真机实测（9.3 后台入口/DOM）：已执行 / 未执行（待用户环境验证）
+是否自动启动浏览器 / 是否自动重试：否
 doctor whitelist 与 wechat-health 一致：是 / 否 / 未执行
 是否自动修改微信后台配置：否
 删除状态文件后回滚到无观测：是 / 否 / 未执行

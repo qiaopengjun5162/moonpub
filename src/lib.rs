@@ -83,6 +83,7 @@ mod url_util;
 mod wechat;
 mod wechat_image;
 pub mod wechat_whitelist;
+pub mod whitelist_assist;
 pub mod whitelist_runtime;
 mod wiki;
 mod xhs;
