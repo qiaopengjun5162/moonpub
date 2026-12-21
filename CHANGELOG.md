@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.63](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.62...v0.4.63) (2026-12-20)
+
+
+### Features
+
+* **tooling:** 清零 Python 脚本并把对账工具迁到 Rust ([#524](https://github.com/qiaopengjun5162/moonpub/issues/524)) ([861a009](https://github.com/qiaopengjun5162/moonpub/commit/861a0097db711eef3fa390123b533189068e1358))
+
 ## [0.4.62](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.61...v0.4.62) (2026-12-19)
 
 
