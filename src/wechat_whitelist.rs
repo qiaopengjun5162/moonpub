@@ -669,21 +669,54 @@ impl WhitelistReceiptStore {
         self.rotate_if_needed(&path)
     }
 
+    /// 以 `timestamp` 为键 upsert 本次回执：先移除同一 timestamp 的旧行，
+    /// 再追加 `receipt` 并原子重写；超过 50 条时只保留最新 50 条。
+    ///
+    /// 用于「开始先落一行 not_attempted，结束时用同一 timestamp 换成最终结果」，
+    /// 保证一次辅助流程在回执文件里有且仅有一条本次回执。
+    pub fn replace_receipt_at(
+        &self,
+        timestamp: u64,
+        receipt: &BrowserAssistReceipt,
+    ) -> Result<(), WhitelistStoreError> {
+        validate_receipt(receipt)?;
+        let path = self.receipts_path();
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|err| io_error(parent, err))?;
+        let mut receipts = self.load_receipts();
+        receipts.retain(|existing| existing.timestamp != timestamp);
+        receipts.push(receipt.clone());
+        if receipts.len() > MAX_RECEIPTS {
+            let drop_count = receipts.len() - MAX_RECEIPTS;
+            receipts.drain(..drop_count);
+        }
+        let body = serialize_receipts(&receipts)?;
+        write_atomic(&path, body.as_bytes())
+    }
+
     fn rotate_if_needed(&self, path: &Path) -> Result<(), WhitelistStoreError> {
         let receipts = self.load_receipts();
         if receipts.len() <= MAX_RECEIPTS {
             return Ok(());
         }
         let kept = &receipts[receipts.len() - MAX_RECEIPTS..];
-        let mut body = String::new();
-        for receipt in kept {
-            let line = serde_json::to_string(receipt)
-                .map_err(|err| WhitelistStoreError::Validation(err.to_string()))?;
-            body.push_str(&line);
-            body.push('\n');
-        }
+        let body = serialize_receipts(kept)?;
         write_atomic(path, body.as_bytes())
     }
+}
+
+fn serialize_receipts(receipts: &[BrowserAssistReceipt]) -> Result<String, WhitelistStoreError> {
+    let mut body = String::new();
+    for receipt in receipts {
+        let line = serde_json::to_string(receipt)
+            .map_err(|err| WhitelistStoreError::Validation(err.to_string()))?;
+        body.push_str(&line);
+        body.push('\n');
+    }
+    Ok(body)
 }
 
 /// 漂移判据：仅有 `current_ip` 且与期望出口/上次 IP 对照不同才算漂移。
@@ -1335,6 +1368,54 @@ mod tests {
         assert_eq!(loaded.first().unwrap().command, "push-5");
         assert_eq!(loaded.last().unwrap().command, "push-54");
         assert_eq!(loaded.last().unwrap().timestamp, 54);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn receipt_replace_at_upserts_same_timestamp_in_place() {
+        let root = temp_root("upsert");
+        let store = WhitelistReceiptStore::new(&root);
+        store
+            .append_receipt(&BrowserAssistReceipt::initial("push", "1.2.3.4", 10))
+            .unwrap();
+        let initial = BrowserAssistReceipt::initial("push", "1.2.3.4", 20);
+        store.append_receipt(&initial).unwrap();
+        let mut finished = initial.clone();
+        finished.page_verified = true;
+        store.replace_receipt_at(20, &finished).unwrap();
+        let loaded = store.load_receipts();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].timestamp, 10);
+        assert_eq!(loaded[1], finished);
+        assert!(
+            loaded
+                .iter()
+                .all(|item| item.timestamp != 20 || item == &finished)
+        );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn receipt_replace_at_rejects_invalid_and_keeps_rotation_bounded() {
+        let root = temp_root("upsert-validate");
+        let store = WhitelistReceiptStore::new(&root);
+        for index in 0..MAX_RECEIPTS as u64 + 5 {
+            let receipt = BrowserAssistReceipt::initial("push", "1.2.3.4", index);
+            store.append_receipt(&receipt).unwrap();
+        }
+        let mut replacement = BrowserAssistReceipt::initial("push", "1.2.3.4", 1_000);
+        replacement.page_verified = true;
+        store.replace_receipt_at(1_000, &replacement).unwrap();
+        let loaded = store.load_receipts();
+        assert_eq!(loaded.len(), MAX_RECEIPTS);
+        assert_eq!(loaded.last().unwrap(), &replacement);
+
+        let bad = BrowserAssistReceipt::initial("push", "not-an-ip", 1_001);
+        assert!(matches!(
+            store.replace_receipt_at(1_001, &bad),
+            Err(WhitelistStoreError::Validation(_))
+        ));
+        assert_eq!(store.load_receipts().len(), MAX_RECEIPTS);
         fs::remove_dir_all(root).ok();
     }
 
