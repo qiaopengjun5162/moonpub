@@ -84,7 +84,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Start,
         usage: "doctor",
         summary: "Check local readiness for first use",
-        notes: &["Read-only: no WeChat API call, no browser."],
+        notes: &[
+            "Read-only: no WeChat API call, no browser.",
+            "Also prints the per-command WeChat channel matrix and the local IP-whitelist diagnosis; delete .moonpub/wechat-whitelist-state.json to clear local state (receipts stay).",
+        ],
     },
     CommandSpec {
         name: "workspace",
@@ -505,7 +508,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Publish,
         usage: "wechat-health [--headed] [--temporary-profile]",
         summary: "Check whether the saved browser session is reusable",
-        notes: &["Run this before configure or a backend preview-send."],
+        notes: &[
+            "Run this before configure or a backend preview-send.",
+            "Default is local read-only: reads saved session metadata only, makes no WeChat API call and opens no browser; only --headed runs the browser probe.",
+            "Also shows the same local IP-whitelist diagnosis as doctor; delete .moonpub/wechat-whitelist-state.json to clear local state (receipts stay).",
+        ],
     },
     CommandSpec {
         name: "channels-doctor",
@@ -566,6 +573,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Default: draft + phone preview only; --publish really mass-publishes the draft.",
             "Images must be jpg/jpeg/png; uploaded as permanent material, EXIF is not stripped.",
             "Preview recipient: --to, WECHAT_PREVIEW_TO, or .moonpub/preview_to.",
+            "Uses appsecret by default; with WECHAT_AUTH_METHOD=cookie it fails clearly before any token call until cookie newspic support lands (use `test-yulan --tupian` or `publish-tupian` meanwhile).",
         ],
     },
     CommandSpec {

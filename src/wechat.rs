@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{AppError, extract_ip_from_message};
+use crate::wechat_whitelist::FailurePhase;
 
 /// 微信 API 临时性失败的重试策略。
 ///
@@ -504,12 +505,18 @@ fn check_errcode_value(v: &Value, op: &str) -> Result<(), AppError> {
         && code != 0
     {
         let errmsg = v["errmsg"].as_str().unwrap_or_default();
+        let scrubbed = crate::http_client::scrub_url_credentials(errmsg);
         let ip = extract_ip_from_message(errmsg);
+        if code == 40164 {
+            return Err(AppError::WechatIpWhitelist {
+                errcode: code,
+                current_ip: ip,
+                message: format!("{op} errcode={code}: {scrubbed}"),
+                phase: FailurePhase::from_operation(op),
+            });
+        }
         return Err(AppError::PushFailed {
-            message: format!(
-                "{op} errcode={code}: {}",
-                crate::http_client::scrub_url_credentials(errmsg)
-            ),
+            message: format!("{op} errcode={code}: {scrubbed}"),
             ip_hint: ip,
         });
     }
@@ -835,6 +842,46 @@ mod tests {
         assert!(msg.contains("40164"));
         assert!(msg.contains("1.2.3.4"));
         assert!(msg.contains("stable egress IP"));
+        match err {
+            AppError::WechatIpWhitelist {
+                errcode,
+                current_ip,
+                message,
+                phase,
+            } => {
+                assert_eq!(errcode, 40164);
+                assert_eq!(current_ip.as_deref(), Some("1.2.3.4"));
+                assert!(message.starts_with("create_draft errcode=40164:"));
+                assert_eq!(phase, FailurePhase::AfterSideEffects);
+            }
+            other => panic!("expected WechatIpWhitelist, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_40164_errcodes_keep_existing_retry_semantics() {
+        let v: Value = serde_json::from_str(
+            r#"{"errcode":40007,"errmsg":"invalid media_id; invalid ip 5.6.7.8"}"#,
+        )
+        .unwrap();
+        let err = check_errcode_value(&v, "create_draft").unwrap_err();
+        match err {
+            AppError::PushFailed { message, ip_hint } => {
+                assert!(message.contains("errcode=40007"));
+                assert_eq!(ip_hint.as_deref(), Some("5.6.7.8"));
+            }
+            other => panic!("non-40164 errcode must stay PushFailed, got {other:?}"),
+        }
+        let busy: Value = serde_json::from_str(r#"{"errcode":45009,"errmsg":"limit"}"#).unwrap();
+        let err = check_errcode_value(&busy, "create_draft").unwrap_err();
+        assert!(matches!(err, AppError::PushFailed { .. }));
+        assert_eq!(classify_failure(&err), RetryDecision::Backoff);
+        let whitelist: Value = serde_json::from_str(
+            r#"{"errcode":40164,"errmsg":"invalid ip 1.2.3.4 not in whitelist"}"#,
+        )
+        .unwrap();
+        let err = check_errcode_value(&whitelist, "create_draft").unwrap_err();
+        assert_eq!(classify_failure(&err), RetryDecision::Never);
     }
 
     #[test]
@@ -1022,11 +1069,47 @@ mod tests {
             assert!(text.contains("40164"), "message: {text}");
             assert!(text.contains("9.9.9.9"), "message: {text}");
             match err {
-                AppError::PushFailed { ip_hint, .. } => {
-                    assert_eq!(ip_hint.as_deref(), Some("9.9.9.9"));
+                AppError::WechatIpWhitelist {
+                    errcode,
+                    current_ip,
+                    phase,
+                    ..
+                } => {
+                    assert_eq!(errcode, 40164);
+                    assert_eq!(current_ip.as_deref(), Some("9.9.9.9"));
+                    assert_eq!(phase, FailurePhase::BeforeSideEffects);
                 }
-                _ => panic!("expected PushFailed"),
+                other => panic!("expected WechatIpWhitelist, got {other:?}"),
             }
+            assert_eq!(mock.request_count(), 1, "40164 must be a single request");
+        }
+
+        #[test]
+        fn errcode_40164_is_never_retried_and_never_refreshes_token() {
+            let root = temp_root("wechat-40164-never-retry").unwrap();
+            let draft = root.join("demo.draft.json");
+            create_file(&draft, r#"{"articles":[{"title":"T"}]}"#).unwrap();
+            let mock = MockWechat::start([
+                r#"{"errcode":40164,"errmsg":"invalid ip 1.2.3.4, not in whitelist"}"#,
+                r#"{"access_token":"SHOULD_NOT_BE_REQUESTED","expires_in":7200}"#,
+                r#"{"errcode":0,"errmsg":"ok","media_id":"MUST_NOT_HAPPEN"}"#,
+            ]);
+
+            let err = retry_client(&mock, 5)
+                .create_draft("TOK", &draft)
+                .expect_err("40164 must fail immediately");
+
+            assert!(matches!(err, AppError::WechatIpWhitelist { .. }));
+            assert_eq!(classify_failure(&err), RetryDecision::Never);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let requests = mock.wait_for(1);
+            assert_eq!(
+                mock.request_count(),
+                1,
+                "40164 must never be retried or refresh token"
+            );
+            assert_eq!(requests[0].path(), "/cgi-bin/draft/add");
+            std::fs::remove_dir_all(root).unwrap();
         }
 
         #[test]

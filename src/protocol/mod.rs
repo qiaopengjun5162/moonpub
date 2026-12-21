@@ -61,6 +61,7 @@ pub(crate) use check::*;
 /// builder and the code registry are public; all successful command payloads
 /// stay crate-private.
 mod error;
+pub(crate) use error::infer_command;
 pub use error::{ErrorCode, error_exit_code, error_json};
 
 #[cfg(test)]
@@ -80,6 +81,8 @@ mod tests {
             warnings: vec!["quote \" slash \\ newline\nkept".to_owned()],
             next_step: "keep JSON valid",
             next_command: "moonpub check \"demo\"".to_owned(),
+            wechat_channels: Vec::new(),
+            whitelist: crate::wechat_whitelist::WhitelistView::default(),
         };
 
         let payload: serde_json::Value = serde_json::from_str(&doctor_json(&report))?;
