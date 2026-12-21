@@ -616,7 +616,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 上一节记录的 `douyin-publish` 当时是**骨架**——`--execute` 只打开投稿页、判登录态、做 DOM 自检就返回 `filled`，`SELECTOR_*` 常量被 `let _ =` 引用后并不真正填表。本轮由人明确要求「真跑、和公众号/小红书一样」，把填表本体补齐：
 
 - **选择器来源升级**：发现 Obsidian `scripts/platforms/douyin.py`（2026-08-28 真机发布成功，有 `01_after_goto`～`06_verify_content` 截图与三份成功日志，含一次短信/设备验证等待）。`IMAGE_INPUT_SELECTORS`/`TITLE_SELECTORS`/`BODY_SELECTORS`/`NOTE_MODE_LABELS`/`CONFIRM_BUTTON_LABELS`/`VERIFICATION_KEYWORDS` 全部来自它的真机校准，不再是"未实测"的社区记录。按钮用可见文本匹配（Playwright 的 `:has-text()` 在 CDP 里不可用）。
-- **补齐的 CDP 链路**：切图文 tab → CDP `SetFileInputFiles` 上传图片 → `InsertText` 填标题/正文 → 每步截图进 `<包>/publish-log/`。未登录时有头浏览器停留等扫码（`MOONPUB_LOGIN_TIMEOUT_SECS`）。`--confirm-publish` 才进发布分支：发布按钮文案硬闸 → 可信坐标点击 → 短信/设备验证等人（最多 5 分钟、绝不自动喂码）→ 内容管理页按标题核验。
+- **补齐的 CDP 链路**：切图文 tab → CDP `SetFileInputFiles` 上传图片 → `InsertText` 填标题/正文 → 每步截图进 `<包>/publish-log/`。浏览器默认无头运行；传 `--headed` 时才打开可见窗口并在未登录时停留等扫码（`MOONPUB_LOGIN_TIMEOUT_SECS`），无头缺登录态快速失败并提示加 `--headed`。`--confirm-publish` 才进发布分支：发布按钮文案硬闸 → 可信坐标点击 → 短信/设备验证等人（最多 5 分钟、绝不自动喂码）→ 内容管理页按标题核验。
 - **诚实边界不变**：回执仍**永不输出 `Execution::Published`**——内容管理页看到标题只作为 detail 里的现场描述，不是平台公开证据。`classify_verification`/`neutral` 的纯函数测试锁住这条（即便现场判 `published`，回执也只到 `PackageReady`）。
 - **真机状态**：本轮实现先在本地模拟页与单测通过；**真机扫码登录 + 真发一条仍待执行**，不得据本段宣称「抖音自动发布已跑通」。真机结果出来后再补证据清单（对齐 `docs/XHS_PUBLISH_ZH.md` 的做法）。
 
@@ -629,7 +629,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 - 自主声明：选「内容为个人观点或见解」（`SELF_DECLARATION_TARGET`），确认后等待弹窗关闭动画。
 - 封面（2026-12-17 已移除该步骤，见下条补记）：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
 - 音乐：`set_music(page, plan.music)` 的搜索词由包内 `manifest.music`（`douyin-package --music <关键词>`）按内容指定，`MOONPUB_DOUYIN_MUSIC` 可覆盖；没有搜索词或搜不到时清空输入退回默认/热门列表选第一首可见歌名 → 点匹配项 → 抽屉内「使用」；再没有才留空。
-- 关联热点：`set_hot_topic` 输入 `HOT_TOPIC_QUERY = Web3`（`MOONPUB_DOUYIN_HOT_TOPIC` 可覆盖）；真机热点库无匹配（页面显示「没有找到」）→ 清空输入框留空。
+- 关联热点：`set_hot_topic` 不再写死搜索词——`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词，否则从标题/话题/正文派生最多 3 个候选（`HOT_TOPIC_MAX_ATTEMPTS = 3`），优先匹配当前可见的平台热榜（话题 / ASCII 词 / 4 字以上公共子串），逐个搜索，全不匹配时清空输入并收起，打印试过的候选。
 - 添加合集：`set_collection` 操作合集区第二个下拉；本账号暂无已建合集（只有「不选择合集」）→ 保持默认不硬选；单个合集自动选，多个需 `MOONPUB_DOUYIN_COLLECTION` 指名。
 - 话题标签：`confirm_topic` 按 `BODY_SELECTORS` 候选优先级定位编辑器（`focus_body_editor_js`），分步输入 `#` + 话题名并点联想候选 `.tag-hash-view-name`；5 个话题（#Aleo #Rust #snarkVM #零知识证明 #Web3）全部「已成标签」（`02_after_body.png`）。
 - 上传：`upload_with_retry` 以正向完成标志（`已添加N张图片` / `继续添加` 且当前无 `上传失败`）为准；失败点「重新上传」最多 2 次；未完成直接报错，不进入发布。

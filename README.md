@@ -237,12 +237,12 @@ moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a 
 moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
 moonpub kuaishou-package <assets-dir> --out <pkg> --title '标题' --tags '生活记录|随手拍'  # offline Kuaishou package; human publishes
 moonpub kuaishou-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
-moonpub kuaishou-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
+moonpub kuaishou-publish <pkg> --execute                      # fill the creator form, STOP before publish (headless; add --headed for first scan-login or to watch)
 moonpub kuaishou-publish <pkg> --execute --confirm-publish    # public action: click publish, wait for SMS/verify, check video manager
 moonpub douyin-package <assets-dir> --out <pkg> --title '标题' --tags '城市漫步|随手拍' --music '春节'  # offline Douyin image-text package; human publishes
 moonpub package-all article.md --out <pkg> --tags '写作|工具'  # one article + cards --png + publish-copy -> xhs/douyin/kuaishou/channels-image-post/bili offline packages + manifest.json
-moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish
-moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (needs one-time scan-login)
+moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish (headless)
+moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (headless; add --headed for first scan-login or to watch)
 moonpub douyin-publish <pkg> --execute --confirm-publish    # public action: click publish, wait for SMS/verify, check content manager
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
@@ -250,8 +250,8 @@ moonpub xhs-analyze --limit 20                            # read-only account di
 moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
 moonpub xhs-skill-upload <skill-dir> --tag 编程开发          # dry-run RedSkill upload plan; add --execute to publish for real
 moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt  # dry-run X plan: 280-weighted check + media rules, no browser
-moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --probe    # read-only X composer DOM snapshot
-moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --execute  # post one tweet to X in a dedicated profile
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --probe    # read-only X composer DOM snapshot (headless)
+moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --execute  # post one tweet to X in a dedicated profile (headless; add --headed for first login or to watch)
 ```
 
 ### v0.4.1 Demo Output
@@ -806,8 +806,8 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + title max 20 chars hard gate (editor prompt) + content-chosen --music query + third-party-labelled caption/tag guards; fully offline, human publishes on creator.douyin.com |
 | `moonpub package-all` | Build five offline platform packages (overall plan: `xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`) from one article's `cards --png` directory and optional `publish-copy.md`; explicit flags win and sources are recorded, no title/body/tag fabrication, per-platform gates unchanged (`--allow-terms` only forwarded to xhs / channels); writes `<out>/manifest.json` (`package-all/v1`) and a next-step `publish-all` preview command (xhs/douyin/kuaishou/channels/bili; Kuaishou fills the form and stops before the manual publish click unless `--kuaishou-confirm-publish` is added; Bilibili posts a `bili images` dynamic from `--bili-package` whose receipt stays PackageReady until `mark-published`) |
-| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, music from manifest.music or first default/popular item, hot topic, collection, topic tags; cover stays the default first image) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Pass `--article` to gate on and record the unified publish ledger |
-| `moonpub kuaishou-publish` | Fill a `kuaishou-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` uploads images/single video and fills title/body/up to 3 topics plus optional post settings — `--music <keyword\|auto>` (adds the first search result; `auto`/`根据内容` tries up to 3 content-derived keywords, then falls back to the first default/popular track), `--hotspot <keyword\|auto>` (links the first match; `auto`/`根据内容` tries up to 3 content-derived keywords against the current platform hot board and links nothing when all miss, printing the board) and `--declare <text>` (e.g. `个人观点` → `个人观点，仅供参考`) — but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, confirms the modal if present, checks the video manager) yet never claims Published without platform proof. The image-text flow (upload, description, publish click, manager-page check, optional music/hot-topic/declaration settings) was calibrated on a real Kuaishou account on 2026-12-16; selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus that calibration, and the video flow is not yet calibrated on a real account — run `--probe` first; see `help kuaishou-publish`. Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, music from manifest.music or first default/popular item, hot topic derived from title/tags/caption with up to 3 queries preferring matches against the visible platform hot board, collection, topic tags; cover stays the default first image) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Runs headless by default; `--headed` shows the window to watch the run or scan the QR login once. Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub kuaishou-publish` | Fill a `kuaishou-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` uploads images/single video and fills title/body/up to 3 topics plus post settings that default to automatic when omitted — `--music <keyword\|auto\|none>` (adds the first search result; omitted/`auto`/`根据内容` tries up to 3 content-derived keywords, then falls back to the first default/popular track; `none`/`off` disables music), `--hotspot <keyword\|auto\|none>` (links the first match; omitted/`auto`/`根据内容` tries up to 3 content-derived keywords against the current platform hot board and links nothing when all miss, printing the board; `none`/`off` disables hot topics) and `--declare <text>` (e.g. `个人观点` → `个人观点，仅供参考`) — but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, confirms the modal if present, checks the video manager) yet never claims Published without platform proof. Runs headless by default; `--headed` shows the window to watch the run or scan the QR login once. The image-text flow (upload, description, publish click, manager-page check, music/hot-topic/declaration settings) was calibrated on a real Kuaishou account on 2026-12-16; selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus that calibration, and the video flow is not yet calibrated on a real account — run `--probe` first; see `help kuaishou-publish`. Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 | `moonpub xhs-skill-upload` | Upload a local Agent Skill (a directory with `SKILL.md`, or a `.zip`) to Xiaohongshu RedSkill; dry-run by default (local validation + deterministic zip, no browser), `--execute` drives the real two-step upload page and clicks publish; success is only the page toast and never claims review approval |
@@ -841,7 +841,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub feedback` | Post-publish loop: `add` records metrics, `list` shows the latest snapshot per article and platform, `report` reviews platform averages and top articles (`--window 7d\|30d` adds growth between the first and last snapshot inside the window), `brief` checks an article before publishing, and `sync-xhs <report.json>` imports an `xhs-analyze --json` report by ledger note id (`--match-title` opts into title fallback, `--apply` writes, same UTC day is skipped; no browser, no platform write) |
 | `moonpub export` | Generic export entrypoint |
 | `moonpub youtube` | Publish a video to YouTube: the official Data API v3 when the OAuth credentials exist, the Studio upload page on a dedicated Chrome profile otherwise (DRY RUN by default) |
-| `moonpub twitter-publish` | Post text plus up to 4 images or 1 video to X (Twitter) through x.com/compose/post in a dedicated Chrome profile: dry-run by default, `--probe` read-only DOM snapshot, `--execute` posts for real; text capped at 280 weighted characters, images and video cannot be mixed; receipt records Published only when the `CreateTweet` response carried a tweet id and the readback matched. Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub twitter-publish` | Post text plus up to 4 images or 1 video to X (Twitter) through x.com/compose/post in a dedicated Chrome profile: dry-run by default, `--probe` read-only DOM snapshot, `--execute` posts for real; runs headless by default and `--headed` shows the window for the first login, to watch, or to hold it open for manual review; text capped at 280 weighted characters, images and video cannot be mixed; receipt records Published only when the `CreateTweet` response carried a tweet id and the readback matched. Pass `--article` to gate on and record the unified publish ledger |
 
 `moonpub youtube` picks its own route: with `YOUTUBE_CLIENT_ID` +
 `YOUTUBE_CLIENT_SECRET` + a refresh token it uses the official YouTube Data API
@@ -850,9 +850,25 @@ no request at all and never prints a credential value; `youtube auth` runs the
 consent flow against a localhost callback and saves the refresh token to
 `~/.config/moonpub/youtube-oauth.json` (mode 0600). `youtube upload` is a dry
 run until `--execute`, and `--privacy` defaults to `private`. The browser lane
-never presses Publish for `--privacy public`, even with `--execute` — the Studio
-page structure has not been measured on a real account, so it fills the fields
-and stops before the button.
+runs headless by default (`--headed` opens a visible window for the first login
+or manual review) and fills title and description only — `--tag` values are
+written by the API lane, not by the Studio automation yet. It never presses
+Publish for `--privacy public`, even with `--execute` — the Studio page
+structure has not been measured on a real account, so it fills the fields and
+stops before the button.
+
+`moonpub feedback` closes the loop between publishing and the next draft. Spotted
+metrics are entered by hand after you check the platform backend: records are
+append-only JSONL at `<articles>/.moonpub/feedback.jsonl`
+(`MOONPUB_FEEDBACK_PATH` overrides it), keyed by `(slug, platform)` and linked to
+the unified publish ledger — when `--url` is omitted, `add` inherits the ledger
+URL. `list` and `report` use only the newest snapshot per article and platform.
+Missing metrics stay unknown instead of counting as zero, so a record without
+views does not inflate the engagement rate; interactions are likes + collects +
+comments with shares tracked separately. Run
+`moonpub feedback add <article.md> --platform xhs --views 1200 --likes 30 --comments 5`
+after publishing, `moonpub feedback report` when planning the next round, and
+`moonpub feedback brief <article.md>` before publishing again.
 
 ### Import & research
 

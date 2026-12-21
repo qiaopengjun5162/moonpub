@@ -49,10 +49,9 @@ pub fn push_article_cookie(
             // Mirror the appsecret push path: backend automation runs after the
             // draft exists, and failures stay soft so the push result stands.
             // 收尾那行与 appsecret 路径共用纯函数，单测才能覆盖到这段语义。
-            let collection = cfg.wechat_collection.as_deref().unwrap_or("书");
             let configured = crate::publish::auto_configure(
+                articles_dir,
                 &media_id,
-                collection,
                 &[],
                 false,
                 temporary_profile,

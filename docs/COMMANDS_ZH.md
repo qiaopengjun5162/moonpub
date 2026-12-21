@@ -196,14 +196,17 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
 ### 抖音浏览器填表（停在发布前）
 
 ```
-moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
+moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile 打开
                                      creator.douyin.com，切图文 tab、上传图片（页面内失败重试）、
                                      填标题/正文（逐段输入 + 真实回车键）、逐个把话题确认为真标签，并软失败地
-                                     设置自主声明/音乐（manifest.music 或默认/热门第一首）/关联热点/合集，
-                                     **停在发布前**（封面保留默认第一张图，不点「编辑封面」）；--confirm-publish（需同时给
+                                     设置自主声明/音乐（manifest.music 或默认/热门第一首）/关联热点（从标题、
+                                     话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；MOONPUB_DOUYIN_HOT_TOPIC
+                                     可指定单个词）/合集，**停在发布前**（封面保留默认第一张图，不点「编辑封面」）；
+                                     默认无头运行（不开可见窗口）；加 --headed 才显示窗口，便于观察或首次扫码登录，
+                                     无头模式缺登录态会快速失败并提示加 --headed；--confirm-publish（需同时给
                                      --execute）才进入发布分支：发布前先校验 URL / 标题 / 每段正文，
                                      发布按钮文案硬闸、点发布、最多 5 分钟等
                                      短信/设备验证（绝不自动解）、按标题核验内容管理页，但无平台侧证据时
@@ -215,19 +218,22 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
 ### 快手浏览器填表（停在发布前）
 
 ```
-moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]
+moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <关键词|auto|none>] [--hotspot <关键词|auto|none>] [--declare <声明>]
                                      只接受 checks 通过的 kuaishou-package/v1 包
                                      （publish_action=none、passed=true、forbidden_is_hard_gate）。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile
                                      （kuaishou-chrome-profile）打开 cp.kuaishou.com，切图文 tab
                                      （或上传单条视频）、带重试上传素材、填描述（标题 + 正文 +
-                                     最多 3 个话题），**停在发布前**；填完后可选设置项（各自软失败并
-                                     打印原因）：--music 按关键词搜索音乐并添加第一条结果（`auto` /
-                                     根据内容 / 自动：从标题、话题、正文提取最多 3 个搜索词，全找不到时
-                                     回退到音乐抽屉默认列表第一首热门音乐）；--hotspot 关联第一条匹配热点
-                                     （平台搜不到时打印未匹配与当前热榜并留空；`auto` 按内容最多试 3 个关键词，
-                                     优先匹配当前热榜的话题/ASCII 词/4 字以上公共子串，3 次都无匹配就不关联）；
+                                     最多 3 个话题），**停在发布前**。默认无头运行（不开可见窗口）；加
+                                     --headed 才显示窗口，便于观察或首次扫码登录，无头模式缺登录态会
+                                     快速失败并提示加 --headed。填完后可选设置项（各自软失败并打印原因；
+                                     音乐与热点不传时默认启用）：--music 按关键词搜索音乐并添加第一条结果
+                                     （`auto` / 根据内容 / 自动——默认：从标题、话题、正文提取最多 3 个搜索词，
+                                     全找不到时回退到音乐抽屉默认列表第一首热门音乐；`none` / `off` 关闭音乐）；
+                                     --hotspot 关联第一条匹配热点（`auto`——默认：按内容最多试 3 个关键词，
+                                     优先匹配当前热榜的话题/ASCII 词/4 字以上公共子串，打印当前热榜，
+                                     3 次都无匹配就不关联；`none` / `off` 关闭热点关联）；
                                      --declare 从 内容为AI生成 / 演绎情节，仅供娱乐 / 个人观点，仅供参考 /
                                      素材来源于网络 中唯一匹配并选作者声明（如 --declare 个人观点）。
                                      --confirm-publish（需同时给
@@ -441,18 +447,20 @@ moonpub feedback report [--platform <id>] [--top N] [--window 7d|30d]
 moonpub feedback brief <article.md> [--platform <id>]
                                       发布前体检：台账状态、本篇历史、平台基准与标题/封面清单；--json 输出 feedback-brief/v1
 moonpub feedback sync-xhs <report.json> [--apply] [--match-title]
-                                      读取 xhs-analyze --json 报告并预览将要记录的快照；台账 note id 是强键，--match-title 才启用归一化标题兜底，--apply 才追加（同一 UTC 日跳过）；不开浏览器、不写平台；--json 输出 feedback-sync-xhs/v1
+                                      读取 xhs-analyze --json 报告并预览将要记录的快照；台账 note id 是强键，--match-title 才启用归一化标题兜底，--apply 才追加 （同一 UTC 日跳过）；不开浏览器、不写平台；--json 输出 feedback-sync-xhs/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
 moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值
 moonpub youtube auth                  在本机回调上跑 Google 授权页，存下 refresh token
 moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a --tag b]
                                     [--privacy private|unlisted|public] [--via auto|api|browser]
-                                    [--kids yes|no] [--execute]
-                                      默认预演；--execute 才真的上传
-moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [--execute] [--probe] [--article <article.md>]
+                                    [--kids yes|no] [--execute] [--headed]
+                                      默认预演；--execute 才真的上传；浏览器车道默认无头，
+                                      --headed 才打开可见窗口
+moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [--execute] [--probe] [--headed] [--article <article.md>]
                                       在独立 Chrome profile 里通过 x.com 发帖框发一条推文；
-                                      默认预演，--probe 只读 DOM 快照，--execute 才真发
+                                      默认预演，--probe 只读 DOM 快照，--execute 才真发；
+                                      默认无头运行，--headed 才打开可见窗口
 ```
 
 行为说明：
@@ -482,7 +490,7 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
 - 摘要超过微信的 **120 UTF-16 单位**（一个 emoji 算 2）时，`push` 会自动截断并加 `…`，
   写进草稿的是截断后的值、源文件保持不变；`preflight` 对这种情况报 `warn` 而不是 `fail`。
 - 第一次后台预览发送需要接收人：`--to <wxid>`、`WECHAT_PREVIEW_TO` 或已保存的
-  `.moonpub/preview_to`。成功一次后后续自动；没配接收人时该步骤打印一次性提示并跳过，
+  `<articles>/.moonpub/preview_to`。成功一次后后续自动；没配接收人时该步骤打印一次性提示并跳过，
   其余流程照常完成。
 - `moonpub login` 等扫码默认 **120 秒**，超时会把已经载入登录页的浏览器关掉。
   窗口先弹出、人再到手机旁边时经常不够用，用 `MOONPUB_LOGIN_TIMEOUT_SECS=900`
@@ -653,9 +661,13 @@ youtube 行为说明：
   绝不会是 `published`。
 - 自动化车道：用**独立**的 Chrome profile（`~/.config/moonpub/youtube-chrome-profile`），
   与微信 / 小红书 / B 站都不共用；文件通过 CDP `DOM.setFileInputFiles` 注入，
-  不走原生对话框。它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮；只要
+  不走原生对话框。默认无头运行（不开可见窗口）；`--headed` 才打开窗口，便于首次
+  登录或人工核对；无头模式命中登录页会按登录超时报错并提示加 `--headed`。API 车道
+  会写 `--tag` 标签；浏览器车道目前只填标题与描述（标签尚未接入 Studio 自动化）。
+  它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮；带 `--headed` 时只要
   发布无法确认（包括报错时）就保留浏览器窗口——关掉浏览器会打断正在上传的任务，
-  重跑就会多出一条重复视频。`MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件输入
+  重跑就会多出一条重复视频；无头模式则打印该提示并关闭浏览器。
+  `MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件输入
   与等发布后视频 id 的时长；`MOONPUB_YOUTUBE_CDP_TIMEOUT_MS`（默认 15000）给单次 CDP
   调用设上限，因为页面崩溃后 CDP 调用**永不返回**。
 - 每一次运行都以中立回执收尾（`src/receipt.rs`）：`status:` 那一行的措辞**由
@@ -682,6 +694,9 @@ twitter-publish 行为说明：
   里打开发帖入口 `https://x.com/compose/post`。登录由人首次在打开的窗口里完成（用户名密码
   再加 X 要求的两步验证，程序绝不解验证码）；`MOONPUB_TWITTER_PROXY` 给 Chrome 传
   `--proxy-server`（Chrome 不读 `HTTPS_PROXY`）。
+- **默认无头运行**：不传 `--headed` 时不打开可见窗口；`--headed` 用于首次登录或观察
+  运行过程。无头模式命中 X 登录页会快速失败并提示加 `--headed`。只有 `--headed` 时
+  才保留窗口等人工核对；无头模式打印说明后关闭。
 - **开浏览器前先过本地校验**：文字上限 280 加权字符（中文按 2、拉丁字符按 1、链接按 t.co
   23 计）；媒体最多 4 张图（jpg/jpeg/png/webp/gif）或恰好 1 个视频（mp4/mov/m4v/webm）；
   图片与视频混放、超过 4 个媒体、未知扩展名直接拒绝。`--text` 与 `--text-file` 同时给会报
@@ -689,28 +704,80 @@ twitter-publish 行为说明：
 - **`--probe` 只读**：把 `probe.png`、`candidates.json`、`dom.json`、`body.txt`、
   `summary.txt` 落到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`），不填、
   不注入、不点击；`--probe` 与 `--execute` 不能同时用。
-- **X 2026-12 的发帖框换了 DOM**：弹窗里是普通 `textarea[aria-label^="What"]`、提交按钮没有
-  `data-testid`、媒体预览用 `blob:` URL，而「249 of 280 characters」自己就是个
-  `role="progressbar"`（不能当上传进度）。新旧选择器都钉住，字数环被排除；`MOONPUB_TWITTER_HOLD_SECS`
-  也能让 `--probe` 留场供 CDP 核对。
+- **2026-12 新版发帖页布局**：`https://x.com/compose/post` 现在会先弹出
+  `role="dialog"` 发帖弹窗、背后才是内联发帖框（弹窗自带的 Post 按钮长期禁用）。
+  `--execute` 先关弹窗——优先点弹窗的 Close 按钮，不行再派发合成 Esc——再操作背后的
+  内联发帖框。两轮都关不掉时直接停下、不填写也不点击：回执停在 `PackageReady`，
+  未确认项为 `dialog`，最后一条 note 说明原因，`--headed` 时窗口保留给人核对
+  （无头模式打印说明后关闭）。`--probe` 仍只读，不关弹窗，同样默认无头。
+- **新旧提交按钮并存**：先认旧版 `[data-testid="tweetButton"]` /
+  `[data-testid="tweetButtonInline"]`，其后是
+  `[role="dialog"] button[data-slot="xds-button"].bg-btn-primary` 与关掉弹窗后的
+  `button[data-slot="xds-button"].bg-btn-primary`。
+- **附件与进度统计限定作用域**：附件、视频、进度条与提交按钮只在发帖 `form` / `dialog`
+  作用域内统计，页面其它区域的 `progressbar` 不会被当成上传进度；附件计数兼容旧版
+  `[data-testid="attachments"]` 容器，新版退到 `img[alt^="Preview of "]` 预览。
+- **三类就绪判据**：图片看按钮可用且预览数量达标（残留 `progressbar` 不挡图片） ；
+  视频要视频预览 ≥1 + 按钮可用 + `progressbar` 归零；纯文本要按钮可用 + `progressbar`
+  归零。
+- **发帖页改版**：X 随时可能改版或弹登录验证；选择器集中在 `src/twitter_publish.rs`
+  常量里，本轮已按 2026-12 的 DOM 快照重新对齐，但尚未完成真机 `--execute` 复测——
+  运行提前停下时先跑 `--probe` 落盘核对。
 - **截不到响应时按未确认处理（2026-12-19 实测）**：真机曾出现「按钮已点、composer 已清空、但
-  `CreateTweet` 响应没被 CDP 捕获」的情况；此时回执停在 `PackageReady` 并提示「勿盲目重跑」。
+  `CreateTweet` 响应没被 CDP 捕获」的情况；此时回执停在 `PackageReady` 并提示「 勿盲目重跑」。
   请到 `x.com` 主页核对号上有没有这条；确已发出就用 `mark-published --platform twitter --url <链接>`
   入账，不要重跑发帖。
 - **Published 只认服务端证据**：只有真点了发帖按钮、截到 `CreateTweet` GraphQL 响应里的推文
   id、且文字/媒体回读一致才记 `Published`，链接为
   `https://x.com/<screen_name>/status/<id>`（响应缺账号名时退到 `/i/status/<id>`）。
-  其它结局一律 `PackageReady`，最后一条 note 说明原因，浏览器窗口保持打开直到回车
-  （stdin EOF 后由 `MOONPUB_TWITTER_HOLD_SECS` 决定留场秒数），避免掐掉正在上传的视频。
-- **等待旋钮**：`MOONPUB_TWITTER_WAIT_SECS`（默认 180）限等登录/发帖框与发帖结果；
+  其它结局一律 `PackageReady`，最后一条 note 说明原因；`--headed` 时浏览器窗口保持
+  打开直到回车（stdin EOF 后由 `MOONPUB_TWITTER_HOLD_SECS` 决定留场秒数），避免掐掉
+  正在上传的视频，无头模式打印说明后直接关闭。
+- **等待旋钮**：`MOONPUB_TWITTER_WAIT_SECS`（默认 180）限等登录/发帖框；
+  `MOONPUB_TWITTER_POST_WAIT_SECS`（默认 20）限点发布后等 `CreateTweet` 响应；
   `MOONPUB_TWITTER_MEDIA_WAIT_SECS`（默认 300）限等图片/视频上传与转码；
   `MOONPUB_TWITTER_CDP_TIMEOUT_MS`（默认 15000）限单次 CDP 调用。
+- **进度输出**：每个阶段（启动 Chrome、页面加载、发帖框、弹窗关闭、文字/媒体、点发布、
+  `CreateTweet` 响应）都把耗时打到 stderr，`--json` 的 stdout 不变。`CreateTweet` 响应体在
+  `responseReceived` 后按 `requestId` 轮询获取，不再靠两个事件任务对账，快速响应不会漏掉，
+  成功的发布也不用再傻等 180 秒登录超时。
 - **台账**：传 `--article` 时，统一发布台账在 `twitter` 已标记发布时拦截、成功后按回执入账。
   `publish-all` 暂未接入 twitter 输入参数，请直接跑 `twitter-publish`；需要人工核验时用
   `mark-published --platform twitter --url <url>` 记账。
 - **验证边界**：单测覆盖判据与解析层（加权字数、计划校验、file input 候选选择、文字归一化
-  回读、`CreateTweet` 响应解析、媒体就绪判据、回执映射）。CDP 调用序列只靠真实账号冒烟
-  验证；选择器集中在 `src/twitter_publish.rs` 常量里，2026-12-18 已按真实发帖框校准。
+  回读、`CreateTweet` 响应解析、图片/视频/纯文本三类媒体就绪判据矩阵、回执映射，以及
+  防止命令名落入 `media` 的 CLI 参数解析回归锁）。CDP 调用序列只靠真实账号冒烟验证；
+  选择器集中在 `src/twitter_publish.rs` 常量里，2026-12-18 已按真实发帖框校准，本轮再按
+  2026-12 的 DOM 快照适配（弹窗关闭、作用域采集、附件计数、提交点击与 `CreateTweet`
+  回执）。该新版适配尚未完成真机 `--execute` 复测，需先用 `--probe` 与人工 `--execute`
+  冒烟核对后再视为已真机验证。
+
+feedback 行为说明：
+
+- **只读写本地、append-only**：记录在 `<articles>/.moonpub/feedback.jsonl`
+  （`MOONPUB_FEEDBACK_PATH` 可覆盖路径），一行一个 JSON 对象。不访问任何平台接口或
+  浏览器，也不自动抓取指标——数值由你看过后台后手工录入。读取时坏行直接报错并指出
+  行号；没有任何指标的记录同样拒绝，避免空快照混进汇总。
+- **每篇每平台取最新快照**：`list`、`report`、`brief` 都按 `(slug, platform)` 折叠
+  到文件里最后一条快照；文件本身保留全部历史，方便以后算增长曲线。
+- **缺值不是 0**：每个指标都可选。平均观看与平均互动率只统计真正带该字段的记录，
+  只有点赞没有观看的记录会进入互动总量，但不会凭空算出一个 0% 互动率；
+  `--views 0` 是真实零观看，不传 `--views` 则显示 `n/a`。
+- **互动口径**：互动量 = 点赞 + 收藏 + 评论；分享单列存储与展示，不进入互动率。
+  互动率 = 互动量 / 观看数，内部用万分比存储、文本保留两位小数（`src/feedback.rs`
+  的 `format_rate_bp`）。
+- **与统一台账联动**：省略 `--url` 时，`add` 从
+  `.moonpub/publish-ledger.json` 里同 `(slug, platform)` 的条目回填链接。`report`
+  列出已标记 `published` 但还没有反馈快照的台账条目，`brief` 对单篇重复这条缺口。
+  `brief` 不会自动重发或改写台账；`published` / `package_ready` 只作为警告，提示下一次
+  发布需要显式覆盖。
+- **`brief` 是本地事实体检，不是流量预测**：标题长度按小红书尺子（20 字）与公众号
+  上限（64 字）检查；摘要与封面给出 info/warn；平台基准来自当前所有文章的最新快照。
+  「推荐发布平台」取平均互动率最高者（并列看总观看），不预测流量。
+- **默认值与报错**：`list` 默认 `--limit 20`，`report` 默认 `--top 5`；`--limit 0` /
+  `--top 0` 给出明确的缺值提示。未知开关、重复开关、多余路径、未知平台和非数字指标
+  都在写盘之前失败。`--json` 放在命令前后都支持，分别输出 `feedback-add/v1`、
+  `feedback-list/v1`、`feedback-report/v1`、`feedback-brief/v1`。
 
 ## 导入与研究
 
@@ -1003,6 +1070,10 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
 - `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
 - `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
+- `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
+- `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
+- `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`
+- `moonpub feedback brief <article.md> ... --json` → `schema: "feedback-brief/v1"`、`path`、`slug`、`title`、`article`、`platform`、`ledger[]`、`history[]`、`benchmarks[]`、`recommended_platform`、`checklist[]`（`key`、`status`、`message`）、`suggestions[]`、可选 `ledger_warning`
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`

@@ -4,7 +4,7 @@ theme: notebook
 cover_subtitle: 正文顶部印着构建 tag
 cover_tag: MOONPUB · 05 / 07
 digest: 8篇已发文章正文第一屏被微信剥CSS露出构建tag。根因:封面HTML被ship拼进正文,本地render走None分支永远复现不了。08-13中性化治标,08-25彻底不拼+回归测试。
-wechat_author: Paxon Qiao
+wechat_author: 寻月隐君
 ---
 
 > **项目**：MoonPub —— 用 Rust 写的公众号发布副驾驶

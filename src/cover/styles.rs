@@ -1276,7 +1276,10 @@ pub(super) fn render_swiss_cover(
     let sub = if subtitle.trim().is_empty() {
         String::new()
     } else {
-        format!(r#"<div class="sub">{}</div>"#, subtitle)
+        format!(
+            r#"<div class="sub">{}</div>"#,
+            emphasize_percent(subtitle, accent)
+        )
     };
     format!(
         r#"<!DOCTYPE html>
@@ -1290,15 +1293,15 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 .gline{{position:absolute;top:0;bottom:0;width:1px;background:{fg};opacity:{line_opacity}}}
 .g1{{left:225px}}.g2{{left:450px}}.g3{{left:675px}}
 .hline{{position:absolute;left:0;right:0;top:124px;height:1px;background:{fg};opacity:{line_opacity}}}
-.mark{{position:absolute;right:96px;top:96px;width:92px;height:92px;background:{accent}}}
+.mark{{position:absolute;left:675px;top:96px;width:92px;height:92px;background:{accent}}}
 .stat{{position:absolute;right:72px;top:150px;text-align:right}}
 .stat b{{display:block;font-size:136px;line-height:.82;font-weight:900;letter-spacing:-7px;color:{accent}}}
 .stat span{{display:block;margin-top:12px;font-size:11px;font-weight:800;letter-spacing:4px;color:{fg};opacity:.55}}
 .hair{{position:absolute;left:72px;top:96px;width:44px;height:3px;background:{accent}}}
 .kicker{{position:absolute;left:128px;top:88px;font-size:12px;font-weight:800;letter-spacing:5px;color:{fg};opacity:.82}}
-.title{{position:absolute;left:72px;bottom:132px;max-width:560px;font-size:52px;font-weight:900;line-height:1.12;letter-spacing:-.5px;color:{fg};word-break:keep-all;overflow-wrap:break-word}}
-.sub{{position:absolute;left:72px;bottom:92px;font-size:15px;letter-spacing:.5px;color:{fg};opacity:.72}}
-.author{{position:absolute;right:72px;bottom:44px;font-size:12px;letter-spacing:3px;color:{fg};opacity:.62}}
+.title{{position:absolute;left:72px;bottom:136px;max-width:560px;font-size:52px;font-weight:900;line-height:1.12;letter-spacing:-.5px;color:{fg};word-break:keep-all;overflow-wrap:break-word}}
+.sub{{position:absolute;left:72px;bottom:90px;max-width:600px;font-size:17px;line-height:1.5;letter-spacing:.5px;color:{fg};opacity:.82}}
+.author{{position:absolute;right:72px;bottom:44px;font-size:13px;letter-spacing:4px;color:{fg};opacity:.68}}
 </style>
 </head>
 <body><main class="cover" data-cover-style="{marker}">
@@ -1341,6 +1344,28 @@ pub(super) fn extract_byte_stat(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 把副标题里的百分比数字套上强调色：封面上最该被一眼看到的是这些硬数据。
+pub(super) fn emphasize_percent(text: &str, accent: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut number = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && !number.is_empty()) {
+            number.push(ch);
+        } else if ch == '%' && !number.is_empty() {
+            out.push_str(&format!(
+                r##"<strong style="color:{accent};font-weight:800">{number}%</strong>"##
+            ));
+            number.clear();
+        } else {
+            out.push_str(&number);
+            number.clear();
+            out.push(ch);
+        }
+    }
+    out.push_str(&number);
+    out
 }
 
 /// Aurora：极光——深夜底 + 多层柔和光晕，标题居中，几乎无装饰。

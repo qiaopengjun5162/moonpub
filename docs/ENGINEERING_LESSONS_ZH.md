@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-21 单测把 `wxid_demo` 写进工作区 `.moonpub/preview_to`：每次手机预览都 `ret=64503 发送预览消息失败`
+
+**现象：** `moonpub push` / `moonpub test-yulan --appmsgid 100020714` 走 cookie 预览发送时，微信后台返回 `ret=64503` / `err_msg=发送预览消息失败`，终端只打一行 `⚠ 预览返回 ret=64503`，文章草稿建好了但手机微信永远收不到预览（此前多轮 push 日志里都是 `yulan` 软失败）。
+
+**根因：** 工作区 `.moonpub/preview_to` 里存的是 `wxid_demo`（9 字节、mtime 2026-12-20 15:11），不是任何真实微信号。`src/publish_steps.rs` 的 `persist_preview_to` 按 CWD 写 `.moonpub/preview_to`，而 `cargo nextest` 跑单测时 CWD 就是仓库根目录；`yulan_retries_fetch_when_page_refresh_aborts_it` 用 `Some("wxid_demo")` 模拟 `ret=0` 成功，于是每跑一次单测就把占位接收人写进工作区配置。之后 `step_yulan` 的优先级 `--to > WECHAT_PREVIEW_TO > .moonpub/preview_to > 页面自动探测` 命中这个假微信号，微信自然每次都返回 64503。`autodetect_preview_wxname` 在页面 localStorage 也找不到候选，所以真实接收人只能由用户提供。
+
+**修复：** `preview_to` 的读写路径统一成 articles 根下的 `<articles>/.moonpub/preview_to`（与发布台账 `publish-ledger.json`、反馈 `feedback.jsonl` 同一个 `.moonpub` 约定），由命令入口把 `options.articles` / `articles_dir` 显式传进 `auto_configure` → `run_configure_plan` → `step_yulan` 与 `test_yulan_for_title` / `test_yulan_for_appmsgid`，`step_yulan` 不再从 CWD 猜路径，也不用 `#[cfg(test)]` 把生产分支藏掉；`step-test` 的账号名片搜索名也改走 `run_step_test_command(&options.articles, …)` 并复用 `publish_steps::preview_to_from_config`，全仓不再有从 CWD 读 `.moonpub/preview_to` 的读点。单测传每个用例独立的临时目录：`yulan_retries_fetch_when_page_refresh_aborts_it` 断言成功一次后接收人真的落在临时 `.moonpub/preview_to`，`preview_to_round_trips_under_the_articles_root` 覆盖读写往返与空占位文件判 `None`。help / `docs/COMMANDS*.md` 同步写明 `<articles>/.moonpub/preview_to`。手工把工作区里的占位文件改名为 `.moonpub/preview_to.fake-wxid-demo`（真实微信号需用户提供后重新 `--to` 发送并自动持久化）。
+
+**防复发：** ① 会落盘用户配置/状态的函数，路径必须由调用方（articles 根）显式传入，不要在函数内部读 CWD；单测传临时目录，既证明真实落盘又不会污染工作区。② 预览发送失败必须报告接收人与 `ret`，不要只说「失败」：`ret=64503` 时优先检查 `<articles>/.moonpub/preview_to` 是否是占位符或过期微信号。③ 用户说「预览」默认指手机预览发送，本地 HTML 预览不能替代。
+
+**证据：** 修复前 `./target/debug/moonpub test-yulan --appmsgid 100020714` 输出 `preview resp: {"status":200,"body":"{\"ret\":\"64503\",\"err_msg\":\"发送预览消息失败\"..."}`；移走 `.moonpub/preview_to` 后同一命令不再拿假微信号发送（走 `yulan-no-recipient` 提示）；`cargo nextest run --all-features publish_steps` 48 passed，跑完 `.moonpub/preview_to` 不存在；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 干净，`cargo fmt --all -- --check` 通过。
+
 ### 2026-12-18 小红书 RedSkill 批量实发：登录恢复只等不重放、场景标签晚渲染、非常规扩展名被平台过滤
 
 **现象：** 2026-12-18 用 `moonpub xhs-skill-upload ... --execute --json` 连续发布本地 Rust skill。`--headed` 扫码后两条均成功（`submitted: true` / `outcome: "发布成功"`）；但随后 headless 重试先后在 25s、60s、90s 均报「小红书登录态在 Ns 内没有落到已登录页」，改用 `--headed` 回落后立刻通过；一次恢复成功后又在已填好的表单上报「找不到场景标签『编程开发』（页面标签可能改版）」。`rust-worktree-merge` 首次提交则被平台拒绝并 toast「已过滤不支持的文件格式」——zip 里带 `scripts/merge-gates.sh.template`。另外浏览器阶段失败走 `automation_failed`，`error/v1` 的 `first_check` / `next_step` 把人送去 `moonpub wechat-health`，与 RedSkill 上传无关。

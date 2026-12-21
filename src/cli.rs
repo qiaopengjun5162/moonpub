@@ -779,6 +779,7 @@ pub enum Command {
         execute: bool,
         confirm_publish: bool,
         probe: bool,
+        headed: bool,
     },
     /// 快手合规包浏览器自动填表：只接受合规包，默认只规划，--execute 打开浏览器上传并填描述停在发布前，--confirm-publish 才允许点发布。
     KuaishouPublish {
@@ -787,6 +788,7 @@ pub enum Command {
         execute: bool,
         confirm_publish: bool,
         probe: bool,
+        headed: bool,
         music: Option<String>,
         hotspot: Option<String>,
         declare: Option<String>,
@@ -858,6 +860,7 @@ pub enum Command {
         text_file: Option<PathBuf>,
         execute: bool,
         probe: bool,
+        headed: bool,
         article: Option<PathBuf>,
     },
     Capabilities,
@@ -1565,21 +1568,7 @@ fn parse_command(
             Command::Preview { article, open }
         }
         "render" => parse_render(rest)?,
-        "memoir" => {
-            let (dir, tokens) = path_and_flags_with_values(
-                rest,
-                "memoir <dir> --name <合集名> [--out <目录>]",
-                &["--name", "--out"],
-            )?;
-            let mut name = None;
-            let mut out = None;
-            Tokens::from_tokens(&tokens)
-                .text("--name", &mut name)
-                .path("--out", &mut out)
-                .run()?;
-            let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
-            Command::Memoir { dir, name, out }
-        }
+        "memoir" => parse_memoir(rest)?,
 
         "photo-article" => parse_photo_article(rest)?,
         "xhs-package" => parse_xhs_package(rest)?,
@@ -1962,6 +1951,22 @@ fn parse_init(rest: &[String], articles_dir: &Path) -> Result<Command, AppError>
 
 /// `render`：渲染文章 HTML。`--author` / `--thumb` 带值，`--humanize` 开关；
 /// 其余参数交给 `path_and_flags_with_values` 报错。
+fn parse_memoir(rest: &[String]) -> Result<Command, AppError> {
+    let (dir, tokens) = path_and_flags_with_values(
+        rest,
+        "memoir <dir> --name <合集名> [--out <目录>]",
+        &["--name", "--out"],
+    )?;
+    let mut name = None;
+    let mut out = None;
+    Tokens::from_tokens(&tokens)
+        .text("--name", &mut name)
+        .path("--out", &mut out)
+        .run()?;
+    let name = name.ok_or(AppError::MissingValue("memoir --name <合集名>"))?;
+    Ok(Command::Memoir { dir, name, out })
+}
+
 fn parse_render(rest: &[String]) -> Result<Command, AppError> {
     let (article, tokens) =
         path_and_flags_with_values(rest, "render <article.md>", &["--author", "--thumb"])?;
@@ -2443,12 +2448,13 @@ fn parse_douyin_package(rest: &[String]) -> Result<Command, AppError> {
 fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
-        "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>]",
+        "douyin-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>]",
         &["--article"],
     )?;
     let mut execute = false;
     let mut confirm_publish = false;
     let mut probe = false;
+    let mut headed = false;
     let mut article: Option<PathBuf> = None;
     let mut extra = tokens.into_iter();
     while let Some(flag) = extra.next() {
@@ -2456,6 +2462,7 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
             "--execute" => execute = true,
             "--confirm-publish" => confirm_publish = true,
             "--probe" => probe = true,
+            "--headed" => headed = true,
             "--article" => {
                 if article.is_some() {
                     return Err(AppError::UnknownOption("--article (repeated)".to_owned()));
@@ -2477,17 +2484,19 @@ fn parse_douyin_publish(rest: &[String]) -> Result<Command, AppError> {
         execute,
         confirm_publish,
         probe,
+        headed,
     })
 }
 
 fn parse_twitter_publish(rest: &[String]) -> Result<Command, AppError> {
-    const USAGE: &str = "twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--article <article.md>]";
+    const USAGE: &str = "twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]";
     let mut media: Vec<PathBuf> = Vec::new();
     let mut text: Option<String> = None;
     let mut text_file: Option<PathBuf> = None;
     let mut article: Option<PathBuf> = None;
     let mut execute = false;
     let mut probe = false;
+    let mut headed = false;
     let mut index = 0;
     while index < rest.len() {
         let arg = &rest[index];
@@ -2498,6 +2507,10 @@ fn parse_twitter_publish(rest: &[String]) -> Result<Command, AppError> {
             }
             "--probe" => {
                 probe = true;
+                index += 1;
+            }
+            "--headed" => {
+                headed = true;
                 index += 1;
             }
             "--text" => {
@@ -2563,6 +2576,7 @@ fn parse_twitter_publish(rest: &[String]) -> Result<Command, AppError> {
         text_file,
         execute,
         probe,
+        headed,
         article,
     })
 }
@@ -2570,12 +2584,13 @@ fn parse_twitter_publish(rest: &[String]) -> Result<Command, AppError> {
 fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
     let (package, tokens) = path_and_flags_with_values(
         rest,
-        "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]",
+        "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <关键词|auto|none>] [--hotspot <关键词|auto|none>] [--declare <声明>]",
         &["--article", "--music", "--hotspot", "--declare"],
     )?;
     let mut execute = false;
     let mut confirm_publish = false;
     let mut probe = false;
+    let mut headed = false;
     let mut article: Option<PathBuf> = None;
     let mut music: Option<String> = None;
     let mut hotspot: Option<String> = None;
@@ -2584,6 +2599,7 @@ fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
         .flag("--execute", &mut execute)
         .flag("--confirm-publish", &mut confirm_publish)
         .flag("--probe", &mut probe)
+        .flag("--headed", &mut headed)
         .path_once("--article", &mut article)
         .text_once("--music", &mut music)
         .text_once("--hotspot", &mut hotspot)
@@ -2600,6 +2616,7 @@ fn parse_kuaishou_publish(rest: &[String]) -> Result<Command, AppError> {
         execute,
         confirm_publish,
         probe,
+        headed,
         music,
         hotspot,
         declare,
@@ -4355,23 +4372,27 @@ mod tests {
         ),
         (
             "kuaishou-publish",
-            "Err(MissingValue(\"kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <关键词|auto>] [--hotspot <关键词|auto>] [--declare <声明>]\"))",
+            "Err(MissingValue(\"kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <关键词|auto|none>] [--hotspot <关键词|auto|none>] [--declare <声明>]\"))",
         ),
         (
             "kuaishou-publish pkg",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --execute",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, headed: false, music: None, hotspot: None, declare: None })",
+        ),
+        (
+            "kuaishou-publish pkg --execute --headed",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, headed: true, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --probe",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --execute --confirm-publish",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: true, probe: false, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: true, probe: false, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --confirm-publish",
@@ -4379,11 +4400,15 @@ mod tests {
         ),
         (
             "kuaishou-publish pkg --execute --article a.md",
-            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish pkg --music 轻快 --hotspot 读书 --declare 个人观点",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, music: Some(\"轻快\"), hotspot: Some(\"读书\"), declare: Some(\"个人观点\") })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, headed: false, music: Some(\"轻快\"), hotspot: Some(\"读书\"), declare: Some(\"个人观点\") })",
+        ),
+        (
+            "kuaishou-publish pkg --music none --hotspot off",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: false, headed: false, music: Some(\"none\"), hotspot: Some(\"off\"), declare: None })",
         ),
         (
             "kuaishou-publish deps/pkg --article a --article b",
@@ -4427,15 +4452,15 @@ mod tests {
         ),
         (
             "kuaishou-publish --probe pkg",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: false, confirm_publish: false, probe: true, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish --article a.md pkg --execute",
-            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: None })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: Some(\"a.md\"), execute: true, confirm_publish: false, probe: false, headed: false, music: None, hotspot: None, declare: None })",
         ),
         (
             "kuaishou-publish --declare 个人观点 pkg --execute",
-            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, music: None, hotspot: None, declare: Some(\"个人观点\") })",
+            "Ok(KuaishouPublish { package: \"pkg\", article: None, execute: true, confirm_publish: false, probe: false, headed: false, music: None, hotspot: None, declare: Some(\"个人观点\") })",
         ),
         (
             "channels-publish",
@@ -4496,6 +4521,76 @@ mod tests {
         (
             "channels-publish p1 p2",
             "Err(UnknownCommand(\"channels-publish 只接受一个包目录\"))",
+        ),
+        (
+            "twitter-publish",
+            "Err(MissingValue(\"twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]\"))",
+        ),
+        (
+            "twitter-publish --execute",
+            "Err(MissingValue(\"twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]\"))",
+        ),
+        (
+            "twitter-publish --article a.md",
+            "Err(MissingValue(\"twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]\"))",
+        ),
+        (
+            "twitter-publish --text hi",
+            "Ok(TwitterPublish { media: [], text: Some(\"hi\"), text_file: None, execute: false, probe: false, headed: false, article: None })",
+        ),
+        (
+            "twitter-publish --text hi a.png",
+            "Ok(TwitterPublish { media: [\"a.png\"], text: Some(\"hi\"), text_file: None, execute: false, probe: false, headed: false, article: None })",
+        ),
+        (
+            "twitter-publish a.png b.png --text hi",
+            "Ok(TwitterPublish { media: [\"a.png\", \"b.png\"], text: Some(\"hi\"), text_file: None, execute: false, probe: false, headed: false, article: None })",
+        ),
+        (
+            "twitter-publish clip.mp4 --text-file t.txt --execute --article a.md",
+            "Ok(TwitterPublish { media: [\"clip.mp4\"], text: None, text_file: Some(\"t.txt\"), execute: true, probe: false, headed: false, article: Some(\"a.md\") })",
+        ),
+        (
+            "twitter-publish a.png --probe",
+            "Ok(TwitterPublish { media: [\"a.png\"], text: None, text_file: None, execute: false, probe: true, headed: false, article: None })",
+        ),
+        (
+            "twitter-publish a.png --probe --headed",
+            "Ok(TwitterPublish { media: [\"a.png\"], text: None, text_file: None, execute: false, probe: true, headed: true, article: None })",
+        ),
+        (
+            "twitter-publish --text a --text-file b",
+            "Err(MissingValue(\"--text 与 --text-file 只能给一个\"))",
+        ),
+        (
+            "twitter-publish --probe --execute",
+            "Err(MissingValue(\"--probe 只读诊断不能与 --execute 同时使用\"))",
+        ),
+        ("twitter-publish --text", "Err(MissingValue(\"--text\"))"),
+        (
+            "twitter-publish --text --probe",
+            "Err(MissingValue(\"--text\"))",
+        ),
+        (
+            "twitter-publish --text-file",
+            "Err(MissingValue(\"--text-file\"))",
+        ),
+        (
+            "twitter-publish --article",
+            "Err(MissingValue(\"--article\"))",
+        ),
+        ("twitter-publish --bogus", "Err(UnknownOption(\"--bogus\"))"),
+        (
+            "twitter-publish --text a --text b",
+            "Err(UnknownOption(\"--text (repeated)\"))",
+        ),
+        (
+            "twitter-publish --text-file a --text-file b",
+            "Err(UnknownOption(\"--text-file (repeated)\"))",
+        ),
+        (
+            "twitter-publish --article a.md --article b.md",
+            "Err(UnknownOption(\"--article (repeated)\"))",
         ),
     ];
 
@@ -6492,6 +6587,54 @@ mod tests {
     }
 
     #[test]
+    fn twitter_publish_command_name_never_lands_in_media() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let parse = |args: &[&str]| {
+            let mut owned: Vec<String> = vec!["--articles".to_owned(), "/tmp/articles".to_owned()];
+            owned.push("twitter-publish".to_owned());
+            owned.extend(args.iter().map(|arg| (*arg).to_owned()));
+            Options::parse(owned)
+        };
+
+        let options = parse(&["--text", "hi"])?;
+        let Command::TwitterPublish {
+            media,
+            text,
+            text_file,
+            execute,
+            probe,
+            headed,
+            article,
+        } = options.command
+        else {
+            panic!("expected TwitterPublish");
+        };
+        assert!(
+            !media.iter().any(|p| p == Path::new("twitter-publish")),
+            "命令名 twitter-publish 落入 media：{media:?}"
+        );
+        assert!(media.is_empty(), "media 应为空，实际：{media:?}");
+        assert_eq!(text.as_deref(), Some("hi"));
+        assert_eq!(text_file, None);
+        assert!(!execute);
+        assert!(!probe);
+        assert!(!headed);
+        assert_eq!(article, None);
+
+        let options = parse(&["a.png", "b.png", "--text", "hi"])?;
+        let Command::TwitterPublish { media, text, .. } = options.command else {
+            panic!("expected TwitterPublish");
+        };
+        assert!(
+            !media.iter().any(|p| p == Path::new("twitter-publish")),
+            "命令名 twitter-publish 落入 media：{media:?}"
+        );
+        assert_eq!(media, vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+        assert_eq!(text.as_deref(), Some("hi"));
+        Ok(())
+    }
+
+    #[test]
     fn memoir_parses_dir_name_and_out_in_any_order() {
         let parsed = Options::parse(argv(
             "memoir",
@@ -8232,6 +8375,7 @@ mod tests {
                 text_file: Some(PathBuf::from("/tmp/tweet.txt")),
                 execute: true,
                 probe: false,
+                headed: false,
                 article: None,
             }
         );

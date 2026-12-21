@@ -175,6 +175,8 @@ pub struct VideoPlan {
     /// 让平台按账号默认处理——替用户做 COPPA 判断不是这个 CLI 的职权。
     pub(crate) made_for_kids: Option<bool>,
     pub(crate) execute: bool,
+    /// `--headed`：显式要可见浏览器（首次登录/人工核对）；默认无头后台运行。
+    pub(crate) headed: bool,
     /// `--article <article.md>`：关联文章 slug，供统一台账拦截与入账。
     pub(crate) article: Option<std::path::PathBuf>,
 }
@@ -374,6 +376,7 @@ mod tests {
             lane: Lane::Auto,
             made_for_kids: None,
             execute: false,
+            headed: false,
             article: None,
         }
     }
