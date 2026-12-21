@@ -432,6 +432,16 @@ moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--exp
                                       全平台统一发布：跳过已发布 / 待人工核实的 平台，其余只出计划或 --execute 真发；--explain 只打印计划不执行（--json 输出 publish-plan/v1）；--json 输出 publish-all/v1
 moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
                                       一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成五个平台包并写 manifest；--json 输出 package-all/v1
+moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
+                                      追加一条（文章, 平台）发布后指标快照；至少需要一个指标；--json 输出 feedback-add/v1
+moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]
+                                      每个（文章, 平台）只显示最新一条，按时间倒序；--json 输出 feedback-list/v1
+moonpub feedback report [--platform <id>] [--top N] [--window 7d|30d]
+                                      平台汇总、文章榜单、待补反馈与下一轮建议；--window 追加窗口内首尾快照增长（需至少 2 条快照）；--json 输出 feedback-report/v1
+moonpub feedback brief <article.md> [--platform <id>]
+                                      发布前体检：台账状态、本篇历史、平台基准与标题/封面清单；--json 输出 feedback-brief/v1
+moonpub feedback sync-xhs <report.json> [--apply] [--match-title]
+                                      读取 xhs-analyze --json 报告并预览将要记录的快照；台账 note id 是强键，--match-title 才启用归一化标题兜底，--apply 才追加（同一 UTC 日跳过）；不开浏览器、不写平台；--json 输出 feedback-sync-xhs/v1
 moonpub export <article.md> [--target zola]
                                       通用导出入口（当前只有 zola）
 moonpub youtube status                看 OAuth 三样齐了哪几样；零请求、不印凭据值

@@ -23,6 +23,14 @@ This document is not a disclaimer. It writes down the real boundaries so that "t
 - Markdown rendering is constrained by the WeChat editor: WeChat strips some HTML tags and styles; `layout-audit` helps check but cannot cover all editor behaviors.
 - `preflight --links` is a heuristic, not an authoritative verdict: outbound reachability depends on the other side's rate limiting, its WAF and your own egress, so the same article can classify differently from run to run (the second run on this machine reported a live `https://example.com/` as `unreachable`). That is exactly why the check only ever **warns** — `--strict` never exits non-zero because of it. `x.com` / `twitter.com` / `t.co` and loopback hosts are skipped without being contacted (they answer scripted requests with challenge pages, so probing them manufactures fake dead links), at most 50 links are probed per article and the skipped count is reported — something never probed has no verdict.
 
+## Feedback-side limits
+
+- `feedback sync-xhs` does not open a browser and does not write to any platform. It reads an already-exported `xhs-analyze --json` file, so stale numbers stay stale — run `xhs-analyze` first when you want fresh metrics.
+- Matching is ledger-first: the note id in the xhs publish URL is the only strong key. `--match-title` opts into normalized-title fallback, which can be ambiguous when two articles share a title; every fallback match is labelled `title` in the output and JSON so it can be reviewed.
+- Unmatched notes are reported, never guessed or written. A report with no ledger entries produces zero snapshots, not empty records.
+- Growth (`feedback report --window`) needs at least two snapshots for the same (slug, platform) inside the window. One snapshot is not growth and is reported as insufficient sample, never as 0.
+- Only xhs has a read-only metrics exporter today. Bili / YouTube / WeChat have no equivalent in `sync-xhs`; their feedback still goes in through `feedback add`.
+
 ## Feedback
 
 When you hit a problem:

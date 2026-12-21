@@ -541,6 +541,16 @@ moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--exp
                                       Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
 moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
                                       Build five offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
+moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
+                                      Append one post-publish metric snapshot for (article, platform); at least one metric required; --json = feedback-add/v1
+moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]
+                                      Latest snapshot per (article, platform), newest first; --json = feedback-list/v1
+moonpub feedback report [--platform <id>] [--top N] [--window 7d|30d]
+                                      Platform averages, top articles, missing feedback and next-round suggestions; --window adds first-to-last growth inside the window (needs 2+ snapshots); --json = feedback-report/v1
+moonpub feedback brief <article.md> [--platform <id>]
+                                      Pre-publish check: ledger states, own history, benchmarks and title/cover checklist; --json = feedback-brief/v1
+moonpub feedback sync-xhs <report.json> [--apply] [--match-title]
+                                      Read an xhs-analyze --json report and show the snapshots that would be recorded; ledger note id is the strong key, --match-title opts into normalized-title fallback, --apply appends (same UTC day is skipped); no browser, no platform write; --json = feedback-sync-xhs/v1
 moonpub export <article.md> [--target zola]
                                       Generic export entrypoint (only zola today)
 moonpub youtube status                Which OAuth pieces are present; zero requests, zero credential values

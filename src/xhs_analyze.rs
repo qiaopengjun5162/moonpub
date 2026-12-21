@@ -22,7 +22,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
     GetResponseBodyParams,
 };
 use futures::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cdp;
 use crate::xhs::{MAX_TITLE_UNITS, title_len};
@@ -45,7 +45,10 @@ pub const READ_ONLY_NOTICE: &str = "只读诊断：只打开笔记管理页、�
 const TITLE_BUCKETS: [&str; 4] = ["≤10", "11-15", "16-20", ">20（超上限）"];
 
 /// 列表里的一篇笔记。只保留诊断用得上的字段。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// 可反序列化是为了让 `feedback sync-xhs` 能读回 `--json` 报告；
+/// 整份 `AccountReport` 仍只序列化（`mode` 是 `&'static str`），消费方只取 `notes`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteRow {
     pub id: String,
     pub title: String,

@@ -17,6 +17,7 @@ pub mod draft;
 pub mod error;
 pub mod evidence;
 pub mod export;
+mod feedback;
 pub mod health;
 pub mod help;
 pub mod http_client;
