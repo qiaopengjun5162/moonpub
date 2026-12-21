@@ -815,6 +815,9 @@ async fn launch_browser() -> Result<Browser, String> {
             "disable-component-extensions-with-background-pages",
             "disable-default-apps",
             "disable-dev-shm-usage",
+            // 无 GPU 的沙盒/容器里 GPU 进程会反复崩溃并拖垮 network service，
+            // 页面恒停在 chrome-error://chromewebdata/；禁 GPU 走软件渲染。
+            "disable-gpu",
             "disable-features=TranslateUI",
             "disable-hang-monitor",
             "disable-ipc-flooding-protection",

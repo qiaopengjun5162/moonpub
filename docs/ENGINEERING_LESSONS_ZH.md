@@ -3943,6 +3943,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **证据：** 失败 run 50242115435 的 reconcile 日志末尾：编译命令行带 `-C target-cpu=native`，随后 `signal: 4, SIGILL: illegal instruction`、`Process completed with exit code 101`。本地对 v0.4.59 发布资产（`releases/latest/download/moonpub-macos-arm64.tar.gz`）校验 sha256 并跑 `--version`（`moonpub 0.4.59`）、`--help`、`init`/`new`/`render`/`check` 均通过。
 
+## 2026-12-21 无 GPU 环境下 chromiumoxide 页面恒停在 chrome-error：X/YouTube 发帖必失败
+
+**现象：** 用 `twitter-publish --execute` 补发三条积压推文时，Chrome 能启动（2s）、页面报「已加载」（4s），但 URL 一直停在 `chrome-error://chromewebdata/`，发帖框永远等不到，120 秒超时后回执 `PackageReady`。同一台机器上手动用 `/Applications/Google Chrome.app/.../Google Chrome --no-sandbox --disable-gpu --user-data-dir=<同一 profile>` 打开 x.com 却能正常加载并读到主页推文。沙盒内外（`dangerouslyDisableSandbox`）跑 moonpub 都失败，因此不是外层沙盒，而是 moonpub 启动的 Chrome 自身。
+
+**根因：** `src/twitter_publish.rs` 与 `src/youtube/browser.rs` 的 `BrowserConfig` 都调了 `.no_sandbox()` 和 `.disable_default_args()`，但没有 `disable-gpu`。第一版手动 Chrome 的 stderr 给出了关键线索：`GPU process exited unexpectedly: exit_code=6` 反复重启，最后 `GPU process isn't usable. Goodbye.`，同时 `Network service crashed or was terminated, restarting service` 也在刷——GPU 进程在无 GPU 的容器/沙盒里崩溃会连带拖垮 network service，页面因此恒为 chrome-error。手动启动那次之所以成功，正是因为它多了 `--disable-gpu`（外加 `--disable-software-rasterizer`）。
+
+**修复：** 在两个模块的 `BrowserConfig.args([...])` 里、`disable-dev-shm-usage` 之后各加一项 `disable-gpu`（chromiumoxide 会自动补 `--` 前缀，这里只写裸参数名），并注明「无 GPU 环境里 GPU 进程崩溃拖垮 network service」的原因。
+
+**防复发：** 新增任何基于 chromiumoxide 的浏览器通道（CDP 发帖 / 上传 / 抓取）时，从既有通道照抄启动参数清单，重点核对 `no_sandbox` + `disable-gpu` 是否成对出现；排查「页面加载成功但内容为空 / URL 是 chrome-error」时，先用 `probe` 看 URL，再对比手动 Chrome 加 `--disable-gpu` 能否加载，能则直接定位到启动参数，别浪费时间猜登录态或页面改版。
+
+**证据：** 修复前 `MOONPUB_TWITTER_PROXY=... moonpub twitter-publish --text "自检" --probe` 跑 45 秒，`url=chrome-error://chromewebdata/`、`dom=189 bytes`；只加 `disable-gpu` 后同一条命令 11 秒完成，`url=https://x.com/compose/post`、`dom=10038 bytes`。随后三条积压推文用修复版真发成功：数学证明 `2134865297354158525`、物联网 `2134865330161975573`、读书 `2134865361275351364`，三条均截到 `CreateTweet` 响应、文字回读一致，主页可见。验证：`cargo test --lib` 2596 passed / 2 ignored、集成测试全绿、clippy `-D warnings`、fmt、`check-invariants.sh` 85 条。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
