@@ -177,13 +177,12 @@ fn push_wechat_draft(
     let drafted = push_wechat_draft_with_client(articles_dir, &article, cfg, &client)?;
 
     // Browser automation (single call)
-    let collection = cfg.wechat_collection.as_deref().unwrap_or("书");
     let mut result = drafted.result;
     // 收尾那行的语义（✓ 只在复核真的通过时打）抽在 publish 里，与 cookie
     // 路径共用同一份实现，也才能被单测锁住——详见 configure_closing_line。
     let configured = crate::publish::auto_configure(
+        articles_dir,
         &drafted.media_id,
-        collection,
         &[],
         false,
         temporary_profile,

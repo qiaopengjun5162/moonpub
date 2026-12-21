@@ -1451,6 +1451,20 @@ mod tests {
     }
 
     #[test]
+    fn swiss_emphasizes_percent_flags_in_the_subtitle() {
+        let html = generate_cover_html(
+            "标题",
+            "测试通过 98%，生产流量只对上 25%",
+            "作者",
+            CoverStyle::Swiss,
+            None,
+        );
+        assert!(html.contains(r#"font-weight:800">98%</strong>"#), "{html}");
+        assert!(html.contains(r#"font-weight:800">25%</strong>"#), "{html}");
+        assert!(html.contains("，生产流量只对上 "), "{html}");
+    }
+
+    #[test]
     fn swiss_dark_inverts_the_palette_but_keeps_the_grid() {
         let light = generate_cover_html("标题", "", "作者", CoverStyle::Swiss, None);
         let dark = generate_cover_html("标题", "", "作者", CoverStyle::SwissDark, None);

@@ -207,6 +207,41 @@ const RULES: &[Rule] = &[
         ],
         why: "统一台账是跨平台记账层：只认识 receipt 的三档终态与自己的文件，不许看见平台实现或命令层，否则已发布判据会跟着单个平台漂",
     },
+    // 发布反馈层（2026-12-20）：只读写本地 JSONL 与统一发布台账，借用标题尺子做体检；
+    // 一旦认识平台实现、浏览器或推送，report/brief 就可能偷偷抓数或触发发布。
+    Rule {
+        module: "feedback",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_syndicate",
+            "app_support",
+            "bili",
+            "cards",
+            "cdp",
+            "channels_publish",
+            "cover",
+            "douyin_publish",
+            "http_client",
+            "kuaishou_publish",
+            "markdown",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "twitter_publish",
+            "xhs_ledger",
+            "xhs_package",
+            "youtube",
+        ],
+        why: "发布后反馈闭环只该读写本地反馈文件与统一台账、借用平台标题尺子；一旦认识平台实现、浏览器或推送，report/brief 就可能偷偷抓数或触发发布，违背只读本地事实、不自动发帖的边界",
+    },
     // 发布计划层（2026-12-16）：计划/执行分离的纯决策模块。它只读调用方传入的台账快照与
     // PublishAllArgs，一旦认识平台实现、浏览器、文件或网络，`--explain` 就不再是零副作用。
     Rule {

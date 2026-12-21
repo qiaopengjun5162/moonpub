@@ -28,6 +28,21 @@ pub(crate) fn run_publish_automation(
     })
 }
 
+/// `step-test` 的账号名片搜索名要读 `<articles>/.moonpub/preview_to`，所以单独
+/// 把 articles 根传进去（`run_publish_automation` 的其它动作不读写该文件）。
+pub(crate) fn run_step_test_command(
+    articles_dir: &Path,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<String, AppError> {
+    crate::publish::step_test(articles_dir, headed, temporary_profile).map_err(|message| {
+        AppError::PushFailed {
+            message,
+            ip_hint: None,
+        }
+    })
+}
+
 pub(crate) fn run_wechat_draft_command(
     articles_dir: &Path,
     cfg: &Config,

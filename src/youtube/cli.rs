@@ -153,7 +153,7 @@ const UPLOAD_VALUE_FLAGS: &[&str] = &[
     "--kids",
     "--article",
 ];
-const UPLOAD_BOOL_FLAGS: &[&str] = &["--execute"];
+const UPLOAD_BOOL_FLAGS: &[&str] = &["--execute", "--headed"];
 
 fn parse_upload(args: &[String]) -> Result<YoutubeCommand, AppError> {
     let tokens = split(args, UPLOAD_VALUE_FLAGS, UPLOAD_BOOL_FLAGS)?;
@@ -197,6 +197,7 @@ fn parse_upload(args: &[String]) -> Result<YoutubeCommand, AppError> {
         None => None,
     };
     let execute = tokens.switches.contains(&"--execute");
+    let headed = tokens.switches.contains(&"--headed");
 
     Ok(YoutubeCommand::Upload(VideoPlan {
         file: PathBuf::from(file),
@@ -207,6 +208,7 @@ fn parse_upload(args: &[String]) -> Result<YoutubeCommand, AppError> {
         lane,
         made_for_kids: kids,
         execute,
+        headed,
         article: tokens.value("--article").map(PathBuf::from),
     }))
 }
@@ -776,6 +778,7 @@ mod tests {
             lane,
             made_for_kids: None,
             execute,
+            headed: false,
             article: None,
         }
     }

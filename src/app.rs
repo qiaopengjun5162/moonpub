@@ -6,7 +6,8 @@ use crate::app_article_commands::{
 };
 use crate::app_draft_follow_up::{DraftFollowUp, DraftJsonKind, finalize_draft_follow_up};
 use crate::app_publish_commands::{
-    PushCommand, run_publish_automation, run_publish_command, run_wechat_draft_command,
+    PushCommand, run_publish_automation, run_publish_command, run_step_test_command,
+    run_wechat_draft_command,
 };
 use crate::app_support::{load_config, run_feishu_intake_source};
 use crate::app_syndicate::{
@@ -51,6 +52,22 @@ fn run_wiki_in_cwd(command: &crate::wiki::WikiCommand) -> Result<String, AppErro
         source,
     })?;
     run_wiki(command, &repo_root)
+}
+
+/// `ship --ai`：读配置后走 AI 改写发布，与 `ship` 共用同一配置加载路径。
+fn run_ship_ai_command(
+    options: &Options,
+    article: &std::path::Path,
+    style: Option<&str>,
+) -> Result<String, AppError> {
+    let cfg = load_config(options)?;
+    ship_wechat_article_ai(
+        &options.articles,
+        options.config.as_deref(),
+        &cfg,
+        article,
+        style,
+    )
 }
 
 /// `douyin-package`：构造包选项并离线生成，返回 JSON 或人类可读摘要。
@@ -129,6 +146,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         )
     } else if let Some(appmsgid) = appmsgid {
         crate::publish::test_yulan_for_appmsgid(
+            &options.articles,
             *headed,
             *temporary_profile,
             appmsgid,
@@ -136,6 +154,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         )
     } else if let Some(title) = title {
         crate::publish::test_yulan_for_title(
+            &options.articles,
             *headed,
             *temporary_profile,
             Some(title),
@@ -143,6 +162,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         )
     } else {
         crate::publish::test_yulan_for_title(
+            &options.articles,
             *headed,
             *temporary_profile,
             None,
@@ -407,8 +427,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         } => {
             let cfg = load_config(options)?;
             crate::publish::auto_configure(
+                &options.articles,
                 "",
-                cfg.wechat_collection.as_deref().unwrap_or("书"),
                 steps,
                 *headed,
                 *temporary_profile,
@@ -425,7 +445,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::StepTest {
             headed,
             temporary_profile,
-        } => run_publish_automation(*headed, *temporary_profile, crate::publish::step_test),
+        } => run_step_test_command(&options.articles, *headed, *temporary_profile),
         Command::TestZanshang {
             headed,
             temporary_profile,
@@ -810,14 +830,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             expand_article(&options.articles, &cfg, article)
         }
         Command::ShipAi { article, style } => {
-            let cfg = load_config(options)?;
-            ship_wechat_article_ai(
-                &options.articles,
-                options.config.as_deref(),
-                &cfg,
-                article,
-                style.as_deref(),
-            )
+            run_ship_ai_command(options, article, style.as_deref())
         }
         Command::Radar(command) => run_radar(&options.articles, command),
         Command::Feedback(command) => run_feedback(&options.articles, command, options.json),

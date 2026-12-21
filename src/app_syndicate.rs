@@ -144,6 +144,7 @@ pub(crate) fn run_twitter_publish_command(
         text_file,
         execute,
         probe,
+        headed,
         article,
     } = command
     else {
@@ -159,6 +160,7 @@ pub(crate) fn run_twitter_publish_command(
         text_file: text_file.clone(),
         execute: *execute,
         probe: *probe,
+        headed: *headed,
     };
     let report =
         crate::twitter_publish::run_twitter_publish(&opts).map_err(platform_automation_failed)?;
@@ -783,6 +785,7 @@ fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
         true,
         ctx.args.douyin_confirm_publish,
         false,
+        ctx.args.headed,
     )
     .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
@@ -799,6 +802,7 @@ fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
         true,
         ctx.args.kuaishou_confirm_publish,
         false,
+        ctx.args.headed,
         crate::kuaishou_publish::KuaishouSettings::default(),
     )
     .map_err(platform_automation_failed)?;
@@ -1143,6 +1147,7 @@ pub(crate) fn run_douyin_publish_command(
         execute,
         confirm_publish,
         probe,
+        headed,
     } = command
     else {
         return Err(AppError::UnknownCommand("douyin-publish".to_owned()));
@@ -1151,9 +1156,14 @@ pub(crate) fn run_douyin_publish_command(
     if *execute && let Some(slug) = &slug {
         publish_ledger_gate(articles_dir, slug, Platform::Douyin)?;
     }
-    let report =
-        crate::douyin_publish::run_douyin_publish(package, *execute, *confirm_publish, *probe)
-            .map_err(platform_automation_failed)?;
+    let report = crate::douyin_publish::run_douyin_publish(
+        package,
+        *execute,
+        *confirm_publish,
+        *probe,
+        *headed,
+    )
+    .map_err(platform_automation_failed)?;
     let neutral = report.neutral();
     if let Some(slug) = &slug {
         record_publish_receipt(articles_dir, slug, &neutral)?;
@@ -1183,6 +1193,7 @@ pub(crate) fn run_kuaishou_publish_command(
         execute,
         confirm_publish,
         probe,
+        headed,
         music,
         hotspot,
         declare,
@@ -1204,6 +1215,7 @@ pub(crate) fn run_kuaishou_publish_command(
         *execute,
         *confirm_publish,
         *probe,
+        *headed,
         settings,
     )
     .map_err(platform_automation_failed)?;

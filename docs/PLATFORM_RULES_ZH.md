@@ -101,9 +101,9 @@
 - **标题**：≤ 20 字（平台编辑器提示；超限在打包阶段就拒）。
 - **话题**：正文里的 `#tag` 通过输入法逐个重打并由页面建议确认成真标签（本次 5 个全部成功）。
 - **音乐**：取 `MOONPUB_DOUYIN_MUSIC` 或包 `manifest.music`；搜不到时退到默认/热门列表第一首；都没有才留空。本次传 `--music 轻音乐`，选中「轻音乐」。
-- **热点**：`MOONPUB_DOUYIN_HOT_TOPIC`；本次框未聚焦，跳过（不改其它框）。
+- **热点**：不再写死搜索词；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词，否则从标题/话题/正文派生最多 3 个候选词，优先匹配当前可见的平台热榜（话题 / ASCII 词 / 4 字以上公共子串），全不匹配时清空输入并收起，打印试过的候选。2026-12-16 真机热点库无匹配留空是旧记录；改为自动匹配后尚未真机复测。
 - **合集**：自动选单个；账号无合集保持默认。**声明**：`个人观点或见解` 已选。**封面**：保持默认首图（改封面页会卸载表单）。
-- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`；未登录时有界面扫码。
+- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
 - **证据**：官方 C 端无发布 API；走网页创作中心自动化，账号风险自担。
 - **真发状态（2026-12-17 23:37）**：已提交，内容管理页可见「零基础真能学会编程吗」**审核中**（截图 `douyin-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
 
@@ -114,8 +114,8 @@
   - **重要坑**：`kuaishou-package` 会把「标题行 + caption + `--tags` 追加话题」拼进 `caption.txt`。若 `--caption-file` 源文本自带 `#话题` 行，会和 `--tags` 重复追加导致超 500。**源 caption 不要自带话题行**。
   - 代码门禁已同步：`kuaishou-publish` 描述上限常量 1000 → 500，`kuaishou-package` 文案检查阈值 2000 → 500，帮助文案与单测一并更新（2026-12-17，2464 lib tests 全绿）。
 - **话题**：最多 4 个（本次 3 个）。**标题**：20 字（待核实；本次 10 字通过）。
-- **设置（实测 2026-12-17）**：音乐 `--music auto` 按内容取词，第 1 个词「AI编程」搜到并添加；热点 `--hotspot auto` 搜「AI编程」命中「老铁最AI」关联；声明 `--declare "个人观点"` → 页面选中「个人观点，仅供参考」。
-- **正式发布**：`kuaishou-publish <pkg> --execute --confirm-publish --article <md>`；登录 profile `~/.config/moonpub/kuaishou-chrome-profile`。
+- **设置（实测 2026-12-17；2026-12-20 起不传时默认启用）**：音乐按 `auto` 处理（不传 `--music` 也会按内容取词），第 1 个词「AI编程」搜到并添加；热点按 `auto` 处理（不传 `--hotspot` 也会按内容最多试 3 个词并优先匹配当前热榜），搜「AI编程」命中「老铁最AI」关联；`none` / `off` 显式关闭对应设置；声明 `--declare "个人观点"` → 页面选中「个人观点，仅供参考」。
+- **正式发布**：`kuaishou-publish <pkg> --execute --confirm-publish --article <md>`；登录 profile `~/.config/moonpub/kuaishou-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
 - **真发状态（2026-12-17 23:45）**：作品管理共 1 个作品「零基础真能学会编程吗」**审核中**（截图 `kuaishou-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
 
 ### 3.6 B 站

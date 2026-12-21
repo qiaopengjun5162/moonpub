@@ -285,8 +285,8 @@ pub fn channels_publish_plan_cmd(package: &Path, json: bool) -> Result<String, S
 /// WeChat's editor is a live web app; UI changes should not break the whole flow.
 #[allow(clippy::too_many_arguments)]
 pub fn auto_configure(
+    articles_dir: &Path,
     mid: &str,
-    _collection: &str,
     steps: &[String],
     headed: bool,
     temporary_profile: bool,
@@ -307,6 +307,7 @@ pub fn auto_configure(
         }
 
         let report = run_configure_plan(
+            articles_dir,
             &page,
             evidence_dir.as_deref(),
             &steps,
@@ -555,6 +556,7 @@ fn recorded_step(action: &ConfigureAction<'_>) -> Option<&'static str> {
 /// 每个 arm 只负责「做什么 + 在哪张图」，名字交给 `recorded_step`、写入交给循环末尾
 /// 唯一一处 `record`：收集这一步不再需要每个分支各自记得。
 async fn run_configure_plan(
+    articles_dir: &Path,
     page: &Page,
     evidence_dir: Option<&Path>,
     steps: &[String],
@@ -588,12 +590,12 @@ async fn run_configure_plan(
             ConfigureAction::Yulan => {
                 // Preview-send is part of the default configure flow. The WeChat backend
                 // preview endpoint needs a preusername_list; step_yulan resolves the
-                // recipient as --to > WECHAT_PREVIEW_TO > .moonpub/preview_to > page
+                // recipient as --to > WECHAT_PREVIEW_TO > <articles>/.moonpub/preview_to > page
                 // auto-detect. If nothing resolves, it prints a one-time setup hint
                 // and returns without failing the whole run.
                 // 「不失败」不等于「成功」：结局要进报告，否则手机一部都没收到时
                 // 收尾还是会打 ✓ done。
-                let outcome = step_yulan(page, None).await;
+                let outcome = step_yulan(page, articles_dir, None).await;
                 if let Some(dir) = evidence_dir {
                     shot(page, &dir.join("preview-sent.png")).await;
                 }
@@ -612,7 +614,11 @@ async fn run_configure_plan(
 ///
 /// Used to verify that login, draft list, editor entry, and the account-card
 /// insertion flow still work after WeChat UI changes.
-pub fn step_test(headed: bool, temporary_profile: bool) -> Result<String, String> {
+pub fn step_test(
+    articles_dir: &Path,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<String, String> {
     run(async {
         let mode = browser_profile_mode(temporary_profile);
         let session = open_browser(!headed, &mode).await?;
@@ -752,13 +758,7 @@ pub fn step_test(headed: bool, temporary_profile: bool) -> Result<String, String
         let profile_name = std::env::var("WECHAT_PREVIEW_TO")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                let path = std::path::Path::new(".moonpub").join("preview_to");
-                std::fs::read_to_string(&path)
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            })
+            .or_else(|| crate::publish_steps::preview_to_from_config(articles_dir))
             .unwrap_or_else(|| "寻月隐君".to_owned());
         println!("\n══ Step {s}b: 搜索并选中「{profile_name}」 ══");
         wait_enter();
@@ -916,12 +916,20 @@ async fn dump_zanshang_dom(page: &Page, tag: &str) {
 }
 
 pub fn test_yulan_for_title(
+    articles_dir: &Path,
     headed: bool,
     temporary_profile: bool,
     draft_title: Option<&str>,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
-    test_yulan_for_draft(headed, temporary_profile, None, draft_title, to_wxname)
+    test_yulan_for_draft(
+        articles_dir,
+        headed,
+        temporary_profile,
+        None,
+        draft_title,
+        to_wxname,
+    )
 }
 
 /// Send a preview for a specific draft by appmsgid. Using the numeric id opens
@@ -929,15 +937,24 @@ pub fn test_yulan_for_title(
 /// the draft list, which is ambiguous when multiple drafts share one title
 /// (e.g. after several pushes during iteration).
 pub fn test_yulan_for_appmsgid(
+    articles_dir: &Path,
     headed: bool,
     temporary_profile: bool,
     appmsgid: &str,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
-    test_yulan_for_draft(headed, temporary_profile, Some(appmsgid), None, to_wxname)
+    test_yulan_for_draft(
+        articles_dir,
+        headed,
+        temporary_profile,
+        Some(appmsgid),
+        None,
+        to_wxname,
+    )
 }
 
 fn test_yulan_for_draft(
+    articles_dir: &Path,
     headed: bool,
     temporary_profile: bool,
     appmsgid: Option<&str>,
@@ -950,7 +967,7 @@ fn test_yulan_for_draft(
         let browser = session.browser;
         let page = session.page;
         step_yuanzhuang(&page).await;
-        step_yulan(&page, to_wxname).await;
+        step_yulan(&page, articles_dir, to_wxname).await;
         if headed {
             println!("\n── 预览测试完成，按 Enter 关闭浏览器...");
             sleep_ms(3_000).await;

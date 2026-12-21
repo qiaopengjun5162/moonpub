@@ -8,7 +8,7 @@ cover_style: swiss-dark
 cover_title: MoonPub
 cover_subtitle: 本地运行的公众号发布副驾驶
 cover_tag: MOONPUB · 项目介绍
-wechat_author: 寻月阁
+wechat_author: 寻月隐君
 ---
 
 # 它不帮你发表，却帮我省下每篇20分钟

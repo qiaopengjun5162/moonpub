@@ -142,11 +142,13 @@ pub struct KuaishouPlan {
     pub videos: Vec<PathBuf>,
     /// `image-text`（有图片）或 `video`（单条视频）。
     pub media_mode: String,
-    /// 填表末尾的可选设置项；默认全空（不碰音乐 / 热点 / 作者声明控件）。
+    /// 填表末尾的可选设置项；归一化后默认打开音乐与关联热点（都按内容自动匹配）。
     pub settings: KuaishouSettings,
 }
 
-/// 填表末尾的可选设置项：音乐、关联热点、作者声明。全部可选；未给就不碰对应控件。
+/// 填表末尾的可选设置项：音乐、关联热点、作者声明。
+/// 音乐与热点没显式传时默认 `auto`（按内容匹配，找不到分别退到热门音乐 / 如实跳过）；
+/// 传 `none` / `off` / `关闭` 才显式关闭对应项。
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct KuaishouSettings {
     /// 音乐搜索词（如「轻快」「治愈」），按内容选词，取搜索结果第一条。
@@ -161,10 +163,11 @@ pub struct KuaishouSettings {
 
 impl KuaishouSettings {
     /// 校验并归一化：去首尾空白；空串报错；作者声明解析成页面完整选项文案。
+    /// 音乐 / 热点没传默认 `auto`，显式传关闭别名才置空。
     pub fn normalized(self) -> Result<Self, String> {
         Ok(Self {
-            music: normalize_auto(trim_flag("--music", self.music)?),
-            hotspot: normalize_auto(trim_flag("--hotspot", self.hotspot)?),
+            music: resolve_auto("--music", self.music)?,
+            hotspot: resolve_auto("--hotspot", self.hotspot)?,
             declare: match self.declare {
                 Some(raw) => Some(resolve_declaration(&raw)?),
                 None => None,
@@ -203,32 +206,28 @@ impl KuaishouSettings {
     }
 }
 
-/// 把 `--music` / `--hotspot` 的自动模式别名（`auto` / `根据内容` / `自动`，
-/// ASCII 大小写不敏感）归一化成 `auto`；其它值原样保留为具体搜索词。
-fn normalize_auto(value: Option<String>) -> Option<String> {
-    value.map(|raw| {
-        let lower = raw.to_lowercase();
-        if lower == "auto" || raw == "根据内容" || raw == "自动" {
-            "auto".to_owned()
-        } else {
-            raw
-        }
-    })
-}
-
-/// 去首尾空白；传了空串（或全空白）报错，没传保持 None。
-fn trim_flag(flag: &str, value: Option<String>) -> Result<Option<String>, String> {
-    match value {
-        None => Ok(None),
-        Some(raw) => {
-            let t = raw.trim();
-            if t.is_empty() {
-                Err(format!("{flag} 不能为空"))
-            } else {
-                Ok(Some(t.to_owned()))
-            }
-        }
+/// 归一化 `--music` / `--hotspot`：没传默认 `auto`（能加就按内容加）；
+/// 自动别名（`auto` / `根据内容` / `自动`，ASCII 大小写不敏感）→ `auto`；
+/// 关闭别名（`none` / `off` / `关闭` / `不加` / `不用` / `无`）→ `None`；
+/// 其它值去首尾空白后原样保留为具体搜索词，空串报错。
+fn resolve_auto(flag: &str, value: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = value else {
+        return Ok(Some("auto".to_owned()));
+    };
+    let t = raw.trim();
+    if t.is_empty() {
+        return Err(format!("{flag} 不能为空（不想启用请传 none）"));
     }
+    let lower = t.to_lowercase();
+    if lower == "auto" || t == "根据内容" || t == "自动" {
+        return Ok(Some("auto".to_owned()));
+    }
+    if matches!(lower.as_str(), "none" | "off" | "no")
+        || matches!(t, "关闭" | "不加" | "不用" | "无")
+    {
+        return Ok(None);
+    }
+    Ok(Some(t.to_owned()))
 }
 
 /// 把作者声明输入解析成页面上的完整选项文案：唯一子串匹配，ASCII 大小写不敏感
@@ -706,6 +705,7 @@ pub fn run_kuaishou_publish(
     execute: bool,
     confirm_publish: bool,
     probe: bool,
+    headed: bool,
     settings: KuaishouSettings,
 ) -> Result<KuaishouReport, String> {
     let mut plan = plan_from_package(package)?;
@@ -724,7 +724,7 @@ pub fn run_kuaishou_publish(
     // 截图存证目录：跟合规包同级的 publish-log/，与抖音/小红书证据链同纪律。
     let log_dir = plan.package.join("publish-log");
     cdp::run(async move {
-        let (browser, page) = open_page().await?;
+        let (browser, page) = open_page(headed).await?;
         let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
 
         // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
@@ -736,8 +736,14 @@ pub fn run_kuaishou_publish(
             return run_probe(&page, plan, &log_dir, logged_in).await;
         }
 
-        // 未登录：保持有头浏览器打开，等本人扫码（超时用 MOONPUB_LOGIN_TIMEOUT_SECS）。
+        // 未登录：headless 下没有窗口可扫，直接提示加 --headed；有头则等本人扫码。
         if !logged_in {
+            if !headed {
+                return Err(
+                    "未检测到快手登录态：headless 模式无法扫码登录，请加 --headed 重新运行登录一次"
+                        .to_owned(),
+                );
+            }
             println!("▶ 请在打开的浏览器里扫码登录快手创作者中心…");
             let waited = wait_logged_in(&page, cdp::login_wait_secs()).await;
             if waited.is_empty() {
@@ -1871,18 +1877,24 @@ async fn publish_and_verify(
     Ok((button_text, verified))
 }
 
-/// 独立 profile 启动有头浏览器，不碰微信/其它平台登录态。
-async fn open_page() -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
+/// 独立 profile 启动浏览器，不碰微信/其它平台登录态。
+///
+/// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
+async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
     let profile = std::env::var("HOME")
         .map(|h| PathBuf::from(format!("{h}/.config/moonpub/kuaishou-chrome-profile")))
         .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-kuaishou-profile"));
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    // 有头是扫码登录的前提；窄屏下投稿区可能不渲染，用 1440×900。
-    let config = chromiumoxide::browser::BrowserConfig::builder()
+    // 窄屏下投稿区可能不渲染，用 1440×900。
+    let mut config = chromiumoxide::browser::BrowserConfig::builder()
         .no_sandbox()
-        .with_head()
         .window_size(1440, 900)
         .user_data_dir(profile);
+    config = if headed {
+        config.with_head()
+    } else {
+        config.new_headless_mode()
+    };
     let (browser, mut handler) =
         chromiumoxide::Browser::launch(config.build().map_err(|e| e.to_string())?)
             .await
@@ -2521,8 +2533,15 @@ mod tests {
     fn preview_run_never_opens_browser_and_never_claims_published() {
         let root = temp_dir("preview");
         write_package(&root, "标题", "正文", &["a"], &[("01.jpg", "image")]);
-        let report =
-            run_kuaishou_publish(&root, false, false, false, KuaishouSettings::default()).unwrap();
+        let report = run_kuaishou_publish(
+            &root,
+            false,
+            false,
+            false,
+            false,
+            KuaishouSettings::default(),
+        )
+        .unwrap();
         assert_eq!(report.mode, "preview");
         assert!(!report.logged_in);
         let neutral = report.neutral();
@@ -2805,6 +2824,23 @@ mod tests {
         .unwrap_err();
         assert!(empty_hotspot.contains("--hotspot"), "{empty_hotspot}");
         assert!(KuaishouSettings::default().is_empty());
+
+        // 不传默认按内容自动加音乐与热点；显式关闭别名才置空。
+        let defaults = KuaishouSettings::default().normalized().unwrap();
+        assert_eq!(defaults.music.as_deref(), Some(MUSIC_AUTO));
+        assert_eq!(defaults.hotspot.as_deref(), Some(HOTSPOT_AUTO));
+        assert!(defaults.declare.is_none());
+        assert!(!defaults.is_empty());
+        let off = KuaishouSettings {
+            music: Some("none".to_owned()),
+            hotspot: Some("关闭".to_owned()),
+            declare: None,
+        }
+        .normalized()
+        .unwrap();
+        assert!(off.music.is_none());
+        assert!(off.hotspot.is_none());
+        assert!(off.is_empty());
     }
 
     #[test]
@@ -2830,6 +2866,7 @@ mod tests {
             false,
             false,
             false,
+            false,
             KuaishouSettings {
                 declare: Some("不存在的声明".to_owned()),
                 ..KuaishouSettings::default()
@@ -2839,6 +2876,7 @@ mod tests {
         assert!(bad.contains("未知作者声明"), "{bad}");
         let ok = run_kuaishou_publish(
             &root,
+            false,
             false,
             false,
             false,
@@ -2891,6 +2929,10 @@ mod tests {
 
     #[test]
     fn auto_mode_normalizes_aliases_and_summarizes() {
+        let defaults = KuaishouSettings::default().normalized().unwrap();
+        let summary = defaults.summary().unwrap();
+        assert!(summary.contains("音乐「根据内容自动匹配"), "{summary}");
+        assert!(summary.contains("热点「根据内容自动匹配"), "{summary}");
         for raw in ["auto", "AUTO", "根据内容", "自动"] {
             let s = KuaishouSettings {
                 music: Some(raw.to_owned()),

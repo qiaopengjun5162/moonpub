@@ -8,6 +8,7 @@
 //! 就在这里（弹窗没关、校验拦截、按钮找不到），而不是在 JS 字符串里。
 
 use chromiumoxide::Page;
+use std::path::Path;
 
 // 别名：`impl StepIo for Page` 里也有同名的 trait 方法，不加前缀会被读成递归调用。
 use crate::cdp::{close_dialog as cdp_close_dialog, sleep_ms as cdp_sleep_ms};
@@ -997,25 +998,32 @@ async fn autodetect_preview_wxname(io: &impl StepIo) -> Option<String> {
         .map(|s| s.to_owned())
 }
 
-/// Read a persisted preview recipient from `.moonpub/preview_to` (project
-/// local). This lets the user supply their WeChat id once and have later
-/// `test-yulan` runs work with no arguments.
-fn preview_to_from_config() -> Option<String> {
-    let path = std::path::Path::new(".moonpub").join("preview_to");
+/// Read a persisted preview recipient from `<articles>/.moonpub/preview_to`
+/// (same project-local `.moonpub` convention as the publish ledger). This lets
+/// the user supply their WeChat id once and have later `test-yulan` runs work
+/// with no arguments. `publish::step_test` reuses it for the account-card search
+/// name, so both readers resolve the same file under the articles root.
+pub(crate) fn preview_to_from_config(articles_dir: &Path) -> Option<String> {
+    let path = articles_dir.join(".moonpub").join("preview_to");
     std::fs::read_to_string(&path)
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
 
-/// Persist a successfully-used preview recipient so future runs are automatic.
-fn persist_preview_to(wxname: &str) {
-    let dir = std::path::Path::new(".moonpub");
-    if std::fs::create_dir_all(dir).is_err() {
+/// Persist a successfully-used preview recipient under the articles root so
+/// future runs are automatic.
+///
+/// 路径由调用方显式传入（与发布台账同一个 `<articles>/.moonpub` 约定）：
+/// 单测传临时目录，假体不会把 `wxid_demo` 写进仓库自己的
+/// `.moonpub/preview_to`，否则真实预览会拿占位符当接收人，微信返回
+/// `ret=64503`（2026-12-21 实测）。
+fn persist_preview_to(articles_dir: &Path, wxname: &str) {
+    let dir = articles_dir.join(".moonpub");
+    if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let path = dir.join("preview_to");
-    let _ = std::fs::write(&path, wxname);
+    let _ = std::fs::write(dir.join("preview_to"), wxname);
 }
 
 /// Build the `preusername_list` payload with proper JSON encoding.
@@ -1025,7 +1033,11 @@ fn preview_recipient_payload(to_wxname: &str) -> String {
     serde_json::json!({ "preusername": [to_wxname] }).to_string()
 }
 
-pub async fn step_yulan(io: &impl StepIo, to_wxname: Option<&str>) -> StepOutcome {
+pub async fn step_yulan(
+    io: &impl StepIo,
+    articles_dir: &Path,
+    to_wxname: Option<&str>,
+) -> StepOutcome {
     println!("▶ 预览 (cookie 接口)...");
     // Pull token + appmsgid straight from the editor URL — no UI click needed.
     // WeChat drops synthetic clicks (isTrusted===false), so instead we call the
@@ -1057,7 +1069,7 @@ pub async fn step_yulan(io: &impl StepIo, to_wxname: Option<&str>) -> StepOutcom
     };
     let explicit = match explicit {
         Some(s) => Some(s),
-        None => preview_to_from_config(),
+        None => preview_to_from_config(articles_dir),
     };
     let to_wxname = match explicit {
         Some(s) => s,
@@ -1134,7 +1146,7 @@ pub async fn step_yulan(io: &impl StepIo, to_wxname: Option<&str>) -> StepOutcom
         .unwrap_or("");
     if ret == "0" {
         println!("  ✅ 预览已发送到手机微信 (ret=0, 接收人: {to_wxname})");
-        persist_preview_to(&to_wxname);
+        persist_preview_to(articles_dir, &to_wxname);
         println!("    (已记住该接收人，下次无需 --to)");
         StepOutcome::Applied("yulan-sent")
     } else {
@@ -1311,11 +1323,20 @@ mod tests {
         COMMENT_ENABLE_SCRIPT, COMMENT_STATE_SCRIPT, FUCHA_SCRIPT, ORIGINAL_CONFIGURE_SCRIPT,
         ORIGINAL_VERIFY_SCRIPT, REWARD_STATE_SCRIPT, SAVE_DRAFT_RECT_SCRIPT,
         SAVE_DRAFT_STATE_SCRIPT, StepIo, StepOutcome, ZANSHANG_CONFIRM_SCRIPT,
-        ZANSHANG_OPEN_SCRIPT, moban_script, original_script, preview_recipient_payload,
-        step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang,
-        step_yulan, step_zanshang,
+        ZANSHANG_OPEN_SCRIPT, moban_script, original_script, persist_preview_to,
+        preview_recipient_payload, preview_to_from_config, step_baocun, step_chuangzuo, step_fucha,
+        step_liuyan, step_moban, step_yuanzhuang, step_yulan, step_zanshang,
     };
     use std::cell::{Cell, RefCell};
+
+    fn temp_articles_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-publish-steps-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
 
     #[test]
     fn original_configure_script_scopes_actions_to_dialog() {
@@ -2108,8 +2129,9 @@ mod tests {
             YULAN_INFO_MARK,
             Reply::Text(r#"{"token":"","appmsgid":"123"}"#),
         );
+        let dir = temp_articles_dir("no-token");
         assert_eq!(
-            step_yulan(&io, Some("wxid_demo")).await,
+            step_yulan(&io, &dir, Some("wxid_demo")).await,
             StepOutcome::Skipped("yulan-no-token")
         );
         assert_eq!(io.call_count(), 1);
@@ -2126,10 +2148,12 @@ mod tests {
                 YULAN_SEND_MARK,
                 Reply::Text(r#"{"status":200,"body":"{\"ret\":\"-1\",\"err_msg\":\"bad\"}"}"#),
             );
+        let dir = temp_articles_dir("nonzero");
         assert_eq!(
-            step_yulan(&io, Some("wxid_demo")).await,
+            step_yulan(&io, &dir, Some("wxid_demo")).await,
             StepOutcome::Unverified("yulan-ret-nonzero")
         );
+        assert_eq!(preview_to_from_config(&dir), None);
     }
 
     #[tokio::test]
@@ -2147,11 +2171,31 @@ mod tests {
                     Reply::Text(r#"{"status":200,"body":"{\"ret\":\"0\"}"}"#),
                 ],
             );
+        let dir = temp_articles_dir("retry");
         assert_eq!(
-            step_yulan(&io, Some("wxid_demo")).await,
+            step_yulan(&io, &dir, Some("wxid_demo")).await,
             StepOutcome::Applied("yulan-sent")
         );
         assert_eq!(io.slept(), vec![2_000, 3_000]);
+        // 成功一次就记住接收人，且只能落在传入的 articles 根下（这里暂存临时目录）。
+        assert_eq!(preview_to_from_config(&dir).as_deref(), Some("wxid_demo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_to_round_trips_under_the_articles_root() {
+        let dir = temp_articles_dir("roundtrip");
+        assert_eq!(preview_to_from_config(&dir), None);
+        persist_preview_to(&dir, "wxid_saved");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".moonpub").join("preview_to")).unwrap_or_default(),
+            "wxid_saved"
+        );
+        assert_eq!(preview_to_from_config(&dir).as_deref(), Some("wxid_saved"));
+        // 空占位文件不能当作有效接收人。
+        std::fs::write(dir.join(".moonpub").join("preview_to"), "   ").unwrap();
+        assert_eq!(preview_to_from_config(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── 模板插入 ──

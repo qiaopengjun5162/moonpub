@@ -755,8 +755,8 @@ pub(crate) fn upload(checked: &CheckedPlan) -> Result<Staged, String> {
 ///
 /// probe 校准模式与「选不出来」两种情况都在这里收口：前者只落盘页面事实，后者把窗口
 /// 留给人手动登录/上传——直接在那个窗口里操作，比重开一个浏览器有用。
-async fn pick_upload_target(page: &Page, timeout: Duration) -> Result<usize, String> {
-    let candidates = wait_for_candidates(page, timeout).await;
+async fn pick_upload_target(page: &Page, timeout: Duration, headed: bool) -> Result<usize, String> {
+    let candidates = wait_for_candidates(page, timeout, headed).await;
     let pick = pick_file_input(&candidates);
     if let Some(dir) = probe_dir() {
         // 校准模式：只把页面事实落盘，不注入、不点击。
@@ -769,6 +769,9 @@ async fn pick_upload_target(page: &Page, timeout: Duration) -> Result<usize, Str
     }
     let Some(index) = pick.index() else {
         let reason = match pick {
+            Pick::Empty if !headed => {
+                "上传页里等不到 file input：可能未登录（headless 模式无法人工登录，请加 --headed 重跑），或页面已改版".to_owned()
+            }
             Pick::Empty => "上传页里等不到 file input：十有八九是没登录，或页面已改版".to_owned(),
             Pick::WrongPage => "页面上的 file input 没有一个接受视频：停在原样，未注入".to_owned(),
             Pick::Ambiguous(list) => format!(
@@ -784,16 +787,16 @@ async fn pick_upload_target(page: &Page, timeout: Duration) -> Result<usize, Str
             publish_clicked: false,
             notes: vec![reason.clone()],
         };
-        hold_open(&staged);
+        hold_open(&staged, headed);
         return Err(reason);
     };
     Ok(index)
 }
 
-/// 起一个带本机登录态的 headed Studio 浏览器，并把 CDP 事件流挂到后台任务。
+/// 起一个带本机登录态的 Studio 浏览器，并把 CDP 事件流挂到后台任务。
 ///
-/// 永远 headed：这条车道随时可能要求人来收尾，headless 下「软失败」等于「静默失败」。
-async fn launch_browser() -> Result<Browser, String> {
+/// 默认无头；`headed`（`--headed`）只在首次登录或人工核对现场时显示窗口。
+async fn launch_browser(headed: bool) -> Result<Browser, String> {
     // 手工列默认参数而不用 chromiumoxide 的 DEFAULT_ARGS：后者带 `--enable-automation`，
     // Google 登录页会据此直接拒绝（「此浏览器或应用可能不安全」）。
     // 注意：chromiumoxide 的 `args()` 会给每一项自动补 `--`，所以这里**不能**再自带 `--`，
@@ -801,41 +804,44 @@ async fn launch_browser() -> Result<Browser, String> {
     let mut builder = chromiumoxide::BrowserConfig::builder()
         .no_sandbox()
         .user_data_dir(profile_dir())
-        .with_head()
-        .hide()
-        .disable_default_args()
-        .args([
-            "no-first-run",
-            "no-default-browser-check",
-            "disable-background-networking",
-            "disable-background-timer-throttling",
-            "disable-backgrounding-occluded-windows",
-            "disable-breakpad",
-            "disable-client-side-phishing-detection",
-            "disable-component-extensions-with-background-pages",
-            "disable-default-apps",
-            "disable-dev-shm-usage",
-            // 无 GPU 的沙盒/容器里 GPU 进程会反复崩溃并拖垮 network service，
-            // 页面恒停在 chrome-error://chromewebdata/；禁 GPU 走软件渲染。
-            "disable-gpu",
-            "disable-features=TranslateUI",
-            "disable-hang-monitor",
-            "disable-ipc-flooding-protection",
-            "disable-popup-blocking",
-            "disable-prompt-on-repost",
-            "disable-renderer-backgrounding",
-            "disable-sync",
-            "disable-quic",
-            "force-color-profile=srgb",
-            "metrics-recording-only",
-            // 不要加 `use-mock-keychain`：macOS 上 Chrome 的 cookie 是用 v11 应用绑定密钥
-            // 加密的，mock keychain 的密钥不跨进程持久；下一次启动就解不开上一轮登录写入的
-            // cookie，Chrome 会直接把 SID 之类的会话 cookie 当坏数据清掉 → 每次启动都要求
-            // 重新登录。用系统真实 Keychain（默认行为）登录态才能留存。
-            "password-store=basic",
-            "lang=zh-CN",
-            "start-maximized",
-        ]);
+        .disable_default_args();
+    builder = if headed {
+        builder.with_head().hide()
+    } else {
+        builder.new_headless_mode().window_size(1440, 900)
+    };
+    let mut builder = builder.args([
+        "no-first-run",
+        "no-default-browser-check",
+        "disable-background-networking",
+        "disable-background-timer-throttling",
+        "disable-backgrounding-occluded-windows",
+        "disable-breakpad",
+        "disable-client-side-phishing-detection",
+        "disable-component-extensions-with-background-pages",
+        "disable-default-apps",
+        "disable-dev-shm-usage",
+        // 无 GPU 的沙盒/容器里 GPU 进程会反复崩溃并拖垮 network service，
+        // 页面恒停在 chrome-error://chromewebdata/；禁 GPU 走软件渲染。
+        "disable-gpu",
+        "disable-features=TranslateUI",
+        "disable-hang-monitor",
+        "disable-ipc-flooding-protection",
+        "disable-popup-blocking",
+        "disable-prompt-on-repost",
+        "disable-renderer-backgrounding",
+        "disable-sync",
+        "disable-quic",
+        "force-color-profile=srgb",
+        "metrics-recording-only",
+        // 不要加 `use-mock-keychain`：macOS 上 Chrome 的 cookie 是用 v11 应用绑定密钥
+        // 加密的，mock keychain 的密钥不跨进程持久；下一次启动就解不开上一 轮登录写入的
+        // cookie，Chrome 会直接把 SID 之类的会话 cookie 当坏数据清掉 → 每次启动都要求
+        // 重新登录。用系统真实 Keychain（默认行为）登录态才能留存。
+        "password-store=basic",
+        "lang=zh-CN",
+        "start-maximized",
+    ]);
     if let Some(proxy) = proxy_server() {
         eprintln!("ℹ YouTube 浏览器代理：{proxy}");
         builder = builder.arg(format!("proxy-server={proxy}"));
@@ -859,7 +865,8 @@ async fn launch_browser() -> Result<Browser, String> {
 }
 
 async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
-    let mut browser = launch_browser().await?;
+    let headed = checked.plan.headed;
+    let mut browser = launch_browser(headed).await?;
 
     // 整段流程包在 async 块里，结束后统一优雅关浏览器：
     // 直接 drop 会 kill Chrome，登录 cookie 的 SQLite 事务来不及提交 → 下次启动又回到未登录。
@@ -870,7 +877,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
             .map_err(|e| format!("open {UPLOAD_URL}: {e}"))?;
         let timeout = Duration::from_millis(cdp_timeout_ms());
 
-        let index = pick_upload_target(&page, timeout).await?;
+        let index = pick_upload_target(&page, timeout, headed).await?;
 
         let mut staged = Staged {
             video_id: None,
@@ -886,11 +893,11 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
             staged.notes.push(format!(
                 "标记阶段命中的 file input 数不是 1（实际 {marked:?}），注入未执行"
             ));
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
         if let Err(error) = set_files(&page, checked).await {
             staged.notes.push(format!("注入失败：{error}"));
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
 
         // Studio 收下文件后会跳到详情编辑页（标题 / 简介这一步）。等不到就别往下走。
@@ -898,7 +905,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
             staged
                 .notes
                 .push("注入后没等到 Studio 详情编辑页：请检查浏览器里上传是否开始".to_owned());
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
 
         // 填标题与描述，逐个回读（contenteditable：聚焦 → 全选 → CDP insertText）。
@@ -925,7 +932,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
         match publish_gate(checked.plan.execute, checked.plan.privacy) {
             PublishGate::Hold(reason) => {
                 staged.notes.push(reason.to_owned());
-                return Ok(finish(staged));
+                return Ok(finish(staged, headed));
             }
             PublishGate::Publish => {}
         }
@@ -933,21 +940,21 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
         // 详情 → 视频元素 → 检查 → 可见性：逐步点 Next，直到可见性单选出现。
         if let Err(reason) = advance_to_visibility(&page, timeout).await {
             staged.notes.push(reason);
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
         // 选可见性（public / unlisted / private 三档互斥单选）。
         if !click_first_visible(&page, visibility_selectors(checked.plan.privacy), timeout).await {
             staged
                 .notes
                 .push("没找到可见性单选：页面结构可能又改了，停在原样".to_owned());
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
         // 最终提交：Studio 的 `#done-button`（三档可见性共用）。
         if !click_first_visible(&page, DONE_SELECTORS, timeout).await {
             staged
                 .notes
                 .push("没找到 #done-button：视频已填好，请在浏览器里手动点发布".to_owned());
-            return Ok(finish(staged));
+            return Ok(finish(staged, headed));
         }
         staged.publish_clicked = true;
         staged.video_id = wait_for_publish_result(&page, timeout, &mut staged).await;
@@ -956,7 +963,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
                 "已点 #done-button 但没读到视频链接/id：请到 Studio 内容页核对，勿重跑".to_owned(),
             );
         }
-        Ok(finish(staged))
+        Ok(finish(staged, headed))
     }
     .await;
     // 优雅关闭：先 Browser.close（让 Chrome 把 cookie/偏好写盘），再等进程退出。
@@ -987,16 +994,21 @@ fn needs_hold(staged: &Staged) -> bool {
 /// 这一步不是礼貌，是事实需要：`Browser` 在本函数返回时被 drop，Chrome 退出，
 /// **一个正在传的视频会被掩掉**。所以凡是「没有确认发布」的结局，都必须先把窗口
 /// 交回给人。stdin 不是终端时 `read_line` 直接返回 EOF，不阻断管道里的批量调用。
-fn finish(staged: Staged) -> Staged {
+/// headless 下没有窗口可留，直接关闭并提示用 `--headed` 重跑核对现场。
+fn finish(staged: Staged, headed: bool) -> Staged {
     if needs_hold(&staged) {
-        hold_open(&staged);
+        hold_open(&staged, headed);
     }
     staged
 }
 
-fn hold_open(staged: &Staged) {
+fn hold_open(staged: &Staged, headed: bool) {
     for note in &staged.notes {
         eprintln!("ℹ {note}");
+    }
+    if !headed {
+        eprintln!("ℹ 浏览器为 headless 模式，已关闭；可用 --headed 重跑核对页面状态。");
+        return;
     }
     eprintln!(
         "▶ 浏览器保持打开：请先确认页面上的上传进度条走完，再按回车退出（回车会关掉浏览器）。",
@@ -1119,19 +1131,24 @@ pub(crate) fn probe_dump_js() -> String {
 ///
 /// 等待期间若停在 Google 登录页，只提示一次并继续等：登录是人工动作，窗口一直开着，
 /// 直到上传口出现或 `MOONPUB_YOUTUBE_WAIT_SECS` 用尽。
-async fn wait_for_candidates(page: &Page, timeout: Duration) -> Vec<InputCandidate> {
+/// headless 下没有窗口可登录，检测到登录页立即返回空（调用方提示加 `--headed`）。
+async fn wait_for_candidates(page: &Page, timeout: Duration, headed: bool) -> Vec<InputCandidate> {
     let deadline = Instant::now() + Duration::from_secs(wait_secs());
     let mut prompted = false;
     loop {
         if let Some(url) = page_url(page, timeout).await
             && is_login_url(&url)
-            && !prompted
         {
-            eprintln!(
-                "▶ 检测到 Google 登录页：请在打开的浏览器窗口里登录 YouTube 账号（登录后自动继续，超时 {0} 秒）",
-                wait_secs()
-            );
-            prompted = true;
+            if !headed {
+                return Vec::new();
+            }
+            if !prompted {
+                eprintln!(
+                    "▶ 检测到 Google 登录页：请在打开的浏览器窗口里登录 YouTube 账号（登录后自动继续，超时 {0} 秒）",
+                    wait_secs()
+                );
+                prompted = true;
+            }
         }
         if let Some(raw) = eval_text_as_string(evaluate(page, &probe_js(), timeout).await)
             && !raw.is_empty()

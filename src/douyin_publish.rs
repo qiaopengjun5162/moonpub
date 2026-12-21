@@ -113,9 +113,9 @@ pub const SELF_DECLARATION_TARGET: &str = "内容为个人观点或见解";
 pub const TOPIC_SUGGESTION_SELECTOR: &str = "span[class*='tag-hash-view-name']";
 // 音乐搜索词不再写死：按内容由包内 `manifest.music`（`douyin-package --music`）或
 // 环境变量 `MOONPUB_DOUYIN_MUSIC` 提供；都没有/搜不到时从抽屉默认（热门）列表选第一首。
-/// 关联热点关键词（用户选「Web3」；真机热点库无匹配时显示「没有找到」，清空留空）。
-/// 可用环境变量 MOONPUB_DOUYIN_HOT_TOPIC 覆盖。
-pub const HOT_TOPIC_QUERY: &str = "Web3";
+/// 关联热点按内容自动匹配时最多试几个候选词（与快手一致）。
+/// 显式指定可用环境变量 MOONPUB_DOUYIN_HOT_TOPIC（只搜该词）。
+pub const HOT_TOPIC_MAX_ATTEMPTS: usize = 3;
 /// 合集下拉的默认项：账号没有已建合集时只有它，保持不选、不硬建合集。
 /// 多个合集时用环境变量 MOONPUB_DOUYIN_COLLECTION 指名要选哪个。
 pub const NO_COLLECTION_LABEL: &str = "不选择合集";
@@ -431,6 +431,7 @@ pub fn run_douyin_publish(
     execute: bool,
     confirm_publish: bool,
     probe: bool,
+    headed: bool,
 ) -> Result<DouyinReport, String> {
     let plan = plan_from_package(package)?;
     if !execute && !probe {
@@ -447,7 +448,7 @@ pub fn run_douyin_publish(
     // 截图存证目录：跟合规包同级的 publish-log/，与小红书证据链同纪律。
     let log_dir = plan.package.join("publish-log");
     cdp::run(async move {
-        let (browser, page) = open_page().await?;
+        let (browser, page) = open_page(headed).await?;
         let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
 
         // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
@@ -459,8 +460,14 @@ pub fn run_douyin_publish(
             return run_probe(&page, plan, &log_dir, logged_in).await;
         }
 
-        // 未登录：保持有头浏览器打开，等本人扫码（超时用 MOONPUB_LOGIN_TIMEOUT_SECS）。
+        // 未登录：headless 下没有窗口可扫，直接提示加 --headed；有头则等本人扫码。
         if !logged_in {
+            if !headed {
+                return Err(
+                    "未检测到抖音登录态：headless 模式无法扫码登录，请加 --headed 重新运行登录一次"
+                        .to_owned(),
+                );
+            }
             println!("▶ 请在打开的浏览器里扫码登录抖音创作者中心…");
             let waited = wait_logged_in(&page, cdp::login_wait_secs()).await;
             if waited.is_empty() {
@@ -847,7 +854,7 @@ async fn click_exact_visible_text_in(page: &Page, selector: &str, label: &str) -
 async fn apply_post_settings(page: &Page, plan: &DouyinPlan, log_dir: &Path) {
     set_self_declaration(page).await;
     set_music(page, plan.music.as_deref()).await;
-    set_hot_topic(page).await;
+    set_hot_topic(page, plan).await;
     set_collection(page).await;
     // 合集下拉选择后弹层可能仍开着，点一下无副作用的表单标题把它收起。
     let _ = click_exact_visible_text_in(page, "*", "基础信息").await;
@@ -1133,10 +1140,235 @@ async fn focus_hot_topic_input(page: &Page) -> bool {
     .unwrap_or(false)
 }
 
-/// 关联热点：在「关联热点」输入框输入关键词；有匹配项就点选，没有就清空留空
-/// （用户 2026-12-15 选「Web3」；真机搜不到显示「没有找到？换个词试试」）。
-async fn set_hot_topic(page: &Page) {
-    let query = env_or("MOONPUB_DOUYIN_HOT_TOPIC", HOT_TOPIC_QUERY);
+/// 匹配用的归一化：只保留字母数字/CJK 并转小写（去空白与标点）。
+fn hot_norm(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// 连续的 ASCII 字母数字串（长度 >= 2、非纯数字、非英文停用词）。
+fn ascii_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "from", "this", "that", "are", "you", "how", "what", "https",
+        "http", "www", "com", "html",
+    ];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let tok = std::mem::take(&mut cur);
+            let low = tok.to_lowercase();
+            let numeric = tok.chars().all(|x| x.is_ascii_digit());
+            if tok.chars().count() >= 2 && !numeric && !STOP.contains(&low.as_str()) {
+                out.push(tok);
+            }
+        }
+    }
+    out
+}
+
+/// 标题里的连续中文片段：2-8 字直接作为候选，超长切成前 3 个 4 字滑窗。
+fn title_cjk_chunks(title: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    for c in title.chars().chain(std::iter::once(' ')) {
+        if is_cjk(c) {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let run = std::mem::take(&mut cur);
+            let len = run.chars().count();
+            if (2..=8).contains(&len) {
+                chunks.push(run);
+            } else if len > 8 {
+                let chars: Vec<char> = run.chars().collect();
+                for w in chars.windows(4).take(3) {
+                    chunks.push(w.iter().collect());
+                }
+            }
+        }
+    }
+    chunks
+}
+
+/// 两个已归一化字符串的最长公共连续子串（按字符）。
+fn longest_common_substring(a: &str, b: &str) -> String {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let mut prev = vec![0usize; bc.len() + 1];
+    let mut best = (0usize, 0usize);
+    for i in 1..=ac.len() {
+        let mut cur = vec![0usize; bc.len() + 1];
+        (1..=bc.len()).for_each(|j| {
+            if ac[i - 1] == bc[j - 1] {
+                cur[j] = prev[j - 1] + 1;
+                if cur[j] > best.0 {
+                    best = (cur[j], i);
+                }
+            }
+        });
+        prev = cur;
+    }
+    ac[best.1 - best.0..best.1].iter().collect()
+}
+
+fn push_hot_candidate(out: &mut Vec<String>, seen: &mut Vec<String>, kw: String, limit: usize) {
+    let cleaned = kw.trim().trim_start_matches('#').trim().to_owned();
+    let key = hot_norm(&cleaned);
+    if key.is_empty() || out.len() >= limit || seen.contains(&key) {
+        return;
+    }
+    seen.push(key);
+    out.push(cleaned);
+}
+
+/// 按内容生成抖音热点搜索候选（最多 `limit` 个，去重、按相关度降序）：
+/// 1) 与页面当前热点 `options` 有内容重合的：话题命中 / ASCII 词命中 /
+///    归一化后公共连续子串 >= 4 字；
+/// 2) 兜底内容关键词：话题 → ASCII 词 → 标题中文片段。
+pub fn hot_topic_candidates(
+    title: &str,
+    tags: &[String],
+    caption: &str,
+    options: &[String],
+    limit: usize,
+) -> Vec<String> {
+    let content = hot_norm(&format!("{title}{}{caption}", tags.join("")));
+    let ascii = ascii_tokens(&format!("{title} {caption} {}", tags.join(" ")));
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for opt in options {
+        let opt_norm = hot_norm(opt);
+        if opt_norm.is_empty() {
+            continue;
+        }
+        for tag in tags {
+            let tag_norm = hot_norm(tag.trim().trim_start_matches('#'));
+            let tag_len = tag_norm.chars().count();
+            if tag_len >= 2 && opt_norm.contains(&tag_norm) {
+                scored.push((tag_len + 6, tag.clone()));
+            }
+        }
+        let opt_lower: Vec<String> = ascii_tokens(opt).iter().map(|t| t.to_lowercase()).collect();
+        for tok in &ascii {
+            if opt_lower.contains(&tok.to_lowercase()) {
+                scored.push((tok.chars().count() + 5, tok.clone()));
+            }
+        }
+        let shared = longest_common_substring(&opt_norm, &content);
+        let shared_len = shared.chars().count();
+        if shared_len >= 4 {
+            scored.push((shared_len, shared));
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (_, kw) in scored {
+        push_hot_candidate(&mut out, &mut seen, kw, limit);
+    }
+    for tag in tags {
+        push_hot_candidate(&mut out, &mut seen, tag.clone(), limit);
+    }
+    for tok in ascii {
+        push_hot_candidate(&mut out, &mut seen, tok, limit);
+    }
+    for chunk in title_cjk_chunks(title) {
+        push_hot_candidate(&mut out, &mut seen, chunk, limit);
+    }
+    out
+}
+
+/// 读当前可见的 `.semi-select-option` 文案（未输入时通常是平台热点榜）。
+async fn read_hot_topic_options(page: &Page) -> Vec<String> {
+    const JS: &str = r#"(() => {
+      const opts = [...document.querySelectorAll('.semi-select-option')]
+        .filter(e => e.getBoundingClientRect().width > 0)
+        .map(e => (e.textContent||'').trim())
+        .filter(Boolean);
+      return JSON.stringify([...new Set(opts)]);
+    })()"#;
+    let raw = page
+        .evaluate(JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+/// 双保险：当前焦点是否落在 placeholder 含「热点」的 INPUT 上。
+async fn hot_input_focused(page: &Page) -> bool {
+    page.evaluate(
+        r#"(() => { const e = document.activeElement; return !!(e && e.tagName === 'INPUT' && /热点/.test(e.getAttribute('placeholder')||'')); })()"#,
+    )
+    .await
+    .ok()
+    .and_then(|v| v.value().and_then(|b| b.as_bool()))
+    .unwrap_or(false)
+}
+
+/// 清空热点输入框（原生 setter + input 事件），`blur` 为真时一并失焦收起下拉。
+async fn clear_hot_topic_input(page: &Page, blur: bool) -> bool {
+    let blur_js = if blur { "e.blur();" } else { "" };
+    let js = format!(
+        r#"(() => {{
+          let e = document.activeElement;
+          if (!e || e.tagName !== 'INPUT' || !/热点/.test(e.getAttribute('placeholder')||'')) {{
+            e = [...document.querySelectorAll('input')].find(x => x.getBoundingClientRect().width > 0 && /热点/.test(x.getAttribute('placeholder')||''));
+          }}
+          if (!e) return false;
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          set.call(e, '');
+          e.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          {blur_js}
+          return true;
+        }})()"#
+    );
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 确保焦点在热点框后输入查询词；焦点不在热点框就绝不 InsertText（避免写进标题框）。
+async fn type_hot_query(page: &Page, query: &str) -> bool {
+    if !focus_hot_topic_input(page).await || !hot_input_focused(page).await {
+        return false;
+    }
+    page.execute(InsertTextParams::new(query.to_owned()))
+        .await
+        .is_ok()
+}
+
+/// 热点查询词：环境变量显式指定只搜该词；否则按内容生成候选（最多 3 个）。
+fn hot_topic_queries(plan: &DouyinPlan, options: &[String]) -> Vec<String> {
+    let override_query = std::env::var("MOONPUB_DOUYIN_HOT_TOPIC")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    match override_query {
+        Some(q) => vec![q],
+        None => hot_topic_candidates(
+            &plan.title,
+            &plan.tags,
+            &plan.caption,
+            options,
+            HOT_TOPIC_MAX_ATTEMPTS,
+        ),
+    }
+}
+
+/// 关联热点：按内容生成候选（或 MOONPUB_DOUYIN_HOT_TOPIC 指定词），逐个输入搜索，
+/// 命中就点选；都没匹配就清空留空，不硬编与内容无关的热点（用户 2026-12-20）。
+async fn set_hot_topic(page: &Page, plan: &DouyinPlan) {
     if !focus_hot_topic_input(page).await {
         // 未展开的热点下拉：输入框可能还没渲染，先点占位文案展开再找。
         let _ = click_exact_visible_text_in(page, "*", "点击输入热点词").await;
@@ -1146,48 +1378,47 @@ async fn set_hot_topic(page: &Page) {
         println!("  · 热点：未找到可聚焦的「关联热点」输入框，跳过");
         return;
     }
-    // 双保险：焦点不在热点输入框就绝不 InsertText，避免写进标题等其它输入框。
-    let on_hot = page
-        .evaluate(
-            r#"(() => { const e = document.activeElement; return !!(e && e.tagName === 'INPUT' && /热点/.test(e.getAttribute('placeholder')||'')); })()"#,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|b| b.as_bool()))
-        .unwrap_or(false);
-    if !on_hot {
+    // 焦点不在热点输入框就绝不 InsertText，避免写进标题等其它输入框。
+    if !hot_input_focused(page).await {
         println!("  · 热点：输入框未获得焦点，跳过（不改动其它输入框）");
         return;
     }
-    let _ = page.execute(InsertTextParams::new(query.clone())).await;
-    cdp::sleep_ms(2_000).await;
-    if click_select_option(page, &query, false).await {
-        println!("  · 热点：已关联「{query}」");
+    let options = read_hot_topic_options(page).await;
+    let queries = hot_topic_queries(plan, &options);
+    if queries.is_empty() {
+        println!("  · 热点：内容里提不出可用的热点关键词，留空");
         return;
     }
-    // 没匹配：只清空热点输入框（原生 setter + input 事件），失焦收起下拉，留空。
-    let cleared = page
-        .evaluate(
-            r#"(() => {
-              const e = document.activeElement;
-              if (!e || e.tagName !== 'INPUT') return false;
-              if (!/热点/.test(e.getAttribute('placeholder')||'')) return false;
-              const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-              set.call(e, '');
-              e.dispatchEvent(new Event('input', { bubbles: true }));
-              e.blur();
-              return true;
-            })()"#,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.value().and_then(|b| b.as_bool()))
-        .unwrap_or(false);
+    let total = queries.len();
+    for (idx, query) in queries.iter().enumerate() {
+        if idx > 0 {
+            clear_hot_topic_input(page, false).await;
+            cdp::sleep_ms(500).await;
+        }
+        if !type_hot_query(page, query).await {
+            println!(
+                "  · 热点：第 {}/{total} 次无法向热点框输入「{query}」，跳过",
+                idx + 1
+            );
+            continue;
+        }
+        cdp::sleep_ms(2_000).await;
+        if click_select_option(page, query, false).await {
+            println!(
+                "  · 热点：按内容第 {}/{total} 次搜「{query}」已关联",
+                idx + 1
+            );
+            return;
+        }
+        println!("  · 热点：第 {}/{total} 次搜「{query}」无匹配", idx + 1);
+    }
+    let cleared = clear_hot_topic_input(page, true).await;
     cdp::sleep_ms(400).await;
     // 点一下无副作用的表单标题「基础信息」让下拉收起。
     let _ = click_exact_visible_text_in(page, "*", "基础信息").await;
     println!(
-        "  · 热点：热点库无「{query}」匹配，{}",
+        "  · 热点：热点库无与内容匹配的候选（试过：{}），{}",
+        queries.join("、"),
         if cleared {
             "已清空留空"
         } else {
@@ -1340,19 +1571,24 @@ async fn publish_and_verify(
     Ok((button_text, verified))
 }
 
-/// 与 xhs 同构：独立 profile 启动有头浏览器，不碰微信/小红书登录态。
-async fn open_page() -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
+/// 与 xhs 同构：独立 profile 启动浏览器，不碰微信/小红书登录态。
+///
+/// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
+async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
     let profile = std::env::var("HOME")
         .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
         .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"));
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    // 有头是扫码登录的前提；抖音以行为检测著称，也不用 headless 发。
     // 窗口必须 1440×900：真机 douyin.py 用这个 viewport，窄屏下投稿区不渲染。
-    let config = chromiumoxide::browser::BrowserConfig::builder()
+    let mut config = chromiumoxide::browser::BrowserConfig::builder()
         .no_sandbox()
-        .with_head()
         .window_size(1440, 900)
         .user_data_dir(profile);
+    config = if headed {
+        config.with_head()
+    } else {
+        config.new_headless_mode()
+    };
     let (browser, mut handler) =
         chromiumoxide::Browser::launch(config.build().map_err(|e| e.to_string())?)
             .await
@@ -2181,14 +2417,58 @@ mod tests {
     #[test]
     fn music_hot_topic_and_collection_constants_are_real_device_values() {
         // 音乐不再有全局写死词（改由 manifest.music / 环境变量按内容给，缺省选热门）；
-        // 热点词「Web3」、合集默认项「不选择合集」仍来自真机文案。
-        assert_eq!(HOT_TOPIC_QUERY, "Web3");
+        // 热点不再写死「Web3」，改为按内容匹配平台热点榜；合集默认项仍是真机文案。
+        assert_eq!(HOT_TOPIC_MAX_ATTEMPTS, 3);
         assert_eq!(NO_COLLECTION_LABEL, "不选择合集");
         // 未设置环境变量时回落到默认值（唯一测试键，避免污染其它测试）。
         assert_eq!(
             env_or("MOONPUB_TEST_ENV_OR_UNSET_KEY_9F3A", "fallback"),
             "fallback"
         );
+    }
+
+    #[test]
+    fn hot_topic_candidates_prefer_board_matches_then_content_fallbacks() {
+        let options = vec![
+            "车船税政策迎15年来首次重大调整".to_owned(),
+            "辞职老师拒绝资助自己看世界".to_owned(),
+        ];
+        // 与热榜整句重合：优先按公共子串（整句）搜。
+        let board = hot_topic_candidates(
+            "辞职老师拒绝资助自己看世界",
+            &["辞职老师".to_owned()],
+            "",
+            &options,
+            3,
+        );
+        assert_eq!(board[0], "辞职老师拒绝资助自己看世界");
+        assert!(board.len() <= 3);
+        // ASCII 词命中热榜：优先按该词搜。
+        let ascii = hot_topic_candidates(
+            "AI 工具实测",
+            &[],
+            "讲 AI 提效",
+            &["AI也有逃不掉的原生家庭".to_owned(), "无关热点".to_owned()],
+            3,
+        );
+        assert_eq!(ascii[0], "AI");
+        // 没有热榜时退到内容关键词：话题 → ASCII 词 → 标题中文片段。
+        let fallback =
+            hot_topic_candidates("AI 写作工具实测", &["效率工具".to_owned()], "", &[], 3);
+        assert_eq!(fallback, vec!["效率工具", "AI", "写作工具实测"]);
+        // 只有 2 字偶然重合（人生 ⊂ 普通人生活）不算命中，阈值是 4 字。
+        let short = hot_topic_candidates(
+            "人生感悟",
+            &[],
+            "",
+            &["消费税调整如何影响普通人生活".to_owned()],
+            3,
+        );
+        assert_eq!(short, vec!["人生感悟"]);
+        // 去重且不超过 limit。
+        let dup = hot_topic_candidates("AI 工具", &["AI".to_owned()], "AI", &[], 2);
+        assert_eq!(dup, vec!["AI", "工具"]);
+        assert!(hot_topic_candidates("", &[], "", &[], 3).is_empty());
     }
 
     #[test]

@@ -224,7 +224,7 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
 ### Douyin browser fill (stops before publish)
 
 ```
-moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--article <article.md>]
+moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      Only accepts a douyin-package/v1 package whose checks passed;
                                      a title over 20 characters is rejected before any browser work.
                                      Default: plan only, no browser. --probe: read-only login/layout
@@ -235,9 +235,14 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
                                      (paragraph by paragraph with real Enter keys), confirms each
                                      hashtag as a real topic tag, and applies post settings
                                      (declaration, music from manifest.music or the first
-                                     default/popular item, hot topic, collection) as soft-fail
+                                     default/popular item, hot topic derived from title/tags/caption
+                                     with up to 3 queries preferring matches against the visible
+                                     platform hot board, collection) as soft-fail
                                      steps — STOPS before publish (cover stays the default first
-                                     image; 编辑封面 is not opened). --confirm-publish
+                                     image; 编辑封面 is not opened). Runs headless by default (no
+                                     visible window); --headed shows the window to watch the run or
+                                     scan the QR login once, and a missing login in headless mode
+                                     fails fast with a hint to re-run with --headed. --confirm-publish
                                      (requires --execute) enables the publish branch: pre-checks
                                      URL / title / every body paragraph first, hard-gates draft
                                      labels, clicks publish, waits up to five minutes for
@@ -252,7 +257,7 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
 ### Kuaishou browser fill (stops before publish)
 
 ```
-moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--article <article.md>] [--music <keyword|auto>] [--hotspot <keyword|auto>] [--declare <text>]
+moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <keyword|auto|none>] [--hotspot <keyword|auto|none>] [--declare <text>]
                                      Only accepts a kuaishou-package/v1 package whose checks passed
                                      (publish_action=none, passed=true, forbidden_is_hard_gate).
                                      Default: plan only, no browser. --probe: read-only login/layout
@@ -261,16 +266,21 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      (kuaishou-chrome-profile), opens cp.kuaishou.com, switches to
                                      the image-text tab (or uploads the single video), uploads
                                      images/video with retry, fills the description (title + body +
-                                     up to 3 topics) and STOPS before publish. Optional post-fill
-                                     settings (each soft-fails with a printed reason): --music
-                                     searches music and adds the first result (`auto` / 根据内容 /
-                                     自动 derives up to 3 keywords from title/topics/body and falls back
-                                     to the first default/popular track when none match); --hotspot
-                                     links the first matching hot topic (prints no match plus the
-                                     current board and leaves it empty when the platform has none;
-                                     `auto` tries up to 3 content-derived keywords, matching the board
-                                     by topic / ASCII token / 4+ char shared substring first, and
-                                     links nothing when all 3 miss); --declare picks the unique
+                                     up to 3 topics) and STOPS before publish. Runs headless by
+                                     default (no visible window); --headed shows the window to watch
+                                     the run or scan the QR login once, and a missing login in headless
+                                     mode fails fast with a hint to re-run with --headed. Optional
+                                     post-fill settings (each soft-fails with a printed reason;
+                                     music and hot topic are enabled automatically when omitted):
+                                     --music searches music and adds the first result (`auto` /
+                                     根据内容 / 自动 — the default — derives up to 3 keywords from
+                                     title/topics/body and falls back to the first default/popular
+                                     track when none match; `none` / `off` disables music);
+                                     --hotspot links the first matching hot topic (`auto` — the
+                                     default — tries up to 3 content-derived keywords, matching the
+                                     board by topic / ASCII token / 4+ char shared substring first,
+                                     prints the board and links nothing when all 3 miss; `none` /
+                                     `off` disables hot topics); --declare picks the unique
                                      matching author declaration among 内容为AI生成 /
                                      演绎情节，仅供娱乐 / 个人观点，仅供参考 / 素材来源于网络
                                      (e.g. --declare 个人观点). --confirm-publish
@@ -557,11 +567,13 @@ moonpub youtube status                Which OAuth pieces are present; zero reque
 moonpub youtube auth                  Google consent flow on a localhost callback, saves the refresh token
 moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b]
                                     [--privacy private|unlisted|public] [--via auto|api|browser]
-                                    [--kids yes|no] [--execute]
-                                      Dry run by default; --execute really uploads
-moonpub twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--article <article.md>]
+                                    [--kids yes|no] [--execute] [--headed]
+                                      Dry run by default; --execute really uploads; the browser lane runs
+                                      headless unless --headed opens a visible window
+moonpub twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]
                                       Post one tweet to X (Twitter) through the web composer in a dedicated Chrome profile;
-                                      dry run by default, --probe read-only DOM snapshot, --execute posts for real
+                                      dry run by default, --probe read-only DOM snapshot, --execute posts for real;
+                                      runs headless unless --headed opens a visible window
 ```
 
 Behavior notes:
@@ -589,7 +601,7 @@ Behavior notes:
   re-renders **unconditionally**, including when `draft.json` already exists, so there
   is no path where adding `--render` still pushes the stale artifact.
 - The first backend preview-send needs a recipient: `--to <wxid>`,
-  `WECHAT_PREVIEW_TO`, or a saved `.moonpub/preview_to`. After the first
+  `WECHAT_PREVIEW_TO`, or a saved `<articles>/.moonpub/preview_to`. After the first
   successful send later runs are automatic; without a recipient the step prints a
   one-time setup hint and is skipped while the rest of the flow completes.
 - `moonpub login` waits **120s** for the QR scan by default and closes the browser
@@ -774,11 +786,17 @@ youtube behavior notes:
 - Browser lane: a **dedicated** Chrome profile
   (`~/.config/moonpub/youtube-chrome-profile`), never shared with the WeChat,
   Xiaohongshu or bilibili profiles, and the file is injected with CDP
-  `DOM.setFileInputFiles` rather than a native dialog. It never presses Publish
-  for `--privacy public` even with `--execute`, and it keeps the window open
-  whenever publication cannot be confirmed (including on error): dropping the
-  browser would abort an in-flight upload, and a re-run would then create a
-  duplicate video. `MOONPUB_YOUTUBE_WAIT_SECS` (default 180) stretches the wait
+  `DOM.setFileInputFiles` rather than a native dialog. It runs headless by
+  default; `--headed` opens a visible window for the first login or manual
+  review, and a login page in headless mode is reported as a login timeout with
+  a hint to add `--headed`. The API lane writes `--tag` values; the browser lane
+  fills title and description only (tags are not wired into the Studio
+  automation yet). It never presses Publish
+  for `--privacy public` even with `--execute`, and with `--headed` it keeps the
+  window open whenever publication cannot be confirmed (including on error):
+  dropping the browser would abort an in-flight upload, and a re-run would then
+  create a duplicate video; in headless mode it prints that note and closes the
+  browser instead. `MOONPUB_YOUTUBE_WAIT_SECS` (default 180) stretches the wait
   for the file input and for the post-publish video id;
   `MOONPUB_YOUTUBE_CDP_TIMEOUT_MS` (default 15000) caps a single CDP call, since
   a crashed page makes CDP calls never return.
@@ -815,6 +833,11 @@ twitter-publish behavior notes:
   opened window (username/password plus whatever second factor X asks for; the
   command never solves a captcha or verification prompt). `MOONPUB_TWITTER_PROXY`
   passes `--proxy-server` to Chrome (it ignores `HTTPS_PROXY`).
+- **Headless by default.** The browser runs without a visible window unless
+  `--headed` is passed for the first login or to watch the run; in headless mode
+  hitting X's login page fails fast with a hint to re-run with `--headed`. The
+  window is only held open for manual review when `--headed`; headless mode
+  prints the note and closes it.
 - **Plan checks happen before the browser opens.** The text is capped at 280
   weighted characters (CJK counts 2, Latin 1, a URL counts 23 via t.co). Media is
   at most 4 images (jpg/jpeg/png/webp/gif) or exactly 1 video
@@ -825,30 +848,56 @@ twitter-publish behavior notes:
   `dom.json`, `body.txt` and `summary.txt` under `MOONPUB_TWITTER_PROBE_DIR`
   (default `/tmp/moonpub-twitter-probe`), fills nothing, injects nothing and
   clicks nothing. `--probe` and `--execute` cannot be combined.
-- **X's 2026-12 composer is a different DOM.** The compose dialog uses a plain
-  `textarea[aria-label^="What"]` and a `Post` button with no `data-testid`; the
-  media preview uses `blob:` URLs and the character counter is itself a
-  `role="progressbar"`. Both old and new selectors are pinned, and the character
-  counter is excluded from upload progress. `MOONPUB_TWITTER_HOLD_SECS` also
-  holds a `--probe` browser open for CDP inspection.
+- **2026-12 composer layout.** `https://x.com/compose/post` now opens a
+  `role="dialog"` compose dialog on top of the inline composer (the dialog's own
+  Post button stays disabled). `--execute` closes the dialog first — the dialog's
+  Close button, then a synthetic Escape as fallback — and works in the inline
+  composer behind it. If the dialog is still open after both attempts the run
+  stops without filling or clicking: the receipt stays `PackageReady` with a
+  `dialog` problem, the last note says why, and the window is held open for a
+  manual check with `--headed` (closed with a note in headless mode). `--probe`
+  is read-only, never closes the dialog and runs headless by default too.
+- **Submit buttons from both eras.** Legacy `[data-testid="tweetButton"]` /
+  `[data-testid="tweetButtonInline"]` first, then
+  `[role="dialog"] button[data-slot="xds-button"].bg-btn-primary` and the global
+  `button[data-slot="xds-button"].bg-btn-primary` once the dialog is closed.
+- **Scoped attachment and progress counts.** Attachment, video, progressbar and
+  submit-button queries are scoped to the composer `form` / `dialog`, so
+  `progressbar` elements elsewhere on the page are not counted as upload
+  progress. Attachments count the legacy `[data-testid="attachments"]` container
+  when present and fall back to the newer `img[alt^="Preview of "]` previews.
+- **Per-kind readiness.** Images are ready when the button is enabled and the
+  preview count is met — a leftover progressbar does not gate images; videos need
+  at least one video preview, an enabled button and zero progressbars; plain text
+  needs an enabled button and zero progressbars.
+- **Composer changes.** X may change the composer markup or show a login
+  challenge at any time; selectors live as constants in `src/twitter_publish.rs`
+  and were re-aligned against a 2026-12 DOM snapshot, not yet re-run through a
+  real `--execute` post — run `--probe` first when a run stops early.
 - **Published requires server evidence.** The receipt records `Published` only
   when the `CreateTweet` GraphQL response carried a tweet id, the button was
   really clicked and the text/media readback matched; it then links
   `https://x.com/<screen_name>/status/<id>` (or `/i/status/<id>` when the
   response omitted the handle). Every other outcome is `PackageReady` with the
-  last note explaining why, and the browser window is held open until Enter (or
-  `MOONPUB_TWITTER_HOLD_SECS` after stdin EOF) so an in-flight upload is not
+  last note explaining why. With `--headed` the browser window is held open
+  until Enter (or `MOONPUB_TWITTER_HOLD_SECS` after stdin EOF) so an in-flight
+  upload is not aborted; in headless mode it closes after printing that note.
 - **If the response is missed, stay unconfirmed.** On 2026-12-19 the button
   click cleared the composer but the `CreateTweet` response was not captured by
   CDP; the receipt stayed `PackageReady` and refused to claim success. Check
   your profile on `x.com` before retrying, and if the post is there record it
   with `mark-published --platform twitter --url <link>` instead of posting twice.
-  aborted.
 - **Waiting knobs.** `MOONPUB_TWITTER_WAIT_SECS` (default 180) bounds waiting
-  for the composer/login and for the post response;
+  for the composer/login; `MOONPUB_TWITTER_POST_WAIT_SECS` (default 20) bounds
+  waiting for the `CreateTweet` response after clicking Post;
   `MOONPUB_TWITTER_MEDIA_WAIT_SECS` (default 300) bounds waiting for image/video
   upload and processing; `MOONPUB_TWITTER_CDP_TIMEOUT_MS` (default 15000) caps a
   single CDP call.
+- **Progress.** Every stage (Chrome launch, page load, composer, dialog,
+  text/media, Post click, `CreateTweet` response) is logged to stderr with
+  elapsed seconds; `--json` stdout is unchanged. The response body is polled per
+  `requestId` after `responseReceived`, so a fast response is no longer missed
+  and a successful post does not wait out the 180s login timeout.
 - **Ledger.** With `--article` the unified publish ledger blocks an article
   already marked published on `twitter` and records the receipt otherwise.
   `publish-all` has no twitter input flags yet; run `twitter-publish` directly
@@ -856,10 +905,55 @@ twitter-publish behavior notes:
   verification is needed.
 - **Verification boundary.** Unit tests cover the decision and parsing layer
   (weighted length, plan validation, file-input candidate choice, text
-  normalisation/readback, `CreateTweet` response parsing, media-ready predicate,
-  receipt mapping). The CDP call sequence itself is verified only by a real
-  account run; selectors are centralised constants in `src/twitter_publish.rs`
-  and were calibrated against the live composer on 2026-12-18.
+  normalisation/readback, `CreateTweet` response parsing, media-ready predicate
+  matrix across image/video/text, receipt mapping, and the CLI argument regression
+  lock that keeps the command name out of `media`). The CDP call sequence itself
+  is verified only by a real account run; selectors are centralised constants in
+  `src/twitter_publish.rs` and were calibrated against the live composer on
+  2026-12-18, then re-aligned against a 2026-12 DOM snapshot. The 2026-12 layout
+  adaptation (dialog dismissal, scoped collection, attachment counting, submit
+  click and `CreateTweet` receipt on the new composer) has not yet been re-run
+  through a real `--execute` post — verify it with `--probe` and a manual
+  `--execute` smoke before treating it as field-verified.
+
+feedback behavior notes:
+
+- **Local only and append-only.** Records live at
+  `<articles>/.moonpub/feedback.jsonl` (`MOONPUB_FEEDBACK_PATH` overrides the
+  path) as one JSON object per line. Nothing calls a platform API or browser and
+  no metric is fetched automatically — you enter the numbers after checking the
+  backend. A bad line fails the whole read and names the line number; a line
+  with no metric at all is rejected for the same reason.
+- **Latest snapshot wins.** `list`, `report` and `brief` collapse history per
+  `(slug, platform)` to the last appended snapshot. The file itself keeps every
+  snapshot so a future trend view can reuse it.
+- **Missing is not zero.** Each metric is optional. Averages for views and
+  engagement rate only include records that actually carry the field, so a
+  record with likes but no views contributes to interactions and top-by-likes
+  style totals without inventing a 0% rate. `--views 0` is a real zero rate;
+  omitted `--views` is `n/a`.
+- **Interaction math.** Interactions are `likes + collects + comments`; shares
+  are stored and reported separately and do not enter the engagement rate. The
+  rate is `interactions / views` in basis points, printed as two decimals
+  (`format_rate_bp` in `src/feedback.rs`).
+- **Ledger linkage.** `add` fills `url` from the same `(slug, platform)` entry
+  in `.moonpub/publish-ledger.json` when `--url` is omitted. `report` lists
+  ledger entries marked `published` that still have no feedback snapshot, and
+  `brief` repeats that gap for one article. `brief` never re-publishes or
+  overrides the ledger; a `published` or `package_ready` state is a warning
+  that the next publish needs an explicit override.
+- **`brief` checks are local facts, not predictions.** Title length uses the
+  Xiaohongshu ruler (20 units) and the WeChat title limit (64 chars); digest and
+  cover are reported as info/warn; benchmarks come from the current latest
+  snapshots across all articles. The recommended platform is the one with the
+  highest average engagement rate (ties broken by total views), not a traffic
+  forecast.
+- **Defaults and errors.** `list` defaults to `--limit 20`, `report` to
+  `--top 5`; zero limits are rejected with a clear missing-value message. Unknown
+  switches, repeated switches, stray positionals, an unknown platform and a
+  non-numeric metric all fail before anything is written. `--json` is accepted
+  both before and after the command and emits `feedback-add/v1`,
+  `feedback-list/v1`, `feedback-report/v1` or `feedback-brief/v1`.
 
 ## Import & research
 
@@ -1218,6 +1312,10 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
 - `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
 - `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
+- `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`, `path`, optional `ledger_warning`, `record` (flattened `FeedbackRecord` plus derived `interactions` and `engagement_rate_bp`)
+- `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
+- `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`
+- `moonpub feedback brief <article.md> ... --json` → `schema: "feedback-brief/v1"`, `path`, `slug`, `title`, `article`, `platform`, `ledger[]`, `history[]`, `benchmarks[]`, `recommended_platform`, `checklist[]` (`key`, `status`, `message`), `suggestions[]`, optional `ledger_warning`
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`

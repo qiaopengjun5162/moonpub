@@ -24,14 +24,24 @@
 //! 没有 id 就无法核对发出去的是哪条，也不能给出去重链接。达不到时回执记 `PackageReady`
 //! 并把浏览器留在原地等人核对，避免「以为没发成 → 重跑 → 发两条」。
 //!
-//! # 选择器来源（2026-12-18）
+//! # 选择器来源（2026-12-18 校准，2026-12 新版 DOM 适配）
 //!
-//! - 发帖框 `[data-testid="tweetTextarea_0"]`（Draft.js contenteditable）、媒体
-//!   `input[data-testid="fileInput"]`（隐藏 input，用 CDP `DOM.setFileInputFiles` 注入）、
-//!   提交 `[data-testid="tweetButton"]` —— 与公开开源实现（x-post、x-agent、
-//!   baoyu-post-to-x）一致，并经本机真机校准（`--probe` 落盘 DOM 快照）。
-//! - 文字回读用 `innerText` 归一化后比对；媒体就绪看附件预览数量、`role=progressbar` 归零、
-//!   发帖按钮可用；结果从 GraphQL `CreateTweet` 响应体里解析 `rest_id` 与 `screen_name`。
+//! - 发帖框同时认旧版 Draft.js `[data-testid="tweetTextarea_0"]` 与 2026-12 新版
+//!   `<textarea aria-label="What's happening?">`；媒体走 `input[data-testid="fileInput"]`
+//!   或按 `accept` 匹配的隐藏 file input（CDP `DOM.setFileInputFiles` 注入）。
+//! - `/compose/post` 在新版是「发帖弹窗 + 背后内联发帖框」两层：`--execute` 先关弹窗
+//!   （Close → 合成 Esc），关不掉就停在 `PackageReady` 保留现场，不填写、不点击。
+//! - 提交按钮新旧并存：旧 `[data-testid="tweetButton"]` / `[data-testid="tweetButtonInline"]`
+//!   优先，其后是 `[role="dialog"] button[data-slot="xds-button"].bg-btn-primary` 与关掉弹窗后的
+//!   `button[data-slot="xds-button"].bg-btn-primary`。
+//! - 附件、视频、进度条与提交按钮只在发帖 `form` / `dialog` 作用域内统计（页面其它区域的
+//!   `progressbar` 不计入）；附件计数兼容旧 `[data-testid="attachments"]` 与新版
+//!   `img[alt^="Preview of "]` 预览。
+//! - 三类就绪判据：图片 = 按钮可用且预览数量达标（不看残留 `progressbar`）；视频 = 视频预览
+//!   ≥1 + 按钮可用 + `progressbar` 归零；纯文本 = 按钮可用 + `progressbar` 归零。
+//! - 文字回读用 `innerText` 归一化后比对；结果从 GraphQL `CreateTweet` 响应体里解析
+//!   `rest_id` 与 `screen_name`。新版适配按 2026-12 落盘 DOM 调整，浏览器驱动序列仍只靠真机
+//!   冒烟验证。
 //!
 //! # 边界
 //!
@@ -54,8 +64,7 @@ use chromiumoxide::cdp::browser_protocol::dom::{
 };
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
 use chromiumoxide::cdp::browser_protocol::network::{
-    EnableParams as NetworkEnable, EventLoadingFinished, EventResponseReceived,
-    GetResponseBodyParams,
+    EnableParams as NetworkEnable, EventResponseReceived, GetResponseBodyParams,
 };
 use chromiumoxide::layout::Point;
 use futures::StreamExt;
@@ -89,14 +98,15 @@ const TEXTAREA_SELECTOR: &str = "textarea[aria-label^=\"What\"], [data-testid=\"
 /// X 媒体上传 input 的 data-testid（新版 UI 没有，只按 accept 匹配）。
 const FILE_INPUT_TESTID: &str = "fileInput";
 
-/// 提交按钮选择器：弹窗里的 tweetButton 与内联的 tweetButtonInline。
+/// 提交按钮选择器：旧 `data-testid` 优先兼容存量页面，2026-12 新版 `xds-button` 依次兜底。
 const SUBMIT_SELECTORS: &[&str] = &[
     "[data-testid=\"tweetButton\"]",
     "[data-testid=\"tweetButtonInline\"]",
+    // 2026-12 新版弹窗：主按钮是 data-slot="xds-button" 且带 bg-btn-primary（文案 Post）
+    "[role=\"dialog\"] button[data-slot=\"xds-button\"].bg-btn-primary",
+    // 关掉弹窗后只剩内联发帖框：同一个主按钮，不再在 dialog 里
+    "button[data-slot=\"xds-button\"].bg-btn-primary",
 ];
-
-/// 2026-12 新版发帖弹窗（xds-modal）里按钮没有 data-testid，只按可见文案 Post / 发布 / 发帖 认。
-const POST_BUTTON_LABELS: &[&str] = &["Post", "发布", "发帖"];
 
 /// 被跳过的机器可读原因。
 const SKIP_DRY_RUN: &str = "dry_run";
@@ -119,6 +129,24 @@ fn wait_secs() -> u64 {
 /// 等图片/视频上传与转码完成的秒数（`MOONPUB_TWITTER_MEDIA_WAIT_SECS`，默认 300）。
 fn media_wait_secs() -> u64 {
     env_secs("MOONPUB_TWITTER_MEDIA_WAIT_SECS", 300)
+}
+
+/// 点发表后等待 `CreateTweet` 响应的秒数（`MOONPUB_TWITTER_POST_WAIT_SECS`，默认 20）。
+///
+/// 这是独立旋钮：以前复用登录等待的 180 秒，一旦响应没被截到（或上传慢）就白等三分钟，
+/// 表现成「点完发布卡住不动」。
+fn post_wait_secs() -> u64 {
+    env_secs("MOONPUB_TWITTER_POST_WAIT_SECS", 20)
+}
+
+/// GraphQL `CreateTweet` 响应 URL 的判据（2026-12 新版仍是 `/i/api/graphql/<id>/CreateTweet`）。
+fn is_create_tweet_url(url: &str) -> bool {
+    url.contains("/CreateTweet")
+}
+
+/// 把流程阶段与耗时打到 stderr（不污染 `--json` 的 stdout）。
+fn log_flow(message: &str) {
+    eprintln!("{message}");
 }
 
 /// 单次 CDP 调用上限（`MOONPUB_TWITTER_CDP_TIMEOUT_MS`，默认 15000）。
@@ -310,6 +338,8 @@ pub(crate) struct TwitterPublishOptions {
     pub text_file: Option<PathBuf>,
     pub execute: bool,
     pub probe: bool,
+    /// `--headed`：显式要可见浏览器（首次登录/人工核对）；默认无头后台运行。
+    pub headed: bool,
 }
 
 /// 一次运行的报告（`--json` 直接序列化它）。
@@ -529,57 +559,75 @@ enum SessionOutcome {
     Uploaded(Staged),
 }
 
-async fn run_session(
-    opts: &TwitterPublishOptions,
-    plan: &TweetPlan,
-) -> Result<SessionOutcome, String> {
+/// 构造独立 profile 的 Chrome 启动配置（代理可选）。
+///
+/// 默认无头：平时发帖不需要弹出窗口；`headed` 只在首次登录或人工核对现场时打开。
+fn browser_config(headed: bool) -> Result<chromiumoxide::BrowserConfig, String> {
     let mut builder = chromiumoxide::BrowserConfig::builder()
         .no_sandbox()
         .user_data_dir(profile_dir())
-        .with_head()
-        .hide()
-        .disable_default_args()
-        // chromiumoxide 的 `args()` 会自动补 `--` 前缀，这里不能再自带 `--`。
-        // 不要加 `use-mock-keychain` / `enable-automation`：前者让 macOS 上的 cookie
-        // 跨进程解不开，后者会被 X / Google 直接标记为自动化浏览器。
-        .args([
-            "no-first-run",
-            "no-default-browser-check",
-            "disable-background-networking",
-            "disable-background-timer-throttling",
-            "disable-backgrounding-occluded-windows",
-            "disable-breakpad",
-            "disable-client-side-phishing-detection",
-            "disable-component-extensions-with-background-pages",
-            "disable-default-apps",
-            "disable-dev-shm-usage",
-            // 无 GPU 的沙盒/容器里 GPU 进程会反复崩溃并拖垮 network service，
-            // 导致页面恒停在 chrome-error://chromewebdata/；禁用 GPU 走软件渲染。
-            "disable-gpu",
-            "disable-features=TranslateUI",
-            "disable-hang-monitor",
-            "disable-ipc-flooding-protection",
-            "disable-popup-blocking",
-            "disable-prompt-on-repost",
-            "disable-renderer-backgrounding",
-            "disable-quic",
-            "force-color-profile=srgb",
-            "metrics-recording-only",
-            "password-store=basic",
-            "lang=zh-CN",
-            "start-maximized",
-        ]);
+        .disable_default_args();
+    builder = if headed {
+        builder.with_head().hide()
+    } else {
+        builder.new_headless_mode().window_size(1440, 900)
+    };
+    // chromiumoxide 的 `args()` 会自动补 `--` 前缀，这里不能再自带 `--`。
+    // 不要加 `use-mock-keychain` / `enable-automation`：前者让 macOS 上的 cookie
+    // 跨进程解不开，后者会被 X / Google 直接标记为自动化浏览器。
+    let mut builder = builder.args([
+        "no-first-run",
+        "no-default-browser-check",
+        "disable-background-networking",
+        "disable-background-timer-throttling",
+        "disable-backgrounding-occluded-windows",
+        "disable-breakpad",
+        "disable-client-side-phishing-detection",
+        "disable-component-extensions-with-background-pages",
+        "disable-default-apps",
+        "disable-dev-shm-usage",
+        // 无 GPU 的沙盒/容器里 GPU 进程会反复崩溃并拖垮 network service，
+        // 导致页面恒停在 chrome-error://chromewebdata/；禁用 GPU 走软件渲染。
+        "disable-gpu",
+        "disable-features=TranslateUI",
+        "disable-hang-monitor",
+        "disable-ipc-flooding-protection",
+        "disable-popup-blocking",
+        "disable-prompt-on-repost",
+        "disable-renderer-backgrounding",
+        "disable-quic",
+        "force-color-profile=srgb",
+        "metrics-recording-only",
+        "password-store=basic",
+        "lang=zh-CN",
+        "start-maximized",
+    ]);
     if let Some(proxy) = proxy_server() {
         eprintln!("ℹ X 浏览器代理：{proxy}");
         builder = builder.arg(format!("proxy-server={proxy}"));
     }
-    let config = Browser::launch(
-        builder
-            .build()
-            .map_err(|error| format!("browser config: {error}"))?,
-    )
-    .await;
-    let (mut browser, mut handler) = config.map_err(|error| format!("launch: {error}"))?;
+    builder
+        .build()
+        .map_err(|error| format!("browser config: {error}"))
+}
+
+async fn run_session(
+    opts: &TwitterPublishOptions,
+    plan: &TweetPlan,
+) -> Result<SessionOutcome, String> {
+    let flow_start = Instant::now();
+    log_flow(&format!(
+        "▶ X 发布：启动 Chrome（profile: {}）…",
+        profile_dir().display()
+    ));
+    let config = browser_config(opts.headed)?;
+    let (mut browser, mut handler) = Browser::launch(config)
+        .await
+        .map_err(|error| format!("launch: {error}"))?;
+    log_flow(&format!(
+        "  ✓ Chrome 已启动（{:.1}s）",
+        flow_start.elapsed().as_secs_f64()
+    ));
     tokio::task::spawn(async move {
         while let Some(event) = handler.next().await {
             if event.is_err() {
@@ -589,14 +637,19 @@ async fn run_session(
     });
 
     let result: Result<SessionOutcome, String> = async {
+        log_flow(&format!("  → 打开发帖入口 {COMPOSE_URL} …"));
         let page = browser
             .new_page(COMPOSE_URL)
             .await
             .map_err(|error| format!("open {COMPOSE_URL}: {error}"))?;
+        log_flow(&format!(
+            "  ✓ 页面已加载（{:.1}s），等待发帖框…",
+            flow_start.elapsed().as_secs_f64()
+        ));
         let timeout = cdp_timeout();
         // 探针即使等不到发帖框也要抓现场：登录墙、报错页、改版后的 DOM 都在磁盘上可查，
         // 否则「超时」只是一个没有证据的结论，下一轮还是靠猜。
-        if let Err(error) = wait_for_composer(&page, timeout).await {
+        if let Err(error) = wait_for_composer(&page, timeout, opts.headed).await {
             if !opts.probe {
                 return Err(error);
             }
@@ -606,20 +659,27 @@ async fn run_session(
             let _ = std::fs::write(dir.join("summary.txt"), summary.join("\n"));
             return Ok(SessionOutcome::Probed { dir, summary });
         }
+        log_flow(&format!(
+            "  ✓ 发帖框已就绪（{:.1}s）",
+            flow_start.elapsed().as_secs_f64()
+        ));
         if opts.probe {
             let dir = probe_dir();
             let summary = dump_debug(&page, timeout, &dir).await;
-            // 真机校准时留场：MOONPUB_TWITTER_HOLD_SECS=60 可在浏览器还开着时用 CDP 看页面。
-            if let Some(secs) = hold_secs() {
-                eprintln!("ℹ 探针留场 {secs} 秒（MOONPUB_TWITTER_HOLD_SECS），供 CDP 核对");
-                tokio::time::sleep(Duration::from_secs(secs)).await;
-            }
             return Ok(SessionOutcome::Probed { dir, summary });
         }
-        let bodies = spawn_create_tweet_collector(&page);
-        let staged = upload_in_page(&page, plan, timeout, &bodies).await;
+        // 2026-12 新版 X：/compose/post 是「弹窗 + 背后内联发帖框」两层，程序填的是内联那个，
+        // 弹窗却是空的（它自己的 Post 一直禁用）。先关掉弹窗，只留内联发帖框，
+        // 后面的 textarea / file input / Post 按钮才都指向同一个框；关不掉就停下保留现场。
+        log_flow("  → 关闭自动弹出的发帖弹窗…");
+        let staged = if dismiss_compose_dialog(&page, timeout).await {
+            let bodies = spawn_create_tweet_collector(&page).await;
+            upload_in_page(&page, plan, timeout, &bodies).await
+        } else {
+            dialog_stuck_staged()
+        };
         if !staged.confirmed() {
-            hold_open(&staged);
+            hold_open(&staged, opts.headed);
         }
         Ok(SessionOutcome::Uploaded(staged))
     }
@@ -631,14 +691,29 @@ async fn run_session(
         .is_ok()
     {
         let _ = tokio::time::timeout(Duration::from_secs(5), browser.wait()).await;
+        log_flow(&format!(
+            "  ✓ 浏览器已关闭（总耗时 {:.1}s）",
+            flow_start.elapsed().as_secs_f64()
+        ));
+    } else {
+        log_flow(&format!(
+            "  ⚠ 关闭浏览器超时（总耗时 {:.1}s）",
+            flow_start.elapsed().as_secs_f64()
+        ));
     }
     result
 }
 
 /// 没有确认发布时把窗口留给人核对（不等的话 drop 浏览器会掐掉正在传的视频）。
-fn hold_open(staged: &Staged) {
+///
+/// headless 下没有窗口可留，直接关闭并提示用 `--headed` 重跑核对现场。
+fn hold_open(staged: &Staged, headed: bool) {
     for note in &staged.notes {
         eprintln!("ℹ {note}");
+    }
+    if !headed {
+        eprintln!("ℹ 浏览器为 headless 模式，已关闭；可用 --headed 重跑核对页面状态。");
+        return;
     }
     eprintln!("▶ 浏览器保持打开：请核对页面上的状态，按回车退出（回车会关掉浏览器）。");
     let mut line = String::new();
@@ -666,8 +741,7 @@ fn parse_page_state(raw: &str) -> Option<PageState> {
 fn page_state_js() -> &'static str {
     r#"(() => {
   const visible = (el) => !!el && el.getClientRects().length > 0;
-  const scope = document.querySelector('[role="dialog"]') || document;
-  const editor = scope.querySelector('textarea[aria-label^="What"]') || scope.querySelector('[data-testid="tweetTextarea_0"]');
+  const editor = document.querySelector('textarea[aria-label^="What"]') || document.querySelector('[data-testid="tweetTextarea_0"]');
   const loginBox = document.querySelector('input[autocomplete="username"], input[name="username_or_email"], input[name="text"], input[type="password"], [data-testid="loginButton"], [data-testid="LoginForm_Login_Button"]');
   return JSON.stringify({ url: location.href, editor: visible(editor), login: visible(loginBox) });
 })()"#
@@ -730,9 +804,91 @@ fn is_home_url(url: &str) -> bool {
     false
 }
 
+/// 弹窗未能关闭时的早退事实：没填写、没点击、没发布，回执停在 `PackageReady`。
+fn dialog_stuck_staged() -> Staged {
+    Staged {
+        problems: vec!["dialog"],
+        notes: vec![
+            "新版 X 发帖弹窗未能关闭（Close 与合成 Esc 都无效）：未填写、未点击、未发布；请用 --probe 重新定位或人工关闭弹窗后重跑".to_owned(),
+        ],
+        ..Staged::default()
+    }
+}
+
+/// 关掉新版 X 在 `/compose/post` 自动弹出的发帖弹窗（只留背后的内联发帖框）。
+///
+/// 先点弹窗自带的 Close 按钮并等待；仍存在再派发合成 Esc 并等待。返回 `true` 表示当前没有
+/// 弹窗（从未出现、已关闭，或检测调用本身 CDP 软失败按未检测到处理）；两轮后弹窗仍在返回
+/// `false`，调用方据此停下并保留现场。
+async fn dismiss_compose_dialog(page: &Page, timeout: Duration) -> bool {
+    async fn has_dialog(page: &Page, timeout: Duration) -> bool {
+        evaluate(
+            page,
+            "!!document.querySelector('[role=\"dialog\"]')",
+            timeout,
+        )
+        .await
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    }
+    async fn wait_gone(page: &Page, timeout: Duration) -> bool {
+        for _ in 0..15 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if !has_dialog(page, timeout).await {
+                return true;
+            }
+        }
+        false
+    }
+    // 弹窗可能比发帖框晚一点挂出来：先给最多 2 秒等它出现。
+    let mut seen = false;
+    for _ in 0..10 {
+        if has_dialog(page, timeout).await {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if !seen {
+        return true;
+    }
+    let _ = evaluate(
+        page,
+        r#"(() => {
+  const dialog = document.querySelector('[role="dialog"]');
+  if (!dialog) return true;
+  const close = dialog.querySelector('[aria-label="Close"], [aria-label*="Close" i], [data-testid="app-bar-close"]');
+  if (close) close.click();
+  return true;
+})()"#,
+        timeout,
+    )
+    .await;
+    if wait_gone(page, timeout).await {
+        return true;
+    }
+    // 兜底：合成 Esc。
+    let _ = evaluate(
+        page,
+        r#"(() => {
+  const fire = (target) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+  fire(document.activeElement || document.body);
+  fire(document);
+  return true;
+})()"#,
+        timeout,
+    )
+    .await;
+    wait_gone(page, timeout).await
+}
+
 /// 等发帖框可见；若停在登录页就提示人登录并一直等（默认 180 秒，可调）。
-async fn wait_for_composer(page: &Page, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(wait_secs().max(5));
+///
+/// headless 下没有窗口可给人登录：检测到登录页立即失败并提示加 `--headed`，不白等。
+async fn wait_for_composer(page: &Page, timeout: Duration, headed: bool) -> Result<(), String> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(wait_secs().max(5));
+    let mut last_report = Instant::now();
     let mut prompted = false;
     let mut returned_from_login = false;
     loop {
@@ -741,6 +897,12 @@ async fn wait_for_composer(page: &Page, timeout: Duration) -> Result<(), String>
         {
             if state.editor {
                 return Ok(());
+            }
+            if (is_login_url(&state.url) || state.login) && !headed {
+                return Err(
+                    "检测到 X 登录页：headless 模式无法人工登录，请加 --headed 重新运行完成登录"
+                        .to_owned(),
+                );
             }
             if is_login_url(&state.url) || state.login {
                 if !prompted {
@@ -760,6 +922,16 @@ async fn wait_for_composer(page: &Page, timeout: Duration) -> Result<(), String>
                 tokio::time::sleep(Duration::from_millis(1200)).await;
                 continue;
             }
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                eprintln!(
+                    "    … 等待发帖框（已 {:.0}s，url={}，editor={}，login={}）",
+                    started.elapsed().as_secs_f64(),
+                    state.url,
+                    state.editor,
+                    state.login
+                );
+                last_report = Instant::now();
+            }
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -767,7 +939,7 @@ async fn wait_for_composer(page: &Page, timeout: Duration) -> Result<(), String>
                 wait_secs()
             ));
         }
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -815,8 +987,7 @@ fn check_text(readback: Option<&str>, want: &str) -> FieldState {
 fn focus_and_select_js(selector: &str) -> String {
     format!(
         r#"(() => {{
-  const scope = document.querySelector('[role="dialog"]') || document;
-  const el = scope.querySelector({sel});
+  const el = document.querySelector({sel});
   if (!el) return 'absent';
   el.focus();
   const editable = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
@@ -842,8 +1013,7 @@ fn focus_and_select_js(selector: &str) -> String {
 fn read_text_js(selector: &str) -> String {
     format!(
         r#"(() => {{
-  const scope = document.querySelector('[role="dialog"]') || document;
-  const el = scope.querySelector({sel});
+  const el = document.querySelector({sel});
   if (!el) return null;
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value || '');
   return String(el.innerText || el.textContent || '');
@@ -855,8 +1025,7 @@ fn read_text_js(selector: &str) -> String {
 fn fallback_insert_js(selector: &str, value: &str) -> String {
     format!(
         r#"(() => {{
-  const scope = document.querySelector('[role="dialog"]') || document;
-  const el = scope.querySelector({sel});
+  const el = document.querySelector({sel});
   if (!el) return '';
   const want = {payload};
   el.focus();
@@ -928,8 +1097,7 @@ fn parse_file_inputs(raw: &str) -> Vec<FileInput> {
 fn file_inputs_js() -> &'static str {
     r#"(() => {
   const out = [];
-  const scope = document.querySelector('[role="dialog"]') || document;
-  Array.from(scope.querySelectorAll('input[type="file"]')).forEach((el, index) => out.push({
+  Array.from(document.querySelectorAll('input[type="file"]')).forEach((el, index) => out.push({
     index: index,
     testid: el.getAttribute('data-testid') || '',
     accept: el.getAttribute('accept') || '',
@@ -969,8 +1137,7 @@ fn pick_file_input(inputs: &[FileInput], kind: Option<MediaKind>) -> Option<usiz
 fn mark_file_input_js(index: usize) -> String {
     format!(
         r#"(() => {{
-  const scope = document.querySelector('[role="dialog"]') || document;
-  const list = Array.from(scope.querySelectorAll('input[type="file"]'));
+  const list = Array.from(document.querySelectorAll('input[type="file"]'));
   const el = list[{index}];
   if (!el) return '';
   el.setAttribute('data-moonpub-chosen', '1');
@@ -1041,28 +1208,24 @@ fn media_state_js() -> &'static str {
     r#"(() => {
   const visible = (el) => !!el && el.getClientRects().length > 0;
   const scope = document.querySelector('[role="dialog"]') || document;
-  const attachments = document.querySelector('[data-testid="attachments"]');
-  let images = attachments ? attachments.querySelectorAll('img').length : 0;
-  let videos = attachments ? attachments.querySelectorAll('video').length : 0;
-  // 新版 xds-modal 没有 attachments 容器：媒体预览用 blob: URL，头像等站点图不是 blob:。
-  for (const el of scope.querySelectorAll('img, video')) {
-    if ((el.getAttribute('src') || '').startsWith('blob:')) {
-      if (el.tagName === 'IMG') images += 1; else videos += 1;
-    }
-  }
-  // X 新版把「249 of 280 characters」也做成 progressbar：它不是上传进度，必须排除。
-  const progress = Array.from(document.querySelectorAll('[role="progressbar"]')).filter((el) => !/character/i.test(el.getAttribute('aria-label') || '')).length;
-  const labels = ['Post', '发布', '发帖'];
-  let button = null;
-  const dialog = document.querySelector('[role="dialog"]');
-  if (dialog) {
-    for (const el of dialog.querySelectorAll('button, [role="button"]')) {
-      if (labels.includes((el.innerText || '').trim())) { button = el; break; }
-    }
-  }
-  if (!button) button = document.querySelector('[data-testid="tweetButton"]') || document.querySelector('[data-testid="tweetButtonInline"]');
-  const disabled = !button || button.disabled === true || button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true' || !visible(button);
-  const toast = Array.from(document.querySelectorAll('[data-testid="toast"], [role="alert"], [data-slot*="toast"]')).map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
+  // 2026-12 新版：发帖框在 <form> 里；进度条/发布按钮都限定在这个表单内找，
+  // 否则会把首页轮播、订阅区的 progressbar 误当成上传进度。
+  const textarea = document.querySelector('textarea[aria-label^="What"], [data-testid="tweetTextarea_0"]');
+  const root = (textarea && textarea.closest('form')) || scope || document;
+  const attachments = root.querySelector('[data-testid="attachments"]');
+  // 新版弹窗不再有 [data-testid="attachments"]：附件预览是 <img alt="Preview of 文件名">
+  const images = attachments
+    ? attachments.querySelectorAll('img').length
+    : root.querySelectorAll('img[alt^="Preview of "]').length;
+  const videos = attachments
+    ? attachments.querySelectorAll('video').length
+    : root.querySelectorAll('video').length;
+  const progress = root.querySelectorAll('[role="progressbar"]').length;
+  const legacyButton = root.querySelector('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]');
+  const modernButton = root.querySelector('button[data-slot="xds-button"].bg-btn-primary');
+  const button = legacyButton || modernButton;
+  const disabled = !button || button.disabled === true || button.getAttribute('aria-disabled') === 'true' || !visible(button);
+  const toast = Array.from(document.querySelectorAll('[data-testid="toast"], [role="alert"]')).map((el) => (el.innerText || '').trim()).filter(Boolean).join(' | ');
   return JSON.stringify({ images: images, videos: videos, progress: progress, buttonEnabled: !disabled, toast: toast });
 })()"#
 }
@@ -1083,15 +1246,17 @@ impl MediaState {
         serde_json::from_str::<Self>(raw).ok()
     }
 
-    /// 媒体上传/转码就绪：没有进度条、按钮可用、预览数量够。
+    /// 媒体上传/转码就绪：按钮可用、预览数量够；视频还要等进度条归零。
     fn media_ready(&self, expected: usize, kind: Option<MediaKind>) -> bool {
-        if !self.button_enabled || self.progress > 0 {
+        if !self.button_enabled {
             return false;
         }
         match kind {
-            None => true,
+            None => self.progress == 0,
+            // 2026-12 新版 X：图片预览齐了、按钮已可用时，表单里仍可能挂着一个无关的 progressbar
+            // （与上传无关），不再拿进度条当图片就绪的门；预览数量 + 按钮可用已够判断。
             Some(MediaKind::Image) => self.images >= expected,
-            Some(MediaKind::Video) => self.videos >= 1,
+            Some(MediaKind::Video) => self.videos >= 1 && self.progress == 0,
         }
     }
 }
@@ -1137,9 +1302,12 @@ fn error_snippet(text: &str) -> Option<String> {
 }
 
 async fn wait_for_media(page: &Page, plan: &TweetPlan, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(media_wait_secs().max(5));
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(media_wait_secs().max(5));
     let expected = plan.media.len();
     let mut last: Option<MediaState> = None;
+    let mut last_status: Option<String> = None;
+    let mut last_report = Instant::now() - Duration::from_secs(5);
     loop {
         if let Some(state) = read_media_state(page, timeout).await {
             if let Some(error) = error_snippet(&state.toast) {
@@ -1147,6 +1315,25 @@ async fn wait_for_media(page: &Page, plan: &TweetPlan, timeout: Duration) -> Res
             }
             if state.media_ready(expected, plan.kind) {
                 return Ok(());
+            }
+            let status = format!(
+                "图片 {}/{}，视频 {}/{}，进度条 {}，按钮{}可用",
+                state.images,
+                expected,
+                state.videos,
+                expected,
+                state.progress,
+                if state.button_enabled { "" } else { "不" }
+            );
+            if last_status.as_deref() != Some(status.as_str())
+                || last_report.elapsed() >= Duration::from_secs(2)
+            {
+                eprintln!(
+                    "    … 等待媒体上传/转码（{:.0}s）：{status}",
+                    started.elapsed().as_secs_f64()
+                );
+                last_status = Some(status);
+                last_report = Instant::now();
             }
             last = Some(state);
         }
@@ -1163,7 +1350,7 @@ async fn wait_for_media(page: &Page, plan: &TweetPlan, timeout: Duration) -> Res
                 media_wait_secs()
             ));
         }
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
     }
 }
 
@@ -1179,72 +1366,59 @@ async fn wait_for_button(page: &Page, timeout: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
 // ── CreateTweet 响应截获与解析 ───────────────────────────────────────────────
 
-/// 截获 GraphQL `CreateTweet` 的响应体：`responseReceived` 时先记 requestId，
-/// 等 `loadingFinished` 再取 body（与 `xhs_analyze` 的列表截获同一做法）。
-fn spawn_create_tweet_collector(page: &Page) -> Arc<Mutex<Vec<String>>> {
+/// 截获 GraphQL `CreateTweet` 的响应体。
+///
+/// 旧实现把 `responseReceived` 与 `loadingFinished` 放在两个独立任务里靠共享列表对账，
+/// 两个事件到达间隔很短时 `loadingFinished` 先看到空列表就把响应静默漏掉，调用方只能
+/// 等满 180 秒再落到 `PackageReady`。现在收到 `responseReceived` 后直接按 requestId
+/// 轮询 `Network.getResponseBody`（响应未完成会报错，短间隔重试即可），不依赖事件顺序。
+async fn spawn_create_tweet_collector(page: &Page) -> Arc<Mutex<Vec<String>>> {
     let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let pending: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-
-    let page_for_net = page.clone();
-    tokio::spawn(async move {
-        let _ = page_for_net.execute(NetworkEnable::default()).await;
-    });
-
+    let _ = page.execute(NetworkEnable::default()).await;
+    let Ok(mut stream) = page.event_listener::<EventResponseReceived>().await else {
+        return bodies;
+    };
     let page_for_resp = page.clone();
-    let pending_for_resp = Arc::clone(&pending);
+    let bodies_for_resp = Arc::clone(&bodies);
     tokio::spawn(async move {
-        let Ok(mut stream) = page_for_resp
-            .event_listener::<EventResponseReceived>()
-            .await
-        else {
-            return;
-        };
+        let mut seen: Vec<String> = Vec::new();
         while let Some(event) = stream.next().await {
-            if !event.response.url.contains("/CreateTweet") {
+            if !is_create_tweet_url(&event.response.url) {
                 continue;
             }
-            if let Ok(mut guard) = pending_for_resp.lock() {
-                guard.push(event.request_id.inner().to_owned());
-            }
-        }
-    });
-
-    let page_for_finish = page.clone();
-    let pending_for_finish = Arc::clone(&pending);
-    let bodies_for_finish = Arc::clone(&bodies);
-    tokio::spawn(async move {
-        let Ok(mut stream) = page_for_finish
-            .event_listener::<EventLoadingFinished>()
-            .await
-        else {
-            return;
-        };
-        while let Some(event) = stream.next().await {
             let id = event.request_id.inner().to_owned();
-            let watched = pending_for_finish
-                .lock()
-                .is_ok_and(|guard| guard.contains(&id));
-            if !watched {
+            if seen.contains(&id) {
                 continue;
             }
-            let Ok(response) = page_for_finish
-                .execute(GetResponseBodyParams::new(event.request_id.clone()))
-                .await
-            else {
-                continue;
-            };
-            if let Ok(mut guard) = bodies_for_finish.lock() {
-                guard.push(response.body.clone());
-            }
+            seen.push(id);
+            let page = page_for_resp.clone();
+            let bodies = Arc::clone(&bodies_for_resp);
+            let request_id = event.request_id.clone();
+            tokio::spawn(async move {
+                // 响应体在 loadingFinished 之前取会失败；每 120ms 重试，最多 15 秒。
+                for _ in 0..125 {
+                    match page
+                        .execute(GetResponseBodyParams::new(request_id.clone()))
+                        .await
+                    {
+                        Ok(response) => {
+                            if let Ok(mut guard) = bodies.lock() {
+                                guard.push(response.body.clone());
+                            }
+                            return;
+                        }
+                        Err(_) => tokio::time::sleep(Duration::from_millis(120)).await,
+                    }
+                }
+            });
         }
     });
-
     bodies
 }
 
@@ -1304,8 +1478,12 @@ async fn upload_in_page(
     let mut staged = Staged::default();
 
     if !plan.text.trim().is_empty() {
+        eprintln!("  → 填写文字（{} 加权）…", plan.weight);
         match write_text(page, &plan.text, timeout).await {
-            FieldState::Verified => staged.verified.push("text"),
+            FieldState::Verified => {
+                staged.verified.push("text");
+                eprintln!("  ✓ 文字写入并回读一致");
+            }
             FieldState::Absent => {
                 staged.problems.push("text");
                 staged.notes.push(
@@ -1325,15 +1503,17 @@ async fn upload_in_page(
     }
 
     if !plan.media.is_empty() {
-        eprintln!("▶ 注入媒体（{} 件）…", plan.media.len());
+        eprintln!("  → 注入 {} 个媒体文件并等待上传/转码…", plan.media.len());
         if let Err(reason) = inject_media(page, plan, timeout).await {
             staged.problems.push("media");
             staged.notes.push(format!("媒体注入失败：{reason}；未发布"));
             return staged;
         }
-        eprintln!("▶ 等媒体上传/转码完成…");
         match wait_for_media(page, plan, timeout).await {
-            Ok(()) => staged.verified.push("media"),
+            Ok(()) => {
+                staged.verified.push("media");
+                eprintln!("  ✓ 媒体已就绪");
+            }
             Err(reason) => {
                 staged.problems.push("media");
                 staged.notes.push(reason);
@@ -1342,7 +1522,6 @@ async fn upload_in_page(
         }
     }
 
-    eprintln!("▶ 等发帖按钮可用…");
     if !wait_for_button(page, timeout).await {
         staged.problems.push("button");
         staged
@@ -1350,20 +1529,28 @@ async fn upload_in_page(
             .push("发帖按钮一直不可用（aria-disabled）：未点击、未发布".to_owned());
         return staged;
     }
+    eprintln!("  ✓ 发帖按钮可用");
 
     let before = bodies.lock().map(|guard| guard.len()).unwrap_or(0);
-    eprintln!("▶ 点击发帖按钮…");
-    if !click_post_button(page, timeout).await {
+    eprintln!("  → 点击发布…");
+    if !click_first_visible(page, SUBMIT_SELECTORS, timeout).await {
         staged
             .notes
             .push("没找到可点击的发帖按钮：未发布".to_owned());
         return staged;
     }
     staged.publish_clicked = true;
+    eprintln!(
+        "  ✓ 已点击发布，等待 CreateTweet 响应（最多 {}s）…",
+        post_wait_secs()
+    );
 
-    eprintln!("▶ 等 CreateTweet 响应…");
     match wait_for_post_result(page, timeout, bodies, before, &mut staged).await {
-        PostOutcome::Posted | PostOutcome::Rejected => {}
+        PostOutcome::Posted => eprintln!(
+            "  ✓ 已收到 CreateTweet 响应：推文 id {}",
+            staged.tweet_id.as_deref().unwrap_or("?")
+        ),
+        PostOutcome::Rejected => eprintln!("  ✗ X 拒绝了这条推文（详见回执）"),
         PostOutcome::Timeout => staged.notes.push(
             "已点发帖按钮，但没等到 CreateTweet 成功响应：请到 x.com 主页核对，勿盲目重跑"
                 .to_owned(),
@@ -1385,7 +1572,10 @@ async fn wait_for_post_result(
     before: usize,
     staged: &mut Staged,
 ) -> PostOutcome {
-    let deadline = Instant::now() + Duration::from_secs(wait_secs().max(30));
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(post_wait_secs().max(5));
+    let mut next_toast_check = Instant::now();
+    let mut last_report = Instant::now();
     loop {
         let snapshot = bodies.lock().map(|guard| guard.clone()).unwrap_or_default();
         for body in snapshot.iter().skip(before) {
@@ -1399,68 +1589,55 @@ async fn wait_for_post_result(
                 return PostOutcome::Rejected;
             }
         }
-        if let Some(state) = read_media_state(page, timeout).await
-            && let Some(error) = error_snippet(&state.toast)
-        {
-            staged.notes.push(format!("X 页面报错：{error}"));
-            return PostOutcome::Rejected;
+        if Instant::now() >= next_toast_check {
+            next_toast_check = Instant::now() + Duration::from_millis(500);
+            if let Some(state) = read_media_state(page, timeout).await
+                && let Some(error) = error_snippet(&state.toast)
+            {
+                staged.notes.push(format!("X 页面报错：{error}"));
+                return PostOutcome::Rejected;
+            }
         }
         if Instant::now() >= deadline {
             return PostOutcome::Timeout;
         }
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            eprintln!(
+                "    … 等待 CreateTweet 响应（已 {:.0}s）…",
+                started.elapsed().as_secs_f64()
+            );
+            last_report = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
-/// 新版弹窗的 Post 按钮：没有 data-testid，按可见文案在 dialog 内找；旧版选择器兜底。
-async fn click_post_button(page: &Page, timeout: Duration) -> bool {
+/// 结构优先的 trusted 点击：取第一个可见且未禁用的命中，按视口坐标点（CDP 鼠标事件）。
+async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration) -> bool {
     let script = format!(
         r#"(() => {{
-  const labels = {labels};
-  const sels = {sels};
-  const ok = (el) => !!el && el.getClientRects().length > 0 && !(el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true');
-  const point = (el) => {{
-    try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) return '';
-    return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
-  }};
-  // 不能退到 document 搜「Post」：首页左侧导航也有一个 Post 按钮，点它会打开新发帖框而不是发出去。
-  const dialog = document.querySelector('[role="dialog"]');
-  if (dialog) {{
-    for (const el of dialog.querySelectorAll('button, [role="button"]')) {{
-      if (!labels.includes((el.innerText || '').trim())) continue;
-      if (!ok(el)) continue;
-      const p = point(el); if (p) return p;
-    }}
-  }}
+  const sels = {selectors};
+  const disabled = (el) => el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
   for (const sel of sels) {{
     for (const el of document.querySelectorAll(sel)) {{
-      if (!ok(el)) continue;
-      const p = point(el); if (p) return p;
+      if (el.getClientRects().length === 0) continue;
+      if (disabled(el)) continue;
+      try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
     }}
   }}
   return '';
 }})()"#,
-        labels = Value::Array(
-            POST_BUTTON_LABELS
-                .iter()
-                .map(|label| Value::String((*label).to_owned()))
-                .collect()
-        ),
-        sels = Value::Array(
-            SUBMIT_SELECTORS
+        selectors = Value::Array(
+            selectors
                 .iter()
                 .map(|selector| Value::String((*selector).to_owned()))
                 .collect()
         )
     );
-    click_at_point(page, &script, timeout).await
-}
-
-/// JS 返回 `{"x":..,"y":..}` 字符串时，用 CDP 可信鼠标事件点它。
-async fn click_at_point(page: &Page, script: &str, timeout: Duration) -> bool {
-    let Some(value) = evaluate(page, script, timeout).await else {
+    let Some(value) = evaluate(page, &script, timeout).await else {
         return false;
     };
     let Some(point) = value
@@ -1687,17 +1864,6 @@ mod tests {
     }
 
     #[test]
-    fn new_xds_composer_selectors_are_pinned_alongside_the_legacy_ones() {
-        // 2026-12 真机：新版弹窗是 textarea + 无 data-testid 的 Post 按钮 + blob: 预览。
-        assert!(TEXTAREA_SELECTOR.contains("textarea[aria-label^=\"What\"]"));
-        assert!(TEXTAREA_SELECTOR.contains("tweetTextarea_0"));
-        assert!(POST_BUTTON_LABELS.contains(&"Post"));
-        assert!(media_state_js().contains("blob:"));
-        assert!(media_state_js().contains("'Post', '发布', '发帖'"));
-        assert!(media_state_js().contains("/character/i"));
-    }
-
-    #[test]
     fn login_urls_are_recognized_and_home_is_not() {
         for url in [
             "https://x.com/login",
@@ -1902,32 +2068,42 @@ mod tests {
     }
 
     #[test]
-    fn media_state_ready_needs_zero_progress_enabled_button_and_previews() {
-        let state = MediaState::parse(
-            r#"{"images":2,"videos":0,"progress":0,"buttonEnabled":true,"toast":""}"#,
-        )
-        .unwrap();
-        assert!(state.media_ready(2, Some(MediaKind::Image)));
-        assert!(!state.media_ready(3, Some(MediaKind::Image)));
-        assert!(!state.media_ready(1, Some(MediaKind::Video)));
+    fn create_tweet_url_is_recognized() {
+        assert!(is_create_tweet_url(
+            "https://x.com/i/api/graphql/abc123/CreateTweet?variables=%7B%7D"
+        ));
+        assert!(is_create_tweet_url(
+            "https://twitter.com/i/api/graphql/abc123/CreateTweet"
+        ));
+        assert!(!is_create_tweet_url(
+            "https://x.com/i/api/graphql/abc123/GetHomeTimeline"
+        ));
+        assert!(!is_create_tweet_url("https://x.com/compose/post"));
+    }
 
-        let busy = MediaState::parse(
-            r#"{"images":2,"videos":0,"progress":1,"buttonEnabled":true,"toast":""}"#,
-        )
-        .unwrap();
-        assert!(!busy.media_ready(2, Some(MediaKind::Image)));
+    #[test]
+    fn media_state_ready_gates_each_media_kind() {
+        let parse = |raw: &str| MediaState::parse(raw).unwrap();
+        let state = |images: usize, videos: usize, progress: usize, button_enabled: bool| {
+            parse(&format!(
+                r#"{{"images":{images},"videos":{videos},"progress":{progress},"buttonEnabled":{button_enabled},"toast":""}}"#
+            ))
+        };
 
-        let disabled = MediaState::parse(
-            r#"{"images":2,"videos":0,"progress":0,"buttonEnabled":false,"toast":""}"#,
-        )
-        .unwrap();
-        assert!(!disabled.media_ready(2, Some(MediaKind::Image)));
+        // 图片：按钮可用 + 预览数量达标即就绪，残留 progressbar 不挡（2026-12 新版关键改动）
+        assert!(state(2, 0, 0, true).media_ready(2, Some(MediaKind::Image)));
+        assert!(state(2, 0, 1, true).media_ready(2, Some(MediaKind::Image)));
+        assert!(!state(2, 0, 1, true).media_ready(3, Some(MediaKind::Image)));
+        assert!(!state(2, 0, 0, false).media_ready(2, Some(MediaKind::Image)));
 
-        let video = MediaState::parse(
-            r#"{"images":0,"videos":1,"progress":0,"buttonEnabled":true,"toast":""}"#,
-        )
-        .unwrap();
-        assert!(video.media_ready(1, Some(MediaKind::Video)));
+        // 视频：视频预览 ≥1 + 按钮可用 + progressbar 归零，缺一不可
+        assert!(state(0, 1, 0, true).media_ready(1, Some(MediaKind::Video)));
+        assert!(!state(0, 1, 1, true).media_ready(1, Some(MediaKind::Video)));
+        assert!(!state(0, 0, 0, true).media_ready(1, Some(MediaKind::Video)));
+
+        // 纯文本：按钮可用 + progressbar 归零
+        assert!(!state(0, 0, 1, true).media_ready(0, None));
+        assert!(state(0, 0, 0, true).media_ready(0, None));
 
         // toast 缺省字段容错
         assert!(
@@ -2020,6 +2196,7 @@ mod tests {
             text_file: None,
             execute: false,
             probe: false,
+            headed: false,
         };
         let report = run_twitter_publish(&opts).unwrap();
         assert_eq!(report.mode, "dry-run");
@@ -2042,6 +2219,7 @@ mod tests {
             text_file: None,
             execute: false,
             probe: false,
+            headed: false,
         };
         let err = run_twitter_publish(&opts).unwrap_err();
         assert!(err.contains("媒体文件不存在"), "{err}");
