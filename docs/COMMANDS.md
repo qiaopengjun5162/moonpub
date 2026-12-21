@@ -622,6 +622,12 @@ Behavior notes:
   covered commands, and points at the step that does work (`update-draft` →
   `moonpub push <article.md> --render`, which rebuilds the draft and changes its
   `media_id`; `list-drafts` → `moonpub status` for the local view).
+- `wechat-image` has no cookie implementation before Phase 3: when it resolves to
+  cookie mode it fails with `cookie_auth_unsupported` (exit 78) before any
+  `/cgi-bin/token` request — even if AppSecret credentials are present — and never
+  falls back to appsecret. Alternatives: `moonpub test-yulan --tupian --title <title>`
+  for a QR-code phone preview, or `moonpub publish-tupian --title <title>` to publish
+  an existing image-message draft.
 - `delete-draft` tries the cookie session first for numeric AppMsgIds (it bypasses
   the IP whitelist) and only falls back to AppSecret when AppSecret credentials
   are actually present. If you selected cookie mode and the session is missing,
@@ -636,6 +642,39 @@ Behavior notes:
 - `moonpub doctor` prints a `wechat_auth:` line: which channel `push` will use,
   and — when AppSecret credentials are absent — which variable is missing and the
   two ways out (`.env` or `moonpub login` + cookie mode).
+- `moonpub doctor` also appends the 8-command WeChat channel matrix
+  (`wechat_channels[]`: `command`, `configured_auth_method`, optional
+  `env_override`, `resolved_channel`, `cookie_supported`, all derived from the one
+  `config::resolve_channel` source) and the local IP-whitelist view (`whitelist`).
+  Both are read-only local files: no WeChat API call, no browser, and `warnings[]`
+  is unchanged.
+- `moonpub wechat-health` is local read-only by default: it reads the saved
+  session file metadata (`session_source` is `file` or `none`) and opens no
+  browser; only `--headed` runs the existing browser probe (`session_source` is
+  `browser`). It also prints the same `whitelist` view as `doctor`.
+- A WeChat `40164 invalid ip` reply on the appsecret channel fails as
+  `wechat_ip_whitelist_blocked` with exit code `78` (`retryable=false`) instead of
+  the generic `push_failed`. Only that error adds the optional `error/v1` fields
+  `errcode`, `current_ip`, `channel`, `configured_auth_method`, `retryable`,
+  `drift_detected` and `suggested_actions[]` (ordered `stabilize_egress` →
+  `add_to_whitelist` → `rerun_command` → `switch_channel`, present only when
+  applicable); other errors keep the existing shape. `current_ip` comes only from
+  the WeChat error text. `40164` is never retried automatically; on an interactive
+  TTY without `--json`, a failure before side effects (the token call) prompts
+  once — `y` retries the same operation at most once, `m` records the
+  marked-added timestamp without unblocking, `n` / Enter / EOF declines. Non-TTY
+  and `--json` runs never prompt, wait or retry.
+- Optional whitelist diagnosis settings: `[wechat] expected_egress_ip` (or
+  `WECHAT_EXPECTED_EGRESS_IP`, an IPv4/IPv6 literal used only for drift detection,
+  never as `current_ip`) and `[wechat] whitelist_policy` (or
+  `WECHAT_WHITELIST_POLICY`: `guide` default, or `browser_assist`). Invalid values
+  fail with `invalid_config` (exit 78) naming the key.
+- Whitelist state lives in `.moonpub/wechat-whitelist-state.json` and
+  browser-assist receipts in `.moonpub/wechat-whitelist-receipts.jsonl` (latest
+  50 kept). Phase 1 adds no `wechat-whitelist` command; to clear the local
+  diagnosis, delete `.moonpub/wechat-whitelist-state.json` and keep
+  `.moonpub/wechat-whitelist-receipts.jsonl` — `moonpub doctor` returns to the
+  unobserved state. Neither file touches the remote account or its IP whitelist.
 - `moonpub doctor` also prints an `ai_status:` line: the resolved provider and
   model, and which of the three sources the key came from (`[ai] api_key` in
   `moonpub.toml`, `{PROVIDER}_API_KEY`, then the `AI_API_KEY` fallback) — the same
@@ -1280,7 +1319,8 @@ Commands outside this set fall back to `{"output":"..."}` with a leading `--json
 On failure the exit code is non-zero and the human message goes to stderr.
 The code follows sysexits semantics per failure class — `2` usage error, `65`
 data error, `66` missing input, `69` environment unavailable, `77` permission /
-login state, `78` configuration, everything else `1` — and text mode and
+login state, `78` configuration (`wechat_ip_whitelist_blocked`, `invalid_config` and
+`cookie_auth_unsupported` also exit `78`), everything else `1` — and text mode and
 `--json` mode exit with the same number. Stdout is empty in text mode; with
 `--json` it carries one `error/v1` object
 with `schema_version`, `ok: false`, `command`, `error.code`, `error.message`,
@@ -1299,7 +1339,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub --json help` → `schema_version: "help/v1"`, `moonpub_version`, `global_options[]`, `groups[]`, `commands[]` (the full command registry), `error_codes[]` (the full error/v1 vocabulary)
 - `moonpub help <command> --json` → one command's page from the same registry
 - `moonpub --json help errors` → `schema_version: "help/v1"`, `moonpub_version`, `error_schema_version: "error/v1"`, `error_codes[]`; each entry has `code` / `summary` / `example_next_step` / `exit_code`
-- `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `ai_status`, `warnings[]`, `next_step`, `next_command`
+- `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `ai_status`, `warnings[]`, `next_step`, `next_command`, `wechat_channels[]` (`command`, `configured_auth_method`, optional `env_override`, `resolved_channel`, `cookie_supported`), `whitelist` (`schema_version`, `state_readable`, `state_path`, `whitelist_blocked`, plus optional `current_ip`, `previous_ip`, `last_errcode`, `last_observed_at`, `last_success_at`, `last_command`, `user_marked_added_at`, `expected_egress_ip`, `drift_detected`, `unreadable_reason`)
 - `moonpub workspace --json` → `command`, `schema_version: "workspace/v1"`, `workspace_kind`, `entry_path`, `entry_path_label`, `total_articles`, `stage_counts`, `stages[]`, `capabilities[]`, `next_command`, `next_step`
 - `moonpub workflow-registry --json` → `command`, `schema_version: "workflow-registry/v1"`, `source`, `workflows[]`; each workflow includes `id`, `package`, `status`, `owner`, `safe_start_command`, `next_command`, `user_value`, risk flags, boundary text, evidence status, and docs
 - `moonpub evidence-status --json` → `command`, `schema_version: "evidence-status/v1"`, `base_dir`, `passed`, `required_count`, `present_count`, `missing_count`, `missing_paths[]`, `sections[]`, `next_step`, `next_command`
@@ -1307,7 +1347,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub wechat-checklist --json` → `command`, `schema_version: "wechat-checklist/v1"`, `source`, `boundary`, `sections[]`, `next_command`, `next_step`
 - `moonpub layout-recipes --json` → `command`, `schema_version: "layout-recipes/v1"`, `guide`, `theme_groups[]`, `theme_spotlights[]`, `recipes[]`; each recipe includes `id`, `title`, `best_for`, `themes[]`, `blocks[]`
 - `moonpub --json layout-audit <html>` → `command`, `schema_version: "layout-audit/v1"`, `html_path`, `passed`, `errors[]`, `warnings[]`, `next_step`
-- `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`
+- `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`, `session_source` (`file` / `browser` / `none`), `whitelist` (same view as `doctor --json`)
 - `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
 - `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
@@ -1337,7 +1377,10 @@ A parseable stdout object is not a success signal — always check the exit code
   `access_token` query.
 - When `errcode=40164` shows a `current IP` that keeps changing, disable the
   rotating proxy or pin a stable public egress before updating the WeChat IP
-  whitelist; do not whitelist a stream of historical IPs.
+  whitelist; do not whitelist a stream of historical IPs. The 40164 failure is
+  reported as `wechat_ip_whitelist_blocked` (exit 78) and `moonpub doctor` /
+  `moonpub wechat-health` show the same local diagnosis; delete
+  `.moonpub/wechat-whitelist-state.json` (keep the receipts file) to reset it.
 
 ## Documented ideas that are not commands yet
 

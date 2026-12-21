@@ -9,7 +9,10 @@ use crate::app_publish_commands::{
     PushCommand, run_publish_automation, run_publish_command, run_step_test_command,
     run_wechat_draft_command,
 };
-use crate::app_support::{load_config, run_feishu_intake_source};
+use crate::app_support::{
+    load_config, run_feishu_intake_source, run_wechat_health, wechat_channel_resolutions,
+    whitelist_view_from_config,
+};
 use crate::app_syndicate::{
     run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
     run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
@@ -188,7 +191,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             }
         }
         Command::Doctor => {
-            let report = doctor_report(options);
+            let report = doctor_report(options)?;
             if options.json {
                 Ok(doctor_json(&report))
             } else {
@@ -384,12 +387,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::WechatHealth {
             headed,
             temporary_profile,
-        } => crate::publish::health(*headed, *temporary_profile, options.json).map_err(|e| {
-            AppError::PushFailed {
-                message: e,
-                ip_hint: None,
-            }
-        }),
+        } => run_wechat_health(options, *headed, *temporary_profile),
         Command::ChannelsHealth {
             headed,
             temporary_profile,
@@ -1126,7 +1124,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
     }
 }
 
-fn doctor_report(options: &Options) -> DoctorReport {
+fn doctor_report(options: &Options) -> Result<DoctorReport, AppError> {
     let mut warnings = Vec::new();
     let config_path = options
         .config
@@ -1184,7 +1182,11 @@ fn doctor_report(options: &Options) -> DoctorReport {
     // AI 那一行不等配置文件：provider 有默认值（deepseek），key 也能只来自环境
     // 变量，所以没 toml 时照样给得出可核对的事实。
     let ai_status = ai_status(loaded.as_ref().unwrap_or(&Config::default()));
-    DoctorReport {
+    let default_cfg = Config::default();
+    let effective_cfg = loaded.as_ref().unwrap_or(&default_cfg);
+    let wechat_channels = wechat_channel_resolutions(effective_cfg);
+    let whitelist = whitelist_view_from_config(effective_cfg)?;
+    Ok(DoctorReport {
         moonpub_version: env!("CARGO_PKG_VERSION"),
         articles_root: options.articles.clone(),
         config_status,
@@ -1194,7 +1196,9 @@ fn doctor_report(options: &Options) -> DoctorReport {
         warnings,
         next_step,
         next_command,
-    }
+        wechat_channels,
+        whitelist,
+    })
 }
 
 /// doctor 的 `wechat_auth:` 这一行回答的是「我现在能不能 push」。
@@ -1871,7 +1875,7 @@ mod tests {
             command: Command::Doctor,
             json: true,
             config: Some(root.join("moonpub.toml")),
-        });
+        })?;
 
         assert_eq!(report.config_status, "found");
         assert_eq!(

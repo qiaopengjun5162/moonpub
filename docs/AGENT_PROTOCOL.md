@@ -72,20 +72,24 @@ depends on how the command was called:
   Rename a code only with a schema version bump. **Do not hard-code a list of
   codes**: the complete vocabulary is published at runtime by
   `moonpub --json help errors` (and as `error_codes[]` in Layer 0 `help --json`),
-  so a new code never requires guessing or re-reading prose docs.
+  so a new code never requires guessing or re-reading prose docs. There are 42
+  codes today, including the 40164-specific `wechat_ip_whitelist_blocked` and the
+  config-validation `invalid_config` (both exit `78`).
 - `error.message` is the same human text printed to stderr.
 - `error.exit_code` is the number the process actually exits with, from the same
   source as `$?` (`ErrorCode::exit_code()`). Semantics follow sysexits: `2` usage
   error (fix the command line or the flag value), `65` data error (fix the file
   contents), `66` no input (produce the missing artifact first), `69` service or
   environment unavailable (local Chrome missing, and so on), `77` permission /
-  login state (log in again), `78` configuration (fix `.env` / `moonpub.toml`);
+  login state (log in again), `78` configuration (fix `.env` / `moonpub.toml`),
+  `cookie_auth_unsupported`, and the 40164-specific
+  `wechat_ip_whitelist_blocked` (`retryable=false`, never auto-retried);
   everything else is `1`. **A specific code is only assigned when the class is
   unambiguous**: `io_error` / `push_failed` / `bili_api` each cover several causes
-  (missing file vs permission denied, IP allow-list vs rate limit vs rejected
-  signature) and stay at `1` — a specific code there would tell callers to retry
-  or to change configuration when neither is the right move. Adding a field does
-  not bump the schema version; renaming or removing one does.
+  (missing file vs permission denied, rate limit vs rejected signature) and stay
+  at `1` — a specific code there would tell callers to retry or to change
+  configuration when neither is the right move. Adding a field does not bump the
+  schema version; renaming or removing one does.
 - `error.first_check` is **mandatory**: what to rule out before touching code,
   always in the order "measurement method → environment/config → the system
   itself". It complements `next_step` rather than duplicating it — `next_step`
@@ -103,6 +107,25 @@ depends on how the command was called:
   failures reuse the report's suggested next command only when it is one;
   otherwise `next_step` falls back to that code's `example_next_step` from
   `error_codes[]`. The original human hint stays in `error.message`.
+- A WeChat 40164 (`invalid ip`) on the appsecret channel fails as
+  `wechat_ip_whitelist_blocked`; **only that error** adds 7 optional fields to
+  the `error` object: `errcode` (40164), `current_ip` (from that WeChat error
+  text only, never host probing or config), `channel` (currently
+  `"appsecret"`), `configured_auth_method` (the toml/default channel, without
+  env overrides), `retryable` (always `false`), `drift_detected`, and
+  `suggested_actions[]`. Other errors keep their existing shape, and the
+  `error/v1` version does not change. `suggested_actions[].kind` follows a fixed
+  order: `stabilize_egress` (first, only when `drift_detected=true`) →
+  `add_to_whitelist` (2nd) → `rerun_command` (3rd, only when the original
+  command can be safely rebuilt) → `switch_channel` (4th); each item has
+  `description` and an optional `command`. In that case `next_step` prefers the
+  safely rebuilt original command and otherwise falls back to `moonpub doctor`,
+  never only `moonpub wechat-health`. Phase 1 adds no `wechat-whitelist` command
+  (on a TTY, `m` only records the marked-added timestamp without unblocking; see
+  the README for clearing local state). `wechat-image` has no cookie
+  implementation before Phase 3: when it resolves to cookie mode it fails with
+  `cookie_auth_unsupported` (exit 78) before `/cgi-bin/token` and never silently
+  falls back to appsecret.
 - `command` is best-effort: the first non-flag argument, or `null` when no
   command was parsed (for example `moonpub --json` with no command).
 

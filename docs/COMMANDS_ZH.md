@@ -505,6 +505,10 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `cookie_auth_unsupported`，列出 cookie 覆盖哪些命令，并给出真正能推进的那一步
   （`update-draft` → `moonpub push <article.md> --render`，会重建草稿、`media_id` 随之变；
   `list-drafts` → `moonpub status` 看本地）。
+- `wechat-image` 在 Phase 3 之前没有 cookie 实现：解析为 cookie 模式时会在任何
+  `/cgi-bin/token` 请求之前报 `cookie_auth_unsupported`（退出码 78）—— 即使 AppSecret
+  凭据齐全也一样 —— 且绝不静默回落 appsecret。替代路径：`moonpub test-yulan --tupian --title <title>`
+  扫码预览，或 `moonpub publish-tupian --title <title>` 发布已有贴图草稿。
 - `delete-draft` 对数字 AppMsgId 先试 cookie 会话（绕开 IP 白名单），只在 AppSecret
   凭据真的齐全时才回退 AppSecret。选了 cookie 模式而登录态缺失时，报的是
   `cookie_session_required`，重试命令写的是 `moonpub delete-draft <media_id>`——
@@ -514,6 +518,30 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `delete-draft` 要的是 `moonpub push` 或 `moonpub list-drafts` 打印出来的数字 AppMsgId。
 - `moonpub doctor` 会打印 `wechat_auth:` 一行：`push` 会走哪条通道；缺 AppSecret 凭据时
   直接写明缺哪个变量，以及两条出路（写 `.env`，或 `moonpub login` 后走 cookie 模式）。
+- `moonpub doctor` 还会追加 8 个微信命令的通道矩阵（`wechat_channels[]`：`command`、
+  `configured_auth_method`、可选 `env_override`、`resolved_channel`、`cookie_supported`，
+  全部来自唯一的 `config::resolve_channel` 事实源）与本地 IP 白名单视图（`whitelist`）。
+  两者都只读本地文件：不调微信 API、不打开浏览器，也不改变 `warnings[]`。
+- `moonpub wechat-health` 默认只读本地：只读已保存的会话文件元数据（`session_source` 为
+  `file` 或 `none`），不打开浏览器；只有显式 `--headed` 才走既有浏览器探测（`session_source`
+  为 `browser`）。它同时输出与 `doctor` 同源的 `whitelist` 视图。
+- appsecret 通道遇到微信 `40164 invalid ip` 时，以 `wechat_ip_whitelist_blocked` 失败（退出码
+  `78`，`retryable=false`），不再混进通用 `push_failed`。只有这个错误会在 `error/v1` 里追加
+  可选字段 `errcode`、`current_ip`、`channel`、`configured_auth_method`、`retryable`、
+  `drift_detected` 与 `suggested_actions[]`（顺序为 `stabilize_egress` → `add_to_whitelist` →
+  `rerun_command` → `switch_channel`，按需出现）；其它错误保持原形状。`current_ip` 只来自
+  本次微信错误文本。`40164` 永不自动重试；只有在交互终端且不带 `--json`、失败发生在副作用
+  之前（token 阶段）时才提示一次：`y` 对同一操作最多重试一次，`m` 只写「我已加白」时间戳
+  不解除阻塞，`n` / 回车 / EOF 视为否。非 TTY 与 `--json` 不提示、不等待、不重试。
+- 可选白名单诊断设置：`[wechat] expected_egress_ip`（或 `WECHAT_EXPECTED_EGRESS_IP`，IPv4/IPv6
+  字面量，只用于判断出口漂移，绝不当作 `current_ip`）与 `[wechat] whitelist_policy`（或
+  `WECHAT_WHITELIST_POLICY`：默认 `guide`，或 `browser_assist`）。非法取值以 `invalid_config`
+  （退出码 78）报错并点名 key。
+- 白名单状态在 `.moonpub/wechat-whitelist-state.json`，浏览器辅助回执在
+  `.moonpub/wechat-whitelist-receipts.jsonl`（最多保留最近 50 条）。Phase 1 不新增
+  `wechat-whitelist` 命令；要清空本地诊断，删除 `.moonpub/wechat-whitelist-state.json`、
+  保留 `.moonpub/wechat-whitelist-receipts.jsonl` 即可，`moonpub doctor` 会回到无观测状态。
+  这两个文件都只影响本地，不触碰远端账号与白名单。
 - `moonpub doctor` 还会打印 `ai_status:` 一行：解析后的 provider 与 model，以及 key 来自
   三个来源里的哪一个（`moonpub.toml` 的 `[ai] api_key`、`{PROVIDER}_API_KEY`、再是
   `AI_API_KEY` 兜底）——顺序和真正发请求时一致，所以照这一行改环境确实会改变发出去的
@@ -1012,7 +1040,8 @@ moonpub release-check [--strict]      汇总 release gate 状态
 
 失败时退出码非零、人类可读错误文本在 stderr。退出码不只是「非零」：它按失败类别取
 sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环境不可用、`77` 权限 /
-登录态、`78` 配置，其余 `1`——纯文本模式与 `--json` 模式给同一个数。纯文本模式 stdout
+登录态、`78` 配置（`wechat_ip_whitelist_blocked`、`invalid_config`、`cookie_auth_unsupported`
+也都退 `78`），其余 `1`——纯文本模式与 `--json` 模式给同一个数。纯文本模式 stdout
 为空；带 `--json`
 时 stdout 输出**一个** `error/v1` 对象：`schema_version`、`ok: false`、`command`、
 `error.code`、`error.message`、`error.exit_code`、`error.first_check`、`error.lesson`（可选，无登记则省略）、
@@ -1028,7 +1057,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub --json help` → `schema_version: "help/v1"`、`moonpub_version`、`global_options[]`、`groups[]`、`commands[]`（完整命令注册表）、`error_codes[]`（完整 error/v1 错误码表）
 - `moonpub help <command> --json` → 同一注册表里的单命令页
 - `moonpub --json help errors` → `schema_version: "help/v1"`、`moonpub_version` 、`error_schema_version: "error/v1"`、`error_codes[]`；每项含 `code` / `summary` / `example_next_step` / `exit_code`
-- `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`ai_status`、`warnings[]`、`next_step`、`next_command`
+- `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`ai_status`、`warnings[]`、`next_step`、`next_command`、`wechat_channels[]`（`command`、`configured_auth_method`、可选 `env_override`、`resolved_channel`、`cookie_supported`）、`whitelist`（`schema_version`、`state_readable`、`state_path`、`whitelist_blocked`，及可选 `current_ip`、`previous_ip`、`last_errcode`、`last_observed_at`、`last_success_at`、`last_command`、`user_marked_added_at`、`expected_egress_ip`、`drift_detected`、`unreadable_reason`）
 - `moonpub workspace --json` → `command`、`schema_version: "workspace/v1"`、`workspace_kind`、`entry_path`、`entry_path_label`、`total_articles`、`stage_counts`、`stages[]`、`capabilities[]`、`next_command`、`next_step`
 - `moonpub workflow-registry --json` → `command`、`schema_version: "workflow-registry/v1"`、`source`、`workflows[]`；每条含 `id`、`package`、`status`、`owner`、`safe_start_command`、`next_command`、`user_value`、风险标记、生产边界、证据状态和文档入口
 - `moonpub evidence-status --json` → `command`、`schema_version: "evidence-status/v1"`、`base_dir`、`passed`、`required_count`、`present_count`、`missing_count`、`missing_paths[]`、`sections[]`、`next_step`、`next_command`
@@ -1036,7 +1065,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub wechat-checklist --json` → `command`、`schema_version: "wechat-checklist/v1"`、`source`、`boundary`、`sections[]`、`next_command`、`next_step`
 - `moonpub layout-recipes --json` → `command`、`schema_version: "layout-recipes/v1"`、`guide`、`theme_groups[]`、`theme_spotlights[]`、`recipes[]`；配方含 `id`、`title`、`best_for`、`themes[]`、`blocks[]`
 - `moonpub --json layout-audit <html>` → `command`、`schema_version: "layout-audit/v1"`、`html_path`、`passed`、`errors[]`、`warnings[]`、`next_step`
-- `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`
+- `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`、`session_source`（`file` / `browser` / `none`）、`whitelist`（与 `doctor --json` 同源视图）
 - `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
 - `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
@@ -1063,7 +1092,9 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
   通道走 `http_client::agent_direct` 恒定直连，因此不会打出这行日志。
   调试日志只输出脱敏后的 URL，不打印 `access_token` query。
 - `errcode=40164` 里 `current IP` 反复变化时，先关闭旋转代理或固定稳定公网出口，
-  再更新微信 IP 白名单；不要把不断变化的历史 IP 全部加进白名单。
+  再更新微信 IP 白名单；不要把不断变化的历史 IP 全部加进白名单。40164 现在报
+  `wechat_ip_whitelist_blocked`（退出码 78），`moonpub doctor` / `moonpub wechat-health`
+  给出同一份本地诊断；删除 `.moonpub/wechat-whitelist-state.json`（保留回执）即可重置。
 
 ## 已有文档但还不是命令的方向
 

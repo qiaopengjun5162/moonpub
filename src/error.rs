@@ -1,5 +1,8 @@
 use std::io;
+use std::net::IpAddr;
 use std::path::PathBuf;
+
+use crate::wechat_whitelist::FailurePhase;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -170,6 +173,35 @@ pub enum AppError {
     PushFailed {
         message: String,
         ip_hint: Option<String>,
+    },
+
+    /// 微信 API 返回 40164：当前公网出口 IP 不在公众号 IP 白名单内。
+    ///
+    /// 单独一个变体：`PushFailed` 的 next_step 是 `wechat-health`，而 40164
+    /// 要查的是当前 IP 与白名单本身。`phase` 由调用流程显式标注（不按文本猜），
+    /// 只有 `BeforeSideEffects` 才允许交互式一次确认重试。
+    #[error(
+        "wechat IP whitelist blocked (errcode {errcode}): {message}\n  current IP: {ip}\n  add it to WeChat IP allowlist (设置与开发 → 基本配置 → IP 白名单), and use a stable egress IP (disable rotating proxies)\n  or switch to cookie mode: run `moonpub login`, then set WECHAT_AUTH_METHOD=cookie",
+        ip = whitelist_ip_display(.current_ip)
+    )]
+    WechatIpWhitelist {
+        errcode: i64,
+        current_ip: Option<String>,
+        message: String,
+        phase: FailurePhase,
+    },
+
+    /// 本地配置值非法（例如 `whitelist_policy` / `expected_egress_ip`）。
+    ///
+    /// 这不是通道故障，不能报成 `PushFailed`；也不回退默认值，免得用户
+    /// 以为写了的配置生效了。
+    #[error(
+        "invalid config for `{key}`: `{value}`\n  expected: {expected}\n  check moonpub.toml [wechat] or the matching environment variable, then run `moonpub doctor`"
+    )]
+    InvalidConfig {
+        key: &'static str,
+        value: String,
+        expected: &'static str,
     },
 
     #[error("draft.json not found: {}\n  run 'moonpub render' first", .0.display())]
@@ -429,15 +461,56 @@ fn cookie_commands_text() -> String {
     crate::config::COOKIE_AUTH_COMMANDS.join(" / ")
 }
 
+/// 40164 文本里的当前 IP：解析到就显示，解析不到必须明确写未知，不能编一个。
+fn whitelist_ip_display(current_ip: &Option<String>) -> String {
+    match current_ip.as_deref() {
+        Some(ip) => ip.to_owned(),
+        None => "unknown (the WeChat error did not include a parseable IP)".to_owned(),
+    }
+}
+
+/// 把 `invalid ip ` 后的候选串清洗成合法 `IpAddr` canonical 文本。
+fn clean_ip_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches(['.', '。']);
+    let unbracketed = match trimmed.strip_prefix('[') {
+        Some(rest) => &rest[..rest.find(']')?],
+        None => trimmed,
+    };
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let (host, port) = unbracketed.rsplit_once(':')?;
+    if !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+        && let Ok(ip) = host.parse::<IpAddr>()
+    {
+        return Some(ip.to_string());
+    }
+    None
+}
+
 /// Try to pull the current IP from a WeChat error message like "invalid ip 1.2.3.4".
+///
+/// 只返回合法 IPv4/IPv6 字面量（canonical 形式）；端口、方括号与尾部标点会被
+/// 忽略，非法或缺失返回 `None`，绝不把半截字符串当 IP 交出去。
 pub fn extract_ip_from_message(msg: &str) -> Option<String> {
     let marker = "invalid ip ";
     let start = msg.find(marker)? + marker.len();
-    let ip: String = msg[start..]
+    let rest = msg[start..].trim_start();
+    let token: String = rest
         .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .take_while(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    ',' | ';' | ')' | '}' | '>' | '"' | '\'' | '，' | '。' | '、'
+                )
+        })
         .collect();
-    if ip.is_empty() { None } else { Some(ip) }
+    if token.is_empty() {
+        return None;
+    }
+    clean_ip_candidate(&token)
 }
 
 /// Full command list shown by `moonpub help` and by `moonpub` with no args.
@@ -489,6 +562,86 @@ mod tests {
     fn extract_ip_from_message_none_when_absent() {
         assert_eq!(extract_ip_from_message("push failed: unknown error"), None);
         assert_eq!(extract_ip_from_message("invalid ip "), None);
+    }
+
+    #[test]
+    fn extract_ip_from_message_handles_ipv4_ipv6_ports_and_none() {
+        assert_eq!(
+            extract_ip_from_message(
+                "invalid ip 60.186.109.96 ipv6 ::ffff:60.186.109.96, not in whitelist"
+            ),
+            Some("60.186.109.96".to_owned())
+        );
+        assert_eq!(
+            extract_ip_from_message("invalid ip 60.186.109.96, not in whitelist"),
+            Some("60.186.109.96".to_owned())
+        );
+        assert_eq!(
+            extract_ip_from_message("invalid ip 60.186.109.96."),
+            Some("60.186.109.96".to_owned())
+        );
+        assert_eq!(
+            extract_ip_from_message("invalid ip 60.186.109.96:443 rejected"),
+            Some("60.186.109.96".to_owned())
+        );
+        assert_eq!(
+            extract_ip_from_message("invalid ip [2001:db8::1]:443 rejected"),
+            Some("2001:db8::1".to_owned())
+        );
+        assert_eq!(
+            extract_ip_from_message("invalid ip 2001:db8::1 rejected"),
+            Some("2001:db8::1".to_owned())
+        );
+        assert_eq!(extract_ip_from_message("invalid ip 999.1.1.1"), None);
+        assert_eq!(extract_ip_from_message("invalid ip not-an-ip"), None);
+        assert_eq!(extract_ip_from_message("errcode=40164"), None);
+    }
+
+    #[test]
+    fn wechat_ip_whitelist_error_text_never_contains_credentials() {
+        let err = AppError::WechatIpWhitelist {
+            errcode: 40164,
+            current_ip: Some("1.2.3.4".to_owned()),
+            message: "get_access_token errcode=40164: invalid ip 1.2.3.4".to_owned(),
+            phase: FailurePhase::BeforeSideEffects,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("40164"), "{msg}");
+        assert!(msg.contains("current IP: 1.2.3.4"), "{msg}");
+        assert!(msg.contains("stable egress IP"), "{msg}");
+        assert!(msg.contains("WECHAT_AUTH_METHOD=cookie"), "{msg}");
+        // `get_access_token` itself is an operation name, not a credential; the
+        // guard is about secret values or key=value pairs leaking into errors.
+        for forbidden in [
+            "WECHAT_SECRET",
+            "WECHAT_SECRET=",
+            "access_token=",
+            "session_cookie=SAMPLE",
+        ] {
+            assert!(!msg.contains(forbidden), "{msg}");
+        }
+        let unknown = AppError::WechatIpWhitelist {
+            errcode: 40164,
+            current_ip: None,
+            message: "get_access_token errcode=40164".to_owned(),
+            phase: FailurePhase::BeforeSideEffects,
+        }
+        .to_string();
+        assert!(unknown.contains("current IP: unknown"), "{unknown}");
+    }
+
+    #[test]
+    fn invalid_config_error_names_key_value_and_expected() {
+        let msg = AppError::InvalidConfig {
+            key: "whitelist_policy",
+            value: "auto".to_owned(),
+            expected: "guide | browser_assist",
+        }
+        .to_string();
+        assert!(msg.contains("whitelist_policy"), "{msg}");
+        assert!(msg.contains("auto"), "{msg}");
+        assert!(msg.contains("guide | browser_assist"), "{msg}");
+        assert!(msg.contains("moonpub doctor"), "{msg}");
     }
 
     #[test]

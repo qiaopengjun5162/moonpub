@@ -117,7 +117,7 @@ flowchart LR
 Before the publish command, sort out these prerequisites to avoid the usual "why won't my first post go out" traps:
 
 - **Credentials**: by default `ship` uses the official WeChat API via `WECHAT_APPID` + `WECHAT_SECRET`, found under your account's Development → Basic Configuration.
-- **IP whitelist**: in the default mode the machine calling the API must be on the account's IP whitelist, or you get `40164 invalid ip`. If your outbound IP moves around (home broadband, proxy, mobile hotspot), do not keep adding IPs — switch to cookie session mode below instead.
+- **IP whitelist**: in the default mode the machine calling the API must be on the account's IP whitelist, or you get `40164 invalid ip`. If your outbound IP moves around (home broadband, proxy, mobile hotspot), do not keep adding IPs — switch to cookie session mode below instead. MoonPub reports `40164` as its own `wechat_ip_whitelist_blocked` error (exit 78, never auto-retried) with a local diagnosis shown by `moonpub doctor`.
 - **QR login**: after pushing the draft, `ship` runs assisted backend setup and sends a mobile preview, which needs Chrome and one prior `moonpub login` scan (the session usually lasts days to weeks).
 - **Preview recipient**: the mobile preview needs a WeChat ID via `--to <wxid>`, `WECHAT_PREVIEW_TO`, or the `.moonpub/preview_to` file remembered after the first run. Not ready yet? The preview step asks once and skips; the draft is unaffected.
 
@@ -144,6 +144,18 @@ moonpub push Articles/drafts/Why-I-started-reading-every-day.md --render   # no 
 ```
 
 Cookie sessions expire; when you see `session not ready`, just run `moonpub login` again. See the cookie-mode note under "Push Or Assisted Ship" below for details.
+
+### IP whitelist diagnosis and local state
+
+On the default appsecret channel, a WeChat `40164 invalid ip` reply is reported as its own `wechat_ip_whitelist_blocked` error (exit code 78, `retryable=false`) instead of the generic `push_failed`. The `error/v1` object then adds `errcode`, `current_ip`, `channel`, `configured_auth_method`, `retryable`, `drift_detected` and `suggested_actions[]` (ordered `stabilize_egress` → `add_to_whitelist` → `rerun_command` → `switch_channel`, omitted when not applicable). `current_ip` comes only from that WeChat error text — never from host probing or `expected_egress_ip`. `40164` is never retried automatically: only on an interactive TTY without `--json`, when the failure happened before any side effect (the token call), MoonPub asks once — `y` retries the same operation at most once, `m` only records the marked-added timestamp (`user_marked_added_at`) without unblocking, `n` / Enter / EOF declines. Non-TTY and `--json` runs never prompt, wait or retry.
+
+Optional diagnosis settings live under `[wechat]` (or `WECHAT_EXPECTED_EGRESS_IP` / `WECHAT_WHITELIST_POLICY`): `expected_egress_ip` is the stable egress IP literal (IPv4/IPv6) used only to detect drift, and `whitelist_policy` is `guide` (default, manual guidance only) or `browser_assist` (reserved for the later assist entry; it never starts a browser by itself). Invalid values fail as `invalid_config` (exit 78).
+
+`moonpub doctor` and `moonpub wechat-health` both append the same local diagnosis: a channel matrix for the 8 WeChat commands plus the current whitelist state. Both are read-only by default — local files only, no WeChat API call and no browser; only `wechat-health --headed` runs the existing browser probe.
+
+Phase 1 adds no `wechat-whitelist` command. Local state is stored in `.moonpub/wechat-whitelist-state.json` and browser-assist receipts in `.moonpub/wechat-whitelist-receipts.jsonl` (latest 50 kept). To clear the whitelist diagnosis, delete `.moonpub/wechat-whitelist-state.json` and keep `.moonpub/wechat-whitelist-receipts.jsonl`; `moonpub doctor` then returns to the unobserved state. Neither file affects the remote account or its IP whitelist.
+
+In `wechat-image`, cookie mode has no newspic implementation yet (Phase 1/2): with `[wechat].auth_method = "cookie"` or `WECHAT_AUTH_METHOD=cookie` it fails with `cookie_auth_unsupported` (exit 78, zero HTTP requests, no silent fallback to appsecret) before any `/cgi-bin/token` call and points at `moonpub test-yulan --tupian --title <title>` or `moonpub publish-tupian --title <title>`.
 
 ## Project Status
 
@@ -805,12 +817,12 @@ for the full reference, behavior notes and `--json` output contracts.
 | Command | What it does |
 | --- | --- |
 | `moonpub login` | One-time WeChat backend login by QR scan |
-| `moonpub wechat-health` | Check whether the saved browser session is reusable |
+| `moonpub wechat-health` | Check whether the saved browser session is reusable; read-only local session metadata by default, `--headed` runs the browser probe; also prints the local whitelist diagnosis |
 | `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
 | `moonpub channels-publish` | Channels: `--probe` read-only DOM probe; `<package-dir>` offline plan; `<package-dir> --execute` opt-in auto-publish (calibration gate + publish-button safety). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
 | `moonpub publish` | Generic publish entrypoint |
-| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default |
+| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
 | `moonpub ship` | Cover + render + push + configure + export in one go |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |

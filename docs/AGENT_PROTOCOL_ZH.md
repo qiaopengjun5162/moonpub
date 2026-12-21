@@ -72,14 +72,15 @@ stdout 有没有内容，取决于调用方式：
   `preflight_gate_failed`、`push_failed`、`io_error`、`internal_error` 等），
   重命名必须升 schema 版本。**不要在代码里硬抄一份清单**：完整词表在运行时由
   `moonpub --json help errors` 发布（第 0 层 `help --json` 里也有 `error_codes[]`），
-  新增错误码不需要猜、也不需要重读文档。
+  新增错误码不需要猜、也不需要重读文档。当前共 42 码，含 40164 专属的
+  `wechat_ip_whitelist_blocked` 与配置校验用的 `invalid_config`（两者退出码均为 78）。
 - `error.message` 与 stderr 的人类文本一致。
 - `error.exit_code` 是进程实际退出的那个数，与 `$?` 同源（`ErrorCode::exit_code()`），
   语义借 sysexits：`2` 用法错（改命令行 / 换参数值）、`65` 数据错（改文件内容）、
   `66` 缺输入（先跑一步把产物生成出来）、`69` 环境不可用（本机缺 Chrome 等）、
-  `77` 权限 / 登录态（重新登录）、`78` 配置（改 `.env` / `moonpub.toml`），其余 `1`。
+  `77` 权限 / 登录态（重新登录）、`78` 配置（改 `.env` / `moonpub.toml`）、`cookie_auth_unsupported` 与 40164 专属的 `wechat_ip_whitelist_blocked`（`retryable=false`，不自动重试），其余 `1`。
   **只在分类无歧义时给专属码**：`io_error` / `push_failed` / `bili_api` 下面压着多种成因
-  （文件不存在 vs 权限不足、IP 白名单 vs 限流 vs 签名被拒），留在 `1`——给专属码等于
+  （文件不存在 vs 权限不足、限流 vs 签名被拒），留在 `1`——给专属码等于
   骗调用方去重试或改配置。新增字段不升 schema 版本，重命名或删除才升。
 - `error.first_check` 是**必填**的诊断首查：拿到失败后先核什么，顺序固定为
   「评估方法 → 环境/配置 → 系统本身」。它和 `next_step` 分工不同——`next_step`
@@ -92,6 +93,19 @@ stdout 有没有内容，取决于调用方式：
 - `next_step` 永远是**可执行的 `moonpub` 命令**，不是说明文字；质量门失败时，
   只有报告建议的下一步确实是 `moonpub` 命令才复用，否则回落到该错误码在
   `error_codes[]` 里的 `example_next_step`。原始人工提示仍保留在 `error.message`。
+- 40164（微信 `invalid ip`）在 appsecret 通道上独立成 `wechat_ip_whitelist_blocked`，
+  **只有该错误**会在 `error` 对象里追加 7 个可选字段：`errcode`（40164）、
+  `current_ip`（只来自本次微信错误文本，不来自本机探测或配置）、`channel`（当前
+  `"appsecret"`）、`configured_auth_method`（toml/默认解析出的通道，不含环境变量覆盖）、
+  `retryable`（恒 `false`）、`drift_detected`、`suggested_actions[]`。其它错误保持原字段集，
+  不输出这些字段，也不升 `error/v1` 版本号。`suggested_actions[].kind` 顺序固定：
+  `stabilize_egress`（仅 `drift_detected=true` 时第 1）→ `add_to_whitelist`（第 2）→
+  `rerun_command`（仅原命令可安全重建时第 3）→ `switch_channel`（第 4），每项含
+  `description` 与可选 `command`。此时 `next_step` 优先用安全重建后的原命令，否则回落
+  `moonpub doctor`，绝不只指向 `moonpub wechat-health`。Phase 1 不新增 `wechat-whitelist`
+  命令（交互终端按 `m` 只记录「我已加白」时间戳，不解除阻塞；清空本地状态见 README）；
+  `wechat-image` 在 Phase 3 之前没有 cookie 实现：解析为 cookie 时在 `/cgi-bin/token` 前以
+  `cookie_auth_unsupported`（退出码 78）失败，不静默回落 appsecret。
 - `command` 是尽力推断：第一个非 flag 参数；如果没有解析出命令（例如
   `moonpub --json` 后面什么都没有）就是 `null`。
 

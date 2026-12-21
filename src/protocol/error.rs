@@ -11,7 +11,12 @@
 
 use serde::Serialize;
 
+use crate::config::{COOKIE_AUTH_COMMANDS, Config, resolve_channel, resolve_whitelist_settings};
 use crate::error::AppError;
+use crate::wechat_whitelist::{
+    Channel, StateLoad, SuggestedAction, WhitelistDiagnosis, WhitelistObservation, WhitelistState,
+    WhitelistStateStore, safe_rebuilt_command,
+};
 
 /// Stable `error/v1` discriminator.
 ///
@@ -85,6 +90,10 @@ pub enum ErrorCode {
     /// 后者的三个诊断字段全压在微信通道上，拿它报 RedSkill 会把人支去
     /// `moonpub wechat-health`。
     XhsSkillUploadFailed,
+    /// 微信 API 返回 40164：当前出口 IP 不在公众号 IP 白名单内。
+    WechatIpWhitelistBlocked,
+    /// 本地配置值非法（`whitelist_policy` / `expected_egress_ip`）。
+    InvalidConfig,
     InternalError,
 }
 
@@ -101,7 +110,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 42] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -141,6 +150,8 @@ impl ErrorCode {
         Self::AiRequestFailed,
         Self::AiOutputTruncated,
         Self::XhsSkillUploadFailed,
+        Self::WechatIpWhitelistBlocked,
+        Self::InvalidConfig,
         Self::InternalError,
     ];
 
@@ -185,6 +196,8 @@ impl ErrorCode {
             Self::AiRequestFailed => "ai_request_failed",
             Self::AiOutputTruncated => "ai_output_truncated",
             Self::XhsSkillUploadFailed => "xhs_skill_upload_failed",
+            Self::WechatIpWhitelistBlocked => "wechat_ip_whitelist_blocked",
+            Self::InvalidConfig => "invalid_config",
             Self::InternalError => "internal_error",
         }
     }
@@ -248,6 +261,10 @@ impl ErrorCode {
                 "The model's reply was cut off before it finished; nothing was written."
             }
             Self::XhsSkillUploadFailed => "A Xiaohongshu RedSkill browser upload step failed.",
+            Self::WechatIpWhitelistBlocked => {
+                "WeChat rejected the call: the egress IP is not in the account IP allowlist (errcode 40164)."
+            }
+            Self::InvalidConfig => "A config file or environment variable holds an invalid value.",
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -285,7 +302,9 @@ impl ErrorCode {
             | Self::PhotoVisionProviderUnsupported
             | Self::ImageGenerationProviderUnsupported
             | Self::AiConfigInvalid
-            | Self::AiRequestFailed => "moonpub doctor",
+            | Self::AiRequestFailed
+            | Self::WechatIpWhitelistBlocked
+            | Self::InvalidConfig => "moonpub doctor",
             Self::PushFailed | Self::AutomationFailed => "moonpub wechat-health",
             Self::NoDraftJson | Self::NoHtml | Self::PreflightGateFailed => {
                 "moonpub render <article.md>"
@@ -382,6 +401,12 @@ impl ErrorCode {
             Self::ImagePrepFailed => {
                 "先打开报错里那张图：SVG 会自动光栅化，仍失败多半是 SVG 本身损坏、引用了缺失的外部资源，或图片色彩空间异常；换成 PNG 重试最快。"
             }
+            Self::WechatIpWhitelistBlocked => {
+                "先核对 `current_ip` 与期望出口/上次 IP 是否已经漂移，再按建议到公众平台后台（设置与开发 → 基本配置 → IP 白名单）加白；不要盲目重试。"
+            }
+            Self::InvalidConfig => {
+                "按报错指出的 key 与合法取值修正 moonpub.toml 或对应环境变量：whitelist_policy 只认 guide | browser_assist，expected_egress_ip 必须是 IP 字面量。"
+            }
             Self::InternalError => "先确认评估方法本身没测错东西，再归因到环境，最后才动代码。",
         }
     }
@@ -405,6 +430,7 @@ impl ErrorCode {
                 lesson("带值 flag 命令的路径必须固定在第 2 个参数：同一个 bug 修了第三遍")
             }
             Self::PushFailed => lesson("微信 IP 白名单失败可能来自公网出口漂移"),
+            Self::WechatIpWhitelistBlocked => lesson("微信 IP 白名单失败可能来自公网出口漂移"),
             Self::AiRequestFailed => lesson(
                 "AI 调用失败被报成 `push_failed`：一个 provider 拼错就把人送去 `moonpub wechat-health`",
             ),
@@ -484,7 +510,9 @@ impl ErrorCode {
             | Self::CookieAuthUnsupported
             | Self::PhotoVisionProviderUnsupported
             | Self::ImageGenerationProviderUnsupported
-            | Self::AiConfigInvalid => 78,
+            | Self::AiConfigInvalid
+            | Self::WechatIpWhitelistBlocked
+            | Self::InvalidConfig => 78,
             Self::AiOutputTruncated => 65,
             Self::IoError
             | Self::PushFailed
@@ -531,6 +559,21 @@ struct ErrorDetail {
     /// 这个错误码对应的历史踩坑记录；没登记过的码省略该字段，而不是给 `null`。
     #[serde(skip_serializing_if = "Option::is_none")]
     lesson: Option<LessonRef>,
+    /// 以下可选字段只在 40164 时出现；其他错误全部 `None` 并在 JSON 里省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errcode: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configured_auth_method: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retryable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drift_detected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggested_actions: Option<Vec<SuggestedAction>>,
 }
 
 /// Serialize a failure for `--json` callers.
@@ -541,25 +584,187 @@ struct ErrorDetail {
 pub fn error_json(argv: &[String], error: &anyhow::Error) -> String {
     let command = infer_command(argv);
     let (code, next_step) = classify(error, command);
+    let (detail, next_step) = build_error_detail(code, error, argv, next_step);
     let payload = ErrorPayload {
         schema_version: super::schema::version(super::schema::SchemaId::Error),
         ok: false,
         command,
-        error: ErrorDetail {
-            code: code.as_str(),
-            message: error.to_string(),
-            exit_code: code.exit_code(),
-            first_check: code.first_check(),
-            lesson: code.lesson(),
-        },
+        error: detail,
         cause_chain: error
             .chain()
             .skip(1)
             .map(|cause| cause.to_string())
             .collect(),
-        next_step: executable_next_step(code, next_step),
+        next_step,
     };
     super::serialize_json(&payload)
+}
+
+/// 构造 `error/v1.error` 与顶层 `next_step`。
+///
+/// 40164 专用字段从同一个 `WhitelistDiagnosis` 派生；其余错误的新字 段保持 `None`，
+/// JSON 输出与基线逐字一致。
+fn build_error_detail(
+    code: ErrorCode,
+    error: &anyhow::Error,
+    argv: &[String],
+    classified_next_step: String,
+) -> (ErrorDetail, String) {
+    if let Some(AppError::WechatIpWhitelist {
+        errcode,
+        current_ip,
+        ..
+    }) = error.downcast_ref::<AppError>()
+    {
+        let rebuilt = rebuild_command(argv);
+        let (diagnosis, configured) =
+            diagnose_whitelist(*errcode, current_ip.as_deref(), argv, rebuilt.as_deref());
+        let next_step = executable_next_step(code, diagnosis.next_step(rebuilt.as_deref()));
+        let detail = ErrorDetail {
+            code: code.as_str(),
+            message: error.to_string(),
+            exit_code: code.exit_code(),
+            first_check: code.first_check(),
+            lesson: code.lesson(),
+            errcode: Some(*errcode),
+            current_ip: diagnosis.current_ip.clone(),
+            channel: Some(Channel::Appsecret.as_str()),
+            configured_auth_method: Some(configured),
+            retryable: Some(diagnosis.retryable),
+            drift_detected: Some(diagnosis.drift_detected),
+            suggested_actions: Some(sanitize_suggested_actions(diagnosis.suggested_actions)),
+        };
+        return (detail, next_step);
+    }
+    let next_step = executable_next_step(code, classified_next_step);
+    let detail = ErrorDetail {
+        code: code.as_str(),
+        message: error.to_string(),
+        exit_code: code.exit_code(),
+        first_check: code.first_check(),
+        lesson: code.lesson(),
+        errcode: None,
+        current_ip: None,
+        channel: None,
+        configured_auth_method: None,
+        retryable: None,
+        drift_detected: None,
+        suggested_actions: None,
+    };
+    (detail, next_step)
+}
+
+/// 从 argv 安全重建原命令：单个参数用 shell 单引号转义，含控制字符或空参时拒绝重建。
+///
+/// 调用方拿 `None` 时 `next_step` 回退 `moonpub doctor`。
+fn rebuild_command(argv: &[String]) -> Option<String> {
+    if argv.is_empty() || infer_command(argv) == Some("wechat-health") {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(argv.len() + 1);
+    parts.push("moonpub".to_owned());
+    for arg in argv {
+        if arg.is_empty() || arg.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        parts.push(shell_quote(arg));
+    }
+    let rebuilt = parts.join(" ");
+    safe_rebuilt_command(Some(&rebuilt)).map(str::to_owned)
+}
+
+/// 只需要时加单引号：包涵安全字符的参数原样输出，其余用 `'...'` 包起来。
+fn shell_quote(arg: &str) -> String {
+    let all_safe = arg
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_./:@%+=,-".contains(c));
+    if all_safe {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// 40164 的结构化字段全部从 `WhitelistDiagnosis` 同源派生。
+///
+/// 读取配置/状态失败时安全降级（不掩盖原始 40164）：配置非法则用默认配置，
+/// 状态不可读则当作无历史观测，不编造 IP。
+fn diagnose_whitelist(
+    errcode: i64,
+    current_ip: Option<&str>,
+    argv: &[String],
+    rebuilt: Option<&str>,
+) -> (WhitelistDiagnosis, &'static str) {
+    let cfg = load_config_from_argv(argv);
+    let configured = resolve_channel(&cfg, None, "push").configured_auth_method;
+    let command_name = infer_command(argv).map(str::to_owned);
+    let cookie_supported = command_name
+        .as_deref()
+        .is_some_and(|name| COOKIE_AUTH_COMMANDS.contains(&name));
+    let env_policy = std::env::var("WECHAT_WHITELIST_POLICY").ok();
+    let env_ip = std::env::var("WECHAT_EXPECTED_EGRESS_IP").ok();
+    let settings = resolve_whitelist_settings(&cfg, env_policy.as_deref(), env_ip.as_deref())
+        .unwrap_or_default();
+    let state = match WhitelistStateStore::new("").load() {
+        StateLoad::Loaded(state) => state,
+        _ => WhitelistState::default(),
+    };
+    let observation = WhitelistObservation {
+        errcode,
+        current_ip: current_ip.map(str::to_owned),
+        command: command_name,
+        cookie_supported,
+    };
+    let diagnosis = WhitelistDiagnosis::from_state_and_error(
+        &state,
+        &observation,
+        &settings,
+        Channel::Appsecret,
+        epoch_secs(),
+        rebuilt,
+    );
+    (diagnosis, configured)
+}
+
+/// 只读 config：优先 argv 里的 `--config <path>`，否则 cwd 的 `moonpub.toml`；
+/// 读不到或解析失败都回退默认配置，不让诊断掩盖原始 40164。
+fn load_config_from_argv(argv: &[String]) -> Config {
+    let mut path = None;
+    let mut iter = argv.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--config" {
+            path = iter.next().map(std::path::PathBuf::from);
+            break;
+        }
+        if let Some(rest) = arg.strip_prefix("--config=") {
+            path = Some(std::path::PathBuf::from(rest));
+            break;
+        }
+    }
+    let path = path.unwrap_or_else(|| std::path::PathBuf::from("moonpub.toml"));
+    Config::load(&path).unwrap_or_default()
+}
+
+fn epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 动作里的 `command` 必须过 `executable_next_step` 且不得只指向 `wechat-health`；
+/// 不安全的直接省略 `command` 字段。
+fn sanitize_suggested_actions(actions: Vec<SuggestedAction>) -> Vec<SuggestedAction> {
+    actions
+        .into_iter()
+        .map(|mut action| {
+            action.command = action.command.take().and_then(|candidate| {
+                let checked = executable_next_step(ErrorCode::WechatIpWhitelistBlocked, candidate);
+                safe_rebuilt_command(Some(&checked)).map(str::to_owned)
+            });
+            action
+        })
+        .collect()
 }
 
 /// The exit code `src/main.rs` uses for this failure.
@@ -589,7 +794,7 @@ fn executable_next_step(code: ErrorCode, candidate: String) -> String {
 /// First non-flag token, skipping the values of global options that take one.
 /// This is deliberately best-effort: on a parse failure it still tells the
 /// caller which command it tried to run.
-fn infer_command(argv: &[String]) -> Option<&str> {
+pub fn infer_command(argv: &[String]) -> Option<&str> {
     let mut skip_value = false;
     for arg in argv {
         if skip_value {
@@ -668,29 +873,18 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             classify_ai_error(app_error).expect("all three AI channel variants are classified")
         }
         AppError::PushFailed { .. } => (ErrorCode::PushFailed, "moonpub wechat-health".to_owned()),
-        AppError::NoDraftJson(_) => (
-            ErrorCode::NoDraftJson,
-            "moonpub render <article.md>".to_owned(),
+        AppError::WechatIpWhitelist { .. } => (
+            ErrorCode::WechatIpWhitelistBlocked,
+            "moonpub doctor".to_owned(),
         ),
-        AppError::NoHtml(_) => (ErrorCode::NoHtml, "moonpub render <article.md>".to_owned()),
-        AppError::StaleRender { .. } => (
-            ErrorCode::StaleRender,
-            "moonpub render <article.md>".to_owned(),
-        ),
-        // 内容超长不是磁盘故障：挂 `io_error` 会把人送去 `moonpub doctor`，而那里什么
-        // 也查不出。这里确实要新增对外码：它换掉的是 `next_step` 与 `exit_code`
-        // （1 → 65），不只是「分得更细」。
-        AppError::CardOverflow { .. } => (
-            ErrorCode::CardOverflow,
-            "moonpub cards <article.md> --png".to_owned(),
-        ),
-        // `.render.json` 坏了 = 产物状态不可验证，处理方式与 stale 完全一样：重渲。
-        // 不新增 `ErrorCode`：那是给调用方机器读的对外协议，为一个内部产物记录
-        // 加一个码会逼所有消费者跟着升级，收益只有「分得更细」。
-        AppError::ProvenanceRecord { .. } => (
-            ErrorCode::StaleRender,
-            "moonpub render <article.md>".to_owned(),
-        ),
+        AppError::InvalidConfig { .. } => (ErrorCode::InvalidConfig, "moonpub doctor".to_owned()),
+        AppError::NoDraftJson(_)
+        | AppError::NoHtml(_)
+        | AppError::StaleRender { .. }
+        | AppError::CardOverflow { .. }
+        | AppError::ProvenanceRecord { .. } => {
+            classify_artifact_error(app_error).expect("artifact variants are classified")
+        }
         AppError::AutomationFailed { .. } | AppError::XhsSkillUploadFailed { .. } => {
             classify_automation_error(app_error).expect("both automation variants are classified")
         }
@@ -729,6 +923,39 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::YoutubeAuth { .. } => (ErrorCode::YoutubeAuth, "moonpub youtube auth".to_owned()),
     };
     (code, next_step)
+}
+
+/// `.draft.json` / `.html` / `.render.json` 与卡片产物相关失败：处理方式都是
+/// 「重渲 / 重出卡片」，`next_step` 与当前命令无关。单拆成函数也是为了让
+/// `classify()` 留在 `clean.toml` 的函数行数上限内。
+fn classify_artifact_error(app_error: &AppError) -> Option<(ErrorCode, String)> {
+    let pair = match app_error {
+        AppError::NoDraftJson(_) => (
+            ErrorCode::NoDraftJson,
+            "moonpub render <article.md>".to_owned(),
+        ),
+        AppError::NoHtml(_) => (ErrorCode::NoHtml, "moonpub render <article.md>".to_owned()),
+        AppError::StaleRender { .. } => (
+            ErrorCode::StaleRender,
+            "moonpub render <article.md>".to_owned(),
+        ),
+        // 内容超长不是磁盘故障：挂 `io_error` 会把人送去 `moonpub doctor`，而那里什么
+        // 也查不出。这里确实要新增对外码：它换掉的是 `next_step` 与 `exit_code`
+        // （1 → 65），不只是「分得更细」。
+        AppError::CardOverflow { .. } => (
+            ErrorCode::CardOverflow,
+            "moonpub cards <article.md> --png".to_owned(),
+        ),
+        // `.render.json` 坏了 = 产物状态不可验证，处理方式与 stale 完全一样：重渲。
+        // 不新增 `ErrorCode`：那是给调用方机器读的对外协议，为一个内部产物记录
+        // 加一个码会逼所有消费者跟着升级，收益只有「分得更细」。
+        AppError::ProvenanceRecord { .. } => (
+            ErrorCode::StaleRender,
+            "moonpub render <article.md>".to_owned(),
+        ),
+        _ => return None,
+    };
+    Some(pair)
 }
 
 /// AI 通道自己一组码：`push_failed` 的 first_check / next_step / lesson 全是
@@ -1128,6 +1355,19 @@ mod tests {
                 next_command: "moonpub status".into(),
             }
             .into(),
+            AppError::WechatIpWhitelist {
+                errcode: 40164,
+                current_ip: Some("60.186.109.96".into()),
+                message: "get_access_token errcode=40164: invalid ip 60.186.109.96".into(),
+                phase: crate::wechat_whitelist::FailurePhase::BeforeSideEffects,
+            }
+            .into(),
+            AppError::InvalidConfig {
+                key: "whitelist_policy",
+                value: "manual".into(),
+                expected: "guide | browser_assist",
+            }
+            .into(),
             // wbi 签名被拒时 B 站回 HTTP 200 + code 0 + 一张 v_voucher，
             // 客户端必须把它当失败；这里两种形态都要能被分类到 bili_api。
             AppError::BiliApi {
@@ -1483,5 +1723,153 @@ mod tests {
             },
         );
         assert_eq!(dynamic["next_step"], "moonpub render a.md");
+    }
+
+    fn whitelist_error(ip: Option<&str>) -> AppError {
+        AppError::WechatIpWhitelist {
+            errcode: 40164,
+            current_ip: ip.map(str::to_owned),
+            message: "get_access_token errcode=40164: invalid ip".into(),
+            phase: crate::wechat_whitelist::FailurePhase::BeforeSideEffects,
+        }
+    }
+
+    #[test]
+    fn error_detail_omits_new_fields_for_non_whitelist_errors() {
+        let value = payload(
+            &["--json", "push", "a.md"],
+            AppError::PushFailed {
+                message: "get_access_token errcode=40001: invalid credential".into(),
+                ip_hint: None,
+            },
+        );
+        assert_eq!(value["error"]["code"], "push_failed");
+        assert_eq!(value["next_step"], "moonpub wechat-health");
+        for field in [
+            "errcode",
+            "current_ip",
+            "channel",
+            "configured_auth_method",
+            "retryable",
+            "drift_detected",
+            "suggested_actions",
+        ] {
+            assert!(
+                value["error"].get(field).is_none(),
+                "non-whitelist errors must omit `{field}`"
+            );
+        }
+    }
+
+    #[test]
+    fn error_detail_40164_carries_structured_fields() {
+        let value = payload(
+            &["--json", "push", "a.md"],
+            whitelist_error(Some("60.186.109.96")),
+        );
+        assert_eq!(value["error"]["code"], "wechat_ip_whitelist_blocked");
+        assert_eq!(value["error"]["exit_code"], 78);
+        assert_eq!(value["error"]["errcode"], 40164);
+        assert_eq!(value["error"]["current_ip"], "60.186.109.96");
+        assert_eq!(value["error"]["channel"], "appsecret");
+        let configured = value["error"]["configured_auth_method"]
+            .as_str()
+            .expect("configured_auth_method is required for 40164");
+        assert!(matches!(configured, "appsecret" | "cookie"));
+        assert_eq!(value["error"]["retryable"], false);
+        assert_eq!(value["error"]["drift_detected"], false);
+        let actions = value["error"]["suggested_actions"]
+            .as_array()
+            .expect("suggested_actions must be an array");
+        assert!(!actions.is_empty());
+        let kinds: Vec<&str> = actions
+            .iter()
+            .filter_map(|action| action["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"add_to_whitelist"));
+        assert!(kinds.contains(&"rerun_command"));
+        assert!(kinds.contains(&"switch_channel"));
+        for action in actions {
+            assert!(
+                action["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.is_empty())
+            );
+            if let Some(command) = action.get("command").and_then(|c| c.as_str()) {
+                assert!(command.starts_with("moonpub "));
+                assert!(command != "moonpub wechat-health");
+            }
+        }
+        assert_eq!(value["next_step"], "moonpub --json push a.md");
+        let text = value["error"]["message"].as_str().unwrap();
+        assert!(!text.contains("WECHAT_SECRET"));
+        // 无 IP 时省略 current_ip，其余字段仍在。
+        let no_ip = payload(&["--json", "push", "a.md"], whitelist_error(None));
+        assert!(no_ip["error"].get("current_ip").is_none());
+        assert_eq!(no_ip["error"]["retryable"], false);
+        assert_eq!(no_ip["error"]["channel"], "appsecret");
+        assert!(
+            no_ip["error"]["suggested_actions"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
+    }
+
+    #[test]
+    fn next_step_rebuild_quotes_arguments_and_falls_back_to_doctor() {
+        let quoted = rebuild_command(&[
+            "push".to_owned(),
+            "Articles/my article.md".to_owned(),
+            "--title".to_owned(),
+            "it's fine".to_owned(),
+        ])
+        .expect("command with spaces/quotes must be rebuildable via shell quoting");
+        assert_eq!(
+            quoted,
+            "moonpub push 'Articles/my article.md' --title 'it'\\''s fine'"
+        );
+        assert!(rebuild_command(&[]).is_none());
+        assert!(rebuild_command(&["push".to_owned(), "".to_owned()]).is_none());
+        assert!(rebuild_command(&["push".to_owned(), "a\nb.md".to_owned()]).is_none());
+        assert!(rebuild_command(&["wechat-health".to_owned()]).is_none());
+
+        let fallback = payload(&["push", "a\nb.md"], whitelist_error(None));
+        assert_eq!(fallback["next_step"], "moonpub doctor");
+        let actions = fallback["error"]["suggested_actions"].as_array().unwrap();
+        assert!(actions.iter().all(|action| action.get("command").is_none()
+            || action["command"] != "moonpub wechat-health"));
+    }
+
+    #[test]
+    fn built_command_never_points_only_to_wechat_health() {
+        let value = payload(&["--json", "wechat-health"], whitelist_error(None));
+        assert_eq!(value["error"]["code"], "wechat_ip_whitelist_blocked");
+        assert_eq!(value["next_step"], "moonpub doctor");
+        assert_ne!(value["next_step"], "moonpub wechat-health");
+        for action in value["error"]["suggested_actions"].as_array().unwrap() {
+            let command = action["command"].as_str().unwrap_or_default();
+            assert!(!command.starts_with("moonpub wechat-health"));
+        }
+    }
+
+    #[test]
+    fn whitelist_codes_are_registered_with_their_documented_properties() {
+        let blocked = ErrorCode::WechatIpWhitelistBlocked;
+        assert_eq!(blocked.as_str(), "wechat_ip_whitelist_blocked");
+        assert_eq!(blocked.exit_code(), 78);
+        assert_eq!(blocked.example_next_step(), "moonpub doctor");
+        assert_eq!(
+            blocked.lesson().map(|l| l.heading),
+            Some("微信 IP 白名单失败可能来自公网出口漂移")
+        );
+        assert!(blocked.first_check().contains("current_ip"));
+        let invalid = ErrorCode::InvalidConfig;
+        assert_eq!(invalid.as_str(), "invalid_config");
+        assert_eq!(invalid.exit_code(), 78);
+        assert_eq!(invalid.example_next_step(), "moonpub doctor");
+        assert!(invalid.lesson().is_none());
+        assert!(invalid.first_check().contains("whitelist_policy"));
     }
 }

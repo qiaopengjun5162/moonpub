@@ -493,6 +493,22 @@ exclude_re = [
   # 不能一起排掉。
   "check-actions.rs:195:39: replace [+] with [-] in expression_problems",
   "check-actions.rs:195:31: replace [+] with [-] in expression_problems",
+
+  # 2026-12-21：`src/wechat_whitelist.rs` 的 scoped 变异（139 个，`--lib --module
+  # wechat_whitelist`）。`lock_with_deadline` 的 `Err(err) if err.kind() == ErrorKind::WouldBlock`
+  # 守卫改成 `true` 后，任何 flock 错误都会走重试并最终报 `LockTimeout` 而不是 `Io`。
+  #
+  # 这条是**不可达**而非测试缺口：`fs2::FileExt::try_lock_exclusive` 背后是
+  # `flock(fd, LOCK_EX | LOCK_NB)`，在正常打开的文件描述符上只会返回成功或
+  # `EWOULDBLOCK`（即判断的 `WouldBlock`）；`EBADF` / `ENOLCK` / `EINTR` 这类内核错误
+  # 在单测里无法确定性构造（macOS 实测：只读 fd、目录 fd 上 flock 都成功；对同一文件
+  # 持锁时的返回值就是 `WouldBlock`，这条已由 `state_lock_timeout_reports_without_blocking`
+  # 覆盖）。同一函数的 `+` → `-`（deadline 变成过去时刻）是**可测**的，已用等待耗时下界
+  # 断言杀死，不要一起排掉。
+  #
+  # 复核办法：`cargo mutants --list --file src/wechat_whitelist.rs` 比基线少这一条，
+  # 且 `grep '371:25: replace match guard'` 为空；同坐标其他变异体不受影响。
+  'wechat_whitelist\.rs:371:25: replace match guard err\.kind\(\) == ErrorKind::WouldBlock with true in lock_with_deadline$',
 ]
 
 # 超时下限。单看 timeout_multiplier 不够：它按基线（本机全量 14 秒）算倍数，

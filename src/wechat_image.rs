@@ -12,10 +12,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::Config;
+use crate::config::{Config, resolve_channel};
 use crate::error::AppError;
 use crate::json_util::escape_json;
 use crate::wechat::WechatClient;
+use crate::wechat_whitelist::Channel;
 
 /// 微信文档硬上限：一条图片消息最多 20 张，首张即封面。
 pub const MAX_IMAGES: usize = 20;
@@ -23,6 +24,11 @@ pub const MAX_IMAGES: usize = 20;
 pub const MAX_TEXT_CHARS: usize = 20_000;
 
 const DRAFT_DIR: &str = ".moonpub/wechat-image";
+
+/// cookie 通道在 Phase 3 落地前没有 newspic 实现：替代路径必须指向
+/// 已有命令，且 `next_command` 以 `moonpub ` 开头。
+const COOKIE_ALT: &str = "Phase 3 前 cookie 通道尚未覆盖贴图；请改用 `moonpub test-yulan --tupian --title <title>` 扫码预览，或 `moonpub publish-tupian --title <title>` 发布已有贴图草稿";
+const COOKIE_NEXT: &str = "moonpub test-yulan --tupian --title <title>";
 
 /// 构造 `draft/add` 的 newspic 文章 JSON（单个 article 对象，不含外层 articles 数组）。
 ///
@@ -170,6 +176,20 @@ pub(crate) struct ImagePostOutcome {
     pub(crate) draft_json: PathBuf,
 }
 
+/// 统一通道判定（`config::resolve_channel`）：选到 cookie 且 Phase 3 尚未覆盖
+/// 贴图时，在构建 client / 调 `/cgi-bin/token` 之前明确失败，不静默回落 appsecret。
+fn ensure_image_channel(cfg: &Config, env_auth_method: Option<&str>) -> Result<(), AppError> {
+    let resolution = resolve_channel(cfg, env_auth_method, "wechat-image");
+    if resolution.resolved_channel == Channel::Cookie && !resolution.cookie_supported {
+        return Err(AppError::CookieAuthUnsupported {
+            command: "wechat-image",
+            alternative: COOKIE_ALT.to_owned(),
+            next_command: COOKIE_NEXT.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// 上传永久素材 → 建 newspic 草稿 → 发预览到手机（可选再群发）。
 ///
 /// 草稿 JSON 落到 `.moonpub/wechat-image/`，留档可复核；每一步的 media_id 都回传，
@@ -178,6 +198,8 @@ pub(crate) fn run_image_post(
     cfg: &Config,
     request: ImagePostRequest<'_>,
 ) -> Result<ImagePostOutcome, AppError> {
+    let env_auth_method = std::env::var("WECHAT_AUTH_METHOD").ok();
+    ensure_image_channel(cfg, env_auth_method.as_deref())?;
     let client = client_from_config(cfg)?;
     let recipient = preview_recipient(request.to);
     run_image_post_with(&client, Path::new(DRAFT_DIR), recipient.as_deref(), request)
@@ -522,5 +544,153 @@ mod tests {
     fn draft_file_name_keeps_safe_characters_and_replaces_the_rest() {
         let name = draft_file_name("a-b_c d/e:f");
         assert!(name.ends_with("-a-b_c_d_e_f.draft.json"), "name: {name}");
+    }
+
+    #[test]
+    fn cookie_channel_fails_before_token_with_alternatives() {
+        let cookie_cfg = Config {
+            wechat_auth_method: Some("cookie".to_owned()),
+            ..Config::default()
+        };
+        let err = ensure_image_channel(&cookie_cfg, None).unwrap_err();
+        match &err {
+            AppError::CookieAuthUnsupported {
+                command,
+                alternative,
+                next_command,
+            } => {
+                assert_eq!(*command, "wechat-image");
+                assert!(
+                    alternative.contains("moonpub test-yulan --tupian"),
+                    "{alternative}"
+                );
+                assert!(
+                    alternative.contains("moonpub publish-tupian"),
+                    "{alternative}"
+                );
+                assert!(next_command.starts_with("moonpub "), "{next_command}");
+                assert!(
+                    next_command.contains("test-yulan --tupian"),
+                    "{next_command}"
+                );
+            }
+            other => panic!("expected CookieAuthUnsupported, got {other:?}"),
+        }
+        let message = err.to_string();
+        assert!(
+            message.contains("cookie mode does not cover `wechat-image`"),
+            "{message}"
+        );
+        assert!(message.contains("moonpub test-yulan --tupian"), "{message}");
+        assert!(message.contains("moonpub publish-tupian"), "{message}");
+
+        let err = ensure_image_channel(&Config::default(), Some(" COOKIE ")).unwrap_err();
+        assert!(matches!(err, AppError::CookieAuthUnsupported { .. }));
+    }
+
+    #[test]
+    fn default_appsecret_flow_is_unchanged() {
+        assert!(ensure_image_channel(&Config::default(), None).is_ok());
+        assert!(ensure_image_channel(&Config::default(), Some("appsecret")).is_ok());
+        let appsecret_cfg = Config {
+            wechat_auth_method: Some("appsecret".to_owned()),
+            ..Config::default()
+        };
+        assert!(ensure_image_channel(&appsecret_cfg, Some("")).is_ok());
+        // toml 写 cookie 但 env 显式覆盖为 appsecret：按解析结果走 appsecret。
+        let cookie_cfg = Config {
+            wechat_auth_method: Some("cookie".to_owned()),
+            ..Config::default()
+        };
+        assert!(ensure_image_channel(&cookie_cfg, Some("appsecret")).is_ok());
+
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-default-appsecret").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+            r#"{"errcode":0,"errmsg":"ok"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            Some("wxid_1"),
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "周末",
+                text: "正文",
+                to: None,
+                publish: false,
+            },
+        )
+        .unwrap();
+
+        let requests = mock.wait_for(4);
+        let paths: Vec<&str> = requests.iter().map(|request| request.path()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/cgi-bin/token",
+                "/cgi-bin/material/add_material",
+                "/cgi-bin/draft/add",
+                "/cgi-bin/message/mass/preview",
+            ]
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&outcome.json_report()).expect("json_report");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "command",
+                "draft_json",
+                "draft_media_id",
+                "image_media_ids",
+                "preview_to",
+                "publish_id",
+            ]
+        );
+        assert_eq!(value["command"], "wechat-image");
+        assert_eq!(value["draft_media_id"], "DRAFT_1");
+        assert_eq!(value["preview_to"], "wxid_1");
+        assert!(value["publish_id"].is_null());
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn cookie_failure_never_falls_back_to_appsecret() {
+        // 即使配置里写着 appid，cookie 通道也不得悄悄回落 appsecret。
+        let cfg = Config {
+            wechat_appid: Some("wx123".to_owned()),
+            wechat_auth_method: Some("cookie".to_owned()),
+            ..Config::default()
+        };
+        let err = ensure_image_channel(&cfg, Some("cookie")).unwrap_err();
+        assert!(
+            matches!(err, AppError::CookieAuthUnsupported { .. }),
+            "must fail as CookieAuthUnsupported, got {err:?}"
+        );
+        assert!(
+            ensure_image_channel(&cfg, Some("appsecret")).is_ok(),
+            "explicit appsecret must still work"
+        );
+        assert!(!crate::config::COOKIE_AUTH_COMMANDS.contains(&"wechat-image"));
+        let resolution = resolve_channel(&cfg, Some("cookie"), "wechat-image");
+        assert_eq!(resolution.resolved_channel, Channel::Cookie);
+        assert!(!resolution.cookie_supported);
     }
 }

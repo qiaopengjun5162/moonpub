@@ -12,10 +12,10 @@ use chromiumoxide::Page;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 
 use crate::cdp::{
-    BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, login_timeout_message,
-    login_wait_secs, open_browser, probe_channels_health, probe_channels_publish_page, readline,
-    retry_click, run, save_session_and_report, setup_editor, setup_editor_for_draft, shot,
-    sleep_ms, wait_enter, wait_url, with_retained_resource,
+    BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, local_wechat_health_now,
+    login_timeout_message, login_wait_secs, open_browser, probe_channels_health,
+    probe_channels_publish_page, readline, retry_click, run, save_session_and_report, setup_editor,
+    setup_editor_for_draft, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
 use crate::channels_publish::{
@@ -207,15 +207,43 @@ pub fn login(temporary_profile: bool) -> Result<String, String> {
     })
 }
 
-pub fn health(headed: bool, temporary_profile: bool, json: bool) -> Result<String, String> {
-    run(async move {
-        let mode = browser_profile_mode(temporary_profile);
-        let report = check_wechat_health(headed, &mode).await?;
-        if json {
-            Ok(wechat_health_json(&report))
+/// `wechat-health` 走哪条探测路径：默认只读本地（D12），只有显式 `--headed` 才开浏览器。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HealthProbe {
+    LocalReadonly,
+    Browser,
+}
+
+pub(crate) fn health_probe_for(headed: bool) -> HealthProbe {
+    if headed {
+        HealthProbe::Browser
+    } else {
+        HealthProbe::LocalReadonly
+    }
+}
+
+pub fn health(
+    headed: bool,
+    temporary_profile: bool,
+    json: bool,
+    whitelist: &crate::wechat_whitelist::WhitelistView,
+) -> Result<String, String> {
+    let mode = browser_profile_mode(temporary_profile);
+    if health_probe_for(headed) == HealthProbe::LocalReadonly {
+        let report = local_wechat_health_now(&mode);
+        return Ok(if json {
+            wechat_health_json(&report, whitelist)
         } else {
-            Ok(wechat_health_text(&report))
-        }
+            wechat_health_text(&report, whitelist)
+        });
+    }
+    run(async move {
+        let report = check_wechat_health(headed, &mode).await?;
+        Ok(if json {
+            wechat_health_json(&report, whitelist)
+        } else {
+            wechat_health_text(&report, whitelist)
+        })
     })
 }
 
