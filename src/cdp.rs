@@ -420,11 +420,17 @@ pub fn profile_dir() -> PathBuf {
     p
 }
 
-pub fn session_file() -> PathBuf {
+fn session_file_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
-    let dir = PathBuf::from(format!("{home}/.config/moonpub"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join("session.json")
+    PathBuf::from(format!("{home}/.config/moonpub")).join("session.json")
+}
+
+pub fn session_file() -> PathBuf {
+    let path = session_file_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    path
 }
 
 pub fn profile_dir_for(mode: &BrowserProfileMode) -> PathBuf {
@@ -440,6 +446,14 @@ pub fn profile_dir_for(mode: &BrowserProfileMode) -> PathBuf {
 pub fn session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
     match mode {
         BrowserProfileMode::Persistent => Some(session_file()),
+        BrowserProfileMode::Temporary { .. } => None,
+    }
+}
+
+/// 只读版会话文件路径：不创建 `~/.config/moonpub` 目录（诊断命令不能写盘）。
+fn readonly_session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
+    match mode {
+        BrowserProfileMode::Persistent => Some(session_file_path()),
         BrowserProfileMode::Temporary { .. } => None,
     }
 }
@@ -464,6 +478,25 @@ pub struct BrowserSession {
 pub enum WechatHealthStatus {
     Ready,
     NeedsLogin,
+    Unknown,
+}
+
+/// `wechat-health` 结论的来源：本地会话文件、浏览器探测，或无本地文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSource {
+    File,
+    Browser,
+    None,
+}
+
+impl SessionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Browser => "browser",
+            Self::None => "none",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,6 +508,143 @@ pub struct WechatHealthReport {
     pub current_url: String,
     pub next_command: &'static str,
     pub next_step: &'static str,
+    pub session_source: SessionSource,
+}
+
+/// 本地 `session.json` 的元数据判定结果（只看过期时间，不验证远端）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalSessionState {
+    Missing,
+    Usable,
+    Expired,
+    Unknown,
+}
+
+enum CookieFreshness {
+    Fresh,
+    Expired,
+    Undetermined,
+}
+
+fn saved_cookie_freshness(cookie: &serde_json::Value, now: u64) -> CookieFreshness {
+    if cookie.get("session").and_then(|value| value.as_bool()) == Some(true) {
+        return CookieFreshness::Fresh;
+    }
+    let Some(expires) = cookie.get("expires").and_then(|value| value.as_f64()) else {
+        return CookieFreshness::Undetermined;
+    };
+    if expires <= 0.0 || expires > now as f64 {
+        CookieFreshness::Fresh
+    } else {
+        CookieFreshness::Expired
+    }
+}
+
+/// 读本地 `session.json` 的微信 cookie 过期元数据；不联网、不启动浏览器。
+pub fn inspect_saved_session(path: &Path, now: u64) -> LocalSessionState {
+    if !path.exists() {
+        return LocalSessionState::Missing;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return LocalSessionState::Unknown;
+    };
+    let Ok(cookies) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return LocalSessionState::Unknown;
+    };
+    let Some(list) = cookies.as_array() else {
+        return LocalSessionState::Unknown;
+    };
+    let mut saw_wechat = false;
+    let mut saw_expired = false;
+    let mut saw_undetermined = false;
+    for cookie in list {
+        if !cookie
+            .get("domain")
+            .and_then(|value| value.as_str())
+            .is_some_and(crate::wechat::is_wechat_domain)
+        {
+            continue;
+        }
+        saw_wechat = true;
+        match saved_cookie_freshness(cookie, now) {
+            CookieFreshness::Fresh => return LocalSessionState::Usable,
+            CookieFreshness::Expired => saw_expired = true,
+            CookieFreshness::Undetermined => saw_undetermined = true,
+        }
+    }
+    if !saw_wechat || saw_undetermined {
+        LocalSessionState::Unknown
+    } else if saw_expired {
+        LocalSessionState::Expired
+    } else {
+        LocalSessionState::Unknown
+    }
+}
+
+fn local_health_next(state: LocalSessionState) -> (WechatHealthStatus, &'static str, &'static str) {
+    match state {
+        LocalSessionState::Usable => (
+            WechatHealthStatus::Ready,
+            "moonpub configure --headed",
+            "saved WeChat session cookies look unexpired; run `moonpub wechat-health --headed` to verify the browser session",
+        ),
+        LocalSessionState::Expired => (
+            WechatHealthStatus::NeedsLogin,
+            "moonpub login",
+            "saved WeChat session cookies are expired; run `moonpub login` to refresh the session",
+        ),
+        LocalSessionState::Missing => (
+            WechatHealthStatus::NeedsLogin,
+            "moonpub login",
+            "no saved WeChat session file; scan the WeChat QR code once with `moonpub login`, then rerun wechat-health or configure",
+        ),
+        LocalSessionState::Unknown => (
+            WechatHealthStatus::Unknown,
+            "moonpub login",
+            "could not determine the WeChat session state from the local session file; run `moonpub login`, or `moonpub wechat-health --headed` to check the browser",
+        ),
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// 默认 `wechat-health` 的本地只读报告：只读会话文件与过期元数据，不开浏览器、不联网。
+pub fn local_wechat_health_report(mode: &BrowserProfileMode, now: u64) -> WechatHealthReport {
+    let profile_mode = match mode {
+        BrowserProfileMode::Persistent => "persistent",
+        BrowserProfileMode::Temporary { .. } => "temporary",
+    };
+    let session_file = readonly_session_file_for(mode);
+    let session_file_exists = session_file.as_ref().is_some_and(|path| path.exists());
+    let state = session_file
+        .as_deref()
+        .map(|path| inspect_saved_session(path, now))
+        .unwrap_or(LocalSessionState::Missing);
+    let session_source = if state == LocalSessionState::Missing {
+        SessionSource::None
+    } else {
+        SessionSource::File
+    };
+    let (status, next_command, next_step) = local_health_next(state);
+    WechatHealthReport {
+        status,
+        profile_mode,
+        session_file,
+        session_file_exists,
+        current_url: "about:blank".to_owned(),
+        next_command,
+        next_step,
+        session_source,
+    }
+}
+
+pub fn local_wechat_health_now(mode: &BrowserProfileMode) -> WechatHealthReport {
+    local_wechat_health_report(mode, unix_now())
 }
 
 /// `moonpub login` 把登录态落盘的结局。
@@ -676,6 +846,7 @@ pub async fn check_wechat_health(
         current_url,
         next_command,
         next_step,
+        session_source: SessionSource::Browser,
     })
 }
 
@@ -1137,9 +1308,10 @@ mod tests {
     };
 
     use super::{
-        BrowserProfileMode, SessionSave, browser_launch_error_message, editor_url, js_str,
-        login_timeout_message, login_wait_secs, login_wait_secs_from, persist_session,
-        profile_dir_for, sanitize_wechat_url, session_file_for, session_payload,
+        BrowserProfileMode, LocalSessionState, SessionSave, SessionSource, WechatHealthStatus,
+        browser_launch_error_message, editor_url, inspect_saved_session, js_str, local_health_next,
+        local_wechat_health_report, login_timeout_message, login_wait_secs, login_wait_secs_from,
+        persist_session, profile_dir_for, sanitize_wechat_url, session_file_for, session_payload,
         wechat_token_from_url, with_retained_resource,
     };
 
@@ -1442,5 +1614,111 @@ mod tests {
         assert!(failed.contains("Read-only file system"), "{failed}");
         // 失败文案必须给出下一步，否则用户只知道坏了、不知道怎么修。
         assert!(failed.contains("moonpub login"), "{failed}");
+    }
+
+    // ── 本地只读 health（D12） ─────────────────────────────────────────────
+
+    #[test]
+    fn inspect_saved_session_reads_cookie_expiry_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.json");
+        assert_eq!(
+            inspect_saved_session(&path, 1_000),
+            LocalSessionState::Missing
+        );
+
+        std::fs::write(
+            &path,
+            r#"[{"domain":".weixin.qq.com","name":"slave_sid","value":"v","expires":2000,"session":false}]"#,
+        )
+        .expect("seed usable");
+        assert_eq!(
+            inspect_saved_session(&path, 1_000),
+            LocalSessionState::Usable
+        );
+        assert_eq!(
+            inspect_saved_session(&path, 3_000),
+            LocalSessionState::Expired
+        );
+
+        std::fs::write(
+            &path,
+            r#"[{"domain":".weixin.qq.com","name":"slave_sid","value":"v","expires":-1,"session":true}]"#,
+        )
+        .expect("seed session cookie");
+        assert_eq!(
+            inspect_saved_session(&path, 3_000),
+            LocalSessionState::Usable,
+            "session cookies have no expiry and must stay usable"
+        );
+
+        std::fs::write(&path, "not-json").expect("seed corrupt");
+        assert_eq!(
+            inspect_saved_session(&path, 1_000),
+            LocalSessionState::Unknown
+        );
+
+        std::fs::write(
+            &path,
+            r#"[{"domain":"example.com","name":"tracker","value":"v","expires":-1}]"#,
+        )
+        .expect("seed foreign");
+        assert_eq!(
+            inspect_saved_session(&path, 1_000),
+            LocalSessionState::Unknown
+        );
+
+        std::fs::write(
+            &path,
+            r#"[{"domain":".weixin.qq.com","name":"slave_sid","value":"v"}]"#,
+        )
+        .expect("seed missing expires");
+        assert_eq!(
+            inspect_saved_session(&path, 1_000),
+            LocalSessionState::Unknown
+        );
+    }
+
+    #[test]
+    fn wechat_health_default_is_local_readonly() {
+        let mode = BrowserProfileMode::temporary();
+        let report = local_wechat_health_report(&mode, 1_000);
+
+        assert_eq!(report.status, WechatHealthStatus::NeedsLogin);
+        assert_eq!(report.session_source, SessionSource::None);
+        assert_eq!(report.profile_mode, "temporary");
+        assert!(report.session_file.is_none());
+        assert!(!report.session_file_exists);
+        assert_eq!(report.next_command, "moonpub login");
+
+        for (state, status, source) in [
+            (
+                LocalSessionState::Usable,
+                WechatHealthStatus::Ready,
+                "moonpub configure --headed",
+            ),
+            (
+                LocalSessionState::Expired,
+                WechatHealthStatus::NeedsLogin,
+                "moonpub login",
+            ),
+            (
+                LocalSessionState::Missing,
+                WechatHealthStatus::NeedsLogin,
+                "moonpub login",
+            ),
+            (
+                LocalSessionState::Unknown,
+                WechatHealthStatus::Unknown,
+                "moonpub login",
+            ),
+        ] {
+            let (mapped, command, _) = local_health_next(state);
+            assert_eq!(mapped, status, "state {state:?}");
+            assert_eq!(command, source, "state {state:?}");
+        }
+        assert_eq!(SessionSource::File.as_str(), "file");
+        assert_eq!(SessionSource::Browser.as_str(), "browser");
+        assert_eq!(SessionSource::None.as_str(), "none");
     }
 }

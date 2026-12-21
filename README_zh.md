@@ -220,7 +220,7 @@ moonpub doctor
 moonpub --json doctor
 ```
 
-`doctor` 只做本地可用性诊断，不触达微信 API，也不会打开 Chrome。
+`doctor` 只做本地可用性诊断，不触达微信 API，也不会打开 Chrome；它还会打印 8 个微信命令的通道矩阵和本地白名单诊断（状态路径 `.moonpub/wechat-whitelist-state.json`）。
 
 ### 不需要微信凭证：先本地体验
 
@@ -275,8 +275,12 @@ moonpub wechat-image 图片.jpg --title 周末随手拍 --text 走上山顶，�
 moonpub wechat-image 图片.jpg --title 周末随手拍 --publish
 ```
 
-此命令走 appsecret 通道（需要 `WECHAT_APPID` + `WECHAT_SECRET` 与 IP 白名单），
-和 cookie 模式的文章推送不同。
+此命令默认走 appsecret 通道（需要 `WECHAT_APPID` + `WECHAT_SECRET` 与 IP 白名单），
+和 cookie 模式的文章推送不同。cookie 模式目前（Phase 1/2）还没有贴图实现：当
+`[wechat].auth_method = "cookie"` 或 `WECHAT_AUTH_METHOD=cookie` 时，`wechat-image`
+会在调用 `/cgi-bin/token` 之前明确报 `cookie_auth_unsupported`（退出码 78、零请求、不静默
+回落到 appsecret），并给出替代路径 `moonpub test-yulan --tupian --title <title>` 与
+`moonpub publish-tupian --title <title>`。
 
 ### 绕开 IP 白名单：cookie 会话模式
 
@@ -303,6 +307,23 @@ moonpub push Articles/ready/我的文章.md --render
 > ⚠️ cookie 会话会过期（通常几天到几周）。一旦推送报
 > `WeChat cookie session not ready ... 请先 moonpub login 重新扫码`，重新 `moonpub login` 即可。
 > cookie 模式下 `push` 不再需要 `WECHAT_SECRET`。
+
+### IP 白名单故障自愈与本地状态
+
+默认 appsecret 通道遇到微信 `40164 invalid ip` 时，MoonPub 不再把它混进通用 `push_failed`：错误独立成 `wechat_ip_whitelist_blocked`（退出码 78、`retryable=false`）。`error/v1` 只在这种情况下追加 `errcode`、`current_ip`、`channel`、`configured_auth_method`、`retryable`、`drift_detected`、`suggested_actions[]`（顺序固定为 `stabilize_egress` → `add_to_whitelist` → `rerun_command` → `switch_channel`，按需出现），`next_step` 是安全重建后的原命令，否则回落到 `moonpub doctor`。`current_ip` 只来自本次微信错误文本，不会用本机探测或 `expected_egress_ip` 冒充。
+
+**40164 永不自动重试。** 只有在交互终端（stdin 和 stdout 都是 TTY）且不带 `--json`、失败发生在产生副作用之前的阶段（如 token 阶段）时，才会提示一次：`y` 对同一个操作最多重试一次（第二次 40164 不再提示）；`m` 只记录「我已加白」到 `user_marked_added_at`，不解除阻塞也不重试；`n` / 回车 / EOF 视为否。非 TTY 与 `--json` 不提示、不等待、不重试。
+
+你可以在 `.env` 或 `moonpub.toml` 的 `[wechat]` 里配置两个白名单诊断设置（环境变量 `WECHAT_EXPECTED_EGRESS_IP` / `WECHAT_WHITELIST_POLICY` 优先）：
+
+- `expected_egress_ip`：期望的稳定公网出口 IP 字面量（IPv4/IPv6），只用来判断出口是否漂移，不会当作 `current_ip`；
+- `whitelist_policy`：`guide`（默认，只给手工引导）或 `browser_assist`（仅表示允许后续阶段的辅助入口，不会自动启动浏览器）。
+
+非法取值会以 `invalid_config`（退出码 78）直接报错并点名 key。
+
+`moonpub doctor` 与 `moonpub wechat-health` 都会追加同一份本地诊断：8 个微信命令的通道矩阵（`configured_auth_method` / 可选 `env_override` / `resolved_channel` / `cookie_supported`）与当前白名单状态。两者默认只读本地文件，不调微信 API、不打开浏览器；`wechat-health --headed` 才走既有的浏览器会话探测。
+
+本地状态落在 `.moonpub/wechat-whitelist-state.json`，浏览器辅助回执落在 `.moonpub/wechat-whitelist-receipts.jsonl`（最多保留最近 50 条）。Phase 1 不新增 `wechat-whitelist` 命令；要清空白名单诊断，直接删除 `.moonpub/wechat-whitelist-state.json`，保留回执 `.moonpub/wechat-whitelist-receipts.jsonl` 即可，下次 `doctor` 会回到无观测状态。这两个文件都只影响本地状态/审计，不影响远端账号与白名单。
 
 ## 配置
 
@@ -405,6 +426,8 @@ moonpub --json wechat-health
 moonpub wechat-health --headed
 moonpub configure --headed --evidence-dir docs/first-run-evidence/wechat
 ```
+
+默认的 `wechat-health` 只读本地会话文件（`session_source: file` / `none`），不调微信 API、不打开浏览器；只有显式加 `--headed` 时才走既有的浏览器探测（`session_source: browser`）。它同时输出与 `doctor` 同源的 `whitelist` 诊断。
 
 如果输出 `status: ready`，说明可以继续走 `configure` / 微信后台预览发送；如果输出 `status: needs_login`，先跑 `moonpub login` 重新扫码一次。日常流程不需要每次都跑 `login`，只有微信登录态过期、换机器、清理 profile 或账号风控导致 session 失效时才需要重新扫码。
 
@@ -741,12 +764,12 @@ moonpub push   Articles/drafts/<slug>.md
 | 命令 | 作用 |
 | --- | --- |
 | `moonpub login` | 一次性扫码登录微信后台 |
-| `moonpub wechat-health` | 检查浏览器会话是否可复用 |
+| `moonpub wechat-health` | 检查浏览器会话是否可复用；默认只读本地会话文件，`--headed` 才走浏览器探测；同时输出本地白名单诊断 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
 | `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
-| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览 |
+| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported` |
 | `moonpub update-draft` | 更新已有微信草稿 |
 | `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出 |
 | `moonpub configure` | 自动配置后台设置并预览发送 |

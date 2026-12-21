@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::error::AppError;
 use crate::footer::FooterConfig;
+use crate::wechat_whitelist::{Channel, WhitelistConfigError, WhitelistSettings, merge_settings};
 
 #[cfg(test)]
 const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox";
@@ -13,6 +16,96 @@ const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint 
 /// 只有 appsecret 实现（`push_browser` 里没有对应的后台接口封装），把它们
 /// 写进这里就是承诺一条走不通的路。
 pub const COOKIE_AUTH_COMMANDS: &[&str] = &["push", "ship", "delete-draft"];
+
+/// 需要解析微信 API 通道的 8 个命令（`doctor` 的通道矩阵与运行时共用）。
+/// 只读诊断命令（`doctor` / `wechat-health`）不参与这条矩阵。
+pub const WECHAT_CHANNEL_COMMANDS: &[&str] = &[
+    "push",
+    "ship",
+    "delete-draft",
+    "list-drafts",
+    "update-draft",
+    "wechat-image",
+    "test-yulan",
+    "publish-tupian",
+];
+
+/// 单个命令的通道解析结果（来自 `resolve_channel`，全仓库唯一事实源）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChannelResolution {
+    pub command: &'static str,
+    /// toml/默认解析值（不含 env 覆盖）：`appsecret` 或 `cookie`。
+    pub configured_auth_method: &'static str,
+    /// 非空 trim 后的 `WECHAT_AUTH_METHOD`；为空/未设时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_override: Option<String>,
+    pub resolved_channel: Channel,
+    pub cookie_supported: bool,
+}
+
+/// toml 里的 `auth_method` 归一为两个合法 label；未知值按既有基线当 appsecret。
+fn configured_auth_label(value: Option<&str>) -> &'static str {
+    match value.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) if raw.eq_ignore_ascii_case("cookie") => "cookie",
+        _ => "appsecret",
+    }
+}
+
+/// 通道解析的唯一实现：env > toml，空白视为未设，大小写不敏感。
+pub fn resolve_channel(
+    cfg: &Config,
+    env_auth_method: Option<&str>,
+    command: &'static str,
+) -> ChannelResolution {
+    let env_override = env_auth_method
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let effective = env_override.as_deref().map(Some).unwrap_or_else(|| {
+        cfg.wechat_auth_method
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+    let resolved_channel = match effective {
+        Some(value) if value.eq_ignore_ascii_case("cookie") => Channel::Cookie,
+        _ => Channel::Appsecret,
+    };
+    ChannelResolution {
+        command,
+        configured_auth_method: configured_auth_label(cfg.wechat_auth_method.as_deref()),
+        env_override,
+        resolved_channel,
+        cookie_supported: COOKIE_AUTH_COMMANDS.contains(&command),
+    }
+}
+
+/// 合并 toml 与 env 的白名单设置；非法值映射为 `AppError::InvalidConfig`，
+/// 绝不回退默认 `guide`，也不把 `expected_egress_ip` 当成 `current_ip`。
+pub fn resolve_whitelist_settings(
+    cfg: &Config,
+    env_policy: Option<&str>,
+    env_ip: Option<&str>,
+) -> Result<WhitelistSettings, AppError> {
+    merge_settings(
+        cfg.whitelist_policy.as_deref(),
+        cfg.expected_egress_ip.as_deref(),
+        env_policy,
+        env_ip,
+    )
+    .map_err(|err| match err {
+        WhitelistConfigError::InvalidPolicy { value } => AppError::InvalidConfig {
+            key: "whitelist_policy",
+            value,
+            expected: "guide | browser_assist",
+        },
+        WhitelistConfigError::InvalidExpectedIp { value } => AppError::InvalidConfig {
+            key: "expected_egress_ip",
+            value,
+            expected: "IPv4 或 IPv6 字面量",
+        },
+    })
+}
 
 /// `[brand]`：跨文章共享的封面偏好，避免每篇 frontmatter 重复交代。
 ///
@@ -36,6 +129,10 @@ pub struct Config {
     pub wechat_thumb_media_id: Option<String>,
     pub wechat_account_type: Option<String>,
     pub wechat_auth_method: Option<String>,
+    /// `[wechat] expected_egress_ip`：期望公网出口 IP（仅用于漂移诊断）。
+    pub expected_egress_ip: Option<String>,
+    /// `[wechat] whitelist_policy`：`guide`（默认）或 `browser_assist`。
+    pub whitelist_policy: Option<String>,
     pub wechat_auto_publish: bool,
     pub wechat_theme: Option<String>,
     pub wechat_collection: Option<String>,
@@ -95,6 +192,8 @@ impl Config {
                         "author" => cfg.wechat_author = Some(value),
                         "account_type" => cfg.wechat_account_type = Some(value),
                         "auth_method" => cfg.wechat_auth_method = Some(value),
+                        "expected_egress_ip" => cfg.expected_egress_ip = Some(value),
+                        "whitelist_policy" => cfg.whitelist_policy = Some(value),
                         "auto_publish" => cfg.wechat_auto_publish = value == "true",
                         "theme" => cfg.wechat_theme = Some(value),
                         "collection" => cfg.wechat_collection = Some(value),
@@ -156,12 +255,7 @@ impl Config {
     /// `push` 却退回 appsecret 并报「缺 WECHAT_APPID」——而 cookie 模式根本
     /// 不需要 AppSecret。两条命令对同一份环境给出不同结论，用户只能猜。
     pub fn is_cookie_auth(&self, env_auth_method: Option<&str>) -> bool {
-        let from_env = env_auth_method
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        from_env
-            .or(self.wechat_auth_method.as_deref().map(str::trim))
-            .is_some_and(|value| value.eq_ignore_ascii_case("cookie"))
+        resolve_channel(self, env_auth_method, "push").resolved_channel == Channel::Cookie
     }
 
     /// 读真实环境的版本。命令入口用它，避免每个调用点各写一遍
@@ -244,6 +338,8 @@ appid = ""
 author = ""
 account_type = "personal"
 auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (browser session, bypasses IP whitelist; run `moonpub login` first)
+# expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
+# whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
 theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
 collection = ""
@@ -297,6 +393,8 @@ appid = ""
 author = ""
 account_type = "personal"
 auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (browser session, bypasses IP whitelist; run `moonpub login` first)
+# expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
+# whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
 theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
 collection = ""
@@ -367,9 +465,14 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::cli::Options;
-    use crate::config::{COOKIE_AUTH_COMMANDS, Config, THEME_HINT, sample_config, split_toml_pair};
+    use crate::config::{
+        COOKIE_AUTH_COMMANDS, Config, THEME_HINT, WECHAT_CHANNEL_COMMANDS, resolve_channel,
+        resolve_whitelist_settings, sample_config, split_toml_pair,
+    };
+    use crate::error::AppError;
     use crate::footer::FooterConfig;
     use crate::test_helpers::{create_file, temp_root};
+    use crate::wechat_whitelist::{Channel, WhitelistPolicy};
 
     #[test]
     fn config_root_uses_section_not_order() {
@@ -678,7 +781,7 @@ api_key = "sk-test"
     /// 缺凭据提示把用户引回同一个错误。
     #[test]
     fn commands_without_a_cookie_implementation_are_not_advertised() {
-        for command in ["list-drafts", "update-draft"] {
+        for command in ["list-drafts", "update-draft", "wechat-image"] {
             assert!(
                 !COOKIE_AUTH_COMMANDS.contains(&command),
                 "{command} has no cookie implementation; advertising it sends users in a circle"
@@ -727,5 +830,219 @@ api_key = "sk-test"
         // 两处都没写就是 appsecret，这是推出草稿的默认通道。
         assert!(!Config::default().is_cookie_auth(None));
         assert!(!Config::default().is_cookie_auth(Some("appsecret")));
+    }
+
+    #[test]
+    fn from_toml_reads_whitelist_settings_keys() {
+        let cfg = Config::from_toml(
+            r#"
+[wechat]
+auth_method = "appsecret"
+expected_egress_ip = "1.2.3.4"
+whitelist_policy = "browser_assist"
+# 未知 key 继续忽略
+unknown_future_key = "ignored"
+"#,
+        );
+        assert_eq!(cfg.expected_egress_ip.as_deref(), Some("1.2.3.4"));
+        assert_eq!(cfg.whitelist_policy.as_deref(), Some("browser_assist"));
+        // 未配置时字段保持 None，不提前替解析函数填默认值。
+        let empty = Config::from_toml("[wechat]\nauth_method = \"appsecret\"\n");
+        assert_eq!(empty.expected_egress_ip, None);
+        assert_eq!(empty.whitelist_policy, None);
+    }
+
+    #[test]
+    fn sample_config_mentions_whitelist_keys_without_real_credentials() {
+        let samples = [
+            sample_config().to_owned(),
+            crate::config::sample_config_for_articles_root(&PathBuf::from("/tmp/moonpub")),
+        ];
+        for sample in samples {
+            assert!(sample.contains("expected_egress_ip"));
+            assert!(sample.contains("whitelist_policy"));
+            assert!(!sample.contains("WECHAT_SECRET"));
+            assert!(!sample.contains("appsecret_value"));
+            // 两行示例都是注释，回读后不能真的生效。
+            let cfg = Config::from_toml(&sample);
+            assert_eq!(cfg.expected_egress_ip, None);
+            assert_eq!(cfg.whitelist_policy, None);
+        }
+    }
+
+    #[test]
+    fn resolve_whitelist_settings_prefers_env_over_toml() {
+        let cfg = Config {
+            whitelist_policy: Some("guide".to_owned()),
+            expected_egress_ip: Some("1.2.3.4".to_owned()),
+            ..Config::default()
+        };
+        let settings =
+            resolve_whitelist_settings(&cfg, Some("  BROWSER_ASSIST "), Some("2001:db8::1"))
+                .expect("valid env values must override toml");
+        assert_eq!(settings.policy, WhitelistPolicy::BrowserAssist);
+        assert_eq!(
+            settings
+                .expected_egress_ip
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("2001:db8::1")
+        );
+    }
+
+    #[test]
+    fn blank_whitelist_env_falls_back_to_toml() {
+        let cfg = Config {
+            whitelist_policy: Some("browser_assist".to_owned()),
+            expected_egress_ip: Some("1.2.3.4".to_owned()),
+            ..Config::default()
+        };
+        let settings = resolve_whitelist_settings(&cfg, Some("   "), Some(""))
+            .expect("blank env counts as unset");
+        assert_eq!(settings.policy, WhitelistPolicy::BrowserAssist);
+        assert_eq!(
+            settings
+                .expected_egress_ip
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("1.2.3.4")
+        );
+        let defaults = resolve_whitelist_settings(&Config::default(), None, None).unwrap();
+        assert_eq!(defaults.policy, WhitelistPolicy::Guide);
+        assert_eq!(defaults.expected_egress_ip, None);
+    }
+
+    #[test]
+    fn invalid_whitelist_policy_reports_invalid_config() {
+        for (toml, env, expected_value) in [
+            (Some("bogus"), None, "bogus"),
+            (Some("guide"), Some("manual"), "manual"),
+        ] {
+            let cfg = Config {
+                whitelist_policy: toml.map(str::to_owned),
+                ..Config::default()
+            };
+            let err = resolve_whitelist_settings(&cfg, env, None)
+                .expect_err("invalid policy must not silently fall back to guide");
+            match err {
+                AppError::InvalidConfig {
+                    key,
+                    value,
+                    expected,
+                } => {
+                    assert_eq!(key, "whitelist_policy");
+                    assert_eq!(value, expected_value);
+                    assert_eq!(expected, "guide | browser_assist");
+                }
+                other => panic!("expected InvalidConfig, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_expected_ip_reports_invalid_config() {
+        let cfg = Config {
+            expected_egress_ip: Some("not-an-ip".to_owned()),
+            ..Config::default()
+        };
+        let err = resolve_whitelist_settings(&cfg, None, None)
+            .expect_err("invalid expected IP is not the same as unset");
+        match err {
+            AppError::InvalidConfig {
+                key,
+                value,
+                expected,
+            } => {
+                assert_eq!(key, "expected_egress_ip");
+                assert_eq!(value, "not-an-ip");
+                assert_eq!(expected, "IPv4 或 IPv6 字面量");
+            }
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+        let env_bad = resolve_whitelist_settings(&Config::default(), None, Some("999.1.1.1"));
+        assert!(matches!(
+            env_bad,
+            Err(AppError::InvalidConfig {
+                key: "expected_egress_ip",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn resolve_channel_matrix_covers_every_cookie_command() {
+        let cfg = Config::default();
+        for command in WECHAT_CHANNEL_COMMANDS {
+            let res = resolve_channel(&cfg, None, command);
+            assert_eq!(res.command, *command);
+            assert_eq!(res.resolved_channel, Channel::Appsecret);
+            assert_eq!(res.cookie_supported, COOKIE_AUTH_COMMANDS.contains(command));
+        }
+        for command in ["push", "ship", "delete-draft"] {
+            assert!(resolve_channel(&cfg, Some("cookie"), command).cookie_supported);
+        }
+        for command in [
+            "wechat-image",
+            "list-drafts",
+            "update-draft",
+            "test-yulan",
+            "publish-tupian",
+        ] {
+            let res = resolve_channel(&cfg, Some("cookie"), command);
+            assert!(
+                !res.cookie_supported,
+                "{command} must not advertise cookie support"
+            );
+            assert_eq!(res.resolved_channel, Channel::Cookie);
+        }
+        // 只读诊断命令不参与 API 通道矩阵。
+        assert!(!WECHAT_CHANNEL_COMMANDS.contains(&"doctor"));
+        assert!(!WECHAT_CHANNEL_COMMANDS.contains(&"wechat-health"));
+    }
+
+    #[test]
+    fn resolve_channel_keeps_configured_method_separate_from_env_override() {
+        let cfg = Config {
+            wechat_auth_method: Some("Cookie".to_owned()),
+            ..Config::default()
+        };
+        let res = resolve_channel(&cfg, Some("  appsecret "), "push");
+        assert_eq!(res.configured_auth_method, "cookie");
+        assert_eq!(res.env_override.as_deref(), Some("appsecret"));
+        assert_eq!(res.resolved_channel, Channel::Appsecret);
+
+        let blank_env = resolve_channel(&cfg, Some("   "), "push");
+        assert_eq!(blank_env.env_override, None);
+        assert_eq!(blank_env.resolved_channel, Channel::Cookie);
+        assert_eq!(blank_env.configured_auth_method, "cookie");
+
+        let default = resolve_channel(&Config::default(), None, "push");
+        assert_eq!(default.configured_auth_method, "appsecret");
+        assert_eq!(default.resolved_channel, Channel::Appsecret);
+        assert_eq!(default.env_override, None);
+    }
+
+    #[test]
+    fn is_cookie_auth_delegates_to_resolve_channel() {
+        for (toml, env) in [
+            (None, None),
+            (Some("appsecret"), None),
+            (Some("appsecret"), Some("cookie")),
+            (Some("cookie"), None),
+            (Some("cookie"), Some("")),
+            (Some("COOKIE"), Some("  Appsecret  ")),
+            (None, Some(" COOKIE ")),
+        ] {
+            let cfg = Config {
+                wechat_auth_method: toml.map(str::to_owned),
+                ..Config::default()
+            };
+            let expected = resolve_channel(&cfg, env, "push").resolved_channel == Channel::Cookie;
+            assert_eq!(
+                cfg.is_cookie_auth(env),
+                expected,
+                "toml={toml:?} env={env:?} must match resolve_channel"
+            );
+        }
     }
 }

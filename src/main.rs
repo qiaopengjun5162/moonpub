@@ -1,9 +1,15 @@
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use moonpub::app::run;
 use moonpub::cli::Options;
+use moonpub::error::AppError;
+use moonpub::whitelist_runtime::{
+    RetryControl, StderrPromptIo, command_name_for_argv, epoch_secs, load_config_for_state,
+    record_block_on_failure, record_mark_added, record_success_for_command,
+    run_with_confirmed_retry,
+};
 
 fn main() -> ExitCode {
     load_dotenv();
@@ -32,9 +38,59 @@ fn main() -> ExitCode {
 
 /// Parse and run in one place, so parse failures and runtime failures both go
 /// through the same error-reporting path.
+///
+/// 40164 的本地状态记录与 TTY 一次性确认重试也只在本层发生：状态写失败只往
+/// stderr 打一行“状态未记录”，不改主命令 stdout/JSON 与退出码。
 fn execute(args: &[String]) -> anyhow::Result<String> {
     let options = Options::parse(args.iter().cloned())?;
-    Ok(run(&options)?)
+    let command = command_name_for_argv(args);
+    let config = load_config_for_state(options.config.as_deref());
+    let env_auth = std::env::var("WECHAT_AUTH_METHOD").ok();
+    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let state_root = Path::new("");
+    let mut io = StderrPromptIo;
+    let mut on_mark_added = |_: &AppError| match record_mark_added(state_root, epoch_secs()) {
+        Some(notice) => write_notice(&notice),
+        None => write_notice("已记录“我已加白”（不解除白名单阻塞；重新运行原命令验证是否生效）"),
+    };
+    let mut control = RetryControl {
+        is_tty,
+        json: options.json,
+        io: &mut io,
+        on_mark_added: &mut on_mark_added,
+    };
+    let mut attempt = || {
+        let result = run(&options).map_err(anyhow::Error::from);
+        match &result {
+            Ok(_) => {
+                if let Some(name) = command
+                    && let Some(notice) = record_success_for_command(
+                        state_root,
+                        &config,
+                        env_auth.as_deref(),
+                        name,
+                        epoch_secs(),
+                    )
+                {
+                    write_notice(&notice);
+                }
+            }
+            Err(error) => {
+                if let Some(notice) =
+                    record_block_on_failure(state_root, error, command, epoch_secs())
+                {
+                    write_notice(&notice);
+                }
+            }
+        }
+        result
+    };
+    run_with_confirmed_retry(&mut control, &mut attempt)
+}
+
+/// 状态提示只写 stderr；stdout/JSON 与退出码不受影响。
+fn write_notice(notice: &str) {
+    let _ = writeln!(std::io::stderr(), "{notice}");
 }
 
 /// Load `.env` files from cwd and `~/.moonpub.env`.

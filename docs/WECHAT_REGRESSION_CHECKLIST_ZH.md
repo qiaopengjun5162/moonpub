@@ -112,6 +112,112 @@ configure / 后台自动化：通过，原创声明、赞赏、留言、创作�
 问题记录：本轮完成命令级真实微信回归；仍需补 wechat-draft-created.png / configure-headed.png / preview-sent.png 三张脱敏截图，才能满足 release 证据 gate。
 ```
 
+## 微信 IP 白名单与通道诊断人工验收（2026-12-21）
+
+> 当前状态：Phase 1（`40164` 专属错误与本地状态/只读诊断/`wechat-image` cookie 前置拒绝）已实现，本地模拟端点与二进制契约测试通过。**Phase 1 的真实账号人工验收：未执行（待用户环境验证）**。Phase 2（半自动辅助）**尚未支持/未实施**；Phase 3（cookie 贴图建草稿）**尚未支持/未实施**，替代路径见下文。
+>
+> 本清单只列人工步骤和脱敏证据要求，自动化测试不替代真实账号验收，也不在 CI 中运行真实微信后台操作。
+
+### 前置条件
+
+- [ ] 已准备可测试的公众号账号，并取得授权在本机做一次真实 40164 复核。
+- [ ] 已知当前公网出口（可临时把一个未加白的出口用于复现 40164；若不方便改动白名单，则跳过真实 40164，只记录“未执行（待用户环境验证）”）。
+- [ ] `WECHAT_APPID` / `WECHAT_SECRET` 仅通过本机环境变量或本地 env 文件提供，未写入仓库。
+- [ ] 准备一篇低风险测试文章，且不点击最终发表。
+- [ ] 记录时**不得**贴出 AppSecret、access token、cookie、二维码、登录态文件或带账号信息的后台原文截图；真实出口 IP 在证据里做掩码或只记字段是否出现。
+
+### Phase 1 人工步骤（可选，真实账号）
+
+1. 在未加白的出口上跑一次 `--json` 命令（非 TTY 即可）：
+
+   ```bash
+   moonpub --json delete-draft <测试草稿 media_id>
+   # 或 moonpub --json push "Articles/drafts/<测试文章>.md" --render
+   ```
+
+   - [ ] 进程退出码 `78`，stdout 为 `error/v1`：`error.code = "wechat_ip_whitelist_blocked"`、`error.exit_code = 78`、`error.errcode = 40164`、`error.channel = "appsecret"`、`error.configured_auth_method = "appsecret"`、`error.retryable = false`。
+   - [ ] `error.current_ip` 等于本次微信错误文本里的 IP（不是配置文件里的 `expected_egress_ip`，也不是上一次历史 IP）。
+   - [ ] `error.drift_detected` 为布尔值；若之前已有不同 IP 的本地状态则为 `true`，否则 `false`。
+   - [ ] `error.suggested_actions[].kind` 按固定顺序出现：`stabilize_egress`（仅漂移时）→ `add_to_whitelist` → `rerun_command` → `switch_channel`；每条 `description` 非空，带 `command` 的都是以 `moonpub` 加空格开头，且不只指向 `moonpub wechat-health`。
+   - [ ] `next_step` 是安全重建的原命令，或（无法重建时）`moonpub doctor`，不以 `moonpub wechat-health` 为唯一指向。
+   - [ ] 无交互提示、无自动重试：本次只发一次 `/cgi-bin/token`（可看本地 mock 或抓包日志，不记录 token 值）。
+   - [ ] stdout/stderr 不含 `WECHAT_SECRET`、`access_token`、cookie、带凭据 URL。
+
+2. 本地诊断与状态一致：
+
+   ```bash
+   moonpub doctor --json
+   moonpub wechat-health --json
+   ```
+
+   - [ ] `doctor` 的 `wechat_channels[]` 覆盖 8 个命令，`cookie_supported` 仅在 `push` / `ship` / `delete-draft` 为 `true`（与 `COOKIE_AUTH_COMMANDS` 一致）。
+   - [ ] 两者输出 `whitelist` 为同一份视图：`state_readable = true`、`whitelist_blocked = true`、`current_ip` 与本次错误一致、`last_errcode = 40164`、`last_command` 为刚才的命令。
+   - [ ] 默认 `doctor` 与默认 `wechat-health` 不联网、不开浏览器、不发 CDP（用断网或观察进程即可；`wechat-health` 输出 `session_source` 为 `file` / `none`，不会是 `browser`）。
+   - [ ] `moonpub wechat-health --headed` 仅在显式加 `--headed` 时才探测浏览器，输出 `session_source = "browser"`。
+   - [ ] 两者输出均不出现凭据、token、cookie。
+
+3. TTY 一次性确认（需在真实终端里手工执行，不能管道）：
+
+   ```bash
+   moonpub delete-draft <测试草稿 media_id>
+   ```
+
+   - [ ] 仅在登录态/取 token 阶段（无副作用）且 stdin/stdout 都是 TTY、未加 `--json` 时，提示一次：`已加入白名单后重试一次？[y/N]（m：仅记录“我已加白”，不重试）`。
+   - [ ] 输入 `n` / 回车 / EOF / 其它：不重试，退出码仍为 78。
+   - [ ] 输入 `m`：只写 `user_marked_added_at`，`whitelist_blocked` 仍为 `true`，不重试。
+   - [ ] 输入 `y`：同一操作最多重试一次；第二次仍 40164 不再提示。
+   - [ ] 已有副作用之后的 40164（例如草稿创建之后的步骤）不提示、不重试。
+
+4. 非法配置与 cookie 贴图前置拒绝：
+
+   ```bash
+   WECHAT_WHITELIST_POLICY=manual moonpub --json doctor
+   WECHAT_EXPECTED_EGRESS_IP=not-an-ip moonpub --json doctor
+   WECHAT_AUTH_METHOD=cookie moonpub --json wechat-image <图片> --title <标题>
+   ```
+
+   - [ ] 两条非法配置均为退出码 `78`、`error.code = "invalid_config"`、不带 40164 专属字段，`next_step` 以 `moonpub` 加空格开头。
+   - [ ] cookie 模式下 `wechat-image` 为退出码 `78`、`error.code = "cookie_auth_unsupported"`，在 `/cgi-bin/token` 之前失败（零 HTTP），不创建 `.moonpub/wechat-image/`，不回落 appsecret；消息里给出 `moonpub test-yulan --tupian --title <title>` 与 `moonpub publish-tupian --title <title>` 替代。
+   - [ ] 默认 appsecret 下 `wechat-image` 的请求序列与 `json_report` 字段集不变。
+
+5. 清空本地状态（只影响本地诊断，不影响远端账号）：
+
+   ```bash
+   rm .moonpub/wechat-whitelist-state.json
+   moonpub doctor --json
+   ```
+
+   - [ ] 删除后 `.moonpub/wechat-whitelist-receipts.jsonl`（若存在）仍保留。
+   - [ ] `doctor --json` 的 `whitelist` 回到 `state_readable = true`、`whitelist_blocked = false`、不再有 `current_ip`。
+   - [ ] 微信后台的白名单/账号配置未被 MoonPub 自动修改。
+
+### Phase 2（半自动辅助）人工验收占位
+
+**状态：尚未支持 / 未实施。** Phase 1 不新增 `wechat-whitelist` 命令；`[wechat].whitelist_policy = "browser_assist"` 仅作为合法配置值被校验，默认 `guide` 永不启动浏览器。本节的人工步骤与证据在 8.x–9.x 实施后补齐，当前不得写成已验证。
+
+### Phase 3（cookie 贴图建草稿）人工验收占位
+
+**状态：尚未支持 / 未实施。** 当前 cookie 模式下 `wechat-image` 明确报 `cookie_auth_unsupported`（退出码 78）并给出替代 `moonpub test-yulan --tupian --title <title>` / `moonpub publish-tupian --title <title>`；`COOKIE_AUTH_COMMANDS` 不含 `wechat-image`，`doctor` 通道矩阵如实标 `cookie_supported = false`。cookie 贴图的真实账号验收（零 `/cgi-bin/token`、零 appsecret 回落、预览/发布不支持时的替代）在 10.x 实施后补入本节，当前不得写成已验证。
+
+### 回归记录模板（白名单 / 通道诊断追加字段）
+
+```text
+日期：
+MoonPub 版本（Cargo.toml）：
+阶段：Phase 1（真实 40164）/ 非法配置 / cookie 贴图拒绝 / 其他
+执行状态：已执行 / 未执行（待用户环境验证）
+是否非 TTY --json：是 / 否
+退出码：
+40164 字段核对（errcode/current_ip/channel/configured_auth_method/retryable/drift_detected/suggested_actions 顺序）：通过 / 不通过 / 未执行
+next_step：
+是否提示 / 是否重试（次数）：
+doctor whitelist 与 wechat-health 一致：是 / 否 / 未执行
+是否自动修改微信后台配置：否
+删除状态文件后回滚到无观测：是 / 否 / 未执行
+脱敏证据路径（writing/operations/ 或产物路径）：
+问题记录：
+```
+
 ## 可接受的首版结论
 
 首版对外发布可以写：

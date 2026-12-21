@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 fn workspace(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("moonpub-error-v1-{name}-{}", std::process::id()));
     fs::create_dir_all(root.join("Articles/drafts")).expect("create temp workspace");
+    fs::create_dir_all(root.join("home")).expect("create temp home");
     root
 }
 
@@ -24,6 +25,36 @@ fn run(cwd: &PathBuf, args: &[&str]) -> Output {
         .output()
         .expect("run moonpub binary")
 }
+
+/// 隔离全部 WECHAT_* 环境变量并指定 `HOME`，避免本机配置影响错误码断言。
+fn run_clean(cwd: &PathBuf, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moonpub"));
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("WECHAT_APPID")
+        .env_remove("WECHAT_SECRET")
+        .env_remove("WECHAT_AUTH_METHOD")
+        .env_remove("WECHAT_WHITELIST_POLICY")
+        .env_remove("WECHAT_EXPECTED_EGRESS_IP")
+        .env_remove("WECHAT_PREVIEW_TO")
+        .env_remove("WECHAT_API_BASE")
+        .env("HOME", cwd.join("home"));
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().expect("run moonpub binary")
+}
+
+const WHITELIST_ONLY_FIELDS: [&str; 7] = [
+    "errcode",
+    "current_ip",
+    "channel",
+    "configured_auth_method",
+    "retryable",
+    "drift_detected",
+    "suggested_actions",
+];
 
 fn stdout_json(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("stdout must be one valid JSON object")
@@ -277,6 +308,233 @@ fn help_errors_exposes_the_full_error_code_registry() {
             entry["code"]
         );
     }
+    fs::remove_dir_all(cwd).ok();
+}
+
+/// `error/v1` 顶层字段与既有失败字段是一个兼容承诺：新增字段只能加在
+/// 40164 专属位置，非 40164 失败必须逐字保持旧形状。
+#[test]
+fn error_v1_envelope_shape_is_unchanged_and_non_40164_omits_whitelist_fields() {
+    let cwd = workspace("envelope-shape");
+    for args in [
+        vec!["--json", "badcmd"],
+        vec!["--json", "push", "Articles/drafts/nope.md"],
+        vec![
+            "--json",
+            "preflight",
+            "Articles/drafts/missing.md",
+            "--strict",
+        ],
+    ] {
+        let output = run(&cwd, &args);
+        assert!(!output.status.success(), "{args:?} must fail");
+        let value = stdout_json(&output);
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("top-level object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cause_chain",
+                "command",
+                "error",
+                "next_step",
+                "ok",
+                "schema_version"
+            ],
+            "{args:?}: top-level envelope shape changed"
+        );
+        assert_eq!(value["schema_version"], "error/v1");
+        let error = value["error"].as_object().expect("error object");
+        for required in ["code", "message", "exit_code", "first_check"] {
+            assert!(
+                error.contains_key(required),
+                "{args:?} must keep error.{required}"
+            );
+        }
+        for field in WHITELIST_ONLY_FIELDS {
+            assert!(
+                error.get(field).is_none(),
+                "{args:?} is not 40164 and must omit error.{field}"
+            );
+        }
+    }
+    fs::remove_dir_all(cwd).ok();
+}
+
+/// `help --json errors` 是与 `ErrorCode::ALL` 同源的门面：42 码齐全、两枚
+/// 新码带正确退出码与可执行 `next_step`，40164 的 `next_step` 不得只把人送回
+/// `wechat-health`，`lesson` 引用的标题必须真实存在。
+#[test]
+fn help_errors_registry_has_42_codes_and_the_new_whitelist_codes() {
+    let cwd = workspace("registry-42");
+    let page = run(&cwd, &["--json", "help", "errors"]);
+    assert!(page.status.success());
+    let value = stdout_json(&page);
+    let codes = value["error_codes"].as_array().expect("error_codes");
+    assert_eq!(
+        codes.len(),
+        42,
+        "help --json errors must expose the full 42-code registry"
+    );
+    assert_eq!(codes.len(), ErrorCode::ALL.len());
+
+    let find = |name: &str| {
+        codes
+            .iter()
+            .find(|entry| entry["code"] == name)
+            .unwrap_or_else(|| panic!("{name} missing from help errors"))
+    };
+    let blocked = find("wechat_ip_whitelist_blocked");
+    assert_eq!(blocked["exit_code"], 78);
+    assert_eq!(blocked["example_next_step"], "moonpub doctor");
+    assert_ne!(blocked["example_next_step"], "moonpub wechat-health");
+    assert_eq!(blocked["lesson"]["doc"], "docs/ENGINEERING_LESSONS_ZH.md");
+    let heading = blocked["lesson"]["heading"]
+        .as_str()
+        .expect("40164 lesson heading");
+    let lessons = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/ENGINEERING_LESSONS_ZH.md"),
+    )
+    .expect("read docs/ENGINEERING_LESSONS_ZH.md");
+    assert!(
+        lessons
+            .lines()
+            .any(|line| line.trim() == format!("### {heading}")),
+        "lesson heading must exist in docs/ENGINEERING_LESSONS_ZH.md: {heading:?}"
+    );
+
+    let invalid = find("invalid_config");
+    assert_eq!(invalid["exit_code"], 78);
+    assert!(
+        invalid["example_next_step"]
+            .as_str()
+            .is_some_and(|step| step.starts_with("moonpub "))
+    );
+
+    for entry in codes {
+        let code = entry["code"].as_str().expect("code");
+        let step = entry["example_next_step"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{code} missing example_next_step"));
+        assert!(
+            step.starts_with("moonpub "),
+            "{code} next_step is not executable: {step:?}"
+        );
+        assert!(
+            entry["summary"]
+                .as_str()
+                .is_some_and(|summary| !summary.is_empty()),
+            "{code} needs a summary"
+        );
+        assert!(
+            entry["first_check"]
+                .as_str()
+                .is_some_and(|check| !check.is_empty()),
+            "{code} needs a first_check"
+        );
+    }
+    fs::remove_dir_all(cwd).ok();
+}
+
+/// 配置非法与 cookie 贴图不支持都必须走 `78`（改配置/换通道），而不是混进
+/// 通用 `1`；两个错误都不得带 40164 专属字段，也不得回显 appsecret。
+#[test]
+fn invalid_config_and_cookie_auth_unsupported_exit_78_without_whitelist_fields() {
+    let cwd = workspace("invalid-config");
+    for (key, value) in [
+        ("WECHAT_EXPECTED_EGRESS_IP", "bogus"),
+        ("WECHAT_WHITELIST_POLICY", "manual"),
+    ] {
+        let output = run_clean(&cwd, &["--json", "doctor"], &[(key, value)]);
+        assert_eq!(
+            output.status.code(),
+            Some(78),
+            "{key}={value}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let payload = stdout_json(&output);
+        assert_eq!(payload["schema_version"], "error/v1");
+        assert_eq!(payload["error"]["code"], "invalid_config");
+        assert_eq!(payload["error"]["exit_code"], 78);
+        let message = payload["error"]["message"]
+            .as_str()
+            .expect("invalid_config message");
+        assert!(
+            message.contains("expected:"),
+            "message must name the expected values: {message}"
+        );
+        assert!(
+            payload["next_step"]
+                .as_str()
+                .is_some_and(|step| step.starts_with("moonpub ")),
+            "invalid_config next_step must be executable: {payload}"
+        );
+        for field in WHITELIST_ONLY_FIELDS {
+            assert!(
+                payload["error"].get(field).is_none(),
+                "invalid_config must omit error.{field}"
+            );
+        }
+    }
+
+    let image = cwd.join("photo.png");
+    fs::write(&image, b"fake-png-bytes").expect("write fake image");
+    let output = run_clean(
+        &cwd,
+        &[
+            "--json",
+            "wechat-image",
+            image.to_str().expect("image path"),
+            "--title",
+            "周末",
+        ],
+        &[
+            ("WECHAT_AUTH_METHOD", "cookie"),
+            ("WECHAT_APPID", "wx_appid"),
+            ("WECHAT_SECRET", "appsecret-value"),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload = stdout_json(&output);
+    assert_eq!(payload["command"], "wechat-image");
+    assert_eq!(payload["error"]["code"], "cookie_auth_unsupported");
+    assert_eq!(payload["error"]["exit_code"], 78);
+    let message = payload["error"]["message"]
+        .as_str()
+        .expect("cookie_auth_unsupported message");
+    assert!(message.contains("test-yulan --tupian"), "{message}");
+    assert!(message.contains("publish-tupian"), "{message}");
+    let next_step = payload["next_step"].as_str().expect("next_step");
+    assert!(next_step.starts_with("moonpub "), "{next_step}");
+    for field in WHITELIST_ONLY_FIELDS {
+        assert!(
+            payload["error"].get(field).is_none(),
+            "cookie_auth_unsupported must omit error.{field}"
+        );
+    }
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !combined.contains("appsecret-value"),
+        "cookie failure must not echo the appsecret: {combined}"
+    );
+    assert!(
+        !combined.contains("access_token"),
+        "cookie failure must not mint or print a token: {combined}"
+    );
     fs::remove_dir_all(cwd).ok();
 }
 

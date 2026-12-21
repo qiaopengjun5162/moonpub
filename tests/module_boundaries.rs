@@ -347,6 +347,7 @@ const LEAVES: &[&str] = &[
     "ai_brief",
     "receipt",
     "image_frame",
+    "wechat_whitelist",
 ];
 
 /// 命令层：只许被同类依赖。
