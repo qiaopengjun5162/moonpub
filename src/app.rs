@@ -23,6 +23,7 @@ use crate::draft::new_article;
 use crate::error::AppError;
 use crate::evidence::{EvidenceReport, evidence_status};
 use crate::export::export_article;
+use crate::feedback::run_feedback;
 use crate::init::init_config;
 use crate::intake::{intake_photos, vision_photo_paths};
 use crate::intake_video::intake_video;
@@ -819,6 +820,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Feedback(command) => run_feedback(&options.articles, command, options.json),
         Command::Wiki(command) => run_wiki_in_cwd(command),
         Command::Bili(command) => run_bili_command(&options.articles, command),
         Command::Youtube(command) => run_youtube_command(&options.articles, command),

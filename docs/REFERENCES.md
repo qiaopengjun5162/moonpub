@@ -325,6 +325,13 @@
 
 ## 十一、用户分享的参考链接
 
+### Medeo（medeo.app）
+
+- 产品：对话式 AI 视频 Agent → Creative OS，把「趋势发现 → 生成 → 发布 → 复盘」做成一条可回看的闭环；Recipe 模板库把爆款格式复用到下次创作。
+- 吸收点：moonpub 已有 `radar`（发现）、`publish-all`（分发）与 `feedback`（复盘），但 `xhs-analyze` 抓到的指标此前靠人肉抄进 `feedback add`。本轮补 `feedback sync-xhs` 把这一段自动化，并给 `feedback report` 补 `--window 7d|30d` 的首尾快照增长；对齐以台账 note id 为强键、标题兜底显式开启、默认预览。
+- 不移植：时间轴编辑、多模型视频生成、云端协作 —— moonpub 是本地优先的发布 CLI，不做视频生成。
+- 注意：`feedback` 模块来自 2026-12-20 主工作区未提交 WIP，2026-12-21 由 P2 分支接管并一起提交。
+
 ### B 站视频
 
 - 张汉东《Rust 与黑灯软件工厂》: <https://www.bilibili.com/video/BV1tSk6zJE2t>
@@ -351,4 +358,4 @@
 
 ---
 
-> 最后更新: 2026-12-16
+> 最后更新: 2026-12-21

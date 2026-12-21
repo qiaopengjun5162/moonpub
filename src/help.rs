@@ -743,6 +743,25 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "feedback",
+        group: Group::Publish,
+        usage: "feedback <add|list|report|brief|sync-xhs> [subcommand options]",
+        summary: "Record post-publish metrics, review them and brief the next publish",
+        notes: &[
+            "feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>] — append one metric snapshot for this article on that platform; at least one metric is required, and --url falls back to the unified publish ledger when omitted",
+            "feedback list [--platform <id>] [--slug <text>] [--limit N] — latest snapshot per (article, platform), newest first; --slug matches a substring case-insensitively",
+            "feedback report [--platform <id>] [--top N] [--window 7d|30d] — per-platform averages, top articles by views and by engagement rate, published ledger entries still missing feedback, and next-round suggestions; --window adds growth between the oldest and newest snapshot inside that window",
+            "feedback brief <article.md> [--platform <id>] — pre-publish check: ledger states for this article, its own feedback history, per-platform benchmarks and a checklist for title length, digest, cover and missing feedback",
+            "feedback sync-xhs <report.json> [--apply] [--match-title] — read an xhs-analyze --json report, match notes to articles, and show the snapshots that would be recorded; default is preview only, --apply appends them to feedback.jsonl, and --match-title additionally allows normalized-title fallback when the ledger note id does not match",
+            "Matching is ledger-first: the note id in the xhs publish URL is the strong key and never guessed; title fallback is opt-in and always listed for human review. Unmatched notes are reported and never written.",
+            "sync-xhs skips a (slug, platform) that already has a snapshot on the same UTC day; a later day appends a new snapshot so growth can be computed. It reads the report file only — no browser is opened and no platform is written.",
+            "Records are append-only JSONL at <articles>/.moonpub/feedback.jsonl (override with MOONPUB_FEEDBACK_PATH); only local files are read and written by the feedback command itself",
+            "Metrics are optional per record: missing values stay unknown and never count as zero in averages or engagement rate; interactions = likes + collects + comments, shares are reported separately",
+            "Subcommand switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
+            "--json emits feedback-add/v1, feedback-list/v1, feedback-report/v1, feedback-brief/v1 and feedback-sync-xhs/v1 payloads",
+        ],
+    },
+    CommandSpec {
         name: "export",
         group: Group::Publish,
         usage: "export <article.md> [--target zola]",
@@ -1360,12 +1379,12 @@ mod tests {
         // `package-all` (2026-12-16) to 96, `publish-tupian`
         // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
         // `xhs-skill-upload` (2026-12-17) to 99, and
-        // `twitter-publish` (2026-12-18) to 100 —
-        // twenty lines past a strict 80-row terminal. This guard catches
+        // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101 —
+        // twenty-one lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 100, "overview grew to {lines} lines");
+        assert!(lines <= 101, "overview grew to {lines} lines");
     }
 
     #[test]
@@ -1394,6 +1413,19 @@ mod tests {
             assert!(
                 page.contains(&format!("radar {sub}")),
                 "help radar omits `radar {sub}`"
+            );
+        }
+    }
+
+    /// Regression guard: the feedback page must list every subcommand so
+    /// `add` / `report` / `brief` / `sync-xhs` do not go invisible like radar once did.
+    #[test]
+    fn feedback_help_page_lists_every_subcommand() {
+        let page = for_command("feedback").expect("feedback is a command");
+        for sub in ["add", "list", "report", "brief", "sync-xhs"] {
+            assert!(
+                page.contains(&format!("feedback {sub}")),
+                "help feedback omits `{sub}`"
             );
         }
     }

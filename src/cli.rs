@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::feedback::{FeedbackCommand, parse_feedback_command};
 use crate::package_all::{PackageAllArgs, PackagePlatform};
 use crate::publish_ledger::Platform;
 use crate::radar::{RadarCommand, parse_radar_command};
@@ -842,6 +843,8 @@ pub enum Command {
         html: PathBuf,
     },
     Radar(RadarCommand),
+    /// 发布后反馈回收与复盘：录入各平台指标、复盘报告、发布前数据体检。
+    Feedback(FeedbackCommand),
     /// B 站对接：只读能力直接跑，投稿默认预演，`--execute` 才真发。
     Bili(BiliCommand),
     /// 仓库 wiki：把 IDE 的 repowiki 导出导入 `docs/wiki/`，可提交、可重跑。
@@ -911,6 +914,7 @@ impl Command {
                 | Self::DouyinPublish { .. }
                 | Self::KuaishouPublish { .. }
                 | Self::PublishStatus { .. }
+                | Self::Feedback(..)
                 | Self::PublishAll(..)
                 | Self::PackageAll(..)
                 | Self::PhotoArticle { .. }
@@ -1593,6 +1597,7 @@ fn parse_command(
         "xhs-keywords" => parse_xhs_keywords(rest)?,
         "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
+        "feedback" => Command::Feedback(parse_feedback_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
@@ -2977,6 +2982,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "publish-status",
     "publish-all",
     "package-all",
+    "feedback",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
     "xhs-analyze",
@@ -3963,6 +3969,80 @@ mod tests {
             "Err(MissingValue(\"radar <add|list|import|analyze|suggest|scrape|velocity>\"))",
         ),
         ("radar bogus", "Err(UnknownCommand(\"radar bogus\"))"),
+        (
+            "feedback",
+            "Err(MissingValue(\"feedback <add|list|report|brief|sync-xhs>\"))",
+        ),
+        ("feedback bogus", "Err(UnknownCommand(\"feedback bogus\"))"),
+        (
+            "feedback add",
+            "Err(MissingValue(\"feedback add <article.md> --platform <id> --views/--likes/--comments ...\"))",
+        ),
+        (
+            "feedback add a.md --platform xhs --views 1200 --likes 30",
+            "Ok(Feedback(Add(FeedbackDraft { article: \"a.md\", platform: Xhs, url: None, views: Some(1200), likes: Some(30), comments: None, collects: None, shares: None, note: \"\" })))",
+        ),
+        (
+            "feedback add a.md --platform xhs",
+            "Err(MissingValue(\"at least one of --views / --likes / --comments / --collects / --shares\"))",
+        ),
+        (
+            "feedback add a.md --platform myspace --views 1",
+            "Err(UnknownOption(\"--platform myspace\"))",
+        ),
+        (
+            "feedback add a.md --platform xhs --views abc",
+            "Err(InvalidNumber { flag: \"--views\", value: \"abc\" })",
+        ),
+        (
+            "feedback list",
+            "Ok(Feedback(List { platform: None, slug: None, limit: 20 }))",
+        ),
+        (
+            "feedback list --platform bili --slug demo --limit 5",
+            "Ok(Feedback(List { platform: Some(Bili), slug: Some(\"demo\"), limit: 5 }))",
+        ),
+        (
+            "feedback list --limit 0",
+            "Err(MissingValue(\"--limit 至少为 1\"))",
+        ),
+        ("feedback list --typo", "Err(UnknownOption(\"--typo\"))"),
+        (
+            "feedback list --platform xhs --platform bili",
+            "Err(UnknownOption(\"--platform (repeated)\"))",
+        ),
+        (
+            "feedback list --platform --slug a",
+            "Err(MissingValue(\"--platform\"))",
+        ),
+        (
+            "feedback report --platform wechat --top 3",
+            "Ok(Feedback(Report { platform: Some(Wechat), top: 3, window: None }))",
+        ),
+        (
+            "feedback report --platform wechat --top 3 --window 7d",
+            "Ok(Feedback(Report { platform: Some(Wechat), top: 3, window: Some(Days7) }))",
+        ),
+        (
+            "feedback report stray.md",
+            "Err(UnknownCommand(\"stray.md\"))",
+        ),
+        (
+            "feedback brief a.md --platform xhs",
+            "Ok(Feedback(Brief { article: \"a.md\", platform: Some(Xhs) }))",
+        ),
+        (
+            "feedback sync-xhs report.json",
+            "Ok(Feedback(SyncXhs { report: \"report.json\", apply: false, match_title: false }))",
+        ),
+        (
+            "feedback sync-xhs report.json --apply --match-title",
+            "Ok(Feedback(SyncXhs { report: \"report.json\", apply: true, match_title: true }))",
+        ),
+        (
+            "feedback sync-xhs",
+            "Err(MissingValue(\"feedback sync-xhs <report.json>\"))",
+        ),
         ("wiki", "Err(MissingValue(\"wiki <import>\"))"),
         ("wiki bogus", "Err(UnknownCommand(\"wiki bogus\"))"),
         (
