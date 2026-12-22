@@ -2,8 +2,10 @@
 //! 输出，防「判定被换成恒绿」或「仓库规格文档悄悄退化了却没人红」。
 //!
 //! 覆盖：仓库跟踪的 `docs/superpowers/specs/*.md` 全部满足最低结构（默认档与门禁实际
-//! 运行的 `--strict` 两者都验）；`--selftest` 全过；合成目录里缺验收节的规格必须退出 1
-//! 并点名 `acceptance`；目录不存在或为空目录必须退出 2（输入错，而不是门禁红）。
+//! 运行的 `--strict` 两者都验，且显式传 `--root` 指向仓库根做路径核验）；`--selftest` 全过；
+//! 合成目录里缺验收节的规格必须退出 1 并点名 `acceptance`；目录不存在或为空目录必须退出
+//! 2（输入错，而不是门禁红）；引用不存在的仓库路径默认档只提示、`--strict` 计入失败、
+//! `--root` 下探针存在时放行；`--advice` 打印质量提示但永不改退出码（`--strict` 也不阻断）。
 
 use std::fs;
 use std::path::PathBuf;
@@ -45,7 +47,8 @@ fn fixture(name: &str) -> PathBuf {
 #[test]
 fn tracked_specs_satisfy_minimum_structure() {
     let dir = repo_specs_dir();
-    let out = run(&["--dir", &dir.display().to_string()]);
+    let root = env!("CARGO_MANIFEST_DIR");
+    let out = run(&["--dir", &dir.display().to_string(), "--root", root]);
     let body = text(&out);
     assert_eq!(code(&out), 0, "仓库规格文档不满足最低结构：{body}");
     assert!(body.contains("[spec-lint] OK"), "缺少成功行：{body}");
@@ -61,7 +64,13 @@ fn tracked_specs_satisfy_minimum_structure() {
         "存在缺必需节的规格：{body}"
     );
 
-    let strict = run(&["--dir", &dir.display().to_string(), "--strict"]);
+    let strict = run(&[
+        "--dir",
+        &dir.display().to_string(),
+        "--root",
+        root,
+        "--strict",
+    ]);
     let strict_body = text(&strict);
     assert_eq!(
         code(&strict),
@@ -156,4 +165,112 @@ fn missing_or_empty_dir_is_input_error_not_gate_red() {
         "未知参数必须是退出 2：{}",
         text(&unknown)
     );
+
+    let missing_root = run(&["--root"]);
+    assert_eq!(
+        code(&missing_root),
+        2,
+        "--root 缺参数必须是退出 2：{}",
+        text(&missing_root)
+    );
+}
+
+#[test]
+fn broken_repo_path_warns_by_default_and_strict_blocks_it() {
+    let dir = fixture("broken-path-specs");
+    let root = fixture("broken-path-root");
+    fs::write(
+        dir.join("spec.md"),
+        "# 示例\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- In Scope：改 `src/ghost.rs`\n- Out of Scope：不改发布链路\n\n## Acceptance Criteria\n\n1. 全量门禁通过。\n",
+    )
+    .expect("write spec");
+    let root_arg = root.display().to_string();
+    let lenient = run(&["--dir", &dir.display().to_string(), "--root", &root_arg]);
+    let lenient_body = text(&lenient);
+    assert_eq!(
+        code(&lenient),
+        0,
+        "引用不存在的仓库路径默认档只提示：{lenient_body}"
+    );
+    assert!(
+        lenient_body.contains("仓库路径不存在") && lenient_body.contains("src/ghost.rs"),
+        "没点名不存在的仓库路径：{lenient_body}"
+    );
+
+    let strict = run(&[
+        "--dir",
+        &dir.display().to_string(),
+        "--root",
+        &root_arg,
+        "--strict",
+    ]);
+    assert_eq!(
+        code(&strict),
+        1,
+        "--strict 下引用不存在的仓库路径必须红：{}",
+        text(&strict)
+    );
+
+    let probe = root.join("src/ghost.rs");
+    fs::create_dir_all(probe.parent().expect("probe parent")).expect("create probe dir");
+    fs::write(&probe, "// probe\n").expect("write probe");
+    let resolved = run(&[
+        "--dir",
+        &dir.display().to_string(),
+        "--root",
+        &root_arg,
+        "--strict",
+    ]);
+    assert_eq!(
+        code(&resolved),
+        0,
+        "路径在 --root 下存在时 --strict 必须放行：{}",
+        text(&resolved)
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn advice_is_printed_only_with_flag_and_never_blocks() {
+    let dir = fixture("advice-specs");
+    let root = fixture("advice-root");
+    let probe = root.join("src/demo.rs");
+    fs::create_dir_all(probe.parent().expect("probe parent")).expect("create probe dir");
+    fs::write(&probe, "// probe\n").expect("write probe");
+    fs::write(
+        dir.join("spec.md"),
+        "# 质量提示样本\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\n## Acceptance Criteria\n\n1. 界面尽量清晰友好。\n2. `src/demo.rs` 有单测覆盖。\n3. 用户觉得好用。\n",
+    )
+    .expect("write spec");
+    let root_arg = root.display().to_string();
+    let dir_arg = dir.display().to_string();
+
+    let quiet = run(&["--dir", &dir_arg, "--root", &root_arg, "--strict"]);
+    let quiet_body = text(&quiet);
+    assert_eq!(code(&quiet), 0, "质量提示不该阻断 --strict：{quiet_body}");
+    assert!(
+        !quiet_body.contains("质量提示"),
+        "未加 --advice 不该打印质量提示：{quiet_body}"
+    );
+
+    let advised = run(&[
+        "--dir", &dir_arg, "--root", &root_arg, "--strict", "--advice",
+    ]);
+    let advised_body = text(&advised);
+    assert_eq!(
+        code(&advised),
+        0,
+        "--advice 只提示、不改退出码：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("质量提示") && advised_body.contains("模糊词"),
+        "--advice 没打印模糊词提示：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("验收条目缺可核对线索"),
+        "--advice 没打印不可核对条目：{advised_body}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
 }
