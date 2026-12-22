@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.71](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.70...v0.4.71) (2026-12-22)
+
+
+### Features
+
+* **tutorial:** 吸收《图文教程制作指南》——tutorial_lint 检查 + 教程骨架 + AI 提示 ([#574](https://github.com/qiaopengjun5162/moonpub/issues/574)) ([07eb85a](https://github.com/qiaopengjun5162/moonpub/commit/07eb85a51ce8120ef219f79b710402101b50f7fd))
+
 ## [0.4.70](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.69...v0.4.70) (2026-12-22)
 
 
