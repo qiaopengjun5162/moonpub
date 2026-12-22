@@ -1,6 +1,6 @@
 //! MCP tool 清单对外契约守卫。
 //!
-//! `mcp/README.md` 把 22 个 tool 的名字、数量和「对外契约」写死在文档里——
+//! `mcp/README.md` 把 30 个 tool 的名字、数量和「对外契约」写死在文档里——
 //! MCP client 侧的 agent 靠这些名字拼调用，少一个、改一个或数量漂移，调用
 //! 直接失败。真源是 `src/bin/moonpub-mcp.rs` 的 `const TOOLS`，但 README
 //! 那份清单此前没有任何守卫：改了源码忘了同步文档，文档全绿地骗人。
@@ -11,7 +11,7 @@
 //!
 //! 边界：本文件守「名字集合 + 数量」的文档对齐，并在进程边界验证 `guard` tool 的
 //! `isError` 契约（放行 `false`，阻断 / 复核 / 缺参走错误）；tool 的 argv 构造、schema
-//! 与其余子进程行为由 `moonpub-mcp` bin 内的 26 个单测覆盖，不重复。
+//! 与其余子进程行为由 `moonpub-mcp` bin 内的 28 个单测覆盖，不重复。
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -200,7 +200,7 @@ fn guard_tool_marks_non_allow_decisions_as_mcp_errors() {
     let tools = responses[0]["result"]["tools"]
         .as_array()
         .expect("tools 数组");
-    assert_eq!(tools.len(), 22, "tools/list 应与注册表一致");
+    assert_eq!(tools.len(), 30, "tools/list 应与注册表一致");
     assert!(
         tools.iter().any(|tool| tool["name"] == "guard"),
         "guard 必须出现在 tools/list"

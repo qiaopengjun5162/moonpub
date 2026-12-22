@@ -10,8 +10,8 @@ use crate::app_publish_commands::{
     run_wechat_draft_command,
 };
 use crate::app_support::{
-    load_config, run_feishu_intake_source, run_wechat_health, wechat_channel_resolutions,
-    whitelist_view_from_config,
+    load_config, run_feishu_intake_source, run_mcp_config_command, run_wechat_health,
+    wechat_channel_resolutions, whitelist_view_from_config,
 };
 use crate::app_syndicate::{
     run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
@@ -1094,6 +1094,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             } else {
                 Ok(crate::plugin::capabilities_text())
             }
+        }
+        Command::McpConfig { client, bin } => {
+            run_mcp_config_command(&options.articles, *client, bin.as_deref(), options.json)
         }
         Command::Version => Ok(format!("moonpub {}", env!("CARGO_PKG_VERSION"))),
         Command::Help { topic } => match topic {

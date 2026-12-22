@@ -4,6 +4,7 @@ use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::feedback::{FeedbackCommand, parse_feedback_command};
+use crate::mcp_config::McpClient;
 use crate::package_all::{PackageAllArgs, PackagePlatform};
 use crate::publish_ledger::Platform;
 use crate::radar::{RadarCommand, parse_radar_command};
@@ -864,6 +865,11 @@ pub enum Command {
         article: Option<PathBuf>,
     },
     Capabilities,
+    /// 打印本机 MCP 客户端配置与给 AI 助手的接入提示词（只读、离线）。
+    McpConfig {
+        client: McpClient,
+        bin: Option<PathBuf>,
+    },
     Version,
     /// `moonpub help` lists commands; `moonpub help <command>` explains one;
     /// `moonpub help errors` lists the `error/v1` codes.
@@ -877,6 +883,7 @@ impl Command {
         matches!(
             self,
             Self::Capabilities
+                | Self::McpConfig { .. }
                 | Self::Help { .. }
                 | Self::Doctor
                 | Self::Workspace
@@ -1593,6 +1600,7 @@ fn parse_command(
         "twitter-publish" => parse_twitter_publish(&rest[1..])?,
         "intake" => parse_intake(rest)?,
         "capabilities" => bare(rest, Command::Capabilities)?,
+        "mcp-config" => parse_mcp_config(rest)?,
         "version" => bare(rest, Command::Version)?,
         "help" => {
             reject_extra_args(rest, 2)?;
@@ -1603,6 +1611,25 @@ fn parse_command(
         value => return Err(AppError::UnknownCommand(value.to_owned())),
     };
     Ok(command)
+}
+
+/// `mcp-config`：打印 MCP 客户端配置与提示词。
+///
+/// 只读、离线，没有位置参数；`--client` 缺省为 `generic`，拼错的值直接报错而不是
+/// 静默回落到 generic——照错配置接进客户端会得到「服务起不来」，比报错更难查。
+fn parse_mcp_config(rest: &[String]) -> Result<Command, AppError> {
+    let mut client = McpClient::Generic;
+    let mut bin: Option<PathBuf> = None;
+    Tokens::args(&rest[1..])
+        .val("--client", "--client", |value| {
+            client = McpClient::parse(&value)
+                .ok_or_else(|| AppError::UnknownOption(format!("--client {value}")))?;
+            Ok(())
+        })
+        .with_once("--client")
+        .path_once("--bin", &mut bin)
+        .run()?;
+    Ok(Command::McpConfig { client, bin })
 }
 
 /// `cover`：生成封面。先由 `path_and_flags_with_values` 挑出位置里的 `<article.md>`
@@ -3011,6 +3038,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "cover-gallery",
     "cover-safe-zone",
     "wechat-image",
+    // Prints MCP client config and the setup prompt; structured `mcp-config/v1`.
+    "mcp-config",
 ];
 
 fn supports_subcommand_json(command: &str) -> bool {
@@ -4083,6 +4112,24 @@ mod tests {
         ),
         ("capabilities", "Ok(Capabilities)"),
         ("capabilities x", "Err(UnknownCommand(\"x\"))"),
+        ("mcp-config", "Ok(McpConfig { client: Generic, bin: None })"),
+        (
+            "mcp-config --client claude",
+            "Ok(McpConfig { client: Claude, bin: None })",
+        ),
+        (
+            "mcp-config --client cursor --bin /tmp/moonpub-mcp",
+            "Ok(McpConfig { client: Cursor, bin: Some(\"/tmp/moonpub-mcp\") })",
+        ),
+        (
+            "mcp-config --client vscode",
+            "Err(UnknownOption(\"--client vscode\"))",
+        ),
+        (
+            "mcp-config --client claude --client cursor",
+            "Err(UnknownOption(\"--client (repeated)\"))",
+        ),
+        ("mcp-config x", "Err(UnknownCommand(\"x\"))"),
         ("version", "Ok(Version)"),
         ("version x", "Err(UnknownCommand(\"x\"))"),
         ("help", "Ok(Help { topic: None })"),

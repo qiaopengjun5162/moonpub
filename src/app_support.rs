@@ -67,6 +67,22 @@ pub(crate) fn run_wechat_health(
     })
 }
 
+/// `mcp-config` 入口：只做本地路径解析与格式化，不读配置、不联网、不碰凭据。
+pub(crate) fn run_mcp_config_command(
+    articles: &Path,
+    client: crate::mcp_config::McpClient,
+    bin: Option<&Path>,
+    json: bool,
+) -> Result<String, AppError> {
+    let self_exe = std::env::current_exe().ok();
+    let setup = crate::mcp_config::build(articles, client, bin, self_exe.as_deref());
+    Ok(if json {
+        setup.to_json()
+    } else {
+        setup.to_text()
+    })
+}
+
 pub(crate) fn run_feishu_intake_source(
     articles_dir: &Path,
     source: &FeishuIntakeSource,

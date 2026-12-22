@@ -1298,6 +1298,8 @@ wiki import behavior notes:
 
 ```
 moonpub capabilities                  List built-in targets with risk and capability metadata
+moonpub mcp-config [--client claude|cursor|generic] [--bin <path>]
+                                      Print local MCP client config and the AI assistant setup prompt (read-only, offline)
 moonpub workflow-registry             List workflow contracts for plugins, apps and agents
 moonpub wechat-checklist              Read-only checklist for positioning, title and read-through
 moonpub evidence-status [--strict]    Check required release evidence files
@@ -1306,7 +1308,12 @@ moonpub release-check [--strict]      Aggregate release gate status from docs an
 
 `evidence-status` only checks that files exist; it does not open or inspect them.
 `--strict` exits non-zero when anything is missing. `release-check --strict`
-exits non-zero when any recorded gate is incomplete.
+exits non-zero when any recorded gate is incomplete. `mcp-config` is read-only and
+offline: it prints the `mcpServers` JSON for the local stdio `moonpub-mcp` server,
+the target client's config file hint and a prompt to paste into an AI assistant.
+There is no cloud endpoint, API key or OAuth, and it neither reads nor prints credentials.
+`--client` only changes the path hint (all three share the same JSON shape); `--bin`
+overrides the `moonpub-mcp` path.
 
 ## JSON output contracts
 
@@ -1345,6 +1352,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub evidence-status --json` → `command`, `schema_version: "evidence-status/v1"`, `base_dir`, `passed`, `required_count`, `present_count`, `missing_count`, `missing_paths[]`, `sections[]`, `next_step`, `next_command`
 - `moonpub release-check --json` → `command`, `schema_version: "release-check/v1"`, `release_version`, `repo_root`, `passed`, `checks[]`, `next_step`, `next_command`. Its `next_command` is a **human checklist hint** (it may be prose such as `review README.md ...`, or a shell snippet such as `git status --short`), not necessarily a `moonpub` command; do not execute it blindly. On `--strict` failure the `error/v1` object still carries an executable `next_step`
 - `moonpub wechat-checklist --json` → `command`, `schema_version: "wechat-checklist/v1"`, `source`, `boundary`, `sections[]`, `next_command`, `next_step`
+- `moonpub mcp-config --json` → `schema_version: "mcp-config/v1"`, `client`, `client_label`, `server_name`, `config_path_hint`, `config` (`mcpServers.moonpub` with `command` and `env.MOONPUB_BIN` / `env.MOONPUB_ARTICLES`), `prompt`, `notes[]`
 - `moonpub layout-recipes --json` → `command`, `schema_version: "layout-recipes/v1"`, `guide`, `theme_groups[]`, `theme_spotlights[]`, `recipes[]`; each recipe includes `id`, `title`, `best_for`, `themes[]`, `blocks[]`
 - `moonpub --json layout-audit <html>` → `command`, `schema_version: "layout-audit/v1"`, `html_path`, `passed`, `errors[]`, `warnings[]`, `next_step`
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`, `session_source` (`file` / `browser` / `none`), `whitelist` (same view as `doctor --json`)
