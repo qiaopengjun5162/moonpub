@@ -843,7 +843,8 @@ Behavior notes:
 - `package-all <article.md> --out <dir>` builds the five offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`, `bili`) under `<dir>` from one article's `<slug>.cards`
   directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`
-  (`package-all/v1`), and prints a next-step `moonpub publish-all ...` preview command.
+  (`package-all/v1`), and prints a next-step `moonpub publish-all ... --material <out>`
+  preview command (each passing package is derived from the manifest).
   It never logs in, uploads or publishes (`publish_action` stays `none` / `manual`).
   Explicit flags win over the publish copy (`--title` > 推荐标题, `--douyin-title` >
   `--title`, `--tags` > 话题标签, `--copy-file` > 正文) and each source is recorded in
@@ -853,7 +854,8 @@ Behavior notes:
   douyin 30, bili 9); `--ai` is forwarded to douyin, kuaishou and bili. A platform
   error still writes the manifest, then exits with `BuildFailed`; a built package whose
   `overall_passed` is false keeps exit 0 and is listed in `not_passed_platforms`.
-  `next_step` includes every built and passing package (xhs / douyin / kuaishou / channels / bili);
+  `next_step` selects every built and passing package via `--platforms` and points
+  `--material` at `<out>` (xhs / douyin / kuaishou / channels / bili);
   kuaishou runs `kuaishou-publish` under `--execute` and stops before the manual publish
   click by default (add `--kuaishou-confirm-publish` to let publish-all click publish), then
   is closed with `moonpub mark-published <article.md> --platform kuaishou --url <url>`.

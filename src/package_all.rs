@@ -86,17 +86,6 @@ impl PackagePlatform {
         }
     }
 
-    /// `publish-all` 接对应离线包的 flag。
-    fn publish_all_flag(self) -> &'static str {
-        match self {
-            Self::Xhs => "--xhs-package",
-            Self::Douyin => "--douyin-package",
-            Self::Kuaishou => "--kuaishou-package",
-            Self::Channels => "--channels-package",
-            Self::Bili => "--bili-package",
-        }
-    }
-
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "xhs" | "xiaohongshu" | "小红书" => Some(Self::Xhs),
@@ -750,34 +739,26 @@ fn quote_arg(raw: &str) -> String {
     }
 }
 
-/// 只把 built 且通过的五个平台包交给 `publish-all` 预演：
+/// 只把 built 且通过的五个平台包交给 `publish-all` 预演，并直接用
+/// `--material <out>` 指向本次 manifest（各离线包由 `publish_material` 从清单推导，
+/// 不再手抄五个 `--<platform>-package`）：
 /// 快手在 `--execute` 时会经 `kuaishou-publish` 填表，默认停在发布前（加
 /// `--kuaishou-confirm-publish` 才在同一条命令里点发布）；B 站包在 `--execute`
 /// 时经 `bili images` 直发图文动态。
 fn next_step_command(shared: &SharedInputs, outcomes: &[PlatformOutcome]) -> Option<String> {
-    let mut ids: Vec<&'static str> = Vec::new();
-    let mut package_args: Vec<String> = Vec::new();
-    for outcome in outcomes {
-        let ready = outcome.status == "built" && outcome.overall_passed == Some(true);
-        if !ready {
-            continue;
-        }
-        let id = outcome.platform.publish_all_id();
-        let flag = outcome.platform.publish_all_flag();
-        ids.push(id);
-        package_args.push(format!(
-            "{flag} {}",
-            quote_arg(&outcome.out.display().to_string())
-        ));
-    }
+    let ids: Vec<&'static str> = outcomes
+        .iter()
+        .filter(|outcome| outcome.status == "built" && outcome.overall_passed == Some(true))
+        .map(|outcome| outcome.platform.publish_all_id())
+        .collect();
     if ids.is_empty() {
         return None;
     }
     let article = quote_arg(&shared.article.display().to_string());
+    let material = quote_arg(&shared.out_root.display().to_string());
     Some(format!(
-        "moonpub publish-all {article} --platforms {} {}",
-        ids.join(","),
-        package_args.join(" ")
+        "moonpub publish-all {article} --platforms {} --material {material}",
+        ids.join(",")
     ))
 }
 
@@ -879,7 +860,10 @@ fn render_text(
     lines.push(format!("清单：{}", manifest_path.display()));
     match next_step {
         Some(command) => {
-            lines.push("下一步（publish-all 预演，不加 --execute 不会发布）：".to_owned());
+            lines.push(
+                "下一步（publish-all 预演，不加 --execute 不会发布；--material 从清单推导离线包）："
+                    .to_owned(),
+            );
             lines.push(format!("  {command}"));
         }
         None => lines.push(
@@ -1144,7 +1128,7 @@ mod tests {
             "整体通过：true",
             "moonpub publish-all",
             "mark-published",
-            "--bili-package",
+            "--material",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
@@ -1192,6 +1176,8 @@ mod tests {
             next.contains("--platforms xhs,douyin,kuaishou,wechat-channels,bili"),
             "{next}"
         );
+        assert!(next.contains("--material "), "{next}");
+        assert!(next.contains(&out.display().to_string()), "{next}");
         for flag in [
             "--xhs-package",
             "--douyin-package",
@@ -1199,7 +1185,7 @@ mod tests {
             "--channels-package",
             "--bili-package",
         ] {
-            assert!(next.contains(flag), "missing {flag} in {next}");
+            assert!(!next.contains(flag), "unexpected {flag} in {next}");
         }
 
         assert_eq!(
@@ -1289,12 +1275,10 @@ mod tests {
         }
         let next = manifest["next_step"].as_str().unwrap();
         assert!(
-            next.contains("--platforms douyin,kuaishou,wechat-channels,bili"),
+            next.contains("--platforms douyin,kuaishou,wechat-channels,bili "),
             "{next}"
         );
-        assert!(next.contains("--kuaishou-package"), "{next}");
-        assert!(next.contains("--bili-package"), "{next}");
-        assert!(!next.contains("--xhs-package"), "{next}");
+        assert!(next.contains("--material "), "{next}");
 
         let out_two = root.join("pkg-allowed");
         args.out = out_two.clone();
@@ -1426,11 +1410,8 @@ mod tests {
         assert!(!out.join("kuaishou").exists());
         assert!(!out.join("bili").exists());
         let next = manifest["next_step"].as_str().unwrap();
-        assert!(next.contains("--platforms xhs,wechat-channels"), "{next}");
-        assert!(next.contains("--xhs-package"), "{next}");
-        assert!(next.contains("--channels-package"), "{next}");
-        assert!(!next.contains("--douyin-package"), "{next}");
-        assert!(!next.contains("--bili-package"), "{next}");
+        assert!(next.contains("--platforms xhs,wechat-channels "), "{next}");
+        assert!(next.contains("--material "), "{next}");
     }
 
     #[test]
@@ -1485,8 +1466,12 @@ mod tests {
             assert_eq!(manifest["platforms"][id]["status"], "built", "{id}");
         }
         let next = manifest["next_step"].as_str().unwrap();
-        assert!(next.contains("--xhs-package"), "{next}");
-        assert!(!next.contains("--douyin-package"), "{next}");
+        assert!(
+            next.contains("--platforms xhs,kuaishou,wechat-channels,bili "),
+            "{next}"
+        );
+        assert!(next.contains("--material "), "{next}");
+        assert!(!next.contains("douyin"), "{next}");
     }
 
     #[test]
@@ -1510,12 +1495,10 @@ mod tests {
         );
         let next = manifest["next_step"].as_str().unwrap();
         assert!(
-            next.contains("--platforms xhs,kuaishou,wechat-channels,bili"),
+            next.contains("--platforms xhs,kuaishou,wechat-channels,bili "),
             "{next}"
         );
-        assert!(next.contains("--kuaishou-package"), "{next}");
-        assert!(next.contains("--bili-package"), "{next}");
-        assert!(!next.contains("--douyin-package"), "{next}");
+        assert!(next.contains("--material "), "{next}");
     }
 
     #[test]
@@ -1652,8 +1635,8 @@ mod tests {
         run_package_all(&root, &args, false).unwrap();
         let manifest = read_json(&root.join("pkg dir/manifest.json"));
         let next = manifest["next_step"].as_str().unwrap();
-        assert!(next.contains("--xhs-package '"), "{next}");
-        assert!(next.contains("pkg dir/xhs'"), "{next}");
+        assert!(next.contains("--material '"), "{next}");
+        assert!(next.contains("pkg dir'"), "{next}");
     }
 
     #[test]
