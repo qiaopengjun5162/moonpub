@@ -2,6 +2,14 @@
 
 All notable changes to MoonPub.
 
+## [0.4.72](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.71...v0.4.72) (2026-12-22)
+
+
+### Features
+
+* **content:** 移植 xhs-longform、douyin-article 与 paper-red ([#580](https://github.com/qiaopengjun5162/moonpub/issues/580)) ([b0c7332](https://github.com/qiaopengjun5162/moonpub/commit/b0c7332118053741e7d9ac72559a74a9f502524a))
+* **spec:** spec-lint 路径存在性核验与不阻断质量提示 ([#577](https://github.com/qiaopengjun5162/moonpub/issues/577)) ([7349681](https://github.com/qiaopengjun5162/moonpub/commit/73496813150074abcad8d3396a0285124204a46b))
+
 ## [0.4.71](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.70...v0.4.71) (2026-12-22)
 
 
