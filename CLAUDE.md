@@ -1,6 +1,6 @@
 # MoonPub
 
-Rust CLI workbench for publishing Obsidian markdown to your own channels: WeChat Official Account drafts, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, Bilibili, YouTube, and Zola blog.
+Rust CLI workbench for publishing Obsidian markdown to your own channels: WeChat Official Account drafts, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, Bilibili, YouTube, X (Twitter), and Zola blog.
 
 ## Build & Run
 

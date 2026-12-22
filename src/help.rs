@@ -1041,7 +1041,7 @@ pub fn for_command_json(name: &str) -> Option<String> {
 }
 
 /// `moonpub --json help errors`: the same `error_codes[]` slice as the
-/// overview, without repeating all 70+ commands.
+/// overview, without repeating all 74+ commands.
 pub fn error_codes_json() -> String {
     let payload = ErrorCodesPage {
         schema_version: HELP_SCHEMA_VERSION,

@@ -23,6 +23,14 @@ This document is not a disclaimer. It writes down the real boundaries so that "t
 - Markdown rendering is constrained by the WeChat editor: WeChat strips some HTML tags and styles; `layout-audit` helps check but cannot cover all editor behaviors.
 - `preflight --links` is a heuristic, not an authoritative verdict: outbound reachability depends on the other side's rate limiting, its WAF and your own egress, so the same article can classify differently from run to run (the second run on this machine reported a live `https://example.com/` as `unreachable`). That is exactly why the check only ever **warns** — `--strict` never exits non-zero because of it. `x.com` / `twitter.com` / `t.co` and loopback hosts are skipped without being contacted (they answer scripted requests with challenge pages, so probing them manufactures fake dead links), at most 50 links are probed per article and the skipped count is reported — something never probed has no verdict.
 
+## X (Twitter)-side limits
+
+- Browser lane only: `twitter-publish` drives the x.com composer in a dedicated Chrome profile (`~/.config/moonpub/twitter-chrome-profile`); there is no official API lane and no offline package today.
+- Login and captcha are not bypassed: the browser runs headless by default and fails fast when the session is missing; use `--headed` to sign in or watch the run. MoonPub never solves captchas or 2FA for you.
+- Selectors track a 2026-12 DOM snapshot of x.com and have not been re-verified with a real `--execute` run: run `--probe` first (read-only, output under `MOONPUB_TWITTER_PROBE_DIR`, default `/tmp/moonpub-twitter-probe`), and expect breakage when x.com changes.
+- One tweet per run: up to 280 weighted characters (CJK 2, Latin 1, URL 23), and either up to 4 images or exactly 1 video — mixed media is rejected.
+- `published` is recorded only when a `CreateTweet` response returns a tweet id that read-back confirms; otherwise the ledger keeps `package_ready`. `publish-all` does not pick up twitter yet.
+
 ## Feedback-side limits
 
 - `feedback sync-xhs` does not open a browser and does not write to any platform. It reads an already-exported `xhs-analyze --json` file, so stale numbers stay stale — run `xhs-analyze` first when you want fresh metrics.

@@ -1,6 +1,6 @@
 # MoonPub MCP Server
 
-把 [moonpub](https://github.com/...)（公众号发布 CLI）的子命令暴露为 MCP tools，
+把 [moonpub](https://github.com/qiaopengjun5162/moonpub)（本地优先的多平台发布工作台 CLI）的子命令暴露为 MCP tools，
 让 Claude Desktop / Cursor / 任意 MCP client 能直接驱动发文章，而不必手写 bash。
 
 ## 设计
@@ -24,7 +24,7 @@ cargo build --release --bin moonpub-mcp --bin moonpub-guard
 也可以 `cargo install --path . --bin moonpub-mcp --bin moonpub-guard`。
 
 > release 资产只打包 `moonpub` 主二进制（`.github/workflows/release.yml` 里是
-> `tar czf … moonpub`），`moonpub-mcp`、`moonpub-guard` 和现有 4 个门禁 bin 一样需要本地构建。
+> `tar czf … moonpub`），`moonpub-mcp`、`moonpub-guard` 与其他辅助/门禁 bin 一样需要本地构建。
 
 ## 运行
 
