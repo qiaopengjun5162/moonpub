@@ -1,11 +1,11 @@
 # 规范驱动（Spec-Driven Development）参考笔记
 
-这份文档记录 MoonPub 对用户提供的五页《规范驱动（Spec-Driven Development）》幻灯片的吸收结论：前两页讲为什么需要规范驱动、五环节流程；第三页《软件开发范式：氛围编程 -> 规范驱动开发》讲 vibe coding 与规范驱动的分工、方法论从 TDD → BDD → SDD 的演进，以及「Spec = 人类与 AI 的协作契约」；第四页《传统开发、提示驱动与规范驱动的区别》按 6 个维度对比三种开发方式，差异在于「源头工作」是什么；第五页《Spec-Drive: 用可执行的规范，统一软件研发全过程》对比传统与 Spec-Driven 研发链路、交付效率 / 风险 / 协作三组差异。
+这份文档记录 MoonPub 对用户提供的六页《规范驱动（Spec-Driven Development）》幻灯片的吸收结论：前两页讲为什么需要规范驱动、五环节流程；第三页《软件开发范式：氛围编程 -> 规范驱动开发》讲 vibe coding 与规范驱动的分工、方法论从 TDD → BDD → SDD 的演进，以及「Spec = 人类与 AI 的协作契约」；第四页《传统开发、提示驱动与规范驱动的区别》按 6 个维度对比三种开发方式，差异在于「源头工作」是什么；第五页《Spec-Drive: 用可执行的规范，统一软件研发全过程》对比传统与 Spec-Driven 研发链路、交付效率 / 风险 / 协作三组差异；第六页《SDD 的三个实施层级》按 Spec-First / Spec-Anchored / Spec-as-Code 给出三个实施层级与竞品对照。
 它回答三件事：幻灯片主张什么、MoonPub 哪些已经具备、哪些是真差距且已移植。
 
-- 来源：用户 2026-12-22 提供的五页幻灯片照片（无公开链接；第一页幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
-- 调研日期：2026-12-22（第三、四、五页为同日追加）
-- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）与第五页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁；随后一轮把 `--strict` 接进 Justfile 的 `specs` recipe 与 CI（只动 Justfile / CI / tests / 文档，不改 `src/`，证据哈希不变）
+- 来源：用户 2026-12-22 提供的六页幻灯片照片（无公开链接；第一页幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
+- 调研日期：2026-12-22（第三、四、五、六页为同日追加）
+- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）、第五页与第六页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁；随后一轮把 `--strict` 接进 Justfile 的 `specs` recipe 与 CI（只动 Justfile / CI / tests / 文档，不改 `src/`，证据哈希不变）
 
 > 注意：这是 AI 软件工程方法论资料，不涉及具体平台 API。这里只吸收与 MoonPub 现有规格 / 门禁治理机制能对上号的部分，不把 MoonPub 改造成通用 AI 编程平台。
 
@@ -58,6 +58,14 @@
   - 控制交付风险：项目延期风险（不同角色对需求理解偏差；问题在开发后期集中爆发）对比从源头控制交付风险（编码前先明确规范；所有角色评审确认；从需求到实现精准映射、精准落地）。
   - 加强团队协作：存在沟通壁垒（产品、开发、测试等多角色沟通壁垒；重复沟通；需求扯皮）对比大幅减少沟通成本（所有角色以 Spec 为唯一参考依据，避免各说各话与理解偏差；沉淀技术资产，新手上手更快）。
 
+第六页《SDD 的三个实施层级》：
+
+- 三个层级（标题栏：Spec 级别分层 → 特性产出 → 特性产出&维护 → 目前竞品）：
+  - **规范优先（Spec-First，Level1）**：人工编写规范，AI 辅助生成代码；单次任务先写规格，用完即弃。
+  - **规范锚定（Spec-Anchored，Level2）**：规范与代码双向同步，修改代码需反向更新规范；规格是活文档，随需求迭代而更新。
+  - **规范即源码（Spec-as-Code / 图中 Level3 亦标 Spec-as-source）**：规范本身就是可执行的配置文件，直接驱动系统运行（最高级形态）；代码只是「编译产物」，人类只维护规格。
+- 演进细节：Level1 的 `spec.md` 产出 `code` 后单个任务规格被丢弃（图上画了垃圾桶），下一次变更另写一份 `new-spec-describing-a-change.md`，竞品列了 OpenSpec、Spec Kit（Claude Code / Cursor / Rovo Dev / 通义灵码 / Codex / Windsurf / Gemini / Copilot 等）；Level2 的 `spec.md` 与 `code` 是双向箭头，产出与维护都保留可编辑的规格，竞品列了 Kiro；Level3 只维护 `spec.md`，`code` 由规格驱动生成（图上人类不直接改 code），竞品列了 CodeAgent、Tessl。
+
 ## 对照结论
 
 | 幻灯片的做法 | MoonPub 现状（`803b8cc`） | 判断 |
@@ -78,7 +86,7 @@
 | 三种方式的差异在「源头工作」是什么（第四页） | MoonPub 的源头既有规格（`docs/superpowers/specs/*.md`，6 份）也有会话内直接提示改码；`writing/operations/` 记过程 | 部分具备：规格受 `spec-lint` 检查，但并未强制所有改动先写规格 |
 | 起点：结构化 Spec vs 一句提示（第四页） | `spec-lint` 检查 6 份跟踪规格的目标 / 范围 / 可验收条目；本地 `.codeartsdoer/specs/` 未跟踪 | 已具备（仅覆盖跟踪规格的最低结构） |
 | 变更控制：围绕规格做版本化管理（第四页） | 规格文档随 Git 版本化、改动走 PR；`gates.lock` 冻结门禁语义指纹 | 已具备 |
-| 可追踪性：强，需求到代码可映射（第四页） | `promises.tsv` / `evidence.tsv` 做承诺↔证据↔测试/门禁核对；规格里的路径追踪只是 `spec-lint` 的建议项（默认 warn） | **部分具备、诚实标注弱**：规格条目到代码的强映射没有实现 |
+| 可追踪性：强，需求到代码可映射（第四页） | `promises.tsv` / `evidence.tsv` 做承诺↔证据↔测试/门禁核对；规格里的路径追踪是 `spec-lint --strict` 的硬要求（只是字符串启发式） | **部分具备、诚实标注弱**：规格条目到代码的强映射没有实现 |
 | 质量保障：验收标准和测试前置（第四页） | 验收标准由 `evidence.json`、单测、契约测试、`tests/module_boundaries.rs` 承担；「先写测试再写实现」没有机械检查 | 验证层具备；「测试前置」是惯例而非门禁（同第三页边界） |
 | 适用场景：团队协作、正式交付、复杂项目；从「个人提效」到「组织级交付」（第四页） | MoonPub 是个人 / 小型开源项目，但用 `AGENTS.md` + PR + 门禁 + operations 支撑跨会话协作 | 部分吸收；不宣称已到「组织级交付」 |
 | 「用可执行的规范」统一研发全过程（第五页） | `spec-lint` 把规格当可执行的检查（必需节 / 验收条目）；规格本身仍是 Markdown，不是可执行 DSL 或代码生成输入 | **部分具备**：可执行的检查有了，「可执行的规范生成代码」没有 |
@@ -87,6 +95,11 @@
 | 所有角色以 Spec 为唯一参考依据，减少沟通成本（第五页） | 契约分散在 `AGENTS.md`、`docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`docs/superpowers/specs/*.md`、`promises.tsv` / `evidence.tsv`、`writing/operations/` | 部分具备：多真源，Spec 不是唯一参考依据 |
 | 交付周期从「周/月级」到「小时/天级」（第五页） | 个人 / 小型开源项目，没有交付周期度量 | 不宣称 |
 | 沉淀技术资产，新手上手更快（第五页） | `PROGRESS.md` + `writing/operations/` + `docs/ENGINEERING_LESSONS_ZH.md` + `docs/REFERENCES.md` + 本文档 | 已具备（流程性） |
+| 三个实施层级：Spec-First / Spec-Anchored / Spec-as-Code（第六页） | 规格文档层（`docs/superpowers/specs/*.md` 6 份）是先写规格再改代码，但完成后作为设计留档，没有「改代码反向更新规格」的机制；门禁 / 台账层（`promises.tsv` / `evidence.tsv` / `invariants.toml` / `gates.toml`）是登记 ↔ 测试/门禁的机器核对 | 规格文档层在 Level1 附近；台账层只有 Level2 的局部对账形状；Level3 未采用 |
+| Level1：单次任务先写规格，用完即弃（第六页） | `docs/superpowers/specs/*.md` 是设计阶段留档，不要求每次改码前先写规格、也不在任务后删除；`spec-lint --strict` 只守存量规格的最低结构 | **已在 Level1 附近**：有「先写规格」的设计文档与门禁，但不是全仓强制 |
+| Level2：规格是活文档，修改代码需反向更新规范（第六页） | `promises.tsv` / `evidence.tsv` 承诺↔证据三方核对、`invariants.toml` 守卫对齐、`gates.toml` + `gates.lock` 语义冻结、`clean.toml` 代码形态预算——改代码删/改名实现会使台账核对红 | **局部具备**（登记 ↔ 实现对账），但不是「`spec.md` 与代码双向同步」：没有检查会要求改码后更新 `docs/superpowers/specs/*.md` |
+| Level3：规范即源码，直接驱动系统运行、代码只是编译产物（第六页） | 产品是手写 Rust；没有从规范生成代码 / 单测的流水线。`gates.toml` / `invariants.toml` / `clean.toml` 是声明式校验配置，由 `check-gates` / `check-invariants` / `check-clean` 读取并驱动门禁判定 | 不采用；只承认「可执行配置驱动门禁」这一最小映射，不等于规范即源码 |
+| 竞品：OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl（第六页） | MoonPub 是本地优先的发布 CLI 工作台，不是通用 AI 编程 IDE / 规格平台 | 只登记参考，不引入依赖或集成 |
 
 ## 已移植（PR #555，落 `de90c04`）
 
@@ -140,6 +153,10 @@
 - `gates.toml` 的 `specs` 条目 `why` 与 `invariants.toml` id=89 的 `why` 同步说明门禁跑严格档，`gates.lock` 重新冻结；`promises.tsv` P11 与 `evidence.tsv` E28 / E29 / E30 同步；
 - 边界不变：`--strict` 只是把字符串启发式（是否写边界、是否提到仓库路径）从建议变硬要求，仍不判断规格内容对错，也不是需求到代码的强映射。
 
+### 7. 第六页只补层级口径，不新增门禁
+
+第六页把 SDD 分成 Spec-First / Spec-Anchored / Spec-as-Code 三个实施层级，逐层对上 MoonPub 后没有新缺口需要再写检查：规格文档层已有 `spec-lint --strict` 的最低结构门禁，但 `docs/superpowers/specs/*.md` 仍是设计留档（Level1 附近），没有「改代码反向更新规格」的活文档机制；台账层（`promises.tsv` / `evidence.tsv` / `invariants.toml` / `gates.toml`）有 Level2 的局部对账形状（登记 ↔ 测试/门禁三方核对），但不是规格文档与代码的双向同步；Level3 Spec-as-Code 不采用（代码不是规格的编译产物）。竞品（OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl）只登记参考。因此第六页只更新本笔记与 `docs/REFERENCES.md`，不改代码、不加门禁、不新增 `invariants.toml` 编号。
+
 ## 边界与未移植
 
 - **只查结构，不查质量**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析 Markdown AST（跳过 fenced code block 后按行匹配标题与列表）；把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
@@ -156,6 +173,10 @@
 - **不做「可执行规范 → 自动编码」流水线**：第五页的自动规划任务 / 自动生成代码 / 自动单测 / 自主修复是企业级 SDD 平台能力；MoonPub 只把规范做成可机器检查的最低结构，代码改动仍由人和 Agent 会话 + 门禁 + 人工确认兜着。
 - **不宣称「Spec 为唯一参考依据」与交付周期提速**：本仓契约分散在 `AGENTS.md`、`docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`docs/superpowers/specs/*.md`、`promises.tsv` / `evidence.tsv`、`writing/operations/`；也没有「周/月级 → 小时/天级」的度量，不做这类宣称。
 - **不做多角色规范评审**：第五页的「所有角色评审确认」对应到本仓只有 PR 评审 + 门禁 + 人工确认最后一下发表，不额外造评审角色流程。
+- **规格文档层停在 Level1 Spec-First，不是活文档**：`docs/superpowers/specs/*.md` 先写规格再改代码，但写完后作为设计留档，没有「修改代码必须反向更新规格」的机制；没有检查会因「代码变了而规格没跟着改」变红。
+- **台账层只有 Level2 的局部对账形状，不等于规格 ↔ 代码双向同步**：`promises.tsv` / `evidence.tsv`、`invariants.toml`、`gates.toml` / `gates.lock`、`clean.toml` 做的是「登记 ↔ 测试/门禁/源码符号」的机器核对；它们不是 `spec.md`，也不从代码变更自动反向更新规格文档。
+- **不采用 Level3 Spec-as-Code（规范即源码）**：MoonPub 是手写 Rust，没有「代码是规格的编译产物」的流水线；`gates.toml` / `invariants.toml` / `clean.toml` 只是可执行配置驱动门禁判定（`check-gates` / `check-invariants` / `check-clean`），不生成产品代码与测试。
+- **不引入竞品工具**：OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl 只作为第六页竞品对照登记，不新增外部依赖、不做集成（不把 MoonPub 改造成通用 AI 编程 / 规格平台）。
 
 ## 验证入口
 
