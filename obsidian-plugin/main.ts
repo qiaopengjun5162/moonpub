@@ -14,12 +14,18 @@ import {
   layoutThemeGroupLine,
   layoutThemeSpotlightLine,
   needsPreviewRecipientPrompt,
+  packageAllArgs,
+  packageAllFailureMessage,
+  packageAllNextStepLine,
+  packageAllOutDir,
+  packageAllPlatformLines,
   persistPreviewTo,
   previewRecipientEnv,
   replaceModal,
   type ActiveContextKind,
   type LayoutThemeGroup,
   type LayoutThemeSpotlight,
+  type PackageAllPayload,
   workspacePathLabel,
 } from "./workflow-ui";
 
@@ -567,6 +573,88 @@ class MoonPubPreflightModal extends Modal {
   }
 }
 
+class MoonPubPackageAllModal extends Modal {
+  constructor(
+    app: App,
+    private payload: PackageAllPayload,
+    private actions: {
+      copyNextCommand: () => void;
+    },
+  ) {
+    super(app);
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("moonpub-homepage");
+
+    contentEl.createEl("h2", { text: "五平台离线包" });
+
+    const summaryCard = contentEl.createDiv({ cls: "moonpub-card" });
+    summaryCard.createEl("div", { cls: "moonpub-card-title", text: "整体结论" });
+    summaryCard.createEl("p", {
+      cls: "moonpub-summary",
+      text: this.payload.overall_passed
+        ? "整体通过：选中的平台包都已生成并通过合规检查"
+        : "有平台未通过或构建失败，请看下面的原因",
+    });
+    summaryCard.createEl("p", {
+      cls: "moonpub-muted",
+      text: `文章：${this.payload.inputs.article}`,
+    });
+    summaryCard.createEl("p", {
+      cls: "moonpub-muted",
+      text: `卡片目录：${this.payload.inputs.cards}`,
+    });
+    if (this.payload.inputs.publish_copy) {
+      summaryCard.createEl("p", {
+        cls: "moonpub-muted",
+        text: `发布文案：${this.payload.inputs.publish_copy}`,
+      });
+    }
+
+    const platformsCard = contentEl.createDiv({ cls: "moonpub-card" });
+    platformsCard.createEl("div", { cls: "moonpub-card-title", text: "各平台离线包" });
+    const platformList = platformsCard.createEl("ul", { cls: "moonpub-muted" });
+    for (const line of packageAllPlatformLines(this.payload.platforms)) {
+      platformList.createEl("li", { text: line });
+    }
+
+    const nextCard = contentEl.createDiv({ cls: "moonpub-card" });
+    nextCard.createEl("div", { cls: "moonpub-card-title", text: "推荐下一步（publish-all 预演）" });
+    nextCard.createEl("p", {
+      cls: "moonpub-muted",
+      text: packageAllNextStepLine(this.payload.next_step),
+    });
+    nextCard.createEl("p", {
+      cls: "moonpub-muted",
+      text: "这条命令默认只预演：不加 --execute 不会登录、不上传、不发布。",
+    });
+
+    if (this.payload.next_step?.trim()) {
+      const actionCard = contentEl.createDiv({ cls: "moonpub-card" });
+      actionCard.createEl("div", { cls: "moonpub-card-title", text: "继续操作" });
+      const actionsRow = actionCard.createDiv({ cls: "moonpub-action-row" });
+      this.createActionButton(actionsRow, "复制下一步命令", this.actions.copyNextCommand);
+    }
+
+    contentEl.createEl("p", {
+      cls: "moonpub-muted",
+      text: "本命令只出离线包，不登录、不上传、不发布；各平台人工终审仍由你完成。",
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+
+  private createActionButton(container: HTMLElement, label: string, action: () => void) {
+    const button = container.createEl("button", { text: label });
+    button.addEventListener("click", action);
+  }
+}
+
 class MoonPubLayoutAuditModal extends Modal {
   constructor(
     app: App,
@@ -1039,6 +1127,12 @@ export default class MoonPubPlugin extends Plugin {
       id: "moonpub-cover",
       name: "为当前文章生成封面",
       callback: () => void this.runCover(),
+    });
+
+    this.addCommand({
+      id: "moonpub-package-all",
+      name: "生成五平台离线包（小红书/抖音/快手/视频号/B站）",
+      callback: () => void this.runPackageAll(),
     });
 
     this.addCommand({
@@ -1789,6 +1883,55 @@ export default class MoonPubPlugin extends Plugin {
       coverCommandForActiveFile(),
       "✅ 封面已生成（.cover.html / .cover.png），去文章目录查看",
     );
+  }
+
+  private async runPackageAll() {
+    if (!this.checkMoonpubInstalled()) {
+      this.openMoonpubMissingModal();
+      return;
+    }
+    const filePath = this.getActiveFilePath();
+    if (!filePath) return;
+
+    const outDir = packageAllOutDir(filePath);
+    const args = this.buildJsonArgs(packageAllArgs(filePath, outDir));
+    const notice = new Notice("📦 正在生成五平台离线包（只出包，不登录/不上传/不发布）...", 0);
+
+    execFile(this.moonpubPath, args, this.moonpubCommandOptions(300_000), (err, stdout, stderr) => {
+      notice.hide();
+      if (err) {
+        const msg = packageAllFailureMessage(stdout, stderr || err.message || "未知错误");
+        new Notice(`❌ ${msg.slice(0, 200)}`, 0);
+        console.error("moonpub package-all error:", msg);
+        return;
+      }
+
+      try {
+        const payload = JSON.parse(stdout) as PackageAllPayload;
+        if (payload.command !== "package-all" || payload.schema_version !== "package-all/v1") {
+          new Notice("⚠ 离线包已生成，但返回结果不是预期 package-all JSON", 10_000);
+          return;
+        }
+        new Notice(
+          payload.overall_passed
+            ? "📦 五平台离线包：整体通过"
+            : "📦 五平台离线包：有平台未通过或构建失败，请看结果页",
+          10_000,
+        );
+        new MoonPubPackageAllModal(this.app, payload, {
+          copyNextCommand: () =>
+            void this.copyTextToClipboard(
+              packageAllNextStepLine(payload.next_step),
+              "下一步预演命令",
+            ),
+        }).open();
+        console.log("moonpub package-all:", payload);
+      } catch (parseError) {
+        console.error("moonpub package-all parse error:", parseError);
+        new Notice("⚠ 离线包已生成，但返回结果不是预期 JSON；请看控制台日志", 10_000);
+        if (stdout.trim()) console.log("moonpub package-all raw:", stdout);
+      }
+    });
   }
 
   private async runCheck() {

@@ -206,6 +206,7 @@ Common commands:
 
 - `Check current article status`: runs `check` on the current Markdown
 - `Preview article`: runs `preview` on the current file
+- `Build five-platform offline packages (XHS/Douyin/Kuaishou/WeChat Channels/Bilibili)`: runs `package-all` on the current article (packages only, no publishing) and shows the next `publish-all --material <out>` preview command
 - `Import latest Feishu Minutes and draft preview`: stops at draft + local preview
 - `Publish to WeChat Official Account`: runs `ship` on the current file
 
