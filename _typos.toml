@@ -36,6 +36,10 @@ extend-ignore-re = [
   "\\bTHM\\b",
   "\\bSTRAT\\b",
   "\\bOT\\b",
+  # 2026-12-22：幻灯片好规格的「任务拆解」里写了压测工具名 `wrk`，pre-commit 的 typos
+  # 钩子把它改成了 `work`（记录两页实测的文档必须保留原 token 才能复算）。同 pn / serch /
+  # APPn 一类：工具名被字典当成拼错的散文，按先例整类放行这一个 token。
+  "\\bwrk\\b",
 ]
 
 [files]
