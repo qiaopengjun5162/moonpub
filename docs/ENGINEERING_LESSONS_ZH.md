@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-22 Windows 发布资产 `.sha256` 用 `Out-File` 写出大写 hex + CRLF：`shasum -a 256 -c` 把 `\r` 算进文件名
+
+**现象：** 核对已发布 release 资产时，Windows 的 `moonpub-windows-amd64.zip.sha256` 用 `shasum -a 256 -c` 自检直接失败，报错形如 `: No such file or directory64.zip`（见 `docs/RELEASE_CHECKLIST.md` 第 4 步 2026-12-17 对 v0.4.56 的实测记录）。Unix 的 `.tar.gz.sha256` 同一命令正常。
+
+**根因：** `release.yml` 的 `Package (Windows)` 用 `"$hash  moonpub-...zip" | Out-File -Encoding ASCII` 写校验和：`Get-FileHash` 的 `Hash` 默认大写，`Out-File` 在 Windows 上结尾换行是 CRLF。`shasum -c` 不剥行尾 `\r`，把它算进文件名的一部分，于是拿着 `moonpub-windows-amd64.zip\r` 去找文件。`release-smoke` 自己的解析器兼容大小写与空白所以一直绿，掩盖了用户在 Windows/跨平台自检时的失败。
+
+**修复：** `.github/workflows/release.yml` 的 `Package (Windows)` 改为 `(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()`，拼成 `"$hash  $file"` 加 LF 换行（单行 LF），用 `[System.IO.File]::WriteAllText` 写盘，写完回读断言等于预期且不含回车符（CR），否则 `throw`；形状与 Unix `sha256sum`（小写 hex + 两空格 + 文件名 + LF）完全一致。`docs/RELEASE_CHECKLIST.md` 第 4 步同步写明旧资产（≤ v0.4.66）与新资产的差异及手工比对旧资产的取字段方式。`tests/release_smoke_contract.rs` 新增 `windows_checksum_is_written_canonical_lowercase_lf`，剥掉注释行后断言 release.yml 不再含 `Out-File -Encoding ASCII`、且含 `ToLowerInvariant()` 与 `[System.IO.File]::WriteAllText`。
+
+**防复发：** ① 跨平台产出的校验和统一小写 hex + 两空格 + 文件名 + 单行 LF（`sha256sum` 形状），不要用 PowerShell `Out-File` 的默认编码/换行；写盘后立即回读断言形状，坏形状在打包步骤就红，不要等到用户自检。② 写「workflow 文本里不许出现某字符串」的契约测试要先剥 `#` 注释行，否则解释历史坑的注释本身会把测试打红（本轮第一版就撞上）。③ 对账器兼容宽松形状是好事，但不能拿「对账器绿」当「用户能 `shasum -c`」的证据。
+
+**证据：** `cargo nextest run --all-features --test release_smoke_contract` 9 passed（含新增那条）；`./scripts/check-actions.sh --selftest` 与 `./scripts/lint-docs.sh --changed`、`cargo fmt --all -- --check`、`git diff --check` 通过。**边界：** 修好的形状在下一次 tag 发版跑 `release.yml` 时才会产出真实 Windows 资产；本轮只以 workflow 文本契约 + 打包步骤内写后自检锁住形状，没有在真实 Windows runner 上重跑 `Package (Windows)`，也没有重新下载旧资产实测。
+
 ### 2026-12-21 单测把 `wxid_demo` 写进工作区 `.moonpub/preview_to`：每次手机预览都 `ret=64503 发送预览消息失败`
 
 **现象：** `moonpub push` / `moonpub test-yulan --appmsgid 100020714` 走 cookie 预览发送时，微信后台返回 `ret=64503` / `err_msg=发送预览消息失败`，终端只打一行 `⚠ 预览返回 ret=64503`，文章草稿建好了但手机微信永远收不到预览（此前多轮 push 日志里都是 `yulan` 软失败）。

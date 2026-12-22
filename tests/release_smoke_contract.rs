@@ -388,3 +388,35 @@ fn expected_asset_names_track_the_release_matrix() {
         "插件包名不是 `<前缀><tag>.zip`：{body}"
     );
 }
+
+/// Windows 的 `.sha256` 必须和 Unix `sha256sum` 同一形状。
+///
+/// 历史资产用 `Out-File -Encoding ASCII` 写出来是大写 hex + CRLF，`\r` 被算进文件名，
+/// 导致 `shasum -a 256 -c` 直接失败（2026-12-17 v0.4.56 实测）。这里用 workflow 文本
+/// 证据钉住修好的形状，防止以后改打包步骤时退回去。
+#[test]
+fn windows_checksum_is_written_canonical_lowercase_lf() {
+    let workflow = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml"),
+    )
+    .expect("read release.yml");
+    // 注释是 YAML 的 `#` 行、PowerShell 的 `#` 行；说明历史坑的注释本身会提到旧的
+    // `Out-File -Encoding ASCII`，不剥掉就会把「解释为什么要修」误判成「又退回去了」。
+    let code: String = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("Out-File -Encoding ASCII"),
+        "Windows .sha256 又回到 Out-File：会写大写 hex + CRLF，shasum -c 会把 \\r 算进文件名"
+    );
+    assert!(
+        code.contains("ToLowerInvariant()"),
+        "Windows .sha256 必须把 hex 转成小写，与 Unix sha256sum 口径一致"
+    );
+    assert!(
+        code.contains("[System.IO.File]::WriteAllText"),
+        "Windows .sha256 必须用 WriteAllText 写单行 LF，避免 Out-File 的 CRLF"
+    );
+}

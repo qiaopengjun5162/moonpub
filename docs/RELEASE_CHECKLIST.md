@@ -208,7 +208,7 @@ gh release view vX.Y.Z --json isDraft,assets \
 2. 逐个下载（**带认证头**，裸 `curl` API 会 401；每个单独一条命令，连着下容易被 SIGTERM）：
    `TOKEN=$(gh auth token); curl -sSL -H "Authorization: Bearer $TOKEN" -o <name>.zip "https://api.github.com/repos/<owner>/<repo>/actions/artifacts/<id>/zip"`
 3. `unzip -t` 逐个验完整（v0.4.23 有一次下到一半只有 1.1M，ID 对得上大小对不上），再 `unzip -q -o '*.zip' -d dist`，应得到 11 个文件。
-4. 用 `shasum -a 256` 对 `.sha256` 自检。**Windows 那个 `shasum -a 256 -c` 会直接失败**，不只是“大小写差异”：它是 `Out-File -Encoding ASCII` 写的，内容是**大写 hex + CRLF**，末尾那个 `\r` 会被算进文件名（2026-12-17 对 v0.4.56 实测，报错是 `: No such file or directory64.zip`）。手工比对时必须自己取字段（`awk '{print tolower($1)}'`），或者直接把整个目录交给 `./scripts/release-smoke.sh`——它认这两种形状。
+4. 用 `shasum -a 256` 对 `.sha256` 自检。旧资产（≤ v0.4.66）的 Windows `.sha256` 是 `Out-File -Encoding ASCII` 写的，内容是**大写 hex + CRLF**，末尾那个 `\r` 会被算进文件名（2026-12-17 对 v0.4.56 实测，报错是 `: No such file or directory64.zip`）。2026-12-22 起 `release.yml` 的 Windows 打包改为 `ToLowerInvariant()` + `WriteAllText`（小写 hex + 单行 LF，与 Unix `sha256sum` 同形），新资产可直接 `shasum -a 256 -c`；手工比对旧资产时必须自己取字段（`awk '{print tolower($1)}'`），或者直接把整个目录交给 `./scripts/release-smoke.sh`——它认这两种形状。
 5. 在仓库目录上传（用 `-R` 和绝对路径，否则 gh 报 not a git repository）：
    `gh release upload vX.Y.Z -R <owner>/<repo> dist/* --clobber`
 6. 再按下面第 6 步做发布后 smoke——手动补的资产同样要验 sha256、用发布二进制跑真实渲染。

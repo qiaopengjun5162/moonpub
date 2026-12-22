@@ -139,8 +139,18 @@ jobs:
         run: |
           cd target/${{ matrix.target }}/release
           Compress-Archive -Path moonpub.exe -DestinationPath moonpub-${{ matrix.suffix }}.zip
-          $hash = (Get-FileHash moonpub-${{ matrix.suffix }}.zip -Algorithm SHA256).Hash
-          "$hash  moonpub-${{ matrix.suffix }}.zip" | Out-File -Encoding ASCII moonpub-${{ matrix.suffix }}.zip.sha256
+          # 与 Unix `sha256sum` 同一形状：小写 hex + 两个空格 + 文件名 + 单行 LF。
+          # 旧的 `Out-File -Encoding ASCII` 会写大写 hex + CRLF，导致 Windows 资产用
+          # `shasum -a 256 -c` 自检时把 `\r` 算进文件名而失败。
+          $file = "moonpub-${{ matrix.suffix }}.zip"
+          $record = "moonpub-${{ matrix.suffix }}.zip.sha256"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  $file`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $record), $line)
+          $written = [System.IO.File]::ReadAllText((Join-Path (Get-Location) $record))
+          if ($written -ne $line -or $written.Contains("`r")) {
+            throw "checksum file $record is not canonical lowercase hex + LF"
+          }
 
       - name: Smoke test packaged Unix release archive
         if: runner.os != 'Windows'
