@@ -1,4 +1,4 @@
-//! 22 种封面模板与 editorial 的内容驱动配色。
+//! 23 种封面模板与 editorial 的内容驱动配色。
 
 use super::*;
 
@@ -1321,6 +1321,81 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
         kicker = kicker,
         title = title,
         mark = mark,
+        sub = sub,
+        author = author,
+    )
+}
+
+/// 纸本·朱砂：暖纸底、墨黑宋体大标题、朱砂强调，右下角朱砂小方块是数学的「证毕」
+/// 记号。强调色固定为朱砂，不随 seed 变；适合观点长文与数据反差类标题。
+pub(super) fn render_paper_red_cover(
+    title: &str,
+    author: &str,
+    kicker: &str,
+    subtitle: &str,
+    date: Option<&str>,
+) -> String {
+    let accent = "#b23a2b";
+    // 长标题在首个句读处断成两行：单行铺满 900px 会失去海报感，断行后缩略图更好认。
+    let title_html = match title.find(['，', '、']) {
+        Some(idx) if title.chars().count() > 10 => {
+            let (head, rest) = title.split_at(idx);
+            let mut chars = rest.chars();
+            let pause = chars.next().map(|ch| ch.to_string()).unwrap_or_default();
+            let tail = chars.as_str().trim();
+            format!("{head}{pause}<br>{tail}")
+        }
+        _ => title.to_owned(),
+    };
+    let sub = if subtitle.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="sub">{}</div>"#,
+            emphasize_percent(subtitle, accent)
+        )
+    };
+    let date = date
+        .map(|raw| raw.trim().replace('-', "."))
+        .filter(|formatted| !formatted.is_empty())
+        .unwrap_or_default();
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cover</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+body{{width:900px;height:500px;overflow:hidden;background:#f7f4ee;color:#1b1a17}}
+.cover{{position:relative;width:900px;height:500px;padding:52px 64px;background:#f7f4ee;color:#1b1a17;font-family:'Songti SC','Noto Serif SC','STSong',serif}}
+.top{{display:flex;justify-content:space-between;align-items:center;font-family:-apple-system,'PingFang SC','Hiragino Sans GB',sans-serif}}
+.kicker{{display:flex;align-items:center;gap:12px;font-size:12px;letter-spacing:4px;color:#4d4942}}
+.kicker i{{display:block;width:30px;height:2px;background:{accent}}}
+.meta{{font-size:12px;letter-spacing:2px;color:#8b8579}}
+h1{{margin-top:78px;font-size:62px;font-weight:900;line-height:1.16;letter-spacing:1px}}
+.sub{{margin-top:26px;font-size:19px;letter-spacing:1px;color:#4b4740}}
+.sub strong{{font-family:'Times New Roman',Georgia,serif;font-size:23px;font-weight:700;color:{accent}}}
+.rule{{position:absolute;left:64px;right:64px;bottom:78px;height:1px;background:#d9d2c4}}
+.author{{position:absolute;left:64px;bottom:46px;font-family:-apple-system,'PingFang SC',sans-serif;font-size:13px;letter-spacing:4px;color:#6d675d}}
+.qed{{position:absolute;right:64px;bottom:40px;width:26px;height:26px;background:{accent}}}
+</style>
+</head>
+<body><main class="cover" data-cover-style="paper-red">
+  <div class="top">
+    <div class="kicker"><i></i>{kicker}</div>
+    <div class="meta">{date}</div>
+  </div>
+  <h1>{title_html}</h1>
+  {sub}
+  <div class="rule"></div>
+  <div class="author">{author}</div>
+  <div class="qed"></div>
+</main></body>
+</html>"#,
+        accent = accent,
+        kicker = kicker,
+        date = date,
+        title_html = title_html,
         sub = sub,
         author = author,
     )

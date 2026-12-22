@@ -876,6 +876,31 @@ pub enum Command {
         headed: bool,
         temporary_profile: bool,
     },
+    /// 小红书写长文：把一篇 Markdown 文章导入创作中心的「写长文 → 从文件导入」
+    /// 编辑器，进入发布设置页填标题/描述/话题并点「发布」；默认预演，`--execute` 才真发。
+    XhsLongform {
+        article: PathBuf,
+        title: Option<String>,
+        desc: Option<String>,
+        tags: Option<String>,
+        execute: bool,
+        headed: bool,
+        temporary_profile: bool,
+    },
+    /// 抖音文章（长图文）：把一篇 Markdown 文章填进创作中心的文章编辑器；
+    /// 默认预演，`--execute` 只填表停在发布前，`--confirm-publish` 才点「发布」。
+    DouyinArticle {
+        article: PathBuf,
+        title: Option<String>,
+        summary: Option<String>,
+        tags: Option<String>,
+        cover: Option<PathBuf>,
+        head_image: Option<PathBuf>,
+        music: Option<String>,
+        execute: bool,
+        confirm_publish: bool,
+        headed: bool,
+    },
     WorkflowRegistry,
     EvidenceStatus {
         strict: bool,
@@ -959,6 +984,8 @@ impl Command {
                 | Self::XhsAnalyze { .. }
                 | Self::XhsKeywords { .. }
                 | Self::XhsSkillUpload { .. }
+                | Self::XhsLongform { .. }
+                | Self::DouyinArticle { .. }
                 | Self::XhsPackage { .. }
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
@@ -1630,6 +1657,8 @@ fn parse_command(
         "kuaishou-publish" => parse_kuaishou_publish(rest)?,
         "douyin-package" => parse_douyin_package(rest)?,
         "douyin-publish" => parse_douyin_publish(rest)?,
+        "douyin-article" => parse_douyin_article(rest)?,
+        "xhs-longform" => parse_xhs_longform(rest)?,
         "xhs-analyze" => parse_xhs_analyze(rest)?,
         "xhs-keywords" => parse_xhs_keywords(rest)?,
         "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
@@ -2193,6 +2222,98 @@ fn parse_xhs_skill_upload(rest: &[String]) -> Result<Command, AppError> {
         execute,
         headed,
         temporary_profile,
+    })
+}
+
+/// `xhs-longform`：把一篇 Markdown 文章导入小红书「写长文 → 从文件导入」并发布。
+///
+/// `--title` / `--desc` / `--tags` 分别覆盖 frontmatter 的 title / digest / tags；
+/// 写操作默认预演，`--execute` 才过台账、打开浏览器并点「发布」。
+fn parse_xhs_longform(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        crate::xhs_longform::XHS_LONGFORM_USAGE,
+        &["--title", "--desc", "--tags"],
+    )?;
+    let mut title = None;
+    let mut desc = None;
+    let mut tags = None;
+    let mut execute = false;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    Tokens::from_tokens(&tokens)
+        .text_once("--title", &mut title)
+        .text_once("--desc", &mut desc)
+        .text_once("--tags", &mut tags)
+        .flag("--execute", &mut execute)
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    Ok(Command::XhsLongform {
+        article,
+        title,
+        desc,
+        tags,
+        execute,
+        headed,
+        temporary_profile,
+    })
+}
+
+/// `douyin-article`：把一篇 Markdown 文章填进抖音创作中心的文章编辑器。
+///
+/// `--title` / `--summary` / `--tags` 覆盖 frontmatter 的 title / digest / tags；
+/// `--music` 控制配乐（缺省 auto：内容相符 + 热门 + 适合阅读；none 关闭；也可给搜索关键词）；
+/// 默认预演，`--execute` 打开浏览器填表并停在发布前，再加 `--confirm-publish` 才点「发布」。
+fn parse_douyin_article(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        crate::douyin_article::DOUYIN_ARTICLE_USAGE,
+        &[
+            "--title",
+            "--summary",
+            "--tags",
+            "--cover",
+            "--head-image",
+            "--music",
+        ],
+    )?;
+    let mut title = None;
+    let mut summary = None;
+    let mut tags = None;
+    let mut cover: Option<String> = None;
+    let mut head_image: Option<String> = None;
+    let mut music: Option<String> = None;
+    let mut execute = false;
+    let mut confirm_publish = false;
+    let mut headed = false;
+    Tokens::from_tokens(&tokens)
+        .text_once("--title", &mut title)
+        .text_once("--summary", &mut summary)
+        .text_once("--tags", &mut tags)
+        .text_once("--cover", &mut cover)
+        .text_once("--head-image", &mut head_image)
+        .text_once("--music", &mut music)
+        .flag("--execute", &mut execute)
+        .flag("--confirm-publish", &mut confirm_publish)
+        .flag("--headed", &mut headed)
+        .run()?;
+    if confirm_publish && !execute {
+        return Err(AppError::MissingValue(
+            "--confirm-publish 需要同时给 --execute",
+        ));
+    }
+    Ok(Command::DouyinArticle {
+        article,
+        title,
+        summary,
+        tags,
+        cover: cover.map(PathBuf::from),
+        head_image: head_image.map(PathBuf::from),
+        music,
+        execute,
+        confirm_publish,
+        headed,
     })
 }
 
@@ -3061,8 +3182,10 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "kuaishou-package",
     "douyin-package",
     "douyin-publish",
+    "douyin-article",
     "kuaishou-publish",
     "xhs-publish",
+    "xhs-longform",
     "mark-published",
     "publish-status",
     "publish-all",
@@ -4039,6 +4162,30 @@ mod tests {
         (
             "xhs-keywords 种子 --bogus",
             "Err(UnknownOption(\"--bogus\"))",
+        ),
+        (
+            "xhs-longform",
+            "Err(MissingValue(\"xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]\"))",
+        ),
+        (
+            "xhs-longform a.md",
+            "Ok(XhsLongform { article: \"a.md\", title: None, desc: None, tags: None, execute: false, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-longform a.md --title 标题 --desc 描述 --tags #AI,#Rust --execute --headed --temporary-profile",
+            "Ok(XhsLongform { article: \"a.md\", title: Some(\"标题\"), desc: Some(\"描述\"), tags: Some(\"#AI,#Rust\"), execute: true, headed: true, temporary_profile: true })",
+        ),
+        (
+            "douyin-article",
+            "Err(MissingValue(\"douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]\"))",
+        ),
+        (
+            "douyin-article a.md",
+            "Ok(DouyinArticle { article: \"a.md\", title: None, summary: None, tags: None, cover: None, head_image: None, music: None, execute: false, confirm_publish: false, headed: false })",
+        ),
+        (
+            "douyin-article a.md --title 标题 --summary 摘要 --tags #AI,#Rust --cover c.png --head-image h.jpg --music 钢琴曲 --execute --confirm-publish --headed",
+            "Ok(DouyinArticle { article: \"a.md\", title: Some(\"标题\"), summary: Some(\"摘要\"), tags: Some(\"#AI,#Rust\"), cover: Some(\"c.png\"), head_image: Some(\"h.jpg\"), music: Some(\"钢琴曲\"), execute: true, confirm_publish: true, headed: true })",
         ),
         (
             "xhs-skill-upload",

@@ -169,6 +169,8 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       发布时段分布、标题长度分桶
 
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       把本地 Agent Skill（含 SKILL.md 的目录或 .zip）上传到
                                       小红书 RedSkill；默认预演，只做本地校验与打包；
                                       --execute 才打开真实上传页并点发布，成功只认页面 toast，
@@ -286,6 +288,51 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   场景标签在 8 秒预算内轮询等待渲染；平台返回含「文件格式」的失败 toast 会追加提示，
   检查 skill 包内是否有 `.template` 这类不支持的扩展名。`--json` 返回
   `xhs-skill-upload/v1` 报告。不接统一发布台账：它上传的是 skill 包，不是文章。
+
+- `xhs-longform` 默认预演（不打开浏览器、不联网）：读取文章、去 frontmatter、
+  清洗 Markdown（`:::intro` / `:::callout` / `:::pull-quote` 转成 `>` 引用，
+  `:::key-points` 输出加粗的划重点标题，其它 `:::` 围栏去围栏保留内容，图片行
+  整行移除并把移除张数写进警告；代码围栏原样保留），再按小红书限制校验标题与
+  描述/话题，全程不碰平台。标题取 `--title` > frontmatter `title` > 文件名（与
+  `xhs-publish` 同一套计长规则，上限 20 单位）；描述取 `--desc` > frontmatter
+  `digest`；话题取 `--tags`（`,` / `，` / `;` / `；` / 空白分隔，去 `#`）>
+  frontmatter `tags`；描述 + 话题合计不超过 1000 字符且至少一项非空。
+  `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
+  2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
+  「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的
+  `.md` 注入 `input.file-input`、等导入编辑器出现正文后点「下一步」，在设置页
+  填标题与描述编辑器（`Input.insertText`，话题前发真回车），最后点可见的「发布」
+  按钮。成功只认与 `xhs-publish` 相同的正向证据（成功文案或跳转
+  `/publish/success`）；否则记为「未确认」并在 `publish-log/xhs-longform/`
+  留截图与状态文件。发布成功在 xhs 台账记 `longform-<slug>`；统一发布台账记
+  `Published`，若该文章此前已有小红书链接（例如先发过的短图文）则保留旧链接、
+  把长文新链接写进 `detail`。打开浏览器之前的失败归本地构建失败（退出码 65，
+  `--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。`--json`
+  返回 `xhs-longform/v1` 报告。
+
+- `douyin-article` 默认预演（不打开浏览器、不联网）：把文章渲染成抖音文章编辑器的
+  tiptap 子集 HTML（h2-h4 标题、段落、列表、`:::intro` / `:::callout` /
+  `:::pull-quote` 转引用、`:::key-points` 输出加粗划重点标题、其它 `:::` 去围栏保留
+  内容、分割线跳过、代码块每行一段、`**粗体**` 转 strong；编辑器 schema 没有
+  链接与代码 mark），并校验标题 30 单位、摘要 30 单位、正文 20000 字符、最多
+  5 个话题，不碰平台。正文图片按文章目录 → `<stem>.cards/<文件名>` → `../ready/`
+  逐级查找；封面默认 `<stem>.cover.{png,jpg,jpeg}`（文章旁或 `../ready/`），
+  `--cover` 可覆盖，`--execute` 必须有封面。`--music` 默认 `auto`：按文章主题
+  生成几组查询（科技 / 阅读 / 生活启发式），合并候选后排除动感 / 节奏 / 卡点 /
+  DJ / 说唱 / 摇滚 / 鬼畜 / 电音等不适合阅读的曲风，再按阅读友好关键词（钢琴曲 /
+  纯音乐 / 安静 / 思考 / 专注 / 阅读 / 舒缓 / 治愈 等）、抖音使用人数（如
+  260.2万人使用）与 1–3 分钟时长打分，挑出与文章内容相符、热门且节奏适合阅读的
+  歌；`--music <关键词>` 先按你的词搜（没有可用候选再回退自动池），`--music none`
+  跳过配乐。选中的卡片要先鼠标悬停才会显示 CSS 隐藏的「使用」按钮，点完后回读
+  页面「修改音乐」与歌名；配乐失败会直接报错而不是静默无音乐，选中的歌名 / 作者 /
+  时长 / 使用量 / 查询词会写进回执、state JSON 与报告。`--execute` 打开文章页填好并
+  **停在发布前**；`--confirm-publish`（必须同时给 `--execute`）才点文本精确为
+  「发布」的主按钮，随后到内容管理页做现场判定。回执永不宣称 Published：统一
+  台账最高只记 `PackageReady`，`published` / `reviewing` / `unverified` /
+  `rejected` 都只是页面现场观察。截图与状态文件落
+  `<文章目录>/publish-log/douyin-article/`。打开浏览器之前的失败归本地构建失败
+  （退出码 65，`--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。
+  `--json` 返回 `douyin-article/v1` 报告。RISK：抖音平台规则不鼓励用自动化脚本
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
@@ -809,6 +856,8 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       上传本地 Agent Skill 到小红书 RedSkill；默认预演，--execute 才发布
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
                                       读小红书搜索下拉词；只读、不登录

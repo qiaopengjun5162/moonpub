@@ -59,6 +59,7 @@ pub fn accent_color_for(theme: Option<&str>) -> &'static str {
         Some("nord") => "#4C8A9E",
         Some("one-dark") => "#3B7DD8",
         Some("gruvbox") => "#C2410C",
+        Some("paper-red") => "#B23A2B",
         _ => "#2563EB",
     }
 }
@@ -607,6 +608,7 @@ mod tests {
         assert_eq!(accent_color_for(Some("nord")), "#4C8A9E");
         assert_eq!(accent_color_for(Some("one-dark")), "#3B7DD8");
         assert_eq!(accent_color_for(Some("gruvbox")), "#C2410C");
+        assert_eq!(accent_color_for(Some("paper-red")), "#B23A2B");
     }
 
     #[test]

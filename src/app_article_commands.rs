@@ -156,6 +156,14 @@ fn square_section(
     Ok(section)
 }
 
+/// 封面需要的文章级元信息（系列标签 + 日期），集中一处构造。
+fn cover_meta<'a>(front: &'a crate::article::Frontmatter, cfg: &'a Config) -> cover::CoverMeta<'a> {
+    cover::CoverMeta {
+        tag: cover::resolve_cover_tag(front, cfg.brand.cover_tag.as_deref()),
+        date: front.date.as_deref(),
+    }
+}
+
 pub(crate) fn run_cover_command(
     articles_dir: &Path,
     cfg: &Config,
@@ -239,7 +247,7 @@ pub(crate) fn run_cover_command(
         &texts.subtitle,
         &texts.author,
         style,
-        cover::resolve_cover_tag(&front, cfg.brand.cover_tag.as_deref()),
+        &cover_meta(&front, cfg),
     )?;
 
     let mut result = format!(
@@ -301,6 +309,7 @@ pub(crate) fn run_cover_gallery_command(
         subtitle: &texts.subtitle,
         author: &texts.author,
         tag: cover::resolve_cover_tag(&front, cfg.brand.cover_tag.as_deref()),
+        date: front.date.as_deref(),
         styles: &styles,
         cols,
     })?;

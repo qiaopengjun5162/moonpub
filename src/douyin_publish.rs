@@ -1574,7 +1574,9 @@ async fn publish_and_verify(
 /// 与 xhs 同构：独立 profile 启动浏览器，不碰微信/小红书登录态。
 ///
 /// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
-async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
+pub(crate) async fn open_page(
+    headed: bool,
+) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
     let profile = std::env::var("HOME")
         .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
         .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"));
@@ -1609,7 +1611,7 @@ async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxid
 
 /// 登录态判定：URL 不含 login/passport/sso，且完整正文无登录表单字样。
 /// 注意登录框可能排在宣传文案后面——必须看整段 body，不能只看前 300 字（真机踩过）。
-async fn douyin_logged_in(page: &Page) -> bool {
+pub(crate) async fn douyin_logged_in(page: &Page) -> bool {
     let url = page.url().await.ok().flatten().unwrap_or_default();
     if ["login", "passport", "sso"].iter().any(|k| url.contains(k)) {
         return false;
@@ -1628,7 +1630,7 @@ async fn douyin_logged_in(page: &Page) -> bool {
 
 /// 等待本人扫码登录：连续 3 次（间隔 2s）都判定已登录才算成功，避免弹窗消失瞬间的误判
 /// （真机 douyin.py::run_login 同款 stable>=3）；成功后重新导航回投稿页。超时返回空串。
-async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+pub(crate) async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut stable = 0;
     loop {
@@ -1711,7 +1713,7 @@ async fn upload_with_retry(page: &Page, images: &[PathBuf]) -> bool {
 }
 
 /// 可见正文文本（只读）。
-async fn body_text(page: &Page) -> String {
+pub(crate) async fn body_text(page: &Page) -> String {
     match tokio::time::timeout(
         Duration::from_millis(CDP_CALL_TIMEOUT_MS),
         page.evaluate("document.body ? (document.body.innerText||'') : ''"),
@@ -2070,7 +2072,7 @@ async fn click_publish(page: &Page) -> bool {
 }
 
 /// 短信/设备验证：检测关键词，停等人完成，最多 5 分钟。绝不自动喂码。
-async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
+pub(crate) async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
     let body = body_text(page).await;
     if !VERIFICATION_KEYWORDS.iter().any(|k| body.contains(k)) {
         return Ok(());
@@ -2105,7 +2107,7 @@ async fn verify_published(page: &Page, title: &str) -> String {
 }
 
 /// 纯函数：按标题是否出现 + 状态词判现场状态，便于单测。
-fn classify_verification(title: &str, body: &str) -> String {
+pub(crate) fn classify_verification(title: &str, body: &str) -> String {
     if title.is_empty() || !body.contains(title) {
         return "unverified".to_owned();
     }

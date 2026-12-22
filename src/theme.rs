@@ -59,6 +59,7 @@ impl Theme {
             "nord",
             "one-dark",
             "gruvbox",
+            "paper-red",
         ]
     }
 
@@ -496,6 +497,30 @@ impl Theme {
             header_bg: "#345955",
         }
     }
+    pub fn paper_red() -> Self {
+        // 「纸本·朱砂」正文版：与同名封面风格共用一套配色（墨黑 `#1b1a17` +
+        // 朱砂 `#b23a2b`）。底色沿用 mist 的经验保持纯白——微信里正文底色是满屏
+        // 铺开的，暖纸底 #f7f4ee 会变成一块卡在版心中央的色带；纸感交给宋体与
+        // 朱砂点缀（标题左边框、圆点、引用条、链接）。
+        Theme {
+            name: "paper-red",
+            section_bg: "#ffffff",
+            section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', -apple-system, 'PingFang SC', serif",
+            section_color: "#1b1a17",
+            heading_color: "#1b1a17",
+            heading_border: "#b23a2b",
+            text_color: "#2f2d28",
+            text_muted: "#6d675d",
+            accent: "#b23a2b",
+            // 图片外框、引用块不垫色：白底截图垫色会成色板，靠边框分隔。
+            block_bg: "#ffffff",
+            code_bg: "#f2f0eb",
+            code_color: "#1b1a17",
+            accent_soft: "#f7ebe8",
+            border: "#e2ded5",
+            header_bg: "#b23a2b",
+        }
+    }
     pub fn gallery() -> Self {
         Theme {
             name: "gallery",
@@ -707,6 +732,7 @@ impl Theme {
             "nord" => Some(Self::nord()),
             "one-dark" | "one_dark" => Some(Self::one_dark()),
             "gruvbox" => Some(Self::gruvbox()),
+            "paper-red" | "paper_red" => Some(Self::paper_red()),
             _ => None,
         }
     }
@@ -821,7 +847,7 @@ mod tests {
     }
 
     /// 正文可读性：所有主题的正文/标题/代码前景色与各自背景的对比度 ≥ 4.5:1
-    /// （WCAG AA 正文门槛）。现在 30 个主题全部达标；这条把「恰好达标」
+    /// （WCAG AA 正文门槛）。现在 32 个主题全部达标；这条把「恰好达标」
     /// 变成「以后加主题也必须达标」。`text_muted` 是辅助文字（页脚/图注/meta），
     /// 不在正文之列，按 WCAG 只要求 3:1，故不纳入。
     #[test]
@@ -861,7 +887,7 @@ mod tests {
                 "registered name {name} must resolve"
             );
         }
-        for alias in ["geek_black", "ai_lab", "one_dark"] {
+        for alias in ["geek_black", "ai_lab", "one_dark", "paper_red"] {
             assert!(Theme::is_known_name(alias), "alias {alias} must resolve");
         }
     }
@@ -911,6 +937,7 @@ mod tests {
         assert!(names.contains(&"nord"));
         assert!(names.contains(&"one-dark"));
         assert!(names.contains(&"gruvbox"));
+        assert!(names.contains(&"paper-red"));
     }
 
     /// 2026-11-26：用户明确否掉「正文底下垫一层白灰」。
@@ -971,6 +998,21 @@ mod tests {
         assert_eq!(Theme::from_name("one-dark").name, "one-dark");
         assert_eq!(Theme::from_name("one_dark").name, "one-dark");
         assert_eq!(Theme::from_name("gruvbox").name, "gruvbox");
+        assert_eq!(Theme::from_name("paper-red").name, "paper-red");
+        assert_eq!(Theme::from_name("paper_red").name, "paper-red");
+    }
+
+    /// 纸本·朱砂正文版：纯白底 + 墨色字 + 朱砂点缀。底色不能跟着封面的暖纸走
+    /// （微信满屏铺开露色带），墨和朱砂则必须与封面 `paper-red` 一致。
+    #[test]
+    fn paper_red_theme_keeps_ink_and_cinnabar_on_pure_white() {
+        let t = Theme::paper_red();
+        assert_eq!(t.section_bg, "#ffffff");
+        assert_eq!(t.heading_color, "#1b1a17");
+        assert_eq!(t.accent, "#b23a2b");
+        assert_eq!(t.heading_border, "#b23a2b");
+        assert_eq!(t.text_color, "#2f2d28");
+        assert_eq!(t.block_bg, "#ffffff");
     }
 
     #[test]

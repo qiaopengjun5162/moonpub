@@ -499,6 +499,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-longform",
+        group: Group::Publish,
+        usage: "xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]",
+        summary: "Publish a Markdown article to Xiaohongshu as a long-form note via the write-long-form file import editor (dry-run by default)",
+        notes: &[
+            "Default is DRY RUN: reads the article, cleans the Markdown, checks the Xiaohongshu title/description limits and prints the plan; no browser is opened and no network request is made. --execute passes the Xiaohongshu publish ledger, opens the long-form editor, imports the cleaned Markdown file, fills the publish settings and clicks the publish button.",
+            "The live page ignores synthetic JS clicks for the long-form tab, so the flow drives the real page via CDP with trusted mouse clicks: it clicks the long-form tab, injects the local .md through DOM.setFileInputFiles into input.file-input, waits for the imported editor text, clicks the next-step button, then fills the title input, the description editor (Input.insertText plus a real Enter before the hashtags) and clicks the visible publish button.",
+            "Only cleaned Markdown text is imported: frontmatter is stripped, :::intro / :::callout / :::pull-quote become '>' quotes, :::key-points becomes a bold key-points heading, other ::: fences are dropped while keeping their content, and image lines are removed (the removed count is reported as a warning; add images manually in the editor if needed). Code fences are left untouched.",
+            "Title comes from --title, then frontmatter title, then the file name; it is measured with the same Xiaohongshu title units as xhs-publish (non-ASCII counts 2, ASCII counts 1, limit 20). Description comes from --desc then frontmatter digest; tags come from --tags (comma/semicolon/space separated, '#' stripped) then frontmatter tags; description plus tags together must fit 1000 characters and at least one must be non-empty.",
+            "Before opening the browser, --execute checks the separate Xiaohongshu publish ledger (same title+body fingerprint dedupe and rolling 24h quota, default 2 notes/day; MOONPUB_XHS_IGNORE_LEDGER=1 bypasses). A published long-form note is recorded as longform-<slug>; the unified publish ledger records Published while keeping an earlier Xiaohongshu URL (for example a short image note) in its url field and putting the long-form URL in detail.",
+            "Success is judged only by the same positive evidence as xhs-publish (success toast / /publish/success navigation); if the page gives no positive evidence the result is reported as unconfirmed with a screenshot at <article dir>/publish-log/xhs-longform/<slug>.png and <slug>.state.json. RISK: Xiaohongshu's 2026-03 governance notice forbids scripts acting for a human; only publish your own real content, keep it low-frequency and do no interaction.",
+            "Shares the separate Xiaohongshu Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*); --headed scans the login QR once and --temporary-profile isolates only the Chrome user-data-dir (the session still saves to xhs-session.json). Failures before the browser opens are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured xhs-longform/v1 report.",
+        ],
+    },
+    CommandSpec {
+        name: "douyin-article",
+        group: Group::Publish,
+        usage: "douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]",
+        summary: "Fill a Markdown article into the Douyin creator centre Article editor (title, summary, rich body with inline images, cover, optional head image, topics, reading-friendly music); dry-run by default",
+        notes: &[
+            "Default is DRY RUN: reads the article, renders the Markdown into the editor's tiptap HTML subset and checks the Douyin limits (title 30 units, summary 30 units, body 20000 characters, at most 5 topics) plus local image/cover files; no browser is opened and no network request is made. --execute opens the Article page and fills everything but STOPS BEFORE PUBLISHING; --confirm-publish (only together with --execute) clicks the real publish button and then checks the content-manage page.",
+            "Title comes from --title, then frontmatter title, then the file name; summary from --summary, then frontmatter digest (--summary \"\" leaves it empty); topics from --tags (comma/semicolon/space separated, '#' stripped) then frontmatter tags. Topics must be real Douyin hashtags: each one is typed into the topic modal and the candidate must match the exact '#name' or the run fails naming the candidates it saw.",
+            "Body is written with tiptap setContent(html): headings h2-h4, paragraphs, ul/ol lists, blockquotes (:::intro / :::callout / :::pull-quote), :::key-points becomes a bold key-points heading, other ::: fences are dropped keeping their content, horizontal rules are skipped, code blocks become one paragraph per line, **bold** -> strong (code marks and links do not exist in the schema). Body images are inserted through the editor toolbar image icon via DOM.setFileInputFiles; references resolve relative to the article directory, then <stem>.cards/<file>, then ../ready/ variants.",
+            "Cover defaults to <stem>.cover.{png,jpg,jpeg} next to the article or under ../ready/; --cover overrides. --execute requires a cover. --head-image optionally uploads the article head image. Evidence screenshots and state JSON go to <article dir>/publish-log/douyin-article/<slug>.png and <slug>.state.json.",
+            "Music: --music defaults to auto. Auto picks a few article-theme search queries (tech / reading / life heuristics), merges the results, drops high-tempo styles (dynamic beats / DJ / rap / rock / dance / upbeat anthems etc.) and ranks the rest by reading-friendly keywords (piano / instrumental / calm / focus / reading / soothing / healing ...), Douyin usage count (e.g. 2.6 million people used) and a 1-3 minute duration, so the song fits the article, is popular and calm enough to read to. --music <keywords> searches your terms first and falls back to the auto pool if no result is usable; --music none skips music. The chosen card is hovered with the mouse before clicking its CSS-hidden Use button, the page is re-read for the applied music + song name, and a missing or failed pick fails the run instead of publishing silently without music. The chosen name/author/duration/usage/query is written to the receipt, state JSON and report.",
+            "Uses the separate Douyin Chrome profile (~/.config/moonpub/douyin-chrome-profile; set MOONPUB_DOUYIN_PROFILE_DIR to a separate directory, with ~/ expansion, for a second Douyin account) shared with douyin-publish; --headed shows the window so you can scan the login QR once. Failures before the browser opens are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured douyin-article/v1 report.",
+            "The receipt never claims Published: the unified publish ledger records at most PackageReady, and 'published' / 'reviewing' / 'unverified' / 'rejected' are page-side observations from the content-manage page, not platform evidence. Use mark-published after you verify in the Douyin app or creator centre. RISK: Douyin's rules discourage scripts acting for a human; only publish your own real content, keep it low-frequency and do no interaction.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
         usage: "login [--temporary-profile]",
@@ -1406,12 +1436,13 @@ mod tests {
         // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
         // `xhs-skill-upload` (2026-12-17) to 99, and
         // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101,
-        // and `mcp-config` (2026-12-22) to 102 —
-        // twenty-two lines past a strict 80-row terminal. This guard catches
+        // and `mcp-config` (2026-12-22) to 102, and `xhs-longform` /
+        // `douyin-article` (2026-12-22) to 104 —
+        // twenty-four lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 102, "overview grew to {lines} lines");
+        assert!(lines <= 104, "overview grew to {lines} lines");
     }
 
     #[test]

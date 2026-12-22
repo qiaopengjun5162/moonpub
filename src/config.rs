@@ -7,7 +7,7 @@ use crate::footer::FooterConfig;
 use crate::wechat_whitelist::{Channel, WhitelistConfigError, WhitelistSettings, merge_settings};
 
 #[cfg(test)]
-const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox";
+const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red";
 
 /// cookie 通道实际覆盖的命令。
 ///
@@ -341,7 +341,7 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 # expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
 # whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
-theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 collection = ""
 newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""
@@ -396,7 +396,7 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 # expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
 # whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
-theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 collection = ""
 newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""

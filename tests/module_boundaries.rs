@@ -468,6 +468,7 @@ const LEAVES: &[&str] = &[
 const APP_LAYER: &[&str] = &[
     "app",
     "app_article_commands",
+    "app_content_commands",
     "app_draft_follow_up",
     "app_publish_commands",
     "app_support",
