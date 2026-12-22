@@ -1048,3 +1048,11 @@ id = 88
 kind = "auto"
 title = "失败方向与 MCP 接口契约：坏输入不静默放行，非放行判定标 isError=true"
 why = "吸收 factseal 的 never fail open 原则（EARS 26–27）：护栏/校验在解析失败、数据缺失、超限、未知版本时必须给更严结果，禁止静默放行。本轮先修了两个实测 fail-open 缺口：`moonpub-guard file <action> \"\"` 与 `check_file` 对空路径曾落入 KNOWN_ACTIONS 放行、`flow` 空 tool 步骤（如 `:detail`）曾直接放行——现在库层转 Review，CLI 层按用法错退出 3 并打印 FAIL-CLOSED；其余坏输入用真实二进制 + 库层两面钉住：空输入/缺参/未知子命令/空路径/空 flow 步骤退出 3，超长命令（> `MAX_COMMAND_LEN`）与深包装（> `MAX_NORMALIZE_DEPTH`）退出 1 且原因点名，坏规则库/坏策略/截断回执/未知封签算法版本/缺层门禁/空路径空步骤返回 Err 或更严判定（反恒红：`ls -la` 与普通脱敏仍退出 0）。MCP 侧新增 `guard` 工具（调用独立 `moonpub-guard`，不走 `moonpub --json`），`tools/call` 的 `isError` 改为取子进程 `ok` 反值：放行 0 为 false，阻断 1 / 复核 2 / 用法错 3 / 任何 moonpub 非零退出、缺二进制、超时一律 true；`TOOLS` 21→22 同步 `mcp/README.md`（「共 22 个」）与 `tests/mcp_contract.rs` 真实进程测试（阻断/复核 → isError=true，放行/脱敏 → false）。边界：只证明这些坏输入给出非放行结果与非零退出，不证明规则覆盖率、不构成形式化验证；`publish_ledger` 不是 pub 模块，其 verify_saved 的 fail-closed 仍由库内单测守住；guard 是确定性规则/模式匹配层（放行 < 复核 < 阻断），真实操作仍需人工确认。"
+
+[[invariant]]
+gate = "specs"
+guard = "tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure"
+id = 89
+kind = "auto"
+title = "规范驱动最低结构：跟踪的规格文档必须说清目标 / 范围 / 可验证验收标准，缺一即红"
+why = "吸收规范驱动（Spec-Driven Development）幻灯片的「规格 = 可验证、可追踪、结构化描述需求」：docs/superpowers/specs/*.md 此前是自由文本，没有任何机器检查目标、边界、验收标准是否写清。新增 src/bin/spec-lint.rs 与 scripts/spec-lint.sh：必需项为 H1 标题、目标/背景类节、范围类节、验收/成功标准/测试策略类节、验收节内至少 1 条列表或编号项，缺一即退出 1 并点名规则；建议项（明确边界、仓库路径追踪）默认只 warn，--strict 才计入失败。标题先去掉所有空白再匹配，被注入空格的 `成 功标 准` / `不 包 含` 仍能识别；不存在的目录与空目录按输入错退出 2（空清单上的全部通过是假绿）；--selftest 用 10 个合成场景双向证明既会红也会绿。守卫 tests/spec_lint.rs 经真实二进制验证仓库 6 份存量规格全过、缺验收合成规格退出 1、--strict 把建议项变红、坏目录退出 2。边界：只检查节的存在与验收条目形状，不判断规格写得对不对、验收标准够不够可验证；不解析 Markdown AST，跳过 fenced code block 后按行匹配。"

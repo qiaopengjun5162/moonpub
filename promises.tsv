@@ -9,3 +9,4 @@ P7	system	PROVED	门禁定义语义指纹冻结：改 gates.toml 未重新冻结
 P8	rule	HEURISTIC	规则/模式匹配护栏属于启发式层，不构成形式化证明，也不宣称已形式化验证	E22
 P9	system	TESTED	护栏与校验在解析失败、数据缺失、超限、未知版本时返回阻断/复核/报错或非零退出，不静默放行（EARS 26）	E17,E23,E24,E25
 P10	system	TESTED	新增 MCP 工具同步工具清单文档与契约测试，阻断/复核等非放行判定标 isError=true（EARS 27）	E26,E27
+P11	system	TESTED	规格文档满足目标 / 范围 / 可验证验收的最低结构，缺必需节即红（规范驱动）	E28,E29

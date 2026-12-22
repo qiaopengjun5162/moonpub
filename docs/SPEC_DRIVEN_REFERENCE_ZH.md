@@ -1,0 +1,98 @@
+# 规范驱动（Spec-Driven Development）参考笔记
+
+这份文档记录 MoonPub 对用户提供的两页《规范驱动 Spec-Driven Development》幻灯片的吸收结论。
+它回答三件事：幻灯片主张什么、MoonPub 哪些已经具备、哪些是真差距且本轮已移植。
+
+- 来源：用户 2026-12-22 提供的两页幻灯片照片（无公开链接；幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
+- 调研日期：2026-12-22
+- 对照底座：`origin/main` `803b8cc`
+
+> 注意：这是 AI 软件工程方法论资料，不涉及具体平台 API。本轮只吸收与 MoonPub 现有规格 / 门禁治理机制能对上号的部分，不把 MoonPub 改造成通用 AI 编程平台。
+
+## 幻灯片在讲什么
+
+第一页《为什么AI编程需要规范驱动：从“快”到“稳”，从“能生成”到“可交付”》：
+
+1. **AI 编码的典型痛点**：需求表达模糊，AI 容易误解目标；上下文不完整，跨文件修改容易失真；代码能运行，但结构、命名和边界不一致；测试、异常处理和安全要求经常被遗漏；多人协作时，难以保证统一标准与可追踪性。
+2. **如果没有规格，会发生什么**：返工增加（反复修改，迭代成本上升）→ 质量波动（一致性差，缺陷难发现）→ 协作混乱（理解不一致，沟通与对齐成本高）→ 治理困难（缺少标准与追踪，难以审计和复用）→ 交付不可预测（进度与质量不确定，影响业务节奏）。
+3. **规范驱动的核心价值**：先把目标、边界、约束和验收标准说清楚，再让 AI 大规模生成。对比：直接提示是「模糊输入 → 结果波动」；规范驱动是「清晰规格 → 稳定交付（目标清晰，约束明确，结果可控可复用）」。
+
+第二页《AI编程中的规范驱动模式 (Spec-Driven Development)》：
+
+- 一句话：从提示驱动走向工程化、可验证、可信用的 AI 软件开发。
+- 五环节流程：
+  - 业务需求：对齐价值与范围，明确目标与约束
+  - 规格（Spec）：可验证、可追踪，结构化描述需求
+  - 设计（Design）：接口与数据契约，模块化架构设计
+  - 实现（Code）：可读、可维护，按规格实现功能
+  - 测试（Test）：保证质量与交付，自动化验证规格
+
+## 对照结论
+
+| 幻灯片的做法 | MoonPub 现状（`803b8cc`） | 判断 |
+|---|---|---|
+| 先写清目标、边界、约束，再大规模生成 | `.codeartsdoer/specs/<topic>/{spec,design,tasks}.md` 是本地工作规格（未跟踪）；跟踪库里的 `docs/superpowers/specs/*.md` 6 份设计文档各自写了 Goal / Scope / 验收 | 有实践，但格式是自由文本，没有机器检查 |
+| 规格 = 可验证、可追踪、结构化描述需求 | 6 份存量规格（2026-06）都有 H1、目标/背景节、范围节与验收/测试节；5 份有显式 `Out of Scope` / `不包含` 子节 | **真差距，本轮已移植**：`spec-lint` 最低结构门禁 |
+| 测试 = 自动化验证规格 | `evidence.json` + `scripts/evidence.sh` 绑定源码哈希、测试数单调与覆盖下限 | **已具备**，本轮不改 |
+| 约束与边界成文 | `docs/ARCHITECTURE_BOUNDARIES_ZH.md` + `tests/module_boundaries.rs`；`clean.toml` 代码形态预算 | 已具备 |
+| 可追踪、防注水 | `promises.tsv` / `evidence.tsv` + `check-promises` 承诺↔证据↔测试/门禁三方核对 | **已具备**，本轮新增一条 P11 承诺 |
+| 门禁负向覆盖与语义冻结 | `gates.toml` + `check-gates.sh --selftest` + `gates.lock` | 已具备；本轮登记第 14 道门禁 |
+| 无规格会层层放大后果 | `ENGINEERING_LESSONS_ZH.md` 记根因/修复/防复发；`writing/operations/` 记过程；`PROGRESS.md` 记落地 | 已具备（流程性） |
+| 「全天培训：原理讲解 + 现场实践」 | MoonPub 是命令行工作台，不做培训课程 | 不移植 |
+| 通用 AI 提示模板与角色设定 | MoonPub 是本地优先的发布 CLI，不是通用 AI IDE；写作侧约束已在 `src/ai_brief.rs::PRE_WRITE_BRIEF` | 不移植 |
+
+## 本轮已移植
+
+### 1. 规格最低结构门禁 `spec-lint`（`src/bin/spec-lint.rs` + `scripts/spec-lint.sh`）
+
+幻灯片把「规格」定义为「可验证、可追踪、结构化描述需求」，而 MoonPub 跟踪的 6 份规格文档此前没有任何机器检查。新增的工具只守最低结构，不评价内容质量：
+
+- 必需项（缺一即退出 1 并点名规则）：
+  - `title`：至少一个非空 H1；
+  - `goal`：Goal / Why / 目标 / 背景 / 结论类一节；
+  - `scope`：Scope / 范围类一节；
+  - `acceptance`：Acceptance / 验收标准 / 成功标准 / 测试类一节；
+  - `acceptance_items`：验收节里至少 1 条列表或编号项（能逐条核对）。
+- 建议项（默认只 warn，`--strict` 才计入失败）：
+  - `boundary`：Out of Scope / 不包含 / 非目标类标题，或范围节正文里的否定边界句（不包含 / 不修改 / 只覆盖等）；
+  - `traceability`：提到仓库内路径或命令（`src/`、`scripts/`、`docs/`、`Cargo.toml` 等）。
+- 判定容错：标题先去掉所有空白再匹配（`## 成 功标 准` 与 `### 不 包 含` 仍能识别——存量 `2026-06-29-feishu-intake-idempotency-design.md` 里真有一处 `### 不 包含`）；跳过 fenced code block 里的 `#` 行；不存在的目录与空目录按输入错退出 2（空清单上的「全部通过」是假绿）。
+- `--selftest`：10 个合成场景双向证明判定既会红也会绿（合规样本放行、缺各必需节分别红、验收空壳红、空格注入标题仍放行、否定句边界放行、只缺建议项默认放行而 `--strict` 红、坏目录与空目录退出 2）。
+
+存量 6 份规格结果：`[spec-lint] OK：6 份全部满足最低结构（0 条建议）`，`--strict` 同样通过。
+
+### 2. 接进现有门禁与台账（不是「登记了但没人跑」）
+
+- `Justfile` 新增 `specs` recipe（两行：`--selftest` + 本体），并加入 `fast` 与 `check` 依赖链；
+- `gates.toml` 登记 `specs`（`coverage = "selftest"`，`script = "scripts/spec-lint.sh"`），重新冻结 `gates.lock`（13 → 14 道门禁）；
+- `.github/workflows/build.yml` 的 `test` job 新增 `Spec-driven design docs structured` 步骤（两行），满足 check-gates 的「脚本名 + selftest token 在 Justfile 与 workflow 都有真实调用点」对账；
+- `invariants.toml` 新增 id=89（`gate = "specs"`，`guard = "tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure"`）；
+- `promises.tsv` 新增 P11（`TESTED`），`evidence.tsv` 新增 E28（test → 契约测试）与 E29（gate → `specs`）；
+- `tests/spec_lint.rs` 5 条真实二进制契约测试：仓库 6 份存量规格全过、`--selftest` 全过、缺验收合成规格退出 1 并点名 `acceptance`、`--strict` 把建议项变红、坏目录与空目录及未知参数退出 2。
+
+## 边界与未移植
+
+- **只查结构，不查质量**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析 Markdown AST（跳过 fenced code block 后按行匹配标题与列表）；把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
+- **只覆盖跟踪的 `docs/superpowers/specs/*.md`**：`.codeartsdoer/specs/` 是本地未跟踪工作规格，不在仓库里，默认不扫；要扫别的目录用 `--dir`，但门禁只量默认目录。
+- **不强制 `--strict`**：存量 6 份建议项为 0，但边界多数靠显式子节、少数靠正文否定句；未来新增规格若只写范围不写非目标，默认档只 warn、不阻断，是否升级留给后续评审。
+- **不做培训课程与通用 AI 提示模板**：幻灯片里的「全天培训」与「直接提示 vs 规范驱动」教学部分不是 MoonPub 的职责。
+- **五环节里的 Design / Code / Test 没有新增检查**：接口与数据契约由 `tests/module_boundaries.rs`、实现由 clippy / clean、测试由 nextest / coverage / mutants 各自兜着，本轮没有重复造轮子。
+
+## 验证入口
+
+```bash
+./scripts/spec-lint.sh            # 检查 docs/superpowers/specs（退出 0/1/2）
+./scripts/spec-lint.sh --strict   # 建议项也计入失败
+./scripts/spec-lint.sh --selftest # 10 个合成场景双向证明
+./scripts/check-gates.sh          # 14 道门禁 + gates.lock 指纹一致
+./scripts/check-invariants.sh     # 89 条（auto 88 / manual 1）
+./scripts/check-promises.sh       # 11 条承诺 / 29 条证据
+cargo nextest run --all-features --test spec_lint
+```
+
+## 相关文档
+
+- `docs/REFERENCES.md`（七、Rust 与 AI 开发）
+- `src/bin/spec-lint.rs`（判定与 `--selftest`）
+- `tests/spec_lint.rs`（真实二进制契约测试）
+- `docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`invariants.toml`、`gates.toml`、`promises.tsv`

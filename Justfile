@@ -63,6 +63,12 @@ promises:
     ./scripts/check-promises.sh --selftest
     ./scripts/check-promises.sh
 
+# 规范驱动最低结构门禁：docs/superpowers/specs/*.md 必须说清目标 / 范围 / 可验证验收标准；
+# 缺必需节即红，--selftest 用合成规格证明判定既会红也会绿（空目录按输入错，不是放行）。
+specs:
+    ./scripts/spec-lint.sh --selftest
+    ./scripts/spec-lint.sh
+
 # 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）
 # 真正的核对 `./scripts/xhs-evidence.sh check --package <合规包>` 在仓库外，属发布前第 0 步
 xhs-evidence-selftest:
@@ -91,10 +97,10 @@ install:
 # 留在全量档即可。除 deny 外其余全跑（这里不写「几道」：成员数写在注释里就一定会过期，
 # 真实成员由 check-gates 对账 Justfile 与 gates.toml）；含 test 与 invariants，
 # 快速档不会退化成「只查格式就报绿」。fast ⊆ check 与「必须含 test/invariants」由 check-gates.sh 机械锁定。
-fast: fmt-check taplo-check clippy test typos invariants clean promises xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
+fast: fmt-check taplo-check clippy test typos invariants clean promises specs xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # CI 完整检查（含依赖审计；fast 是它的真子集）
-check: fmt-check taplo-check clippy test deny typos invariants clean promises xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
+check: fmt-check taplo-check clippy test deny typos invariants clean promises specs xhs-evidence-selftest ci-actions mutants-selftest release-smoke-selftest
 
 # 打 tag 并推送 (触发 GitHub Actions release)
 release version:
