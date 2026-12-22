@@ -1,11 +1,11 @@
 # 规范驱动（Spec-Driven Development）参考笔记
 
-这份文档记录 MoonPub 对用户提供的六页《规范驱动（Spec-Driven Development）》幻灯片的吸收结论：前两页讲为什么需要规范驱动、五环节流程；第三页《软件开发范式：氛围编程 -> 规范驱动开发》讲 vibe coding 与规范驱动的分工、方法论从 TDD → BDD → SDD 的演进，以及「Spec = 人类与 AI 的协作契约」；第四页《传统开发、提示驱动与规范驱动的区别》按 6 个维度对比三种开发方式，差异在于「源头工作」是什么；第五页《Spec-Drive: 用可执行的规范，统一软件研发全过程》对比传统与 Spec-Driven 研发链路、交付效率 / 风险 / 协作三组差异；第六页《SDD 的三个实施层级》按 Spec-First / Spec-Anchored / Spec-as-Code 给出三个实施层级与竞品对照。
+这份文档记录 MoonPub 对用户提供的七页《规范驱动（Spec-Driven Development）》幻灯片的吸收结论：前两页讲为什么需要规范驱动、五环节流程；第三页《软件开发范式：氛围编程 -> 规范驱动开发》讲 vibe coding 与规范驱动的分工、方法论从 TDD → BDD → SDD 的演进，以及「Spec = 人类与 AI 的协作契约」；第四页《传统开发、提示驱动与规范驱动的区别》按 6 个维度对比三种开发方式，差异在于「源头工作」是什么；第五页《Spec-Drive: 用可执行的规范，统一软件研发全过程》对比传统与 Spec-Driven 研发链路、交付效率 / 风险 / 协作三组差异；第六页《SDD 的三个实施层级》按 Spec-First / Spec-Anchored / Spec-as-Code 给出三个实施层级与竞品对照；第七页《一份高质量 Spec 应包含什么》给出高质量 Spec 的 8 个组成块（背景与目标、范围与非目标、用户角色与场景、功能需求、非功能要求、约束与假设、接口 / 数据 / 契约、验收标准与任务拆解）、四个关键要素（背景 / 范围 / 约束 / 验收）与四条关键原则（描述要具体、边界要清楚、验收要可验证、任务要可拆分）。
 它回答三件事：幻灯片主张什么、MoonPub 哪些已经具备、哪些是真差距且已移植。
 
-- 来源：用户 2026-12-22 提供的六页幻灯片照片（无公开链接；第一页幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
-- 调研日期：2026-12-22（第三、四、五、六页为同日追加）
-- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）、第五页与第六页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁；随后一轮把 `--strict` 接进 Justfile 的 `specs` recipe 与 CI（只动 Justfile / CI / tests / 文档，不改 `src/`，证据哈希不变）
+- 来源：用户 2026-12-22 提供的七页幻灯片照片（无公开链接；第一页幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
+- 调研日期：2026-12-22（第三、四、五、六、七页为同日追加）
+- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）、第五页、第六页与第七页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁；随后一轮把 `--strict` 接进 Justfile 的 `specs` recipe 与 CI（只动 Justfile / CI / tests / 文档，不改 `src/`，证据哈希不变）
 
 > 注意：这是 AI 软件工程方法论资料，不涉及具体平台 API。这里只吸收与 MoonPub 现有规格 / 门禁治理机制能对上号的部分，不把 MoonPub 改造成通用 AI 编程平台。
 
@@ -66,6 +66,13 @@
   - **规范即源码（Spec-as-Code / 图中 Level3 亦标 Spec-as-source）**：规范本身就是可执行的配置文件，直接驱动系统运行（最高级形态）；代码只是「编译产物」，人类只维护规格。
 - 演进细节：Level1 的 `spec.md` 产出 `code` 后单个任务规格被丢弃（图上画了垃圾桶），下一次变更另写一份 `new-spec-describing-a-change.md`，竞品列了 OpenSpec、Spec Kit（Claude Code / Cursor / Rovo Dev / 通义灵码 / Codex / Windsurf / Gemini / Copilot 等）；Level2 的 `spec.md` 与 `code` 是双向箭头，产出与维护都保留可编辑的规格，竞品列了 Kiro；Level3 只维护 `spec.md`，`code` 由规格驱动生成（图上人类不直接改 code），竞品列了 CodeAgent、Tessl。
 
+第七页《一份高质量 Spec 应包含什么》：
+
+- 副标题：规格不是一段长提示，而是一组可沟通、可验证、可执行的结构化信息。
+- 中心「高质量 Spec」辐射 8 个组成块：背景与目标；范围与非目标；用户角色与场景；功能需求；非功能要求；约束与假设；接口 / 数据 / 契约；验收标准与任务拆解。
+- 右侧四个关键要素：背景（为什么要做，解决什么问题）；范围（做什么、不做什么）；约束（技术栈、合规、安全、时限）；验收（如何判断已经完成）。
+- 底部四条关键原则：描述要具体；边界要清楚；验收要可验证；任务要可拆分。
+
 ## 对照结论
 
 | 幻灯片的做法 | MoonPub 现状（`803b8cc`） | 判断 |
@@ -100,6 +107,17 @@
 | Level2：规格是活文档，修改代码需反向更新规范（第六页） | `promises.tsv` / `evidence.tsv` 承诺↔证据三方核对、`invariants.toml` 守卫对齐、`gates.toml` + `gates.lock` 语义冻结、`clean.toml` 代码形态预算——改代码删/改名实现会使台账核对红 | **局部具备**（登记 ↔ 实现对账），但不是「`spec.md` 与代码双向同步」：没有检查会要求改码后更新 `docs/superpowers/specs/*.md` |
 | Level3：规范即源码，直接驱动系统运行、代码只是编译产物（第六页） | 产品是手写 Rust；没有从规范生成代码 / 单测的流水线。`gates.toml` / `invariants.toml` / `clean.toml` 是声明式校验配置，由 `check-gates` / `check-invariants` / `check-clean` 读取并驱动门禁判定 | 不采用；只承认「可执行配置驱动门禁」这一最小映射，不等于规范即源码 |
 | 竞品：OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl（第六页） | MoonPub 是本地优先的发布 CLI 工作台，不是通用 AI 编程 IDE / 规格平台 | 只登记参考，不引入依赖或集成 |
+| 规格是一组可沟通、可验证、可执行的结构化信息，不是一段长提示（第七页） | `spec-lint --strict` 把跟踪的 6 份规格的最低结构变成门禁（必需项 `title` / `goal` / `scope` / `acceptance` / `acceptance_items` + `--strict` 下的 `boundary` / `traceability`） | **部分具备**：只查标题形状、验收列表项与关键词，不判断内容质量，也不解析语义 |
+| 背景与目标：为什么要做、解决什么问题（第七页） | `goal` 规则匹配 Goal / Why / 目标 / 背景 / 结论（任一节标题即可）；存量 6 份规格都有 Goal / Why / 背景 / 结论类节 | 已有对应规则（最弱形状：任一节标题即可，不检查是否真写清「解决什么问题」） |
+| 范围与非目标：做什么、不做什么（第七页） | `scope` 规则匹配 Scope / 范围类节；`boundary` 规则要求 Out of Scope / 不包含 / 非目标类标题，或范围节正文里的否定边界句，`--strict` 下计入失败；存量 5 份有显式 Out of Scope / 不包含类子节 | 已有对应规则（`boundary` 仍是字符串启发式） |
+| 用户角色与场景（第七页） | `spec-lint` 没有对应规则；存量 6 份规格没有以用户角色 / 场景命名的节（`wechat-temporary-profile` 的 `User-Facing Behavior` 只是行为描述） | **缺口，本轮不新增门禁**：强制会逼出空壳标题，且存量 6 份会全红 |
+| 功能需求（第七页） | 无规则，正文自由文本（存量规格用 `Design Decisions` / `Behavior Invariants` / `方案` / `新行为` 等节表达） | 不检查；规格内容质量靠评审与验证层 |
+| 非功能要求（第七页） | 无规则；性能 / 安全 / 合规 / 依赖风险由仓库级门禁（`supply-chain.sh`、`check-clean`、`tests/module_boundaries.rs`、`evidence.json`）兜着，不在规格文档里按节检查 | 不检查 |
+| 约束与假设（第七页） | 无规则；存量规格的 `Risks And Mitigations` / `Design Principles` / `设计原则` / `错误与边界` 近似但不是同名约束节；项目级约束在 `docs/ARCHITECTURE_BOUNDARIES_ZH.md` 与 `clean.toml` | 部分对应，无规则 |
+| 接口 / 数据 / 契约（第七页） | 无规则；接口与依赖边界由 `tests/module_boundaries.rs`、契约测试、`evidence.json` 承担；规格里的 `traceability` 规则只要求提到仓库路径或命令 | 部分对应（验证层承担，规格侧只有路径引用启发式） |
+| 验收标准与任务拆解（第七页） | `acceptance` + `acceptance_items` 规则要求验收节至少 1 条列表或编号项；任务拆解无规则：本地未跟踪的 `.codeartsdoer/specs/<topic>/tasks.md` 是工作规格的任务拆解层，`promises.tsv` / `evidence.tsv` 是承诺级拆分 | 验收标准有最低形状规则；任务拆解在跟踪规格之外 |
+| 四个关键要素：背景 / 范围 / 约束 / 验收（第七页） | 背景（`goal`）、范围（`scope` + `boundary`）、验收（`acceptance` + `acceptance_items`）有规则；约束没有规则 | 3/4 有规则；「约束」缺口如实记录 |
+| 关键原则：描述要具体 / 边界要清楚 / 验收要可验证 / 任务要可拆分（第七页） | 「边界要清楚」由 `boundary` 字符串启发式守；「验收要可验证」由 `acceptance_items` + 验证层（`evidence.json` / nextest / 契约测试）守；「描述要具体」与「任务要可拆分」没有机械检查 | 部分具备（2/4 只有弱检查），不宣称已能判定「高质量」 |
 
 ## 已移植（PR #555，落 `de90c04`）
 
@@ -157,6 +175,10 @@
 
 第六页把 SDD 分成 Spec-First / Spec-Anchored / Spec-as-Code 三个实施层级，逐层对上 MoonPub 后没有新缺口需要再写检查：规格文档层已有 `spec-lint --strict` 的最低结构门禁，但 `docs/superpowers/specs/*.md` 仍是设计留档（Level1 附近），没有「改代码反向更新规格」的活文档机制；台账层（`promises.tsv` / `evidence.tsv` / `invariants.toml` / `gates.toml`）有 Level2 的局部对账形状（登记 ↔ 测试/门禁三方核对），但不是规格文档与代码的双向同步；Level3 Spec-as-Code 不采用（代码不是规格的编译产物）。竞品（OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl）只登记参考。因此第六页只更新本笔记与 `docs/REFERENCES.md`，不改代码、不加门禁、不新增 `invariants.toml` 编号。
 
+### 8. 第七页只补质量维度口径，不新增门禁
+
+第七页列出一份高质量 Spec 的 8 个组成块、四个关键要素与四条关键原则。逐项对上 `spec-lint --strict` 后，规则只覆盖其中三块的最低形状：背景与目标（`goal`）、范围与非目标（`scope` + `boundary`）、验收标准（`acceptance` + `acceptance_items`），加上 `traceability` 的路径引用启发式；用户角色与场景、功能需求、非功能要求、约束与假设、接口 / 数据 / 契约、任务拆解都没有规则，存量 6 份规格也没有「用户角色与场景」「非功能要求」这类命名节，此时扩规则只会逼出空壳标题。因此第七页只更新本笔记与 `docs/REFERENCES.md`，不改代码、不加门禁、不新增 `invariants.toml` 编号；四条关键原则里的「描述要具体」与「任务要可拆分」没有机械检查，其余两条也只有字符串启发式 + 验证层兜底。
+
 ## 边界与未移植
 
 - **只查结构，不查质量**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析 Markdown AST（跳过 fenced code block 后按行匹配标题与列表）；把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
@@ -177,6 +199,10 @@
 - **台账层只有 Level2 的局部对账形状，不等于规格 ↔ 代码双向同步**：`promises.tsv` / `evidence.tsv`、`invariants.toml`、`gates.toml` / `gates.lock`、`clean.toml` 做的是「登记 ↔ 测试/门禁/源码符号」的机器核对；它们不是 `spec.md`，也不从代码变更自动反向更新规格文档。
 - **不采用 Level3 Spec-as-Code（规范即源码）**：MoonPub 是手写 Rust，没有「代码是规格的编译产物」的流水线；`gates.toml` / `invariants.toml` / `clean.toml` 只是可执行配置驱动门禁判定（`check-gates` / `check-invariants` / `check-clean`），不生成产品代码与测试。
 - **不引入竞品工具**：OpenSpec / Spec Kit / Kiro / CodeAgent / Tessl 只作为第六页竞品对照登记，不新增外部依赖、不做集成（不把 MoonPub 改造成通用 AI 编程 / 规格平台）。
+- **高质量 Spec 的 8 个组成块没有全部进 `spec-lint`**：规则只覆盖背景与目标 / 范围与非目标 / 验收标准三块的最低标题形状（+ 验收列表项、边界、仓库路径引用）；用户角色与场景、功能需求、非功能要求、约束与假设、接口 / 数据 / 契约、任务拆解无规则，本轮不新增（强制会逼出空壳标题，且存量 6 份规格都没有这些标题）。
+- **`spec-lint` 不判定「高质量」**：第七页说「规格是一组可沟通、可验证、可执行的结构化信息」，四条原则里「描述要具体」「任务要可拆分」没有机械检查；「边界要清楚」「验收要可验证」也只是 `boundary` 关键词与 `acceptance_items` 列表项启发式 + 验证层（`evidence.json` / nextest / 契约测试）兜底，质量仍靠评审。
+- **任务拆解不在跟踪规格里**：`.codeartsdoer/specs/<topic>/tasks.md` 是本地未跟踪的工作规格；跟踪的 `docs/superpowers/specs/*.md` 没有 tasks 文件，`promises.tsv` / `evidence.tsv` 只是承诺级拆分，不检查「任务要可拆分」。
+- **不因第七页把门禁加严到 8 个组成块**：`--strict` 已是门禁档（必需 5 项 + 建议 2 项计入失败），本轮不加新规则，也不把 `spec-lint` 改成质量评分器。
 
 ## 验证入口
 
