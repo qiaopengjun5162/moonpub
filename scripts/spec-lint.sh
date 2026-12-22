@@ -8,7 +8,7 @@
 #   ./scripts/spec-lint.sh                 # 检查本仓库 docs/superpowers/specs
 #   ./scripts/spec-lint.sh --selftest      # 合成规格，证明判定既会红也会绿
 #   ./scripts/spec-lint.sh --strict        # 建议项与不存在的仓库路径也计入失败
-#   ./scripts/spec-lint.sh --advice        # 额外打印质量提示（模糊词 / 验收缺可核对线索，不阻断、不改退出码）
+#   ./scripts/spec-lint.sh --advice        # 额外打印质量提示（模糊词 / 验收缺可核对线索 / 占位符残留 / 风险节空壳，不阻断、不改退出码）
 #   ./scripts/spec-lint.sh --dir DIR       # 指定规格目录
 #   ./scripts/spec-lint.sh --root DIR      # 指定仓库根目录（默认当前目录，用于核验反引号里的仓库路径是否存在）
 set -euo pipefail

@@ -5,7 +5,8 @@
 //! 运行的 `--strict` 两者都验，且显式传 `--root` 指向仓库根做路径核验）；`--selftest` 全过；
 //! 合成目录里缺验收节的规格必须退出 1 并点名 `acceptance`；目录不存在或为空目录必须退出
 //! 2（输入错，而不是门禁红）；引用不存在的仓库路径默认档只提示、`--strict` 计入失败、
-//! `--root` 下探针存在时放行；`--advice` 打印质量提示但永不改退出码（`--strict` 也不阻断）。
+//! `--root` 下探针存在时放行；`--advice` 打印质量提示但永不改退出码（`--strict` 也不阻断），
+//! 验收强键优先 / 占位符残留 / 风险节空壳三类扩展提示在真实二进制上同样只提示不阻断。
 
 use std::fs;
 use std::path::PathBuf;
@@ -272,5 +273,71 @@ fn advice_is_printed_only_with_flag_and_never_blocks() {
         "--advice 没打印不可核对条目：{advised_body}"
     );
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn advice_extended_hints_stay_unblocking_through_the_binary() {
+    let dir = fixture("advice-extended-specs");
+    let root = fixture("advice-extended-root");
+    let probe = root.join("src/demo.rs");
+    fs::create_dir_all(probe.parent().expect("probe parent")).expect("create probe dir");
+    fs::write(&probe, "// probe\n").expect("write probe");
+    fs::write(
+        dir.join("spec.md"),
+        "# 强键验收样本\n\n## Goal\n\nTODO 补齐输出。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\n## Testing Strategy\n\n1. 跑格式化检查。\n2. 跑风格检查。\n\n## Risks\n\n暂无。\n\n## Acceptance Criteria\n\n1. 界面清晰。\n2. `src/demo.rs` 有单测覆盖。\n",
+    )
+    .expect("write spec");
+    let root_arg = root.display().to_string();
+    let dir_arg = dir.display().to_string();
+
+    let advised = run(&[
+        "--dir", &dir_arg, "--root", &root_arg, "--strict", "--advice",
+    ]);
+    let advised_body = text(&advised);
+    assert_eq!(
+        code(&advised),
+        0,
+        "扩展质量提示只提示、不阻断 --strict：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("模糊词 [清晰]"),
+        "没打印模糊词：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("验收条目缺可核对线索 [1]"),
+        "验收序号应从 Acceptance Criteria 起算（不把 Testing Strategy 算进去）：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("占位符残留 [TODO]"),
+        "没打印占位符残留：{advised_body}"
+    );
+    assert!(
+        advised_body.contains("风险节为空或敷衍"),
+        "没打印风险节空壳：{advised_body}"
+    );
+
+    let solid_dir = fixture("advice-solid-specs");
+    fs::write(
+        solid_dir.join("spec.md"),
+        "# 写实样本\n\n## Goal\n\n补齐输出，行内 `TODO` 只是示例。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\n## Risks And Mitigations\n\n### 风险 1：发布链路回退\n\n改动不触碰发布命令，回滚只需还原单个开关。\n\n## Acceptance Criteria\n\n1. `src/demo.rs` 有单测覆盖。\n",
+    )
+    .expect("write solid spec");
+    let solid = run(&[
+        "--dir",
+        &solid_dir.display().to_string(),
+        "--root",
+        &root_arg,
+        "--strict",
+        "--advice",
+    ]);
+    let solid_body = text(&solid);
+    assert_eq!(code(&solid), 0, "写实样本 --strict 应放行：{solid_body}");
+    assert!(
+        !solid_body.contains("质量提示"),
+        "写实样本不该有质量提示：{solid_body}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&solid_dir);
     let _ = fs::remove_dir_all(&root);
 }
