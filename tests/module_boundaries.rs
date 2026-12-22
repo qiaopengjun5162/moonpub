@@ -383,6 +383,26 @@ const RULES: &[Rule] = &[
         ],
         why: "命令/路径/数据流护栏是纯本地判定层，只认识 policy 与自身内嵌规则；一旦认识平台实现、网络栈或命令层，判定就会随发布链路漂移，也无法脱离浏览器/网络单独单测",
     },
+    Rule {
+        module: "whitelist_assist",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "app_syndicate",
+            "protocol",
+            "publish",
+            "push",
+            "push_browser",
+            "ship",
+            "wechat",
+            "wechat_image",
+            "whitelist_runtime",
+        ],
+        why: "微信 IP 白名单半自动辅助适配层只该认识 wechat_whitelist 领域模型、cdp 会话层与外部 crate；一旦认识命令层、推送、发布、协议或平台实现，就把浏览器辅助与发布链耦在一起，默认 guide 不启动浏览器的边界也没法单测",
+    },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
@@ -609,6 +629,29 @@ fn only_the_command_layer_depends_on_the_command_layer() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
+/// 白名单半自动辅助只准认识 `wechat_whitelist` 领域模型与 `cdp` 会话层。
+///
+/// `RULES` 的黑名单只挡「不许认识谁」，挡不住它反过来 import 任何新业务模块；
+/// 这里把允许清单钉死，并先断言扫描器确实看到了这两条边（否则会恒真）。
+#[test]
+fn whitelist_assist_only_depends_on_whitelist_domain_and_cdp() {
+    let path = src_root().join("whitelist_assist.rs");
+    let deps = dependencies(&path);
+    assert!(
+        deps.contains("wechat_whitelist") && deps.contains("cdp"),
+        "扫描器没在 whitelist_assist.rs 里看到 wechat_whitelist/cdp：{deps:?}"
+    );
+    let allowed: BTreeSet<&str> = ["cdp", "wechat_whitelist"].into_iter().collect();
+    let unexpected: Vec<&String> = deps
+        .iter()
+        .filter(|dep| !allowed.contains(dep.as_str()))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "whitelist_assist 只允许依赖 wechat_whitelist / cdp 与外部 crate，发现多余依赖：{unexpected:?}"
+    );
+}
+
 /// 规则自身不许烂掉：写的模块名必须真的存在，否则那条规则永远为真、守不住任何东西。
 #[test]
 fn every_rule_names_a_module_that_exists() {
@@ -684,6 +727,8 @@ fn the_scanner_actually_sees_dependencies() {
         "publish_plan->publish_ledger",
         "publish_plan->cli",
         "twitter_publish->receipt",
+        "whitelist_assist->cdp",
+        "whitelist_assist->wechat_whitelist",
     ] {
         assert!(
             edges.contains_key(known),

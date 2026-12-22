@@ -2,6 +2,19 @@
 
 All notable changes to MoonPub.
 
+## [0.4.65](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.64...v0.4.65) (2026-12-21)
+
+
+### Features
+
+* **wechat:** 微信 IP 白名单 Phase 1 落地与退化入口 ([#533](https://github.com/qiaopengjun5162/moonpub/issues/533)) ([8b58f2a](https://github.com/qiaopengjun5162/moonpub/commit/8b58f2ac734e6dfce2a0f3e160721d8f876788be))
+* **wechat:** 微信 IP 白名单 Phase 2 半自动浏览器辅助适配层 ([#536](https://github.com/qiaopengjun5162/moonpub/issues/536)) ([27a6861](https://github.com/qiaopengjun5162/moonpub/commit/27a686106329e6522c2f43dc57a01a1d1be061bd))
+
+
+### Bug Fixes
+
+* **publish:** 浏览器通道默认无头并补 --headed，preview_to 锚定 articles 根，X 发布轮询响应并补流程日志 ([#535](https://github.com/qiaopengjun5162/moonpub/issues/535)) ([18ede96](https://github.com/qiaopengjun5162/moonpub/commit/18ede96ede39e257a15aa0902bb6dc909392b17e))
+
 ## [0.4.64](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.63...v0.4.64) (2026-12-21)
 
 
