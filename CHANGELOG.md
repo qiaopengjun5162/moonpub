@@ -2,6 +2,18 @@
 
 All notable changes to MoonPub.
 
+## [0.4.67](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.66...v0.4.67) (2026-12-22)
+
+
+### Features
+
+* **release:** 归档打包 moonpub-guard 与 moonpub-mcp ([#547](https://github.com/qiaopengjun5162/moonpub/issues/547)) ([8f7ceec](https://github.com/qiaopengjun5162/moonpub/commit/8f7ceec66825942e53668a6346acdbeecdc830c0))
+
+
+### Bug Fixes
+
+* **release:** Windows .sha256 改用小写 hex + 单行 LF ([#545](https://github.com/qiaopengjun5162/moonpub/issues/545)) ([ca31301](https://github.com/qiaopengjun5162/moonpub/commit/ca313010a3dbdaa3818908a3488abe0a3ce1c432))
+
 ## [0.4.66](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.65...v0.4.66) (2026-12-22)
 
 
