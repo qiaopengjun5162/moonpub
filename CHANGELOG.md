@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.68](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.67...v0.4.68) (2026-12-22)
+
+
+### Features
+
+* **mcp:** 新增 mcp-config 命令并把 moonpub-mcp 工具面扩到 30 个 ([#550](https://github.com/qiaopengjun5162/moonpub/issues/550)) ([851e7cb](https://github.com/qiaopengjun5162/moonpub/commit/851e7cb8a59708ab5d0968c421479940ea0fe8a3))
+
 ## [0.4.67](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.66...v0.4.67) (2026-12-22)
 
 
