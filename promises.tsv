@@ -1,0 +1,11 @@
+id	level	status	promise	evidence
+P1	system	PROVED	回执封签确定性、字段敏感、未知算法版本必拒，输出带封签与三栏诚实边界（EARS 1–5）	E1,E2,E3
+P2	system	TESTED	发布台账追加链首尾相接、锚点防删尾、篡改与损坏 fail-closed、旧格式可读（EARS 6–9）	E4
+P3	system	TESTED	声明式策略差异生效、坏策略拒绝、策略变更只能收紧（EARS 10–12）	E5,E6
+P4	system	TESTED	策略状态机合法迁移按序记录、生效三层门禁缺一不可（EARS 13–14）	E7,E8
+P5	system	TESTED	命令链最坏胜出、包装剥离与上限、数据化规则、敏感路径、先读后外发、有界去混淆（EARS 15–20）	E9,E10,E11,E12,E13,E17
+P6	system	TESTED	个人敏感信息按确定长度脱敏，既有 URL 脱敏边界不变（EARS 21–22）	E14,E15,E16
+P7	system	PROVED	门禁定义语义指纹冻结：改 gates.toml 未重新冻结必红（EARS 25）	E18,E19,E20,E21
+P8	rule	HEURISTIC	规则/模式匹配护栏属于启发式层，不构成形式化证明，也不宣称已形式化验证	E22
+P9	system	TESTED	护栏与校验在解析失败、数据缺失、超限、未知版本时返回阻断/复核/报错或非零退出，不静默放行（EARS 26）	E17,E23,E24,E25
+P10	system	TESTED	新增 MCP 工具同步工具清单文档与契约测试，阻断/复核等非放行判定标 isError=true（EARS 27）	E26,E27

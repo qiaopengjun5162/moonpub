@@ -70,6 +70,12 @@ jobs:
           ./scripts/check-clean.sh --selftest
           ./scripts/check-clean.sh
 
+      # 承诺台账与反注水：先用变异样本证明检查器会红，再核对承诺↔证据↔测试/门禁三方一致。
+      - name: Promise ledger honesty checked
+        run: |
+          ./scripts/check-promises.sh --selftest
+          ./scripts/check-promises.sh
+
       # 这道门禁是 check 链的审计者，不挂进 just check（否则要给自己登记「怎么证明会
       # 红」，无限递归）；但它的 --selftest 必须在 CI 里真跑，否则审计者自己没人对账。
       - name: Gate negative coverage aligned

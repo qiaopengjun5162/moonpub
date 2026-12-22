@@ -964,12 +964,17 @@ fn finish_publish_all(
         .collect();
     if json {
         let path = publish_ledger::ledger_path(articles_dir);
+        let results: Vec<serde_json::Value> = outcome
+            .receipts
+            .iter()
+            .map(crate::receipt::sealed_receipt_value)
+            .collect();
         let payload = serde_json::json!({
             "schema": "publish-all/v1",
             "article": args.article.display().to_string(),
             "slug": slug,
             "execute": args.execute,
-            "results": outcome.receipts,
+            "results": results,
             "states": states,
         });
         return serde_json::to_string_pretty(&payload).map_err(|e| AppError::Io {
@@ -1617,6 +1622,18 @@ mod tests {
         assert_eq!(code("bili"), "missing_input");
         assert_eq!(code("youtube"), "missing_input");
         assert_eq!(code("kuaishou"), "missing_input");
+        // 每条结果都带封签与诚实三栏（旧字段名与值不变，只追加）。
+        for row in results {
+            assert_eq!(row["seal"]["algo"], "v1", "{row}");
+            for column in ["proven", "assumed", "not_covered"] {
+                assert!(
+                    row[column]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty()),
+                    "回执缺 {column}：{row}"
+                );
+            }
+        }
 
         let mut with_xhs = publish_args("demo.md");
         with_xhs.xhs_package = Some(PathBuf::from("pkg"));

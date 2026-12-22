@@ -357,6 +357,32 @@ const RULES: &[Rule] = &[
         ],
         why: "X（推特）是独立平台适配层：只该认识 chromiumoxide / receipt / serde；profile 目录、登录等待、CreateTweet 响应解析与发布确认判据都是这一条车道单独校准出来的，不许反向依赖其它平台实现或命令层",
     },
+    // 2026-12-22 新增：吸收 factseal 的命令/路径/数据流护栏。它只认识 `policy` 与自身内嵌
+    // 规则数据；一旦 import 平台实现、网络栈或命令层，判定就会随发布链路漂移，也无法脱离
+    // 浏览器/网络单独单测（所以不放进 `LEAVES`：它合法依赖 `policy` 的三态判定与策略字段）。
+    Rule {
+        module: "guard",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "app_syndicate",
+            "cdp",
+            "cli",
+            "http_client",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "ship",
+            "wechat",
+            "xhs",
+            "youtube",
+        ],
+        why: "命令/路径/数据流护栏是纯本地判定层，只认识 policy 与自身内嵌规则；一旦认识平台实现、网络栈或命令层，判定就会随发布链路漂移，也无法脱离浏览器/网络单独单测",
+    },
     Rule {
         module: "whitelist_assist",
         forbidden: &[
@@ -393,6 +419,9 @@ const RULES: &[Rule] = &[
 /// `image_frame` 同理：它就是为了让 xhs 与后续平台共用一份重编码判据而抽出来的。
 /// 若它哪天开始 `use crate::xhs_package`，「共用底座」就变成了双向环，
 /// 抽这一层的理由同时消失。
+/// `policy` / `policy_state` 是声明式策略与生效状态机（2026-12-22 吸收 factseal）：
+/// 纯数据到判定的叶子，只认自己的配置与状态机；一旦认识平台实现、命令层或文件布局，
+/// 「策略只影响门面、不改内核」就会随调用方漂。
 const LEAVES: &[&str] = &[
     "theme",
     "html",
@@ -403,6 +432,8 @@ const LEAVES: &[&str] = &[
     "receipt",
     "image_frame",
     "wechat_whitelist",
+    "policy",
+    "policy_state",
 ];
 
 /// 命令层：只许被同类依赖。

@@ -82,6 +82,8 @@ fn workflow(with_call_site: bool) -> String {
 
 /// 合成一个「登记表与脚本能力都齐、只差调用点」的仓库。
 /// `ci = None` 表示根本没有 `.github/workflows`：此时只该报 Justfile 半边。
+/// `gates.lock` 先通过真实二进制的 `--freeze` 写出：夹具与用户路径用同一个冻结入口，
+/// 否则这条合成仓库会先被指纹检查拦下，别的场景就测不到自己那一半了。
 fn synth_repo(name: &str, justfile_wired: bool, ci: Option<bool>) -> PathBuf {
     let root =
         std::env::temp_dir().join(format!("moonpub-check-gates-{name}-{}", std::process::id()));
@@ -94,6 +96,13 @@ fn synth_repo(name: &str, justfile_wired: bool, ci: Option<bool>) -> PathBuf {
         fs::write(root.join(".github/workflows/build.yml"), workflow(wired))
             .expect("write workflow");
     }
+    let frozen = run(&["--root", &root.display().to_string(), "--freeze"]);
+    assert_eq!(
+        code(&frozen),
+        0,
+        "合成仓库冻结 gates.lock 失败：{}",
+        text(&frozen)
+    );
     root
 }
 
@@ -211,6 +220,71 @@ fn the_real_repository_passes_its_own_gate() {
     let body = text(&out);
     assert_eq!(code(&out), 0, "真实仓库的 gates.toml 对账红了：{body}");
     assert!(body.contains("[check-gates] OK"), "没有成功行：{body}");
+}
+
+/// 门禁定义语义指纹冻结（借鉴 factseal 的 gates.lock）：改语义不重新冻结必须红，
+/// 显式冻结后放行，删掉锁文件也必须红。走真实二进制——用户与 CI 看的是退出码。
+#[test]
+fn editing_a_gate_without_refreezing_is_red_through_the_binary() {
+    let root = synth_repo("lock-tamper", true, Some(true));
+    let dir = root.display().to_string();
+    let green = run(&["--root", &dir]);
+    assert_eq!(code(&green), 0, "基线应绿：{}", text(&green));
+
+    let gates = root.join("gates.toml");
+    let original = fs::read_to_string(&gates).expect("read gates.toml");
+    fs::write(
+        &gates,
+        original.replace(
+            "cargo fmt --check 天然对坏输入红",
+            "cargo fmt --check 早已改弱",
+        ),
+    )
+    .expect("tamper gates.toml");
+
+    let red = run(&["--root", &dir]);
+    let body = text(&red);
+    assert_eq!(code(&red), 1, "改语义未重新冻结必须红：{body}");
+    assert!(
+        body.contains("gates.lock") && body.contains("--freeze"),
+        "没有说清是 gates.lock 指纹不符：{body}"
+    );
+
+    let frozen = run(&["--root", &dir, "--freeze"]);
+    assert_eq!(code(&frozen), 0, "显式冻结应成功：{}", text(&frozen));
+    let green_again = run(&["--root", &dir]);
+    assert_eq!(
+        code(&green_again),
+        0,
+        "冻结后应回到绿：{}",
+        text(&green_again)
+    );
+
+    fs::remove_file(root.join("gates.lock")).expect("remove gates.lock");
+    let missing = run(&["--root", &dir]);
+    let body = text(&missing);
+    assert_eq!(code(&missing), 1, "缺 gates.lock 必须红：{body}");
+    assert!(body.contains("缺少 gates.lock"), "缺锁应说清原因：{body}");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// 指纹量的是解析后的语义，不是文件字节：只加注释/空白还是同一张表，不该变红。
+#[test]
+fn gates_lock_fingerprint_is_semantic_not_bytewise() {
+    let root = synth_repo("lock-semantic", true, Some(true));
+    let dir = root.display().to_string();
+    let gates = root.join("gates.toml");
+    let original = fs::read_to_string(&gates).expect("read gates.toml");
+    fs::write(&gates, format!("# 只加注释，不改语义\n{original}\n")).expect("comment gates.toml");
+    let out = run(&["--root", &dir]);
+    assert_eq!(
+        code(&out),
+        0,
+        "注释/空白改动不该让语义指纹失效：{}",
+        text(&out)
+    );
+    fs::remove_dir_all(&root).ok();
 }
 
 // ---------- 审计者自己也要有人看着 ----------
