@@ -1,0 +1,147 @@
+//! 规范驱动门禁契约：判定逻辑在 `src/bin/spec-lint.rs`，这里经真实二进制验证退出码与
+//! 输出，防「判定被换成恒绿」或「仓库规格文档悄悄退化了却没人红」。
+//!
+//! 覆盖：仓库跟踪的 `docs/superpowers/specs/*.md` 全部满足最低结构；`--selftest` 全过；
+//! 合成目录里缺验收节的规格必须退出 1 并点名 `acceptance`；目录不存在或为空目录必须
+//! 退出 2（输入错，而不是门禁红）。
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spec-lint"))
+        .args(args)
+        .output()
+        .expect("run spec-lint binary")
+}
+
+fn code(out: &Output) -> i32 {
+    out.status.code().expect("spec-lint exits with a code")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn repo_specs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/superpowers/specs")
+}
+
+fn fixture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "moonpub-spec-lint-contract-{name}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create fixture dir");
+    dir
+}
+
+#[test]
+fn tracked_specs_satisfy_minimum_structure() {
+    let dir = repo_specs_dir();
+    let out = run(&["--dir", &dir.display().to_string()]);
+    let body = text(&out);
+    assert_eq!(code(&out), 0, "仓库规格文档不满足最低结构：{body}");
+    assert!(body.contains("[spec-lint] OK"), "缺少成功行：{body}");
+    assert!(
+        body.contains("[OK] 2026-06-25-markdown-fence-renderers-design.md"),
+        "没有扫到已知规格文档：{body}"
+    );
+    assert_eq!(
+        body.matches("[OK] ").count(),
+        body.lines()
+            .filter(|l| l.trim_start().starts_with("[OK] ") || l.trim_start().starts_with("[FAIL] "))
+            .count(),
+        "存在缺必需节的规格：{body}"
+    );
+}
+
+#[test]
+fn selftest_is_green_through_the_binary() {
+    let out = run(&["--selftest"]);
+    let body = text(&out);
+    assert_eq!(code(&out), 0, "--selftest 退出码非 0：{body}");
+    assert!(body.contains("[selftest] OK"), "没走自测矩阵：{body}");
+}
+
+#[test]
+fn synthetic_missing_acceptance_is_red_with_named_rule() {
+    let dir = fixture("missing-acceptance");
+    fs::write(
+        dir.join("spec.md"),
+        "# 示例\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- Out of Scope：不改发布链路\n",
+    )
+    .expect("write spec");
+    let out = run(&["--dir", &dir.display().to_string()]);
+    let body = text(&out);
+    assert_eq!(code(&out), 1, "缺验收节必须退出 1：{body}");
+    assert!(body.contains("[FAIL]"), "缺少失败行：{body}");
+    assert!(body.contains("acceptance"), "没点名缺失的节：{body}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strict_turns_warnings_red_through_the_binary() {
+    let dir = fixture("strict-warn");
+    fs::write(
+        dir.join("spec.md"),
+        "# 示例\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n覆盖命令行入口。\n\n## 成功标准\n\n1. 门禁通过。\n",
+    )
+    .expect("write spec");
+    let lenient = run(&["--dir", &dir.display().to_string()]);
+    assert_eq!(
+        code(&lenient),
+        0,
+        "默认档缺建议项不应红：{}",
+        text(&lenient)
+    );
+    let strict = run(&["--dir", &dir.display().to_string(), "--strict"]);
+    assert_eq!(
+        code(&strict),
+        1,
+        "--strict 下缺建议项必须红：{}",
+        text(&strict)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_or_empty_dir_is_input_error_not_gate_red() {
+    let missing = run(&[
+        "--dir",
+        &std::env::temp_dir()
+            .join("moonpub-spec-lint-does-not-exist")
+            .display()
+            .to_string(),
+    ]);
+    assert_eq!(
+        code(&missing),
+        2,
+        "不存在的目录必须是退出 2：{}",
+        text(&missing)
+    );
+
+    let empty = fixture("empty");
+    let out = run(&["--dir", &empty.display().to_string()]);
+    assert_eq!(code(&out), 2, "空目录必须是退出 2：{}", text(&out));
+    assert!(
+        text(&out).contains("没有 *.md"),
+        "没说明空目录原因：{}",
+        text(&out)
+    );
+    let _ = fs::remove_dir_all(&empty);
+
+    let unknown = run(&["--bogus-flag"]);
+    assert_eq!(
+        code(&unknown),
+        2,
+        "未知参数必须是退出 2：{}",
+        text(&unknown)
+    );
+}
