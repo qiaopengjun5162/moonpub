@@ -94,6 +94,12 @@ why = "check-promises.rs --selftest 用 12 个变异样本证明检查器会红�
 
 [[gate]]
 coverage = "selftest"
+name = "specs"
+script = "scripts/spec-lint.sh"
+why = "spec-lint --selftest 用合成规格文档双向证明：合规样本与被注入空格的标题（`成 功标 准`、`不 包 含`）必须放行；缺 H1 / 目标 / 范围 / 验收节、验收节只有空壳没有可核对条目必须红并点名规则；只缺建议项（边界 / 仓库路径）默认放行而 --strict 必须红；不存在的目录与空目录必须按输入错退出 2（空清单上的全部通过是假绿）。调用点在 Justfile 的 specs recipe 与 CI 同名步骤各两行，删任一处 check-gates 会红"
+
+[[gate]]
+coverage = "selftest"
 name = "ci-actions"
 script = "scripts/check-actions.sh"
 why = "check-actions.sh --selftest 用合成 workflow 证明 10 个场景按预期反应：已知 action 回退旧版本、新 action 未登记、没有 uses: 三种情况全被拒；run 块里的空插值与未闭合插值两类坏形状被拒，而 YAML 注释里的同样写法、块结束后的注释、与块键同缩进的注释、正常插值四类好形状必须放行（判据恒空或恒红都会红在其中一半上）。清单里的每个版本都核对过 action.yml 的 runs.using=node24，或确认 composite 无嵌套 action。调用点在 Justfile 的 ci-actions recipe 与 CI 同名的那步里，删任一处 check-gates 会红"
