@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.70](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.69...v0.4.70) (2026-12-22)
+
+
+### Features
+
+* **spec:** 规格最低结构门禁切到 --strict 并由接线守卫钉住 ([#562](https://github.com/qiaopengjun5162/moonpub/issues/562)) ([aa4ef8c](https://github.com/qiaopengjun5162/moonpub/commit/aa4ef8c4e8eef2391efad6110579b3722ac3737f))
+
 ## [0.4.69](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.68...v0.4.69) (2026-12-22)
 
 
