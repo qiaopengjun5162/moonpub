@@ -387,6 +387,13 @@ pub(crate) fn run_publish_all(
     json: bool,
 ) -> Result<String, AppError> {
     let slug = article_slug(&args.article)?;
+    let resolved = crate::publish_material::apply_material(args, &slug).map_err(|message| {
+        AppError::BuildFailed {
+            step: "package-all",
+            message,
+        }
+    })?;
+    let args = &resolved;
     let selected: Vec<Platform> = if args.platforms.is_empty() {
         Platform::ALL.to_vec()
     } else {
@@ -675,9 +682,7 @@ fn execute_platform(
         Platform::Youtube => execute_youtube(ctx),
         Platform::Douyin => execute_douyin(ctx),
         Platform::Kuaishou => execute_kuaishou(ctx),
-        Platform::Twitter => Err(AppError::MissingValue(
-            "publish-all 未接入 twitter；请直接运行 moonpub twitter-publish",
-        )),
+        Platform::Twitter => execute_twitter(ctx),
     }
 }
 
@@ -706,6 +711,9 @@ fn execute_wechat(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
 }
 
 fn execute_xhs(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    if ctx.args.xhs_longform {
+        return execute_xhs_longform(ctx);
+    }
     let Some(package) = &ctx.args.xhs_package else {
         return Err(AppError::MissingValue("--xhs-package"));
     };
@@ -747,6 +755,28 @@ fn execute_xhs(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
     Ok(receipts)
 }
 
+fn execute_xhs_longform(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let opts = crate::xhs_longform::XhsLongformOptions {
+        article: resolve_article_path(ctx.articles_dir, &ctx.args.article),
+        title: None,
+        desc: None,
+        tags: None,
+        execute: true,
+        headed: ctx.args.headed,
+        temporary_profile: ctx.args.temporary_profile,
+    };
+    let report =
+        crate::xhs_longform::run_xhs_longform(&opts).map_err(crate::app::map_xhs_longform_error)?;
+    match record_xhs_longform_report(ctx.articles_dir, &report)? {
+        Some(receipt) => Ok(vec![receipt]),
+        None => Ok(vec![skipped_receipt(
+            Platform::Xhs,
+            "no_receipt",
+            "小红书长文没有返回回执".to_owned(),
+        )]),
+    }
+}
+
 fn skipped_code(code: &str) -> &'static str {
     match code {
         "already_published" => "already_published",
@@ -777,6 +807,9 @@ fn execute_channels(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
 }
 
 fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    if ctx.args.douyin_article {
+        return execute_douyin_article(ctx);
+    }
     let Some(package) = &ctx.args.douyin_package else {
         return Err(AppError::MissingValue("--douyin-package"));
     };
@@ -791,6 +824,53 @@ fn execute_douyin(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> 
     let neutral = report.neutral();
     record_publish_receipt(ctx.articles_dir, ctx.slug, &neutral)?;
     Ok(vec![neutral])
+}
+
+fn execute_douyin_article(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    let opts = crate::douyin_article::DouyinArticleOptions {
+        article: resolve_article_path(ctx.articles_dir, &ctx.args.article),
+        title: None,
+        summary: None,
+        tags: None,
+        cover: None,
+        head_image: None,
+        music: None,
+        execute: true,
+        confirm_publish: ctx.args.douyin_confirm_publish,
+        headed: ctx.args.headed,
+    };
+    let report = crate::douyin_article::run_douyin_article(&opts)
+        .map_err(crate::app::map_douyin_article_error)?;
+    let Some(receipt) = &report.receipt else {
+        return Ok(vec![skipped_receipt(
+            Platform::Douyin,
+            "no_receipt",
+            "抖音文章没有返回回执".to_owned(),
+        )]);
+    };
+    let neutral = receipt.neutral();
+    record_publish_receipt(ctx.articles_dir, &report.plan.slug, &neutral)?;
+    Ok(vec![neutral])
+}
+
+fn execute_twitter(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
+    if ctx.args.twitter_text.is_none() && ctx.args.twitter_text_file.is_none() {
+        return Err(AppError::MissingValue(
+            "--twitter-text / --twitter-text-file",
+        ));
+    }
+    let opts = crate::twitter_publish::TwitterPublishOptions {
+        media: ctx.args.twitter_media.clone(),
+        text: ctx.args.twitter_text.clone(),
+        text_file: ctx.args.twitter_text_file.clone(),
+        execute: true,
+        probe: false,
+        headed: ctx.args.headed,
+    };
+    let report =
+        crate::twitter_publish::run_twitter_publish(&opts).map_err(platform_automation_failed)?;
+    record_publish_receipt(ctx.articles_dir, ctx.slug, &report.receipt)?;
+    Ok(vec![report.receipt])
 }
 
 fn execute_kuaishou(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError> {
@@ -1370,6 +1450,53 @@ fn map_xhs_skill_upload_error(stage: crate::xhs_skill::SkillUploadError) -> AppE
     }
 }
 
+/// 把 `xhs-longform` 的浏览器回执写入统一台账；已发布时保留旧链接并把长文链接写进 detail。
+///
+/// 独立 `xhs-longform` 与 `publish-all --xhs-longform` 共用这一份入账逻辑；
+/// 返回 `None` 表示报告里没有回执（调用方自行决定如何提示）。
+fn record_xhs_longform_report(
+    articles_dir: &Path,
+    report: &crate::xhs_longform::XhsLongformReport,
+) -> Result<Option<PublishReceipt>, AppError> {
+    let Some(receipt) = &report.receipt else {
+        return Ok(None);
+    };
+    if !receipt.published {
+        let neutral = receipt.neutral();
+        record_publish_receipt(articles_dir, &report.plan.slug, &neutral)?;
+        return Ok(Some(neutral));
+    }
+    let slug = &report.plan.slug;
+    let old = load_publish_ledger(articles_dir)
+        .get(slug, Platform::Xhs)
+        .and_then(|record| record.url.clone());
+    let new_url = (!receipt.url_after.is_empty()).then(|| receipt.url_after.clone());
+    let kept_old = old.is_some() && new_url.is_some() && old != new_url;
+    let url = old.or(new_url);
+    let mut detail = format!("长文《{}》已发布", receipt.title);
+    if !receipt.url_after.is_empty() {
+        detail.push_str(&format!("：{}", receipt.url_after));
+    }
+    if kept_old {
+        detail.push_str("（统一台账保留此前的小红书链接，长文链接见本行）");
+    }
+    record_publish_execution(
+        articles_dir,
+        slug,
+        Platform::Xhs,
+        Execution::Published,
+        url.clone(),
+        detail.clone(),
+    )?;
+    Ok(Some(PublishReceipt {
+        platform: Platform::Xhs.id(),
+        execution: Execution::Published,
+        url,
+        skipped: None,
+        detail,
+    }))
+}
+
 /// 独立 `xhs-longform`：把一篇 Markdown 文章导入小红书「写长文 → 从文件导入」并发布。
 ///
 /// 统一发布台账只记 `Published`：成功后保留该文章在小红书已有的旧链接（例如先发过
@@ -1402,34 +1529,7 @@ pub(crate) fn run_xhs_longform_command(
     };
     let report =
         crate::xhs_longform::run_xhs_longform(&opts).map_err(crate::app::map_xhs_longform_error)?;
-    let slug = report.plan.slug.clone();
-    if let Some(receipt) = &report.receipt {
-        if receipt.published {
-            let old = load_publish_ledger(articles_dir)
-                .get(&slug, Platform::Xhs)
-                .and_then(|record| record.url.clone());
-            let new_url = (!receipt.url_after.is_empty()).then(|| receipt.url_after.clone());
-            let kept_old = old.is_some() && new_url.is_some() && old != new_url;
-            let url = old.or(new_url);
-            let mut detail = format!("长文《{}》已发布", receipt.title);
-            if !receipt.url_after.is_empty() {
-                detail.push_str(&format!("：{}", receipt.url_after));
-            }
-            if kept_old {
-                detail.push_str("（统一台账保留此前的小红书链接，长文链接见本行）");
-            }
-            record_publish_execution(
-                articles_dir,
-                &slug,
-                Platform::Xhs,
-                Execution::Published,
-                url,
-                detail,
-            )?;
-        } else {
-            record_publish_receipt(articles_dir, &slug, &receipt.neutral())?;
-        }
-    }
+    let _ = record_xhs_longform_report(articles_dir, &report)?;
     if json {
         serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
             path: opts.article,
@@ -1538,9 +1638,12 @@ mod tests {
             progress: None,
             headed: false,
             temporary_profile: false,
+            material: None,
             xhs_package: None,
+            xhs_longform: false,
             channels_package: None,
             douyin_package: None,
+            douyin_article: false,
             douyin_confirm_publish: false,
             kuaishou_package: None,
             kuaishou_confirm_publish: false,
@@ -1557,6 +1660,9 @@ mod tests {
             youtube_title: None,
             youtube_desc: None,
             youtube_privacy: None,
+            twitter_media: Vec::new(),
+            twitter_text: None,
+            twitter_text_file: None,
         }
     }
 
@@ -2149,5 +2255,242 @@ mod tests {
             None,
         );
         publish_ledger_gate(articles, "demo", Platform::Douyin).unwrap();
+    }
+
+    #[test]
+    fn publish_all_material_derives_packages_and_explain_stays_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let articles = dir.path();
+        record(
+            articles,
+            "demo",
+            Platform::Wechat,
+            Execution::PackageReady,
+            None,
+        );
+        let material = articles.join("material");
+        std::fs::create_dir_all(material.join("xhs")).unwrap();
+        std::fs::create_dir_all(material.join("douyin")).unwrap();
+        let manifest = serde_json::json!({
+            "command": "package-all",
+            "schema_version": "package-all/v1",
+            "inputs": { "slug": "demo" },
+            "platforms": {
+                "xhs": {
+                    "status": "built",
+                    "out": material.join("xhs").display().to_string(),
+                    "overall_passed": true
+                },
+                "douyin": {
+                    "status": "built",
+                    "out": material.join("douyin").display().to_string(),
+                    "overall_passed": true
+                },
+                "channels": { "status": "skipped" }
+            }
+        });
+        std::fs::write(material.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mut args = publish_args("demo.md");
+        args.explain = true;
+        args.platforms = vec![Platform::Xhs, Platform::Douyin, Platform::Kuaishou];
+        args.material = Some(material.clone());
+        let before = std::fs::read_to_string(ledger_path(articles)).unwrap();
+        let json = run_publish_all(articles, None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let entries = value["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["platform"], "xhs");
+        assert_eq!(entries[0]["action"], "execute");
+        assert!(
+            entries[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(&material.join("xhs").display().to_string())
+        );
+        assert_eq!(entries[1]["platform"], "douyin");
+        assert_eq!(entries[1]["action"], "execute");
+        assert_eq!(entries[2]["platform"], "kuaishou");
+        assert_eq!(entries[2]["rule"], "missing_input");
+        assert_eq!(
+            std::fs::read_to_string(ledger_path(articles)).unwrap(),
+            before
+        );
+
+        // 显式 --xhs-package 与长文车道都不被物料清单覆盖。
+        let mut explicit = args.clone();
+        explicit.xhs_package = Some(PathBuf::from("explicit-xhs"));
+        let json = run_publish_all(articles, None, &explicit, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let reason = value["entries"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains("explicit-xhs"), "{reason}");
+        assert!(
+            !reason.contains(&material.join("xhs").display().to_string()),
+            "{reason}"
+        );
+
+        let mut longform = args.clone();
+        longform.xhs_longform = true;
+        let json = run_publish_all(articles, None, &longform, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let reason = value["entries"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains("--xhs-longform"), "{reason}");
+
+        // 清单 slug 与当前文章不一致时先报错，不把别的文章的包拿去发。
+        let mut mismatch = publish_args("other.md");
+        mismatch.material = Some(material.clone());
+        let err = run_publish_all(articles, None, &mismatch, true).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::BuildFailed {
+                    step: "package-all",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // 不带 --execute 时只出 dry_run 回执，不碰浏览器也不改台账。
+        let mut dry = publish_args("demo.md");
+        dry.platforms = vec![Platform::Xhs];
+        dry.material = Some(material);
+        let json = run_publish_all(articles, None, &dry, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["results"][0]["skipped"]["code"], "dry_run");
+        assert_eq!(
+            std::fs::read_to_string(ledger_path(articles)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn publish_all_explain_marks_longform_article_and_twitter_lanes_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("demo.md");
+        args.explain = true;
+        args.platforms = vec![Platform::Xhs, Platform::Douyin, Platform::Twitter];
+        args.xhs_longform = true;
+        args.douyin_article = true;
+        args.twitter_media = vec![PathBuf::from("a.png")];
+        args.twitter_text = Some("hi".to_owned());
+        let json = run_publish_all(dir.path(), None, &args, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let entries = value["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["action"], "execute");
+        assert!(
+            entries[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("--xhs-longform")
+        );
+        assert_eq!(entries[1]["action"], "execute");
+        assert!(
+            entries[1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("--douyin-article")
+        );
+        assert_eq!(entries[2]["action"], "execute");
+        assert!(
+            entries[2]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("--twitter-media ×1")
+        );
+    }
+
+    #[test]
+    fn execute_xhs_longform_reports_missing_article_as_build_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("missing.md");
+        args.xhs_longform = true;
+        args.execute = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "missing",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Xhs).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "xhs-longform", message } if message.contains("读取文章失败")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn execute_douyin_article_reports_missing_cover_as_build_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("demo.md"),
+            "---\ntitle: \"短标题\"\ndigest: \"二十字以内摘要\"\ntags: [AI, Rust]\n---\n正文一段。\n",
+        )
+        .unwrap();
+        let mut args = publish_args("demo.md");
+        args.douyin_article = true;
+        args.execute = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Douyin).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "douyin-article", message } if message.contains("缺少封面图")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn execute_twitter_requires_copy_and_existing_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("demo.md");
+        args.execute = true;
+        {
+            let ctx = PublishAllCtx {
+                articles_dir: dir.path(),
+                config_path: None,
+                slug: "demo",
+                args: &args,
+            };
+            let err = execute_platform(&ctx, Platform::Twitter).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    AppError::MissingValue("--twitter-text / --twitter-text-file")
+                ),
+                "{err:?}"
+            );
+        }
+        args.twitter_text = Some("hello".to_owned());
+        args.twitter_media = vec![PathBuf::from("missing.png")];
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Twitter).unwrap_err();
+        assert!(
+            matches!(&err, AppError::PlatformAutomationFailed { message } if message.contains("媒体文件不存在")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn next_step_mentions_material_longform_article_and_twitter_lanes() {
+        let xhs = Platform::Xhs.next_step();
+        assert!(xhs.contains("--material"), "{xhs}");
+        assert!(xhs.contains("--xhs-longform"), "{xhs}");
+
+        let douyin = Platform::Douyin.next_step();
+        assert!(douyin.contains("--douyin-article"), "{douyin}");
+        assert!(douyin.contains("--douyin-confirm-publish"), "{douyin}");
+
+        let twitter = Platform::Twitter.next_step();
+        assert!(twitter.contains("publish-all"), "{twitter}");
+        assert!(twitter.contains("twitter-publish"), "{twitter}");
+        assert!(twitter.contains("--twitter-text-file"), "{twitter}");
     }
 }

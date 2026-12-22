@@ -453,9 +453,15 @@ pub struct PublishAllArgs {
     pub progress: Option<String>,
     pub headed: bool,
     pub temporary_profile: bool,
+    /// `package-all --out <dir>` 的物料目录：读 `<dir>/manifest.json` 自动推导各平台包输入；显式 `--<platform>-package` 优先。
+    pub material: Option<PathBuf>,
     pub xhs_package: Option<PathBuf>,
+    /// 小红书长文车道：直接从文章导入并发布，不走离线包。
+    pub xhs_longform: bool,
     pub channels_package: Option<PathBuf>,
     pub douyin_package: Option<PathBuf>,
+    /// 抖音文章车道：直接把文章填进抖音创作中心「文章」编辑器，不走离线包。
+    pub douyin_article: bool,
     /// 仅配合 `--execute` 生效：让 `publish-all` 也替抖音点发布；缺省仍停在发布前。
     pub douyin_confirm_publish: bool,
     pub kuaishou_package: Option<PathBuf>,
@@ -475,6 +481,10 @@ pub struct PublishAllArgs {
     pub youtube_title: Option<String>,
     pub youtube_desc: Option<String>,
     pub youtube_privacy: Option<String>,
+    /// X（推特）媒体文件（最多 4 图或 1 视频）。
+    pub twitter_media: Vec<PathBuf>,
+    pub twitter_text: Option<String>,
+    pub twitter_text_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2870,7 +2880,7 @@ fn parse_platform_list(value: &str) -> Result<Vec<Platform>, AppError> {
     Platform::parse_list(value).map_err(AppError::UnknownOption)
 }
 
-const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--progress ndjson]";
+const PUBLISH_ALL_USAGE: &str = "publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--material <dir>] [--xhs-package <dir>] [--xhs-longform] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-article] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--twitter-media <file>]... [--twitter-text <text>] [--twitter-text-file <file>] [--progress ndjson]";
 
 /// `publish-all`：全平台统一发布。默认只出计划（每个平台一次 skipped/dry_run），
 /// `--execute` 才按输入逐平台真发；已发布的平台会在执行前被台账拦下。
@@ -2884,9 +2894,12 @@ fn default_publish_all_args(article: PathBuf) -> PublishAllArgs {
         progress: None,
         headed: false,
         temporary_profile: false,
+        material: None,
         xhs_package: None,
+        xhs_longform: false,
         channels_package: None,
         douyin_package: None,
+        douyin_article: false,
         douyin_confirm_publish: false,
         kuaishou_package: None,
         kuaishou_confirm_publish: false,
@@ -2903,38 +2916,64 @@ fn default_publish_all_args(article: PathBuf) -> PublishAllArgs {
         youtube_title: None,
         youtube_desc: None,
         youtube_privacy: None,
+        twitter_media: Vec::new(),
+        twitter_text: None,
+        twitter_text_file: None,
     }
 }
 
+const PUBLISH_ALL_VALUE_FLAGS: &[&str] = &[
+    "--platforms",
+    "--xhs-package",
+    "--channels-package",
+    "--douyin-package",
+    "--kuaishou-package",
+    "--bili-package",
+    "--bili-video",
+    "--bili-image",
+    "--bili-text",
+    "--bili-title",
+    "--bili-desc",
+    "--bili-tag",
+    "--bili-tid",
+    "--bili-cover",
+    "--youtube-video",
+    "--youtube-title",
+    "--youtube-desc",
+    "--youtube-privacy",
+    "--material",
+    "--twitter-media",
+    "--twitter-text",
+    "--twitter-text-file",
+    "--progress",
+];
+
+fn validate_publish_all_flags(args: &PublishAllArgs) -> Result<(), AppError> {
+    if args.xhs_longform && args.xhs_package.is_some() {
+        return Err(AppError::UnknownOption(
+            "--xhs-longform 与 --xhs-package 只能给一个（长文车道不走离线包）".to_owned(),
+        ));
+    }
+    if args.douyin_article && args.douyin_package.is_some() {
+        return Err(AppError::UnknownOption(
+            "--douyin-article 与 --douyin-package 只能给一个（文章车道不走离线包）".to_owned(),
+        ));
+    }
+    if args.twitter_text.is_some() && args.twitter_text_file.is_some() {
+        return Err(AppError::MissingValue(
+            "--twitter-text 与 --twitter-text-file 只能给一个",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
-    let (article, tokens) = path_and_flags_with_values(
-        rest,
-        PUBLISH_ALL_USAGE,
-        &[
-            "--platforms",
-            "--xhs-package",
-            "--channels-package",
-            "--douyin-package",
-            "--kuaishou-package",
-            "--bili-package",
-            "--bili-video",
-            "--bili-image",
-            "--bili-text",
-            "--bili-title",
-            "--bili-desc",
-            "--bili-tag",
-            "--bili-tid",
-            "--bili-cover",
-            "--youtube-video",
-            "--youtube-title",
-            "--youtube-desc",
-            "--youtube-privacy",
-            "--progress",
-        ],
-    )?;
+    let (article, tokens) =
+        path_and_flags_with_values(rest, PUBLISH_ALL_USAGE, PUBLISH_ALL_VALUE_FLAGS)?;
     let mut args = default_publish_all_args(article);
     let mut platforms_set = false;
     let mut bili_images = Vec::new();
+    let mut twitter_media = Vec::new();
     Tokens::from_tokens(&tokens)
         .flag("--execute", &mut args.execute)
         .flag("--explain", &mut args.explain)
@@ -2944,6 +2983,8 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         })
         .flag("--headed", &mut args.headed)
         .flag("--temporary-profile", &mut args.temporary_profile)
+        .flag("--xhs-longform", &mut args.xhs_longform)
+        .flag("--douyin-article", &mut args.douyin_article)
         .flag("--douyin-confirm-publish", &mut args.douyin_confirm_publish)
         .flag(
             "--kuaishou-confirm-publish",
@@ -2957,6 +2998,7 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
             platforms_set = true;
             Ok(())
         })
+        .path_once("--material", &mut args.material)
         .path_once("--xhs-package", &mut args.xhs_package)
         .path_once("--channels-package", &mut args.channels_package)
         .path_once("--douyin-package", &mut args.douyin_package)
@@ -2977,8 +3019,16 @@ fn parse_publish_all(rest: &[String]) -> Result<Command, AppError> {
         .text_once("--youtube-title", &mut args.youtube_title)
         .text_once("--youtube-desc", &mut args.youtube_desc)
         .text_once("--youtube-privacy", &mut args.youtube_privacy)
+        .val("--twitter-media", "--twitter-media", |value| {
+            twitter_media.push(PathBuf::from(value));
+            Ok(())
+        })
+        .text_once("--twitter-text", &mut args.twitter_text)
+        .path_once("--twitter-text-file", &mut args.twitter_text_file)
         .run()?;
+    validate_publish_all_flags(&args)?;
     args.bili_images = bili_images;
+    args.twitter_media = twitter_media;
     Ok(Command::PublishAll(args))
 }
 
@@ -4950,6 +5000,101 @@ mod tests {
         assert!(args.kuaishou_confirm_publish);
         assert!(!args.douyin_confirm_publish);
         assert_eq!(args.kuaishou_package, Some(PathBuf::from("/tmp/pkg")));
+    }
+
+    #[test]
+    fn publish_all_material_longform_article_and_twitter_flags_parse() {
+        let owned = argv(
+            "publish-all",
+            &[
+                "demo.md",
+                "--material",
+                "/tmp/pkg",
+                "--xhs-longform",
+                "--douyin-article",
+                "--twitter-media",
+                "/tmp/a.png",
+                "--twitter-media",
+                "/tmp/b.png",
+                "--twitter-text",
+                "hello",
+            ],
+        );
+        let Command::PublishAll(args) =
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert_eq!(args.material, Some(PathBuf::from("/tmp/pkg")));
+        assert!(args.xhs_longform);
+        assert!(args.douyin_article);
+        assert_eq!(
+            args.twitter_media,
+            vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.png")]
+        );
+        assert_eq!(args.twitter_text.as_deref(), Some("hello"));
+        assert!(args.twitter_text_file.is_none());
+
+        let file = argv(
+            "publish-all",
+            &["demo.md", "--twitter-text-file", "/tmp/copy.txt"],
+        );
+        let Command::PublishAll(args) =
+            parse_command(&file[0], &file, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert_eq!(args.twitter_text_file, Some(PathBuf::from("/tmp/copy.txt")));
+        assert!(args.twitter_text.is_none());
+
+        let defaults = argv("publish-all", &["demo.md"]);
+        let Command::PublishAll(args) =
+            parse_command(&defaults[0], &defaults, Path::new("/tmp/articles")).unwrap()
+        else {
+            panic!("expected PublishAll");
+        };
+        assert!(args.material.is_none());
+        assert!(!args.xhs_longform);
+        assert!(!args.douyin_article);
+        assert!(args.twitter_media.is_empty());
+        assert!(args.twitter_text.is_none());
+        assert!(args.twitter_text_file.is_none());
+    }
+
+    #[test]
+    fn publish_all_rejects_conflicting_lane_and_text_flags() {
+        let parse = |parts: &[&str]| {
+            let owned = argv("publish-all", parts);
+            parse_command(&owned[0], &owned, Path::new("/tmp/articles"))
+        };
+        let err = parse(&["demo.md", "--xhs-longform", "--xhs-package", "/tmp/pkg"]).unwrap_err();
+        assert!(
+            matches!(&err, AppError::UnknownOption(message) if message.contains("--xhs-longform") && message.contains("--xhs-package")),
+            "{err:?}"
+        );
+        let err = parse(&[
+            "demo.md",
+            "--douyin-article",
+            "--douyin-package",
+            "/tmp/pkg",
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(&err, AppError::UnknownOption(message) if message.contains("--douyin-article") && message.contains("--douyin-package")),
+            "{err:?}"
+        );
+        let err = parse(&[
+            "demo.md",
+            "--twitter-text",
+            "hi",
+            "--twitter-text-file",
+            "/tmp/copy.txt",
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(&err, AppError::MissingValue(message) if message.contains("--twitter-text") && message.contains("--twitter-text-file")),
+            "{err:?}"
+        );
     }
 
     #[test]
