@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.69](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.68...v0.4.69) (2026-12-22)
+
+
+### Features
+
+* **spec:** 吸收规范驱动幻灯片并落地规格最低结构门禁 ([#555](https://github.com/qiaopengjun5162/moonpub/issues/555)) ([de90c04](https://github.com/qiaopengjun5162/moonpub/commit/de90c04048a0ec0c1ed4cca320bc4b0f1b0b9cfa))
+
 ## [0.4.68](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.67...v0.4.68) (2026-12-22)
 
 
