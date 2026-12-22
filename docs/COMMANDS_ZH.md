@@ -496,8 +496,8 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       在指定平台把文章标记为已发布（默认 wechat，同时移动文章包到 Articles/published）并写入统一发布台账
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       跨平台发布矩阵：published / package_ready / previewed / not_published（公众号可回退读 Articles/published）；--json 输出 publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
-                                      全平台统一发布：跳过已发布 / 待人工核实的 平台，其余只出计划或 --execute 真发；--explain 只打印计划不执行（--json 输出 publish-plan/v1）；--json 输出 publish-all/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--material <dir>] [--xhs-package <dir>] [--xhs-longform] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-article] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--twitter-media <file>]... [--twitter-text <text> | --twitter-text-file <file>]
+                                      全平台统一发布：跳过已发布 / 待人工核实的 平台，其余只出计划或 --execute 真发；--material <dir> 从 package-all 的 manifest.json 自动推导离线包；--xhs-longform / --douyin-article 直走文章车道；--explain 只打印计划不执行（--json 输出 publish-plan/v1）；--json 输出 publish-all/v1
 moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
                                       一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成五个平台包并写 manifest；--json 输出 package-all/v1
 moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
@@ -657,6 +657,18 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--json` 输出 `publish-all/v1`。`--explain` 只输出逐平台计划（动作 + 稳定规则码 + 人读原因）
   并直接退出，即使同时带 `--execute` 也不执行也不碰平台（`--json` 输出 `publish-plan/v1`）；
   普通运行消费同一份计划，解释与实际执行不会分叉。
+  `--material <目录>` 读取 `<目录>/manifest.json`（`package-all/v1`），把状态为 `built` 且
+  `overall_passed=true` 的包填进缺失的 `--xhs-package` / `--channels-package` /
+  `--douyin-package` / `--kuaishou-package` / `--bili-package`；显式包参数与
+  `--xhs-longform` / `--douyin-article` 车道永远优先，清单 `inputs.slug` 与当前文章不一致时
+  在任何副作用前以 `BuildFailed`（step `package-all`）报错；它只读清单并检查目录，
+  `--explain` 仍然是零副作用。`--xhs-longform` 直接从小红书「写长文」导入文章正文
+  （只有浏览器确认已发布才记 `Published`）；`--douyin-article` 直接把文章填进抖音「文章」
+  编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
+  `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
+  `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`
+  （两个文案参数同时给会报错，至少给一个该平台才会排进计划）走 twitter-publish 车道；
+  `xhs-longform` / `douyin-article` / `twitter-publish` 仍可单独运行。
 - `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成五个离线包
   （`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`），写 `<目录>/manifest.json`
   （`package-all/v1`），并给出下一步 `moonpub publish-all ...` 预演命令；不登录、不上传、
@@ -804,7 +816,8 @@ twitter-publish 行为说明：
   `responseReceived` 后按 `requestId` 轮询获取，不再靠两个事件任务对账，快速响应不会漏掉，
   成功的发布也不用再傻等 180 秒登录超时。
 - **台账**：传 `--article` 时，统一发布台账在 `twitter` 已标记发布时拦截、成功后按回执入账。
-  `publish-all` 暂未接入 twitter 输入参数，请直接跑 `twitter-publish`；需要人工核验时用
+  `publish-all` 通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接受同样输入
+  （先用 `--explain` 看计划再 `--execute`）；需要人工核验时用
   `mark-published --platform twitter --url <url>` 记账。
 - **验证边界**：单测覆盖判据与解析层（加权字数、计划校验、file input 候选选择、文字归一化
   回读、`CreateTweet` 响应解析、图片/视频/纯文本三类媒体就绪判据矩阵、回执映射，以及

@@ -260,7 +260,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "publish_all",
-        description: "统一跨平台发布：跳过已发布的平台，处理剩下的。默认只出预演计划，execute=true 才真正发布（会操作外部平台，执行前必须征得用户明确同意）；platforms 限定平台，explain=true 输出逐步解释。",
+        description: "统一跨平台发布：跳过已发布的平台，处理剩下的。默认只出预演计划，execute=true 才真正发布（会操作外部平台，执行前必须征得用户明确同意）；platforms 限定平台，explain=true 输出逐步解释。material 指向 package-all 的物料目录（读 manifest.json 自动推导各平台包）；xhs_longform / douyin_article 直走文章车道；twitter_media 配合 twitter_text 或 twitter_text_file 发推文。",
         params: &[
             ARTICLE,
             Param {
@@ -270,6 +270,28 @@ const TOOLS: &[Tool] = &[
             },
             bool_param("execute"),
             bool_param("explain"),
+            Param {
+                name: "material",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("xhs_longform"),
+            bool_param("douyin_article"),
+            Param {
+                name: "twitter_media",
+                kind: ParamKind::StrArray,
+                required: false,
+            },
+            Param {
+                name: "twitter_text",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "twitter_text_file",
+                kind: ParamKind::Str,
+                required: false,
+            },
             ARTICLES,
         ],
     },
@@ -519,6 +541,32 @@ fn push_opt(out: &mut Vec<String>, args: &Value, key: &str, switch: &str) {
     }
 }
 
+/// 可选字符串数组入参 → 每个元素一组 `--flag value`；缺省或空数组不拼。
+fn push_repeated_opt(
+    out: &mut Vec<String>,
+    args: &Value,
+    key: &str,
+    switch: &str,
+) -> Result<(), String> {
+    let Some(raw) = args.get(key) else {
+        return Ok(());
+    };
+    if raw.is_null() {
+        return Ok(());
+    }
+    let items = raw
+        .as_array()
+        .ok_or_else(|| format!("`{key}` must be an array of strings"))?;
+    for item in items {
+        let value = item
+            .as_str()
+            .ok_or_else(|| format!("`{key}` must be an array of strings"))?;
+        out.push(switch.to_owned());
+        out.push(value.to_owned());
+    }
+    Ok(())
+}
+
 /// 按 tool 名拼出 moonpub 的子命令 argv（不含 bin / `--json` / `--articles`）。
 fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
     if let Some(simple) = build_simple_args(tool) {
@@ -652,6 +700,12 @@ fn build_platform_family_args(tool: &str, args: &Value) -> Result<Vec<String>, S
             push_opt(&mut out, args, "platforms", "--platforms");
             push_flag(&mut out, args, "execute", "--execute");
             push_flag(&mut out, args, "explain", "--explain");
+            push_opt(&mut out, args, "material", "--material");
+            push_flag(&mut out, args, "xhs_longform", "--xhs-longform");
+            push_flag(&mut out, args, "douyin_article", "--douyin-article");
+            push_repeated_opt(&mut out, args, "twitter_media", "--twitter-media")?;
+            push_opt(&mut out, args, "twitter_text", "--twitter-text");
+            push_opt(&mut out, args, "twitter_text_file", "--twitter-text-file");
         }
         "feedback_brief" => {
             out.push("feedback".into());
@@ -1137,6 +1191,50 @@ mod tests {
                 "--explain"
             ]
         );
+    }
+
+    #[test]
+    fn publish_all_maps_material_lanes_and_twitter_args() {
+        assert_eq!(
+            args_of(
+                "publish_all",
+                json!({
+                    "article": "a.md",
+                    "material": "/pkg",
+                    "xhs_longform": true,
+                    "douyin_article": true,
+                    "twitter_media": ["/a.png", "/b.png"],
+                    "twitter_text": "hello"
+                })
+            ),
+            vec![
+                "publish-all",
+                "a.md",
+                "--material",
+                "/pkg",
+                "--xhs-longform",
+                "--douyin-article",
+                "--twitter-media",
+                "/a.png",
+                "--twitter-media",
+                "/b.png",
+                "--twitter-text",
+                "hello"
+            ]
+        );
+        assert_eq!(
+            args_of(
+                "publish_all",
+                json!({ "article": "a.md", "twitter_text_file": "/copy.txt" })
+            ),
+            vec!["publish-all", "a.md", "--twitter-text-file", "/copy.txt"]
+        );
+        let err = build_args(
+            "publish_all",
+            &json!({ "article": "a.md", "twitter_media": "/a.png" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("twitter_media"), "{err}");
     }
 
     #[test]

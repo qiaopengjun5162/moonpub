@@ -125,15 +125,26 @@ fn plan_one(
 fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
     let missing = match platform {
         Platform::Wechat => return None,
-        Platform::Xhs => args.xhs_package.is_none().then_some("--xhs-package <dir>"),
+        Platform::Xhs => {
+            if args.xhs_longform {
+                return None;
+            }
+            args.xhs_package.is_none().then_some(
+                "--xhs-package <dir> 或 --xhs-longform（也可 --material <dir> 自动推导）",
+            )
+        }
         Platform::Channels => args
             .channels_package
             .is_none()
-            .then_some("--channels-package <dir>"),
-        Platform::Douyin => args
-            .douyin_package
-            .is_none()
-            .then_some("--douyin-package <dir>"),
+            .then_some("--channels-package <dir> 或 --material <dir> 自动推导"),
+        Platform::Douyin => {
+            if args.douyin_article {
+                return None;
+            }
+            args.douyin_package.is_none().then_some(
+                "--douyin-package <dir> 或 --douyin-article（也可 --material <dir> 自动推导）",
+            )
+        }
         Platform::Bili => return bili_missing(args),
         Platform::Youtube => args
             .youtube_video
@@ -142,12 +153,15 @@ fn missing_input(args: &PublishAllArgs, platform: Platform) -> Option<String> {
         Platform::Kuaishou => args
             .kuaishou_package
             .is_none()
-            .then_some("--kuaishou-package <dir>"),
+            .then_some("--kuaishou-package <dir> 或 --material <dir> 自动推导"),
         Platform::Twitter => {
-            return Some(format!(
-                "缺少 --twitter-media（publish-all 未接入 X（推特）；{}）",
-                platform.next_step()
-            ));
+            if args.twitter_text.is_none() && args.twitter_text_file.is_none() {
+                return Some(format!(
+                    "缺少 --twitter-text <text> 或 --twitter-text-file <file>；{}",
+                    platform.next_step()
+                ));
+            }
+            None
         }
     }?;
     Some(format!("缺少 {missing}；{}", platform.next_step()))
@@ -175,12 +189,22 @@ fn bili_missing(args: &PublishAllArgs) -> Option<String> {
 fn ready_reason(args: &PublishAllArgs, platform: Platform) -> String {
     match platform {
         Platform::Wechat => "无需离线包：--execute 时先 ship 推草稿，再到公众号后台发表".to_owned(),
-        Platform::Xhs => package_ready_input(args.xhs_package.as_deref(), "--xhs-package"),
+        Platform::Xhs => {
+            if args.xhs_longform {
+                "--xhs-longform（长文车道：直接导入文章正文，不走离线包）".to_owned()
+            } else {
+                package_ready_input(args.xhs_package.as_deref(), "--xhs-package")
+            }
+        }
         Platform::Channels => {
             package_ready_input(args.channels_package.as_deref(), "--channels-package")
         }
         Platform::Douyin => {
-            let base = package_ready_input(args.douyin_package.as_deref(), "--douyin-package");
+            let base = if args.douyin_article {
+                "已选 --douyin-article（抖音文章车道：直接导入文章正文，不走离线包）".to_owned()
+            } else {
+                package_ready_input(args.douyin_package.as_deref(), "--douyin-package")
+            };
             if args.douyin_confirm_publish {
                 format!("{base}；带 --douyin-confirm-publish 会由程序点发布")
             } else {
@@ -204,8 +228,15 @@ fn ready_reason(args: &PublishAllArgs, platform: Platform) -> String {
                 .unwrap_or_default()
         ),
         Platform::Twitter => {
-            "未接入 publish-all：请直接运行 moonpub twitter-publish <media...> --text-file <文案>"
-                .to_owned()
+            let text = if args.twitter_text.is_some() {
+                "--twitter-text"
+            } else {
+                "--twitter-text-file"
+            };
+            format!(
+                "已提供 --twitter-media ×{} 与 {text}",
+                args.twitter_media.len()
+            )
         }
     }
 }
@@ -274,9 +305,12 @@ mod tests {
             progress: None,
             headed: false,
             temporary_profile: false,
+            material: None,
             xhs_package: None,
+            xhs_longform: false,
             channels_package: None,
             douyin_package: None,
+            douyin_article: false,
             douyin_confirm_publish: false,
             kuaishou_package: None,
             kuaishou_confirm_publish: false,
@@ -293,6 +327,9 @@ mod tests {
             youtube_title: None,
             youtube_desc: None,
             youtube_privacy: None,
+            twitter_media: Vec::new(),
+            twitter_text: None,
+            twitter_text_file: None,
         }
     }
 
@@ -538,5 +575,90 @@ mod tests {
         let plan = plan_for(&ledger, false, &publish_args("demo.md"));
         let wechat = entry(&plan, Platform::Wechat);
         assert!(!wechat.reason.contains("链接"), "{}", wechat.reason);
+    }
+
+    #[test]
+    fn longform_and_article_lanes_make_xhs_and_douyin_ready() {
+        let ledger = Ledger::default();
+        let mut args = publish_args("demo.md");
+        args.xhs_longform = true;
+        args.douyin_article = true;
+        let plan = plan_for(&ledger, false, &args);
+
+        let xhs = entry(&plan, Platform::Xhs);
+        assert_eq!(xhs.action, PlanAction::Execute);
+        assert_eq!(xhs.rule, "inputs_ready");
+        assert!(xhs.reason.contains("--xhs-longform"), "{}", xhs.reason);
+
+        let douyin = entry(&plan, Platform::Douyin);
+        assert_eq!(douyin.action, PlanAction::Execute);
+        assert_eq!(douyin.rule, "inputs_ready");
+        assert!(
+            douyin.reason.contains("--douyin-article"),
+            "{}",
+            douyin.reason
+        );
+        assert!(
+            douyin.reason.contains("只填表停在发布前"),
+            "{}",
+            douyin.reason
+        );
+
+        args.douyin_confirm_publish = true;
+        let plan = plan_for(&ledger, false, &args);
+        let douyin = entry(&plan, Platform::Douyin);
+        assert!(
+            douyin.reason.contains("会由程序点发布"),
+            "{}",
+            douyin.reason
+        );
+    }
+
+    #[test]
+    fn twitter_needs_copy_text_and_reports_media_count() {
+        let ledger = Ledger::default();
+        let mut args = publish_args("demo.md");
+        args.twitter_media = vec![PathBuf::from("a.png"), PathBuf::from("b.png")];
+        let plan = plan_for(&ledger, false, &args);
+        let twitter = entry(&plan, Platform::Twitter);
+        assert_eq!(twitter.action, PlanAction::Skip);
+        assert_eq!(twitter.rule, "missing_input");
+        assert!(
+            twitter.reason.contains("--twitter-text"),
+            "{}",
+            twitter.reason
+        );
+        assert!(
+            twitter.reason.contains("twitter-publish"),
+            "{}",
+            twitter.reason
+        );
+
+        args.twitter_text = Some("hello".to_owned());
+        let plan = plan_for(&ledger, false, &args);
+        let twitter = entry(&plan, Platform::Twitter);
+        assert_eq!(twitter.action, PlanAction::Execute);
+        assert_eq!(twitter.rule, "inputs_ready");
+        assert!(
+            twitter.reason.contains("--twitter-media ×2"),
+            "{}",
+            twitter.reason
+        );
+        assert!(
+            twitter.reason.contains("--twitter-text"),
+            "{}",
+            twitter.reason
+        );
+
+        args.twitter_text = None;
+        args.twitter_text_file = Some(PathBuf::from("copy.txt"));
+        let plan = plan_for(&ledger, false, &args);
+        let twitter = entry(&plan, Platform::Twitter);
+        assert_eq!(twitter.action, PlanAction::Execute);
+        assert!(
+            twitter.reason.contains("--twitter-text-file"),
+            "{}",
+            twitter.reason
+        );
     }
 }

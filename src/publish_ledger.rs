@@ -157,7 +157,7 @@ impl Platform {
                 "moonpub ship <article.md> 推草稿 → 在公众号后台群发/发表 → moonpub mark-published <article.md> --url <url>"
             }
             Self::Xhs => {
-                "moonpub xhs-package … 后跑 moonpub publish-all <article.md> --xhs-package <dir> --execute"
+                "moonpub publish-all <article.md> --xhs-package <dir> --execute（或直接用 --xhs-longform 导入文章正文；也可 --material <dir> 从 package-all 清单自动推导离线包）"
             }
             Self::Channels => {
                 "moonpub publish-all <article.md> --channels-package <dir> --execute（或 channels-publish <dir> --execute）"
@@ -169,13 +169,13 @@ impl Platform {
                 "moonpub publish-all <article.md> --youtube-video <file> --youtube-privacy public --execute"
             }
             Self::Douyin => {
-                "moonpub publish-all <article.md> --douyin-package <dir> --execute --douyin-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform douyin）"
+                "moonpub publish-all <article.md> --douyin-package <dir> --execute --douyin-confirm-publish（默认只填表停在发布前；也可 --douyin-article 直接导入文章正文；点发布也仍只记 PackageReady，核验后 mark-published --platform douyin）"
             }
             Self::Kuaishou => {
                 "moonpub publish-all <article.md> --kuaishou-package <dir> --execute --kuaishou-confirm-publish（默认只填表停在发布前；点发布也仍只记 PackageReady，核验后 mark-published --platform kuaishou）"
             }
             Self::Twitter => {
-                "moonpub twitter-publish <media...> --text-file <文案> --execute --article <article.md>（默认预演；未接入 publish-all）"
+                "moonpub publish-all <article.md> --twitter-media <file>... --twitter-text-file <文案> --execute（或直接 moonpub twitter-publish <media...> --text-file <文案> --execute --article <article.md>；默认预演）"
             }
         }
     }

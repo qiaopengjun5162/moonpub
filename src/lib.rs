@@ -79,6 +79,7 @@ mod image_prep;
 mod photo_article;
 mod publish;
 mod publish_ledger;
+mod publish_material;
 mod publish_plan;
 mod publish_steps;
 mod radar;

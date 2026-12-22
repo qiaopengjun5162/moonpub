@@ -632,8 +632,8 @@ moonpub mark-published <article.md> [--platform <id>] [--url <url>]
                                       Record the article as published on a platform (default wechat, which also moves the bundle to Articles/published) in the unified publish ledger
 moonpub publish-status [article.md] [--platforms wechat,xhs,...]
                                       Cross-platform publish matrix: published / package_ready / previewed / not_published (WeChat falls back to Articles/published); --json = publish-status/v1
-moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--xhs-package <dir>] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>]
-                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
+moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--material <dir>] [--xhs-package <dir>] [--xhs-longform] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-article] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--twitter-media <file>]... [--twitter-text <text> | --twitter-text-file <file>]
+                                      Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --material <dir> derives package inputs from package-all's manifest.json; --xhs-longform / --douyin-article import the article directly; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
 moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
                                       Build five offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
 moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
@@ -826,6 +826,20 @@ Behavior notes:
   prints the per-platform plan (action, stable rule code, reason) and exits without executing
   anything, even when `--execute` is also present (`publish-plan/v1` with `--json`); normal
   runs consume the same plan step, so explain cannot diverge from what would execute.
+  `--material <dir>` reads `<dir>/manifest.json` (`package-all/v1`) and fills the missing
+  `--xhs-package` / `--channels-package` / `--douyin-package` / `--kuaishou-package` /
+  `--bili-package` inputs from packages whose status is `built` and `overall_passed` is true;
+  explicit package flags and the `--xhs-longform` / `--douyin-article` lanes always win, and a
+  manifest whose `inputs.slug` differs from the article fails with `BuildFailed` (`package-all`)
+  before any side effect. `--material` only reads the manifest and checks directories, so
+  `--explain` stays read-only. `--xhs-longform` runs the xhs-longform lane directly from the
+  article (records `Published` only when the browser confirms it). `--douyin-article` runs the
+  douyin-article lane directly from the article (requires a cover, default `<stem>.cover.png`
+  in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
+  given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`
+  plus `--twitter-text <text>` or `--twitter-text-file <file>` (both text flags together are
+  rejected; one is required for twitter to be scheduled) runs the twitter-publish lane;
+  `xhs-longform`, `douyin-article` and `twitter-publish` also work as standalone commands.
 - `package-all <article.md> --out <dir>` builds the five offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`, `bili`) under `<dir>` from one article's `<slug>.cards`
   directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`
@@ -1024,9 +1038,10 @@ twitter-publish behavior notes:
   and a successful post does not wait out the 180s login timeout.
 - **Ledger.** With `--article` the unified publish ledger blocks an article
   already marked published on `twitter` and records the receipt otherwise.
-  `publish-all` has no twitter input flags yet; run `twitter-publish` directly
-  and use `mark-published --platform twitter --url <url>` when manual
-  verification is needed.
+  `publish-all` accepts the same inputs through `--twitter-media` plus
+  `--twitter-text` / `--twitter-text-file` (use `--explain` to check the plan
+  before `--execute`); use `mark-published --platform twitter --url <url>` when
+  manual verification is needed.
 - **Verification boundary.** Unit tests cover the decision and parsing layer
   (weighted length, plan validation, file-input candidate choice, text
   normalisation/readback, `CreateTweet` response parsing, media-ready predicate
