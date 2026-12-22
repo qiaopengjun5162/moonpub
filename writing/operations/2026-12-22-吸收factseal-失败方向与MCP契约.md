@@ -54,6 +54,7 @@ invariants.toml               新增 id=88
 - 定向测试：`cargo nextest run --all-features --bin moonpub-mcp --bin moonpub-guard --test mcp_contract --test fail_direction_contract` **32 passed / 0 skipped**（含 `mcp_readme_tool_list_matches_source_registry`、`guard_tool_marks_non_allow_decisions_as_mcp_errors`、3 条 fail_direction 与全部 guard / mcp 单测）。
 - 全量门禁（同一棵树，`just fast` 退出码 0）：`cargo fmt --all -- --check`；`taplo fmt --option reorder_keys=true --check`；严格 clippy 0 warning；`cargo nextest run --all-features` **3029 tests run：3029 passed / 2 skipped**；typos rc=0；`./scripts/check-invariants.sh --selftest` 11 场景 + 量仓库 **88 条（auto 87 / manual 1，上限 2）**；`./scripts/check-clean.sh --selftest` 17+2 场景 + 量仓库 **3061 个生产函数 / 29 笔在册债**；`./scripts/check-promises.sh --selftest` **12 场景全拦住** + 量仓库 **10 条承诺 / 27 条证据 三方一致**；`./scripts/xhs-evidence.sh selftest` 12 场景；`./scripts/check-actions.sh --selftest` 全过；`./scripts/mutants.sh --selftest` 18 场景；`./scripts/release-smoke.sh --selftest` 13 场景。
 - 单独复跑：`./scripts/check-gates.sh` **13 道门禁与 check 链一致、gates.lock 指纹一致**；`./scripts/supply-chain.sh`（钉死版本 cargo-deny）→ `advisories ok, bans ok, licenses ok, sources ok`（未新增依赖）；`./scripts/lint-docs.sh --changed` **0 issues**；`git diff --check` 通过。
+- 合入主干后复跑（`4b0dd3a` 合并树，`origin/main` `e3e6193`）：`just fast` 退出码 0，其中 `cargo nextest run --all-features` **3060 tests run：3060 passed / 2 skipped**、`./scripts/check-invariants.sh` 88 条、`./scripts/check-clean.sh` **3088 个生产函数 / 29 笔在册债**、`./scripts/check-promises.sh` 10 条承诺 / 27 条证据；`./scripts/check-gates.sh` 13 道 + gates.lock 指纹一致；`./scripts/supply-chain.sh` 四项 ok；`./scripts/lint-docs.sh --changed` 12 文件 0 issues；`git diff --check` 通过。合并冲突两处均人工合入：`PROGRESS.md` 保留 origin/main 的 Phase 2 与 v0.4.65 条目并追加本分支条目；`tests/module_boundaries.rs` 同位置保留 `guard` 与 `whitelist_assist` 两条独立 Rule。
 - 复算命令：
 
 ```bash
@@ -69,7 +70,7 @@ just fast
 
 ## 还有没解决的
 
-1. 规格 27 条 EARS 累计 27/27 全部在 worktree 落地，但改动仍是 `target/wt-factseal-adopt` 本地未提交、未推送、未开 PR。
+1. 规格 27 条 EARS 累计 27/27 全部落地，改动已提交：`d76c731`（`feat(factseal): 吸收 factseal 可信闸门（回执封签/台账链/策略/护栏/脱敏/承诺台账）`）与 `4b0dd3a`（`chore(merge): 合入 origin/main e3e6193（解 PROGRESS.md 与 module_boundaries 冲突）`）；分支 `feat/factseal-adopt` 推送并开 PR。
 2. 不宣称已形式化验证；规则 / 模式匹配护栏仍是启发式层（P8 HEURISTIC）。
 3. `publish_ledger` 非 pub，其 fail-closed 仅由库内单测 `verify_saved_fails_closed_on_missing_anchor_tamper_and_corruption` 守住，未纳入集成契约测试。
 4. `guard` 只返回判定 / 脱敏文本，尚未接入任何真实 Agent 调用路径；`isError` 映射由集成测试对真实 `moonpub-guard` 进程验证，缺二进制 / 超时分支由 bin 单测（`true` / `false` 模拟退出码）覆盖。
