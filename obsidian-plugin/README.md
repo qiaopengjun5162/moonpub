@@ -30,6 +30,7 @@
 - `发布到微信公众号`
 - `预览文章`
 - `为当前文章生成封面`
+- `生成五平台离线包（小红书/抖音/快手/视频号/B站）`
 - `AI 润色后发布到公众号`
 
 这些命令实际调用的是本地 `moonpub`：
@@ -43,6 +44,7 @@
 - `视觉分析当前图片目录并生成照片草稿预览` -> `moonpub --articles <path> --json intake photos <当前图片所在目录> --analyze-images --draft --preview`
 - `预览文章` -> `moonpub preview <当前文件>`
 - `为当前文章生成封面` -> `moonpub cover --style geek-black --screenshot <当前文件>`（生成 `<文件名>.cover.html` 与 `.cover.png`；固定 geek-black 是为了避开会回退到 editorial 的黄名单）
+- `生成五平台离线包（小红书/抖音/快手/视频号/B站）` -> `moonpub --json package-all <当前文件> --out <文章同级>/<文件名>.packages`（只出离线包和 `manifest.json`，不登录、不上传、不发布；结果工作台展示各平台通过/未通过/失败原因，并给出可复制的下一步 `publish-all ... --material <out>` 预演命令）
 - `发布到微信公众号` -> `moonpub ship <当前文件>`（推草稿 + 自动配置后台 + 发送手机预览）
 - `AI 润色后发布到公众号` -> `moonpub ship --ai <当前文件>`
 
@@ -165,6 +167,12 @@ moonpub --articles <path> ship <当前文件>
 `发布前检查` 调用 `moonpub --json preflight <article.md>`，只读本地产物，不触发微信 API，不打开或控制 Chrome。缺 `.media_id` 只表示还没推到微信草稿，不代表本地产物失败。
 
 `排版审计` 调用 `moonpub --json layout-audit <html>`，只检查本地 HTML 的公众号编辑器兼容风险。审计结果弹窗里可以再手动打开 HTML 预览。
+
+### 五平台离线包结果工作台
+
+`生成五平台离线包（小红书/抖音/快手/视频号/B站）` 对当前 Markdown 调用 `moonpub --json package-all <当前文件> --out <文章同级>/<文件名>.packages`，在文章旁边生成 `xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili` 五个离线包和 `manifest.json`。它只读本地素材（`cards --png` 卡片目录与可选 `publish-copy.md`），不登录、不上传、不发布。
+
+结果工作台展示整体结论、各平台通过 / 未通过 / 失败 / 跳过与原因，以及 `package-all` 给出的下一步 `moonpub publish-all <article> --platforms <ids> --material <out>` 预演命令（可一键复制；不加 `--execute` 只预演，不会触达网络或 Chrome）。
 
 ### 飞书和照片结果工作台
 
