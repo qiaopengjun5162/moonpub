@@ -575,3 +575,25 @@ fn the_exclusion_audit_is_wired_into_ci() {
          审计退回「只在真人主动起脚本时才跑」，死条目只靠下一次跑变异轮的人发现"
     );
 }
+
+/// 规范驱动门禁里量仓库那条必须以 `--strict` 运行：默认档放过缺边界 / 缺仓库路径引用的
+/// 规格（那正是 `spec-lint` 的建议项），不钉住这个标志，`just check` 与 CI 会静默退回只查
+/// 「有目标 / 范围 / 验收节」的最低形状，而 `gates.toml` 的 selftest 只证明脚本支持 strict。
+#[test]
+fn the_specs_gate_runs_in_strict_mode_in_justfile_and_ci() {
+    let wf = real_workflows();
+    assert!(
+        !wf.is_empty(),
+        ".github/workflows 里一个 yml/yaml 都没读到，判据在此恒假而不是恒真"
+    );
+    assert!(
+        calls_with_flag(&wf, "scripts/spec-lint.sh", "--strict"),
+        "CI 里没有任何非注释行调用 scripts/spec-lint.sh 并带 --strict —— 规范门禁退回默认档"
+    );
+    let justfile = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Justfile"))
+        .expect("read Justfile");
+    assert!(
+        calls_with_flag(&justfile, "scripts/spec-lint.sh", "--strict"),
+        "Justfile 的 specs recipe 没有带 --strict 调用 scripts/spec-lint.sh —— just check 退回默认档"
+    );
+}

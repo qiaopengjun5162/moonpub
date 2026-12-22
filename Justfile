@@ -64,10 +64,11 @@ promises:
     ./scripts/check-promises.sh
 
 # 规范驱动最低结构门禁：docs/superpowers/specs/*.md 必须说清目标 / 范围 / 可验证验收标准；
-# 缺必需节即红，--selftest 用合成规格证明判定既会红也会绿（空目录按输入错，不是放行）。
+# 缺必需节即红；门禁以 --strict 运行，边界与仓库路径引用也计入失败；
+# --selftest 用合成规格证明判定既会红也会绿（空目录按输入错，不是放行）。
 specs:
     ./scripts/spec-lint.sh --selftest
-    ./scripts/spec-lint.sh
+    ./scripts/spec-lint.sh --strict
 
 # 小红书真机证据核对器的自测（临时 fixture，不需要真机、不需要合规包）
 # 真正的核对 `./scripts/xhs-evidence.sh check --package <合规包>` 在仓库外，属发布前第 0 步

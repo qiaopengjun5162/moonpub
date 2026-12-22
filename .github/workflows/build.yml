@@ -77,11 +77,11 @@ jobs:
           ./scripts/check-promises.sh
 
       # 规范驱动最低结构门禁：docs/superpowers/specs/*.md 必须说清目标 / 范围 / 可验证验收标准。
-      # 先用合成规格证明判定既会红也会绿，再拿它量仓库里的存量规格。
+      # 先用合成规格证明判定既会红也会绿，再以 --strict 量仓库里的存量规格。
       - name: Spec-driven design docs structured
         run: |
           ./scripts/spec-lint.sh --selftest
-          ./scripts/spec-lint.sh
+          ./scripts/spec-lint.sh --strict
 
       # 这道门禁是 check 链的审计者，不挂进 just check（否则要给自己登记「怎么证明会
       # 红」，无限递归）；但它的 --selftest 必须在 CI 里真跑，否则审计者自己没人对账。
