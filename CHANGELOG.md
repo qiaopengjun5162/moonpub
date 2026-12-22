@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.66](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.65...v0.4.66) (2026-12-22)
+
+
+### Features
+
+* **factseal:** 吸收 factseal 可信闸门（回执封签/台账链/策略/护栏/脱敏/承诺台账） ([#539](https://github.com/qiaopengjun5162/moonpub/issues/539)) ([9188f4a](https://github.com/qiaopengjun5162/moonpub/commit/9188f4acc6c1cd3a9d29b364cd3555c3e5a84681))
+
 ## [0.4.65](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.64...v0.4.65) (2026-12-21)
 
 
