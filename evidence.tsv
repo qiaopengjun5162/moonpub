@@ -26,5 +26,6 @@ E24	test	tests/fail_direction_contract.rs::guard_over_limit_and_malicious_inputs
 E25	test	tests/fail_direction_contract.rs::library_bad_inputs_are_errors_or_stricter_decisions	坏规则/坏策略/截断回执/未知版本/缺层门禁与空路径空步骤返回 Err 或更严判定
 E26	test	tests/mcp_contract.rs::guard_tool_marks_non_allow_decisions_as_mcp_errors	MCP guard 放行 isError=false，阻断/复核 isError=true
 E27	test	tests/mcp_contract.rs::mcp_readme_tool_list_matches_source_registry	MCP 工具清单与 README 名字和数量双向一致
-E28	test	tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure	仓库跟踪的规格文档全部满足目标/范围/可验证验收最低结构
-E29	gate	specs	规格最低结构门禁挂在 just check 链与 CI 上
+E28	test	tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure	仓库跟踪的规格文档在默认档与 --strict 下全部满足目标/范围/可验证验收最低结构（0 条建议）
+E29	gate	specs	规格最低结构门禁以 --strict 挂在 just check 链与 CI 上
+E30	test	tests/gates_selftest_contract.rs::the_specs_gate_runs_in_strict_mode_in_justfile_and_ci	Justfile 的 specs recipe 与 CI 同名步骤都以 --strict 调用 spec-lint，去掉标志会红

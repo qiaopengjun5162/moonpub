@@ -1,9 +1,9 @@
 //! 规范驱动门禁契约：判定逻辑在 `src/bin/spec-lint.rs`，这里经真实二进制验证退出码与
 //! 输出，防「判定被换成恒绿」或「仓库规格文档悄悄退化了却没人红」。
 //!
-//! 覆盖：仓库跟踪的 `docs/superpowers/specs/*.md` 全部满足最低结构；`--selftest` 全过；
-//! 合成目录里缺验收节的规格必须退出 1 并点名 `acceptance`；目录不存在或为空目录必须
-//! 退出 2（输入错，而不是门禁红）。
+//! 覆盖：仓库跟踪的 `docs/superpowers/specs/*.md` 全部满足最低结构（默认档与门禁实际
+//! 运行的 `--strict` 两者都验）；`--selftest` 全过；合成目录里缺验收节的规格必须退出 1
+//! 并点名 `acceptance`；目录不存在或为空目录必须退出 2（输入错，而不是门禁红）。
 
 use std::fs;
 use std::path::PathBuf;
@@ -59,6 +59,18 @@ fn tracked_specs_satisfy_minimum_structure() {
             .filter(|l| l.trim_start().starts_with("[OK] ") || l.trim_start().starts_with("[FAIL] "))
             .count(),
         "存在缺必需节的规格：{body}"
+    );
+
+    let strict = run(&["--dir", &dir.display().to_string(), "--strict"]);
+    let strict_body = text(&strict);
+    assert_eq!(
+        code(&strict),
+        0,
+        "仓库规格文档在 --strict 下不通过（边界或仓库路径引用缺失）：{strict_body}"
+    );
+    assert!(
+        strict_body.contains("0 条建议"),
+        "仓库规格文档在 --strict 下仍有建议项：{strict_body}"
     );
 }
 

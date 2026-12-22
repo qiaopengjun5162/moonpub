@@ -5,7 +5,7 @@
 
 - 来源：用户 2026-12-22 提供的五页幻灯片照片（无公开链接；第一页幻灯片自述「公开通用资料整理 · 结合主流 AI 编码实践、规范化开发方法与工程治理经验」与「全天培训：原理讲解 + 现场实践」）
 - 调研日期：2026-12-22（第三、四、五页为同日追加）
-- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）与第五页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁
+- 对照底座：`origin/main` `803b8cc`；第一、二页对应的门禁已由 PR #555 落 `de90c04`，第三页（PR #557 落 `f7afe4d`）、第四页（PR #558 落 `c52d6bb`）与第五页只更新本文档与 `docs/REFERENCES.md` 的口径，不新增门禁；随后一轮把 `--strict` 接进 Justfile 的 `specs` recipe 与 CI（只动 Justfile / CI / tests / 文档，不改 `src/`，证据哈希不变）
 
 > 注意：这是 AI 软件工程方法论资料，不涉及具体平台 API。这里只吸收与 MoonPub 现有规格 / 门禁治理机制能对上号的部分，不把 MoonPub 改造成通用 AI 编程平台。
 
@@ -100,22 +100,23 @@
   - `scope`：Scope / 范围类一节；
   - `acceptance`：Acceptance / 验收标准 / 成功标准 / 测试类一节；
   - `acceptance_items`：验收节里至少 1 条列表或编号项（能逐条核对）。
-- 建议项（默认只 warn，`--strict` 才计入失败）：
+- 建议项（本地默认档只 warn；门禁以 `--strict` 运行，已计入失败）：
   - `boundary`：Out of Scope / 不包含 / 非目标类标题，或范围节正文里的否定边界句（不包含 / 不修改 / 只覆盖等）；
   - `traceability`：提到仓库内路径或命令（`src/`、`scripts/`、`docs/`、`Cargo.toml` 等）。
 - 判定容错：标题先去掉所有空白再匹配（`## 成 功标 准` 与 `### 不 包 含` 仍能识别——存量 `2026-06-29-feishu-intake-idempotency-design.md` 里真有一处 `### 不 包含`）；跳过 fenced code block 里的 `#` 行；不存在的目录与空目录按输入错退出 2（空清单上的「全部通过」是假绿）。
 - `--selftest`：10 个合成场景双向证明判定既会红也会绿（合规样本放行、缺各必需节分别红、验收空壳红、空格注入标题仍放行、否定句边界放行、只缺建议项默认放行而 `--strict` 红、坏目录与空目录退出 2）。
 
-存量 6 份规格结果：`[spec-lint] OK：6 份全部满足最低结构（0 条建议）`，`--strict` 同样通过。
+存量 6 份规格结果：`[spec-lint] OK：6 份全部满足最低结构（0 条建议）`，`--strict` 同样通过（门禁实际以 `--strict` 运行）。
 
 ### 2. 接进现有门禁与台账（不是「登记了但没人跑」）
 
-- `Justfile` 新增 `specs` recipe（两行：`--selftest` + 本体），并加入 `fast` 与 `check` 依赖链；
+- `Justfile` 新增 `specs` recipe（两行：`--selftest` + `--strict` 本体），并加入 `fast` 与 `check` 依赖链；
 - `gates.toml` 登记 `specs`（`coverage = "selftest"`，`script = "scripts/spec-lint.sh"`），重新冻结 `gates.lock`（13 → 14 道门禁）；
 - `.github/workflows/build.yml` 的 `test` job 新增 `Spec-driven design docs structured` 步骤（两行），满足 check-gates 的「脚本名 + selftest token 在 Justfile 与 workflow 都有真实调用点」对账；
 - `invariants.toml` 新增 id=89（`gate = "specs"`，`guard = "tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure"`）；
-- `promises.tsv` 新增 P11（`TESTED`），`evidence.tsv` 新增 E28（test → 契约测试）与 E29（gate → `specs`）；
-- `tests/spec_lint.rs` 5 条真实二进制契约测试：仓库 6 份存量规格全过、`--selftest` 全过、缺验收合成规格退出 1 并点名 `acceptance`、`--strict` 把建议项变红、坏目录与空目录及未知参数退出 2。
+- `promises.tsv` 新增 P11（`TESTED`），`evidence.tsv` 新增 E28（test → 契约测试）与 E29（gate → `specs`）；后续严格档那一轮再补 E30（test → `--strict` 接线守卫）
+- `tests/spec_lint.rs` 5 条真实二进制契约测试：仓库 6 份存量规格全过（默认档与 `--strict` 都验）、`--selftest` 全过、缺验收合成规格退出 1 并点名 `acceptance`、`--strict` 把建议项变红、坏目录与空目录及未知参数退出 2；
+- `tests/gates_selftest_contract.rs` 新增 `the_specs_gate_runs_in_strict_mode_in_justfile_and_ci`：Justfile 的 `specs` recipe 与 CI 同名步骤任一处去掉 `--strict` 即红（判据复用 `calls_with_flag`，行内注释不算调用点）。
 
 ### 3. 第三页只补口径，不新增门禁
 
@@ -129,18 +130,28 @@
 
 第五页把 Spec-Driven 描述成企业级「可执行的规范 + 全流程自动化」：自动生成规范文档、自动规划任务、自动生成代码、自动生成单测与自主修复。MoonPub 只对应到其中「规范可被机器检查」这一小块（`spec-lint` + 门禁链 + PR 评审），自动规划 / 自动编码 / 自主修复流水线不在本仓职责内；「Spec 为唯一参考依据」也不成立（本项目契约有多个真源）。因此第五页只更新本笔记与 `docs/REFERENCES.md`，不改代码、不加门禁、不新增 `invariants.toml` 编号。
 
+### 6. 后续一轮：把 `--strict` 接进门禁（回补上一轮的待办，不新增门禁）
+
+第一轮落 `spec-lint` 时建议项（边界 / 仓库路径引用）默认只 warn，待办里写明「`--strict` 没有进 `just check`，未来若要升级需要单独一轮证明存量仍全过」。这一轮把门禁切到严格档：
+
+- `Justfile` 的 `specs` recipe 与 `.github/workflows/build.yml` 的 `Spec-driven design docs structured` 步骤，量仓库那条从 `./scripts/spec-lint.sh` 改为 `./scripts/spec-lint.sh --strict`（`--selftest` 那行不变）；
+- `tests/spec_lint.rs::tracked_specs_satisfy_minimum_structure` 增跑一次 `--strict`，断言仓库 6 份规格退出 0 且「0 条建议」；
+- `tests/gates_selftest_contract.rs::the_specs_gate_runs_in_strict_mode_in_justfile_and_ci` 钉住 Justfile 与 CI 两处都带 `--strict`，去掉任一处即红；
+- `gates.toml` 的 `specs` 条目 `why` 与 `invariants.toml` id=89 的 `why` 同步说明门禁跑严格档，`gates.lock` 重新冻结；`promises.tsv` P11 与 `evidence.tsv` E28 / E29 / E30 同步；
+- 边界不变：`--strict` 只是把字符串启发式（是否写边界、是否提到仓库路径）从建议变硬要求，仍不判断规格内容对错，也不是需求到代码的强映射。
+
 ## 边界与未移植
 
 - **只查结构，不查质量**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析 Markdown AST（跳过 fenced code block 后按行匹配标题与列表）；把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
 - **只覆盖跟踪的 `docs/superpowers/specs/*.md`**：`.codeartsdoer/specs/` 是本地未跟踪工作规格，不在仓库里，默认不扫；要扫别的目录用 `--dir`，但门禁只量默认目录。
-- **不强制 `--strict`**：存量 6 份建议项为 0，但边界多数靠显式子节、少数靠正文否定句；未来新增规格若只写范围不写非目标，默认档只 warn、不阻断，是否升级留给后续评审。
+- **`--strict` 已进门禁，但仍只是字符串启发式**：门禁以 `--strict` 运行后，新增规格必须显式写出边界并提到仓库路径 / 命令，否则红；判定只看「有没有说」而不看「说得对不对」，边界靠正文否定句里出现关键词也算（如「不包含」），不能当成需求到代码的强映射。
 - **不做培训课程与通用 AI 提示模板**：幻灯片里的「全天培训」与「直接提示 vs 规范驱动」教学部分不是 MoonPub 的职责。
 - **五环节里的 Design / Code / Test 没有新增检查**：接口与数据契约由 `tests/module_boundaries.rs`、实现由 clippy / clean、测试由 nextest / coverage / mutants 各自兜着，本轮没有重复造轮子。
 - **不做企业级 SDD 全套平台**：第三页的规范驱动面向企业 / 大型 / 复杂项目；MoonPub 只取「先写规格、再写代码」与规格最低结构门禁，不搭需求管理 / 任务拆解 / 规格生成平台。
 - **不把氛围编程当生产方式，也不宣称已消灭其风险**：原型与简单场景可以 vibe coding，但本仓的改动走完整门禁链与人工确认的最后一下发表；「不求甚解的代码堆积」靠 lessons / operations / 门禁持续缓解，不是已经解决的问题。
 - **不新增 TDD / BDD 顺序门禁**：TDD / BDD 的精神已由单测、契约测试、nextest、`tests/module_boundaries.rs`、`evidence.json` 承担；本轮不强制「先写测试再写实现」的顺序（那更像流程约束，不是仓库能核对的形状）。
 - **不宣称全仓 spec-first**：不是每个改动都要求先写 `docs/superpowers/specs/` 规格；`spec-lint` 只量跟踪的 6 份设计规格，会话内直接提示改码仍是常态。
-- **规格到代码的强映射没有实现**：第四页说规范驱动「可追踪性强，需求到代码可映射」；MoonPub 只有 `promises.tsv` / `evidence.tsv` 在承诺层做核对，规格文档里的路径追踪只是 `spec-lint` 的建议项（默认 warn）。
+- **规格到代码的强映射没有实现**：第四页说规范驱动「可追踪性强，需求到代码可映射」；MoonPub 只有 `promises.tsv` / `evidence.tsv` 在承诺层做核对，规格文档里的路径追踪是 `spec-lint --strict` 的硬要求但只是「提到路径 / 命令」的字符串检查（见上），不是强映射。
 - **不宣称已从「个人提效」走到「组织级交付」**：跨会话协作靠 `AGENTS.md` + PR + 门禁 + `writing/operations/` 兜着，仍是个人 / 小型开源项目的工作方式。
 - **不做「可执行规范 → 自动编码」流水线**：第五页的自动规划任务 / 自动生成代码 / 自动单测 / 自主修复是企业级 SDD 平台能力；MoonPub 只把规范做成可机器检查的最低结构，代码改动仍由人和 Agent 会话 + 门禁 + 人工确认兜着。
 - **不宣称「Spec 为唯一参考依据」与交付周期提速**：本仓契约分散在 `AGENTS.md`、`docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`docs/superpowers/specs/*.md`、`promises.tsv` / `evidence.tsv`、`writing/operations/`；也没有「周/月级 → 小时/天级」的度量，不做这类宣称。
@@ -149,13 +160,13 @@
 ## 验证入口
 
 ```bash
-./scripts/spec-lint.sh            # 检查 docs/superpowers/specs（退出 0/1/2）
-./scripts/spec-lint.sh --strict   # 建议项也计入失败
+./scripts/spec-lint.sh            # 检查 docs/superpowers/specs（退出 0/1/2；默认档只 warn）
+./scripts/spec-lint.sh --strict   # 门禁实际运行的档位（建议项也计入失败）
 ./scripts/spec-lint.sh --selftest # 10 个合成场景双向证明
 ./scripts/check-gates.sh          # 14 道门禁 + gates.lock 指纹一致
 ./scripts/check-invariants.sh     # 89 条（auto 88 / manual 1）
-./scripts/check-promises.sh       # 11 条承诺 / 29 条证据
-cargo nextest run --all-features --test spec_lint
+./scripts/check-promises.sh       # 11 条承诺 / 30 条证据
+cargo nextest run --all-features --test spec_lint --test gates_selftest_contract
 ```
 
 ## 相关文档
@@ -163,4 +174,5 @@ cargo nextest run --all-features --test spec_lint
 - `docs/REFERENCES.md`（七、Rust 与 AI 开发）
 - `src/bin/spec-lint.rs`（判定与 `--selftest`）
 - `tests/spec_lint.rs`（真实二进制契约测试）
+- `tests/gates_selftest_contract.rs`（`--strict` 接线守卫）
 - `docs/ARCHITECTURE_BOUNDARIES_ZH.md`、`invariants.toml`、`gates.toml`、`promises.tsv`
