@@ -16,15 +16,22 @@ JSON 字符串），因此 tool 拿到的始终是合法 JSON，处理统一。�
 
 ## 安装
 
+**从 Release 归档（推荐）：** 下载对应平台的 `moonpub-<platform>.tar.gz`（Windows 为 `.zip`），解压后同一目录里包含三个二进制：
+
+- `moonpub`：主 CLI
+- `moonpub-guard`：命令护栏 / 敏感路径 / 数据流 / 脱敏判定入口
+- `moonpub-mcp`：本 MCP server（Windows 下为各自的 `.exe`）
+
+把解压目录加入 `PATH`，或在 MCP client 配置里用绝对路径指向 `moonpub-mcp`；`moonpub-mcp` 调 `moonpub` / `moonpub-guard` 时默认按 `PATH` 查找，也可用下面的 `MOONPUB_BIN` / `MOONPUB_GUARD_BIN` 覆盖。
+
+**从源码构建：**
+
 ```bash
 cargo build --release --bin moonpub-mcp --bin moonpub-guard
 # 产物：target/release/moonpub-mcp、target/release/moonpub-guard
 ```
 
-也可以 `cargo install --path . --bin moonpub-mcp --bin moonpub-guard`。
-
-> release 资产只打包 `moonpub` 主二进制（`.github/workflows/release.yml` 里是
-> `tar czf … moonpub`），`moonpub-mcp`、`moonpub-guard` 与其他辅助/门禁 bin 一样需要本地构建。
+也可以 `cargo install --path . --bin moonpub-mcp --bin moonpub-guard`。其它辅助/门禁 bin（如 `check-*`、`release-smoke`）不随 release 归档分发，需要时本地构建。
 
 ## 运行
 

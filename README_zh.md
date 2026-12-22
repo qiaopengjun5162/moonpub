@@ -64,6 +64,8 @@ sudo mv moonpub /usr/local/bin/
 
 macOS Intel 换 `moonpub-macos-amd64.tar.gz`；Linux 换 `moonpub-linux-*.tar.gz`；Windows 从 [Releases](https://github.com/qiaopengjun5162/moonpub/releases) 下载 zip 并把 `moonpub.exe` 加进 PATH。
 
+归档同时包含 `moonpub-guard`（命令护栏 / 脱敏）与 `moonpub-mcp`（MCP server，见 [mcp/README.md](mcp/README.md)）；只用 `moonpub` 时不必额外配置。
+
 ## 工作流程
 
 ```mermaid

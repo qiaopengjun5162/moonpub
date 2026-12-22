@@ -177,6 +177,8 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
    预期 `draft=false`、`pre=false`、`n=11`（5 平台 × 二进制 + `.sha256`，外加 Obsidian 插件 zip）。`macos-15-intel` 是 x86 runner，排队经常比其他平台晚 5–10 分钟才起步，期间 `gh api .../actions/jobs/<id>/logs` 返回 404 是正常的（job 还没落盘），不要误判卡死。
 
+   归档内容自 2026-12-22 起包含三个二进制：`moonpub`、`moonpub-guard`、`moonpub-mcp`（Windows 归档为对应的 `.exe`）；资产条目数仍是 11（文件名不变），`release.yml` 的打包 smoke 会解包并分别冒烟三个二进制。
+
 6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。从 2026-12-17 起这一步有机检兜底——`.github/workflows/release-asset-smoke.yml` 在 `release: published` 后自己下载已发布资产，跑 `./scripts/release-smoke.sh --tag vX.Y.Z --assets-dir DIR --version-file FILE` 对账（名单 / `.sha256` / `--version` 三件事）。它跑的是**发布后取回的文件**，不是 `release.yml` 那次构建的 `$RUNNER_TEMP` 打包件，两者不是同一个对象。
 
 ### 发版完成的三条判据（缺一条就是没发完）
