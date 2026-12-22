@@ -381,6 +381,7 @@ pub fn preflight_article_with(
                 ),
             }
         });
+        checks.push(tutorial_check(&md, &front));
 
         // `cover_style` 写错会被 `cover` / `ship` 硬失败（2026-08-25 D19 事故模式：
         // 名字不存在 → 静默回退 editorial → 暖米褐封面发出去）。这里提前一步拦住，
@@ -559,6 +560,40 @@ pub fn preflight_article_with(
         next_command,
         next_step,
     })
+}
+
+/// 图文教程结构检查那一格。只对教程类文章生效，非教程文章记 skip。
+///
+/// 判据来自用户 2026-12-22 给的离线指南《图文教程制作指南》：劝退词、含糊写法、
+/// 含糊验证、会随排版漂移的图号指代、未替换的【占位符】、步骤编号不连续、
+/// 步骤段缺少预期结果、有步骤却没有排错/常见问题章节。和 `copy_risk` /
+/// `ai_flavor` 同一取舍：只 warn 不硬拦——这些写法在正常行文里也可能合法，
+/// 硬拦会把门禁变成噪音。
+fn tutorial_check(md: &str, front: &crate::article::Frontmatter) -> PreflightCheck {
+    let report = crate::tutorial_lint::scan_markdown(md, front);
+    if !report.applicable {
+        return PreflightCheck {
+            id: "tutorial_lint",
+            status: "skip",
+            message: "not a tutorial article; tutorial checks skipped".to_owned(),
+        };
+    }
+    if report.is_clean() {
+        return PreflightCheck {
+            id: "tutorial_lint",
+            status: "pass",
+            message: "tutorial structure looks complete: steps, expectations, and troubleshooting are present".to_owned(),
+        };
+    }
+    PreflightCheck {
+        id: "tutorial_lint",
+        status: "warn",
+        message: format!(
+            "tutorial clarity issues found: {} [kinds: {}] — a readability reminder, not a block; fix or confirm each spot",
+            report.summary(),
+            report.kind_ids().join(", ")
+        ),
+    }
 }
 
 /// 外链探测那一格。只在 `--links` 下执行，且永远不产 `fail`。
@@ -1199,6 +1234,72 @@ mod tests {
                 .any(|c| c.id == "ai_flavor" && c.status == "fail"),
             "ai_flavor must never fail the gate"
         );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_warns_on_tutorial_lint_without_blocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("preflight-tutorial-lint")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 配置教程\ntags: [教程]\n---\n\n## 步骤 1 · 打开配置\n\n显然很简单，完成后确认配置成功。\n\n## 步骤 3 · 保存\n\n预期结果：页面顶部出现「已保存」。\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let lint = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tutorial_lint")
+            .expect("tutorial_lint check must exist");
+        assert_eq!(lint.status, "warn", "{}", lint.message);
+        for kind in [
+            "deterrent",
+            "vague-verification",
+            "step-numbering",
+            "missing-troubleshooting",
+        ] {
+            assert!(
+                lint.message.contains(kind),
+                "{kind} missing: {}",
+                lint.message
+            );
+        }
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|c| c.id == "tutorial_lint" && c.status == "fail"),
+            "tutorial_lint must never fail the gate"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_skips_tutorial_lint_for_plain_essays() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("preflight-tutorial-skip")?;
+        let article = root.join("Articles/drafts/demo.md");
+        create_file(
+            &article,
+            "---\ntitle: 周末随笔\ndigest: 摘要\n---\n\n显然天气很好，如下图的花。\n",
+        )?;
+        create_file(&root.join("Articles/drafts/demo.html"), "<p>正文</p>")?;
+        create_file(&root.join("Articles/drafts/demo.draft.json"), "{}")?;
+
+        let report = preflight_article(&root, &article)?;
+        let lint = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tutorial_lint")
+            .expect("tutorial_lint check must exist");
+        assert_eq!(lint.status, "skip", "{}", lint.message);
 
         std::fs::remove_dir_all(root)?;
         Ok(())

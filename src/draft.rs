@@ -23,9 +23,53 @@ pub struct DraftWriteOutput {
     pub action: DraftWriteAction,
 }
 
+/// `new` 的骨架模板。`--template tutorial` 套用《图文教程制作指南》的教程骨架，
+/// 默认仍是 `:::intro` / `:::summary` 两段空白骨架。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewTemplate {
+    Default,
+    Tutorial,
+}
+
+impl NewTemplate {
+    /// `--template` 的可选值；拼错的名字返回 `None`，由命令层报 `UnknownOption`。
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "default" => Some(Self::Default),
+            "tutorial" => Some(Self::Tutorial),
+            _ => None,
+        }
+    }
+}
+
 pub fn new_article(articles_dir: &Path, title: &str) -> Result<String, AppError> {
+    new_article_with_template(articles_dir, title, NewTemplate::Default)
+}
+
+pub fn new_article_with_template(
+    articles_dir: &Path,
+    title: &str,
+    template: NewTemplate,
+) -> Result<String, AppError> {
     let path = draft_article_path(articles_dir, title)?;
-    let template = format!(
+    let body = match template {
+        NewTemplate::Default => default_article_template(title),
+        NewTemplate::Tutorial => tutorial_article_template(title),
+    };
+
+    fs::write(&path, &body).map_err(|source| AppError::Io {
+        path: path.clone(),
+        source,
+    })?;
+
+    let shown = crate::human_path::display_path(articles_dir, &path);
+    Ok(format!(
+        "created\n  {shown}\nnext: moonpub render {shown}\nstep: write the article, then render it to html"
+    ))
+}
+
+fn default_article_template(title: &str) -> String {
+    format!(
         r#"---
 title: {title}
 digest:
@@ -41,17 +85,79 @@ tags: []
 
 :::
 "#
-    );
+    )
+}
 
-    fs::write(&path, &template).map_err(|source| AppError::Io {
-        path: path.clone(),
-        source,
-    })?;
+/// 教程骨架：对应《图文教程制作指南》的可复制 Markdown 模板（定位 + 前置条件 +
+/// 分步 + 排错四块必留，FAQ 与附录可选）。【】里是待替换的占位符，发布前
+/// `preflight` 的 `tutorial_lint` 会提醒它们还没换成真实内容。
+fn tutorial_article_template(title: &str) -> String {
+    format!(
+        r#"---
+title: {title}
+digest: 【一句话说明读者照着做完能得到什么】
+date:
+tags: [教程]
+---
 
-    let shown = crate::human_path::display_path(articles_dir, &path);
-    Ok(format!(
-        "created\n  {shown}\nnext: moonpub render {shown}\nstep: write the article, then render it to html"
-    ))
+:::intro
+【一句话定位】帮【谁】在【什么条件】下，用【多久】，完成【什么可验证的结果】。
+
+- 预计耗时：【15 分钟】
+- 难度：【入门】
+- 更新于：【YYYY-MM】
+- 适用版本：【软件 / 系统版本】
+:::
+
+## 完成后你会得到什么
+
+【一两句话描述终点：读者最后会看到什么。】
+
+![图 1 完成后效果](./images/01-result.png)
+
+## 适用对象与前置条件
+
+- 适用对象：【例如：第一次接触 XX 的 Windows 用户】
+- 系统 / 版本：【Windows 10 / 11 64 位】
+- 需要提前准备：【软件、账号、权限、网络条件】
+
+## 步骤 1 · 【动词开头的标题】
+
+![图 2 【这张图说明什么】](./images/02-step-1.png)
+
+1. 操作：【具体点击哪里 / 输入什么，引用图上的序号 ①】
+2. 预期结果：【做完后屏幕上应该看到什么】
+3. 如果没看到：【见排错表第 1 条】
+
+## 步骤 2 · 【动词开头的标题】
+
+【按步骤 1 的格式继续补充，一步只做一件事】
+
+预期结果：【做完后屏幕上应该看到什么】；如果没看到，见排错表第 1 条。
+
+## 常见问题与排错
+
+| 现象 | 可能原因 | 解决办法 |
+| --- | --- | --- |
+| 【读者看到的原话或报错】 | 【最常见的原因】 | 【可以直接照做的动作】 |
+
+## FAQ
+
+### 【问题 1：为什么这样做？】
+
+【简短回答，不超过 3 行。】
+
+## 附录
+
+- 术语表：【术语 = 一句大白话解释】
+- 参考链接：【标题 + 链接】
+- 更新记录：【YYYY-MM】首版发布
+
+:::summary
+【回扣开头的一句话：读者现在能做到什么】
+:::
+"#
+    )
 }
 
 pub fn write_article_file(
@@ -164,7 +270,8 @@ mod tests {
     use std::fs;
 
     use crate::draft::{
-        DraftWriteAction, new_article, write_article_file, write_or_update_article_file,
+        DraftWriteAction, NewTemplate, new_article, new_article_with_template, write_article_file,
+        write_or_update_article_file,
     };
     use crate::error::AppError;
     use crate::test_helpers::temp_root;
@@ -187,6 +294,45 @@ mod tests {
 
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    /// 教程模板对应《图文教程制作指南》的骨架：定位、前置条件、分步（含预期与
+    /// 没看到怎么办）、三列排错表、FAQ 与附录，标签自带「教程」让 preflight 的
+    /// `tutorial_lint` 认得出这是教程类文章。
+    #[test]
+    fn new_article_with_tutorial_template_writes_steps_and_troubleshooting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-tutorial")?;
+
+        let output = new_article_with_template(&root, "安装演示", NewTemplate::Tutorial)?;
+
+        let path = root.join("Articles/drafts/安装演示.md");
+        let content = fs::read_to_string(&path)?;
+        assert!(
+            output.contains("next: moonpub render Articles/drafts/安装演示.md"),
+            "{output}"
+        );
+        assert!(content.contains("tags: [教程]"), "{content}");
+        assert!(content.contains("## 步骤 1 ·"), "{content}");
+        assert!(content.contains("## 常见问题与排错"), "{content}");
+        assert!(
+            content.contains("| 现象 | 可能原因 | 解决办法 |"),
+            "{content}"
+        );
+        assert!(content.contains(":::summary"), "{content}");
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn new_template_parses_known_names_only() {
+        assert_eq!(NewTemplate::parse("default"), Some(NewTemplate::Default));
+        assert_eq!(
+            NewTemplate::parse(" tutorial "),
+            Some(NewTemplate::Tutorial)
+        );
+        assert_eq!(NewTemplate::parse("bogus"), None);
     }
 
     /// 造出文件之后必须告诉人下一步跑什么，否则新手只知道「有个文件了」。

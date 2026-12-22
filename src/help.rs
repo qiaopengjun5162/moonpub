@@ -123,10 +123,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "new",
         group: Group::Write,
-        usage: "new <title>",
+        usage: "new <title> [--template tutorial]",
         summary: "Scaffold an article with frontmatter and body template",
         notes: &[
             "Words after the command are joined into one title; quoting a spaced title is optional.",
+            "--template tutorial scaffolds the step-by-step tutorial skeleton: positioning line, prerequisites, numbered steps with expected result and fallback, a three-column troubleshooting table, FAQ and appendix.",
         ],
     },
     CommandSpec {
@@ -235,6 +236,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "By default the report always exits 0; read `passed` from the output.",
             "--strict exits non-zero when any check fails, for shell/CI chaining.",
             "copy_risk scans title, digest and body for ad-law and platform wording risks; it only warns.",
+            "tutorial_lint checks tutorial-style articles (title/tags mention tutorial, or the body uses numbered step headings or :::steps) for deterrent words, vague steps, ambiguous figure references, leftover placeholders, step numbering and missing expectation or troubleshooting sections; it only warns and skips non-tutorial articles.",
             "--links probes outbound http(s) links from the rendered HTML (HEAD, GET fallback); warn only, never fails the gate.",
             "--links skips x.com / twitter.com / t.co and loopback hosts, which answer scripted requests with challenge pages.",
         ],
