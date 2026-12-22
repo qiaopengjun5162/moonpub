@@ -627,7 +627,7 @@ pub fn channels_publish_plan_json(report: &ChannelsPublishPlanReport) -> String 
     let receipt = report.neutral();
     crate::protocol::serialize_json(&serde_json::json!({
         "report": report,
-        "receipt": receipt,
+        "receipt": crate::receipt::sealed_receipt_value(&receipt),
     }))
 }
 

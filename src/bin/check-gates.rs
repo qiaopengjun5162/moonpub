@@ -3,8 +3,11 @@
 //! `gates.toml` must stay in one-to-one correspondence with the Justfile's
 //! `check:` deps, every gate must declare how it can be proven red, `fast`
 //! must be a strict subset of `check` carrying test+invariants, and each gate's
-//! `tier` must agree with chain membership. This binary is the *auditor* of the
-//! check chain, so it is deliberately NOT a member of it (else infinite regress).
+//! `tier` must agree with chain membership. The parsed table's semantic digest is
+//! frozen in `gates.lock`: editing a gate without reviewing and re-freezing
+//! (`--freeze`) turns the auditor red (absorbed from factseal's gate lock). This
+//! binary is the *auditor* of the check chain, so it is deliberately NOT a member
+//! of it (else infinite regress).
 //!
 //! Exit codes mirror the original shell/Python checker:
 //!   0 = consistent; 1 = a gate problem; 2 = missing/malformed input.
@@ -16,10 +19,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 const KNOWN_KEYS: &[&str] = &["coverage", "name", "script", "tier", "why"];
 const COVERAGES: &[&str] = &["manual", "runner", "selftest", "tool"];
 const TIERS: &[&str] = &["fast", "full"];
 const MUST_FAST: &[&str] = &["test", "invariants"];
+const LOCK_FILE: &str = "gates.lock";
 
 /// (check deps, fast deps, all recipe names, whole Justfile text)
 type Deps = (Vec<String>, Vec<String>, BTreeSet<String>, String);
@@ -360,6 +366,77 @@ fn coverage_shape_problems(
     out
 }
 
+/// SHA-256 over the parsed, semantic view of `gates.toml`: every gate's fields are
+/// canonicalised to one tab-separated line, sorted (entry order, comments and
+/// whitespace do not matter), and hashed. Freezing this digest in `gates.lock` makes
+/// "edit the table to weaken a gate" a reviewed act: otherwise the table and the
+/// check chain could stay in sync while the meaning quietly drifted.
+fn gates_fingerprint(gates: &[Gate]) -> String {
+    let mut lines: BTreeSet<String> = BTreeSet::new();
+    for gate in gates {
+        lines.insert(format!(
+            "{}\t{}\t{}\t{}\t{}",
+            gate.name.as_deref().unwrap_or(""),
+            gate.coverage.as_deref().unwrap_or(""),
+            gate.script.as_deref().unwrap_or(""),
+            gate.tier.as_deref().unwrap_or(""),
+            gate.why.as_deref().unwrap_or(""),
+        ));
+    }
+    let joined = lines.into_iter().collect::<Vec<_>>().join("\n");
+    format!("{:x}", Sha256::digest(joined.as_bytes()))
+}
+
+/// Verify the frozen digest. Fail-closed: missing, malformed and mismatched locks
+/// are all red problems with their own reason, never a silently skipped check.
+fn lock_problems(root: &Path, gates: &[Gate]) -> Vec<String> {
+    let actual = gates_fingerprint(gates);
+    let path = root.join(LOCK_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec![
+                "缺少 gates.lock：门禁登记表语义未冻结（审查 gates.toml 后运行 ./scripts/check-gates.sh --freeze 生成）"
+                    .to_owned(),
+            ];
+        }
+        Err(e) => return vec![format!("gates.lock 读不出来：{e}")],
+    };
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return vec![format!("gates.lock 不是合法 JSON：{e}")],
+    };
+    if value.get("schema").and_then(|v| v.as_u64()) != Some(1) {
+        return vec![format!(
+            "gates.lock 的 schema 必须是 1，实际 {:?}（重新运行 ./scripts/check-gates.sh --freeze）",
+            value.get("schema")
+        )];
+    }
+    let frozen = value.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
+    if frozen.len() != 64 || !frozen.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return vec![format!(
+            "gates.lock 的 sha256 缺失或不是 64 位十六进制：{frozen:?}"
+        )];
+    }
+    if !frozen.eq_ignore_ascii_case(&actual) {
+        return vec![format!(
+            "gates.toml 语义指纹与 gates.lock 不符（锁 {frozen}，实算 {actual}）：门禁登记是防线，改动须审查后运行 ./scripts/check-gates.sh --freeze 重新冻结"
+        )];
+    }
+    Vec::new()
+}
+
+/// Write `gates.lock` from the current parsed table. Explicit, reviewed act: the
+/// auditor only accepts the table after this has run.
+fn freeze(root: &Path) -> Result<(usize, String), BadInput> {
+    let gates = load_gates(root)?;
+    let sha = gates_fingerprint(&gates);
+    let body = format!("{{\n  \"schema\": 1,\n  \"sha256\": \"{sha}\"\n}}\n");
+    let path = root.join(LOCK_FILE);
+    fs::write(&path, body).map_err(|e| BadInput(format!("写不了 {}：{e}", path.display())))?;
+    Ok((gates.len(), sha))
+}
+
 fn check(root: &Path) -> Result<Vec<String>, BadInput> {
     let mut problems = Vec::new();
     let gates = load_gates(root)?;
@@ -462,6 +539,7 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
             &justfile,
         ));
     }
+    problems.extend(lock_problems(root, &gates));
     Ok(problems)
 }
 
@@ -504,6 +582,7 @@ fn make_repo(root: &Path, mutate: &dyn Fn(&Path)) {
     fs::create_dir_all(root.join(".github/workflows")).expect("create synthetic workflows");
     fs::write(root.join(".github/workflows/build.yml"), WORKFLOW)
         .expect("write synthetic workflow");
+    freeze(root).expect("freeze synthetic gates.lock");
     mutate(root);
 }
 
@@ -756,7 +835,67 @@ fn flag_claim_cases() -> Vec<Case> {
                     "Justfile",
                     "fmt:\n    cargo fmt --all -- --check",
                     "fmt:\n    cargo fmt",
+                );
+                freeze(r).expect("re-freeze synthetic gates.lock after why edit");
+            }),
+            false,
+        ),
+    ]
+}
+
+/// Scenario group: the semantic fingerprint freeze (`gates.lock`, absorbed from
+/// factseal's gate definition lock). Editing a gate without re-freezing must turn
+/// the auditor red; frozen after review must go green again. The lock is written
+/// for the baseline by `make_repo`, so a green baseline proves freeze works too.
+fn lock_cases() -> Vec<Case> {
+    vec![
+        (
+            "改了 gates.toml 语义但没重新冻结 gates.lock",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "why = \"cargo fmt --check 天然对坏输入红\"",
+                    "why = \"cargo fmt --check 天然对坏输入红，语义被改\"",
                 )
+            }),
+            true,
+        ),
+        (
+            "gates.lock 缺失",
+            Box::new(|r| {
+                fs::remove_file(r.join(LOCK_FILE)).unwrap();
+            }),
+            true,
+        ),
+        (
+            "gates.lock 不是合法 JSON",
+            Box::new(|r| {
+                fs::write(r.join(LOCK_FILE), "{ not json").unwrap();
+            }),
+            true,
+        ),
+        (
+            "gates.lock 的 sha256 被改成伪造值",
+            Box::new(|r| {
+                fs::write(
+                    r.join(LOCK_FILE),
+                    "{\n  \"schema\": 1,\n  \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"\n}\n",
+                )
+                .unwrap();
+            }),
+            true,
+        ),
+        (
+            "改了 gates.toml 语义并重新冻结 gates.lock",
+            Box::new(|r| {
+                replace_in(
+                    r,
+                    "gates.toml",
+                    "why = \"cargo fmt --check 天然对坏输入红\"",
+                    "why = \"cargo fmt --check 天然对坏输入红，语义被改\"",
+                );
+                freeze(r).expect("re-freeze synthetic gates.lock");
             }),
             false,
         ),
@@ -773,6 +912,8 @@ fn scenario_cases() -> Vec<Case> {
     cases.extend(wired_cases());
     // flag 声称与 recipe 体的对账同理：基线绿只因为夹具的命令行真带着那些 flag。
     cases.extend(flag_claim_cases());
+    // 语义指纹冻结：mutation 改登记表不重冻结必红，重冻结才放行。
+    cases.extend(lock_cases());
     cases
 }
 
@@ -819,6 +960,19 @@ fn main() {
         env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     };
 
+    if args.iter().any(|a| a == "--freeze") {
+        match freeze(&root) {
+            Ok((n, sha)) => {
+                println!("[check-gates] 已冻结 gates.lock：{n} 道门禁，sha256={sha}");
+            }
+            Err(BadInput(msg)) => {
+                eprintln!("[check-gates] 输入问题：{msg}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+
     match check(&root) {
         Err(BadInput(msg)) => {
             eprintln!("[check-gates] 输入问题：{msg}");
@@ -826,7 +980,9 @@ fn main() {
         }
         Ok(problems) if problems.is_empty() => {
             let n = load_gates(&root).map(|g| g.len()).unwrap_or(0);
-            println!("[check-gates] OK：{n} 道门禁与 check 链一致、均有覆盖方式");
+            println!(
+                "[check-gates] OK：{n} 道门禁与 check 链一致、均有覆盖方式、gates.lock 指纹一致"
+            );
         }
         Ok(problems) => {
             eprintln!("[check-gates] 发现 {} 处门禁对账问题：", problems.len());
@@ -887,6 +1043,7 @@ mod tests {
             ("tier", tier_cases()),
             ("wired", wired_cases()),
             ("flag", flag_claim_cases()),
+            ("lock", lock_cases()),
         ] {
             assert!(
                 !group.is_empty(),
@@ -900,6 +1057,7 @@ mod tests {
             ("tier", tier_cases()),
             ("wired", wired_cases()),
             ("flag", flag_claim_cases()),
+            ("lock", lock_cases()),
         ] {
             for (name, _, _) in &group {
                 assert!(names.contains(name), "矩阵少了 {label} 组场景 {name:?}");
@@ -910,8 +1068,9 @@ mod tests {
             registry_cases().len()
                 + tier_cases().len()
                 + wired_cases().len()
-                + flag_claim_cases().len(),
-            "矩阵条数不等于四组之和，说明有场景被重复登记或被丢掉"
+                + flag_claim_cases().len()
+                + lock_cases().len(),
+            "矩阵条数不等于五组之和，说明有场景被重复登记或被丢掉"
         );
     }
 
@@ -1018,7 +1177,8 @@ mod tests {
                 "Justfile",
                 "fmt:\n    cargo fmt --all -- --check",
                 "fmt:\n    cargo fmt",
-            )
+            );
+            freeze(r).expect("re-freeze after intentional wording change");
         });
         assert_eq!(check(tmp.path()).unwrap(), Vec::<String>::new());
     }
@@ -1242,6 +1402,105 @@ mod tests {
         assert!(
             problems.iter().any(|p| p.contains("登记等于没跑")),
             "a selftest token on another script's line must not count, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn missing_gates_lock_reports_that_exact_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            fs::remove_file(r.join(LOCK_FILE)).unwrap();
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("缺少 gates.lock")),
+            "must report missing gates.lock, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn edited_why_without_refreezing_reports_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "gates.toml",
+                "why = \"cargo fmt --check 天然对坏输入红\"",
+                "why = \"cargo fmt --check 天然对坏输入红，语义被改\"",
+            )
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("语义指纹与 gates.lock 不符") && p.contains("--freeze")),
+            "must report fingerprint mismatch with re-freeze hint, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn malformed_lock_and_bad_schema_report_their_own_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            fs::write(r.join(LOCK_FILE), "{ not json").unwrap();
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("不是合法 JSON")),
+            "must report malformed JSON, got {problems:?}"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            fs::write(r.join(LOCK_FILE), "{\"schema\": 2, \"sha256\": \"x\"}").unwrap();
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("schema 必须是 1")),
+            "must report unsupported schema, got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn freeze_roundtrip_turns_a_tampered_table_green_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            replace_in(
+                r,
+                "gates.toml",
+                "why = \"cargo fmt --check 天然对坏输入红\"",
+                "why = \"cargo fmt --check 天然对坏输入红，语义被改\"",
+            );
+        });
+        assert!(!check(tmp.path()).unwrap().is_empty(), "改动后未冻结必须红");
+        let (n, sha) = freeze(tmp.path()).unwrap();
+        assert_eq!(n, 5, "夹具应有 5 道门禁");
+        assert_eq!(sha.len(), 64);
+        assert!(check(tmp.path()).unwrap().is_empty(), "重新冻结后必须绿");
+    }
+
+    #[test]
+    fn fingerprint_ignores_comments_order_and_whitespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_repo(tmp.path(), &|r| {
+            let p = r.join("gates.toml");
+            let text = fs::read_to_string(&p).unwrap();
+            let blocks: Vec<&str> = text.split("\n\n").collect();
+            let mut reversed: Vec<&str> = blocks.clone();
+            reversed.reverse();
+            fs::write(
+                &p,
+                format!(
+                    "# 注释、空白与条目顺序都不参与指纹\n\n{}\n",
+                    reversed.join("\n\n")
+                ),
+            )
+            .unwrap();
+        });
+        let problems = check(tmp.path()).unwrap();
+        assert!(
+            problems.is_empty(),
+            "注释、空白与条目顺序都不该改变语义指纹，got {problems:?}"
         );
     }
 }

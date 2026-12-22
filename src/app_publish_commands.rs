@@ -95,12 +95,16 @@ pub(crate) fn run_publish_command(
     }
 }
 
-/// 读统一台账；文件坏了会把警告打到 stderr（绝不污染 `--json` 的 stdout）。
+/// 读统一台账；文件坏了或审计链/锚点校验失败会把警告打到 stderr（绝不污染 `--json` 的 stdout）。
 pub(crate) fn load_publish_ledger(articles_dir: &Path) -> Ledger {
     let path = publish_ledger::ledger_path(articles_dir);
     let (ledger, warning) = Ledger::load(&path);
     if let Some(warning) = warning {
         eprintln!("⚠ {warning}");
+    } else if path.exists()
+        && let Err(error) = Ledger::verify_saved(&path)
+    {
+        eprintln!("⚠ 发布台账校验失败：{error}");
     }
     ledger
 }

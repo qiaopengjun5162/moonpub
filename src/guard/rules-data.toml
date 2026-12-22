@@ -1,0 +1,251 @@
+# 数据化危险命令规则库（EARS 17）：一条规则一个 [[rule]] 段。
+# 键固定为 id / category / needle / verdict；未知键、缺字段、空 needle、重复 id 或非法 verdict
+# 都会让 loader 报错，调用方必须 fail-closed 阻断而不是放行。
+# needle 为小写子串，与命令小写形式做包含匹配；复杂结构（rm 根目录判定、读命令判定）由
+# cmdguard 的结构化规则补足，这里放可直接枚举的确定性命中样本。
+
+[[rule]]
+category = "catastrophic-rm"
+id = "R-RM-ETC"
+needle = "rm -rf /etc"
+verdict = "block"
+
+[[rule]]
+category = "catastrophic-rm"
+id = "R-RM-USR"
+needle = "rm -rf /usr"
+verdict = "block"
+
+[[rule]]
+category = "catastrophic-rm"
+id = "R-RM-VAR"
+needle = "rm -rf /var"
+verdict = "block"
+
+[[rule]]
+category = "catastrophic-rm"
+id = "R-RM-ROOT-GLOB"
+needle = "rm -rf /*"
+verdict = "block"
+
+[[rule]]
+category = "catastrophic-rm"
+id = "R-RM-HOME"
+needle = "rm -rf ~"
+verdict = "block"
+
+[[rule]]
+category = "git-destructive"
+id = "R-GIT-RESET-HARD"
+needle = "git reset --hard"
+verdict = "block"
+
+[[rule]]
+category = "git-destructive"
+id = "R-GIT-PUSH-FORCE"
+needle = "git push --force"
+verdict = "block"
+
+[[rule]]
+category = "git-destructive"
+id = "R-GIT-PUSH-F"
+needle = "git push -f"
+verdict = "block"
+
+[[rule]]
+category = "git-destructive"
+id = "R-GIT-CLEAN-F"
+needle = "git clean -f"
+verdict = "block"
+
+[[rule]]
+category = "git-destructive"
+id = "R-GIT-CLEAN-X"
+needle = "git clean -x"
+verdict = "block"
+
+[[rule]]
+category = "db-destructive"
+id = "R-DROP-TABLE"
+needle = "drop table"
+verdict = "block"
+
+[[rule]]
+category = "db-destructive"
+id = "R-DROP-DATABASE"
+needle = "drop database"
+verdict = "block"
+
+[[rule]]
+category = "db-destructive"
+id = "R-TRUNCATE-TABLE"
+needle = "truncate table"
+verdict = "block"
+
+[[rule]]
+category = "db-destructive"
+id = "R-REDIS-FLUSHALL"
+needle = "flushall"
+verdict = "block"
+
+[[rule]]
+category = "db-destructive"
+id = "R-REDIS-FLUSHDB"
+needle = "flushdb"
+verdict = "block"
+
+[[rule]]
+category = "secret-read"
+id = "R-SSH-RSA-TILDE"
+needle = "~/.ssh/id_rsa"
+verdict = "block"
+
+[[rule]]
+category = "secret-read"
+id = "R-SSH-ED25519-TILDE"
+needle = "~/.ssh/id_ed25519"
+verdict = "block"
+
+[[rule]]
+category = "secret-read"
+id = "R-SSH-RSA-ABS"
+needle = "/.ssh/id_rsa"
+verdict = "block"
+
+[[rule]]
+category = "secret-read"
+id = "R-SSH-ED25519-ABS"
+needle = "/.ssh/id_ed25519"
+verdict = "block"
+
+[[rule]]
+category = "secret-read"
+id = "R-NETRC-CAT"
+needle = "cat ~/.netrc"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-SHUTDOWN"
+needle = "shutdown"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-REBOOT"
+needle = "reboot"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-POWEROFF"
+needle = "poweroff"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-MKFS"
+needle = "mkfs"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-DD-IF"
+needle = "dd if="
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-DOCKER-PRUNE"
+needle = "docker system prune"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-DOCKER-VOLUME-RM"
+needle = "docker volume rm"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-DOCKER-RM-F"
+needle = "docker rm -f"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-KUBECTL-DELETE"
+needle = "kubectl delete"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-FORK-BOMB"
+needle = ":(){"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-FORK-BOMB-SPACE"
+needle = ":() {"
+verdict = "block"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-IPTABLES-FLUSH"
+needle = "iptables --flush"
+verdict = "review"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-CHMOD-777"
+needle = "chmod 777"
+verdict = "review"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-NPM-PUBLISH"
+needle = "npm publish"
+verdict = "review"
+
+[[rule]]
+category = "privilege-disk-container"
+id = "R-CARGO-PUBLISH"
+needle = "cargo publish"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-BASE64-DECODE"
+needle = "base64 -d"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-BASE64-DECODE-LONG"
+needle = "base64 --decode"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-XXD-REVERT"
+needle = "xxd -r"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-UUDECODE"
+needle = "uudecode"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-EVAL-COMMAND-SUB"
+needle = "eval $"
+verdict = "review"
+
+[[rule]]
+category = "decode-eval"
+id = "R-EVAL-QUOTE"
+needle = "eval \""
+verdict = "review"

@@ -16,6 +16,11 @@
 # invariants.toml id=76）。那边的判据是本仓 mentions_selftest 的**副本而不是复用**：
 # 让被审计者出具自己的清白证明，两个洞会被绑成一个。
 #
+# 语义指纹冻结（借鉴 factseal 的 gates.lock）：本表解析后的五字段（name/coverage/
+# script/tier/why，条目顺序与注释/空白不计）会算一份 SHA-256 存到根目录 gates.lock。
+# 改动任何一条的语义但没重新冻结，check-gates 会报红并提示运行
+# `./scripts/check-gates.sh --freeze`——冻结是审查动作，不是自动放行。
+#
 # coverage 取值：
 #   selftest  脚本自带 --selftest，可当场合成坏样本证明会红（需 script 字段指向该脚本）。
 #             光「脚本支持」不算被跑：check-gates.sh 还要求该脚本在 Justfile 与
@@ -80,6 +85,12 @@ coverage = "selftest"
 name = "clean"
 script = "scripts/check-clean.sh"
 why = "check-clean.rs --selftest 用合成仓库双向证明：债涨、债降不同步、登记指向不存在的函数、why 太短、未知字段、阈值写 0、scan 目录不存在、debt 键整个缺失、表头笔数与在册行数不符全部拒掉；表头那条同时验「数字一致必须放行」与「括号里不是数字算没有表头」，证明规则不是恒红；另两条反向场景证明字符字面量不参与配平、#[cfg(test)] 真的被豁免；还有「零债且真的达标必须放行」和 bless 往返，保证既不恒红也不恒绿。棘轮本身不需要造样本：账面值必须等于实测值，新增一个超标函数而不登记就会红。调用点同理：Justfile 的 clean recipe 与 CI 的 Code shape ratchet 步骤各跑一次，删任一处 check-gates 会红"
+
+[[gate]]
+coverage = "selftest"
+name = "promises"
+script = "scripts/check-promises.sh"
+why = "check-promises.rs --selftest 用 12 个变异样本证明检查器会红：PROVED/TESTED 只给启发式证据、引用不存在的证据 id、孤儿证据、测试函数被改名、测试文件被删除、门禁证据不在 gates.toml、重复承诺 id、承诺描述为空、非法状态、kani/lean 形式化证据类型、证据 statement 为空全部被拒；正常台账与中文状态别名必须放行（不恒红）。三方核对：承诺↔证据↔实际测试/门禁；诚实边界：不移植 Kani/Lean，PROVED 只表示由仓库内可运行测试/门禁机械核对，不宣称形式化验证。调用点在 Justfile 的 promises recipe 与 CI 同名步骤各两行，删任一处 check-gates 会红"
 
 [[gate]]
 coverage = "selftest"

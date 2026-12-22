@@ -738,7 +738,7 @@ fn receipt_lines(receipt: &PublishReceipt) -> Vec<String> {
     }
     lines.push(format!(
         "receipt: {}",
-        serde_json::to_string(receipt).unwrap_or_else(|_| "{}".to_owned())
+        crate::receipt::sealed_receipt_json(receipt)
     ));
     lines
 }
@@ -1285,6 +1285,15 @@ mod tests {
         assert_eq!(value["execution"], "published");
         assert_eq!(value["platform"], PLATFORM);
         assert_eq!(value["url"], "https://youtu.be/abc123DEF-_");
+        assert_eq!(value["seal"]["algo"], "v1");
+        for column in ["proven", "assumed", "not_covered"] {
+            assert!(
+                value[column]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty()),
+                "receipt 缺 {column}：{json}"
+            );
+        }
     }
 
     /// API 车道：`Published` 只能建立在平台自己的 `uploadStatus` 上。

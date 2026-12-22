@@ -375,8 +375,13 @@ mod tests {
     }
 
     fn ledger_with(root: &Path, entries: Vec<PublishRecord>) {
-        let body = serde_json::to_string_pretty(&Ledger { entries }).expect("serialize ledger");
-        create_file(&publish_ledger::ledger_path(root), &body).expect("write ledger");
+        let mut ledger = Ledger::default();
+        for entry in entries {
+            ledger.record(entry);
+        }
+        ledger
+            .save(&publish_ledger::ledger_path(root))
+            .expect("write ledger");
     }
 
     #[test]

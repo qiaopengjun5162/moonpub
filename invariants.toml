@@ -1015,3 +1015,36 @@ id = 85
 kind = "auto"
 title = "实现语言铁律：仓库脚本一律用 Rust，禁止新增 Python 脚本"
 why = "仓库维护的脚本/工具一律用 Rust 实现（`src/bin/*.rs`；`scripts/*.sh` 只做转发壳），禁止新增 `*.py`，包括巡检/判定工具、对账脚本、一次性验证脚本、构建/发布辅助脚本以及留在 `writing/` 里的临时生成脚本。Python 脚本没有类型检查、没有 `cargo nextest` 门禁覆盖、依赖各自环境里的解释器与包版本，2026-12-20 清零前的 `lines.py` / `compare.py` / `fit.py` / `site-stats.py` 各自与 Rust 真源分叉，最终把 `card-fit` 的宽度模型收回到 `card_html::wrapped_lines` 单一实现。仅「万不得已或特殊情况」可以例外：必须在 PR 描述与 `writing/operations/` 操作记录写明理由与不可替代原因，标注「需用户确认 / 登记豁免」，经用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS`（每条含路径/理由/确认日期）前不得合入。守卫四件事：`git ls-files '*.py'` 为空、工作区无 `.py`（排除 `.agents/` 外部技能包与 `target/` 等目录）、豁免条目理由与确认日期非空、`AGENTS.md` 与 `docs/TASK_BOARD_2026-12_ZH.md` 可检索语言铁律关键词；守卫自带 git sandbox 与合成目录单测证明扫描器会红而不是恒绿。"
+
+[[invariant]]
+also = [
+  "tests/gates_selftest_contract.rs::gates_lock_fingerprint_is_semantic_not_bytewise",
+]
+gate = "test"
+guard = "tests/gates_selftest_contract.rs::editing_a_gate_without_refreezing_is_red_through_the_binary"
+id = 86
+kind = "auto"
+title = "门禁登记表语义指纹冻结：改 gates.toml 不重新冻结即红（gates.lock）"
+why = "借鉴 factseal 的 gates.lock：gates.toml 是防线登记表，只靠「成员集合与 Justfile 双向一致」挡不住改语义——把某道门禁的 coverage/script/tier/why 悄悄改弱，集合仍对得上，检查器照样绿。现在 check-gates 对解析后的每道门禁五字段（name/coverage/script/tier/why）排序后做 SHA-256 冻结在根目录 gates.lock（schema=1）；check 时缺锁、锁损坏、schema 不对或指纹不符都 fail-closed 报红并提示审查后跑 ./scripts/check-gates.sh --freeze。指纹取自解析后语义而非文件字节：只加注释、空白或调条目顺序不变红（gates_lock_fingerprint_is_semantic_not_bytewise 反向钉住）。边界：只证明相对上次显式冻结没有静默改动，不证明改动本身正确；重新冻结是人工审查动作，不是自动放行；仓库根 gates.lock 由 --freeze 生成。新增 selftest 场景 5 条进矩阵（20→25）。"
+
+[[invariant]]
+gate = "promises"
+guard = "tests/promises_contract.rs::forged_claims_missing_tests_and_missing_gates_are_red_through_the_binary"
+id = 87
+kind = "auto"
+title = "承诺台账反注水：承诺↔证据↔真实测试/门禁三方核对，注水与删测试必红"
+why = "借鉴 factseal 的 promises.tsv + ledger.tsv + proof-check，适配 moonpub 不做 Kani/Lean 形式化证明：promises.tsv 声明 id/level/status/描述/证据引用，evidence.tsv 把证据落到 test(文件::带测试属性的函数) / gate(gates.toml 登记名) / heuristic 三类。状态 PROVED/TESTED 至少要有一条 test/gate 可运行证据，只含 heuristic 必须报红并指出不匹配（禁止注水）；证据缺 id、孤儿证据、测试函数改名/文件删除、门禁名不存在、重复 id、空描述、非法状态、kani/lean 证据类型、空 statement 都由 check-promises --selftest 12 个变异场景逐条证明会红。契约测试经真实二进制验证：真实仓库通过、注水 PROVED 退出 1、改名测试退出 1、幽灵门禁退出 1、缺输入文件 fail-closed 退出 2。边界：只证明声明与仓库现状一致，不构成形式化验证；PROVED 仅表示由仓库内可运行测试/门禁机械核对；新增承诺必须同时补真实证据，不能只改状态列。"
+
+[[invariant]]
+also = [
+  "tests/fail_direction_contract.rs::guard_over_limit_and_malicious_inputs_block_or_review_through_the_binary",
+  "tests/fail_direction_contract.rs::library_bad_inputs_are_errors_or_stricter_decisions",
+  "tests/mcp_contract.rs::guard_tool_marks_non_allow_decisions_as_mcp_errors",
+  "tests/mcp_contract.rs::mcp_readme_tool_list_matches_source_registry",
+]
+gate = "test"
+guard = "tests/fail_direction_contract.rs::guard_bad_inputs_are_nonzero_and_never_allow_through_the_binary"
+id = 88
+kind = "auto"
+title = "失败方向与 MCP 接口契约：坏输入不静默放行，非放行判定标 isError=true"
+why = "吸收 factseal 的 never fail open 原则（EARS 26–27）：护栏/校验在解析失败、数据缺失、超限、未知版本时必须给更严结果，禁止静默放行。本轮先修了两个实测 fail-open 缺口：`moonpub-guard file <action> \"\"` 与 `check_file` 对空路径曾落入 KNOWN_ACTIONS 放行、`flow` 空 tool 步骤（如 `:detail`）曾直接放行——现在库层转 Review，CLI 层按用法错退出 3 并打印 FAIL-CLOSED；其余坏输入用真实二进制 + 库层两面钉住：空输入/缺参/未知子命令/空路径/空 flow 步骤退出 3，超长命令（> `MAX_COMMAND_LEN`）与深包装（> `MAX_NORMALIZE_DEPTH`）退出 1 且原因点名，坏规则库/坏策略/截断回执/未知封签算法版本/缺层门禁/空路径空步骤返回 Err 或更严判定（反恒红：`ls -la` 与普通脱敏仍退出 0）。MCP 侧新增 `guard` 工具（调用独立 `moonpub-guard`，不走 `moonpub --json`），`tools/call` 的 `isError` 改为取子进程 `ok` 反值：放行 0 为 false，阻断 1 / 复核 2 / 用法错 3 / 任何 moonpub 非零退出、缺二进制、超时一律 true；`TOOLS` 21→22 同步 `mcp/README.md`（「共 22 个」）与 `tests/mcp_contract.rs` 真实进程测试（阻断/复核 → isError=true，放行/脱敏 → false）。边界：只证明这些坏输入给出非放行结果与非零退出，不证明规则覆盖率、不构成形式化验证；`publish_ledger` 不是 pub 模块，其 verify_saved 的 fail-closed 仍由库内单测守住；guard 是确定性规则/模式匹配层（放行 < 复核 < 阻断），真实操作仍需人工确认。"

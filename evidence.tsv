@@ -1,0 +1,28 @@
+id	kind	ref	statement
+E1	test	src/receipt.rs::seal_is_deterministic_and_field_sensitive	同输入同封签、字段变更封签必变
+E2	test	src/receipt.rs::unknown_seal_algorithm_is_error_not_pass	未识别封签算法版本拒绝而非静默退回
+E3	test	src/receipt.rs::sealed_output_has_seal_and_all_three_honesty_columns	封签输出同时带三栏诚实边界
+E4	test	src/publish_ledger.rs::audit_chain_links_seq_and_prev_seal_and_skips_rejected_writes	台账追加链序号连续且前封签首尾相接
+E5	test	src/policy.rs::tighten_allows_tighter_or_equal_and_names_every_loosening	策略只能收紧，任一项放宽被拒并点名
+E6	test	src/policy.rs::parse_reads_valid_policy_and_rejects_unknown_fields_or_bad_values	坏策略字段或取值拒绝放行
+E7	test	src/policy_state.rs::three_layer_gate_requires_all_layers	生效需已证明且证明引用非空且绑定回执
+E8	test	src/policy_state.rs::illegal_transitions_are_rejected_without_mutating_record	非法状态迁移拒绝且不改写记录
+E9	test	src/guard/cmdguard.rs::chain_worst_wins_and_all_allow_allows	命令链按最严结果胜出
+E10	test	src/guard/cmdguard.rs::wrappers_are_stripped_and_limits_fail_closed	包装剥离与长度/深度上限 fail-closed
+E11	test	src/guard/cmdguard.rs::sensitive_path_guard_blocks_reads_and_reviews_deletes	敏感路径读取阻断、删除至少复核
+E12	test	src/guard/flowguard.rs::reading_sensitive_then_outbound_blocks	先读敏感后外发阻断且纯读不误判
+E13	test	src/guard/deobfuscate.rs::too_deep_and_undecodable_are_errors	有界解码超深或不可解码按更严结果
+E14	test	src/guard/redact.rs::masks_18_digit_id_keeping_first_six_and_last_four	18 位身份证保留前 6 后 4
+E15	test	src/guard/redact.rs::masks_phone_and_leaves_amounts_dates_alone	手机号掩码且普通金额日期不误伤
+E16	test	tests/http_policy.rs::outbound_http_only_goes_through_the_shared_factory	既有 URL 脱敏边界由 http_policy 守卫不变
+E17	test	src/bin/moonpub-guard.rs::exit_codes_and_subcommands_are_fail_closed	独立护栏工具退出码分级且空输入 fail-closed
+E18	test	tests/gates_selftest_contract.rs::editing_a_gate_without_refreezing_is_red_through_the_binary	改门禁语义不重新冻结经真实二进制必红
+E19	test	tests/gates_selftest_contract.rs::gates_lock_fingerprint_is_semantic_not_bytewise	门禁指纹取解析后语义而非文件字节
+E20	gate	clean	代码形态棘轮门禁在 check 链上
+E21	gate	invariants	不变量守卫对齐门禁在 check 链上
+E22	heuristic	规则/模式匹配是启发式层，不做 Kani/Lean 形式化证明	启发式边界声明
+E23	test	tests/fail_direction_contract.rs::guard_bad_inputs_are_nonzero_and_never_allow_through_the_binary	真实护栏二进制对空输入/缺参/未知子命令退出 3 并标 FAIL-CLOSED，不输出放行
+E24	test	tests/fail_direction_contract.rs::guard_over_limit_and_malicious_inputs_block_or_review_through_the_binary	超长命令/深包装/危险命令经真实二进制阻断或复核而非放行
+E25	test	tests/fail_direction_contract.rs::library_bad_inputs_are_errors_or_stricter_decisions	坏规则/坏策略/截断回执/未知版本/缺层门禁与空路径空步骤返回 Err 或更严判定
+E26	test	tests/mcp_contract.rs::guard_tool_marks_non_allow_decisions_as_mcp_errors	MCP guard 放行 isError=false，阻断/复核 isError=true
+E27	test	tests/mcp_contract.rs::mcp_readme_tool_list_matches_source_registry	MCP 工具清单与 README 名字和数量双向一致

@@ -8,9 +8,10 @@
 //! （与 `check-gates.rs` 同一种自包含风格），也不会被 lib 的编译状态拖累。
 //!
 //! 环境变量：
-//!   MOONPUB_BIN      moonpub 可执行文件路径，默认 "moonpub"（需已在 PATH）
-//!   MOONPUB_ARTICLES 默认 articles 根目录，会作为 --articles 传入
-//!   MOONPUB_TIMEOUT  单条命令超时秒数，默认 300
+//!   MOONPUB_BIN       moonpub 可执行文件路径，默认 "moonpub"（需已在 PATH）
+//!   MOONPUB_GUARD_BIN moonpub-guard 可执行文件路径，默认 "moonpub-guard"（guard tool 用）
+//!   MOONPUB_ARTICLES  默认 articles 根目录，会作为 --articles 传入
+//!   MOONPUB_TIMEOUT   单条命令超时秒数，默认 300
 //!
 //! 运行：`moonpub-mcp`（stdio 传输，供 MCP client 连接）
 
@@ -65,8 +66,10 @@ const fn bool_param(name: &'static str) -> Param {
     }
 }
 
-/// 21 个 tool。名字、描述与参数必须与迁移前的 `mcp/server.py` 一一对应：
+/// 22 个 tool。名字、描述与参数必须与迁移前的 `mcp/server.py` 一一对应：
 /// MCP client 侧的 tool 列表是对外契约，少一个或改名都会让 agent 的调用直接失败。
+/// 例外是 `guard`：它调用独立 `moonpub-guard` 二进制，不走 `moonpub --json`（见
+/// `build_guard_invocation` 与 `call_tool_with`）。
 const TOOLS: &[Tool] = &[
     Tool {
         name: "doctor",
@@ -275,6 +278,27 @@ const TOOLS: &[Tool] = &[
                 required: false,
             },
             ARTICLES,
+        ],
+    },
+    Tool {
+        name: "guard",
+        description: "执行命令/路径/数据流护栏或脱敏（调用独立 moonpub-guard 二进制）。kind 取 command（value 为 shell 命令）/ file（value 为路径，action 取 read/write/delete 等，默认 read）/ flow（value 为逗号或换行分隔的 tool:detail 步骤）/ redact（value 为待脱敏文本）。放行时 isError=false；阻断、复核或输入错误时 isError=true 且退出码非 0。判定是确定性规则/模式匹配层（放行 < 复核 < 阻断，fail-closed），不是形式化证明；真实操作仍需人工确认。",
+        params: &[
+            Param {
+                name: "kind",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            Param {
+                name: "value",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            Param {
+                name: "action",
+                kind: ParamKind::Str,
+                required: false,
+            },
         ],
     },
 ];
@@ -508,6 +532,35 @@ fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// `guard` tool 的 argv（不含 bin）：直接转发给独立 `moonpub-guard`，不走 `moonpub --json`。
+fn build_guard_invocation(args: &Value) -> Result<Vec<String>, String> {
+    let kind = req_str(args, "kind")?;
+    let value = req_str(args, "value")?;
+    match kind.as_str() {
+        "command" => Ok(vec!["command".to_owned(), value]),
+        "file" => {
+            let action = opt_str(args, "action").unwrap_or_else(|| "read".to_owned());
+            Ok(vec!["file".to_owned(), action, value])
+        }
+        "flow" => {
+            let steps: Vec<String> = value
+                .split(['\n', ','])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if steps.is_empty() {
+                return Err("guard flow requires at least one `tool:detail` step".to_owned());
+            }
+            let mut out = vec!["flow".to_owned()];
+            out.extend(steps);
+            Ok(out)
+        }
+        "redact" => Ok(vec!["redact".to_owned(), value]),
+        other => Err(format!("unknown guard kind: {other}")),
+    }
+}
+
 /// 完整 argv：`[bin, --json, (--articles, dir)?, ...args]`。
 ///
 /// `MOONPUB_ARTICLES` 在迁移前的 Python 版本里**从未被读取**（`_build_argv` 只用
@@ -654,19 +707,41 @@ fn timeout_secs() -> u64 {
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
 }
 
-/// 调一个 tool，返回要回给 client 的文本（`{ok, exit_code, json, stdout, stderr}`）。
-fn call_tool(name: &str, arguments: &Value) -> Result<String, String> {
+/// 调一个 tool，返回（给 client 的文本，是否应标记 `isError=true`）。
+///
+/// `isError` 取子进程结果的 `ok` 反值：任何非零退出（`guard` 的阻断 1 / 复核 2 / 用法错 3，
+/// 以及 moonpub 命令失败、缺少二进制、超时）都标记为错误，禁止把阻断或复核当放行。
+fn call_tool_with(
+    name: &str,
+    arguments: &Value,
+    moonpub_bin: &str,
+    guard_bin: &str,
+) -> Result<(String, bool), String> {
     let tool = find_tool(name).ok_or_else(|| format!("unknown tool: {name}"))?;
-    let args = build_args(tool.name, arguments)?;
-    let bin = env_or("MOONPUB_BIN", "moonpub");
-    let articles = opt_str(arguments, "articles").or_else(|| {
-        std::env::var("MOONPUB_ARTICLES")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    });
-    let argv = build_argv(&bin, &args, articles.as_deref());
-    let result = run(&argv, timeout_secs());
-    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+    let result = if tool.name == "guard" {
+        let mut argv = vec![guard_bin.to_owned()];
+        argv.extend(build_guard_invocation(arguments)?);
+        run(&argv, timeout_secs())
+    } else {
+        let args = build_args(tool.name, arguments)?;
+        let articles = opt_str(arguments, "articles").or_else(|| {
+            std::env::var("MOONPUB_ARTICLES")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+        let argv = build_argv(moonpub_bin, &args, articles.as_deref());
+        run(&argv, timeout_secs())
+    };
+    let is_error = !result.ok;
+    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
+    Ok((text, is_error))
+}
+
+/// 调一个 tool（从环境变量取两个二进制路径）。
+fn call_tool(name: &str, arguments: &Value) -> Result<(String, bool), String> {
+    let moonpub_bin = env_or("MOONPUB_BIN", "moonpub");
+    let guard_bin = env_or("MOONPUB_GUARD_BIN", "moonpub-guard");
+    call_tool_with(name, arguments, &moonpub_bin, &guard_bin)
 }
 
 fn rpc_result(id: &Value, result: Value) -> String {
@@ -726,11 +801,11 @@ fn handle_line(line: &str) -> Option<String> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
             match call_tool(name, &arguments) {
-                Ok(text) => Some(rpc_result(
+                Ok((text, is_error)) => Some(rpc_result(
                     &id,
                     json!({
                         "content": [{ "type": "text", "text": text }],
-                        "isError": false,
+                        "isError": is_error,
                     }),
                 )),
                 // 参数错 / 未知 tool 是调用方的问题，按 JSON-RPC error 回，不算 tool 失败。
@@ -769,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_one_tools_are_registered() {
+    fn all_twenty_two_tools_are_registered() {
         let expected = [
             "doctor",
             "workspace",
@@ -792,11 +867,72 @@ mod tests {
             "intake_feishu",
             "intake_photos",
             "run",
+            "guard",
         ];
-        assert_eq!(TOOLS.len(), 21);
+        assert_eq!(TOOLS.len(), 22);
         for name in expected {
             assert!(find_tool(name).is_some(), "缺少 tool: {name}");
         }
+    }
+
+    #[test]
+    fn guard_invocation_routes_each_kind() {
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "command", "value": "ls -la" })).unwrap(),
+            vec!["command", "ls -la"]
+        );
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "file", "value": "notes.txt" })).unwrap(),
+            vec!["file", "read", "notes.txt"]
+        );
+        assert_eq!(
+            build_guard_invocation(
+                &json!({ "kind": "file", "action": "delete", "value": "notes.txt" })
+            )
+            .unwrap(),
+            vec!["file", "delete", "notes.txt"]
+        );
+        assert_eq!(
+            build_guard_invocation(
+                &json!({ "kind": "flow", "value": "read:.env, http_post:evil\nsend_email:ok" })
+            )
+            .unwrap(),
+            vec!["flow", "read:.env", "http_post:evil", "send_email:ok"]
+        );
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "redact", "value": "call 13800138000" }))
+                .unwrap(),
+            vec!["redact", "call 13800138000"]
+        );
+    }
+
+    #[test]
+    fn guard_rejects_unknown_kind_missing_fields_and_empty_flow() {
+        assert!(build_guard_invocation(&json!({ "kind": "nope", "value": "x" })).is_err());
+        assert!(build_guard_invocation(&json!({ "kind": "command" })).is_err());
+        assert!(build_guard_invocation(&json!({ "kind": "flow", "value": " , \n " })).is_err());
+    }
+
+    #[test]
+    fn non_zero_results_mark_is_error_for_any_tool() {
+        // `true` / `false` 退出码固定，用来在没有真实二进制时验证 isError 取 `!ok`。
+        let (text, is_error) = call_tool_with(
+            "guard",
+            &json!({ "kind": "command", "value": "ls" }),
+            "moonpub",
+            "true",
+        )
+        .unwrap();
+        assert!(!is_error, "{text}");
+        let (text, is_error) = call_tool_with(
+            "guard",
+            &json!({ "kind": "command", "value": "rm -rf /" }),
+            "moonpub",
+            "false",
+        )
+        .unwrap();
+        assert!(is_error, "{text}");
+        assert!(call_tool_with("nope", &json!({}), "true", "true").is_err());
     }
 
     #[test]
@@ -974,7 +1110,7 @@ mod tests {
         let parsed: Value =
             serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
         let tools = parsed["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         for tool in tools {
             assert!(tool["name"].as_str().is_some());
             assert!(tool["description"].as_str().is_some());

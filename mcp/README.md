@@ -17,14 +17,14 @@ JSON 字符串），因此 tool 拿到的始终是合法 JSON，处理统一。�
 ## 安装
 
 ```bash
-cargo build --release --bin moonpub-mcp
-# 产物：target/release/moonpub-mcp
+cargo build --release --bin moonpub-mcp --bin moonpub-guard
+# 产物：target/release/moonpub-mcp、target/release/moonpub-guard
 ```
 
-也可以 `cargo install --path . --bin moonpub-mcp`。
+也可以 `cargo install --path . --bin moonpub-mcp --bin moonpub-guard`。
 
 > release 资产只打包 `moonpub` 主二进制（`.github/workflows/release.yml` 里是
-> `tar czf … moonpub`），`moonpub-mcp` 和现有 4 个门禁 bin 一样需要本地构建。
+> `tar czf … moonpub`），`moonpub-mcp`、`moonpub-guard` 和现有 4 个门禁 bin 一样需要本地构建。
 
 ## 运行
 
@@ -37,6 +37,7 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 | 变量 | 说明 | 默认 |
 |------|------|------|
 | `MOONPUB_BIN` | moonpub 可执行文件路径 | `moonpub`（需已在 PATH） |
+| `MOONPUB_GUARD_BIN` | moonpub-guard 可执行文件路径（`guard` tool 用） | `moonpub-guard`（需已在 PATH） |
 | `MOONPUB_ARTICLES` | 默认 articles 根目录，作为 `--articles` 传入 | 未设置则依赖 moonpub 自动发现（从文章路径向上找 `moonpub.toml`） |
 | `MOONPUB_TIMEOUT` | 单条命令超时秒数 | `300` |
 
@@ -74,8 +75,9 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 创作：`new` / `write`
 素材：`intake_feishu` / `intake_photos`
 通用：`run`（escape hatch，执行任意子命令）
+护栏：`guard`（`kind=command` / `kind=file` / `kind=flow` / `kind=redact`，调用独立 `moonpub-guard` 二进制；放行 `isError=false`，阻断 / 复核 / 输入错误 `isError=true`）
 
-共 21 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
+共 22 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
 少一个或改一个名字，调用会直接失败。
 
 ## 注意事项（踩坑点）
@@ -94,6 +96,11 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
   `run(command="help", args="errors")`），不要在 server 里硬抄清单。
   `next_step` 一定是可执行的 `moonpub` 命令；报告里的人工提示留在
   `error.message`，不要替调用方执行那段散文。
+- **`isError` 反映非放行/失败**：`tools/call` 响应的 `isError` 取子进程结果的 `ok` 反值。
+  `guard` 返回放行（退出码 0）时 `isError=false`；阻断（1）、复核（2）、用法/输入错误（3）
+  以及任何 moonpub tool 的非零退出、缺少二进制、超时都标 `isError=true`——调用方必须把
+  `isError=true` 当作「不可执行」，不能当成正常结果继续。`guard` 的判定是确定性规则/模式
+  匹配层（放行 < 复核 < 阻断，fail-closed），不构成形式化验证，真实操作仍需人工确认。
 - 子进程的 stdin 是 `/dev/null`（Python 版本继承 MCP 的 stdin，会让 moonpub 读到
   JSON-RPC 流）。moonpub 的命令都是参数驱动的，不需要读 stdin。
 
@@ -108,11 +115,13 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 cargo nextest run --all-features --bin moonpub-mcp
 ```
 
-> 期望：23 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
-> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、21 个 tool 注册与
-> schema、JSON-RPC 握手 / 通知不响应 / 未知方法 / parse error，以及**真实子进程**
-> 的超时 kill、binary not found、stdout JSON 解析与非零退出码。
-> 不依赖真实 `moonpub` 二进制或网络。
+> 期望：26 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
+> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、22 个 tool 注册与
+> schema、`guard` 四种 kind 的参数转发与错误输入拒绝、JSON-RPC 握手 / 通知不响应 /
+> 未知方法 / parse error，以及**真实子进程**的超时 kill、binary not found、stdout JSON
+> 解析与非零退出码及 `isError` 映射。
+> 不依赖真实 `moonpub` 二进制或网络；`tests/mcp_contract.rs` 另用真实 `moonpub-guard`
+> 进程验证阻断/复核的 `isError=true`。
 
 ## 迁移记录
 

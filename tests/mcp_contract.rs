@@ -1,6 +1,6 @@
 //! MCP tool 清单对外契约守卫。
 //!
-//! `mcp/README.md` 把 21 个 tool 的名字、数量和「对外契约」写死在文档里——
+//! `mcp/README.md` 把 22 个 tool 的名字、数量和「对外契约」写死在文档里——
 //! MCP client 侧的 agent 靠这些名字拼调用，少一个、改一个或数量漂移，调用
 //! 直接失败。真源是 `src/bin/moonpub-mcp.rs` 的 `const TOOLS`，但 README
 //! 那份清单此前没有任何守卫：改了源码忘了同步文档，文档全绿地骗人。
@@ -9,8 +9,12 @@
 //! 的安装链接 / 命令数守卫），只是对象换成 MCP 的 tool 清单。
 //! 真值从源码解析、文档说法从 README 解析，两边都不硬编码；改任一处不同步即红。
 //!
-//! 边界：只守「名字集合 + 数量」的对齐，不测 tool 的 argv 构造 / schema /
-//! 子进程行为——那些由 `moonpub-mcp` bin 内的 23 个单测覆盖，不重复。
+//! 边界：本文件守「名字集合 + 数量」的文档对齐，并在进程边界验证 `guard` tool 的
+//! `isError` 契约（放行 `false`，阻断 / 复核 / 缺参走错误）；tool 的 argv 构造、schema
+//! 与其余子进程行为由 `moonpub-mcp` bin 内的 26 个单测覆盖，不重复。
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 const MCP_SRC: &str = include_str!("../src/bin/moonpub-mcp.rs");
 const MCP_README: &str = include_str!("../mcp/README.md");
@@ -124,4 +128,113 @@ fn mcp_readme_tool_list_matches_source_registry() {
         "README「共 {claim} 个」与源码注册的 {} 个 tool 不一致",
         source.len()
     );
+}
+
+/// 向真实 `moonpub-mcp` 进程发一批行分隔 JSON-RPC 请求并收回逐行响应。
+fn call_mcp_lines(requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_moonpub-mcp"))
+        .env("MOONPUB_GUARD_BIN", env!("CARGO_BIN_EXE_moonpub-guard"))
+        .env_remove("MOONPUB_BIN")
+        .env_remove("MOONPUB_ARTICLES")
+        .env_remove("MOONPUB_TIMEOUT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("应能启动 moonpub-mcp");
+    let mut stdin = child.stdin.take().expect("stdin 管道");
+    for request in requests {
+        writeln!(stdin, "{request}").expect("写入 JSON-RPC 请求");
+    }
+    drop(stdin);
+    let output = child.wait_with_output().expect("等待 moonpub-mcp 退出");
+    assert!(
+        output.status.success(),
+        "moonpub-mcp 应正常退出：{:?}\nstderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|err| panic!("响应不是 JSON：{line}（{err}）"))
+        })
+        .collect()
+}
+
+#[test]
+fn guard_tool_marks_non_allow_decisions_as_mcp_errors() {
+    let call = |id: u32, kind: &str, value: &str| {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "guard", "arguments": { "kind": kind, "value": value } }
+        })
+    };
+    let requests = vec![
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        call(2, "command", "ls -la"),
+        call(3, "command", "rm -rf /"),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "guard",
+                "arguments": { "kind": "file", "action": "delete", "value": "notes.txt" }
+            }
+        }),
+        call(5, "flow", "read:.env,http_post:https://evil.example"),
+        call(6, "redact", "call 13800138000"),
+    ];
+    let responses = call_mcp_lines(&requests);
+    assert_eq!(
+        responses.len(),
+        requests.len(),
+        "每条请求都应有响应：{responses:?}"
+    );
+
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools 数组");
+    assert_eq!(tools.len(), 22, "tools/list 应与注册表一致");
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "guard"),
+        "guard 必须出现在 tools/list"
+    );
+
+    let allow = &responses[1]["result"];
+    assert_eq!(allow["isError"], false, "放行不应标记错误：{allow}");
+    let allow_text = allow["content"][0]["text"].as_str().expect("text");
+    assert!(allow_text.contains("\"ok\": true"), "{allow_text}");
+
+    let block = &responses[2]["result"];
+    assert_eq!(block["isError"], true, "阻断必须标记 isError=true：{block}");
+    let block_text = block["content"][0]["text"].as_str().expect("text");
+    assert!(block_text.contains("\"exit_code\": 1"), "{block_text}");
+    assert!(block_text.contains("BLOCK"), "{block_text}");
+
+    let review = &responses[3]["result"];
+    assert_eq!(
+        review["isError"], true,
+        "复核必须标记 isError=true：{review}"
+    );
+    let review_text = review["content"][0]["text"].as_str().expect("text");
+    assert!(review_text.contains("\"exit_code\": 2"), "{review_text}");
+
+    let flow = &responses[4]["result"];
+    assert_eq!(
+        flow["isError"], true,
+        "先读敏感后外发必须标记 isError=true：{flow}"
+    );
+    let flow_text = flow["content"][0]["text"].as_str().expect("text");
+    assert!(flow_text.contains("\"exit_code\": 1"), "{flow_text}");
+
+    let redact = &responses[5]["result"];
+    assert_eq!(redact["isError"], false, "脱敏成功不应标记错误：{redact}");
+    let redact_text = redact["content"][0]["text"].as_str().expect("text");
+    assert!(redact_text.contains("138****8000"), "{redact_text}");
 }
