@@ -306,8 +306,7 @@ moonpub bili images --text "<正文>" --image <slug>.cards/01.png --image <slug>
 ```bash
 moonpub package-all article.md --out <pkg> --tags '写作|工具'   # 默认读 <slug>.cards 与 <slug>.publish-copy.md；显式参数优先、不代写
 moonpub publish-all article.md --platforms xhs,douyin,kuaishou,wechat-channels,bili \
-  --xhs-package <pkg>/xhs --douyin-package <pkg>/douyin --kuaishou-package <pkg>/kuaishou \
-  --channels-package <pkg>/channels-image-post --bili-package <pkg>/bili   # package-all 的 next_step 就是这条预演命令（不加 --execute 不发布）
+  --material <pkg>   # package-all 的 next_step 就是这条预演命令：离线包由 manifest 自动推导（不加 --execute 不发布）
 ```
 
 - `package-all` 只出离线包（不登录/不上传/不发布），写 `<pkg>/manifest.json`（`package-all/v1`）；

@@ -671,7 +671,8 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `xhs-longform` / `douyin-article` / `twitter-publish` 仍可单独运行。
 - `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成五个离线包
   （`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`），写 `<目录>/manifest.json`
-  （`package-all/v1`），并给出下一步 `moonpub publish-all ...` 预演命令；不登录、不上传、
+  （`package-all/v1`），并给出下一步 `moonpub publish-all ... --material <目录>` 预演命令
+  （离线包由清单自动推导）；不登录、不上传、
   不发布（`publish_action` 仍是 `none` / `manual`）。显式参数优先于发布文案
   （`--title` > 推荐标题，`--douyin-title` > `--title`，`--tags` > 话题标签，
   `--copy-file` > 正文），每个值的来源记在 `inputs.*.source`，缺失的输入不代写。
@@ -679,7 +680,8 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--max-images`（1..=30，默认 18）按各平台上限钳制（小红书 / 快手 18、抖音 30、B 站 9）；
   `--ai` 转发给抖音、快手与 B 站。某平台构建报错时仍写出 manifest
   再以 `BuildFailed` 退出；包已生成但 `overall_passed` 为 false 时命令成功退出，并在
-  `not_passed_platforms` 列出。`next_step` 带所有已生成且通过的包（小红书 / 抖音 / 快手 / 视频号 / B 站）；
+  `not_passed_platforms` 列出。`next_step` 用 `--platforms` 选中所有已生成且通过的平台，
+  并用 `--material <目录>` 指向本次清单（小红书 / 抖音 / 快手 / 视频号 / B 站）；
   快手在 `--execute` 时经 `kuaishou-publish` 填表，默认停在人工点发布前（加 `--kuaishou-confirm-publish` 才点发布），之后用
   `moonpub mark-published <article.md> --platform kuaishou --url <url>` 记台账。
   B 站包走 `--bili-package`：只收 jpg/jpeg/png/gif（1..=9 张），禁词命中或正文超过 2000 字
