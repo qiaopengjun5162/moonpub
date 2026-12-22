@@ -11,7 +11,7 @@ MoonPub 的长期方向是本地优先的多平台发布工作台：写一次，
 
 ## 现状
 
-当前源码版本：v0.4.72。 <!-- x-release-please-version：发版时由 release-please 自动改写，勿手改 -->
+当前源码版本：v0.4.73。 <!-- x-release-please-version：发版时由 release-please 自动改写，勿手改 -->
 
 最新公开 release 资产已下载校验（2026-12-22，11 个资产，含 checksum 逐字节比对与真实渲染冒烟）；具体版本见 GitHub Latest。
 
