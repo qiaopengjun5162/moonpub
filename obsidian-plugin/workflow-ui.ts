@@ -203,6 +203,118 @@ export function coverCommandForActiveFile(): string {
   return "cover --style geek-black --screenshot";
 }
 
+/** `package-all --json` 输出的 `package-all/v1` 清单（只取插件展示与复制用到的字段）。 */
+export interface PackageAllPlatformOutcome {
+  status: string;
+  out: string;
+  overall_passed: boolean | null;
+  failure_hint: string | null;
+  error: string | null;
+}
+
+export interface PackageAllPayload {
+  command: string;
+  schema_version: string;
+  overall_passed: boolean;
+  inputs: {
+    article: string;
+    slug: string;
+    cards: string;
+    publish_copy: string | null;
+    platforms: string[];
+  };
+  platforms: Record<string, PackageAllPlatformOutcome>;
+  failed_platforms: string[];
+  not_passed_platforms: string[];
+  next_step: string | null;
+}
+
+const PACKAGE_ALL_PLATFORM_ORDER: readonly string[] = ["xhs", "douyin", "kuaishou", "channels", "bili"];
+
+const PACKAGE_ALL_PLATFORM_LABELS: Record<string, string> = {
+  xhs: "小红书",
+  douyin: "抖音",
+  kuaishou: "快手",
+  channels: "视频号",
+  bili: "B 站",
+};
+
+/**
+ * `package-all` 的默认输出目录：与文章同级的 `<stem>.packages/`。
+ * 用文章文件名去扩展名，而不是调用 CLI 的 slug 规则——路径可预期、可复跑覆盖。
+ * 返回统一正斜杠路径（CLI 在 Windows 上同样接受）。
+ */
+export function packageAllOutDir(articlePath: string): string {
+  const normalized = articlePath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const sep = normalized.lastIndexOf("/");
+  const dir = sep >= 0 ? normalized.slice(0, sep) : ".";
+  const file = sep >= 0 ? normalized.slice(sep + 1) : normalized;
+  const stem = file.replace(/\.md$/i, "") || "article";
+  return `${dir}/${stem}.packages`;
+}
+
+/**
+ * 命令面板「生成五平台离线包」的参数片段（不含开头的 root args 与 `--json`，
+ * 由 `buildJsonArgs` 补齐）。路径经 execFile 数组传参、不经 shell，无需引号。
+ */
+export function packageAllArgs(articlePath: string, outDir: string): string[] {
+  return ["package-all", articlePath, "--out", outDir];
+}
+
+/** 单个平台结果行：状态 + 输出目录 + 失败/未通过原因。 */
+export function packageAllPlatformLine(id: string, outcome: PackageAllPlatformOutcome): string {
+  const label = PACKAGE_ALL_PLATFORM_LABELS[id] ?? id;
+  let verdict: string;
+  if (outcome.status === "built" && outcome.overall_passed === true) {
+    verdict = "通过";
+  } else if (outcome.status === "built") {
+    verdict = "未通过";
+  } else if (outcome.status === "skipped") {
+    verdict = "跳过";
+  } else {
+    verdict = "失败";
+  }
+  const reason = outcome.error?.trim() || outcome.failure_hint?.trim() || "";
+  const suffix = reason ? `（${reason}）` : "";
+  return `${label}：${verdict} → ${outcome.out}${suffix}`;
+}
+
+/** 按固定平台顺序汇总（忽略清单对象键顺序），未知平台追加在末尾。 */
+export function packageAllPlatformLines(
+  platforms: Record<string, PackageAllPlatformOutcome> | undefined | null,
+): string[] {
+  const entries = platforms ?? {};
+  const known = PACKAGE_ALL_PLATFORM_ORDER.filter((id) => id in entries);
+  const extra = Object.keys(entries).filter((id) => !PACKAGE_ALL_PLATFORM_ORDER.includes(id));
+  return [...known, ...extra].map((id) => packageAllPlatformLine(id, entries[id]));
+}
+
+/** 清单里的 `next_step`；没有通过包时给出可读提示，而不是复制一条空命令。 */
+export function packageAllNextStepLine(nextStep: string | null | undefined): string {
+  const trimmed = nextStep?.trim();
+  return trimmed
+    ? trimmed
+    : "没有可直接交给 publish-all 的通过包；按上述原因补齐素材后重跑 package-all。";
+}
+
+/**
+ * `--json package-all` 部分平台打包失败时 exit 非零，但 stdout 会写出错误信封
+ * `{ schema_version: "package-all error/v1", command: "package-all", error }`（manifest 已落盘，
+ * 错误文本里带 manifest 路径）。优先取信封里的 error，解析不出再回落 stderr。
+ */
+export function packageAllFailureMessage(stdout: string, stderr: string): string {
+  const fallback = stderr.trim() || "未知错误";
+  try {
+    const parsed = JSON.parse(stdout) as { command?: unknown; error?: unknown };
+    if (parsed.command === "package-all" && typeof parsed.error === "string" && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+  } catch {
+    // stdout 不是 JSON 错误信封：用 stderr。
+  }
+  return fallback;
+}
+
 export function shellQuotePath(path: string): string {
   if (/^[A-Za-z0-9_./:=@+-]+$/.test(path)) return path;
   return `'${path.replace(/'/g, "'\\''")}'`;

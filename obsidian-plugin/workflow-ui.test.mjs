@@ -133,6 +133,80 @@ test("one-click cover command always pins a non-yellow style and asks for a PNG"
   assert.ok(!ui.YELLOWISH_COVER_STYLES.includes("literary"));
 });
 
+test("package-all command builds next to the article and strips the md suffix", () => {
+  assert.equal(ui.packageAllOutDir("/vault/Articles/我的 文章.md"), "/vault/Articles/我的 文章.packages");
+  assert.equal(ui.packageAllOutDir("/vault/Articles/note.markdown"), "/vault/Articles/note.markdown.packages");
+  assert.equal(ui.packageAllOutDir("/vault/Articles/note"), "/vault/Articles/note.packages");
+  assert.equal(ui.packageAllOutDir("C:\\vault\\Articles\\note.md"), "C:/vault/Articles/note.packages");
+
+  assert.deepEqual(ui.packageAllArgs("/vault/Articles/note.md", "/vault/Articles/note.packages"), [
+    "package-all",
+    "/vault/Articles/note.md",
+    "--out",
+    "/vault/Articles/note.packages",
+  ]);
+});
+
+test("package-all platform lines keep fixed order and surface failure reasons", () => {
+  const platforms = {
+    bili: { status: "skipped", out: "/pkg/bili", overall_passed: null, failure_hint: null, error: null },
+    channels: { status: "built", out: "/pkg/channels-image-post", overall_passed: true, failure_hint: null, error: null },
+    douyin: {
+      status: "built",
+      out: "/pkg/douyin",
+      overall_passed: false,
+      failure_hint: "标题 30 字超过 20 字上限",
+      error: null,
+    },
+    kuaishou: {
+      status: "error",
+      out: "/pkg/kuaishou",
+      overall_passed: null,
+      failure_hint: null,
+      error: "禁词命中：xyz",
+    },
+    xhs: { status: "built", out: "/pkg/xhs", overall_passed: true, failure_hint: null, error: null },
+  };
+
+  assert.deepEqual(ui.packageAllPlatformLines(platforms), [
+    "小红书：通过 → /pkg/xhs",
+    "抖音：未通过 → /pkg/douyin（标题 30 字超过 20 字上限）",
+    "快手：失败 → /pkg/kuaishou（禁词命中：xyz）",
+    "视频号：通过 → /pkg/channels-image-post",
+    "B 站：跳过 → /pkg/bili",
+  ]);
+  assert.deepEqual(ui.packageAllPlatformLines(null), []);
+});
+
+test("package-all next step copies the manifest preview command or a readable hint", () => {
+  assert.equal(
+    ui.packageAllNextStepLine("moonpub publish-all a.md --platforms xhs --material /pkg"),
+    "moonpub publish-all a.md --platforms xhs --material /pkg",
+  );
+  assert.match(ui.packageAllNextStepLine(null), /没有可直接交给 publish-all 的通过包/);
+  assert.match(ui.packageAllNextStepLine("   "), /没有可直接交给 publish-all 的通过包/);
+});
+
+test("package-all failure message prefers the json error envelope over stderr noise", () => {
+  const stdout = JSON.stringify({
+    schema_version: "package-all error/v1",
+    ok: false,
+    command: "package-all",
+    error: "部分平台打包失败（manifest 已写入 /pkg/manifest.json）：小红书：标签含禁词 \"公众号\"",
+  });
+
+  assert.equal(
+    ui.packageAllFailureMessage(stdout, "Error: package-all failed: ..."),
+    "部分平台打包失败（manifest 已写入 /pkg/manifest.json）：小红书：标签含禁词 \"公众号\"",
+  );
+  assert.equal(ui.packageAllFailureMessage("not json", "  boom  "), "boom");
+  assert.equal(ui.packageAllFailureMessage("", ""), "未知错误");
+  assert.equal(
+    ui.packageAllFailureMessage(JSON.stringify({ command: "other", error: "x" }), "stderr"),
+    "stderr",
+  );
+});
+
 test("replacing the homepage closes the old modal before opening the new one", () => {
   const events = [];
   const oldModal = { close: () => events.push("old:close"), open: () => events.push("old:open") };

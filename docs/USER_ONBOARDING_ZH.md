@@ -225,6 +225,7 @@ moonpub --articles "/Users/你的用户名/Obsidian" intake photos photos/day1 -
 
 - `检查当前文章状态`：对当前 Markdown 跑 `check`
 - `预览文章`：对当前文件跑 `preview`
+- `生成五平台离线包（小红书/抖音/快手/视频号/B站）`：对当前文章跑 `package-all`，只出包不发布，并给出下一步 `publish-all --material <out>` 预演命令
 - `导入最近一条飞书妙记并生成草稿预览`：停在草稿 + 本地预览
 - `发布到微信公众号`：对当前文章跑 `ship`
 
