@@ -79,6 +79,8 @@ sudo mv moonpub /usr/local/bin/
 Windows: download `moonpub-windows-amd64.zip`, unpack `moonpub.exe`, add it to
 PATH (extra manual checks: [docs/WINDOWS_SMOKE_CHECKLIST_ZH.md](docs/WINDOWS_SMOKE_CHECKLIST_ZH.md)).
 
+Each archive also bundles `moonpub-guard` and `moonpub-mcp` next to `moonpub` (see [mcp/README.md](mcp/README.md)).
+
 **From source (requires Rust):**
 
 ```bash

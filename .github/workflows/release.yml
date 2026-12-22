@@ -130,7 +130,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf moonpub-${{ matrix.suffix }}.tar.gz moonpub
+          tar czf moonpub-${{ matrix.suffix }}.tar.gz moonpub moonpub-guard moonpub-mcp
           sha256sum moonpub-${{ matrix.suffix }}.tar.gz > moonpub-${{ matrix.suffix }}.tar.gz.sha256
 
       - name: Package (Windows)
@@ -138,7 +138,7 @@ jobs:
         shell: pwsh
         run: |
           cd target/${{ matrix.target }}/release
-          Compress-Archive -Path moonpub.exe -DestinationPath moonpub-${{ matrix.suffix }}.zip
+          Compress-Archive -Path moonpub.exe,moonpub-guard.exe,moonpub-mcp.exe -DestinationPath moonpub-${{ matrix.suffix }}.zip
           # 与 Unix `sha256sum` 同一形状：小写 hex + 两个空格 + 文件名 + 单行 LF。
           # 旧的 `Out-File -Encoding ASCII` 会写大写 hex + CRLF，导致 Windows 资产用
           # `shasum -a 256 -c` 自检时把 `\r` 算进文件名而失败。
@@ -164,6 +164,8 @@ jobs:
           mkdir -p "$extract_dir" "$smoke_dir"
           tar xzf "$archive" -C "$extract_dir"
           moonpub="$extract_dir/moonpub"
+          guard="$extract_dir/moonpub-guard"
+          mcp="$extract_dir/moonpub-mcp"
           (
             cd "$smoke_dir"
             "$moonpub" --version
@@ -172,6 +174,13 @@ jobs:
             "$moonpub" new "archive-smoke"
             "$moonpub" render "Articles/drafts/archive-smoke.md"
             "$moonpub" check "Articles/drafts/archive-smoke.md"
+            [ "$("$guard" command "ls -la")" = "ALLOW" ]
+            [ "$("$guard" redact "13800138000")" = "138****8000" ]
+            init_response="$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n' | "$mcp")"
+            case "$init_response" in
+              *'"serverInfo"'*) ;;
+              *) echo "moonpub-mcp initialize response missing serverInfo: $init_response" >&2; exit 1 ;;
+            esac
           )
 
       - name: Smoke test packaged Windows release zip
@@ -187,6 +196,8 @@ jobs:
           Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
           Expand-Archive -Path $zipPath -DestinationPath $extractDir
           $moonpub = Join-Path $extractDir "moonpub.exe"
+          $guard = Join-Path $extractDir "moonpub-guard.exe"
+          $mcp = Join-Path $extractDir "moonpub-mcp.exe"
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           Push-Location $smokeDir
           try {
@@ -196,6 +207,16 @@ jobs:
             & $moonpub new "windows-smoke"
             & $moonpub render "Articles\drafts\windows-smoke.md"
             & $moonpub check "Articles\drafts\windows-smoke.md"
+            if ((& $guard command "ls -la") -ne "ALLOW") {
+              throw "moonpub-guard did not allow ls -la"
+            }
+            if ((& $guard redact "13800138000") -ne "138****8000") {
+              throw "moonpub-guard redact output mismatch"
+            }
+            $initResponse = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & $mcp
+            if (($initResponse -join "`n") -notmatch '"serverInfo"') {
+              throw "moonpub-mcp initialize response missing serverInfo"
+            }
           } finally {
             Pop-Location
           }

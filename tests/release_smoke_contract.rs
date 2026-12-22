@@ -420,3 +420,41 @@ fn windows_checksum_is_written_canonical_lowercase_lf() {
         "Windows .sha256 必须用 WriteAllText 写单行 LF，避免 Out-File 的 CRLF"
     );
 }
+
+/// release 归档不只装主二进制：`moonpub-guard` 与 `moonpub-mcp` 必须随包一起分发。
+///
+/// `mcp/README.md` 曾长期写着「release 资产只打包 `moonpub` 主二进制」，于是下载归档的
+/// 人拿到 `moonpub-mcp` 后，`guard` tool 找不到 `moonpub-guard`，MCP server 本身也得另装。
+/// 这里钉住打包命令与打包 smoke 的断言文本，防止改打包步骤时把两个辅助二进制又漏回本地构建。
+#[test]
+fn release_archives_bundle_auxiliary_binaries() {
+    let workflow = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml"),
+    )
+    .expect("read release.yml");
+    // 只对可执行文本断言：注释可以解释历史取舍，不算真被打包。
+    let code: String = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for must_contain in [
+        "tar czf moonpub-${{ matrix.suffix }}.tar.gz moonpub moonpub-guard moonpub-mcp",
+        "Compress-Archive -Path moonpub.exe,moonpub-guard.exe,moonpub-mcp.exe",
+        "guard=\"$extract_dir/moonpub-guard\"",
+        "mcp=\"$extract_dir/moonpub-mcp\"",
+        "[ \"$(\"$guard\" command \"ls -la\")\" = \"ALLOW\" ]",
+        "[ \"$(\"$guard\" redact \"13800138000\")\" = \"138****8000\" ]",
+        "*'\"serverInfo\"'*",
+        "$guard = Join-Path $extractDir \"moonpub-guard.exe\"",
+        "$mcp = Join-Path $extractDir \"moonpub-mcp.exe\"",
+        "(& $guard command \"ls -la\") -ne \"ALLOW\"",
+        "(& $guard redact \"13800138000\") -ne \"138****8000\"",
+    ] {
+        assert!(
+            code.contains(must_contain),
+            "release.yml 里找不到「{must_contain}」：归档或打包 smoke 不再覆盖两个辅助二进制，\
+             下载归档的人会拿到缺 moonpub-guard / moonpub-mcp 的包"
+        );
+    }
+}
