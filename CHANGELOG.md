@@ -2,6 +2,14 @@
 
 All notable changes to MoonPub.
 
+## [0.4.74](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.73...v0.4.74) (2026-12-22)
+
+
+### Features
+
+* **package-all:** 下一步预演命令改用 --material &lt;out&gt; 取代手抄五个离线包路径 ([#588](https://github.com/qiaopengjun5162/moonpub/issues/588)) ([5f4b6d2](https://github.com/qiaopengjun5162/moonpub/commit/5f4b6d2f140e931943083c7ae390505b6787109e))
+* **plugin:** 命令面板新增「生成五平台离线包」并展示 publish-all --material 预演命令 ([#590](https://github.com/qiaopengjun5162/moonpub/issues/590)) ([7a269af](https://github.com/qiaopengjun5162/moonpub/commit/7a269affe8e464bb36e748e3c44f63692edfa2e2))
+
 ## [0.4.73](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.72...v0.4.73) (2026-12-22)
 
 
