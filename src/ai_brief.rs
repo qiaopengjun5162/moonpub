@@ -26,7 +26,8 @@ pub const PRE_WRITE_BRIEF: &str = r#"动笔前先判断，再写：
 3. 不要替用户决定 theme / cover_style / cover（来源补充要求里已明确给出的除外）：这些由用户与配置决定，素材没写就留空。
 4. 有信息缺口时，把待确认问题写进 frontmatter 的单行双引号标量 `open_questions: "问题一；问题二"`（单行，不要换行，值里不要出现双引号）；不要把问题写进正文，也不要写成 HTML 注释——渲染会把注释转义成读者可见的文字。
 5. 结构服从素材：字数与结构要求是上限不是配额，素材撑不起就写短，不要为了凑长度编内容。
-6. 不要要求生成任何图片或封面图：本工具不生成图像，封面由 moonpub cover 另行处理。"#;
+6. 不要要求生成任何图片或封面图：本工具不生成图像，封面由 moonpub cover 另行处理。
+7. 如果内容类型是教程/操作步骤：开头三行写清读完能得到什么、需要什么条件、大概花多久；一步只做一件事，每步写清「操作 → 应该看到什么 → 没看到怎么办」；验证写成看得见的结果（不要写「确认配置成功」）；界面文案用「」，命令、文件名、参数用代码格式；含糊处给具体示例，不写「显然」「很简单」「直接操作即可」「自行研究」；图注连续编号，不写「如下图」「上图」这类会随排版漂移的指代；遇到过的坑写成「现象 / 可能原因 / 解决办法」三列表格，只写你真遇到过的。"#;
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +85,19 @@ mod tests {
     fn brief_never_asks_for_image_generation() {
         assert!(PRE_WRITE_BRIEF.contains("不要要求生成任何图片"));
         assert!(PRE_WRITE_BRIEF.contains("本工具不生成图像"));
+    }
+
+    /// 教程写作规则吸收自用户 2026-12-22 给的《图文教程制作指南》：
+    /// 只对教程/操作步骤类内容生效，且不新增平台数字或主题推荐。
+    #[test]
+    fn brief_covers_tutorial_step_rules() {
+        assert!(PRE_WRITE_BRIEF.contains("教程/操作步骤"));
+        assert!(PRE_WRITE_BRIEF.contains("一步只做一件事"));
+        assert!(PRE_WRITE_BRIEF.contains("应该看到什么"));
+        assert!(PRE_WRITE_BRIEF.contains("没看到怎么办"));
+        assert!(PRE_WRITE_BRIEF.contains("确认配置成功"));
+        assert!(PRE_WRITE_BRIEF.contains("现象 / 可能原因 / 解决办法"));
+        assert!(PRE_WRITE_BRIEF.contains("如下图"));
     }
 
     /// 未决问题与「不建议」的落点必须真的安全：frontmatter 整块在渲染前被丢掉，

@@ -59,7 +59,11 @@ moonpub version                       显示版本号
 ## 写作
 
 ```
-moonpub new <title>                   创建带 frontmatter 模板的新文章
+moonpub new <title> [--template tutorial]
+                                      创建带 frontmatter 模板的新文章；
+                                      --template tutorial 套用图文教程骨架
+                                      （定位、前置条件、带预期与兜底的分步、
+                                      三列排错表、FAQ 与附录）
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
                     [--cover <图片>] [--heading <书名>] [--subheading <作者>]
                                       把一句话做成短文（逐字保留，不编造出处）；
@@ -99,9 +103,14 @@ HTTP 200 但正文为空（或只有空白字符）同样当失败，报 `ai_req
 每次成功的调用往 **stderr** 打一行回执（`ai: model=… finish=stop tokens a+b=c`），stdout 契约
 不变；平台没告诉我们的字段直接不印，不会写成「未知」。
 
-`new <title>` / `write <idea>` 接受自由文本：命令后的所有词会用空格拼成完整标题，
+`new <title>` / `write <idea>` 接受自由文本：命令后的所有词会用空格拼成完整标题 ，
 所以 `moonpub new 我的 第一篇 文章` 不加引号也能保留整句。未知 flag 会报错，
-不会混进标题；后置 `--json` 仍然兼容。`help` 最多接受一个主题，多余参数会被拒绝。
+不会混进标题；后置 `--json` 仍然兼容。`help` 最多接受一个主题，多余参数会被拒绝 。
+
+`new` 的 `--template` 只有 `default` 与 `tutorial` 两个值：前者保持原来的
+`:::intro` / `:::summary` 空白骨架，后者套用《图文教程制作指南》的骨架（见
+`docs/TUTORIAL_GUIDE_REFERENCE_ZH.md`）。拼错的名字与重复的 `--template` 都报错，
+不会静默退回默认模板。
 
 ## 渲染与审阅
 
@@ -355,6 +364,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   招聘歧视和平台诱导用语，跳过 frontmatter、围栏代码块、行内代码、链接目标和
   HTML 注释。它**只警告不拦**——序数「第一步」和代码注释都不是违规，把文案风险
   做成硬门禁只会让真问题被噪音淹掉。
+- `preflight` 还会跑 `tutorial_lint`：只对教程类文章（标题或标签含「教程」/
+  「tutorial」/「howto」，或正文有「步骤 N」标题、`:::steps` 块）生效，扫劝退词、
+  含糊步骤、含糊验证、指代不明的图注（「如下图」「上图」）、未替换的【占位符】、
+  步骤编号不连续、步骤缺预期/兜底、缺排错章节。跳过 frontmatter、围栏代码块、
+  行内代码、链接目标与 HTML 注释；普通随笔整篇跳过。它同样**只警告不拦**，
+  命中行号按去掉 frontmatter 后的正文计。
 - `preflight --links` 会额外探一遍渲染后 HTML 里的 `http(s)` 外链。每条链接先发
   `HEAD`，只在服务器拒绝这个方法（`400 / 405 / 501`）时才回退 `GET`；`404` 是明确
   答复而不是误解，不再重试。结果分成 `ok` / `dead(code)` / `timeout` / `unreachable` /
