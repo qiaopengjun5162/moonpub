@@ -191,6 +191,8 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       collects / comments / shares, publish hours, title-length buckets
 
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       Upload a local Agent Skill (directory with SKILL.md or a .zip)
                                       to Xiaohongshu RedSkill; DEFAULT = dry run that validates and
                                       packages locally only. --execute drives the real upload page
@@ -350,6 +352,70 @@ Behavior notes:
   about unsupported file formats adds a hint to check for extensions such as
   `.template`. `--json` returns the `xhs-skill-upload/v1` report. No unified
   publish ledger: this uploads a skill bundle, not an article.
+
+- `xhs-longform` is DRY RUN by default: it reads the article, strips
+  frontmatter, cleans the Markdown (`:::intro` / `:::callout` /
+  `:::pull-quote` become `>` quotes, `:::key-points` becomes a bold key-points
+  heading, other `:::` fences are dropped while keeping their content, image
+  lines are removed and the removed count is reported as a warning; code
+  fences are untouched) and validates the Xiaohongshu limits without opening a
+  browser. Title comes from `--title`, then frontmatter `title`, then the file
+  name (same title units as `xhs-publish`, limit 20); description comes from
+  `--desc` then frontmatter `digest`; tags come from `--tags` (comma / semicolon
+  / space separated, `#` stripped) then frontmatter `tags`; description plus
+  tags must fit 1000 characters and at least one must be non-empty.
+  `--execute` checks the separate Xiaohongshu ledger (same title+body
+  fingerprint dedupe and rolling 24h quota, default 2 notes/day;
+  `MOONPUB_XHS_IGNORE_LEDGER=1` bypasses), then clicks the long-form tab with
+  trusted CDP mouse events (the page ignores synthetic JS clicks), injects the
+  cleaned `.md` through `DOM.setFileInputFiles` into `input.file-input`, waits
+  for the imported editor text, clicks the next-step button, fills the title
+  input and the description editor (`Input.insertText` plus a real Enter before
+  the hashtags), and clicks the visible publish button. Success is judged only
+  by the same positive evidence as `xhs-publish` (success toast or
+  `/publish/success` navigation); otherwise the result is unconfirmed with a
+  screenshot under `<article dir>/publish-log/xhs-longform/`. A published note
+  is recorded as `longform-<slug>` in the Xiaohongshu ledger; the unified ledger
+  records `Published` while keeping an earlier Xiaohongshu URL (for example a
+  short image note) and writing the long-form URL into `detail`. Failures
+  before the browser opens are local build failures (exit 65, `--json` code
+  `build_failed`); failures inside the browser session are automation errors.
+  `--json` returns the `xhs-longform/v1` report.
+
+- `douyin-article` is DRY RUN by default: it renders the article into the
+  Douyin Article editor's tiptap HTML subset (headings h2-h4, paragraphs,
+  lists, blockquotes for `:::intro` / `:::callout` / `:::pull-quote`,
+  `:::key-points` as a bold key-points heading, other `:::` fences dropped
+  keeping content, horizontal rules skipped, code blocks one paragraph per
+  line, `**bold**` to strong; links/code marks do not exist in the schema) and
+  checks title 30 units, summary 30 units, body 20000 characters and at most 5
+  topics without opening a browser. Body image references resolve relative to
+  the article directory, then `<stem>.cards/<file>`, then `../ready/` variants;
+  cover defaults to `<stem>.cover.{png,jpg,jpeg}` next to the article or under
+  `../ready/` (`--cover` overrides) and `--execute` requires one. `--music`
+  defaults to `auto`: it searches a few article-theme queries (tech / reading /
+  life heuristics), merges the candidates, drops high-tempo styles (动感 / 节奏 /
+  卡点 / DJ / 说唱 / 摇滚 / 鬼畜 / 电音 etc.) and ranks the rest by reading-friendly
+  keywords (钢琴曲 / 纯音乐 / 安静 / 思考 / 专注 / 阅读 / 舒缓 / 治愈 ...), Douyin
+  usage count (e.g. 260.2万人使用) and a 1-3 minute duration, so the pick fits
+  the article, is popular and calm enough to read to. `--music <keywords>`
+  searches your terms first (falling back to the auto pool if none is usable)
+  and `--music none` skips music; the card is hovered with the mouse before
+  clicking its CSS-hidden 「使用」 button, then the page is re-read for
+  「修改音乐」 plus the song name. A failed music step fails the run instead of
+  publishing silently without music; the chosen song (name / author / duration /
+  usage / query) is written to the receipt, state JSON and report. `--execute`
+  fills the Article page and STOPS before publish; `--confirm-publish` (only
+  with `--execute`) clicks the primary button whose text is exactly `发布` and
+  then checks the content-manage page. The receipt never claims Published: the
+  unified ledger records at most `PackageReady`, and `published` / `reviewing` /
+  `unverified` / `rejected` are page-side observations only. Screenshots and
+  state JSON go to `<article dir>/publish-log/douyin-article/`. Failures before
+  the browser opens are local build failures (exit 65, `--json` code
+  `build_failed`); failures inside the browser session are automation errors.
+  `--json` returns the `douyin-article/v1` report. RISK: Douyin's rules
+  discourage scripts acting for a human; only publish your own real content,
+  keep it low-frequency and do no interaction.
 
 - Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
   `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
@@ -1028,6 +1094,8 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       Read bilibili; submit an archive or 专栏 article only with --execute
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       Upload a local Agent Skill to Xiaohongshu RedSkill; dry-run by default, --execute publishes
 moonpub xhs-keywords <seed> [--depth 1|2] [--headless]
                                       Read Xiaohongshu search suggestions; read-only, never logs in

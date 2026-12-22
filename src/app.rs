@@ -4,24 +4,29 @@ use crate::app_article_commands::{
     run_cover_command, run_cover_gallery_command, run_cover_safe_zone_command,
     run_humanize_command, run_preview_command, run_render_command,
 };
+use crate::app_content_commands::{
+    run_channels_package_command, run_intake_feishu_command, run_intake_photos_command,
+    run_intake_video_command, run_kuaishou_package_command, run_memoir_command,
+    run_photo_article_command, run_quote_command, run_xhs_package_command,
+};
 use crate::app_draft_follow_up::{DraftFollowUp, DraftJsonKind, finalize_draft_follow_up};
 use crate::app_publish_commands::{
     PushCommand, run_publish_automation, run_publish_command, run_step_test_command,
     run_wechat_draft_command,
 };
 use crate::app_support::{
-    load_config, run_feishu_intake_source, run_mcp_config_command, run_wechat_health,
-    wechat_channel_resolutions, whitelist_view_from_config,
+    load_config, run_mcp_config_command, run_wechat_health, wechat_channel_resolutions,
+    whitelist_view_from_config,
 };
 use crate::app_syndicate::{
-    run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
-    run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
-    run_twitter_publish_command, run_xhs_analyze_command, run_xhs_keywords_command,
-    run_xhs_publish_command, run_xhs_skill_upload_command, run_youtube_command,
-    ship_wechat_article, ship_wechat_article_ai,
+    run_bili_command, run_channels_publish_execute_command, run_douyin_article_command,
+    run_douyin_publish_command, run_kuaishou_publish_command, run_mark_published, run_publish_all,
+    run_publish_status, run_twitter_publish_command, run_xhs_analyze_command,
+    run_xhs_keywords_command, run_xhs_longform_command, run_xhs_publish_command,
+    run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
 };
 use crate::article::{article_slug, resolve_article_path};
-use crate::cli::{Command, Options, PreviewOptions};
+use crate::cli::{Command, Options};
 use crate::config::Config;
 use crate::draft::{NewTemplate, new_article_with_template};
 use crate::error::AppError;
@@ -29,8 +34,6 @@ use crate::evidence::{EvidenceReport, evidence_status};
 use crate::export::export_article;
 use crate::feedback::run_feedback;
 use crate::init::init_config;
-use crate::intake::{intake_photos, vision_photo_paths};
-use crate::intake_video::intake_video;
 use crate::layout_audit::{audit_html_file, layout_audit_text};
 use crate::package_all::run_package_all;
 use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
@@ -504,118 +507,10 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             )),
             Err(e) => Ok(format!("fetch failed: {e}")),
         },
-        Command::IntakeFeishu {
-            source,
-            draft,
-            preview,
-            auto_push,
-        } => {
-            let output = run_feishu_intake_source(&options.articles, source)?;
-            if !draft {
-                Ok(output.message)
-            } else {
-                let cfg = load_config(options)?;
-                let draft_output = draft_from_inbox(&options.articles, &cfg, &output.path)?;
-                finalize_draft_follow_up(
-                    &options.articles,
-                    &cfg,
-                    DraftFollowUp {
-                        preview: *preview,
-                        auto_push: *auto_push,
-                        json: options.json,
-                        leading_message: Some(output.message.as_str()),
-                        json_kind: DraftJsonKind::Intake {
-                            command_name: "intake-feishu",
-                            inbox_path: &output.path,
-                        },
-                        draft_output: &draft_output,
-                    },
-                )
-            }
-        }
-        Command::IntakePhotos {
-            inputs,
-            analyze_images,
-            draft,
-            preview,
-            auto_push,
-        } => {
-            let mut output = intake_photos(&options.articles, inputs)?;
-            if *analyze_images {
-                let cfg = load_config(options)?;
-                let images = vision_photo_paths(inputs)?;
-                crate::ai_workflow::add_photo_vision_to_inbox(&cfg, &output.path, &images)?;
-                output
-                    .message
-                    .push_str("\n  visual analysis: added to Inbox");
-            }
-            if !draft {
-                Ok(output.message)
-            } else {
-                let cfg = load_config(options)?;
-                let draft_output = draft_from_inbox(&options.articles, &cfg, &output.path)?;
-                finalize_draft_follow_up(
-                    &options.articles,
-                    &cfg,
-                    DraftFollowUp {
-                        preview: *preview,
-                        auto_push: *auto_push,
-                        json: options.json,
-                        leading_message: Some(output.message.as_str()),
-                        json_kind: DraftJsonKind::Intake {
-                            command_name: "intake-photos",
-                            inbox_path: &output.path,
-                        },
-                        draft_output: &draft_output,
-                    },
-                )
-            }
-        }
-        Command::IntakeVideo { url, vault, draft } => {
-            let output = intake_video(&options.articles, url, vault.as_deref())?;
-            if !*draft {
-                Ok(output.message)
-            } else {
-                let cfg = load_config(options)?;
-                let draft_output = draft_from_inbox(&options.articles, &cfg, &output.path)?;
-                finalize_draft_follow_up(
-                    &options.articles,
-                    &cfg,
-                    DraftFollowUp {
-                        preview: PreviewOptions::default(),
-                        auto_push: false,
-                        json: options.json,
-                        leading_message: Some(output.message.as_str()),
-                        json_kind: DraftJsonKind::Intake {
-                            command_name: "intake-video",
-                            inbox_path: &output.path,
-                        },
-                        draft_output: &draft_output,
-                    },
-                )
-            }
-        }
-        Command::Memoir { dir, name, out } => {
-            let result = crate::memoir::generate_memoir(dir, &options.articles, name, out.clone())?;
-            let mut message = format!(
-                "回忆录「{}」已生成：{}\n  {} 张照片，按年月分组，只记录可确认的事实",
-                name,
-                result.path.display(),
-                result.photos
-            );
-            if !result.skipped.is_empty() {
-                message.push_str(&format!("\n  {} 张已跳过：", result.skipped.len()));
-                for item in &result.skipped {
-                    message.push_str(&format!(
-                        "\n    - {}（{}）",
-                        item.path.display(),
-                        item.reason
-                    ));
-                }
-            }
-            message.push_str("\n  下一步：moonpub preview 看排版，确认后再接草稿箱");
-            Ok(message)
-        }
+        Command::IntakeFeishu { .. } => run_intake_feishu_command(options),
+        Command::IntakePhotos { .. } => run_intake_photos_command(options),
+        Command::IntakeVideo { .. } => run_intake_video_command(options),
+        Command::Memoir { .. } => run_memoir_command(&options.articles, &options.command),
         Command::Push {
             article,
             auto_render,
@@ -721,81 +616,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             title,
             template.unwrap_or(NewTemplate::Default),
         ),
-        Command::Quote {
-            text,
-            title,
-            source,
-            photos,
-            cover,
-            heading,
-            subheading,
-        } => {
-            let meta = crate::quote::QuoteMeta {
-                title: title.clone(),
-                heading: heading.clone(),
-                subheading: subheading.clone(),
-                header_image: None,
-            };
-            let output = match photos {
-                Some(dir) => crate::quote::generate_quote_with_photos_and_cover(
-                    &options.articles,
-                    text,
-                    source.as_deref(),
-                    dir,
-                    cover.as_deref(),
-                )?,
-                None => crate::quote::generate_quote_with_cover(
-                    &options.articles,
-                    text,
-                    source.as_deref(),
-                    cover.as_deref(),
-                    &meta,
-                )?,
-            };
-            let shown = crate::human_path::display_path(&options.articles, &output.path);
-            let mut message = format!(
-                "一句话文章已生成：{}\n  标题：{}\n  出处：{}",
-                shown,
-                output.title,
-                if output.has_source {
-                    "已标注"
-                } else {
-                    "未提供（不编造）"
-                }
-            );
-            if output.photos > 0 {
-                message.push_str(&format!(
-                    "\n  {} 张照片，按年月分组，只记录可确认的事实",
-                    output.photos
-                ));
-            }
-            if let Some(path) = &output.cover {
-                message.push_str(&format!(
-                    "\n  封面：{}（1175×500，push 会自动当草稿缩略图）",
-                    crate::human_path::display_path(&options.articles, path)
-                ));
-            }
-            if let Some(path) = &output.header_image {
-                message.push_str(&format!(
-                    "\n  题头图：{}（480×480，排在书名上方）",
-                    crate::human_path::display_path(&options.articles, path)
-                ));
-            }
-            if !output.skipped.is_empty() {
-                message.push_str(&format!("\n  {} 张已跳过：", output.skipped.len()));
-                for item in &output.skipped {
-                    message.push_str(&format!(
-                        "\n    - {}（{}）",
-                        item.path.display(),
-                        item.reason
-                    ));
-                }
-            }
-            message.push_str(&format!(
-                "\nnext: moonpub render {shown}\nnote: 引文逐字保留，发表仍需你手动确认"
-            ));
-            Ok(message)
-        }
+        Command::Quote { .. } => run_quote_command(&options.articles, &options.command),
         Command::Write { idea } => {
             let cfg = load_config(options)?;
             write_article(&options.articles, &cfg, idea)
@@ -842,164 +663,10 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::TwitterPublish { .. } => {
             run_twitter_publish_command(&options.articles, &options.command, options.json)
         }
-        Command::PhotoArticle {
-            srcs,
-            out,
-            group,
-            night_cutoff,
-            gps_precision,
-            min_photos,
-            titles_file,
-            photo_notes_file,
-            note,
-            title,
-            name_time,
-            no_hour_headings,
-            compact_caption,
-            dry_run,
-        } => {
-            use crate::photo_article::{self, GroupMode, PhotoArticleOptions};
-            // 这一段从头到尾不开浏览器：扫照片、读 EXIF、写 Markdown。以前失败印
-            // `browser automation failed`，等于把排障方向整个指反。
-            let mode = GroupMode::parse(group).map_err(|m| build_failed("photo-article", m))?;
-            let opts = PhotoArticleOptions {
-                srcs: srcs.clone(),
-                out: out.clone(),
-                group: mode,
-                night_cutoff: *night_cutoff,
-                gps_precision: *gps_precision,
-                min_photos: *min_photos,
-                titles_file: titles_file.clone(),
-                photo_notes_file: photo_notes_file.clone(),
-                note: note.clone(),
-                title: title.clone(),
-                name_time: *name_time,
-                hour_headings: !*no_hour_headings,
-                compact_caption: *compact_caption,
-                dry_run: *dry_run,
-            };
-            let summary =
-                photo_article::build(&opts).map_err(|m| build_failed("photo-article", m))?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&summary).map_err(|e| AppError::Io {
-                        path: out.clone(),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                let total: usize = summary.values().sum();
-                let mut text = format!(
-                    "分组模式={}  共 {} 组（{} 张）：\n",
-                    group,
-                    summary.len(),
-                    total
-                );
-                for (key, count) in &summary {
-                    text.push_str(&format!("  {key}: {count} 张\n"));
-                }
-                text.push_str(&format!("输出根目录：{}\n", out.display()));
-                if !*dry_run {
-                    text.push_str("下一步：moonpub render <组目录>/index.md && moonpub preview <组目录>/index.md\n");
-                }
-                Ok(text)
-            }
-        }
-        Command::XhsPackage {
-            src,
-            out,
-            article,
-            titles,
-            title_base,
-            copy_file,
-            tags,
-            fit,
-            max_images,
-            bg,
-            cards,
-            allow_terms,
-        } => {
-            let opts = crate::xhs_package::XhsPackageOptions {
-                src: src.clone(),
-                out: out.clone(),
-                article: article.clone(),
-                titles: titles.clone(),
-                title_base: title_base.clone(),
-                copy_file: copy_file.clone(),
-                tags: tags.clone(),
-                fit: fit.clone(),
-                max_images: *max_images,
-                bg: bg.clone(),
-                cards: cards.clone(),
-                allow_terms: allow_terms.clone(),
-            };
-            let compliance = crate::xhs_package::build_package(&opts)
-                .map_err(|m| build_failed("xhs-package", m))?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                        path: out.clone(),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                // 卡片包里的图是排版页，说「张」和「逐张看图」会把人往照片流程上带。
-                let (unit, review_word) = if compliance["source_kind"] == "cards" {
-                    ("页卡片", "逐页")
-                } else {
-                    ("张", "逐张")
-                };
-                // 红的时候必须把「拦住的是什么、下一步改什么」一并打出，
-                // 只给一个 false 等于让用户自己开 checks.json 反推。
-                let why = match compliance["failure_hint"].as_str() {
-                    Some(hint) if !hint.is_empty() => format!("\n原因：{hint}"),
-                    _ => String::new(),
-                };
-                let waived = compliance["allowed_terms"]
-                    .as_array()
-                    .filter(|a| !a.is_empty())
-                    .map(|a| {
-                        let words: Vec<&str> =
-                            a.iter().filter_map(serde_json::Value::as_str).collect();
-                        format!(
-                            "\n已豁免禁词：{}（发布前请确认无站外导流含义）",
-                            words.join("/")
-                        )
-                    })
-                    .unwrap_or_default();
-                Ok(format!(
-                    "合规包已生成：{}\n共 {} {unit}，拆成 {} 篇；整体通过：{}{why}{waived}\n\n本包不会自动发布。请在小红书 App 内人工上传、{review_word}确认后再发。",
-                    out.display(),
-                    compliance["source_image_count"],
-                    compliance["note_count"],
-                    compliance["overall_passed"],
-                ))
-            }
-        }
-        Command::ChannelsPackage {
-            video,
-            out,
-            copy_file,
-            allow_terms,
-        } => {
-            let opts = crate::channels_package::ChannelsPackageOptions {
-                video: video.clone(),
-                out: out.clone(),
-                copy_file: copy_file.clone(),
-                allow_terms: allow_terms.clone(),
-            };
-            let compliance = crate::channels_package::build_package(&opts)
-                .map_err(|m| build_failed("channels-package", m))?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                        path: out.clone(),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                Ok(crate::channels_package::render_text(&compliance, out))
-            }
+        Command::PhotoArticle { .. } => run_photo_article_command(&options.command, options.json),
+        Command::XhsPackage { .. } => run_xhs_package_command(&options.command, options.json),
+        Command::ChannelsPackage { .. } => {
+            run_channels_package_command(&options.command, options.json)
         }
         Command::ChannelsImagePost {
             images_dir,
@@ -1028,45 +695,15 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(crate::channels_image_post::render_text(&compliance, out))
             }
         }
-        Command::KuaishouPackage {
-            src,
-            out,
-            title,
-            caption_file,
-            tags,
-            max_images,
-            ai_generated,
-        } => {
-            let opts = crate::kuaishou_package::KuaishouPackageOptions {
-                src: src.clone(),
-                out: out.clone(),
-                title: title.clone(),
-                caption_file: caption_file.clone(),
-                tags: tags.clone(),
-                max_images: *max_images,
-                ai_generated: *ai_generated,
-            };
-            let compliance = crate::kuaishou_package::build_package(&opts)
-                .map_err(|m| build_failed("kuaishou-package", m))?;
-            if options.json {
-                serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                    path: out.clone(),
-                    source: std::io::Error::other(e),
-                })
-            } else {
-                Ok(format!(
-                    "快手合规包已生成：{}\n素材 {} 件（图 {} / 视频 {}）；整体通过：{}\n\n本包不登录、不上传、不发布。请在快手 App 内人工上传，逐项终审后由你自己点发布。",
-                    out.display(),
-                    compliance["asset_count"],
-                    compliance["image_count"],
-                    compliance["video_count"],
-                    compliance["overall_passed"],
-                ))
-            }
+        Command::KuaishouPackage { .. } => {
+            run_kuaishou_package_command(&options.command, options.json)
         }
         Command::DouyinPackage { .. } => run_douyin_package_command(&options.command, options.json),
         Command::DouyinPublish { .. } => {
             run_douyin_publish_command(&options.articles, &options.command, options.json)
+        }
+        Command::DouyinArticle { .. } => {
+            run_douyin_article_command(&options.articles, &options.command, options.json)
         }
         Command::KuaishouPublish { .. } => {
             run_kuaishou_publish_command(&options.articles, &options.command, options.json)
@@ -1091,6 +728,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::XhsKeywords { .. } => run_xhs_keywords_command(&options.command, options.json),
         Command::XhsSkillUpload { .. } => {
             run_xhs_skill_upload_command(&options.command, options.json)
+        }
+        Command::XhsLongform { .. } => {
+            run_xhs_longform_command(&options.articles, &options.command, options.json)
         }
         Command::Capabilities => {
             if options.json {
@@ -1329,7 +969,7 @@ fn shell_quote_path(path: &std::path::Path) -> String {
 }
 
 /// 本地构建失败（未开浏览器）：从「步骤 + 消息」构造，分发里不用反复展开错误结构。
-fn build_failed(step: &'static str, message: String) -> AppError {
+pub(crate) fn build_failed(step: &'static str, message: String) -> AppError {
     AppError::BuildFailed { step, message }
 }
 
@@ -1340,6 +980,34 @@ pub(crate) fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppEr
             AppError::PlatformAutomationFailed { message }
         }
         crate::xhs::XhsPublishError::Preflight(message) => build_failed("xhs-publish", message),
+    }
+}
+
+/// 抖音文章失败按阶段归因：读文章/限额/图片缺失/缺封面是本地构建问题，
+/// 浏览器阶段才是自动化失败（与 `xhs-longform` 同一口径）。
+pub(crate) fn map_douyin_article_error(
+    stage: crate::douyin_article::DouyinArticleError,
+) -> AppError {
+    match stage {
+        crate::douyin_article::DouyinArticleError::Browser(message) => {
+            AppError::PlatformAutomationFailed { message }
+        }
+        crate::douyin_article::DouyinArticleError::Preflight(message) => {
+            build_failed("douyin-article", message)
+        }
+    }
+}
+
+/// 小红书写长文失败按阶段归因：导入/清洗/限制/台账拒绝是本地构建问题，
+/// 浏览器阶段才是自动化失败（与 `xhs-publish` 同一口径）。
+pub(crate) fn map_xhs_longform_error(stage: crate::xhs_longform::XhsLongformError) -> AppError {
+    match stage {
+        crate::xhs_longform::XhsLongformError::Browser(message) => {
+            AppError::PlatformAutomationFailed { message }
+        }
+        crate::xhs_longform::XhsLongformError::Preflight(message) => {
+            build_failed("xhs-longform", message)
+        }
     }
 }
 

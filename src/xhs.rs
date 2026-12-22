@@ -103,7 +103,7 @@ pub(crate) fn publish_poll_done(polls: u32, verify_pending: bool) -> bool {
 }
 /// 新版发布按钮是自定义元素 `xhs-publish-btn`，旧版是红色按钮；
 /// 文本匹配仅作最后兜底。
-const PUBLISH_XPATH: &[&str] = &[
+pub(crate) const PUBLISH_XPATH: &[&str] = &[
     "//xhs-publish-btn[not(@is-publish='false')][not(@submit-disabled='true')]",
     "//button[contains(@class,'publish-page-publish-btn') or contains(@class,'bg-red')][not(@disabled)][not(@aria-disabled='true')]",
     "//*[self::button or self::span or self::div][normalize-space(.)='发布笔记']",
@@ -132,10 +132,10 @@ const MOUSE_STEP_MAX_MS: u64 = 34;
 
 /// 极简 xorshift64* 伪随机源。不引入 `rand` 依赖（避免 Cargo.lock 漂移与
 /// 覆盖率基线变化），种子来自系统时间；单测用固定种子保证可复现。
-struct Jitter(u64);
+pub(crate) struct Jitter(u64);
 
 impl Jitter {
-    fn from_time() -> Self {
+    pub(crate) fn from_time() -> Self {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -148,7 +148,7 @@ impl Jitter {
         Self(seed | 1)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -158,7 +158,7 @@ impl Jitter {
     }
 
     /// [lo, hi] 闭区间整数。
-    fn between(&mut self, lo: u64, hi: u64) -> u64 {
+    pub(crate) fn between(&mut self, lo: u64, hi: u64) -> u64 {
         if hi <= lo {
             return lo;
         }
@@ -760,7 +760,7 @@ const LOGIN_STABLE_POLLS: u32 = 2;
 
 /// 等到真正登录（URL 从 login 跳到创作者非登录页），返回该 URL；超时返回空串。
 /// 与 cdp::wait_url（等 URL「含」某串）相反，这里等的是「不含 /login」。
-async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+pub(crate) async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut streak = 0u32;
     loop {
@@ -894,7 +894,7 @@ async fn goto_creator(page: &Page) {
 /// 创作者中心是常驻轮询的 SPA，`load` 经常不来；导航命令发出去就已生效，
 /// 真实就绪状态交给调用方的 `wait_css(upload)` 判断——那里超时照样报错，
 /// 不会点空页面。
-async fn goto_publish(page: &Page) {
+pub(crate) async fn goto_publish(page: &Page) {
     let _ =
         tokio::time::timeout(Duration::from_secs(NAV_BUDGET_SECS), page.goto(XHS_PUBLISH)).await;
 }
@@ -1451,7 +1451,7 @@ async fn upload_video_file(page: &Page, files: &[PathBuf], log_dir: &Path) -> Re
 /// 发一次真实回车键（rawKeyDown → char → keyUp）。
 /// 内容编辑器里只有 trusted 的按键事件才会生成干净的段落边界；
 /// 用 JS 造 `KeyboardEvent` 会被 ProseMirror 忽略，用 insertText 塞 `\n` 会留字面换行。
-async fn press_enter(page: &Page) -> Result<(), String> {
+pub(crate) async fn press_enter(page: &Page) -> Result<(), String> {
     for (kind, text) in [("rawKeyDown", None), ("char", Some("\r")), ("keyUp", None)] {
         let raw = serde_json::json!({
             "type": kind,
@@ -1528,7 +1528,7 @@ async fn human_click(page: &Page, element: &Element, jitter: &mut Jitter) -> boo
 }
 
 /// 真人式缓动点击一个视图坐标。供自定义元素（clickable_point 常失败）按 JS 读到的坐标点击复用。
-async fn human_click_point(page: &Page, center: Point, jitter: &mut Jitter) -> bool {
+pub(crate) async fn human_click_point(page: &Page, center: Point, jitter: &mut Jitter) -> bool {
     // 从页面左上区域起步，分步缓动到目标；每步带轻微抖动。
     let start = Point { x: 40.0, y: 40.0 };
     for step in 1..=MOUSE_STEPS {
@@ -1555,7 +1555,11 @@ async fn human_click_point(page: &Page, center: Point, jitter: &mut Jitter) -> b
 /// 按 XPath 列表找可见按钮，再用真人缓动点击。
 /// `PUBLISH_XPATH` 已覆盖新版 `xhs-publish-btn`、旧版红按钮、文本兜底，
 /// 且前置排除了 disabled 状态，避免「点了却没反应」。
-async fn find_and_human_click(page: &Page, xpaths: &[&str], jitter: &mut Jitter) -> bool {
+pub(crate) async fn find_and_human_click(
+    page: &Page,
+    xpaths: &[&str],
+    jitter: &mut Jitter,
+) -> bool {
     for xpath in xpaths {
         if let Ok(els) = page.find_xpaths(*xpath).await
             && !els.is_empty()
@@ -2064,7 +2068,7 @@ async fn toggle_original_declaration(page: &Page, jitter: &mut Jitter) -> Result
 /// SPA 容错导航不等 load 事件，页面可能仍在路由切换中：先等发布页真正渲染出
 /// 上传控件（实测 session 恢复后首屏可能 10–15s），再切 tab；否则 select_image_tab
 /// 会空转 10s 后放弃，后续报「没有出现上传控件」。失败重试一次并把现场打出来。
-async fn wait_publish_page_ready(page: &Page) {
+pub(crate) async fn wait_publish_page_ready(page: &Page) {
     if cdp::wait_css(page, "input[type=file]", 25_000).await {
         return;
     }
@@ -2105,7 +2109,7 @@ async fn fill_field(page: &Page, selectors: &[&str], text: &str, jitter: &mut Ji
 
 /// 发布前的收尾准备：关引导弹窗 → 开原创声明 → 收原创权益浮层 → 按需 dump DOM。
 /// 纯 UI 准备，不判定发布成败；原创声明失败只提示、不拦整篇发布。
-async fn prepare_before_publish(page: &Page, jitter: &mut Jitter) {
+pub(crate) async fn prepare_before_publish(page: &Page, jitter: &mut Jitter) {
     // 真机 2026-12-11：上传后会弹「图片可以编辑啦 → 我知道了」模态引导弹窗，
     // 遮挡发布按钮。不先关掉，点击被拦截、发布根本没发生（但脚本旧版却报成功）。
     let dismissed = page
@@ -2457,7 +2461,7 @@ async fn dump_dom_if_requested(page: &Page) {
 /// 只有看见「扫码验证」遮罩才延长等待：人是此刻才知道要扫码，默认 15 秒不够掏手机。
 /// 验证通过后遮罩消失，但刚才那下「发布」被验证拦掉了、并没发出去：必须再点一次发布
 /// （真机 2026-12-15 截图：验完回到发布页，「暂存离开 / 发布」都在）。
-async fn wait_for_publish_outcome(
+pub(crate) async fn wait_for_publish_outcome(
     page: &Page,
     url_before: &str,
     jitter: &mut Jitter,
