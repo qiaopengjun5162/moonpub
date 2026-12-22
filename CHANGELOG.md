@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.75](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.74...v0.4.75) (2026-12-22)
+
+
+### Features
+
+* **spec:** --advice 扩展验收强键优先、占位符残留与风险节空壳 ([#589](https://github.com/qiaopengjun5162/moonpub/issues/589)) ([c171d26](https://github.com/qiaopengjun5162/moonpub/commit/c171d2618868835ab89a615fdbdf10352fc95dbf))
+
 ## [0.4.74](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.73...v0.4.74) (2026-12-22)
 
 
