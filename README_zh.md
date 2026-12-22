@@ -840,6 +840,7 @@ moonpub push   Articles/drafts/<slug>.md
 | 命令 | 作用 |
 | --- | --- |
 | `moonpub capabilities` | 列出内置 target 能力和风险元数据 |
+| `moonpub mcp-config` | 打印本机 MCP 客户端配置与 AI 助手接入提示词（只读离线） |
 | `moonpub workflow-registry` | 列出插件 / App / Agent 工作流契约 |
 | `moonpub wechat-checklist` | 本地只读公众号内容复盘清单 |
 | `moonpub evidence-status` | 检查 release 证据文件是否齐全 |

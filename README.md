@@ -424,7 +424,7 @@ moonpub configure                                         # Just draft config + 
 moonpub export article.md --target zola                   # Blog export
 ```
 
-Discovery commands (`doctor`, `workspace`, `workflow-registry`, `capabilities`, `layout-recipes`, `layout-audit`, `evidence-status`, `release-check`, `wechat-checklist`) all support `--json` for plugins and agents. Full list: [docs/COMMANDS.md](docs/COMMANDS.md).
+Discovery commands (`doctor`, `workspace`, `workflow-registry`, `capabilities`, `mcp-config`, `layout-recipes`, `layout-audit`, `evidence-status`, `release-check`, `wechat-checklist`) all support `--json` for plugins and agents. Full list: [docs/COMMANDS.md](docs/COMMANDS.md).
 
 ### Quote Layout (`layout: quote`)
 
@@ -904,6 +904,7 @@ credentials; `whoami` / `stat` / `submit --execute` / `images --execute` read
 | Command | What it does |
 | --- | --- |
 | `moonpub capabilities` | List built-in targets with risk and capability metadata |
+| `moonpub mcp-config` | Print the local MCP client config and AI assistant setup prompt (read-only, offline) |
 | `moonpub workflow-registry` | List workflow contracts for plugins, apps and agents |
 | `moonpub wechat-checklist` | Read-only checklist for positioning, title and read-through |
 | `moonpub evidence-status` | Check required release evidence files |

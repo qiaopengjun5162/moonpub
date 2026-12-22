@@ -54,7 +54,19 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 
 ## 接入 MCP client
 
-把下面配置写进对应 client 的 MCP 配置文件（路径见下），注意改成你本机的绝对路径：
+最快的路子是让 moonpub 自己出一份：
+
+```bash
+moonpub mcp-config --client claude     # 或 cursor / generic
+moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
+```
+
+它会按本机实际路径打印一份可粘贴的 `mcpServers` JSON、对应客户端的配置文件位置，
+以及一段可以直接粘给 AI 助手的接入提示词（重载 MCP → 调 `tools/list` 确认工具 →
+再调 `doctor` / `capabilities` 检查工作区；任何 push / publish / ship / publish_all(execute=true)
+之前必须征得你的明确同意）。命令只读离线，不读也不打印任何凭据。
+
+也可以手写，把下面配置写进对应 client 的 MCP 配置文件（路径见下），注意改成你本机的绝对路径：
 
 ```json
 {
@@ -76,16 +88,18 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 
 ## 可用 tools
 
-诊断：`doctor` / `workspace` / `status` / `capabilities` / `list_drafts`
-发布闭环：`preflight` / `render` / `cover` / `push` / `preview` / `publish` / `ship` / `mark_ready` / `delete_draft`
+诊断：`doctor` / `workspace` / `status` / `capabilities` / `layout_recipes` / `list_drafts` / `health`
+发布闭环：`preflight` / `render` / `cover` / `cover_safe_zone` / `cards` / `push` / `preview` / `publish` / `ship` / `mark_ready` / `delete_draft`
+跨平台：`package_all`（离线五平台合规包）/ `publish_status`（发布矩阵，只读）/ `publish_all`（默认只出预演，execute=true 才真发）/ `feedback_brief`（发布前体检，只读）
 浏览器自动化：`login` / `test_yulan`
 创作：`new` / `write`
 素材：`intake_feishu` / `intake_photos`
 通用：`run`（escape hatch，执行任意子命令）
 护栏：`guard`（`kind=command` / `kind=file` / `kind=flow` / `kind=redact`，调用独立 `moonpub-guard` 二进制；放行 `isError=false`，阻断 / 复核 / 输入错误 `isError=true`）
 
-共 22 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
-少一个或改一个名字，调用会直接失败。
+共 30 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
+少一个或改一个名字，调用会直接失败。新工具里除了 `publish_all`（不带 `--execute` 只出预演）
+其余都是只读或离线预演；`publish_all` 的 `execute=true` 会真正操作外部平台，调用前必须先征得用户同意。
 
 ## 注意事项（踩坑点）
 
@@ -122,9 +136,11 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 cargo nextest run --all-features --bin moonpub-mcp
 ```
 
-> 期望：26 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
-> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、22 个 tool 注册与
-> schema、`guard` 四种 kind 的参数转发与错误输入拒绝、JSON-RPC 握手 / 通知不响应 /
+> 期望：28 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
+> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、30 个 tool 注册与
+> schema、跨平台/诊断工具（`health` / `cards` / `cover_safe_zone` / `layout_recipes` /
+> `package_all` / `publish_status` / `publish_all` / `feedback_brief`）的 argv 与必填校验、
+> `guard` 四种 kind 的参数转发与错误输入拒绝、JSON-RPC 握手 / 通知不响应 /
 > 未知方法 / parse error，以及**真实子进程**的超时 kill、binary not found、stdout JSON
 > 解析与非零退出码及 `isError` 映射。
 > 不依赖真实 `moonpub` 二进制或网络；`tests/mcp_contract.rs` 另用真实 `moonpub-guard`

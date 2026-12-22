@@ -913,6 +913,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[],
     },
     CommandSpec {
+        name: "mcp-config",
+        group: Group::Integrate,
+        usage: "mcp-config [--client generic|claude|cursor] [--bin <path>]",
+        summary: "Print local MCP client config and the setup prompt for AI assistants",
+        notes: &[
+            "Read-only and offline: prints an mcpServers entry for the local stdio moonpub-mcp server, plus a prompt to paste into your AI assistant.",
+            "There is no cloud endpoint, no API key and no OAuth; the server runs on this machine and shells out to the local moonpub CLI.",
+            "--client only picks the config file hint; the JSON shape is the same mcpServers block for all three.",
+        ],
+    },
+    CommandSpec {
         name: "workflow-registry",
         group: Group::Integrate,
         usage: "workflow-registry",
@@ -1392,12 +1403,13 @@ mod tests {
         // `package-all` (2026-12-16) to 96, `publish-tupian`
         // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
         // `xhs-skill-upload` (2026-12-17) to 99, and
-        // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101 —
-        // twenty-one lines past a strict 80-row terminal. This guard catches
+        // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101,
+        // and `mcp-config` (2026-12-22) to 102 —
+        // twenty-two lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 101, "overview grew to {lines} lines");
+        assert!(lines <= 102, "overview grew to {lines} lines");
     }
 
     #[test]

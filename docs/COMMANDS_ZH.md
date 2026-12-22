@@ -1022,6 +1022,8 @@ wiki import 行为说明：
 
 ```
 moonpub capabilities                  列出内置 target 的能力和风险元数据
+moonpub mcp-config [--client claude|cursor|generic] [--bin <path>]
+                                     打印本机 MCP 客户端配置与 AI 助手接入提示词（只读离线）
 moonpub workflow-registry             列出插件 / App / Agent 可发现的工作流契约
 moonpub wechat-checklist              本地只读公众号内容复盘清单
 moonpub evidence-status [--strict]    检查 release 证据文件是否齐全
@@ -1030,6 +1032,7 @@ moonpub release-check [--strict]      汇总 release gate 状态
 
 `evidence-status` 只检查文件是否存在，不打开、不检查内容；`--strict` 在缺失时非零退出。
 `release-check --strict` 在任一 gate 未完成时非零退出。
+`mcp-config` 只读离线：打印本地 stdio `moonpub-mcp` 的 `mcpServers` JSON、目标客户端配置文件位置提示和一段可粘给 AI 助手的接入提示词；没有云端 endpoint、API key 或 OAuth，也不读不打印凭据。`--client` 只决定路径提示，三种客户端的 JSON 形状相同；`--bin` 显式指定 `moonpub-mcp` 路径。
 
 ## JSON 输出契约
 
@@ -1063,6 +1066,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub evidence-status --json` → `command`、`schema_version: "evidence-status/v1"`、`base_dir`、`passed`、`required_count`、`present_count`、`missing_count`、`missing_paths[]`、`sections[]`、`next_step`、`next_command`
 - `moonpub release-check --json` → `command`、`schema_version: "release-check/v1"`、`release_version`、`repo_root`、`passed`、`checks[]`、`next_step`、`next_command`。其中 `next_command` 是**人工核对提示**（可能是 `review README.md ...` 这类散文，也可能是 `git status --short` 这类 shell 片段），不保证是 `moonpub` 命令，不要直接当命令执行；加 `--strict` 失败时，`error/v1` 里的 `next_step` 仍保证可执行
 - `moonpub wechat-checklist --json` → `command`、`schema_version: "wechat-checklist/v1"`、`source`、`boundary`、`sections[]`、`next_command`、`next_step`
+- `moonpub mcp-config --json` → `schema_version: "mcp-config/v1"`、`client`、`client_label`、`server_name`、`config_path_hint`、`config`（`mcpServers.moonpub`，含 `command` 与 `env.MOONPUB_BIN` / `env.MOONPUB_ARTICLES`）、`prompt`、`notes[]`
 - `moonpub layout-recipes --json` → `command`、`schema_version: "layout-recipes/v1"`、`guide`、`theme_groups[]`、`theme_spotlights[]`、`recipes[]`；配方含 `id`、`title`、`best_for`、`themes[]`、`blocks[]`
 - `moonpub --json layout-audit <html>` → `command`、`schema_version: "layout-audit/v1"`、`html_path`、`passed`、`errors[]`、`warnings[]`、`next_step`
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`、`session_source`（`file` / `browser` / `none`）、`whitelist`（与 `doctor --json` 同源视图）

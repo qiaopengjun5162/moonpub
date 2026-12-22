@@ -422,6 +422,9 @@ const RULES: &[Rule] = &[
 /// `policy` / `policy_state` 是声明式策略与生效状态机（2026-12-22 吸收 factseal）：
 /// 纯数据到判定的叶子，只认自己的配置与状态机；一旦认识平台实现、命令层或文件布局，
 /// 「策略只影响门面、不改内核」就会随调用方漂。
+/// `mcp_config` 是接入配置的纯格式化层（2026-12-22）：只把命令层给它的路径拼成
+/// `mcpServers` JSON 与提示词；一旦反过来认识配置加载、发布模块或网络栈，
+/// 「接入提示只描述本地 stdio、不碰凭据」就守不住了。
 const LEAVES: &[&str] = &[
     "theme",
     "html",
@@ -434,6 +437,7 @@ const LEAVES: &[&str] = &[
     "wechat_whitelist",
     "policy",
     "policy_state",
+    "mcp_config",
 ];
 
 /// 命令层：只许被同类依赖。

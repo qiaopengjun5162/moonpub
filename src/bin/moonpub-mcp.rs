@@ -58,6 +58,11 @@ const ARTICLE: Param = Param {
     kind: ParamKind::Str,
     required: true,
 };
+const OPT_ARTICLE: Param = Param {
+    name: "article",
+    kind: ParamKind::Str,
+    required: false,
+};
 const fn bool_param(name: &'static str) -> Param {
     Param {
         name,
@@ -66,8 +71,11 @@ const fn bool_param(name: &'static str) -> Param {
     }
 }
 
-/// 22 个 tool。名字、描述与参数必须与迁移前的 `mcp/server.py` 一一对应：
-/// MCP client 侧的 tool 列表是对外契约，少一个或改名都会让 agent 的调用直接失败。
+/// 30 个 tool。名字、描述与参数是对外契约：MCP client 侧的 tool 列表由 agent 拿来拼调用，
+/// 少一个或改名都会让调用直接失败。最初 22 个逐条对齐迁移前的 `mcp/server.py`，之后按
+/// 实际用法补齐：2026-12-22 加了 8 个只读/预演优先的跨平台与诊断工具（`health` /
+/// `cards` / `cover_safe_zone` / `layout_recipes` / `package_all` / `publish_status` /
+/// `publish_all` / `feedback_brief`）。
 /// 例外是 `guard`：它调用独立 `moonpub-guard` 二进制，不走 `moonpub --json`（见
 /// `build_guard_invocation` 与 `call_tool_with`）。
 const TOOLS: &[Tool] = &[
@@ -92,6 +100,11 @@ const TOOLS: &[Tool] = &[
         params: &[ARTICLES],
     },
     Tool {
+        name: "layout_recipes",
+        description: "列出排版主题与封面风格的推荐配方（含默认配对与禁用提示）。只读离线。",
+        params: &[ARTICLES],
+    },
+    Tool {
         name: "list_drafts",
         description: "列出微信公众号草稿箱中的草稿（media_id 与标题）。返回文本。",
         params: &[ARTICLES],
@@ -100,6 +113,19 @@ const TOOLS: &[Tool] = &[
         name: "preflight",
         description: "发布前质量门：校验文章包三件套、HTML 排版审计、标题/摘要长度、图片完整性等。返回结构化检查结果。",
         params: &[ARTICLE, ARTICLES],
+    },
+    Tool {
+        name: "health",
+        description: "全量体检：把 articles 根（或 dir 指定目录）下每篇文章过一遍 preflight，并列出等待发布的草稿。strict=true 时缺失/警告会以非零退出。只读离线。",
+        params: &[
+            Param {
+                name: "dir",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("strict"),
+            ARTICLES,
+        ],
     },
     Tool {
         name: "render",
@@ -128,6 +154,24 @@ const TOOLS: &[Tool] = &[
             bool_param("screenshot"),
             ARTICLES,
         ],
+    },
+    Tool {
+        name: "cover_safe_zone",
+        description: "检查封面是否扛得住微信裁切：在封面上叠出 900×383 横版、500×500 方形与约 360px 缩略图的安全框，写出 <slug>.cover-safe-zone.png 并逐一报越界比例，out 可指定输出 PNG。判定是像素启发式，不替代肉眼核对。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "out",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "cards",
+        description: "把文章切成小红书风格的竖版卡片；png=true 才真正渲染 PNG 落盘。返回卡片规划/渲染结果。",
+        params: &[ARTICLE, bool_param("png"), ARTICLES],
     },
     Tool {
         name: "push",
@@ -164,6 +208,68 @@ const TOOLS: &[Tool] = &[
                 required: false,
             },
             bool_param("ai"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "package_all",
+        description: "离线出五个平台合规包（xhs/douyin/kuaishou/channels/bili）：article 为文章路径，out 为输出目录（必填）；cards 指定卡片目录，publish_copy 指定发布文案文件，platforms 为逗号分隔平台，tags 为竖线分隔标签，ai=true 标记 AI 生成内容。不登录、不上传、不发布。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "out",
+                kind: ParamKind::Str,
+                required: true,
+            },
+            Param {
+                name: "cards",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "publish_copy",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "platforms",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "tags",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("ai"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "publish_status",
+        description: "跨平台发布矩阵：哪些平台已发布、哪些还没有。article 省略时看整个工作区；platforms 为逗号分隔平台列表。只读本地台账。",
+        params: &[
+            OPT_ARTICLE,
+            Param {
+                name: "platforms",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "publish_all",
+        description: "统一跨平台发布：跳过已发布的平台，处理剩下的。默认只出预演计划，execute=true 才真正发布（会操作外部平台，执行前必须征得用户明确同意）；platforms 限定平台，explain=true 输出逐步解释。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "platforms",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            bool_param("execute"),
+            bool_param("explain"),
             ARTICLES,
         ],
     },
@@ -260,6 +366,19 @@ const TOOLS: &[Tool] = &[
             bool_param("no_open"),
             bool_param("push"),
             bool_param("analyze_images"),
+            ARTICLES,
+        ],
+    },
+    Tool {
+        name: "feedback_brief",
+        description: "发布前体检（feedback brief）：结合本地台账与历史反馈记录，给出这篇在各平台的基准，以及标题长度/摘要/封面与缺失反馈的检查清单。platform 可限定单个平台。只读本地文件，不访问平台接口。",
+        params: &[
+            ARTICLE,
+            Param {
+                name: "platform",
+                kind: ParamKind::Str,
+                required: false,
+            },
             ARTICLES,
         ],
     },
@@ -367,75 +486,109 @@ fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// 不需要参数、只映射到一个固定子命令的 tools。
+const SIMPLE_TOOLS: &[(&str, &str)] = &[
+    ("doctor", "doctor"),
+    ("workspace", "workspace"),
+    ("status", "status"),
+    ("capabilities", "capabilities"),
+    ("layout_recipes", "layout-recipes"),
+    ("list_drafts", "list-drafts"),
+    ("login", "login"),
+];
+
+fn build_simple_args(tool: &str) -> Option<Vec<String>> {
+    SIMPLE_TOOLS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, command)| vec![(*command).to_owned()])
+}
+
+/// 布尔入参 → `--flag`；缺省或 `false` 不拼 flag。
+fn push_flag(out: &mut Vec<String>, args: &Value, key: &str, switch: &str) {
+    if flag(args, key) {
+        out.push(switch.to_owned());
+    }
+}
+
+/// 可选字符串入参 → `--flag value`；空串按没传处理（同 `opt_str`）。
+fn push_opt(out: &mut Vec<String>, args: &Value, key: &str, switch: &str) {
+    if let Some(value) = opt_str(args, key) {
+        out.push(switch.to_owned());
+        out.push(value);
+    }
+}
+
 /// 按 tool 名拼出 moonpub 的子命令 argv（不含 bin / `--json` / `--articles`）。
 fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
+    if let Some(simple) = build_simple_args(tool) {
+        return Ok(simple);
+    }
+    if let Some(out) = build_wechat_family_args(tool, args)? {
+        return Ok(out);
+    }
+    build_platform_family_args(tool, args)
+}
+
+/// 微信主链路与素材摄入 tools；不认识的 tool 返回 `Ok(None)` 交给下一族。
+fn build_wechat_family_args(tool: &str, args: &Value) -> Result<Option<Vec<String>>, String> {
     let mut out: Vec<String> = Vec::new();
     match tool {
-        "doctor" => out.push("doctor".into()),
-        "workspace" => out.push("workspace".into()),
-        "status" => out.push("status".into()),
-        "capabilities" => out.push("capabilities".into()),
-        "list_drafts" => out.push("list-drafts".into()),
-        "login" => out.push("login".into()),
         "preflight" => {
             out.push("preflight".into());
             out.push(req_str(args, "article")?);
         }
+        "health" => {
+            out.push("health".into());
+            if let Some(dir) = opt_str(args, "dir") {
+                out.push(dir);
+            }
+            push_flag(&mut out, args, "strict", "--strict");
+        }
         "render" => {
             out.push("render".into());
             out.push(req_str(args, "article")?);
-            if let Some(author) = opt_str(args, "author") {
-                out.push("--author".into());
-                out.push(author);
-            }
-            if flag(args, "humanize") {
-                out.push("--humanize".into());
-            }
+            push_opt(&mut out, args, "author", "--author");
+            push_flag(&mut out, args, "humanize", "--humanize");
         }
         "cover" => {
             out.push("cover".into());
             out.push(req_str(args, "article")?);
-            if let Some(style) = opt_str(args, "style") {
-                out.push("--style".into());
-                out.push(style);
-            }
-            if flag(args, "screenshot") {
-                out.push("--screenshot".into());
-            }
+            push_opt(&mut out, args, "style", "--style");
+            push_flag(&mut out, args, "screenshot", "--screenshot");
+        }
+        "cover_safe_zone" => {
+            out.push("cover-safe-zone".into());
+            out.push(req_str(args, "article")?);
+            push_opt(&mut out, args, "out", "--out");
+        }
+        "cards" => {
+            out.push("cards".into());
+            out.push(req_str(args, "article")?);
+            push_flag(&mut out, args, "png", "--png");
         }
         "push" => {
             out.push("push".into());
             out.push(req_str(args, "article")?);
-            if flag(args, "auto_render") {
-                out.push("--render".into());
-            }
+            push_flag(&mut out, args, "auto_render", "--render");
         }
         "preview" => {
             out.push("preview".into());
             out.push(req_str(args, "article")?);
-            if flag(args, "no_open") {
-                out.push("--no-open".into());
-            }
+            push_flag(&mut out, args, "no_open", "--no-open");
         }
         "publish" => {
             out.push("publish".into());
             out.push(req_str(args, "article")?);
             out.push("--target".into());
             out.push(opt_str(args, "target").unwrap_or_else(|| "wechat-draft".into()));
-            if flag(args, "auto_render") {
-                out.push("--render".into());
-            }
+            push_flag(&mut out, args, "auto_render", "--render");
         }
         "ship" => {
             out.push("ship".into());
             out.push(req_str(args, "article")?);
-            if let Some(style) = opt_str(args, "style") {
-                out.push("--style".into());
-                out.push(style);
-            }
-            if flag(args, "ai") {
-                out.push("--ai".into());
-            }
+            push_opt(&mut out, args, "style", "--style");
+            push_flag(&mut out, args, "ai", "--ai");
         }
         "mark_ready" => {
             out.push("mark-ready".into());
@@ -447,14 +600,8 @@ fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
         }
         "test_yulan" => {
             out.push("test-yulan".into());
-            if let Some(title) = opt_str(args, "title") {
-                out.push("--title".into());
-                out.push(title);
-            }
-            if let Some(to) = opt_str(args, "to") {
-                out.push("--to".into());
-                out.push(to);
-            }
+            push_opt(&mut out, args, "title", "--title");
+            push_opt(&mut out, args, "to", "--to");
         }
         "new" => {
             out.push("new".into());
@@ -464,71 +611,97 @@ fn build_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
             out.push("write".into());
             out.push(req_str(args, "idea")?);
         }
-        "intake_feishu" => {
-            let source = req_str(args, "source")?;
-            out.push("intake".into());
-            out.push("feishu".into());
-            if let Some(token) = source.strip_prefix("minute-token:") {
-                out.push("--minute-token".into());
-                out.push(token.to_owned());
-            } else if let Some(query) = source.strip_prefix("query:") {
-                out.push("--query".into());
-                out.push(query.to_owned());
-            } else if source == "latest" {
-                out.push("--latest".into());
-            } else {
-                out.push(source);
-            }
-            if flag(args, "draft") {
-                out.push("--draft".into());
-            }
-            if flag(args, "preview") {
-                out.push("--preview".into());
-            }
-            if flag(args, "no_open") {
-                out.push("--no-open".into());
-            }
-            if flag(args, "push") {
-                out.push("--push".into());
-            }
-        }
-        "intake_photos" => {
-            let inputs = args
-                .get("inputs")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "missing required array argument `inputs`".to_owned())?;
-            out.push("intake".into());
-            out.push("photos".into());
-            for item in inputs {
-                let path = item
-                    .as_str()
-                    .ok_or_else(|| "`inputs` must be an array of strings".to_owned())?;
-                out.push(path.to_owned());
-            }
-            if flag(args, "analyze_images") {
-                out.push("--analyze-images".into());
-            }
-            if flag(args, "draft") {
-                out.push("--draft".into());
-            }
-            if flag(args, "preview") {
-                out.push("--preview".into());
-            }
-            if flag(args, "no_open") {
-                out.push("--no-open".into());
-            }
-            if flag(args, "push") {
-                out.push("--push".into());
-            }
-        }
+        "intake_feishu" => out.extend(build_intake_feishu_args(args)?),
+        "intake_photos" => out.extend(build_intake_photos_args(args)?),
         "run" => {
             let command = req_str(args, "command")?;
             let rest = opt_str(args, "args").unwrap_or_default();
             out.extend(command.split_whitespace().map(str::to_owned));
             out.extend(rest.split_whitespace().map(str::to_owned));
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(out))
+}
+
+/// 跨平台发布、打包与反馈体检 tools；不认识的 tool 在这里报错。
+fn build_platform_family_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    match tool {
+        "package_all" => {
+            out.push("package-all".into());
+            out.push(req_str(args, "article")?);
+            out.push("--out".into());
+            out.push(req_str(args, "out")?);
+            push_opt(&mut out, args, "cards", "--cards");
+            push_opt(&mut out, args, "publish_copy", "--publish-copy");
+            push_opt(&mut out, args, "platforms", "--platforms");
+            push_opt(&mut out, args, "tags", "--tags");
+            push_flag(&mut out, args, "ai", "--ai");
+        }
+        "publish_status" => {
+            out.push("publish-status".into());
+            if let Some(article) = opt_str(args, "article") {
+                out.push(article);
+            }
+            push_opt(&mut out, args, "platforms", "--platforms");
+        }
+        "publish_all" => {
+            out.push("publish-all".into());
+            out.push(req_str(args, "article")?);
+            push_opt(&mut out, args, "platforms", "--platforms");
+            push_flag(&mut out, args, "execute", "--execute");
+            push_flag(&mut out, args, "explain", "--explain");
+        }
+        "feedback_brief" => {
+            out.push("feedback".into());
+            out.push("brief".into());
+            out.push(req_str(args, "article")?);
+            push_opt(&mut out, args, "platform", "--platform");
+        }
         other => return Err(format!("unknown tool: {other}")),
     }
+    Ok(out)
+}
+
+fn build_intake_feishu_args(args: &Value) -> Result<Vec<String>, String> {
+    let source = req_str(args, "source")?;
+    let mut out = vec!["intake".to_owned(), "feishu".to_owned()];
+    if let Some(token) = source.strip_prefix("minute-token:") {
+        out.push("--minute-token".into());
+        out.push(token.to_owned());
+    } else if let Some(query) = source.strip_prefix("query:") {
+        out.push("--query".into());
+        out.push(query.to_owned());
+    } else if source == "latest" {
+        out.push("--latest".into());
+    } else {
+        out.push(source);
+    }
+    push_flag(&mut out, args, "draft", "--draft");
+    push_flag(&mut out, args, "preview", "--preview");
+    push_flag(&mut out, args, "no_open", "--no-open");
+    push_flag(&mut out, args, "push", "--push");
+    Ok(out)
+}
+
+fn build_intake_photos_args(args: &Value) -> Result<Vec<String>, String> {
+    let inputs = args
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing required array argument `inputs`".to_owned())?;
+    let mut out = vec!["intake".to_owned(), "photos".to_owned()];
+    for item in inputs {
+        let path = item
+            .as_str()
+            .ok_or_else(|| "`inputs` must be an array of strings".to_owned())?;
+        out.push(path.to_owned());
+    }
+    push_flag(&mut out, args, "analyze_images", "--analyze-images");
+    push_flag(&mut out, args, "draft", "--draft");
+    push_flag(&mut out, args, "preview", "--preview");
+    push_flag(&mut out, args, "no_open", "--no-open");
+    push_flag(&mut out, args, "push", "--push");
     Ok(out)
 }
 
@@ -844,20 +1017,27 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_two_tools_are_registered() {
+    fn all_thirty_tools_are_registered() {
         let expected = [
             "doctor",
             "workspace",
             "status",
             "capabilities",
+            "layout_recipes",
             "list_drafts",
             "preflight",
+            "health",
             "render",
             "cover",
+            "cover_safe_zone",
+            "cards",
             "push",
             "preview",
             "publish",
             "ship",
+            "package_all",
+            "publish_status",
+            "publish_all",
             "mark_ready",
             "delete_draft",
             "login",
@@ -866,13 +1046,97 @@ mod tests {
             "write",
             "intake_feishu",
             "intake_photos",
+            "feedback_brief",
             "run",
             "guard",
         ];
-        assert_eq!(TOOLS.len(), 22);
+        assert_eq!(TOOLS.len(), 30);
         for name in expected {
             assert!(find_tool(name).is_some(), "缺少 tool: {name}");
         }
+    }
+
+    #[test]
+    fn platform_tools_map_to_expected_argv() {
+        assert_eq!(args_of("layout_recipes", json!({})), vec!["layout-recipes"]);
+        assert_eq!(
+            args_of("health", json!({ "dir": "/art", "strict": true })),
+            vec!["health", "/art", "--strict"]
+        );
+        assert_eq!(args_of("health", json!({})), vec!["health"]);
+        assert_eq!(
+            args_of("cards", json!({ "article": "a.md", "png": true })),
+            vec!["cards", "a.md", "--png"]
+        );
+        assert_eq!(
+            args_of(
+                "cover_safe_zone",
+                json!({ "article": "a.md", "out": "/tmp/safe.png" })
+            ),
+            vec!["cover-safe-zone", "a.md", "--out", "/tmp/safe.png"]
+        );
+        assert_eq!(args_of("publish_status", json!({})), vec!["publish-status"]);
+        assert_eq!(
+            args_of(
+                "publish_status",
+                json!({ "article": "a.md", "platforms": "wechat,xhs" })
+            ),
+            vec!["publish-status", "a.md", "--platforms", "wechat,xhs"]
+        );
+        assert_eq!(
+            args_of(
+                "feedback_brief",
+                json!({ "article": "a.md", "platform": "xhs" })
+            ),
+            vec!["feedback", "brief", "a.md", "--platform", "xhs"]
+        );
+    }
+
+    #[test]
+    fn package_all_requires_out_and_publish_all_is_preview_by_default() {
+        let args = args_of(
+            "package_all",
+            json!({ "article": "a.md", "out": "/out", "cards": "/c", "publish_copy": "/p.md", "platforms": "xhs,douyin", "tags": "rust|cli", "ai": true }),
+        );
+        assert_eq!(
+            args,
+            vec![
+                "package-all",
+                "a.md",
+                "--out",
+                "/out",
+                "--cards",
+                "/c",
+                "--publish-copy",
+                "/p.md",
+                "--platforms",
+                "xhs,douyin",
+                "--tags",
+                "rust|cli",
+                "--ai"
+            ]
+        );
+        let err =
+            build_args("package_all", &json!({ "article": "a.md" })).expect_err("缺 out 应报错");
+        assert!(err.contains("out"), "{err}");
+        assert_eq!(
+            args_of("publish_all", json!({ "article": "a.md" })),
+            vec!["publish-all", "a.md"]
+        );
+        assert_eq!(
+            args_of(
+                "publish_all",
+                json!({ "article": "a.md", "platforms": "wechat", "execute": true, "explain": true })
+            ),
+            vec![
+                "publish-all",
+                "a.md",
+                "--platforms",
+                "wechat",
+                "--execute",
+                "--explain"
+            ]
+        );
     }
 
     #[test]
@@ -1110,7 +1374,7 @@ mod tests {
         let parsed: Value =
             serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
         let tools = parsed["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 30);
         for tool in tools {
             assert!(tool["name"].as_str().is_some());
             assert!(tool["description"].as_str().is_some());

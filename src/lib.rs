@@ -33,6 +33,7 @@ mod kuaishou_publish;
 mod layout_audit;
 mod linkcheck;
 pub mod markdown;
+pub mod mcp_config;
 mod media_meta;
 mod memoir;
 pub mod package_all;
