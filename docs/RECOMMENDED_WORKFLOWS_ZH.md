@@ -315,6 +315,7 @@ moonpub publish-all article.md --platforms xhs,douyin,kuaishou,wechat-channels,b
 - B 站包只收 jpg/jpeg/png/gif（1..=9 张），正文超过 2000 字或命中禁词会让该包 `checks.json` 的 `passed` 为 false 并列进 `not_passed_platforms`；发布文案缺失时正文是占位符（`text_is_placeholder`），日期与 AI 声明只标记人工核实。
 - 快手默认停在人工点发布前：`publish-all --execute` 会调用 `kuaishou-publish` 填表，加 `--kuaishou-confirm-publish` 才在同一条命令里点发布（选择器来自第三方开源实现，首次先 `kuaishou-publish --probe`），发布后用 `moonpub mark-published article.md --platform kuaishou --url <链接>` 记台账。
 - B 站图文动态由 `--bili-package <pkg>/bili` 发出（内部读 `text.txt` 与 `assets/` 后调 `bili images --text ... --image ... --execute`），回执只到 `PackageReady`；核实后用 `moonpub mark-published article.md --platform bili --url <链接>` 记台账。也可以直接复用同一批卡片（见上面第 5 步）。
+- X（推特）暂未接入 `package-all` / `publish-all`：直接用 `moonpub twitter-publish <图片或视频...> --text "<文案>" --article article.md`（默认预演；`--probe` 只读探测；`--execute` 真发，首次登录加 `--headed`；成功核实后用 `moonpub mark-published article.md --platform twitter --url <链接>` 记台账）。
 
 同一篇文章跨平台跑多了，「哪个平台发过没有」交给统一台账，不用再靠记忆：
 

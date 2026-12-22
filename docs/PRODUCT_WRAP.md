@@ -10,7 +10,7 @@ It is not a vision doc and not an implementation spec. The goal is to wrap the c
 
 **MoonPub is a local-first multi-platform publishing workbench.**
 
-It ingests various source materials, turns them into drafts, completes local preview plus cover/layout/compliance-package generation, then distributes to WeChat Official Account, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, and a Zola blog — and leaves the "what to do next" decision to the upper-level entry point. The final publish click is always the user's.
+It ingests various source materials, turns them into drafts, completes local preview plus cover/layout/compliance-package generation, then distributes to WeChat Official Account, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, X (Twitter), and a Zola blog — and leaves the "what to do next" decision to the upper-level entry point. The final publish click is always the user's.
 
 ## What it is not yet
 
@@ -43,7 +43,7 @@ Responsible for:
 - One shared publishing protocol for all destinations (dry-run / credentials / execute / receipt)
 - WeChat API draft push
 - WeChat backend browser automation assistance
-- Platform adapters for Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, and YouTube (API, browser automation, or offline package)
+- Platform adapters for Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, and X (Twitter) — API, browser automation, or offline package per platform
 - Article stage management
 - Blog export
 - Structured JSON protocol
@@ -129,6 +129,7 @@ In product terms, MoonPub is no longer "just a push command". It now has at leas
 - `Kuaishou` (offline compliance package, human publishes)
 - `bilibili` (read-only queries + dry-run-by-default submission)
 - `YouTube` (official API lane / Studio automation lane, dry-run by default)
+- `X (Twitter)` (x.com composer lane in a dedicated Chrome profile, dry-run by default)
 - `Zola blog` (local export)
 
 ### Recorded but not yet enabled input workflows

@@ -23,6 +23,14 @@
 - Markdown 渲染受微信编辑器限制：微信会剥离部分 HTML 标签和样式，layout-audit 可以帮助检查但无法覆盖所有编辑器行为。
 - `preflight --links` 的结论是启发式，不是权威判定：外链可达性受对端限流、WAF 和本机出口影响，同一篇文章两次跑可能给出不同分档（本机实测第二次把一条 `https://example.com/` 报成 `unreachable`），所以这一格**只警告不拦**，`--strict` 也不会因为它非零退出。`x.com` / `twitter.com` / `t.co` 与回环地址默认不访（它们对脚本请求必然返回挑战页，探它等于批量制造伪死链），单篇最多探 50 条，被跳过的条数会写进报告——没探过就没有结论。
 
+## X（推特）侧限制
+
+- 只有浏览器车道：`twitter-publish` 在独立 Chrome profile（`~/.config/moonpub/twitter-chrome-profile`）里驱动 x.com 发帖框；没有官方 API 车道，也没有离线包。
+- 不绕过登录和验证码：浏览器默认无头，缺少登录态会快速失败；首次登录或观察用 `--headed`。程序不代为过验证码或 2FA。
+- 选择器对齐的是 2026-12 的 x.com DOM 快照，尚未真机 `--execute` 复测：依赖它之前先跑 `--probe`（只读，输出在 `MOONPUB_TWITTER_PROBE_DIR`，默认 `/tmp/moonpub-twitter-probe`），x.com 改版后可能失效。
+- 每次只发 1 条推文：≤ 280 加权字符（CJK 记 2、拉丁记 1、URL 记 23），且只能 ≤ 4 张图或恰好 1 个视频，不可混放。
+- 只有 `CreateTweet` 响应带回 tweet id 且回读一致才记 `published`，否则台账保持 `package_ready`；`publish-all` 暂未接入 twitter 输入。
+
 ### 反馈入口
 
 遇到问题时：

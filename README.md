@@ -10,8 +10,8 @@
 
 One Rust binary on your own machine takes Markdown, Feishu Minutes, photo sets, or video and
 turns them into finished posts for WeChat Official Account, Xiaohongshu, WeChat Channels,
-Douyin, Kuaishou, bilibili, YouTube, and your Zola blog — covers, cards, compliance packages,
-receipts included. It will not publish for you: the last click stays yours.
+Douyin, Kuaishou, bilibili, YouTube, X (Twitter), and your Zola blog — covers, cards, compliance
+packages, receipts included. It will not publish for you: the last click stays yours.
 
 ## What MoonPub Is (And Isn't)
 
@@ -163,7 +163,7 @@ MoonPub is currently **Beta / early adopter ready**.
 
 It is ready for technical users who can configure platform credentials and are comfortable checking generated drafts before publishing. The local Markdown → HTML preview path works without any credentials, so you can try the renderer first. Real `push` / `ship` commands call the WeChat API and may open or control Chrome for backend draft configuration; the other destinations are API-first or offline-package-first with explicit opt-in before any write.
 
-MoonPub is **not** positioned as an unattended publishing bot. The stable core is local rendering, offline compliance packages / dry-run plans, and API-first WeChat draft creation; browser automation is an assisted mode that reduces repeated clicks in platform backends while keeping final publishing under user control. Beyond WeChat, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube and Zola export are wired in — see [docs/COMMANDS.md](docs/COMMANDS.md) for each destination's capabilities and risk level.
+MoonPub is **not** positioned as an unattended publishing bot. The stable core is local rendering, offline compliance packages / dry-run plans, and API-first WeChat draft creation; browser automation is an assisted mode that reduces repeated clicks in platform backends while keeping final publishing under user control. Beyond WeChat, Xiaohongshu, WeChat Channels, Douyin, Kuaishou, bilibili, YouTube, X (Twitter) and Zola export are wired in — see [docs/COMMANDS.md](docs/COMMANDS.md) for each destination's capabilities and risk level.
 
 ## Pick Your Entry Path
 

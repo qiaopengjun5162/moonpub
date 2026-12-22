@@ -9,7 +9,7 @@
 > | **平台** | 平台官方文档/页面明文，或官方 API 行为 | 高 |
 > | **待核实** | 第三方资料、社区经验、本仓保护阈值 | 只能当预检，不能当承诺 |
 >
-> **最后更新**：2026-12-18 00:25（北京时间）
+> **最后更新**：2026-12-22（北京时间）
 > **维护方式**：每次真发踩到新限制/平台改版，**当次就改这份文件 + 对应 gate + 补一条变更记录**；只改文档不改 gate 不算修完。
 
 ---
@@ -27,8 +27,9 @@
 | B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核 |
 | 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页） |
 | 视频号 | `channels-package`（视频包） | 视频 3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率警告 | — | — | 默认人工上传；自动发布同上 |
+| X（推特） | 浏览器发帖 `twitter-publish` | **≤ 4 张** jpg/jpeg/png/webp/gif，**或**恰好 1 个视频 mp4/mov/m4v/webm，不可混放 | 单条推文，无独立标题 | **≤ 280 加权字符**（CJK 记 2、拉丁记 1、URL 统一记 23） | 默认预演 / `--probe` 只读 / `--execute` 经 x.com 发帖框提交 |
 
-> 不在本表的平台（如 YouTube）尚无离线图文包；不要凭印象补规则。
+> 不在本表的平台（如 YouTube）尚无离线图文包；X（推特）只有浏览器车道、没有离线包；不要凭印象补规则。
 
 ---
 
@@ -54,7 +55,7 @@
 - **回执永不宣称 Published**：命令只报「已提交/待核验」；必须用平台公开页或人工确认，再 `moonpub mark-published <article.md> --platform <id> --url <url>`。
 - **先手机预览，再真发**（2026-12-18 用户明确要求）：任何平台正式提交/发表前，必须先让用户在**手机端预览**成品（图片顺序、标题、描述排版、封面），用户确认后才执行 `--execute` 或点发表；不允许跳过手机预览直接真发。
 - **统一发布台账**：`.moonpub/publish-ledger.json`（相对文章工作区）记录每篇每平台状态（`package_ready` / `published`）。`publish-all` 会跳过已发布/已就绪平台，防重复。`MOONPUB_PUBLISH_IGNORE_LEDGER=1` 只在明确要重试失败提交时用（如本次快手 526 被拒后重发），不可日常跳过。
-- **登录 profile 隔离**：WeChat `~/.config/moonpub/chrome-profile`、小红书 `xhs-chrome-profile`、抖音 `douyin-chrome-profile`、快手 `kuaishou-chrome-profile`、B 站 `bili-session.json`。账号风险由操作者承担；不导出 cookie、不走第三方中转。
+- **登录 profile 隔离**：WeChat `~/.config/moonpub/chrome-profile`、小红书 `xhs-chrome-profile`、抖音 `douyin-chrome-profile`、快手 `kuaishou-chrome-profile`、X（推特） `twitter-chrome-profile`、B 站 `bili-session.json`。账号风险由操作者承担；不导出 cookie、不走第三方中转。
 - `--temporary-profile`：退出即删、不存 cookie、**不恢复登录态 → 每次重扫码**；日常固定发布用持久独立 profile。
 
 ---
@@ -139,6 +140,16 @@
   5. 成功标志：页面出现 toast「已发表」；图文列表「图文 (4)」出现新帖即视为已发布。`--article` 会写统一台账 `published`。
 - **真发状态**：**已发布**（2026-12-18 00:19，Notion 风 6 图 + 493 字描述 + 短标题「零基础，真能学会编程吗？」，账号「寻月隐」；图文列表确认，台账 `published`）。
 
+### 3.8 X（推特）
+
+- **发帖车道**：`twitter-publish <article.md> [--probe | --execute] [--headed] [--article <md>]`；只有浏览器车道，没有 API 车道，也没有离线包。
+- **内容规格（待核实：未真机 `--execute` 复测）**：1 条推文 ≤ 280 加权字符（CJK 记 2、拉丁记 1、URL 统一记 23）；最多 4 张图（jpg/jpeg/png/webp/gif）**或**恰好 1 个视频（mp4/mov/m4v/webm），两者不可混放。
+- **登录与 profile**：独立 Chrome profile `~/.config/moonpub/twitter-chrome-profile`；浏览器默认无头，首次登录或观察加 `--headed`（程序不代解验证码 / 2FA）。
+- **安全闸**：默认预演；`--probe` 只读探测并输出到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`）；`--execute` 才真正提交；只有服务端 `CreateTweet` 响应带回 tweet id 且回读一致才记 `Published`，否则记 `package_ready`。
+- **选择器状态**：按 2026-12 的 x.com DOM 快照对齐，尚未真机 `--execute` 复测——首次运行先跑 `--probe`；x.com 改版后可能失效。
+- **台账与总控**：`--article <md>` 写入统一发布台账（平台 id `twitter`）；`publish-all` 暂未接入 twitter 输入。
+- **真发状态**：尚未真机发布；首次运行前先手机端确认文案/媒体，再 `--probe`、再 `--execute`。
+
 ---
 
 ## 四、发布台账与状态口径（备查）
@@ -183,3 +194,4 @@
 | 2026-12-17 | 快手描述上限代码落地 500：`kuaishou-publish` 门禁 1000→500、`kuaishou-package` 文案阈值 2000→500、帮助与单测同步 | 用户确认修改；`cargo test --lib` 2464 passed + 关键契约测试全绿 |
 | 2026-12-18 | 视频号图文真发打通并记录：标题 ≤22 字、描述 ≤1000 字；图文入口 `finderNewLifeCreate`；修复 `channels-publish` 图文路由、shadow DOM 按钮命中、相对素材路径、登录 cookie 兼容与渲染等待 | 视频号图文 00:19 真发成功（图文列表第 4 条 + 「已发表」toast），`cargo test --lib channels_publish` 34 passed |
 | 2026-12-18 | 新增发布前置硬规则：正式发表前必须先在手机端预览并由用户确认，禁止跳过预览直接真发 | 用户要求「下次要先手机预览」 |
+| 2026-12-22 | 补记 X（推特）浏览器车道：≤ 280 加权字符、≤ 4 图或恰好 1 视频不可混放、独立 profile `twitter-chrome-profile`、默认无头 / `--headed`、无离线包、`publish-all` 暂未接入；选择器为 2026-12 快照待真机 `--execute` 复测 | `moonpub help twitter-publish` 与 PR #513/#520/#535 源码口径对齐 |

@@ -111,7 +111,7 @@ moonpub cover Articles/drafts/文章名.md --style clean
 moonpub cover Articles/drafts/文章名.md --style gradient --screenshot
 ```
 
-风格可选：`dark` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest`
+风格可选（22 种，完整清单见 `moonpub layout-recipes`）：`editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` / `ai-art` / `dark` / `geek-black` / `blueprint` / `ai-lab` / `clean` / `minimal` / `warm` / `serif` / `gradient` / `literary` / `ink` / `sunset` / `forest` / `workflow`（`warm` / `serif` / `editorial` 偏黄，不推荐）
 
 `--screenshot` 会在本地用 Chrome headless 将 HTML 截图为 `文章名.cover.png`（900×500px），可上传到微信素材库作封面图。
 
