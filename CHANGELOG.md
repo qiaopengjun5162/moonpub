@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.73](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.72...v0.4.73) (2026-12-22)
+
+
+### Features
+
+* **publish:** 统一发布物料推导并把 xhs-longform/douyin-article/twitter 接入 publish-all ([#585](https://github.com/qiaopengjun5162/moonpub/issues/585)) ([4e08c1d](https://github.com/qiaopengjun5162/moonpub/commit/4e08c1dd8abbf8742b16e272f2289ca3c6882d3f))
+
 ## [0.4.72](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.71...v0.4.72) (2026-12-22)
 
 
