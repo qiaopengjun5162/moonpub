@@ -21,7 +21,7 @@ use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, Node, NodeId, SetFileInputFilesParams,
 };
-use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, InsertTextParams};
 use chromiumoxide::layout::Point;
 use serde::{Deserialize, Serialize};
 
@@ -450,6 +450,32 @@ impl PublishKind {
     }
 }
 
+/// 音乐搜索词归一：空串与 `none` / `off` / 关闭类词都表示「不添加音乐」。
+/// 归一后保留 `auto` 作为「取推荐列表第一首」的哨兵值，其余是搜索关键词。
+pub fn normalize_music_query(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if matches!(lower.as_str(), "none" | "off" | "no")
+        || matches!(text, "关闭" | "不加" | "不用" | "无")
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+/// 解析最终音乐搜索词：CLI `--music` > 环境变量 `MOONPUB_CHANNELS_MUSIC` > 包内
+/// `compliance.json.music`；`none` / `off` 显式关闭。真机未登录时也能先把词落进包。
+pub fn resolve_music_query(
+    package_music: Option<&str>,
+    cli_music: Option<&str>,
+    env_music: Option<&str>,
+) -> Option<String> {
+    normalize_music_query(cli_music.or(env_music).or(package_music))
+}
+
 /// 从合规包派生的填表计划：只描述「要填什么、传哪些素材」，不含任何浏览器动作。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelsPublishPlan {
@@ -460,6 +486,8 @@ pub struct ChannelsPublishPlan {
     /// 按发布顺序排列的素材绝对路径（视频单元素 / 图片 NN 序列）。
     pub media: Vec<PathBuf>,
     pub source_fingerprint: String,
+    /// 背景音乐搜索词（`auto` 取推荐第一首）；`None` 表示不添加音乐。
+    pub music: Option<String>,
 }
 
 /// 校验合规包是否可作为发布计划来源：只认本工具产出的两个 schema、
@@ -533,6 +561,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
         .as_str()
         .unwrap_or("")
         .to_owned();
+    let music = normalize_music_query(compliance["music"].as_str());
 
     Ok(ChannelsPublishPlan {
         package: package.to_path_buf(),
@@ -541,6 +570,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
         description,
         media,
         source_fingerprint,
+        music,
     })
 }
 
@@ -594,7 +624,7 @@ pub fn channels_publish_plan_text(report: &ChannelsPublishPlanReport) -> String 
         &report.plan.short_title
     };
     format!(
-        "channels-publish (离线发布计划)\n  mode: {}\n  kind: {}\n  package: {}\n  short_title: {}\n  description: {} 字\n  media ({}): {}\n  source_fingerprint: {}\n  notice: {}\n  next: {}\n  risk: {}\n  receipt: {}\n  published: {}",
+        "channels-publish (离线发布计划)\n  mode: {}\n  kind: {}\n  package: {}\n  short_title: {}\n  description: {} 字\n  media ({}): {}\n  source_fingerprint: {}\n  music: {}\n  notice: {}\n  next: {}\n  risk: {}\n  receipt: {}\n  published: {}",
         report.mode,
         report.plan.kind.as_str(),
         report.plan.package.display(),
@@ -613,6 +643,7 @@ pub fn channels_publish_plan_text(report: &ChannelsPublishPlanReport) -> String 
         } else {
             &report.plan.source_fingerprint
         },
+        report.plan.music.as_deref().unwrap_or("(不添加)"),
         report.notice,
         report.next_command,
         report.risk_notice,
@@ -933,6 +964,107 @@ fn mark_and_focus_js(selectors: &[&str], attr: &str) -> String {
     )
 }
 
+/// 图文发表页「音乐」行入口：递归所有 open shadow root 找可见的 `.post-link-wrap`，
+/// 优先匹配含「选择背景音乐」占位或已带 `.bgm-form-content-wrap` 的那个（避免误点其它
+/// link 占位），滚动到视口中间并返回中心点坐标 JSON `{x,y}`；找不到返回空串。
+fn bgm_entry_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let all; try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); };
+      walk(document);
+      let target = null;
+      let fallback = null;
+      for (const r of roots) {
+        let cands; try { cands = r.querySelectorAll('.post-link-wrap'); } catch (e) { continue; }
+        for (let i = 0; i < cands.length; i++) {
+          const el = cands[i];
+          if (el.getClientRects().length === 0) continue;
+          if (!fallback) fallback = el;
+          const t = (el.textContent || '').trim();
+          const cls = String(el.className || '').toLowerCase();
+          if (t.indexOf('选择背景音乐') >= 0 || cls.indexOf('bgm') >= 0 || el.querySelector('.bgm-form-content-wrap')) { target = el; break; }
+        }
+        if (target) break;
+      }
+      if (!target) target = fallback;
+      if (!target) return '';
+      try { target.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
+      const r = target.getBoundingClientRect();
+      return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2});
+    })()"#
+}
+
+/// 定位「选择背景音乐」下拉里的搜索框：只选可见 input，打标记并聚焦。
+/// Vue 忽略 JS 合成点击，但 CDP insertText 需要真实焦点，所以先取元素再 focus。
+fn bgm_search_focus_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let all; try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); };
+      walk(document);
+      const sels = ["input[placeholder*='歌名']", "input[placeholder*='搜索']", ".link-list-options input", "mp-search input"];
+      for (const sel of sels) {
+        for (const r of roots) {
+          let el; try { el = r.querySelector(sel); } catch (e) { continue; }
+          if (!el || el.getClientRects().length === 0) continue;
+          el.setAttribute('data-mp-bgm-search', '1');
+          if (typeof el.focus === 'function') el.focus();
+          return 'ok:' + (el.tagName || '?').toLowerCase();
+        }
+      }
+      return '';
+    })()"#
+}
+
+/// 读取音乐搜索结果：返回 `{empty, item:{x,y,title}}`。取第一个可见
+/// `.bgm-item-wrap` 内的 `.info-wrap`（没有则点整项），并识别「暂无背景音乐」。
+fn bgm_results_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let all; try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); };
+      walk(document);
+      let item = null;
+      let empty = false;
+      for (const r of roots) {
+        let all; try { all = r.querySelectorAll('.bgm-item-wrap'); } catch (e) { continue; }
+        for (let i = 0; i < all.length; i++) {
+          const wrap = all[i];
+          if (wrap.getClientRects().length === 0) continue;
+          const inner = wrap.querySelector('.info-wrap');
+          item = (inner && inner.getClientRects().length > 0) ? inner : wrap;
+          break;
+        }
+        if (item) break;
+        let emptyEls; try { emptyEls = r.querySelectorAll('.bgm-table-wrap .text, .bgm-table-wrap .content-wrap'); } catch (e) { continue; }
+        for (let i = 0; i < emptyEls.length; i++) {
+          if ((emptyEls[i].textContent || '').indexOf('暂无背景音乐') >= 0 && emptyEls[i].getClientRects().length > 0) empty = true;
+        }
+      }
+      if (!item) return JSON.stringify({empty: empty, item: null});
+      try { item.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
+      const rc = item.getBoundingClientRect();
+      const title = (item.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+      return JSON.stringify({empty: false, item: {x: rc.x + rc.width / 2, y: rc.y + rc.height / 2, title: title}});
+    })()"#
+}
+
+/// 读已选中的背景音乐文案（`.bgm-form-content-wrap .text`），未选中返回空串。
+fn bgm_selected_text_js() -> &'static str {
+    r#"(() => {
+      const roots = [];
+      const walk = (r) => { roots.push(r); let all; try { all = r.querySelectorAll('*'); } catch (e) { return; }
+        for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) walk(all[i].shadowRoot); };
+      walk(document);
+      for (const r of roots) {
+        let el; try { el = r.querySelector('.bgm-form-content-wrap .text'); } catch (e) { continue; }
+        if (el && el.getClientRects().length > 0) return (el.textContent || '').trim();
+      }
+      return '';
+    })()"#
+}
+
 /// 一次 `--execute` 的结果报告。所有动作留痕，回执按中立契约映射。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelsExecuteReport {
@@ -947,6 +1079,8 @@ pub struct ChannelsExecuteReport {
     pub url_after: String,
     pub notice: String,
     pub risk_notice: String,
+    /// 背景音乐步骤的结果（软失败说明）；未配置音乐时为 `None`。
+    pub music: Option<String>,
     pub receipt: PublishReceipt,
 }
 
@@ -992,6 +1126,25 @@ pub fn run_channels_execute(
     cdp::run(async move { execute_once(plan, headed, temporary_profile).await })
 }
 
+/// 等发表页表单挂好：Wujie 微前端异步渲染，轮询到四类控件全命中（最多约 35 秒）；
+/// 登录失效/渲染未完成时返回最后一次探测结果，由调用方按真实 status 报错。
+async fn probe_until_ready(page: &Page, mode_label: &'static str) -> ChannelsProbeReport {
+    let mut probe = ChannelsProbeReport::from_observation(mode_label, String::new(), "");
+    for _ in 0..35 {
+        cdp::sleep_ms(1_000).await;
+        let raw_url = page.url().await.ok().flatten().unwrap_or_default();
+        let current_url = cdp::sanitize_wechat_url(&raw_url);
+        let probe_raw = eval_page_string(page, &probe_script()).await;
+        probe = ChannelsProbeReport::from_observation(mode_label, current_url, &probe_raw);
+        // 刚 goto 完的空白页会被判成 NeedsLogin：只有四类控件都命中才算就绪，
+        // 未命中就一直轮询到 35 秒再由下游按真实 status 报错（登录失效/未校准）。
+        if SelectorCalibration::from_probe(&probe).ready() {
+            break;
+        }
+    }
+    probe
+}
+
 /// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
 /// 安全闸点击 → 保守确认。任何一步没校准或没命中都软停，绝不盲发。
 async fn execute_once(
@@ -1021,24 +1174,7 @@ async fn execute_once(
     // Wujie 微前端壳 + 表单是异步渲染的：7 秒只是经验值，慢的时候上传框/发表按钮
     // 还没挂上。轮询到关键控件齐了（最多约 35 秒）再派生校准，避免把未渲染完的
     // DOM 误判成 not_calibrated；登录失效则立刻停。
-    let mut probe = ChannelsProbeReport::from_observation(mode_label, String::new(), "");
-    for _ in 0..35 {
-        cdp::sleep_ms(1_000).await;
-        let raw_url = page.url().await.ok().flatten().unwrap_or_default();
-        let current_url = cdp::sanitize_wechat_url(&raw_url);
-        let probe_raw = page
-            .evaluate(probe_script().as_str())
-            .await
-            .ok()
-            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-            .unwrap_or_default();
-        probe = ChannelsProbeReport::from_observation(mode_label, current_url, &probe_raw);
-        // 刚 goto 完的空白页会被判成 NeedsLogin：只有四类控件都命中才算就绪，
-        // 未命中就一直轮询到 35 秒再由下游按真实 status 报错（登录失效/未校准）。
-        if SelectorCalibration::from_probe(&probe).ready() {
-            break;
-        }
-    }
+    let probe = probe_until_ready(page, mode_label).await;
     let calibration = SelectorCalibration::from_probe(&probe);
     let url_before = probe.current_url.clone();
 
@@ -1054,6 +1190,7 @@ async fn execute_once(
         url_after: String::new(),
         notice,
         risk_notice: execute_risk_notice(),
+        music: None,
         receipt,
     };
 
@@ -1072,15 +1209,17 @@ async fn execute_once(
         ));
     }
 
-    stage_and_fill(page, &plan).await?;
+    let music = stage_and_fill(page, &plan).await?;
 
     let clicked = click_publish(page).await?;
     if !clicked {
-        return Ok(base(
+        let mut report = base(
             "publish_blocked",
             "发表按钮被遮挡或没命中「发表」文案，未点击。请看截图到后台人工确认。".to_owned(),
             neutral_execution("安全闸拒绝点发表（遮挡或非发表按钮）".to_owned()),
-        ));
+        );
+        report.music = music;
+        return Ok(report);
     }
 
     // 保守确认：轮询落地状态，只有明确成功标志才算发出去。
@@ -1101,13 +1240,15 @@ async fn execute_once(
     let receipt = executed_receipt(outcome, &url_after, detail);
     let mut report = base(status, notice, receipt);
     report.url_after = url_after;
+    report.music = music;
     drop(session);
     Ok(report)
 }
 
 /// 上传素材并填标题/描述：视频走视频 input、图文走图片 input，先 JS 打标记再
 /// CDP 塞文件；文本框用 insertText 分批写中文。任一步失败都返回错误（未发布）。
-async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<(), String> {
+/// 填完描述后按计划尝试添加背景音乐（软失败），返回音乐步骤的说明。
+async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<Option<String>, String> {
     let upload_sels = match plan.kind {
         PublishKind::Video => VIDEO_UPLOAD_SELECTORS,
         PublishKind::Image => IMAGE_UPLOAD_SELECTORS,
@@ -1136,8 +1277,12 @@ async fn stage_and_fill(page: &Page, plan: &ChannelsPublishPlan) -> Result<(), S
     {
         return Err("描述框命中过却写入失败（页面结构变化）；未发布".to_owned());
     }
+    let music = match plan.music.as_deref() {
+        Some(query) => Some(apply_music(page, query).await),
+        None => None,
+    };
     cdp::sleep_ms(1_500).await;
-    Ok(())
+    Ok(music)
 }
 
 /// 点击发表后轮询落地状态：只有明确成功标志/登录失效才提前停，URL 变化但无
@@ -1327,6 +1472,120 @@ async fn fill_field(
     Ok(true)
 }
 
+/// 在页面里执行只读/定位脚本，取字符串结果；脚本报错或非字符串返回空串。
+async fn eval_page_string(page: &Page, js: &str) -> String {
+    page.evaluate(js)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+        .unwrap_or_default()
+}
+
+/// CDP 可信鼠标坐标点击（Vue 表单忽略 JS 合成点击）。缺少坐标返回 false。
+async fn click_json_point(page: &Page, point: &serde_json::Value) -> bool {
+    let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
+        return false;
+    };
+    let target = Point { x, y };
+    let _ = page.move_mouse(target).await;
+    page.click(target).await.is_ok()
+}
+
+/// 向 mp-search 发一次真实回车（rawKeyDown → char → keyUp）触发搜索事件。
+async fn press_bgm_enter(page: &Page) -> Result<(), String> {
+    for (kind, text) in [("rawKeyDown", None), ("char", Some("\r")), ("keyUp", None)] {
+        let raw = serde_json::json!({
+            "type": kind, "key": "Enter", "code": "Enter",
+            "keyIdentifier": "Enter",
+            "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+            "text": text, "unmodifiedText": text,
+        });
+        let params: DispatchKeyEventParams =
+            serde_json::from_value(raw).map_err(|e| format!("构造回车键事件（{kind}）: {e}"))?;
+        page.execute(params)
+            .await
+            .map_err(|e| format!("发送回车键（{kind}）: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 在已弹出的音乐下拉里聚焦搜索框 → insertText 写关键词 → 回车触发搜索。
+async fn submit_bgm_query(page: &Page, query: &str) -> bool {
+    let marked = eval_page_string(page, bgm_search_focus_js()).await;
+    if !marked.starts_with("ok:") {
+        return false;
+    }
+    if page
+        .execute(InsertTextParams::new(query.to_owned()))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    cdp::sleep_ms(300).await;
+    let _ = press_bgm_enter(page).await;
+    true
+}
+
+/// 轮询音乐下拉的搜索结果（最多 12 秒）；识别到「暂无背景音乐」连续 3 轮就提前放弃。
+async fn wait_bgm_item(page: &Page) -> Option<serde_json::Value> {
+    let mut empty_rounds = 0;
+    for _ in 0..12 {
+        cdp::sleep_ms(1_000).await;
+        let raw = eval_page_string(page, bgm_results_js()).await;
+        if raw.is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if !value["item"].is_null() {
+            return Some(value["item"].clone());
+        }
+        if value["empty"].as_bool() == Some(true) {
+            empty_rounds += 1;
+            if empty_rounds >= 3 {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// 给当前表单选择背景音乐（软失败）：打开「选择背景音乐」下拉 → 搜索 `query`
+/// （`auto` 不搜、直接取推荐列表第一首）→ CDP 点第一个结果 → 校验已选文案。
+/// 任何一步失败只返回可读说明，不阻断填表与发表主流程。
+async fn apply_music(page: &Page, query: &str) -> String {
+    let auto = query.eq_ignore_ascii_case("auto");
+    let entry_raw = eval_page_string(page, bgm_entry_js()).await;
+    if entry_raw.is_empty() {
+        return "音乐：未找到「选择背景音乐」入口（表单结构可能变化），已跳过".to_owned();
+    }
+    let entry: serde_json::Value = serde_json::from_str(&entry_raw).unwrap_or_default();
+    if !click_json_point(page, &entry).await {
+        return "音乐：点开音乐选择器失败，已跳过".to_owned();
+    }
+    cdp::sleep_ms(800).await;
+    if !auto && !submit_bgm_query(page, query).await {
+        return "音乐：未找到音乐搜索框，已跳过".to_owned();
+    }
+    let Some(item) = wait_bgm_item(page).await else {
+        return if auto {
+            "音乐：推荐列表暂无可用音乐，已跳过".to_owned()
+        } else {
+            format!("音乐：搜索「{query}」未找到可添加的结果，已跳过")
+        };
+    };
+    let title = item["title"].as_str().unwrap_or("").to_owned();
+    if !click_json_point(page, &item).await {
+        return "音乐：点击搜索结果失败，已跳过".to_owned();
+    }
+    cdp::sleep_ms(1_200).await;
+    let selected = eval_page_string(page, bgm_selected_text_js()).await;
+    if selected.is_empty() {
+        return format!("音乐：已点选「{title}」但未能确认生效，请到后台核对");
+    }
+    format!("音乐：已选择「{selected}」")
+}
+
 /// 发表按钮点击：命中检测 + 纯函数安全闸 + CDP 可信鼠标坐标点击。
 async fn click_publish(page: &Page) -> Result<bool, String> {
     let raw = page
@@ -1360,7 +1619,7 @@ async fn click_publish(page: &Page) -> Result<bool, String> {
 
 pub fn channels_execute_text(report: &ChannelsExecuteReport) -> String {
     format!(
-        "channels-publish (execute)\n  mode: {}\n  dry_run: {}\n  kind: {}\n  status: {}\n  calibration: {}\n  url_before: {}\n  url_after: {}\n  notice: {}\n  risk: {}\n  receipt: {}\n  published: {}",
+        "channels-publish (execute)\n  mode: {}\n  dry_run: {}\n  kind: {}\n  status: {}\n  calibration: {}\n  url_before: {}\n  url_after: {}\n  music: {}\n  notice: {}\n  risk: {}\n  receipt: {}\n  published: {}",
         report.mode,
         report.dry_run,
         report.kind,
@@ -1387,6 +1646,7 @@ pub fn channels_execute_text(report: &ChannelsExecuteReport) -> String {
         } else {
             &report.url_after
         },
+        report.music.as_deref().unwrap_or("-"),
         report.notice,
         report.risk_notice,
         report.receipt.detail,
@@ -1597,6 +1857,89 @@ mod tests {
     }
 
     #[test]
+    fn plan_reads_music_and_normalizes_off_values() {
+        let temp = std::env::temp_dir().join(format!("mp-chplan-music-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let pkg = make_package(&temp, "channels-image-post/v1", "01.png");
+        let mut compliance: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pkg.join("compliance.json")).unwrap())
+                .unwrap();
+        compliance["music"] = serde_json::json!("科技感 专注 电子");
+        std::fs::write(pkg.join("compliance.json"), compliance.to_string()).unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(plan.music.as_deref(), Some("科技感 专注 电子"));
+        let json = channels_publish_plan_json(&ChannelsPublishPlanReport::from_plan(plan));
+        assert!(json.contains("科技感 专注 电子"));
+
+        compliance["music"] = serde_json::json!("none");
+        std::fs::write(pkg.join("compliance.json"), compliance.to_string()).unwrap();
+        assert!(plan_from_package(&pkg).unwrap().music.is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn music_query_normalizes_off_values_and_resolves_priority() {
+        for off in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("none"),
+            Some("OFF"),
+            Some("关闭"),
+            Some("不加"),
+        ] {
+            assert!(normalize_music_query(off).is_none(), "{off:?} 应表示不添加");
+        }
+        assert_eq!(
+            normalize_music_query(Some(" auto ")).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            resolve_music_query(Some("包内"), Some("CLI"), Some("env")).as_deref(),
+            Some("CLI"),
+            "CLI 优先"
+        );
+        assert_eq!(
+            resolve_music_query(Some("包内"), None, Some("env")).as_deref(),
+            Some("env"),
+            "env 次之"
+        );
+        assert_eq!(
+            resolve_music_query(Some("包内"), None, None).as_deref(),
+            Some("包内")
+        );
+        assert!(
+            resolve_music_query(Some("包内"), Some("none"), None).is_none(),
+            "CLI 显式 none 可关闭包内音乐"
+        );
+    }
+
+    #[test]
+    fn bgm_scripts_pierce_shadow_dom_without_synthetic_clicks_or_credentials() {
+        for js in [
+            bgm_entry_js(),
+            bgm_search_focus_js(),
+            bgm_results_js(),
+            bgm_selected_text_js(),
+        ] {
+            assert!(js.contains("shadowRoot"), "必须穿透 shadow DOM: {js}");
+            assert!(
+                !js.contains(".click()"),
+                "Vue 忽略合成点击，不得 .click(): {js}"
+            );
+            let lower = js.to_ascii_lowercase();
+            assert!(!lower.contains("cookie"), "脚本不得读凭据: {js}");
+            assert!(!lower.contains("localstorage"), "脚本不得读 storage: {js}");
+            assert!(!lower.contains(".value"), "脚本不得读写输入值: {js}");
+        }
+        assert!(bgm_entry_js().contains("选择背景音乐"));
+        assert!(
+            bgm_results_js().contains("暂无背景音乐"),
+            "需识别空结果提前放弃"
+        );
+    }
+
+    #[test]
     fn plan_rejects_missing_media() {
         let temp = std::env::temp_dir().join(format!("mp-chplan-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -1615,6 +1958,7 @@ mod tests {
             description: "正文".to_owned(),
             media: vec![PathBuf::from("/tmp/pkg/a.mp4")],
             source_fingerprint: "fp".to_owned(),
+            music: Some("科技感".to_owned()),
         };
         let report = ChannelsPublishPlanReport::from_plan(plan);
         let receipt = report.neutral();

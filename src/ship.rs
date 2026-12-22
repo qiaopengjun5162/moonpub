@@ -214,7 +214,10 @@ fn html_cover(
         cover::resolve_subtitle(inputs.front),
         inputs.front.author.as_deref().unwrap_or(inputs.author),
         inputs.parsed_style,
-        cover::resolve_cover_tag(inputs.front, cfg.brand.cover_tag.as_deref()),
+        &cover::CoverMeta {
+            tag: cover::resolve_cover_tag(inputs.front, cfg.brand.cover_tag.as_deref()),
+            date: inputs.front.date.as_deref(),
+        },
     )?;
     results.push(format!(
         "cover:  {} (style={})",

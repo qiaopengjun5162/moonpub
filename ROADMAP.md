@@ -20,7 +20,7 @@ MoonPub 的长期方向是本地优先的多平台发布工作台：写一次，
 已经完成：
 
 - Markdown / Obsidian 到微信公众号 HTML 和 draft JSON。
-- 22 种封面风格（含 `swiss-dark`）、本地预览截图素材，以及 31 套正文主题 / 20 种 Block。
+- 23 种封面风格（含 `swiss-dark` / `paper-red`）、本地预览截图素材，以及 32 套正文主题 / 20 种 Block。
 - 微信官方 API 草稿创建、更新、图片上传。
 - 多平台发布目的地：小红书（合规包 + 探针/显式发布 + 只读诊断）、视频号（上传包/图片消息包 + 探针/显式发布）、抖音（离线图文包 + 探针/显式发布）、快手（离线合规包）、B 站（只读查询 + 默认预演投稿）、YouTube（官方 API 车道 / Studio 自动化车道，默认预演）、X（推特）（独立 Chrome profile 里的 x.com 发帖框车道，默认预演）。
 - 多平台统一发布协议（预演 / 凭据 / 执行 / 回执）与平台间零依赖的模块边界守卫。
@@ -30,7 +30,7 @@ MoonPub 的长期方向是本地优先的多平台发布工作台：写一次，
 - macOS / Linux / Windows release 资产。
 - Obsidian 插件首页雏形，已接入当前文章、飞书和照片三条首次入口。
 - `layout-audit` 质量门和 `layout-recipes` 排版配方发现入口。
-- `cover-gallery`：把 22 个封面风格一次渲成一张带编号角标的样张总览图（contact sheet），
+- `cover-gallery`：把 23 个封面风格一次渲成一张带编号角标的样张总览图（contact sheet），
   选风格不用再连着渲二十多次、逐个文件翻。
 - 已记录微信公众号归档输入源设计：先从用户显式提供的公开 URL 进入 Inbox，并参考外部归档器把已知 URL、历史列表、订阅增量、代理历史和浏览增强分成不同风险层；Phase 1 进一步收窄为链接到标准 Markdown、图片下载显式开启、本地 HTML fallback，不急着做高风险批量历史抓取。
 - 已记录 `yichen-skills` 参考融合地图：吸收草稿优先、dry-run、私有 vault、closeout/audit 等产品原则，不复制外部代码，也不把高风险平台抓取做进主线。

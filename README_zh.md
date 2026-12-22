@@ -31,7 +31,7 @@ MoonPub 是一个**本地优先的多平台发布工作台**——不是托管 S
 | X（推特） | 在独立 Chrome profile 里通过 x.com 发帖框发文字 + 最多 4 张图或 1 个视频（`twitter-publish`）；默认预演 / `--probe` / `--execute`；浏览器默认无头，首次登录/观察加 `--headed` |
 | Zola 博客 | 本地文件导出 |
 
-还有这些也在盒子里：飞书秒记、照片组与视频的素材摄入；`radar` / `wiki` / `fetch` 用于选题与调研；可选的 AI 写作命令（`write` / `expand` / `polish` / `humanize`）；Obsidian 插件与 MCP server；31 套正文主题、22 套封面风格与 20 种 Block 模板。
+还有这些也在盒子里：飞书秒记、照片组与视频的素材摄入；`radar` / `wiki` / `fetch` 用于选题与调研；可选的 AI 写作命令（`write` / `expand` / `polish` / `humanize`）；Obsidian 插件与 MCP server；32 套正文主题、23 套封面风格与 20 种 Block 模板。
 
 ## 先看效果（30 秒，不需要公众号账号）
 
@@ -340,7 +340,7 @@ root = "/path/to/ObsidianMain"
 [wechat]
 appid = "wx..."
 author = "寻月隐君"
-theme = "geek"                 # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "geek"                 # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 account_type = "personal"      # personal | verified | service | wecom
 auto_publish = false            # 推荐保持 false，最终发布由人工确认
 thumb_media_id = ""             # 默认封面图 media_id（ship 会自动上传刷新）
@@ -399,7 +399,7 @@ moonpub test-yulan --to <你的微信号> # 单独发送后台预览
 
 第一次让 `configure` 发送手机预览时，需要告诉 MoonPub 发给谁（`--to <你的微信号>`、`WECHAT_PREVIEW_TO` 环境变量，或之前保存的 `.moonpub/preview_to`）。成功一次后自动记住，以后 `configure` / `test-yulan` 不再需要输入。如果没有配置接收人，预览发送步骤会提示一次并跳过，configure 的其它步骤仍继续完成。
 
-支持 22 种封面 style，完整清单和适用场景跑 `moonpub layout-recipes` 或 `moonpub help cover`。其中 `editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是**内容驱动、少文字**的封面（分类小标 + 大标题 + 小作者，配色构图由标题和摘要确定性推导，同一篇永远同一张）；`ai-art` 走 OpenAI 图片生成，需要 `[ai] provider = "openai"` 和 `OPENAI_API_KEY`；其余为固定版式风格。
+支持 23 种封面 style，完整清单和适用场景跑 `moonpub layout-recipes` 或 `moonpub help cover`。其中 `editorial` / `swiss` / `swiss-dark` / `aurora` / `riso` / `noir` / `bauhaus` 是**内容驱动、少文字**的封面（分类小标 + 大标题 + 小作者，配色构图由标题和摘要确定性推导，同一篇永远同一张）；`paper-red`（纸本·朱砂）是暖纸底 + 墨色宋体大标题 + 朱砂强调与右下角「证毕」方块，适合观点与数据反差类文章；`ai-art` 走 OpenAI 图片生成，需要 `[ai] provider = "openai"` 和 `OPENAI_API_KEY`；其余为固定版式风格。
 
 首版验收清单见 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)；产品定位见 [docs/PRODUCT_WRAP_ZH.md](docs/PRODUCT_WRAP_ZH.md)；长期路线见 [ROADMAP.md](ROADMAP.md)。更多文档入口集中在文末「参考资料」。
 
@@ -459,7 +459,7 @@ moonpub test-yulan --to <你的微信号> # 单独调试微信后台预览发送
 moonpub test-yulan --title "草稿标题" --to <你的微信号>
 ```
 
-如果你在 `moonpub.toml` 中配置了 `[template].name`，`configure` / `ship` 会在预览前自动尝试插入对应微信后台模板；未配置时该步骤会软跳过。
+如果你在 `moonpub.toml` 中配置了 `[template].name`，`configure` / `ship` 会在预览前自动尝试插入对应微信后台模板；未配置时该步骤会软跳过。图文合集名来自 `--collection <合集名>` 或 `[wechat] collection`（都没配置时跳过合集步骤）；文末账号名片在模板之后、保存之前自动插入（搜索名来自 `[wechat] profile_name`，默认「寻月隐君」）。
 
 当前自动化状态：
 
@@ -467,10 +467,12 @@ moonpub test-yulan --title "草稿标题" --to <你的微信号>
 |------|------|
 | 原创声明 | ✅ |
 | 赞赏 | ✅ |
+| 合集 | ✅ 按 `--collection` / `[wechat] collection` 选择目标合集 |
 | 留言 | ✅ |
 | 创作来源 | ✅ |
+| 模板插入 | ✅ 按 `[template].name` 插入；未配置时跳过 |
+| 账号名片 | ✅ 模板之后、保存之前插入文末 |
 | 预览 | ✅ |
-| 合集 | ⏸ 已禁用 |
 
 ## Block 模板系统
 
@@ -551,7 +553,7 @@ label: 慢慢来
 
 ## 正文排版主题
 
-`moonpub render` / `moonpub ship` 会按 `[wechat].theme` 或文章 frontmatter `theme` 渲染正文。当前有 31 套正文主题：
+`moonpub render` / `moonpub ship` 会按 `[wechat].theme` 或文章 frontmatter `theme` 渲染正文。当前有 32 套正文主题：
 
 | 主题 | 适合场景 |
 |------|----------|
@@ -586,8 +588,9 @@ label: 慢慢来
 | `nord` | Nord 冷调、克制的工程笔记 |
 | `one-dark` | One Dark 编辑器感、代码密集型文章 |
 | `gruvbox` | Gruvbox 复古暖调、终端怀旧风 |
+| `paper-red` | 纸本·朱砂：白底墨黑宋体正文 + 朱砂 `#b23a2b` 点缀，与同名封面风格同配色 |
 
-如果你不想从 31 套主题和 20 种 Block 里慢慢试，可以直接看 [微信文章排版配方](docs/LAYOUT_RECIPES_ZH.md)，里面按生活随笔、静谧开篇、口述随记、合集开篇、记忆留档、照片记录、日更贴图、读书笔记、技术文章、AI 工程笔记、系统设计复盘、日报周报和透明信源简报给了可复制结构。
+如果你不想从 32 套主题和 20 种 Block 里慢慢试，可以直接看 [微信文章排版配方](docs/LAYOUT_RECIPES_ZH.md)，里面按生活随笔、静谧开篇、口述随记、合集开篇、记忆留档、照片记录、日更贴图、读书笔记、技术文章、AI 工程笔记、系统设计复盘、日报周报和透明信源简报给了可复制结构。
 
 也可以直接在命令行查看主题分组、重点主题和配方索引：
 
@@ -626,17 +629,18 @@ moonpub cover article.md --style aurora       # 极光渐变：深夜底 + 柔�
 moonpub cover article.md --style riso         # 丝网印刷：纸底双色套印 + 噪点
 moonpub cover article.md --style noir         # 黑白电影：条纹光 + 胶片齿孔
 moonpub cover article.md --style bauhaus      # 包豪斯几何：原色圆 / 方 / 三角
+moonpub cover article.md --style paper-red    # 纸本·朱砂：暖纸底 + 墨色宋体大标题 + 朱砂强调
 moonpub cover article.md --style dark         # 固定版式：深色风格
 moonpub cover article.md --screenshot         # 同时生成 PNG
 moonpub cover article.md --square --screenshot # 同时出 1080×1080 分享方卡（用 cover_title 短标题）
-moonpub cover-gallery article.md              # 22 个风格一次渲成一张样张总览图
+moonpub cover-gallery article.md              # 23 个风格一次渲成一张样张总览图
 ```
 
-22 个风格只靠名字选不出来，`moonpub cover-gallery` 会把同一篇文章按全部模板各渲一格、缩到一半拼成一张 `*.cover-gallery.png`，每格左上角标着 `01 editorial` 这样的编号，图例按同一顺序印在终端里。它只用一张图回答「这篇文章配哪个封面好看」，且不会在文章目录里留一堆 `.cover.html`。`--styles swiss,noir` 只看几个，`--cols 2` 放大格子。`ai-art` 不在总览里——那格要真调文生图 API，每次出的图都不一样。
+23 个风格只靠名字选不出来，`moonpub cover-gallery` 会把同一篇文章按全部模板各渲一格、缩到一半拼成一张 `*.cover-gallery.png`，每格左上角标着 `01 editorial` 这样的编号，图例按同一顺序印在终端里。它只用一张图回答「这篇文章配哪个封面好看」，且不会在文章目录里留一堆 `.cover.html`。`--styles swiss,noir` 只看几个，`--cols 2` 放大格子。`ai-art` 不在总览里——那格要真调文生图 API，每次出的图都不一样。
 
 900×500 的原图看着完整，公众号按 900×383（列表横图）或 500×500（分享方图）裁完却可能切掉标题。`moonpub cover-safe-zone article.md` 检查现有封面，写出 `*.cover-safe-zone.png`（把三种裁切框叠在图上），并逐个视图报出内容被裁掉的百分比。这是像素启发式、不是文字识别，渐变背景封面请肉眼核对预览图。只报 warn、绝不拦发布；`--json` 给结构化结论。
 
-风格总共 22 个，完整清单在 `moonpub layout-recipes`（文本与 `--json` 的 `cover_styles` 都有）。写错名字会直接失败，不会静默换模板：`moonpub cover` 与 `moonpub ship` 都以 `unknown cover style: <name>` 退出并给出最近的名字，`moonpub preflight` 也会判 fail。注意正文主题名（`notebook` / `paper` 等）不能当封面风格用——两套清单不通用。
+风格总共 23 个，完整清单在 `moonpub layout-recipes`（文本与 `--json` 的 `cover_styles` 都有）。写错名字会直接失败，不会静默换模板：`moonpub cover` 与 `moonpub ship` 都以 `unknown cover style: <name>` 退出并给出最近的名字，`moonpub preflight` 也会判 fail。注意正文主题名（`notebook` / `paper` 等）不能当封面风格用——两套清单不通用。
 
 封面相关的 frontmatter 字段：
 
@@ -754,11 +758,13 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫；全程离线，由人在 creator.douyin.com 发布 |
 | `moonpub package-all` | 一份素材一次出五平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all` 预演命令（xhs/douyin/kuaishou/channels/bili；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布；B 站经 `--bili-package` 发图文动态，回执保持 PackageReady 直到 `mark-published`） |
-| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点（从标题、话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词）/合集/话题标签（封面保留默认第一张图）但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。传 `--article` 可过统一发布台账闸门并入账 |
-| `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，填完后的设置不传时默认自动启用——`--music <关键词\|auto\|none>`（搜索并添加第一条结果；不传或 `auto`/根据内容最多按内容试 3 个词，都找不到时回退默认热门音乐第一首；`none`/`off` 关闭音乐）、`--hotspot <关键词\|auto\|none>`（关联第一条匹配热点；不传或 `auto`/根据内容按内容最多试 3 次并优先匹配当前热榜，全不匹配就不关联并打印热榜；`none`/`off` 关闭热点）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点（从标题、话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词）/合集/话题标签（封面保留默认第一张图）但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。抖音 profile 默认 `~/.config/moonpub/douyin-chrome-profile`（第二个抖音号用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录，支持 `~/` 前缀，两个号登录态互不覆盖）。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub douyin-article` | 把一篇 Markdown 文章填进抖音创作中心「文章」（长图文）编辑器：默认预演（只离线把 Markdown 渲染成 tiptap 子集 HTML，校验标题 30 / 摘要 30 / 正文 20000 字符 / 最多 5 个话题与本地图片、封面文件）；`--execute` 打开文章页填标题/摘要/正文、经工具栏图片选择器逐张插入正文卡片图、上传封面与可选头图、逐个确认精确匹配的平台真实 `#话题`、默认按阅读友好热门挑配乐（`--music auto`：按文章主题搜索候选，排除动感/卡点/DJ 等高节奏曲风，按安静/钢琴曲/纯音乐等关键词 + 抖音使用人数 + 1–3 分钟时长打分；`--music <关键词>` 自定义搜索词，`--music none` 跳过；配乐步骤失败会直接报错，不会静默无音乐），回读表单后**停在发布前**；`--confirm-publish`（必须同时给 `--execute`）才点真正的发布按钮并到内容管理页做现场判定；回执永不宣称 Published（统一台账最高只记 PackageReady，请本人核对后用 `mark-published` 落账）；抖音 profile 默认 `~/.config/moonpub/douyin-chrome-profile`（第二个抖音号用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录，支持 `~/` 前缀） |
+| `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，填完后的设置不传时默认自动启用——`--music <关键词\|auto\|none>`（搜索并添加第一条结果；不传或 `auto`/根据内容 最多按内容试 3 个词，都找不到时回退默认热门音乐第一首；`none`/`off` 关闭音乐）、`--hotspot <关键词\|auto\|none>`（关联第一条匹配热点；不传或 `auto`/根据内容 按内容最多试 3 次并优先匹配当前热榜，全不匹配就不关联并打印热榜；`none`/`off` 关闭热点）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 | `moonpub xhs-skill-upload` | 把本地 Agent Skill（含 `SKILL.md` 的目录或 `.zip`）上传到小红书 RedSkill；默认预演（只做本地校验与确定性打包，不开浏览器），`--execute` 驱动真实两步上传页并点发布；成功只认页面 toast，不声称审核通过 |
+| `moonpub xhs-longform` | 把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文笔记；默认预演（清洗 Markdown、校验标题/描述限制），`--execute` 过小红书发布台账、导入清洗后的 `.md` 并点发布；成功只认页面正向证据，统一台账保留此前的小红书链接、把长文链接写进 detail |
 | `moonpub twitter-publish` | 在独立 Chrome profile 里通过 x.com/compose/post 发文字 + 最多 4 张图或 1 个视频：默认预演，`--probe` 只读 DOM 快照，`--execute` 真发；浏览器默认无头运行，加 `--headed` 才显示窗口便于首次登录、观察或人工核对；文字上限 280 加权字符（中文按 2、链接按 23），图片与视频不能混放；只有 `CreateTweet` 响应带回推文 id 且回读一致才记 Published。传 `--article` 可过统一发布台账闸门并入账 |
 
 ### 发布与平台后台
@@ -774,7 +780,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported` |
 | `moonpub update-draft` | 更新已有微信草稿 |
 | `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出 |
-| `moonpub configure` | 自动配置后台设置并预览发送 |
+| `moonpub configure` | 自动配置后台设置（原创/赞赏/合集/留言/创作来源/模板/账号名片）并预览发送 |
 | `moonpub step-test` | 交互式浏览器自动化测试 |
 | `moonpub test-zanshang` | 只测试赞赏步骤 |
 | `moonpub test-chuangzuo` | 只测试创作来源步骤 |

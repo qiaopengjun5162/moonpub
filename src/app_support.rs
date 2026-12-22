@@ -56,10 +56,10 @@ pub(crate) fn wechat_channel_resolutions(cfg: &Config) -> Vec<ChannelResolution>
 pub(crate) fn run_wechat_health(
     options: &Options,
     headed: bool,
-    temporary_profile: bool,
+    flags: crate::cdp::BrowserFlags<'_>,
 ) -> Result<String, AppError> {
     let whitelist = whitelist_view_for_options(options)?;
-    crate::publish::health(headed, temporary_profile, options.json, &whitelist).map_err(|e| {
+    crate::publish::health(headed, flags, options.json, &whitelist).map_err(|e| {
         AppError::PushFailed {
             message: e,
             ip_hint: None,

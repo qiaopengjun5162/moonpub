@@ -32,9 +32,20 @@
 //! 分享弹窗链接）取自公开的 Studio 自动化项目（creatorhub、fawazahmed0/youtube-uploader、
 //! linouk23/youtube_uploader_selenium），并已用本机登录后的 Studio 上传页做过页面结构
 //! 探测；改版仍可能让它们失效——所以 [`Staged::confirmed`] 坚持「按钮点了 + 视频 id
-//! 读到了 + 字段回读一致」三条同时成立才算发布。能跑通与否最终只有真机冒烟能回答。
+//! 读到了 + 字段回读一致 + 向导内回读到目标可见性单选已选中」四条同时成立才算发布。
+//! 能跑通与否最终只有真机冒烟能回答。
+//!
+//! # 2026-12-22 真机校准
+//!
+//! 三条不能退回去的约束：① 注入前必须把视频路径 canonicalize 成绝对路径，CDP
+//! `DOM.setFileInputFiles` 在 Chrome 自己的 cwd 下解析相对路径，会报「文件不可读」；
+//! ② 上传向导弹窗打开后，背景编辑页也有同名的儿童向 / 可见性单选，且
+//! `getClientRects()` 同样非空，向导内的查找与点击必须限定在 [`UPLOAD_DIALOG_SCOPE`]；
+//! ③ 返回坐标前用 `document.elementFromPoint` 确认命中目标（否则落在
+//! `tp-yt-iron-overlay-backdrop.opened` 上的可信点击会被吃掉），点完再回读
+//! `aria-checked` / `checked` 才算选中。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
@@ -137,6 +148,148 @@ fn visibility_selectors(privacy: Privacy) -> &'static [&'static str] {
         Privacy::Unlisted => VISIBILITY_UNLISTED,
         Privacy::Private => VISIBILITY_PRIVATE,
     }
+}
+
+/// 上传向导弹窗宿主。见模块头 2026-12-22 真机校准第 ② 条：向导打开后背景编辑页
+/// 也有同名单选且同样「可见」，不限定作用域就会点到被遮罩挡住的背景那一组。
+const UPLOAD_DIALOG_SCOPE: &[&str] = &["ytcp-uploads-dialog"];
+
+/// 选择器数组 → JSON 字面量，嵌入 JS 脚本用。
+fn js_string_array(selectors: &[&str]) -> String {
+    Value::Array(
+        selectors
+            .iter()
+            .map(|selector| Value::String((*selector).to_owned()))
+            .collect(),
+    )
+    .to_string()
+}
+
+/// 作用域 + 可见元素查找的公共 JS 片段。
+///
+/// `scopeRoots` 把查找限定在指定宿主（空 `scope` 返回整个 document，供详情编辑页用）；
+/// `pickVisible` 按候选顺序取第一个可见且未禁用的元素，并穿透 shadow DOM。
+const SCOPE_SNIPPET: &str = r#"
+  const scopeRoots = (root, scope) => {
+    if (!scope.length) return [root];
+    const out = [];
+    for (const sel of scope) {
+      for (const el of root.querySelectorAll(sel)) out.push(el);
+    }
+    return out;
+  };
+  const pickVisible = (root, sels) => {
+    if (!root) return null;
+    const disabled = (el) => el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+    for (const sel of sels) {
+      for (const el of root.querySelectorAll(sel)) {
+        if (el.getClientRects().length === 0) continue;
+        if (disabled(el)) continue;
+        return el;
+      }
+    }
+    for (const host of root.querySelectorAll('*')) {
+      if (!host.shadowRoot) continue;
+      const el = pickVisible(host.shadowRoot, sels);
+      if (el) return el;
+    }
+    return null;
+  };
+  const pickScoped = (scope, sels) => {
+    for (const root of scopeRoots(document, scope)) {
+      const el = pickVisible(root, sels);
+      if (el) return el;
+    }
+    return null;
+  };"#;
+
+/// 在 `scope` 内找第一个可见目标并返回可信点击坐标。
+///
+/// 返回空串表示没找到、被禁用、尺寸为 0，或视口中心点被别的元素挡住
+/// （典型是 `tp-yt-iron-overlay-backdrop.opened`）。挡住时宁可不点，也不发一次
+/// 必然被吃掉的可信点击。脚本只算坐标，不在页内 `element.click()`。
+pub(crate) fn click_target_js(scope: &[&str], selectors: &[&str]) -> String {
+    format!(
+        r#"(() => {{{SCOPE_SNIPPET}
+  const el = pickScoped({scope}, {selectors});
+  if (!el) return '';
+  try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return '';
+  const x = r.x + r.width / 2;
+  const y = r.y + r.height / 2;
+  const hit = document.elementFromPoint(x, y);
+  if (!hit) return '';
+  if (!(hit === el || el.contains(hit) || hit.contains(el))) return '';
+  return JSON.stringify({{ x: x, y: y }});
+}})()"#,
+        scope = js_string_array(scope),
+        selectors = js_string_array(selectors),
+    )
+}
+
+/// 在 `scope` 内回读目标单选是否真的选中。
+///
+/// 返回 `"1"` 选中、`"0"` 未选中、空串未找到。判据同时认 `aria-checked="true"`、
+/// 原生 `checked` 属性与内部 `<input>` 的 `checked`：Polymer 单选与普通单选都覆盖。
+pub(crate) fn option_checked_js(scope: &[&str], selectors: &[&str]) -> String {
+    format!(
+        r#"(() => {{{SCOPE_SNIPPET}
+  const el = pickScoped({scope}, {selectors});
+  if (!el) return '';
+  if (el.getAttribute('aria-checked') === 'true') return '1';
+  if (el.checked === true) return '1';
+  const inner = typeof el.querySelector === 'function' ? el.querySelector('input[type=radio], input[type=checkbox]') : null;
+  if (inner && inner.checked === true) return '1';
+  return '0';
+}})()"#,
+        scope = js_string_array(scope),
+        selectors = js_string_array(selectors),
+    )
+}
+
+/// 统计 `scope` 内可见命中数（供等待步骤出现）。
+pub(crate) fn visible_count_js(scope: &[&str], selectors: &[&str]) -> String {
+    format!(
+        r#"(() => {{{SCOPE_SNIPPET}
+  const roots = scopeRoots(document, {scope});
+  const sels = {selectors};
+  let hit = 0;
+  const walk = (root) => {{
+    for (const sel of sels) {{
+      for (const el of root.querySelectorAll(sel)) {{
+        if (el.getClientRects().length > 0) hit += 1;
+      }}
+    }}
+    for (const host of root.querySelectorAll('*')) {{
+      if (host.shadowRoot) walk(host.shadowRoot);
+    }}
+  }};
+  for (const root of roots) walk(root);
+  return String(hit);
+}})()"#,
+        scope = js_string_array(scope),
+        selectors = js_string_array(selectors),
+    )
+}
+
+/// JS 返回的选中标记：只有字符串 `"1"` 算选中；`"0"`、空串、null 都不算。
+fn checked_flag_is_on(raw: Option<&str>) -> bool {
+    raw == Some("1")
+}
+
+/// 把待上传视频解析成绝对路径。
+///
+/// CDP `DOM.setFileInputFiles` 由 Chrome 进程按自己的 cwd 解析相对路径；用户在仓库里
+/// 传 `out/demo.mp4` 会被解析到 Chrome 找不到的位置，页面只报「找不到或无法读取你的
+/// 文件」。必须先 canonicalize，并把缺失文件变成一句能看懂的错。
+fn absolute_video_path(file: &Path) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(file)
+        .map_err(|error| format!("视频文件不可读（{}）：{error}", file.display()))?;
+    canonical
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("视频路径不是合法 UTF-8：{}", canonical.display()))
 }
 
 /// 读 Studio 页面状态（错误条、上传进度、检查状态、分享弹窗是否出现）。
@@ -671,6 +824,12 @@ pub(crate) struct Staged {
     pub(crate) problem: Vec<&'static str>,
     /// 是否真的点了发布按钮。
     pub(crate) publish_clicked: bool,
+    /// 是否在向导内回读到目标可见性单选真的被选中。
+    ///
+    /// 2026-12-22 真机：`#done-button` 点下去后页面可以给出视频 id，但视频停在私享
+    /// 草稿（受众未回答 / 可见性未选）。没有这一条，`publish_clicked + video_id` 会把
+    /// 私享草稿记成「已公开」。
+    pub(crate) visibility_confirmed: bool,
     /// 停在半路的原因（闸门、按钮没找到、超时）。
     pub(crate) notes: Vec<String>,
 }
@@ -678,11 +837,15 @@ pub(crate) struct Staged {
 impl Staged {
     /// 唯一可以对外说「已发布」的判据。
     ///
-    /// 三个条件缺一个都不算：点了按钮但没有 id，说明页面没给出可核对的结果；字段没
-    /// 回读一致就宣称发布，等于把「标题没写进去」的视频发给观众。这条是
-    /// `invariants.toml` id=10 同源教训（接口回 0 不等于已发布）在自动化车道上的形态。
+    /// 四个条件缺一个都不算：点了按钮但没有 id，说明页面没给出可核对的结果；字段没
+    /// 回读一致就宣称发布，等于把「标题没写进去」的视频发给观众；没回读到目标可见性
+    /// 单选选中，视频可能只是私享草稿。这条是 `invariants.toml` id=10 同源教训（接口
+    /// 回 0 不等于已发布）在自动化车道上的形态。
     pub(crate) fn confirmed(&self) -> bool {
-        self.publish_clicked && self.video_id.is_some() && self.problem.is_empty()
+        self.publish_clicked
+            && self.video_id.is_some()
+            && self.problem.is_empty()
+            && self.visibility_confirmed
     }
 }
 
@@ -785,6 +948,7 @@ async fn pick_upload_target(page: &Page, timeout: Duration, headed: bool) -> Res
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: false,
+            visibility_confirmed: false,
             notes: vec![reason.clone()],
         };
         hold_open(&staged, headed);
@@ -864,6 +1028,51 @@ async fn launch_browser(headed: bool) -> Result<Browser, String> {
     Ok(browser)
 }
 
+/// 填完标题/描述后走完上传向导：闸门 → 儿童向 → 可见性 → `#done-button`。
+///
+/// 每一步都限定向导弹窗作用域并回读选中状态；任何一步失败返回一句给用户看的
+/// note，调用方只记进 `Staged.notes` 并收尾——视频已经注入，不能丢掉已发生的事实。
+async fn advance_wizard(
+    page: &Page,
+    checked: &CheckedPlan,
+    timeout: Duration,
+    staged: &mut Staged,
+) -> Result<(), String> {
+    if let PublishGate::Hold(reason) = publish_gate(checked.plan.execute, checked.plan.privacy) {
+        return Err(reason.to_owned());
+    }
+
+    // 儿童向声明：必须显式选一项才能点 Next。没给 --kids 时选「不是为儿童打造」
+    // （Studio 默认口径），--kids yes 才选 MFK。写不进就停，带着「未回答受众」
+    // 继续点 Next 只会一路空等。
+    let kids = if checked.plan.made_for_kids == Some(true) {
+        MADE_FOR_KIDS_YES
+    } else {
+        MADE_FOR_KIDS_NO
+    };
+    select_option(page, UPLOAD_DIALOG_SCOPE, kids, timeout)
+        .await
+        .map_err(|reason| format!("没能选中「是否为儿童打造」单选：{reason}"))?;
+
+    // 详情 → 视频元素 → 检查 → 可见性：逐步点 Next，直到可见性单选出现。
+    advance_to_visibility(page, timeout).await?;
+    let privacy = visibility_selectors(checked.plan.privacy);
+    select_option(page, UPLOAD_DIALOG_SCOPE, privacy, timeout)
+        .await
+        .map_err(|reason| {
+            format!(
+                "没能选中可见性单选（{}）：{reason}；停在发布前",
+                checked.plan.privacy.wire()
+            )
+        })?;
+    staged.visibility_confirmed = true;
+    // 最终提交：Studio 的 `#done-button`（三档可见性共用）。
+    if !click_first_visible(page, UPLOAD_DIALOG_SCOPE, DONE_SELECTORS, timeout).await {
+        return Err("没找到或点不到 #done-button：视频已填好，请在浏览器里手动点发布".to_owned());
+    }
+    Ok(())
+}
+
 async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
     let headed = checked.plan.headed;
     let mut browser = launch_browser(headed).await?;
@@ -884,6 +1093,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: false,
+            visibility_confirmed: false,
             notes: Vec::new(),
         };
 
@@ -901,7 +1111,7 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
         }
 
         // Studio 收下文件后会跳到详情编辑页（标题 / 简介这一步）。等不到就别往下走。
-        if !wait_for_any_visible(&page, STUDIO_EDITOR_SELECTORS, timeout, wait_secs()).await {
+        if !wait_for_any_visible(&page, &[], STUDIO_EDITOR_SELECTORS, timeout, wait_secs()).await {
             staged
                 .notes
                 .push("注入后没等到 Studio 详情编辑页：请检查浏览器里上传是否开始".to_owned());
@@ -920,40 +1130,10 @@ async fn upload_async(checked: &CheckedPlan) -> Result<Staged, String> {
         .await;
         classify(&mut staged, "description", description);
 
-        // 儿童向声明：必须显式选一项才能点 Next。没给 --kids 时选「不是为儿童打造」
-        // （Studio 默认口径），--kids yes 才选 MFK。
-        let kids = if checked.plan.made_for_kids == Some(true) {
-            MADE_FOR_KIDS_YES
-        } else {
-            MADE_FOR_KIDS_NO
-        };
-        let _ = click_first_visible(&page, kids, timeout).await;
-
-        match publish_gate(checked.plan.execute, checked.plan.privacy) {
-            PublishGate::Hold(reason) => {
-                staged.notes.push(reason.to_owned());
-                return Ok(finish(staged, headed));
-            }
-            PublishGate::Publish => {}
-        }
-
-        // 详情 → 视频元素 → 检查 → 可见性：逐步点 Next，直到可见性单选出现。
-        if let Err(reason) = advance_to_visibility(&page, timeout).await {
+        // 儿童向 → 闸门 → 可见性 → #done-button 全段收进 advance_wizard：每一步都
+        // 限定向导弹窗、点击后回读选中状态；任何一步失败只记 note 并收尾。
+        if let Err(reason) = advance_wizard(&page, checked, timeout, &mut staged).await {
             staged.notes.push(reason);
-            return Ok(finish(staged, headed));
-        }
-        // 选可见性（public / unlisted / private 三档互斥单选）。
-        if !click_first_visible(&page, visibility_selectors(checked.plan.privacy), timeout).await {
-            staged
-                .notes
-                .push("没找到可见性单选：页面结构可能又改了，停在原样".to_owned());
-            return Ok(finish(staged, headed));
-        }
-        // 最终提交：Studio 的 `#done-button`（三档可见性共用）。
-        if !click_first_visible(&page, DONE_SELECTORS, timeout).await {
-            staged
-                .notes
-                .push("没找到 #done-button：视频已填好，请在浏览器里手动点发布".to_owned());
             return Ok(finish(staged, headed));
         }
         staged.publish_clicked = true;
@@ -1194,8 +1374,9 @@ async fn set_files(page: &Page, checked: &CheckedPlan) -> Result<(), String> {
     {
         return Err("打了标记的 file input 在 CDP DOM 里找不到".to_owned());
     }
+    let video = absolute_video_path(&checked.plan.file)?;
     let params = SetFileInputFilesParams::builder()
-        .files(vec![checked.plan.file.to_string_lossy().into_owned()])
+        .files(vec![video])
         .node_id(node_id)
         .build()
         .map_err(|error| error.to_string())?;
@@ -1240,40 +1421,17 @@ async fn write_field(page: &Page, selectors: &[&str], want: &str, timeout: Durat
 /// 与旧版「必须恰好 1 个命中」的差别：Studio 的同一段结构里常有隐藏的同 id 节点，
 /// 而多候选列表里先命中的那条就是更具体的（例如 `tp-yt-paper-radio-button` 优先于
 /// 宽松的 `[name=...]`）。要求唯一命中会把「其实能点」误报成「找不到」。
-async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration) -> bool {
-    let script = format!(
-        r#"(() => {{
-  const sels = {selectors};
-  const disabled = (el) => el.disabled === true || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
-  const pick = (root) => {{
-    for (const sel of sels) {{
-      for (const el of root.querySelectorAll(sel)) {{
-        if (el.getClientRects().length === 0) continue;
-        if (disabled(el)) continue;
-        return el;
-      }}
-    }}
-    for (const host of root.querySelectorAll('*')) {{
-      if (!host.shadowRoot) continue;
-      const el = pick(host.shadowRoot);
-      if (el) return el;
-    }}
-    return null;
-  }};
-  const el = pick(document);
-  if (!el) return '';
-  try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 || r.height === 0) return '';
-  return JSON.stringify({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }});
-}})()"#,
-        selectors = Value::Array(
-            selectors
-                .iter()
-                .map(|selector| Value::String((*selector).to_owned()))
-                .collect()
-        )
-    );
+///
+/// `scope` 决定在哪里找：详情编辑页在弹窗外传空（整个 document），上传向导里的
+/// 单选 / 按钮必须传 [`UPLOAD_DIALOG_SCOPE`]。脚本先用 `elementFromPoint` 确认目标点
+/// 没被遮罩挡住，挡住时返回空串，不发一次必然被吃掉的点击。
+async fn click_first_visible(
+    page: &Page,
+    scope: &[&str],
+    selectors: &[&str],
+    timeout: Duration,
+) -> bool {
+    let script = click_target_js(scope, selectors);
     let Some(value) = evaluate(page, &script, timeout).await else {
         return false;
     };
@@ -1294,37 +1452,70 @@ async fn click_first_visible(page: &Page, selectors: &[&str], timeout: Duration)
         .is_ok()
 }
 
-/// 轮询直到任一候选选择器「可见」，返回是否等到。
+/// 读一次目标单选在作用域内是否真的选中。
+async fn option_is_checked(
+    page: &Page,
+    scope: &[&str],
+    selectors: &[&str],
+    timeout: Duration,
+) -> bool {
+    let raw =
+        eval_text_as_string(evaluate(page, &option_checked_js(scope, selectors), timeout).await);
+    checked_flag_is_on(raw.as_deref())
+}
+
+/// 点击后轮询回读，给 Polymer 的属性/渲染留一点时间。
+async fn wait_until_checked(
+    page: &Page,
+    scope: &[&str],
+    selectors: &[&str],
+    timeout: Duration,
+) -> bool {
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if option_is_checked(page, scope, selectors, timeout).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// 选中一个单选并回读确认；点不中、被遮罩吃掉或回读仍为未选中都返回原因。
+///
+/// 只发 `click_first_visible` 然后假设成功，是 2026-12-22 真机「后台账写了已发布、
+/// 实际是私享草稿」的入口：可信点击落在 backdrop 上不报错，流程照样往下走。
+async fn select_option(
+    page: &Page,
+    scope: &[&str],
+    selectors: &[&str],
+    timeout: Duration,
+) -> Result<(), String> {
+    if option_is_checked(page, scope, selectors, timeout).await {
+        return Ok(());
+    }
+    for _ in 0..3 {
+        if click_first_visible(page, scope, selectors, timeout).await
+            && wait_until_checked(page, scope, selectors, timeout).await
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    Err("点了单选但回读仍未选中（可能没点到或被弹窗遮罩吃掉）".to_owned())
+}
+
+/// 轮询直到 `scope` 内任一候选选择器「可见」，返回是否等到。
+///
+/// `scope` 为空 = 整个 document（详情编辑页）；向导里的步骤必须传
+/// [`UPLOAD_DIALOG_SCOPE`]，否则背景编辑页的同名单选会让等待立刻假成功。
 async fn wait_for_any_visible(
     page: &Page,
+    scope: &[&str],
     selectors: &[&str],
     timeout: Duration,
     secs: u64,
 ) -> bool {
-    let list = Value::Array(
-        selectors
-            .iter()
-            .map(|s| Value::String((*s).to_owned()))
-            .collect(),
-    );
-    let script = format!(
-        r#"(() => {{
-  const sels = {list};
-  let hit = 0;
-  const walk = (root) => {{
-    for (const sel of sels) {{
-      for (const el of root.querySelectorAll(sel)) {{
-        if (el.getClientRects().length > 0) hit += 1;
-      }}
-    }}
-    for (const host of root.querySelectorAll('*')) {{
-      if (host.shadowRoot) walk(host.shadowRoot);
-    }}
-  }};
-  walk(document);
-  return String(hit);
-}})()"#
-    );
+    let script = visible_count_js(scope, selectors);
     let deadline = Instant::now() + Duration::from_secs(secs.max(1));
     loop {
         if let Some(raw) = eval_text_as_string(evaluate(page, &script, timeout).await)
@@ -1394,7 +1585,7 @@ async fn advance_to_visibility(page: &Page, timeout: Duration) -> Result<(), Str
     let deadline = Instant::now() + Duration::from_secs(wait_secs().max(60));
     let mut clicks = 0u32;
     loop {
-        if wait_for_any_visible(page, all_visibility, timeout, 1).await {
+        if wait_for_any_visible(page, UPLOAD_DIALOG_SCOPE, all_visibility, timeout, 1).await {
             return Ok(());
         }
         if let Some(status) = read_status(page, timeout).await
@@ -1413,7 +1604,9 @@ async fn advance_to_visibility(page: &Page, timeout: Duration) -> Result<(), Str
                 format!("等待可见性步骤超时（页面进度：{progress}）")
             });
         }
-        if clicks < 8 && click_first_visible(page, NEXT_SELECTORS, timeout).await {
+        if clicks < 8
+            && click_first_visible(page, UPLOAD_DIALOG_SCOPE, NEXT_SELECTORS, timeout).await
+        {
             clicks += 1;
             tokio::time::sleep(Duration::from_millis(1200)).await;
         } else {
@@ -1815,7 +2008,7 @@ mod tests {
         );
     }
 
-    /// `confirmed()` 的三个条件逐个拆掉都会让结论翻转——只测「全真」等于没测。
+    /// `confirmed()` 的四个条件逐个拆掉都会让结论翻转——只测「全真」等于没测。
     #[test]
     fn published_needs_id_clean_fields_and_a_click() {
         let staged = |id: Option<&str>, problem: &[&'static str], clicked: bool| Staged {
@@ -1823,6 +2016,7 @@ mod tests {
             verified: Vec::new(),
             problem: problem.to_vec(),
             publish_clicked: clicked,
+            visibility_confirmed: true,
             notes: Vec::new(),
         };
         assert!(staged(Some("abc123DEF-_"), &[], true).confirmed());
@@ -1832,6 +2026,10 @@ mod tests {
         assert!(!staged(None, &[], true).confirmed());
         // 点了、有 id，但标题没写进去 → 不能对观众说这条视频是好的。
         assert!(!staged(Some("abc123DEF-_"), &["title"], true).confirmed());
+        // 点了、有 id、字段也干净，但没回读到目标可见性选中 → 可能是私享草稿。
+        let mut unverified = staged(Some("abc123DEF-_"), &[], true);
+        unverified.visibility_confirmed = false;
+        assert!(!unverified.confirmed());
     }
 
     #[test]
@@ -1920,6 +2118,7 @@ mod tests {
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: false,
+            visibility_confirmed: false,
             notes: Vec::new(),
         };
         classify(&mut staged, "title", FieldState::Verified);
@@ -1941,7 +2140,7 @@ mod tests {
         assert_eq!(eval_text_as_string(None), None);
     }
 
-    /// 只有 confirmed() 的三种条件全满足才不拦；任何一项缺失都得留窗口给人。
+    /// 只有 confirmed() 的四个条件全满足才不拦；任何一项缺失都得留窗口给人。
     #[test]
     fn needs_hold_covers_every_unconfirmed_shape() {
         let confirmed = Staged {
@@ -1949,6 +2148,7 @@ mod tests {
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: true,
+            visibility_confirmed: true,
             notes: Vec::new(),
         };
         assert!(!needs_hold(&confirmed));
@@ -1958,9 +2158,75 @@ mod tests {
         let mut missing_click = confirmed.clone();
         missing_click.publish_clicked = false;
         assert!(needs_hold(&missing_click));
+        let mut missing_visibility = confirmed.clone();
+        missing_visibility.visibility_confirmed = false;
+        assert!(needs_hold(&missing_visibility));
         let mut problem = confirmed;
         problem.problem.push("title");
         assert!(needs_hold(&problem));
+    }
+
+    /// 注入前的绝对路径：相对路径必须变成绝对路径，不存在的文件要报「不可读」。
+    #[test]
+    fn absolute_video_path_resolves_relative_and_missing_files() {
+        let relative = PathBuf::from("src/youtube/browser.rs");
+        let resolved = absolute_video_path(&relative).expect("仓库里的文件必须能解析");
+        let canonical = std::fs::canonicalize(&relative).expect("canonicalize");
+        assert_eq!(PathBuf::from(&resolved), canonical);
+        assert!(PathBuf::from(&resolved).is_absolute());
+
+        let missing = absolute_video_path(Path::new("src/youtube/definitely-missing-video.mp4"));
+        assert!(
+            missing.unwrap_err().contains("不可读"),
+            "缺失文件要报成一句看得懂的错"
+        );
+    }
+
+    /// 点击脚本：限定在向导弹窗内、滚动后再量坐标、`elementFromPoint` 防遮罩，
+    /// 且不在页内合成 `.click()`（只能是 Rust 侧可信鼠标事件）。
+    #[test]
+    fn click_script_is_scoped_and_checks_the_hit_point() {
+        let script = click_target_js(UPLOAD_DIALOG_SCOPE, MADE_FOR_KIDS_NO);
+        assert!(script.contains("ytcp-uploads-dialog"), "{script}");
+        assert!(script.contains("VIDEO_MADE_FOR_KIDS_NOT_MFK"), "{script}");
+        assert!(script.contains("scrollIntoView"), "{script}");
+        assert!(script.contains("getBoundingClientRect"), "{script}");
+        assert!(script.contains("elementFromPoint"), "{script}");
+        assert!(script.contains("shadowRoot"), "{script}");
+        for bad in [".click(", "dispatchEvent", "setFileInputFiles"] {
+            assert!(!script.contains(bad), "点击脚本不该含 {bad}: {script}");
+        }
+        // 空 scope 表示整个 document（详情编辑页）。
+        let page_wide = click_target_js(&[], NEXT_SELECTORS);
+        assert!(page_wide.contains("return [root]"), "{page_wide}");
+    }
+
+    /// 选中回读脚本：在弹窗作用域内读 `aria-checked` / `checked`。
+    #[test]
+    fn checked_script_reads_the_scope_and_aria_state() {
+        let js = option_checked_js(UPLOAD_DIALOG_SCOPE, VISIBILITY_PUBLIC);
+        assert!(js.contains("ytcp-uploads-dialog"), "{js}");
+        assert!(js.contains("PUBLIC"), "{js}");
+        assert!(js.contains("aria-checked"), "{js}");
+        assert!(js.contains("getClientRects"), "{js}");
+    }
+
+    /// 可选步骤等待脚本也受作用域约束（否则背景同名 radio 会让等待假成功）。
+    #[test]
+    fn visible_count_script_honours_the_scope() {
+        let js = visible_count_js(UPLOAD_DIALOG_SCOPE, VISIBILITY_PRIVATE);
+        assert!(js.contains("ytcp-uploads-dialog"), "{js}");
+        assert!(js.contains("PRIVATE"), "{js}");
+        assert!(js.contains("getClientRects"), "{js}");
+    }
+
+    /// 选中标记只认字符串 "1"；其它任何返回都不算选中。
+    #[test]
+    fn checked_flag_only_accepts_one() {
+        assert!(checked_flag_is_on(Some("1")));
+        assert!(!checked_flag_is_on(Some("0")));
+        assert!(!checked_flag_is_on(Some("")));
+        assert!(!checked_flag_is_on(None));
     }
 
     /// 标记阶段的 JS 返回值：只有字符串 "1" 放行，null / 其它计数 / 读错都拒绝注入。

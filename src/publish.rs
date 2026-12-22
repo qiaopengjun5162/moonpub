@@ -12,10 +12,11 @@ use chromiumoxide::Page;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 
 use crate::cdp::{
-    BrowserProfileMode, SessionSave, ask_ok, check_wechat_health, local_wechat_health_now,
-    login_timeout_message, login_wait_secs, open_browser, probe_channels_health,
-    probe_channels_publish_page, readline, retry_click, run, save_session_and_report, setup_editor,
-    setup_editor_for_draft, shot, sleep_ms, wait_enter, wait_url, with_retained_resource,
+    BrowserFlags, BrowserProfileMode, SessionSave, account_name_from_nickname, ask_ok,
+    check_wechat_health, local_wechat_health_now, login_timeout_message, login_wait_secs,
+    open_browser, probe_channels_health, probe_channels_publish_page, promote_pending_account,
+    readline, retry_click, run, save_session_and_report, setup_editor, setup_editor_for_draft,
+    shot, sleep_ms, wait_backend_account_name, wait_enter, wait_url, with_retained_resource,
 };
 use crate::channels::{ChannelsHealthReport, channels_health_json, channels_health_text};
 use crate::channels_publish::{
@@ -25,17 +26,22 @@ use crate::channels_publish::{
 };
 use crate::protocol::{wechat_health_json, wechat_health_text};
 use crate::publish_steps::{
-    StepIo, step_baocun, step_chuangzuo, step_fucha, step_liuyan, step_moban, step_yuanzhuang,
-    step_yulan, step_zanshang, step_zanshang_newspic,
+    StepIo, step_baocun, step_chuangzuo, step_fucha, step_heji, step_liuyan, step_mingpian,
+    step_moban, step_yuanzhuang, step_yulan, step_zanshang, step_zanshang_newspic,
 };
 
 // ── Step name constants ──────────────────────────────────────────────────────
 const STEP_YUANZHUANG: &str = "yuanzhuang";
 const STEP_ZANSHANG: &str = "zanshang";
+const STEP_HEJI: &str = "heji";
 const STEP_LIUYAN: &str = "liuyan";
 const STEP_CHUANGZUO: &str = "chuangzuo";
 const STEP_MOBAN: &str = "moban";
+const STEP_MINGPIAN: &str = "mingpian";
 const STEP_YULAN: &str = "yulan";
+/// 账号名片搜索名的最后兜底（与 `step_test` 一致；12-17 真机成功路径就是它）。
+/// 可用 `[wechat] profile_name` 覆盖；不能借用预览接收人（那是微信号，不是名片名）。
+const DEFAULT_PROFILE_NAME: &str = "寻月隐君";
 /// `baocun` 与 `fucha` 每次都无条件跑，不在 `configure [<step>..]` 的可选项里
 /// （见 `is_valid_configure_step`）。给它们名字只是为了让收尾报告能点名是哪一步，
 /// 不是为了让人重跑它们——照这个名字跑 `moonpub configure baocun` 会被 CLI 判成
@@ -54,7 +60,14 @@ const STEP_FUCHA: &str = "fucha";
 pub fn is_valid_configure_step(name: &str) -> bool {
     matches!(
         name,
-        STEP_YUANZHUANG | STEP_ZANSHANG | STEP_LIUYAN | STEP_CHUANGZUO | STEP_MOBAN | STEP_YULAN
+        STEP_YUANZHUANG
+            | STEP_ZANSHANG
+            | STEP_HEJI
+            | STEP_LIUYAN
+            | STEP_CHUANGZUO
+            | STEP_MOBAN
+            | STEP_MINGPIAN
+            | STEP_YULAN
     )
 }
 
@@ -67,12 +80,16 @@ pub fn is_valid_configure_step(name: &str) -> bool {
 enum ConfigureAction<'a> {
     Yuanzhuang,
     Zanshang,
-    /// 合集 step 故意保持禁用：微信这套 UI 没复核之前不加自动化。
-    CollectionSkipped,
+    /// 合集：选中目标合集名（来自 `--collection` / `[wechat] collection`）。
+    Heji(&'a str),
+    /// 没配置合集名时的设计性跳过（不算未完成）。
+    HejiSkippedNoCollection,
     Liuyan,
     Chuangzuo,
     Moban(&'a str),
     MobanSkippedNoTemplate,
+    /// 正文末尾插入账号名片（必须在模板之后、保存之前：重推草稿会覆盖名片）。
+    Mingpian(&'a str),
     Baocun,
     Fucha,
     Yulan,
@@ -86,11 +103,14 @@ fn step_enabled(steps: &[String], name: &str) -> bool {
 /// 把「用户点了哪些步骤」翻译成一条确定的执行序列。
 ///
 /// 两条不变量写在函数体里而不是注释里：① `baocun` / `fucha` **无条件**执行，
-/// 前面任何一步被跳过，草稿也得落库；② 合集步骤即使被点名也不跑（它不在
-/// `is_valid_configure_step` 的枚举里，CLI 也会先拦掉）。
+/// 前面任何一步被跳过，草稿也得落库；② 没配合集名时合集步是设计性跳过
+/// （`HejiSkippedNoCollection`），不记入报告——否则没配 `[wechat] collection`
+/// 的人每次跑 configure 都会被警告一遍没请求过的步骤。
 fn configure_plan<'a>(
     steps: &[String],
     template_name: Option<&'a str>,
+    collection: Option<&'a str>,
+    profile_name: &'a str,
 ) -> Vec<ConfigureAction<'a>> {
     let mut plan = Vec::new();
     if step_enabled(steps, STEP_YUANZHUANG) {
@@ -99,7 +119,12 @@ fn configure_plan<'a>(
     if step_enabled(steps, STEP_ZANSHANG) {
         plan.push(ConfigureAction::Zanshang);
     }
-    plan.push(ConfigureAction::CollectionSkipped);
+    if step_enabled(steps, STEP_HEJI) {
+        match collection.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => plan.push(ConfigureAction::Heji(name)),
+            None => plan.push(ConfigureAction::HejiSkippedNoCollection),
+        }
+    }
     if step_enabled(steps, STEP_LIUYAN) {
         plan.push(ConfigureAction::Liuyan);
     }
@@ -112,12 +137,39 @@ fn configure_plan<'a>(
             None => plan.push(ConfigureAction::MobanSkippedNoTemplate),
         }
     }
+    if step_enabled(steps, STEP_MINGPIAN) {
+        plan.push(ConfigureAction::Mingpian(profile_name));
+    }
     plan.push(ConfigureAction::Baocun);
     plan.push(ConfigureAction::Fucha);
     if step_enabled(steps, STEP_YULAN) {
         plan.push(ConfigureAction::Yulan);
     }
     plan
+}
+
+/// 解析图文合集名：`--collection` > `[wechat] collection` > 未配置（跳过合集步）。
+pub(crate) fn resolve_article_collection(
+    flag: Option<&str>,
+    configured: Option<&str>,
+) -> Option<String> {
+    [flag, configured]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// 账号名片搜索名：`[wechat] profile_name` > 内置默认。
+///
+/// 不能借用预览接收人（`WECHAT_PREVIEW_TO` / `<articles>/.moonpub/preview_to`）：
+/// 那是接收预览的微信号，不是要插入的账号名片名。
+pub fn resolve_profile_name(configured: Option<&str>) -> &str {
+    configured
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(DEFAULT_PROFILE_NAME)
 }
 
 /// Truncates a browser URL for the step log at a UTF-8 character boundary.
@@ -149,10 +201,6 @@ fn xpath_literal(s: &str) -> String {
     }
 }
 
-fn browser_profile_mode(temporary_profile: bool) -> BrowserProfileMode {
-    BrowserProfileMode::from_temporary_flag(temporary_profile)
-}
-
 /// 从 `cgi-bin/home?token=…` 之类的 URL 里取 token。
 ///
 /// `step-test` 用它决定接下来打开哪个草稿列表页。取不到时返回空串而不是
@@ -165,45 +213,105 @@ fn token_from_home_url(url: &str) -> &str {
         .unwrap_or("")
 }
 
+struct LoginOutcome {
+    account_name: Option<String>,
+    saved: SessionSave,
+}
+
 /// Open WeChat MP, wait for QR scan, and keep the browser open.
-pub fn login(temporary_profile: bool) -> Result<String, String> {
-    run(async {
-        let mode = browser_profile_mode(temporary_profile);
-        let session = open_browser(false, &mode).await?;
-        let page = session.page.clone();
-        with_retained_resource(session, |session| {
-            Box::pin(async move {
-                page.goto("https://mp.weixin.qq.com")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                println!(
-                    "Scan QR once. Waiting up to {}s for WeChat backend login...",
-                    login_wait_secs()
-                );
-                let login_url = wait_url(&page, "cgi-bin/home").await;
-                if login_url.is_empty() {
-                    return Err(login_timeout_message(login_wait_secs()));
-                }
-                let saved = save_session_and_report(&session.browser, &mode).await;
-                match saved {
-                    SessionSave::Saved(count) => Ok(format!(
-                        "Login complete. {count} cookies saved for later CDP automation."
-                    )),
-                    SessionSave::SkippedTemporaryProfile => {
-                        println!(
-                            "Login complete. Temporary browser session will be discarded after this run."
-                        );
-                        Ok("done".to_owned())
-                    }
-                    // `moonpub login` 存在的唯一目的就是把登录态存下来；
-                    // 没存成还退出 0，等于让用户拿着一个假的「已登录」去推送。
-                    other => Err(other
-                        .warning()
-                        .unwrap_or_else(|| "登录态保存失败：未知原因".to_owned())),
-                }
+/// 打开浏览器等扫码（或复用已登录 profile），回到后台首页后尝试读取
+/// 当前公众号名称，并把 cookie 落盘。
+async fn perform_login(mode: &BrowserProfileMode) -> Result<LoginOutcome, String> {
+    let session = open_browser(false, mode).await?;
+    let page = session.page.clone();
+    let mode = mode.clone();
+    with_retained_resource(session, |session| {
+        Box::pin(async move {
+            page.goto("https://mp.weixin.qq.com")
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "Scan QR once. Waiting up to {}s for WeChat backend login...",
+                login_wait_secs()
+            );
+            let login_url = wait_url(&page, "cgi-bin/home").await;
+            if login_url.is_empty() {
+                return Err(login_timeout_message(login_wait_secs()));
+            }
+            let account_name = wait_backend_account_name(&page, 10_000).await;
+            if let Some(name) = &account_name {
+                println!("Logged in to WeChat account: {name}");
+            }
+            let saved = save_session_and_report(&session.browser, &mode).await;
+            Ok(LoginOutcome {
+                account_name,
+                saved,
             })
         })
-        .await
+    })
+    .await
+}
+
+pub fn login(flags: BrowserFlags<'_>) -> Result<String, String> {
+    run(async {
+        let mode = flags.mode()?;
+        let outcome = perform_login(&mode).await?;
+        match outcome.saved {
+            SessionSave::Saved(count) => {
+                let whose = outcome
+                    .account_name
+                    .as_deref()
+                    .map(|name| format!(" for WeChat account `{name}`"))
+                    .unwrap_or_default();
+                Ok(format!(
+                    "Login complete{whose}. {count} cookies saved for later CDP automation."
+                ))
+            }
+            SessionSave::SkippedTemporaryProfile => {
+                println!(
+                    "Login complete. Temporary browser session will be discarded after this run."
+                );
+                Ok("done".to_owned())
+            }
+            // `moonpub login` 存在的唯一目的就是把登录态存下来；
+            // 没存成还退出 0，等于让用户拿着一个假的「已登录」去推送。
+            other => Err(other
+                .warning()
+                .unwrap_or_else(|| "登录态保存失败：未知原因".to_owned())),
+        }
+    })
+}
+
+/// `login --new-account`：不预设账号名，扫码登录后从后台读公众号名称，
+/// 按名称落成 `~/.config/moonpub/accounts/<名称>/`，供后续 `--account <名称>` 切换。
+pub fn login_new_account() -> Result<String, String> {
+    run(async {
+        let staging = BrowserProfileMode::pending_account();
+        let Some(staging_name) = staging.account_name().map(str::to_owned) else {
+            return Err("内部错误：新账号登录模式未生成账号目录".to_owned());
+        };
+        let outcome = perform_login(&staging).await?;
+        if !matches!(outcome.saved, SessionSave::Saved(_)) {
+            return Err(outcome
+                .saved
+                .warning()
+                .unwrap_or_else(|| "登录态保存失败：未知原因".to_owned()));
+        }
+        let Some(nickname) = outcome.account_name else {
+            return Err(
+                "登录成功，但没能从微信后台读取到公众号名称；请改用 `moonpub login --account <公众号名称>` 重试"
+                    .to_owned(),
+            );
+        };
+        let final_name = account_name_from_nickname(&nickname)?;
+        let dir = promote_pending_account(&staging_name, &final_name)?;
+        println!(
+            "Saved login for WeChat account `{nickname}` -> {}",
+            dir.display()
+        );
+        Ok(format!(
+            "Login complete for `{nickname}`. Use `--account {final_name}` on later WeChat browser commands."
+        ))
     })
 }
 
@@ -224,11 +332,11 @@ pub(crate) fn health_probe_for(headed: bool) -> HealthProbe {
 
 pub fn health(
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
     json: bool,
     whitelist: &crate::wechat_whitelist::WhitelistView,
 ) -> Result<String, String> {
-    let mode = browser_profile_mode(temporary_profile);
+    let mode = flags.mode()?;
     if health_probe_for(headed) == HealthProbe::LocalReadonly {
         let report = local_wechat_health_now(&mode);
         return Ok(if json {
@@ -255,7 +363,7 @@ pub fn channels_health(
     json: bool,
 ) -> Result<String, String> {
     run(async move {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = BrowserProfileMode::from_temporary_flag(temporary_profile);
         let profile_mode = if temporary_profile {
             "temporary"
         } else {
@@ -279,7 +387,7 @@ pub fn channels_publish_probe(
     json: bool,
 ) -> Result<String, String> {
     run(async move {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = BrowserProfileMode::from_temporary_flag(temporary_profile);
         let profile_mode = if temporary_profile {
             "temporary"
         } else {
@@ -307,6 +415,16 @@ pub fn channels_publish_plan_cmd(package: &Path, json: bool) -> Result<String, S
     }
 }
 
+/// `configure` 的三个可选文本配置：模板名（`[template].name`）、图文合集名
+/// （`--collection` / `[wechat] collection`）与账号名片名（`[wechat] profile_name`）。
+/// 任一为空时模板/合集步骤是设计性跳过，名片名则回落到内置默认。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConfigureNames<'a> {
+    pub template: Option<&'a str>,
+    pub collection: Option<&'a str>,
+    pub profile_name: Option<&'a str>,
+}
+
 /// Configure a draft after it has been pushed via the WeChat API.
 ///
 /// Steps are soft-fail: if a button is not found, we print a warning and continue.
@@ -317,15 +435,15 @@ pub fn auto_configure(
     mid: &str,
     steps: &[String],
     headed: bool,
-    temporary_profile: bool,
-    template_name: Option<&str>,
+    flags: BrowserFlags<'_>,
+    names: ConfigureNames<'_>,
     evidence_dir: Option<&Path>,
     draft_title: Option<&str>,
 ) -> Result<ConfigureReport, String> {
     let steps = steps.to_vec();
     let evidence_dir = evidence_dir.map(|path| path.to_path_buf());
     run(async move {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = flags.mode()?;
         let session = setup_editor_for_draft(headed, &mode, Some(mid), draft_title).await?;
         let browser = session.browser;
         let page = session.page;
@@ -339,7 +457,7 @@ pub fn auto_configure(
             &page,
             evidence_dir.as_deref(),
             &steps,
-            template_name,
+            names,
             draft_title,
         )
         .await;
@@ -394,9 +512,9 @@ impl ConfigureReport {
     /// 两类不在此列，都是有意为之：
     /// - `fucha` 自己：它的结局由 `is_verified()` 和 `summary()` 的开头那句单独承载，
     ///   再列一遍会把同一个故障报两次。
-    /// - `configure_plan` 里的设计性跳过（合集、未配置 `[template].name`）：它们压根
+    /// - `configure_plan` 里的设计性跳过（没配合集名、未配置 `[template].name`）：它们压根
     ///   没调步骤函数，也就没有结局可记。把「用户没请求过的步骤」算成未完成，会让
-    ///   每个没配模板的人都收到一条自己没要过的警告。
+    ///   每个没配模板的人收到一条自己没要过的警告。
     pub fn unconfirmed_steps(&self) -> Vec<(&'static str, crate::publish_steps::StepOutcome)> {
         use crate::publish_steps::StepOutcome;
         self.steps
@@ -539,6 +657,12 @@ fn unconfirmed_next_command(name: &str, code: &str) -> String {
         "moban-not-found" => {
             "moonpub configure moban   # 先确认 [template].name 在后台模板列表里存在".to_owned()
         }
+        // 合集弹窗没打开或选项没找到：多半是合集名写错 / 后台还没建 / 页面暂时卡住；
+        // 重跑整步时带上准确的合集名。
+        "heji-row-not-found" | "heji-dialog-not-found" | "heji-option-not-found" => {
+            "moonpub configure heji --collection <合集名>   # 先确认后台合集列表里有这个名字"
+                .to_owned()
+        }
         _ if is_valid_configure_step(name) => {
             format!("moonpub configure {name}   # 单独重跑这一步")
         }
@@ -557,16 +681,18 @@ fn recorded_step(action: &ConfigureAction<'_>) -> Option<&'static str> {
     match action {
         ConfigureAction::Yuanzhuang => Some(STEP_YUANZHUANG),
         ConfigureAction::Zanshang => Some(STEP_ZANSHANG),
+        ConfigureAction::Heji(_) => Some(STEP_HEJI),
         ConfigureAction::Liuyan => Some(STEP_LIUYAN),
         ConfigureAction::Chuangzuo => Some(STEP_CHUANGZUO),
         ConfigureAction::Moban(_) => Some(STEP_MOBAN),
+        ConfigureAction::Mingpian(_) => Some(STEP_MINGPIAN),
         ConfigureAction::Baocun => Some(STEP_BAOCUN),
         ConfigureAction::Fucha => Some(STEP_FUCHA),
         ConfigureAction::Yulan => Some(STEP_YULAN),
         // 两类设计性跳过压根没调步骤函数，也就没有结局可记（理由见 `ConfigureReport::
-        // unconfirmed_steps` 的注释：把没请求过的步骤算成未完成，会让每个没配模板的人
-        // 每次都被警告一遍）。
-        ConfigureAction::CollectionSkipped | ConfigureAction::MobanSkippedNoTemplate => None,
+        // unconfirmed_steps` 的注释：把没请求过的步骤算成未完成，会让每个没配合集的
+        // 人每次都被警告一遍）。
+        ConfigureAction::HejiSkippedNoCollection | ConfigureAction::MobanSkippedNoTemplate => None,
     }
 }
 
@@ -588,16 +714,18 @@ async fn run_configure_plan(
     page: &Page,
     evidence_dir: Option<&Path>,
     steps: &[String],
-    template_name: Option<&str>,
+    names: ConfigureNames<'_>,
     draft_title: Option<&str>,
 ) -> ConfigureReport {
     let mut report = ConfigureReport::default();
-    for action in configure_plan(steps, template_name) {
+    let profile_name = resolve_profile_name(names.profile_name);
+    for action in configure_plan(steps, names.template, names.collection, profile_name) {
         let landed = match action {
             ConfigureAction::Yuanzhuang => step_yuanzhuang(page).await,
             ConfigureAction::Zanshang => step_zanshang(page).await,
-            ConfigureAction::CollectionSkipped => {
-                println!("▶ 合集... (skipped)");
+            ConfigureAction::Heji(name) => step_heji(page, name).await,
+            ConfigureAction::HejiSkippedNoCollection => {
+                println!("▶ 合集... (skipped: --collection / [wechat] collection not set)");
                 continue;
             }
             ConfigureAction::Liuyan => step_liuyan(page).await,
@@ -607,6 +735,7 @@ async fn run_configure_plan(
                 println!("▶ 模板插入... (skipped: [template].name not set)");
                 continue;
             }
+            ConfigureAction::Mingpian(name) => step_mingpian(page, name).await,
             ConfigureAction::Baocun => step_baocun(page).await,
             ConfigureAction::Fucha => {
                 let outcome = step_fucha(page, draft_title).await;
@@ -643,12 +772,12 @@ async fn run_configure_plan(
 /// Used to verify that login, draft list, editor entry, and the account-card
 /// insertion flow still work after WeChat UI changes.
 pub fn step_test(
-    articles_dir: &Path,
+    _articles_dir: &Path,
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
 ) -> Result<String, String> {
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = flags.mode()?;
         let session = open_browser(!headed, &mode).await?;
         let browser = session.browser;
         let page = session.page;
@@ -783,11 +912,8 @@ pub fn step_test(
 
         // ── Step 6b: 搜索 + 选中卡片 ──
         s += 1;
-        let profile_name = std::env::var("WECHAT_PREVIEW_TO")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| crate::publish_steps::preview_to_from_config(articles_dir))
-            .unwrap_or_else(|| "寻月隐君".to_owned());
+        let env_profile = std::env::var("WECHAT_PROFILE_NAME").ok();
+        let profile_name = resolve_profile_name(env_profile.as_deref()).to_owned();
         println!("\n══ Step {s}b: 搜索并选中「{profile_name}」 ══");
         wait_enter();
         let typed = page.evaluate(format!(
@@ -875,9 +1001,9 @@ pub fn step_test(
     })
 }
 
-pub fn test_chuangzuo(headed: bool, temporary_profile: bool) -> Result<String, String> {
+pub fn test_chuangzuo(headed: bool, flags: BrowserFlags<'_>) -> Result<String, String> {
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = flags.mode()?;
         let session = setup_editor(headed, &mode).await?;
         let browser = session.browser;
         let page = session.page;
@@ -893,9 +1019,9 @@ pub fn test_chuangzuo(headed: bool, temporary_profile: bool) -> Result<String, S
     })
 }
 
-pub fn test_zanshang(headed: bool, temporary_profile: bool) -> Result<String, String> {
+pub fn test_zanshang(headed: bool, flags: BrowserFlags<'_>) -> Result<String, String> {
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = flags.mode()?;
         let session = setup_editor(headed, &mode).await?;
         let browser = session.browser;
         let page = session.page;
@@ -946,18 +1072,11 @@ async fn dump_zanshang_dom(page: &Page, tag: &str) {
 pub fn test_yulan_for_title(
     articles_dir: &Path,
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
     draft_title: Option<&str>,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
-    test_yulan_for_draft(
-        articles_dir,
-        headed,
-        temporary_profile,
-        None,
-        draft_title,
-        to_wxname,
-    )
+    test_yulan_for_draft(articles_dir, headed, flags, None, draft_title, to_wxname)
 }
 
 /// Send a preview for a specific draft by appmsgid. Using the numeric id opens
@@ -967,30 +1086,23 @@ pub fn test_yulan_for_title(
 pub fn test_yulan_for_appmsgid(
     articles_dir: &Path,
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
     appmsgid: &str,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
-    test_yulan_for_draft(
-        articles_dir,
-        headed,
-        temporary_profile,
-        Some(appmsgid),
-        None,
-        to_wxname,
-    )
+    test_yulan_for_draft(articles_dir, headed, flags, Some(appmsgid), None, to_wxname)
 }
 
 fn test_yulan_for_draft(
     articles_dir: &Path,
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
     appmsgid: Option<&str>,
     draft_title: Option<&str>,
     to_wxname: Option<&str>,
 ) -> Result<String, String> {
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
+        let mode = flags.mode()?;
         let session = setup_editor_for_draft(headed, &mode, appmsgid, draft_title).await?;
         let browser = session.browser;
         let page = session.page;
@@ -1032,10 +1144,27 @@ pub(crate) fn parse_preview_qrcode_png(js_result: &str) -> Option<Vec<u8>> {
 }
 
 const DEFAULT_NEWSPIC_COLLECTION: &str = "隐于流光";
-const NEWSPIC_PREVIEW_RECEIPT: &str = ".moonpub/newspic-preview.json";
-const NEWSPIC_PUBLISH_RECEIPT: &str = ".moonpub/newspic-published.json";
+const NEWSPIC_PREVIEW_RECEIPT: &str = "newspic-preview.json";
+const NEWSPIC_PUBLISH_RECEIPT: &str = "newspic-published.json";
 const NEWSPIC_PREVIEW_TTL_SECS: u64 = 30 * 60;
 const NEWSPIC_DUPLICATE_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// 贴图回执按账号隔离：带 `--account <name>` 时写到
+/// `<articles>/.moonpub/accounts/<name>/<file>`，否则沿用 `<articles>/.moonpub/<file>`。
+/// 同一篇文章发多个贴图号时，预览回执与 24 小时重复发表守卫不会互相误匹配或误拦。
+pub(crate) fn newspic_receipt_path(
+    articles_dir: &Path,
+    file_name: &str,
+    mode: &BrowserProfileMode,
+) -> std::path::PathBuf {
+    let base = articles_dir.join(".moonpub");
+    match mode {
+        BrowserProfileMode::Account { name } => base.join("accounts").join(name).join(file_name),
+        BrowserProfileMode::Persistent | BrowserProfileMode::Temporary { .. } => {
+            base.join(file_name)
+        }
+    }
+}
 
 /// 解析贴图合集：CLI `--collection` > `[wechat] newspic_collection` > 默认「隐于流光」。
 pub(crate) fn resolve_newspic_collection(flag: Option<&str>, configured: Option<&str>) -> String {
@@ -1499,7 +1628,8 @@ async fn prepare_newspic_before_publish(page: &Page, collection: &str) {
 
 pub fn test_yulan_tupian(
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
+    articles_dir: &Path,
     draft_title: Option<&str>,
     output: Option<&str>,
     collection: Option<&str>,
@@ -1508,8 +1638,9 @@ pub fn test_yulan_tupian(
         return Err("test-yulan --tupian 需要 --title <贴图草稿标题>".to_owned());
     };
     let collection = resolve_newspic_collection(collection, None);
+    let mode = flags.mode()?;
+    let preview_receipt = newspic_receipt_path(articles_dir, NEWSPIC_PREVIEW_RECEIPT, &mode);
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
         let session =
             crate::cdp::setup_newspic_editor_for_title(headed, &mode, Some(title)).await?;
         let browser = session.browser;
@@ -1517,7 +1648,8 @@ pub fn test_yulan_tupian(
         // 编辑器是 Vue SPA，进页面后按钮事件还没绑定好，立刻点会落空。
         sleep_ms(3000).await;
 
-        // 预览和发表共用同一套发表前准备：赞赏/留言/合集/创作来源/广告/保存。
+        // 发表前准备在这里一次做完并保存：赞赏/留言/合集/创作来源/广告/保存。
+        // 确认后的 publish-tupian 只校验快照再点发表，不再重跑这些步骤。
         prepare_newspic_before_publish(&page, &collection).await;
         let snapshot_json = page.eval_text(NEWSPIC_SNAPSHOT_JS).await;
         let snapshot = newspic_snapshot_hash(&snapshot_json);
@@ -1591,8 +1723,11 @@ pub fn test_yulan_tupian(
             at: now_unix_secs(),
             output: out.to_owned(),
         };
-        write_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT), &receipt)?;
-        println!("    已记录预览回执: {NEWSPIC_PREVIEW_RECEIPT}（30 分钟内可带校验发表）");
+        write_receipt(&preview_receipt, &receipt)?;
+        println!(
+            "    已记录预览回执: {}（30 分钟内可带校验发表）",
+            preview_receipt.display()
+        );
         println!("    用手机微信扫码即可在手机上看到这条贴图的真实效果。");
         println!("    二维码有时效，请尽快扫；扫开后可转发给朋友。");
         drop(browser);
@@ -1602,16 +1737,21 @@ pub fn test_yulan_tupian(
 
 /// `inspect-tupian`：只读打开贴图编辑器，输出当前类型、图片数、设置区文本、快照
 /// 及与最近预览回执的匹配情况；不修改、不保存、不预览、不发表。
+/// 默认无头（headless）运行，`--headed` 才显示窗口。
 pub fn inspect_tupian(
-    temporary_profile: bool,
+    headed: bool,
+    flags: BrowserFlags<'_>,
+    articles_dir: &Path,
     draft_title: Option<&str>,
 ) -> Result<String, String> {
     let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
         return Err("inspect-tupian 需要 --title <贴图草稿标题>".to_owned());
     };
+    let mode = flags.mode()?;
+    let preview_receipt = newspic_receipt_path(articles_dir, NEWSPIC_PREVIEW_RECEIPT, &mode);
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
-        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
+        let session =
+            crate::cdp::setup_newspic_editor_for_title(headed, &mode, Some(title)).await?;
         let browser = session.browser;
         let page = session.page;
         sleep_ms(3000).await;
@@ -1625,7 +1765,7 @@ pub fn inspect_tupian(
         let snapshot = newspic_snapshot_hash(&snapshot_json);
         let snap: serde_json::Value = serde_json::from_str(&snapshot_json).unwrap_or_default();
         let now = now_unix_secs();
-        let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+        let preview = read_receipt(&preview_receipt);
         let preview_error = preview_receipt_error(
             preview.as_ref(),
             title,
@@ -1734,9 +1874,14 @@ async fn find_newspic_editor_page(
 }
 
 /// 发表前回执校验：预览必须同标题、未过期、快照一致；且 24 小时内不能重发同一草稿。
-fn check_newspic_publish_guards(title: &str, snapshot: &str) -> Result<(), String> {
+fn check_newspic_publish_guards(
+    preview_path: &Path,
+    publish_path: &Path,
+    title: &str,
+    snapshot: &str,
+) -> Result<(), String> {
     let now = now_unix_secs();
-    let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+    let preview = read_receipt(preview_path);
     if let Some(error) = preview_receipt_error(
         preview.as_ref(),
         title,
@@ -1746,7 +1891,7 @@ fn check_newspic_publish_guards(title: &str, snapshot: &str) -> Result<(), Strin
     ) {
         return Err(error);
     }
-    let published = read_receipt(Path::new(NEWSPIC_PUBLISH_RECEIPT));
+    let published = read_receipt(publish_path);
     if let Some(error) = duplicate_publish_error(
         published.as_ref(),
         title,
@@ -1824,8 +1969,12 @@ async fn submit_newspic_publish(page: &Page, title: &str) -> Result<String, Stri
     }
 }
 
+/// 默认无头（headless）运行：登录态复用持久 Chrome profile；没有可复用会话时
+/// 快速失败并提示 `moonpub login` 或加 `--headed` 扫码。
 pub fn publish_tupian(
-    temporary_profile: bool,
+    headed: bool,
+    flags: BrowserFlags<'_>,
+    articles_dir: &Path,
     draft_title: Option<&str>,
     collection: Option<&str>,
     force: bool,
@@ -1834,8 +1983,11 @@ pub fn publish_tupian(
         return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
     };
     let collection = resolve_newspic_collection(collection, None);
+    let mode = flags.mode()?;
+    let preview_path = newspic_receipt_path(articles_dir, NEWSPIC_PREVIEW_RECEIPT, &mode);
+    let publish_path = newspic_receipt_path(articles_dir, NEWSPIC_PUBLISH_RECEIPT, &mode);
     if !force {
-        let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
+        let preview = read_receipt(&preview_path);
         if let Some(error) = preview_receipt_error(
             preview.as_ref(),
             title,
@@ -1847,17 +1999,23 @@ pub fn publish_tupian(
         }
     }
     run(async {
-        let mode = browser_profile_mode(temporary_profile);
-        let session = crate::cdp::setup_newspic_editor_for_title(true, &mode, Some(title)).await?;
+        let session =
+            crate::cdp::setup_newspic_editor_for_title(headed, &mode, Some(title)).await?;
         let browser = session.browser;
         sleep_ms(3_000).await;
         let page = find_newspic_editor_page(&browser, session.page, title).await?;
 
-        // 与 test-yulan --tupian 共用发表前准备，避免预览看到的不是将要发表的状态。
-        prepare_newspic_before_publish(&page, &collection).await;
+        // 预览（test-yulan --tupian）已经设置并保存草稿，确认无误后直接校验快照
+        // 再点发表，不重跑设置流程；只有 --force 跳过预览回执时才先补齐设置。
+        if force {
+            prepare_newspic_before_publish(&page, &collection).await;
+        }
         let snapshot_json = page.eval_text(NEWSPIC_SNAPSHOT_JS).await;
         let snapshot = newspic_snapshot_hash(&snapshot_json);
-        if !force && let Err(error) = check_newspic_publish_guards(title, &snapshot) {
+        if !force
+            && let Err(error) =
+                check_newspic_publish_guards(&preview_path, &publish_path, title, &snapshot)
+        {
             drop(browser);
             return Err(error);
         }
@@ -1871,7 +2029,7 @@ pub fn publish_tupian(
                 at: now_unix_secs(),
                 output: "published".to_owned(),
             };
-            if let Err(error) = write_receipt(Path::new(NEWSPIC_PUBLISH_RECEIPT), &receipt) {
+            if let Err(error) = write_receipt(&publish_path, &receipt) {
                 println!("  ⚠ 已提交发表，但写回执失败: {error}");
             }
             println!("  ✅ 贴图发表已提交: {title}");
@@ -1884,18 +2042,22 @@ pub fn publish_tupian(
 
 #[cfg(test)]
 mod tests {
-    use crate::cdp::BrowserProfileMode;
+    use std::path::Path;
+
+    use crate::cdp::{BrowserFlags, BrowserProfileMode};
 
     use crate::publish_steps::StepOutcome;
 
     use super::{
-        ConfigureAction, ConfigureReport, DEFAULT_NEWSPIC_COLLECTION, NEWSPIC_TAB_TARGET_JS,
-        NewspicReceipt, browser_profile_mode, configure_closing_line, configure_plan,
-        duplicate_publish_error, fnv1a64_hex, is_valid_configure_step, log_url_preview,
-        newspic_label_target_js, newspic_option_click_js, newspic_publish_evidence,
-        newspic_snapshot_hash, newspic_tab_click_js, now_unix_secs, parse_preview_qrcode_png,
-        preview_receipt_error, read_receipt, recorded_step, resolve_newspic_collection,
-        step_enabled, token_from_home_url, unconfirmed_next_command, write_receipt, xpath_literal,
+        ConfigureAction, ConfigureReport, DEFAULT_NEWSPIC_COLLECTION, NEWSPIC_PREVIEW_RECEIPT,
+        NEWSPIC_PUBLISH_RECEIPT, NEWSPIC_TAB_TARGET_JS, NewspicReceipt, configure_closing_line,
+        configure_plan, duplicate_publish_error, fnv1a64_hex, is_valid_configure_step,
+        log_url_preview, newspic_label_target_js, newspic_option_click_js,
+        newspic_publish_evidence, newspic_receipt_path, newspic_snapshot_hash,
+        newspic_tab_click_js, now_unix_secs, parse_preview_qrcode_png, preview_receipt_error,
+        read_receipt, recorded_step, resolve_article_collection, resolve_newspic_collection,
+        resolve_profile_name, step_enabled, token_from_home_url, unconfirmed_next_command,
+        write_receipt, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -2085,25 +2247,58 @@ mod tests {
     #[test]
     fn step_test_uses_temporary_profile_mode_when_requested() {
         assert!(matches!(
-            browser_profile_mode(true),
-            BrowserProfileMode::Temporary { .. }
+            BrowserFlags::new(true, None).mode(),
+            Ok(BrowserProfileMode::Temporary { .. })
         ));
+        assert_eq!(
+            BrowserFlags::new(false, Some("寻月阁")).mode(),
+            Ok(BrowserProfileMode::Account {
+                name: "寻月阁".to_owned()
+            })
+        );
+        assert!(BrowserFlags::new(true, Some("寻月阁")).mode().is_err());
+    }
+
+    #[test]
+    fn newspic_receipts_are_isolated_per_account_and_default_keeps_legacy_path() {
+        let articles = Path::new("/tmp/articles");
+        let default_mode = BrowserProfileMode::Persistent;
+        assert_eq!(
+            newspic_receipt_path(articles, NEWSPIC_PREVIEW_RECEIPT, &default_mode),
+            Path::new("/tmp/articles/.moonpub/newspic-preview.json")
+        );
+        assert_eq!(
+            newspic_receipt_path(articles, NEWSPIC_PUBLISH_RECEIPT, &default_mode),
+            Path::new("/tmp/articles/.moonpub/newspic-published.json")
+        );
+        let account = BrowserProfileMode::Account {
+            name: "寻月阁".to_owned(),
+        };
+        assert_eq!(
+            newspic_receipt_path(articles, NEWSPIC_PREVIEW_RECEIPT, &account),
+            Path::new("/tmp/articles/.moonpub/accounts/寻月阁/newspic-preview.json")
+        );
+        assert_eq!(
+            newspic_receipt_path(articles, NEWSPIC_PUBLISH_RECEIPT, &account),
+            Path::new("/tmp/articles/.moonpub/accounts/寻月阁/newspic-published.json")
+        );
     }
 
     // ── configure 执行序列 ──────────────────────────────────────────────────
 
     #[test]
     fn an_empty_step_list_means_run_everything() {
-        // 裸跑 `moonpub configure` 是默认路径：不点名 = 全跑，含预览。
+        // 裸跑 `moonpub configure` 是默认路径：不点名 = 全跑，含合集、名片与预览。
         assert_eq!(
-            configure_plan(&[], Some("模板A")),
+            configure_plan(&[], Some("模板A"), Some("AI"), "寻月隐君"),
             vec![
                 ConfigureAction::Yuanzhuang,
                 ConfigureAction::Zanshang,
-                ConfigureAction::CollectionSkipped,
+                ConfigureAction::Heji("AI"),
                 ConfigureAction::Liuyan,
                 ConfigureAction::Chuangzuo,
                 ConfigureAction::Moban("模板A"),
+                ConfigureAction::Mingpian("寻月隐君"),
                 ConfigureAction::Baocun,
                 ConfigureAction::Fucha,
                 ConfigureAction::Yulan,
@@ -2117,10 +2312,9 @@ mod tests {
         // 保存和复查不是「步骤」，它们无条件执行：否则 `configure zanshang`
         // 会把改动留在 DOM 里不落库，用户看到的却是命令成功。
         assert_eq!(
-            configure_plan(&steps(&["zanshang"]), Some("模板A")),
+            configure_plan(&steps(&["zanshang"]), Some("模板A"), Some("AI"), "寻月隐君"),
             vec![
                 ConfigureAction::Zanshang,
-                ConfigureAction::CollectionSkipped,
                 ConfigureAction::Baocun,
                 ConfigureAction::Fucha,
             ]
@@ -2131,9 +2325,8 @@ mod tests {
     fn template_step_without_a_template_name_says_so_instead_of_vanishing() {
         // `[template].name` 没配时以前会静默跳过，日志里看不出「模板没插」。
         assert_eq!(
-            configure_plan(&steps(&["moban"]), None),
+            configure_plan(&steps(&["moban"]), None, None, "寻月隐君"),
             vec![
-                ConfigureAction::CollectionSkipped,
                 ConfigureAction::MobanSkippedNoTemplate,
                 ConfigureAction::Baocun,
                 ConfigureAction::Fucha,
@@ -2144,9 +2337,8 @@ mod tests {
     #[test]
     fn preview_runs_last_when_it_is_asked_for() {
         assert_eq!(
-            configure_plan(&steps(&["yulan"]), None),
+            configure_plan(&steps(&["yulan"]), None, None, "寻月隐君"),
             vec![
-                ConfigureAction::CollectionSkipped,
                 ConfigureAction::Baocun,
                 ConfigureAction::Fucha,
                 ConfigureAction::Yulan,
@@ -2155,20 +2347,24 @@ mod tests {
     }
 
     #[test]
-    fn the_collection_step_is_always_reported_but_never_automated() {
-        // 合集自动化被刻意关掉（微信 UI 未复核）。它必须以「跳过」出现在
-        // 计划里，否则用户会以为是被自己的参数过滤掉的。
-        for plan in [
-            configure_plan(&[], None),
-            configure_plan(&steps(&["yuanzhuang"]), None),
-        ] {
-            assert_eq!(
-                plan.iter()
-                    .filter(|action| **action == ConfigureAction::CollectionSkipped)
-                    .count(),
-                1
-            );
-        }
+    fn collection_step_runs_when_configured_and_skips_when_unset() {
+        // 有合集名时在计划里出现 Heji(名)，没有时降级为设计性跳过（不记入报告）。
+        let with_name = configure_plan(&[], None, Some("AI"), "寻月隐君");
+        assert_eq!(
+            with_name
+                .iter()
+                .filter(|action| **action == ConfigureAction::Heji("AI"))
+                .count(),
+            1
+        );
+        assert!(!with_name.contains(&ConfigureAction::HejiSkippedNoCollection));
+        let without_name = configure_plan(&[], None, None, "寻月隐君");
+        assert!(without_name.contains(&ConfigureAction::HejiSkippedNoCollection));
+        assert!(
+            !without_name
+                .iter()
+                .any(|action| matches!(action, ConfigureAction::Heji(_)))
+        );
     }
 
     #[test]
@@ -2177,12 +2373,8 @@ mod tests {
         // 「拼错 = 什么都不做，但命令照样报成功」重新出现。
         assert!(!is_valid_configure_step("zanshangg"));
         assert_eq!(
-            configure_plan(&steps(&["zanshangg"]), None),
-            vec![
-                ConfigureAction::CollectionSkipped,
-                ConfigureAction::Baocun,
-                ConfigureAction::Fucha,
-            ]
+            configure_plan(&steps(&["zanshangg"]), None, None, "寻月隐君"),
+            vec![ConfigureAction::Baocun, ConfigureAction::Fucha]
         );
     }
 
@@ -2191,25 +2383,52 @@ mod tests {
         // `is_valid_configure_step` 与 `configure_plan` 共用同一组 STEP_* 常量。
         // 只改一处时这条会红：校验器放行的名字，计划里必须真有一个动作。
         const ALWAYS_ON: [ConfigureAction<'static>; 3] = [
-            ConfigureAction::CollectionSkipped,
+            ConfigureAction::HejiSkippedNoCollection,
             ConfigureAction::Baocun,
             ConfigureAction::Fucha,
         ];
         for name in [
             "yuanzhuang",
             "zanshang",
+            "heji",
             "liuyan",
             "chuangzuo",
             "moban",
+            "mingpian",
             "yulan",
         ] {
             assert!(is_valid_configure_step(name), "{name} should be valid");
-            let plan = configure_plan(&steps(&[name]), Some("模板A"));
+            let plan = configure_plan(&steps(&[name]), Some("模板A"), Some("AI"), "寻月隐君");
             assert!(
                 plan.iter().any(|action| !ALWAYS_ON.contains(action)),
                 "{name} produced no step: {plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_article_collection_prefers_flag_then_config() {
+        assert_eq!(
+            resolve_article_collection(Some("CLI"), Some("配置")),
+            Some("CLI".to_owned())
+        );
+        assert_eq!(
+            resolve_article_collection(None, Some(" 配置 ")),
+            Some("配置".to_owned())
+        );
+        // 空串 / 空白 / 都没有 = 未配置（合集步跳过），不是空名字合集。
+        assert_eq!(resolve_article_collection(Some("  "), None), None);
+        assert_eq!(resolve_article_collection(None, Some("")), None);
+        assert_eq!(resolve_article_collection(None, None), None);
+    }
+
+    #[test]
+    fn resolve_profile_name_trims_and_falls_back_to_default() {
+        assert_eq!(resolve_profile_name(Some(" 寻月隐君 ")), "寻月隐君");
+        // 空串 / 空白 / 未配置都回落到内置默认，不能把空名传给搜索框。
+        assert_eq!(resolve_profile_name(None), "寻月隐君");
+        assert_eq!(resolve_profile_name(Some("")), "寻月隐君");
+        assert_eq!(resolve_profile_name(Some("  ")), "寻月隐君");
     }
 
     // ── 首页 URL 里的 token ────────────────────────────────────────────────
@@ -2594,7 +2813,7 @@ mod tests {
     /// 跳过也算成一步，这条都会红。
     #[test]
     fn the_default_plan_names_every_step_that_reports_back() {
-        let named: Vec<&str> = configure_plan(&[], Some("模板A"))
+        let named: Vec<&str> = configure_plan(&[], Some("模板A"), Some("AI"), "寻月隐君")
             .iter()
             .filter_map(recorded_step)
             .collect();
@@ -2603,9 +2822,11 @@ mod tests {
             vec![
                 "yuanzhuang",
                 "zanshang",
+                "heji",
                 "liuyan",
                 "chuangzuo",
                 "moban",
+                "mingpian",
                 "baocun",
                 "fucha",
                 "yulan",
@@ -2615,17 +2836,17 @@ mod tests {
 
         // 没配模板时那一步压根没跑，不该出现在名单里——否则每个没配 `[template].name`
         // 的人都会被告知一个自己没请求过的步骤「未落地」。
-        let no_tpl: Vec<&str> = configure_plan(&[], None)
+        let no_tpl: Vec<&str> = configure_plan(&[], None, Some("AI"), "寻月隐君")
             .iter()
             .filter_map(recorded_step)
             .collect();
         assert!(!no_tpl.contains(&"moban"), "{no_tpl:?}");
-        assert_eq!(no_tpl.len(), 7, "{no_tpl:?}");
+        assert_eq!(no_tpl.len(), 9, "{no_tpl:?}");
 
         assert_eq!(
-            recorded_step(&ConfigureAction::CollectionSkipped),
+            recorded_step(&ConfigureAction::HejiSkippedNoCollection),
             None,
-            "合集没跑，没有结局可记"
+            "没配合集名，合集步没跑，没有结局可记"
         );
         assert_eq!(
             recorded_step(&ConfigureAction::MobanSkippedNoTemplate),

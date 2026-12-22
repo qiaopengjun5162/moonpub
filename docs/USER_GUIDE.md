@@ -88,7 +88,7 @@ root = "/你的文章目录路径"
 [wechat]
 appid = "wx..."
 author = "你的公众号作者名"
-theme = "geek"        # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "geek"        # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 
 [brand]
 # 可选：全站默认封面风格。文章没写 cover_style / theme 时用，避免静默落到偏黄的 editorial
@@ -322,10 +322,12 @@ cover → render → push API → configure 浏览器 → export 博客
 |------|:--:|
 | 原创声明 | ✅ |
 | 赞赏 | ✅ |
+| 合集 | ✅ 按 `--collection <合集名>` 或 `[wechat] collection` 选择目标合集；都没配置时跳过 |
 | 留言 | ✅ |
 | 创作来源 | ✅ 个人观点，仅供参考 |
+| 模板插入 | ✅ 按 `[template].name` 插入；未配置时跳过 |
+| 账号名片 | ✅ 模板之后、保存之前插入文末（默认「寻月隐君」） |
 | 预览 | ✅ `configure` 默认自动发送；首次需提供接收微信号，成功后自动记住；未配置时提示并跳过 |
-| 合集 | ⏸ 跳过（手动选） |
 
 ---
 
@@ -420,9 +422,9 @@ tags: [标签1, 标签2]
 theme: classic
 ```
 
-当前可选：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox`。
+当前可选：`default` / `warm` / `dark` / `geek` / `geek-black` / `blueprint` / `ai-lab` / `paper` / `magazine` / `notebook` / `classic` / `forest` / `sunset` / `ocean` / `mono` / `editorial` / `zen` / `newsletter` / `academic` / `cyber` / `letter` / `mist` / `gallery` / `moonlit` / `porcelain` / `fieldnote` / `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox` / `paper-red`。
 
-其中 `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox` 是移植自经典代码编辑器的深色配色方案，适合技术随笔、极客表达和代码密集型文章；因为是深色底，长文请先在手机上预览确认阅读舒适度。
+其中 `monokai` / `dracula` / `nord` / `one-dark` / `gruvbox` 是移植自经典代码编 辑器的深色配色方案，适合技术随笔、极客表达和代码密集型文章；因为是深色底，长文请先在手机上预览确认阅读舒适度。`paper-red`（纸本·朱砂）是白底墨黑宋体 + 朱砂 `#b23a2b` 点缀，与同名封面风格同配色。
 
 生活合集、照片记录和私人随笔可以优先试 `moonlit` / `forest` / `porcelain`：`moonlit` 更适合「闲月隐林」这类克制开篇，`forest` 更适合照片和散步留档，`porcelain` 更适合清爽慢读。照片多的时候，可以用 `:::meta-strip` 先交代日期地点，再用 `:::photo-grid` 放两列照片组。
 

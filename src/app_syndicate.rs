@@ -761,8 +761,15 @@ fn execute_channels_report(
     package: &Path,
     headed: bool,
     temporary_profile: bool,
+    music: Option<&str>,
 ) -> Result<crate::channels_publish::ChannelsExecuteReport, AppError> {
-    let plan = crate::channels_publish::plan_from_package(package).map_err(push_failed)?;
+    let mut plan = crate::channels_publish::plan_from_package(package).map_err(push_failed)?;
+    let env_music = std::env::var("MOONPUB_CHANNELS_MUSIC").ok();
+    plan.music = crate::channels_publish::resolve_music_query(
+        plan.music.as_deref(),
+        music,
+        env_music.as_deref(),
+    );
     crate::channels_publish::run_channels_execute(plan, headed, temporary_profile)
         .map_err(push_failed)
 }
@@ -771,7 +778,8 @@ fn execute_channels(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError
     let Some(package) = &ctx.args.channels_package else {
         return Err(AppError::MissingValue("--channels-package"));
     };
-    let report = execute_channels_report(package, ctx.args.headed, ctx.args.temporary_profile)?;
+    let report =
+        execute_channels_report(package, ctx.args.headed, ctx.args.temporary_profile, None)?;
     record_publish_receipt(ctx.articles_dir, ctx.slug, &report.receipt)?;
     Ok(vec![report.receipt])
 }
@@ -1108,6 +1116,131 @@ pub(crate) fn run_xhs_publish_command(
     }
 }
 
+/// 独立 `xhs-longform`：把一篇 Markdown 文章导入小红书「写长文 → 从文件导入」并发布。
+///
+/// 统一发布台账只记 `Published`：成功后保留该文章在小红书已有的旧链接（例如先发过
+/// 的短图文），新长文链接写进 detail；未确认时按中立回执记低档，不覆盖已发布记录。
+pub(crate) fn run_xhs_longform_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::XhsLongform {
+        article,
+        title,
+        desc,
+        tags,
+        execute,
+        headed,
+        temporary_profile,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("xhs-longform".to_owned()));
+    };
+    let opts = crate::xhs_longform::XhsLongformOptions {
+        article: resolve_article_path(articles_dir, article),
+        title: title.clone(),
+        desc: desc.clone(),
+        tags: tags.clone(),
+        execute: *execute,
+        headed: *headed,
+        temporary_profile: *temporary_profile,
+    };
+    let report =
+        crate::xhs_longform::run_xhs_longform(&opts).map_err(crate::app::map_xhs_longform_error)?;
+    let slug = report.plan.slug.clone();
+    if let Some(receipt) = &report.receipt {
+        if receipt.published {
+            let old = load_publish_ledger(articles_dir)
+                .get(&slug, Platform::Xhs)
+                .and_then(|record| record.url.clone());
+            let new_url = (!receipt.url_after.is_empty()).then(|| receipt.url_after.clone());
+            let kept_old = old.is_some() && new_url.is_some() && old != new_url;
+            let url = old.or(new_url);
+            let mut detail = format!("长文《{}》已发布", receipt.title);
+            if !receipt.url_after.is_empty() {
+                detail.push_str(&format!("：{}", receipt.url_after));
+            }
+            if kept_old {
+                detail.push_str("（统一台账保留此前的小红书链接，长文链接见本行）");
+            }
+            record_publish_execution(
+                articles_dir,
+                &slug,
+                Platform::Xhs,
+                Execution::Published,
+                url,
+                detail,
+            )?;
+        } else {
+            record_publish_receipt(articles_dir, &slug, &receipt.neutral())?;
+        }
+    }
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: opts.article,
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::xhs_longform::report_text(&report))
+    }
+}
+
+/// 独立 `douyin-article`：把一篇 Markdown 文章填进抖音创作中心「文章」编辑器。
+///
+/// 回执按抖音通道红线最高只记 `PackageReady`（永不声称 `Published`）；
+/// 该 slug 的抖音台账若已是 `published`，`record_publish_receipt` 只升不降，不会降级。
+pub(crate) fn run_douyin_article_command(
+    articles_dir: &Path,
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::DouyinArticle {
+        article,
+        title,
+        summary,
+        tags,
+        cover,
+        head_image,
+        music,
+        execute,
+        confirm_publish,
+        headed,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("douyin-article".to_owned()));
+    };
+    let opts = crate::douyin_article::DouyinArticleOptions {
+        article: resolve_article_path(articles_dir, article),
+        title: title.clone(),
+        summary: summary.clone(),
+        tags: tags.clone(),
+        cover: cover
+            .as_deref()
+            .map(|p| resolve_article_path(articles_dir, p)),
+        head_image: head_image
+            .as_deref()
+            .map(|p| resolve_article_path(articles_dir, p)),
+        music: music.clone(),
+        execute: *execute,
+        confirm_publish: *confirm_publish,
+        headed: *headed,
+    };
+    let report = crate::douyin_article::run_douyin_article(&opts)
+        .map_err(crate::app::map_douyin_article_error)?;
+    if let Some(receipt) = &report.receipt {
+        record_publish_receipt(articles_dir, &report.plan.slug, &receipt.neutral())?;
+    }
+    if json {
+        serde_json::to_string_pretty(&report).map_err(|e| AppError::Io {
+            path: opts.article,
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::douyin_article::report_text(&report))
+    }
+}
+
 /// 独立 `channels-publish <dir> --execute`：统一台账入账 + 闸门。
 pub(crate) fn run_channels_publish_execute_command(
     articles_dir: &Path,
@@ -1119,6 +1252,7 @@ pub(crate) fn run_channels_publish_execute_command(
         article,
         headed,
         temporary_profile,
+        music,
     } = command
     else {
         return Err(AppError::UnknownCommand(
@@ -1129,7 +1263,7 @@ pub(crate) fn run_channels_publish_execute_command(
     if let Some(slug) = &slug {
         publish_ledger_gate(articles_dir, slug, Platform::Channels)?;
     }
-    let report = execute_channels_report(package, *headed, *temporary_profile)?;
+    let report = execute_channels_report(package, *headed, *temporary_profile, music.as_deref())?;
     if let Some(slug) = &slug {
         record_publish_receipt(articles_dir, slug, &report.receipt)?;
     }

@@ -258,7 +258,7 @@ pub(crate) fn layout_recipes_text() -> String {
     }
     // 封面风格此前只存在于源码里：`--style` 接受哪些名字没有任何文档。
     // 现在写错是硬失败（`unknown cover style`），报错会把这一整段当清单入口，
-    // 所以这里必须印全 22 个正名。
+    // 所以这里必须印全所有正名（数量从 `style_names()` 取，新增风格不用手改）。
     output.push_str("\n  cover styles (--style / frontmatter cover_style)\n");
     for chunk in crate::cover::style_names().chunks(6) {
         output.push_str(&format!("    {}\n", chunk.join(" / ")));
@@ -268,9 +268,10 @@ pub(crate) fn layout_recipes_text() -> String {
         "    ⚠ 偏黄（不推荐）: {}\n",
         crate::cover::yellowish_style_names().join(" / ")
     ));
-    output.push_str(
-        "\n  tip: `moonpub cover-gallery <article.md>` 把这 22 个风格渲成一张样张总览图。\n",
-    );
+    output.push_str(&format!(
+        "\n  tip: `moonpub cover-gallery <article.md>` 把这 {} 个风格渲成一张样张总览图。\n",
+        crate::cover::style_names().len()
+    ));
     for recipe in LAYOUT_RECIPES {
         output.push_str(&format!(
             "\n  {} ({})\n    best_for: {}\n    themes: {}\n    blocks: {}\n",

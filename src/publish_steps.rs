@@ -641,6 +641,619 @@ pub async fn step_chuangzuo(io: &impl StepIo) -> StepOutcome {
     }
 }
 
+// ── 交互脚本结果的小工具 ────────────────────────────────────────────────────
+//
+// 脚本返回 `{"found":true,"x":..,"y":..}`（必须 JSON.stringify，见 StepIo::eval_json）；
+// 这里统一解析与取点，避免每处各写一遍 `as_f64().unwrap_or(0.0)` 与 found 判断。
+
+fn found(v: &serde_json::Value) -> bool {
+    v["found"].as_bool() == Some(true)
+}
+
+fn point_of(v: &serde_json::Value) -> (f64, f64) {
+    (
+        v["x"].as_f64().unwrap_or(0.0),
+        v["y"].as_f64().unwrap_or(0.0),
+    )
+}
+
+/// 点脚本给出的控件中心坐标（可信鼠标事件，不走 JS 合成点击）。
+async fn click_value(io: &impl StepIo, v: &serde_json::Value) {
+    let (x, y) = point_of(v);
+    io.click_at(x, y).await;
+}
+
+/// 先读一次；未找到时按固定间隔轮询，最多再重试 `retries` 次。
+async fn wait_found(
+    io: &impl StepIo,
+    script: &str,
+    retries: usize,
+    interval_ms: u64,
+) -> serde_json::Value {
+    let mut v = io.eval_json(script).await;
+    for _ in 0..retries {
+        if found(&v) {
+            break;
+        }
+        io.sleep_ms(interval_ms).await;
+        v = io.eval_json(script).await;
+    }
+    v
+}
+
+// ── 合集（图文） ────────────────────────────────────────────────────────────
+//
+// 6 月旧 auto_configure 走通过「点『合集』→ 弹窗选项目 → 确定」（fec9e04 实测
+// 原创✅ 赞赏✅ 合集✅ 留言✅ 创作来源✅），65aec9d 起被禁用、2808885 改成
+// CollectionSkipped。这里恢复自动化并补上「按名字选目标合集 + 读回确认」。
+
+/// 找到「合集」设置行：返回行文本（含当前值）与可点击坐标。
+///
+/// 设置行标签的真实 DOM 是 `<span class="lbl_content">合集<span class="js_tipsIcon …"></span></span>`：
+/// 「合集」是文本节点而不是唯一子节点，所以按「直接文本节点」判断，不看 children 数。
+const HEJI_STATE_SCRIPT: &str = r#"(function(){
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var directText=function(el){
+        var s='';
+        for(var n=0;n<el.childNodes.length;n++){
+            if(el.childNodes[n].nodeType===3) s+=el.childNodes[n].textContent;
+        }
+        return norm(s);
+    };
+    var find=function(root){
+        var all=root.querySelectorAll('label, li, div, span, p, a');
+        for(var i=0;i<all.length;i++){
+            var el=all[i];
+            if(!vis(el)) continue;
+            if(directText(el)!=='合集') continue;
+            var row=el;
+            for(var k=0;k<4 && row.parentElement;k++){
+                var p=row.parentElement;
+                if(!vis(p)) break;
+                var t=norm(p.textContent);
+                if(t.length>80) break;
+                row=p;
+                if(t.indexOf('合集')===0) break;
+            }
+            var target=row;
+            var clickable=row.querySelector('.allow_click_opr, button, a');
+            if(clickable && vis(clickable)) target=clickable;
+            target.scrollIntoView({block:'center'});
+            var r=target.getBoundingClientRect();
+            return {found:true, text:norm(row.textContent).slice(0,80), x:r.left+r.width/2, y:r.top+r.height/2};
+        }
+        return null;
+    };
+    var hit=find(document);
+    if(!hit){
+        var frames=document.querySelectorAll('iframe');
+        for(var f=0;f<frames.length;f++){
+            try{var d=frames[f].contentDocument;if(d){hit=find(d);}}catch(e){}
+            if(hit) break;
+        }
+    }
+    return JSON.stringify(hit||{found:false});
+})()"#;
+
+/// 点设置行后没弹出弹窗时的只读诊断：看点击坐标上到底是什么元素。
+const HEJI_CLICK_DIAG_TEMPLATE: &str = r#"(function(){
+    var px=__X__, py=__Y__;
+    var desc=function(e){ return !e ? 'null' : ((e.tagName||'')+'.'+((e.className||'').toString())).slice(0,120); };
+    var el=document.elementFromPoint(px,py);
+    var vis=function(e){ return !!e && e.getClientRects().length>0; };
+    var d=document.querySelector('.album-setting-dialog');
+    return JSON.stringify({
+        at:desc(el),
+        text:el?((el.textContent||'').replace(/\s+/g,' ').trim().slice(0,40)):'',
+        dlg:d?vis(d):null,
+        dlgs:document.querySelectorAll('.album-setting-dialog').length
+    });
+})()"#;
+
+/// 合集弹窗里的选择框输入：点它才会展开 `.select-opts-con` 下拉列表。
+/// 不展开时 `display:none`，选项不可见，直接搜选项必然找不到。
+const HEJI_OPEN_SELECT_SCRIPT: &str = r#"(function(){
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var inp=document.querySelector('.album-setting-dialog .setting-select input');
+    if(!inp || !vis(inp)) return JSON.stringify({found:false});
+    inp.scrollIntoView({block:'center'});
+    var r=inp.getBoundingClientRect();
+    return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2});
+})()"#;
+
+/// 在合集弹窗里找目标选项（叶子文本等于或包含目标名），返回坐标。
+/// 先找精确等值，再退回包含匹配：合集名「AI」不能先命中排在它前面的「AI绘画」。
+const HEJI_OPTION_TEMPLATE: &str = r#"(function(){
+    var name=__NAME__;
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var hit=function(el,t){
+        el.scrollIntoView({block:'center'});
+        var r=el.getBoundingClientRect();
+        return {found:true, x:r.left+r.width/2, y:r.top+r.height/2, text:t};
+    };
+    var find=function(root){
+        var dlgs=root.querySelectorAll('.album-setting-dialog, .weui-desktop-dialog, [class*="dialog"], [class*="popover"], [class*="drawer"], [class*="modal"]');
+        var partial=null;
+        for(var d=0;d<dlgs.length;d++){
+            var dlg=dlgs[d];
+            if(!vis(dlg)) continue;
+            if(norm(dlg.textContent).indexOf('合集')<0) continue;
+            var items=dlg.querySelectorAll('li, label, span, div, p, a');
+            for(var i=0;i<items.length;i++){
+                var it=items[i];
+                if(it.children.length!==0 || !vis(it)) continue;
+                var t=norm(it.textContent);
+                if(!t || t.length>name.length+6) continue;
+                if(t===name) return hit(it,t);
+                if(partial===null && t.indexOf(name)>=0) partial={el:it, text:t};
+            }
+        }
+        return partial===null ? null : hit(partial.el, partial.text);
+    };
+    var hit=find(document);
+    if(!hit){
+        var frames=document.querySelectorAll('iframe');
+        for(var f=0;f<frames.length;f++){
+            try{var d=frames[f].contentDocument;if(d){hit=find(d);}}catch(e){}
+            if(hit) break;
+        }
+    }
+    return JSON.stringify(hit||{found:false});
+})()"#;
+
+/// 合集弹窗里的搜索框（列表太长时先按目标名过滤）。
+const HEJI_SEARCH_TEMPLATE: &str = r#"(function(){
+    var name=__NAME__;
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var dlgs=document.querySelectorAll('.album-setting-dialog, .weui-desktop-dialog, [class*="dialog"], [class*="popover"], [class*="drawer"], [class*="modal"]');
+    for(var d=0;d<dlgs.length;d++){
+        var dlg=dlgs[d];
+        if(!vis(dlg)) continue;
+        if((dlg.textContent||'').indexOf('合集')<0) continue;
+        var inputs=dlg.querySelectorAll('input[type="text"], input:not([type]), input[type="search"]');
+        for(var i=0;i<inputs.length;i++){
+            var inp=inputs[i];
+            if(!vis(inp)) continue;
+            inp.focus();
+            var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
+            setter.call(inp,name);
+            inp.dispatchEvent(new Event('input',{bubbles:true}));
+            inp.dispatchEvent(new Event('change',{bubbles:true}));
+            return 'typed';
+        }
+    }
+    return 'no-input';
+})()"#;
+
+/// 合集弹窗底部的确定按钮（限弹窗容器内，禁止全局盲点）。
+const HEJI_CONFIRM_SCRIPT: &str = r#"(function(){
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var dlgs=document.querySelectorAll('.album-setting-dialog, .weui-desktop-dialog, [class*="dialog"], [class*="popover"], [class*="drawer"], [class*="modal"]');
+    for(var d=0;d<dlgs.length;d++){
+        var dlg=dlgs[d];
+        if(!vis(dlg)) continue;
+        if(norm(dlg.textContent).indexOf('合集')<0) continue;
+        var btns=dlg.querySelectorAll('button, a, [role="button"]');
+        for(var i=0;i<btns.length;i++){
+            var b=btns[i];
+            if(!vis(b) || b.disabled) continue;
+            if(/disabled/i.test(b.className||'')) continue;
+            var t=norm(b.textContent||b.innerText);
+            if(t!=='确定' && t!=='确认' && t!=='保存') continue;
+            var r=b.getBoundingClientRect();
+            return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2, text:t});
+        }
+    }
+    return JSON.stringify({found:false});
+})()"#;
+
+pub async fn step_heji(io: &impl StepIo, collection: &str) -> StepOutcome {
+    println!("▶ 合集 ({collection})...");
+    let _ = io
+        .eval_text("window.scrollTo(0, document.body.scrollHeight)")
+        .await;
+    io.sleep_ms(500).await;
+
+    let v = io.eval_json(HEJI_STATE_SCRIPT).await;
+    if !found(&v) {
+        println!("  ⚠ '合集' 设置行未找到 — skipping");
+        return StepOutcome::Skipped("heji-row-not-found");
+    }
+    let row_text = v["text"].as_str().unwrap_or("");
+    if row_text.contains(collection) {
+        println!("  ✅ 合集已是 '{collection}'");
+        return StepOutcome::AlreadyDone("heji-already-set");
+    }
+    let (row_x, row_y) = point_of(&v);
+    println!("    设置行: '{row_text}' at ({row_x:.0},{row_y:.0})");
+
+    // 点设置行打开合集弹窗。真机上第一次点击偶发落在滚动中的旧坐标上没反应，
+    // 所以用「弹窗里的选择框是否可见」当判据，失败就重读设置行拿新坐标再点。
+    let opened = match open_heji_dialog(io, v).await {
+        Ok(Some(opened)) => opened,
+        Ok(None) => {
+            let _ = io.close_dialog().await;
+            println!("  ⚠ 点设置行后合集弹窗未出现 — skipping");
+            return StepOutcome::Skipped("heji-dialog-not-found");
+        }
+        Err(outcome) => return outcome,
+    };
+
+    // 合集是下拉选择框（`<input placeholder="请选择合集">` + `.select-opts-con`）：
+    // 先点开输入框把选项列表展开；不展开时下拉是 display:none，选项不可见。
+    click_value(io, &opened).await;
+    println!("    展开合集下拉: true");
+    io.sleep_ms(800).await;
+
+    // 先在弹窗里直接找目标选项；没找到再填搜索框过滤后重找。
+    let mut option = io
+        .eval_json(&script_with_name(HEJI_OPTION_TEMPLATE, collection))
+        .await;
+    if !found(&option) {
+        let typed = io
+            .eval_text(&script_with_name(HEJI_SEARCH_TEMPLATE, collection))
+            .await;
+        println!("    合集搜索: {typed}");
+        if typed != "no-input" {
+            io.sleep_ms(1_500).await;
+            option = io
+                .eval_json(&script_with_name(HEJI_OPTION_TEMPLATE, collection))
+                .await;
+        }
+    }
+    if !found(&option) {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ 合集弹窗里找不到选项 '{collection}' — skipping");
+        return StepOutcome::Skipped("heji-option-not-found");
+    }
+    click_value(io, &option).await;
+    println!(
+        "    选择合集 '{}': true",
+        option["text"].as_str().unwrap_or(collection)
+    );
+    io.sleep_ms(800).await;
+
+    let confirm = io.eval_json(HEJI_CONFIRM_SCRIPT).await;
+    if found(&confirm) {
+        click_value(io, &confirm).await;
+        println!(
+            "    click '{}': true",
+            confirm["text"].as_str().unwrap_or("确定")
+        );
+        io.sleep_ms(1_000).await;
+    } else {
+        println!("    ⚠ 合集弹窗里找不到确认按钮");
+    }
+
+    // 读回设置行：重新加载后的状态是唯一成功标准的前置检查（保存后还要 fucha）。
+    let av = io.eval_json(HEJI_STATE_SCRIPT).await;
+    let after_text = av["text"].as_str().unwrap_or("");
+    println!("    合集 state: '{after_text}'");
+    if after_text.contains(collection) {
+        println!("  ✅ 合集");
+        StepOutcome::Applied("heji-selected")
+    } else {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ 合集已选择但设置行未确认 (state='{after_text}')");
+        StepOutcome::Unverified("heji-not-confirmed")
+    }
+}
+
+/// 点设置行打开合集弹窗，失败重读设置行坐标重试；返回弹窗里选择框的坐标。
+/// 三轮都点不开返回 `Ok(None)`，重试中途设置行消失返回 `Err(Skipped)`。
+async fn open_heji_dialog(
+    io: &impl StepIo,
+    mut row: serde_json::Value,
+) -> Result<Option<serde_json::Value>, StepOutcome> {
+    for attempt in 1..=3 {
+        let (x, y) = point_of(&row);
+        io.click_at(x, y).await;
+        io.sleep_ms(1_500).await;
+        let opened = io.eval_json(HEJI_OPEN_SELECT_SCRIPT).await;
+        if found(&opened) {
+            return Ok(Some(opened));
+        }
+        println!("    合集弹窗未出现 (尝试 {attempt}/3)");
+        let diag = io
+            .eval_text(&script_with_point(HEJI_CLICK_DIAG_TEMPLATE, x, y))
+            .await;
+        println!("    点击点诊断: {diag}");
+        if attempt < 3 {
+            row = io.eval_json(HEJI_STATE_SCRIPT).await;
+            if !found(&row) {
+                println!("  ⚠ '合集' 设置行消失 — skipping");
+                return Err(StepOutcome::Skipped("heji-row-not-found"));
+            }
+            let (rx, ry) = point_of(&row);
+            println!(
+                "    重读设置行: '{}' at ({rx:.0},{ry:.0})",
+                row["text"].as_str().unwrap_or("")
+            );
+        }
+    }
+    Ok(None)
+}
+
+// ── 账号名片 ────────────────────────────────────────────────────────────────
+//
+// 账号名片不能通过 HTML/API 写入 `mp-common-profile`，只能在微信编辑器里插；
+// 1a01811 前的 auto_configure 第一步在做这件事，1a01811 以「skip account
+// profile card for now」移除；2026-12-17 用临时工具在真机验证成功（点工具栏
+// `...` → 账号名片 → 最近使用 `li.profile_history_item` / 搜索 `div.wx_profile_card`
+// → `.profile_submit_btn` 插入 → 正文含 `mp-common-profile`）。这里恢复为
+// configure 流水线的一步，必须放在 moban 之后、保存之前（重推草稿会覆盖名片）。
+
+fn script_with_name(template: &str, name: &str) -> String {
+    template.replace("__NAME__", &crate::cdp::js_str(name))
+}
+
+fn script_with_point(template: &str, x: f64, y: f64) -> String {
+    template
+        .replace("__X__", &format!("{x}"))
+        .replace("__Y__", &format!("{y}"))
+}
+
+const MINGPIAN_SHOWMORE_SCRIPT: &str = r#"(function(){
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var sel=['#editor_showmore', '.jsInsertIcon', 'li.jsInsertIcon'];
+    for(var s=0;s<sel.length;s++){
+        var el=document.querySelector(sel[s]);
+        if(!el || !vis(el)) continue;
+        var r=el.getBoundingClientRect();
+        return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2});
+    }
+    return JSON.stringify({found:false});
+})()"#;
+
+const MINGPIAN_MENUITEM_SCRIPT: &str = r#"(function(){
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var el=document.getElementById('js_editor_insertProfile');
+    if(el && vis(el)){
+        var r=el.getBoundingClientRect();
+        return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2});
+    }
+    var lis=document.querySelectorAll('li, [role="menuitem"]');
+    for(var i=0;i<lis.length;i++){
+        var li=lis[i];
+        if(!vis(li)) continue;
+        if((li.textContent||'').replace(/\s+/g,'').indexOf('账号名片')<0) continue;
+        var rr=li.getBoundingClientRect();
+        return JSON.stringify({found:true, x:rr.left+rr.width/2, y:rr.top+rr.height/2});
+    }
+    return JSON.stringify({found:false});
+})()"#;
+
+const MINGPIAN_DIALOG_SCRIPT: &str = r#"(function(){
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var sel=['.profile_dialog', '.wx_profile_dialog', '[class*="profile_dialog"]'];
+    for(var s=0;s<sel.length;s++){
+        var els=document.querySelectorAll(sel[s]);
+        for(var i=0;i<els.length;i++) if(vis(els[i])) return true;
+    }
+    var host=document.querySelector('mp-insert-profile-dialog');
+    if(host){
+        var root=host.shadowRoot||host;
+        var inner=root.querySelector('.profile_dialog, [class*="dialog"], input');
+        if(inner && vis(inner)) return true;
+        if(vis(host)) return true;
+    }
+    return false;
+})()"#;
+
+const MINGPIAN_HISTORY_TEMPLATE: &str = r#"(function(){
+    var name=__NAME__;
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var hit=function(el){
+        el.scrollIntoView({block:'center'});
+        var r=el.getBoundingClientRect();
+        return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2});
+    };
+    var items=document.querySelectorAll('li.profile_history_item');
+    var partial=null;
+    for(var i=0;i<items.length;i++){
+        var it=items[i];
+        if(!vis(it)) continue;
+        var t=norm(it.textContent);
+        if(t===name) return hit(it);
+        if(partial===null && t.indexOf(name)>=0) partial=it;
+    }
+    if(partial!==null) return hit(partial);
+    return JSON.stringify({found:false});
+})()"#;
+
+const MINGPIAN_TYPE_TEMPLATE: &str = r#"(function(){
+    var name=__NAME__;
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var setValue=function(inp){
+        var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
+        setter.call(inp,name);
+        inp.dispatchEvent(new Event('input',{bubbles:true}));
+        inp.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    var dialog=document.querySelector('mp-insert-profile-dialog');
+    var scope=dialog?(dialog.shadowRoot||dialog):document;
+    var inputs=scope.querySelectorAll('input[type="text"], input:not([type])');
+    for(var i=0;i<inputs.length;i++){
+        var inp=inputs[i];
+        if(!vis(inp)) continue;
+        inp.focus();
+        setValue(inp);
+        return 'typed in dialog';
+    }
+    var all=document.querySelectorAll('input[type="text"], input:not([type])');
+    for(var j=0;j<all.length;j++){
+        var inp2=all[j];
+        if(!vis(inp2)) continue;
+        if(inp2.placeholder && inp2.placeholder.indexOf('账号')>=0){
+            inp2.focus();
+            setValue(inp2);
+            return 'typed via placeholder fallback';
+        }
+    }
+    return 'no dialog input found';
+})()"#;
+
+const MINGPIAN_CARD_TEMPLATE: &str = r#"(function(){
+    var name=__NAME__;
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var hit=function(el,t){
+        el.scrollIntoView({block:'center'});
+        var r=el.getBoundingClientRect();
+        return JSON.stringify({found:true, x:r.left+r.width/2, y:r.top+r.height/2, text:t.slice(0,40)});
+    };
+    var cards=document.querySelectorAll('div.wx_profile_card');
+    var partial=null;
+    for(var i=0;i<cards.length;i++){
+        var card=cards[i];
+        if(!vis(card)) continue;
+        var nick=card.querySelector('strong.wx_profile_nickname');
+        var t=nick?norm(nick.textContent):norm(card.textContent);
+        if(t===name) return hit(card,t);
+        if(partial===null && t.indexOf(name)>=0) partial={el:card, text:t};
+    }
+    if(partial!==null) return hit(partial.el, partial.text);
+    return JSON.stringify({found:false});
+})()"#;
+
+const MINGPIAN_SUBMIT_SCRIPT: &str = r#"(function(){
+    var norm=function(s){return (s||'').replace(/\s+/g,' ').trim();};
+    var vis=function(el){return !!el && el.getClientRects().length>0;};
+    var usable=function(b){
+        if(!vis(b) || b.disabled) return false;
+        if(/disabled/i.test(b.className||'')) return false;
+        var t=norm(b.textContent||b.innerText);
+        return t==='插入' || t==='插入名片';
+    };
+    var roots=[];
+    var host=document.querySelector('mp-insert-profile-dialog');
+    if(host) roots.push(host.shadowRoot||host);
+    var pdlg=document.querySelector('.profile_dialog');
+    if(pdlg) roots.push(pdlg);
+    roots.push(document);
+    for(var r=0;r<roots.length;r++){
+        var list=roots[r].querySelectorAll('.profile_submit_btn, button, a, [role="button"]');
+        for(var k=0;k<list.length;k++){
+            var b=list[k];
+            if(!usable(b)) continue;
+            b.scrollIntoView({block:'center'});
+            var rect=b.getBoundingClientRect();
+            return JSON.stringify({found:true, x:rect.left+rect.width/2, y:rect.top+rect.height/2});
+        }
+    }
+    return JSON.stringify({found:false});
+})()"#;
+
+const MINGPIAN_PRESENT_SCRIPT: &str = r#"(function(){
+    if(document.querySelector('mp-common-profile')!==null) return true;
+    var c=document.querySelector('#js_content');
+    return !!(c && (c.innerHTML||'').indexOf('mp-common-profile')>=0);
+})()"#;
+
+/// 点工具栏 `...` 再点「账号名片」，轮询等 `.profile_dialog` 可见。
+/// 弹窗偶发未弹出（memory 2026-12-17），所以最多重试 3 轮。
+async fn open_profile_dialog(io: &impl StepIo) -> bool {
+    for _ in 0..3 {
+        let more = io.eval_json(MINGPIAN_SHOWMORE_SCRIPT).await;
+        if !found(&more) {
+            return false;
+        }
+        click_value(io, &more).await;
+        io.sleep_ms(600).await;
+        // 菜单项是异步渲染的：先短轮询再重试整轮。失败时要关掉残留菜单，
+        // 否则下一轮再点 `...` 只会把它 toggle 关掉，永远等不到菜单项。
+        let item = wait_found(io, MINGPIAN_MENUITEM_SCRIPT, 2, 300).await;
+        if !found(&item) {
+            let _ = io.close_dialog().await;
+            continue;
+        }
+        click_value(io, &item).await;
+        for _ in 0..8 {
+            io.sleep_ms(400).await;
+            if io.eval_bool(MINGPIAN_DIALOG_SCRIPT).await {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub async fn step_mingpian(io: &impl StepIo, profile_name: &str) -> StepOutcome {
+    println!("▶ 账号名片 ({profile_name})...");
+    if io.eval_bool(MINGPIAN_PRESENT_SCRIPT).await {
+        println!("  ✅ 正文已含账号名片");
+        return StepOutcome::AlreadyDone("mingpian-already-present");
+    }
+    if !open_profile_dialog(io).await {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ 找不到工具栏或 '账号名片' 菜单 — skipping");
+        return StepOutcome::Skipped("mingpian-menu-not-found");
+    }
+    // 「最近使用」命中就点它（只点可见项：DOM 里有隐藏模板副本），这会触发搜索
+    // 并列出结果卡片；没命中就在搜索框里输入账号名。两条路径都必须再点可见的
+    // `div.wx_profile_card` 才算选中——未选中时底部「插入」带 `_disabled` 类点不动。
+    let history = io
+        .eval_json(&script_with_name(MINGPIAN_HISTORY_TEMPLATE, profile_name))
+        .await;
+    if found(&history) {
+        click_value(io, &history).await;
+        println!("    最近使用: 点击 '{profile_name}'");
+        io.sleep_ms(1_000).await;
+    } else {
+        let typed = io
+            .eval_text(&script_with_name(MINGPIAN_TYPE_TEMPLATE, profile_name))
+            .await;
+        println!("    搜索: {typed}");
+        if typed == "no dialog input found" {
+            let _ = io.close_dialog().await;
+            println!("  ⚠ 账号名片弹窗里找不到搜索框 — skipping");
+            return StepOutcome::Skipped("mingpian-search-not-found");
+        }
+        io.sleep_ms(2_500).await;
+    }
+    let card_script = script_with_name(MINGPIAN_CARD_TEMPLATE, profile_name);
+    let card = wait_found(io, &card_script, 6, 500).await;
+    if !found(&card) {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ 搜索结果里找不到账号名片 '{profile_name}' — skipping");
+        return StepOutcome::Skipped("mingpian-profile-not-found");
+    }
+    click_value(io, &card).await;
+    println!(
+        "    选中名片卡片: '{}'",
+        card["text"].as_str().unwrap_or(profile_name)
+    );
+    io.sleep_ms(1_000).await;
+    let submit = wait_found(io, MINGPIAN_SUBMIT_SCRIPT, 8, 500).await;
+    if !found(&submit) {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ '插入' 按钮未就绪");
+        return StepOutcome::Unverified("mingpian-submit-not-ready");
+    }
+    click_value(io, &submit).await;
+    println!("    click '插入': true");
+    let mut present = false;
+    for _ in 0..10 {
+        io.sleep_ms(500).await;
+        present = io.eval_bool(MINGPIAN_PRESENT_SCRIPT).await;
+        if present {
+            break;
+        }
+    }
+    if present {
+        println!("  ✅ 账号名片已插入正文");
+        StepOutcome::Applied("mingpian-inserted")
+    } else {
+        let _ = io.close_dialog().await;
+        println!("  ⚠ 已点击插入，但正文未检测到 mp-common-profile — 请人工核对");
+        StepOutcome::Unverified("mingpian-not-in-body")
+    }
+}
+
 /// 一次复核尝试的结局。
 enum FuchaRead {
     /// 编辑器外壳都没出来（重载失败／超时）。
@@ -1320,12 +1933,17 @@ fn moban_script(template_name: &str) -> String {
 mod tests {
     use super::{
         CHUANGZUO_CONFIRM_SCRIPT, CLOSE_VISIBLE_DIALOGS_SCRIPT, COMMENT_CONFIRM_SCRIPT,
-        COMMENT_ENABLE_SCRIPT, COMMENT_STATE_SCRIPT, FUCHA_SCRIPT, ORIGINAL_CONFIGURE_SCRIPT,
-        ORIGINAL_VERIFY_SCRIPT, REWARD_STATE_SCRIPT, SAVE_DRAFT_RECT_SCRIPT,
-        SAVE_DRAFT_STATE_SCRIPT, StepIo, StepOutcome, ZANSHANG_CONFIRM_SCRIPT,
-        ZANSHANG_OPEN_SCRIPT, moban_script, original_script, persist_preview_to,
-        preview_recipient_payload, preview_to_from_config, step_baocun, step_chuangzuo, step_fucha,
-        step_liuyan, step_moban, step_yuanzhuang, step_yulan, step_zanshang,
+        COMMENT_ENABLE_SCRIPT, COMMENT_STATE_SCRIPT, FUCHA_SCRIPT, HEJI_CLICK_DIAG_TEMPLATE,
+        HEJI_CONFIRM_SCRIPT, HEJI_OPEN_SELECT_SCRIPT, HEJI_OPTION_TEMPLATE, HEJI_SEARCH_TEMPLATE,
+        HEJI_STATE_SCRIPT, MINGPIAN_CARD_TEMPLATE, MINGPIAN_DIALOG_SCRIPT,
+        MINGPIAN_HISTORY_TEMPLATE, MINGPIAN_MENUITEM_SCRIPT, MINGPIAN_PRESENT_SCRIPT,
+        MINGPIAN_SHOWMORE_SCRIPT, MINGPIAN_SUBMIT_SCRIPT, MINGPIAN_TYPE_TEMPLATE,
+        ORIGINAL_CONFIGURE_SCRIPT, ORIGINAL_VERIFY_SCRIPT, REWARD_STATE_SCRIPT,
+        SAVE_DRAFT_RECT_SCRIPT, SAVE_DRAFT_STATE_SCRIPT, StepIo, StepOutcome,
+        ZANSHANG_CONFIRM_SCRIPT, ZANSHANG_OPEN_SCRIPT, moban_script, original_script,
+        persist_preview_to, preview_recipient_payload, preview_to_from_config, script_with_name,
+        script_with_point, step_baocun, step_chuangzuo, step_fucha, step_heji, step_liuyan,
+        step_mingpian, step_moban, step_yuanzhuang, step_yulan, step_zanshang,
     };
     use std::cell::{Cell, RefCell};
 
@@ -2218,5 +2836,518 @@ mod tests {
             StepOutcome::Skipped("moban-not-found")
         );
         assert!(io.slept().is_empty());
+    }
+
+    // ── 合集 ──
+    //
+    // 模板脚本把 `__NAME__` 换掉后不再含占位符，所以按脚本里不随名字变化的
+    // 独特片段做规则 key；完整常量脚本（无占位符）直接用常量本身当 key。
+
+    /// 合集选项脚本的特征串。
+    const HEJI_OPTION_MARK: &str = "t.length>name.length+6";
+    /// 合集搜索框脚本的特征串。
+    const HEJI_SEARCH_MARK: &str = r#"input[type="search"]"#;
+    /// 合集点击点诊断脚本的特征串。
+    const HEJI_DIAG_MARK: &str = "elementFromPoint";
+    /// 名片「最近使用」脚本的特征串。
+    const MINGPIAN_HISTORY_MARK: &str = "li.profile_history_item";
+    /// 名片搜索框脚本的特征串（未找到输入框时的返回值）。
+    const MINGPIAN_TYPE_MARK: &str = "no dialog input found";
+    /// 名片结果卡片脚本的特征串。
+    const MINGPIAN_CARD_MARK: &str = "div.wx_profile_card";
+
+    const HEJI_NOT_SET: &str = r#"{"found":true,"text":"合集 未添加","x":5,"y":6}"#;
+    const HEJI_SET: &str = r#"{"found":true,"text":"合集 AI","x":5,"y":6}"#;
+    const HEJI_OPEN_FOUND: &str = r#"{"found":true,"x":15,"y":16}"#;
+    const HEJI_OPTION_FOUND: &str = r#"{"found":true,"x":10,"y":20,"text":"AI"}"#;
+    const HEJI_CONFIRM_FOUND: &str = r#"{"found":true,"x":30,"y":40,"text":"确定"}"#;
+
+    #[test]
+    fn heji_and_mingpian_scripts_use_trusted_clicks_and_escape_names() {
+        // 微信编辑器的 Vue 模型忽略 JS 合成点击：所有脚本只能返回坐标，
+        // 真正点击走 CDP 可信鼠标事件（io.click_at）。
+        for js in [
+            HEJI_STATE_SCRIPT,
+            HEJI_OPEN_SELECT_SCRIPT,
+            HEJI_CLICK_DIAG_TEMPLATE,
+            HEJI_OPTION_TEMPLATE,
+            HEJI_SEARCH_TEMPLATE,
+            HEJI_CONFIRM_SCRIPT,
+            MINGPIAN_SHOWMORE_SCRIPT,
+            MINGPIAN_MENUITEM_SCRIPT,
+            MINGPIAN_DIALOG_SCRIPT,
+            MINGPIAN_HISTORY_TEMPLATE,
+            MINGPIAN_TYPE_TEMPLATE,
+            MINGPIAN_CARD_TEMPLATE,
+            MINGPIAN_SUBMIT_SCRIPT,
+        ] {
+            assert!(!js.contains(".click()"), "脚本不得合成点击: {js}");
+            assert!(js.contains("getBoundingClientRect") || js.contains("getClientRects"));
+        }
+        // 走 eval_json 的脚本必须返回 JSON 字符串：Page::eval_text 只取字符串值，
+        // 返回对象在真机上会变成空串（2026-12-21 真机 mingpian-menu-not-found 的根因）。
+        for js in [
+            HEJI_OPEN_SELECT_SCRIPT,
+            HEJI_CLICK_DIAG_TEMPLATE,
+            HEJI_CONFIRM_SCRIPT,
+            MINGPIAN_SHOWMORE_SCRIPT,
+            MINGPIAN_MENUITEM_SCRIPT,
+            MINGPIAN_HISTORY_TEMPLATE,
+            MINGPIAN_CARD_TEMPLATE,
+            MINGPIAN_SUBMIT_SCRIPT,
+        ] {
+            assert!(js.contains("JSON.stringify"), "必须返回 JSON 字符串: {js}");
+        }
+        // 合集选项 / 名片搜索先精确匹配再退回包含匹配，避免错点同前缀的目标。
+        assert!(HEJI_OPTION_TEMPLATE.contains("t===name"));
+        assert!(MINGPIAN_HISTORY_TEMPLATE.contains("t===name"));
+        assert!(MINGPIAN_CARD_TEMPLATE.contains("t===name"));
+        // 确认按钮限定在含「合集」的可见弹窗内，插入按钮拒绝 disabled/带 disabled 类。
+        assert!(HEJI_CONFIRM_SCRIPT.contains("合集"));
+        assert!(MINGPIAN_SUBMIT_SCRIPT.contains(".profile_submit_btn"));
+        assert!(MINGPIAN_SUBMIT_SCRIPT.contains("disabled"));
+        // 正文是否已含名片，唯一判据是 mp-common-profile 元素。
+        assert!(!MINGPIAN_PRESENT_SCRIPT.contains(".click()"));
+        assert!(MINGPIAN_PRESENT_SCRIPT.contains("mp-common-profile"));
+        // 搜索框同样用原生 setter 触发 Vue/React 监听，直接改 value 不触发更新。
+        assert!(MINGPIAN_TYPE_TEMPLATE.contains("HTMLInputElement.prototype"));
+        // 账号名经 js_str 转义，不直接拼进 JS 字符串。
+        let js = script_with_name(MINGPIAN_TYPE_TEMPLATE, "寻月\"隐\\君");
+        assert!(js.contains(r#"var name="寻月\"隐\\君";"#), "{js}");
+        assert!(!js.contains("__NAME__"), "{js}");
+        // 诊断脚本的坐标占位符也必须填实，不把 __X__/__Y__ 原样发给浏览器。
+        let diag = script_with_point(HEJI_CLICK_DIAG_TEMPLATE, 322.0, 334.0);
+        assert!(diag.contains("var px=322, py=334;"), "{diag}");
+        assert!(!diag.contains("__X__") && !diag.contains("__Y__"), "{diag}");
+    }
+
+    #[tokio::test]
+    async fn heji_reports_already_set_without_opening_dialog() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with(HEJI_STATE_SCRIPT, Reply::Text(HEJI_SET));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::AlreadyDone("heji-already-set")
+        );
+        // 已经选中就只读一次设置行：不点行、不开弹窗、不关弹窗。
+        assert_eq!(io.slept(), vec![500]);
+        assert!(io.clicks().is_empty());
+        assert_eq!(io.closes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn heji_reports_skip_when_row_is_missing() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with(HEJI_STATE_SCRIPT, Reply::Text(r#"{"found":false}"#));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Skipped("heji-row-not-found")
+        );
+        assert!(io.clicks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn heji_clicks_option_and_confirm_then_verifies_state() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with_seq(
+                HEJI_STATE_SCRIPT,
+                vec![Reply::Text(HEJI_NOT_SET), Reply::Text(HEJI_SET)],
+            )
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(HEJI_OPEN_FOUND))
+            .with(HEJI_OPTION_MARK, Reply::Text(HEJI_OPTION_FOUND))
+            .with(HEJI_CONFIRM_SCRIPT, Reply::Text(HEJI_CONFIRM_FOUND));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Applied("heji-selected")
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![(5.0, 6.0), (15.0, 16.0), (10.0, 20.0), (30.0, 40.0)],
+            "设置行 → 选择框输入 → 选项 → 确认"
+        );
+        assert_eq!(io.slept(), vec![500, 1_500, 800, 800, 1_000]);
+        assert_eq!(io.closes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn heji_retries_row_click_with_fresh_coordinates_when_dialog_does_not_open() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with_seq(
+                HEJI_STATE_SCRIPT,
+                vec![
+                    Reply::Text(HEJI_NOT_SET),
+                    Reply::Text(r#"{"found":true,"text":"合集 未添加","x":7,"y":8}"#),
+                    Reply::Text(HEJI_SET),
+                ],
+            )
+            .with_seq(
+                HEJI_OPEN_SELECT_SCRIPT,
+                vec![
+                    Reply::Text(r#"{"found":false}"#),
+                    Reply::Text(HEJI_OPEN_FOUND),
+                ],
+            )
+            .with(HEJI_DIAG_MARK, Reply::Text("{}"))
+            .with(HEJI_OPTION_MARK, Reply::Text(HEJI_OPTION_FOUND))
+            .with(HEJI_CONFIRM_SCRIPT, Reply::Text(HEJI_CONFIRM_FOUND));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Applied("heji-selected")
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![
+                (5.0, 6.0),
+                (7.0, 8.0),
+                (15.0, 16.0),
+                (10.0, 20.0),
+                (30.0, 40.0)
+            ],
+            "首次点击未弹窗时要重读设置行拿新坐标再点"
+        );
+        assert_eq!(io.slept(), vec![500, 1_500, 1_500, 800, 800, 1_000]);
+    }
+
+    #[tokio::test]
+    async fn heji_skips_when_row_disappears_while_retrying() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with_seq(
+                HEJI_STATE_SCRIPT,
+                vec![Reply::Text(HEJI_NOT_SET), Reply::Text(r#"{"found":false}"#)],
+            )
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(r#"{"found":false}"#))
+            .with(HEJI_DIAG_MARK, Reply::Text("{}"));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Skipped("heji-row-not-found")
+        );
+        assert_eq!(io.clicks(), vec![(5.0, 6.0)]);
+        assert_eq!(io.slept(), vec![500, 1_500]);
+    }
+
+    #[tokio::test]
+    async fn heji_skips_with_dialog_not_found_after_all_retries_fail() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with(HEJI_STATE_SCRIPT, Reply::Text(HEJI_NOT_SET))
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(r#"{"found":false}"#))
+            .with(HEJI_DIAG_MARK, Reply::Text("{}"));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Skipped("heji-dialog-not-found")
+        );
+        assert_eq!(io.clicks(), vec![(5.0, 6.0), (5.0, 6.0), (5.0, 6.0)]);
+        assert_eq!(io.slept(), vec![500, 1_500, 1_500, 1_500]);
+        assert_eq!(io.closes.get(), 1, "弹窗没开也清一次可能的残留弹窗");
+    }
+
+    #[tokio::test]
+    async fn heji_filters_with_search_box_when_option_is_not_listed() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with_seq(
+                HEJI_STATE_SCRIPT,
+                vec![Reply::Text(HEJI_NOT_SET), Reply::Text(HEJI_SET)],
+            )
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(HEJI_OPEN_FOUND))
+            .with_seq(
+                HEJI_OPTION_MARK,
+                vec![
+                    Reply::Text(r#"{"found":false}"#),
+                    Reply::Text(HEJI_OPTION_FOUND),
+                ],
+            )
+            .with(HEJI_SEARCH_MARK, Reply::Text("typed"))
+            .with(HEJI_CONFIRM_SCRIPT, Reply::Text(HEJI_CONFIRM_FOUND));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Applied("heji-selected")
+        );
+        assert_eq!(
+            io.slept(),
+            vec![500, 1_500, 800, 1_500, 800, 1_000],
+            "搜索过滤后要等列表刷新再重找选项"
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![(5.0, 6.0), (15.0, 16.0), (10.0, 20.0), (30.0, 40.0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn heji_closes_dialog_and_skips_when_option_is_missing() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with(HEJI_STATE_SCRIPT, Reply::Text(HEJI_NOT_SET))
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(HEJI_OPEN_FOUND))
+            .with(HEJI_OPTION_MARK, Reply::Text(r#"{"found":false}"#))
+            .with(HEJI_SEARCH_MARK, Reply::Text("no-input"));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Skipped("heji-option-not-found")
+        );
+        assert_eq!(io.closes.get(), 1, "找不到选项必须关掉残留弹窗");
+        assert_eq!(io.slept(), vec![500, 1_500, 800]);
+        assert_eq!(io.clicks(), vec![(5.0, 6.0), (15.0, 16.0)]);
+    }
+
+    #[tokio::test]
+    async fn heji_reports_unverified_when_selection_does_not_read_back() {
+        let io = FakeIo::new()
+            .with(SCROLL_MARK, Reply::Text(""))
+            .with(HEJI_STATE_SCRIPT, Reply::Text(HEJI_NOT_SET))
+            .with(HEJI_OPEN_SELECT_SCRIPT, Reply::Text(HEJI_OPEN_FOUND))
+            .with(HEJI_OPTION_MARK, Reply::Text(HEJI_OPTION_FOUND))
+            .with(HEJI_CONFIRM_SCRIPT, Reply::Text(HEJI_CONFIRM_FOUND));
+        assert_eq!(
+            step_heji(&io, "AI").await,
+            StepOutcome::Unverified("heji-not-confirmed")
+        );
+        assert_eq!(io.closes.get(), 1);
+    }
+
+    // ── 账号名片 ──
+
+    const MINGPIAN_POS: &str = r#"{"found":true,"x":1,"y":2}"#;
+
+    #[tokio::test]
+    async fn mingpian_reports_already_present_without_opening_menu() {
+        let io = FakeIo::new().with(MINGPIAN_PRESENT_SCRIPT, Reply::Bool(true));
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::AlreadyDone("mingpian-already-present")
+        );
+        assert!(io.slept().is_empty());
+        assert!(io.clicks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn mingpian_skips_when_toolbar_button_is_missing() {
+        let io = FakeIo::new()
+            .with(MINGPIAN_PRESENT_SCRIPT, Reply::Bool(false))
+            .with(MINGPIAN_SHOWMORE_SCRIPT, Reply::Text(r#"{"found":false}"#));
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Skipped("mingpian-menu-not-found")
+        );
+        assert_eq!(io.closes.get(), 1);
+        assert!(io.clicks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn mingpian_inserts_from_recent_history_and_verifies_body() {
+        let io = FakeIo::new()
+            .with_seq(
+                MINGPIAN_PRESENT_SCRIPT,
+                vec![Reply::Bool(false), Reply::Bool(true)],
+            )
+            .with(
+                MINGPIAN_SHOWMORE_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":1,"y":2}"#),
+            )
+            .with(
+                MINGPIAN_MENUITEM_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(
+                MINGPIAN_HISTORY_MARK,
+                Reply::Text(r#"{"found":true,"x":5,"y":6}"#),
+            )
+            .with(
+                MINGPIAN_CARD_MARK,
+                Reply::Text(r#"{"found":true,"x":9,"y":10,"text":"寻月隐君"}"#),
+            )
+            .with(
+                MINGPIAN_SUBMIT_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":7,"y":8}"#),
+            );
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Applied("mingpian-inserted")
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![(1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (9.0, 10.0), (7.0, 8.0)],
+            "工具栏 → 账号名片 → 最近使用项 → 结果卡片 → 插入按钮"
+        );
+        assert_eq!(io.slept(), vec![600, 400, 1_000, 1_000, 500]);
+        assert_eq!(io.closes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn mingpian_falls_back_to_search_when_history_is_empty() {
+        let io = FakeIo::new()
+            .with_seq(
+                MINGPIAN_PRESENT_SCRIPT,
+                vec![Reply::Bool(false), Reply::Bool(true)],
+            )
+            .with(
+                MINGPIAN_SHOWMORE_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":1,"y":2}"#),
+            )
+            .with(
+                MINGPIAN_MENUITEM_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(MINGPIAN_HISTORY_MARK, Reply::Text(r#"{"found":false}"#))
+            .with(MINGPIAN_TYPE_MARK, Reply::Text("typed in dialog"))
+            .with(
+                MINGPIAN_CARD_MARK,
+                Reply::Text(r#"{"found":true,"x":9,"y":10,"text":"寻月隐君"}"#),
+            )
+            .with(
+                MINGPIAN_SUBMIT_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":7,"y":8}"#),
+            );
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Applied("mingpian-inserted")
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![(1.0, 2.0), (3.0, 4.0), (9.0, 10.0), (7.0, 8.0)]
+        );
+        assert_eq!(io.slept(), vec![600, 400, 2_500, 1_000, 500]);
+        assert_eq!(io.closes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn mingpian_skips_when_search_box_is_missing() {
+        let io = FakeIo::new()
+            .with(MINGPIAN_PRESENT_SCRIPT, Reply::Bool(false))
+            .with(MINGPIAN_SHOWMORE_SCRIPT, Reply::Text(MINGPIAN_POS))
+            .with(
+                MINGPIAN_MENUITEM_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(MINGPIAN_HISTORY_MARK, Reply::Text(r#"{"found":false}"#))
+            .with(MINGPIAN_TYPE_MARK, Reply::Text("no dialog input found"));
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Skipped("mingpian-search-not-found")
+        );
+        assert_eq!(io.closes.get(), 1);
+        assert_eq!(io.clicks(), vec![(1.0, 2.0), (3.0, 4.0)]);
+    }
+
+    #[tokio::test]
+    async fn mingpian_polls_menu_item_and_resets_menu_before_retrying() {
+        let io = FakeIo::new()
+            .with_seq(
+                MINGPIAN_PRESENT_SCRIPT,
+                vec![Reply::Bool(false), Reply::Bool(true)],
+            )
+            .with(MINGPIAN_SHOWMORE_SCRIPT, Reply::Text(MINGPIAN_POS))
+            .with_seq(
+                MINGPIAN_MENUITEM_SCRIPT,
+                vec![
+                    Reply::Text(r#"{"found":false}"#),
+                    Reply::Text(r#"{"found":false}"#),
+                    Reply::Text(r#"{"found":false}"#),
+                    Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+                ],
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(
+                MINGPIAN_HISTORY_MARK,
+                Reply::Text(r#"{"found":true,"x":5,"y":6}"#),
+            )
+            .with(
+                MINGPIAN_CARD_MARK,
+                Reply::Text(r#"{"found":true,"x":9,"y":10,"text":"寻月隐君"}"#),
+            )
+            .with(
+                MINGPIAN_SUBMIT_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":7,"y":8}"#),
+            );
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Applied("mingpian-inserted")
+        );
+        assert_eq!(
+            io.clicks(),
+            vec![
+                (1.0, 2.0),
+                (1.0, 2.0),
+                (3.0, 4.0),
+                (5.0, 6.0),
+                (9.0, 10.0),
+                (7.0, 8.0)
+            ],
+            "菜单项没出来时先关菜单重置，再点开重试"
+        );
+        assert_eq!(io.slept(), vec![600, 300, 300, 600, 400, 1_000, 1_000, 500]);
+        assert_eq!(io.closes.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn mingpian_reports_unverified_when_body_never_contains_card() {
+        let io = FakeIo::new()
+            .with(MINGPIAN_PRESENT_SCRIPT, Reply::Bool(false))
+            .with(MINGPIAN_SHOWMORE_SCRIPT, Reply::Text(MINGPIAN_POS))
+            .with(
+                MINGPIAN_MENUITEM_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(
+                MINGPIAN_HISTORY_MARK,
+                Reply::Text(r#"{"found":true,"x":5,"y":6}"#),
+            )
+            .with(
+                MINGPIAN_CARD_MARK,
+                Reply::Text(r#"{"found":true,"x":9,"y":10,"text":"寻月隐君"}"#),
+            )
+            .with(
+                MINGPIAN_SUBMIT_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":7,"y":8}"#),
+            );
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Unverified("mingpian-not-in-body")
+        );
+        // 插入后轮询 10 次才放弃，且必须关掉残留弹窗。
+        assert_eq!(io.slept().iter().filter(|ms| **ms == 500).count(), 10);
+        assert_eq!(io.closes.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn mingpian_reports_unverified_when_insert_button_never_enables() {
+        let io = FakeIo::new()
+            .with(MINGPIAN_PRESENT_SCRIPT, Reply::Bool(false))
+            .with(MINGPIAN_SHOWMORE_SCRIPT, Reply::Text(MINGPIAN_POS))
+            .with(
+                MINGPIAN_MENUITEM_SCRIPT,
+                Reply::Text(r#"{"found":true,"x":3,"y":4}"#),
+            )
+            .with(MINGPIAN_DIALOG_SCRIPT, Reply::Bool(true))
+            .with(
+                MINGPIAN_HISTORY_MARK,
+                Reply::Text(r#"{"found":true,"x":5,"y":6}"#),
+            )
+            .with(
+                MINGPIAN_CARD_MARK,
+                Reply::Text(r#"{"found":true,"x":9,"y":10,"text":"寻月隐君"}"#),
+            )
+            .with(MINGPIAN_SUBMIT_SCRIPT, Reply::Text(r#"{"found":false}"#));
+        assert_eq!(
+            step_mingpian(&io, "寻月隐君").await,
+            StepOutcome::Unverified("mingpian-submit-not-ready")
+        );
+        // 选完卡片后等插入按钮 8 轮再放弃（每轮 500ms）。
+        assert_eq!(io.slept().iter().filter(|ms| **ms == 500).count(), 8);
+        assert_eq!(io.closes.get(), 1);
+        assert_eq!(
+            io.clicks(),
+            vec![(1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (9.0, 10.0)]
+        );
     }
 }

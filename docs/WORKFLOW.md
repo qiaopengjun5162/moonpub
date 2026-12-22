@@ -16,7 +16,7 @@ root = "/path/to/ObsidianMain"
 appid = "wxxxxxxxxxxx"
 author = "你的名字"
 thumb_media_id = "<封面图 media_id>"
-theme = "default"   # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "default"   # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 
 [blog]
 kind = "zola"

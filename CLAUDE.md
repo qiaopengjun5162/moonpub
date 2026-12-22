@@ -110,7 +110,8 @@ WeChat 编辑器是 live web app，UI 随时会改。已知稳定/不稳定状�
 | 预览     | ✅   | 正常 |
 | 赞赏     | ⚠    | toggle 点击后 state 不变，微信端控制，软失败 |
 | 创作来源 | ✅   | 通过 radio value="4" 选择"个人观点，仅供参考"，label + js_claim_source_selected 验证 |
-| 合集     | ⏸    | 已禁用，不执行 |
+| 合集     | ✅   | 按 `--collection` / `[wechat] collection` 选目标合集；都没配置时设计性跳过 |
+| 账号名片 | ✅   | 模板之后、保存之前插入文末；正文出现 `mp-common-profile` 才算成功 |
 
 ⚠ 软失败不影响草稿发布，只是该项未配置。
 

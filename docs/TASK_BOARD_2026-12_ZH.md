@@ -206,7 +206,7 @@
 |---|---|---|---|---|
 | T085 | `feat/literati-cover` 有 10 个脏文件全在 `src/cover/*` 与 `docs/index.html`/`demo/`，未提交、未开 PR，与 main 的 #368/#376 成果可能重叠 | 逐文件判定：已被覆盖的丢弃，仍独有的切成小 PR | 判定表随 commit 附 | — |
 | T086 | 配色红线（禁用黄色系）只有两份判据：`src/theme.rs::YELLOWISH_THEMES` 与 `src/cover/mod.rs::YELLOWISH_STYLES`，三个消费者从它取 | 复核两份清单与三个消费者（安装向导、`layout-recipes`、隐式回退提示）仍一致 | 三道闸门 `no_recipe_recommends_a_disabled_yellow_theme` 等必须都在 | T085 |
-| T087 | 封面 22 种、主题 31 种、Block 20 种这些对外数字由 `landing_page_catalog_numbers_match_source_registries` 对 `STYLE_NAMES` 数组 | 新增/删除风格时该测试自动对账——确认 `docs/index.html` 没有手抄副本 | 手抄一个数字 → 红 | T086 |
+| T087 | 封面 23 种、主题 32 种、Block 20 种这些对外数字由 `landing_page_catalog_numbers_match_source_registries` 对 `STYLE_NAMES` 数组 | 新增/删除风格时该测试自动对账——确认 `docs/index.html` 没有手抄副本 | 手抄一个数字 → 红 | T086 |
 | T088 | 封面改完不能只看 900×500，还要核 900×383 横版裁切、500×500 方形裁切、约 360px 缩略图；判定是像素启发式不是文字识别 | 把 `cover-safe-zone` 的三种视图判据补上「渐变背景必须肉眼复核」的显式 warn 输出 | 造一张文字跑出安全区的合成封面 → 越界比例非 0 | T087 |
 | T089 | `preflight` 只把 safe-zone 当 warn，不硬拦发布（这是设计选择，已记 `AGENTS.md`） | 加一条测试锁住「warn 不影响 `passed`」，防止有人顺手改成 fail | 把它改成 fail → `preflight` 既有测试红 | T088 |
 | T090 | `cards --png` / `xhs-package --cards`（#376）引入 `src/card_html.rs`（542 行），与封面渲染的关系未写进红线 | 明确 `card_html` 是否允许依赖 `cover`，写进 `module_boundaries` | 加一条非法依赖 → 红 | T089 |

@@ -220,6 +220,85 @@ pub(crate) fn validate_for_package(path: &Path) -> Result<(), AppError> {
     inspect_image(path).map(|_| ())
 }
 
+/// 专栏封面上限：PC 编辑器前端限制（> 8 MB 拒绝，宽 < 640 或高 < 360 拒绝）。
+pub(crate) const ARTICLE_COVER_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const ARTICLE_COVER_MIN_WIDTH: u32 = 640;
+pub(crate) const ARTICLE_COVER_MIN_HEIGHT: u32 = 360;
+
+/// 上传用途：动态图片带 `category=daily`（日常动态，没有非日常的尺寸门槛）；
+/// 专栏封面按 PC 编辑器实际表单只传 `file_up` / `csrf` / `biz=article`。
+#[derive(Clone, Copy)]
+struct UploadKind {
+    biz: &'static str,
+    category: Option<&'static str>,
+}
+
+const DYNAMIC_UPLOAD: UploadKind = UploadKind {
+    biz: "new_dyn",
+    category: Some("daily"),
+};
+const ARTICLE_COVER_UPLOAD: UploadKind = UploadKind {
+    biz: "article",
+    category: None,
+};
+
+/// 专栏封面校验：与动态图片同一套扩展名/魔数/结构判据，另加 PC 编辑器的
+/// 大小与尺寸门槛。预演阶段就跑，别等上传完才被平台拒。
+pub(crate) fn inspect_article_cover(path: &Path) -> Result<(), AppError> {
+    let size = std::fs::metadata(path)
+        .map_err(|source| AppError::BiliApi {
+            code: 0,
+            message: format!("cover {} cannot be read: {source}", path.display()),
+            voucher: false,
+        })?
+        .len();
+    if size > ARTICLE_COVER_MAX_BYTES {
+        return Err(AppError::BiliApi {
+            code: 0,
+            message: format!(
+                "cover {} is {size} bytes; bilibili's article editor caps covers at {ARTICLE_COVER_MAX_BYTES}",
+                path.display()
+            ),
+            voucher: false,
+        });
+    }
+    inspect_image(path)?;
+    let (width, height) = image::image_dimensions(path).map_err(|source| AppError::BiliApi {
+        code: 0,
+        message: format!(
+            "cover {} dimensions cannot be read: {source}",
+            path.display()
+        ),
+        voucher: false,
+    })?;
+    if width < ARTICLE_COVER_MIN_WIDTH || height < ARTICLE_COVER_MIN_HEIGHT {
+        return Err(AppError::BiliApi {
+            code: 0,
+            message: format!(
+                "cover {} is {width}x{height}; bilibili's article editor needs at least {ARTICLE_COVER_MIN_WIDTH}x{ARTICLE_COVER_MIN_HEIGHT}",
+                path.display()
+            ),
+            voucher: false,
+        });
+    }
+    Ok(())
+}
+
+/// 上传专栏封面到 B 站 CDN，返回可写进 `banner_url` 的 URL。
+///
+/// PC 编辑器的封面上传组件用的是同一个 `upload_bfs` 端点，只是 `biz=article`；
+/// 响应里取 `data.image_url`（与动态图片同形）。
+pub(crate) fn upload_article_cover(
+    client: &BiliClient,
+    account: &BiliAccount,
+    path: &Path,
+    base: &str,
+) -> Result<String, AppError> {
+    inspect_article_cover(path)?;
+    let pic = upload_image(client, account, path, base, ARTICLE_COVER_UPLOAD)?;
+    Ok(pic.image_url)
+}
+
 /// 预演输出。纯函数：不读网络、不读文件之外的东西、不发任何请求。
 pub(crate) fn render_plan(plan: &PostImagesPlan) -> String {
     let mut out = format!("risk: {}\n", Risk::Mutating.label());
@@ -281,7 +360,7 @@ pub(crate) fn run(
     validate(plan)?;
     let mut pics = Vec::with_capacity(plan.images.len());
     for path in &plan.images {
-        pics.push(upload_image(client, account, path, base)?);
+        pics.push(upload_image(client, account, path, base, DYNAMIC_UPLOAD)?);
     }
     create_dynamic(client, account, plan.text.trim(), &pics, base)
 }
@@ -300,6 +379,7 @@ fn upload_image(
     account: &BiliAccount,
     path: &Path,
     base: &str,
+    kind: UploadKind,
 ) -> Result<UploadedPic, AppError> {
     let bytes = std::fs::read(path).map_err(|source| AppError::BiliApi {
         code: 0,
@@ -336,13 +416,12 @@ fn upload_image(
         .unwrap_or("image")
         .to_owned();
 
-    // `category=daily` 是文档里的默认值（日常动态）。选它还有一个原因：文档写明
-    // 「非日常类型像素宽高必须大于 420」——其余类型会多一条尺寸门槛，而日常没有。
-    let fields = vec![
-        ("category".to_owned(), "daily".to_owned()),
-        ("biz".to_owned(), "new_dyn".to_owned()),
-        ("csrf".to_owned(), account.csrf().to_owned()),
-    ];
+    let mut fields = Vec::new();
+    if let Some(category) = kind.category {
+        fields.push(("category".to_owned(), category.to_owned()));
+    }
+    fields.push(("biz".to_owned(), kind.biz.to_owned()));
+    fields.push(("csrf".to_owned(), account.csrf().to_owned()));
     let body = client.post_multipart(
         &format!("{base}{UPLOAD_PATH}"),
         &fields,
@@ -1063,6 +1142,117 @@ mod tests {
         assert!(
             text.contains("verify: https://www.bilibili.com/opus/1281542344802304017"),
             "必须给出能区分真实与编造的 opus 链接: {text}"
+        );
+    }
+
+    // ── 专栏封面 ────────────────────────────────────────────────────────────
+
+    fn png_with_size(path: &Path, width: u32, height: u32) {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([10, 20, 30]));
+        let mut buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .expect("编码 png");
+        std::fs::write(path, buf.into_inner()).expect("写临时图片");
+    }
+
+    /// 封面门槛数值本身也要钉住：常量里没有运算符，cargo-mutants 不为它生成变异体。
+    #[test]
+    fn article_cover_limits_match_the_editor() {
+        assert_eq!(ARTICLE_COVER_MAX_BYTES, 8 * 1024 * 1024);
+        assert_eq!(ARTICLE_COVER_MIN_WIDTH, 640);
+        assert_eq!(ARTICLE_COVER_MIN_HEIGHT, 360);
+    }
+
+    /// 专栏封面：PC 编辑器要求 >= 640x360；恰好到门槛放行，差一像素拒。
+    #[test]
+    fn article_cover_checks_minimum_dimensions() {
+        let dir = temp_dir();
+        let ok = dir.join("cover-ok.png");
+        png_with_size(&ok, ARTICLE_COVER_MIN_WIDTH, ARTICLE_COVER_MIN_HEIGHT);
+        inspect_article_cover(&ok).expect("640x360 应通过");
+
+        let narrow = dir.join("cover-narrow.png");
+        png_with_size(
+            &narrow,
+            ARTICLE_COVER_MIN_WIDTH - 1,
+            ARTICLE_COVER_MIN_HEIGHT,
+        );
+        let err = inspect_article_cover(&narrow).expect_err("宽不足必须拒");
+        assert!(err.to_string().contains("639x360"), "{err}");
+
+        let short = dir.join("cover-short.png");
+        png_with_size(
+            &short,
+            ARTICLE_COVER_MIN_WIDTH,
+            ARTICLE_COVER_MIN_HEIGHT - 1,
+        );
+        let err = inspect_article_cover(&short).expect_err("高不足必须拒");
+        assert!(err.to_string().contains("640x359"), "{err}");
+    }
+
+    /// 8 MB 上限按文件字节：恰好 8 MB 不是大小错误，多 1 字节才报 caps covers at。
+    #[test]
+    fn article_cover_checks_the_size_limit() {
+        let dir = temp_dir();
+        let exact = dir.join("cover-exact.png");
+        std::fs::write(&exact, vec![0_u8; ARTICLE_COVER_MAX_BYTES as usize]).expect("写临时文件");
+        // 恰好 8MB 会进入结构扫描，假字节过不了；只要确认拦它的是结构扫描不是大小门。
+        let err = inspect_article_cover(&exact).expect_err("假字节必须被结构扫描拒");
+        assert!(!err.to_string().contains("caps covers at"), "{err}");
+
+        let over = dir.join("cover-over.png");
+        std::fs::write(&over, vec![0_u8; ARTICLE_COVER_MAX_BYTES as usize + 1])
+            .expect("写临时文件");
+        let err = inspect_article_cover(&over).expect_err("超 8MB 必须拒");
+        assert!(err.to_string().contains("caps covers at"), "{err}");
+    }
+
+    /// 封面复用动态图片那套扩展名/魔数/结构判据，缺文件与不支持扩展名都在预演就拦。
+    #[test]
+    fn article_cover_reuses_the_image_checks() {
+        let dir = temp_dir();
+        let missing = dir.join("nope-cover.png");
+        let err = inspect_article_cover(&missing).expect_err("缺文件必须报错");
+        assert!(err.to_string().contains("cannot be read"), "{err}");
+
+        let webp = dir.join("cover.webp");
+        std::fs::write(&webp, b"RIFF....WEBP").expect("写临时文件");
+        let err = inspect_article_cover(&webp).expect_err("不支持的扩展名必须报错");
+        assert!(err.to_string().contains("bilibili accepts"), "{err}");
+    }
+
+    /// 封面走同一个 upload_bfs 端点，但按 PC 编辑器的表单传 `biz=article`，不带 category。
+    #[test]
+    fn article_cover_uploads_with_article_biz_and_no_category() {
+        let dir = temp_dir();
+        let cover = dir.join("article-cover.png");
+        png_with_size(&cover, ARTICLE_COVER_MIN_WIDTH, ARTICLE_COVER_MIN_HEIGHT);
+        let (base, handle, log) = mock(vec![UPLOAD_BODY]);
+        let client = BiliClient::with_base(&base, Some(account()));
+
+        let url = upload_article_cover(&client, &account(), &cover, &base).expect("上传应成功");
+        let requests = wait_for_requests(&log, 1);
+        handle.join().expect("mock 线程");
+
+        assert_eq!(url, "http://i0.hdslb.com/bfs/new_dyn/abc.png");
+        let upload = &requests[0];
+        assert!(
+            upload.starts_with("POST /x/dynamic/feed/draw/upload_bfs"),
+            "{upload}"
+        );
+        assert!(
+            upload.contains(r#"name="file_up"; filename="article-cover.png""#),
+            "{upload}"
+        );
+        assert!(
+            upload.contains("name=\"biz\"\r\n\r\narticle"),
+            "biz 必须是 article: {upload}"
+        );
+        assert!(upload.contains("csrf-token"), "csrf 字段缺失：{upload}");
+        assert!(
+            !upload.contains(r#"name="category""#),
+            "文章封面表单不带 category: {upload}"
         );
     }
 }

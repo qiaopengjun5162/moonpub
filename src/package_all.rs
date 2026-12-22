@@ -598,6 +598,7 @@ fn build_one(
                 copy_file: shared.copy_path.clone(),
                 title_file: shared.title_file.clone(),
                 allow_terms: shared.allow_terms.clone(),
+                music: shared.music.clone(),
             })
         }
         PackagePlatform::Bili => bili_package::build_package(&BiliPackageOptions {
@@ -1340,6 +1341,8 @@ mod tests {
         let douyin_manifest = read_json(&out.join("douyin/manifest.json"));
         assert_eq!(douyin_manifest["title"], "抖音标题");
         assert_eq!(douyin_manifest["music"], "春节");
+        let channels_compliance = read_json(&out.join("channels-image-post/compliance.json"));
+        assert_eq!(channels_compliance["music"], "春节");
         assert_eq!(
             read_json(&out.join("douyin/checks.json"))["ai_declaration_required"],
             true

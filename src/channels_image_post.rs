@@ -250,6 +250,7 @@ pub struct ChannelsImagePostOptions {
     pub copy_file: Option<PathBuf>,
     pub title_file: Option<PathBuf>,
     pub allow_terms: Option<String>,
+    pub music: Option<String>,
 }
 
 /// 构建图文动态合规包。退出码 0 只代表"包已就绪"，绝不宣称已发布。
@@ -347,6 +348,7 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         ],
         "publish_action": "manual",
         "overall_passed": passed,
+        "music": crate::channels_publish::normalize_music_query(opts.music.as_deref()),
         "failure_hint": if passed { String::new() } else { blocking.join("；") },
     });
     write_json(&out.join("compliance.json"), &compliance)?;
@@ -392,6 +394,14 @@ fn render_readme(compliance: &Value, copy: &str, title: &str) -> String {
                 .join("\n")
         })
         .unwrap_or_default();
+    let music = match compliance["music"].as_str() {
+        Some(q) => format!(
+            "`{q}` — 电脑端 `channels-publish <包目录> --execute` 会自动在发表页「选择背景音乐」里选第一首；`auto` 取推荐第一首"
+        ),
+        None => {
+            "未指定（`channels-image-post --music <关键词|auto>` 写入，或在 `channels-publish --execute --music ...` 时传）".to_owned()
+        }
+    };
     format!(
         "# 视频号图文动态待上传包\n\n\
          状态：**{}**\n\n\
@@ -402,6 +412,7 @@ fn render_readme(compliance: &Value, copy: &str, title: &str) -> String {
          提醒项：\n{}\n\n\
          ## 人工复核清单（机器不假装能判定图片内容）\n\n{}\n\n\
          ## 短标题\n\n{}\n\n\
+         ## 背景音乐\n\n{}\n\n\
          ## 描述文案\n\n{}\n\n\
          ## 上传步骤（二选一）\n\n\
          **手机端**（可发 1–20 张）：微信 → 发现 → 视频号 → 右上角人像 → 发表 → 选图片按顺序添加 → 粘贴描述 → 发表。\n\n\
@@ -430,6 +441,7 @@ fn render_readme(compliance: &Value, copy: &str, title: &str) -> String {
         } else {
             title
         },
+        music,
         if copy.is_empty() {
             "(未提供 copy.txt)"
         } else {

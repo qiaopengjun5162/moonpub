@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::article::resolve_article_path;
+use crate::cdp::BrowserFlags;
 use crate::config::Config;
 use crate::error::AppError;
 use crate::protocol::push_json;
@@ -8,7 +9,7 @@ use crate::publish_ledger::{self, Ledger, Platform, PublishRecord};
 use crate::push::push_article_output;
 use crate::receipt::{Execution, PublishReceipt};
 
-pub(crate) type PublishAutomationFn = fn(bool, bool) -> Result<String, String>;
+pub(crate) type PublishAutomationFn = for<'a> fn(bool, BrowserFlags<'a>) -> Result<String, String>;
 
 pub(crate) struct PushCommand<'a> {
     pub(crate) article: &'a Path,
@@ -19,10 +20,10 @@ pub(crate) struct PushCommand<'a> {
 
 pub(crate) fn run_publish_automation(
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
     action: PublishAutomationFn,
 ) -> Result<String, AppError> {
-    action(headed, temporary_profile).map_err(|message| AppError::PushFailed {
+    action(headed, flags).map_err(|message| AppError::PushFailed {
         message,
         ip_hint: None,
     })
@@ -33,13 +34,11 @@ pub(crate) fn run_publish_automation(
 pub(crate) fn run_step_test_command(
     articles_dir: &Path,
     headed: bool,
-    temporary_profile: bool,
+    flags: BrowserFlags<'_>,
 ) -> Result<String, AppError> {
-    crate::publish::step_test(articles_dir, headed, temporary_profile).map_err(|message| {
-        AppError::PushFailed {
-            message,
-            ip_hint: None,
-        }
+    crate::publish::step_test(articles_dir, headed, flags).map_err(|message| AppError::PushFailed {
+        message,
+        ip_hint: None,
     })
 }
 
@@ -234,18 +233,20 @@ mod tests {
         PushCommand, package_article_slug, record_publish_receipt, run_publish_automation,
         run_publish_command,
     };
+    use crate::cdp::BrowserFlags;
     use crate::config::Config;
     use crate::error::AppError;
     use crate::publish_ledger::{Ledger, Platform, ledger_path};
     use crate::receipt::{Execution, PublishReceipt, Skipped};
 
-    fn failing_automation(_: bool, _: bool) -> Result<String, String> {
+    fn failing_automation(_: bool, _: BrowserFlags<'_>) -> Result<String, String> {
         Err("browser session expired".to_owned())
     }
 
     #[test]
     fn publish_automation_maps_string_error_to_push_failed() {
-        let err = run_publish_automation(false, true, failing_automation).unwrap_err();
+        let err = run_publish_automation(false, BrowserFlags::new(true, None), failing_automation)
+            .unwrap_err();
 
         match err {
             AppError::PushFailed { message, ip_hint } => {

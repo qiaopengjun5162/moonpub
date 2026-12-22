@@ -55,7 +55,7 @@
 - **回执永不宣称 Published**：命令只报「已提交/待核验」；必须用平台公开页或人工确认，再 `moonpub mark-published <article.md> --platform <id> --url <url>`。
 - **先手机预览，再真发**（2026-12-18 用户明确要求）：任何平台正式提交/发表前，必须先让用户在**手机端预览**成品（图片顺序、标题、描述排版、封面），用户确认后才执行 `--execute` 或点发表；不允许跳过手机预览直接真发。
 - **统一发布台账**：`.moonpub/publish-ledger.json`（相对文章工作区）记录每篇每平台状态（`package_ready` / `published`）。`publish-all` 会跳过已发布/已就绪平台，防重复。`MOONPUB_PUBLISH_IGNORE_LEDGER=1` 只在明确要重试失败提交时用（如本次快手 526 被拒后重发），不可日常跳过。
-- **登录 profile 隔离**：WeChat `~/.config/moonpub/chrome-profile`、小红书 `xhs-chrome-profile`、抖音 `douyin-chrome-profile`、快手 `kuaishou-chrome-profile`、X（推特） `twitter-chrome-profile`、B 站 `bili-session.json`。账号风险由操作者承担；不导出 cookie、不走第三方中转。
+- **登录 profile 隔离**：WeChat `~/.config/moonpub/chrome-profile`、小红书 `xhs-chrome-profile`、抖音 `douyin-chrome-profile`、快手 `kuaishou-chrome-profile`、X（推特） `twitter-chrome-profile`、B 站 `bili-session.json`。抖音要切第二个账号时用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录（支持 `~/` 前缀），两个号登录态互不覆盖。账号风险由操作者承担；不导出 cookie、不走第三方中转。
 - `--temporary-profile`：退出即删、不存 cookie、**不恢复登录态 → 每次重扫码**；日常固定发布用持久独立 profile。
 
 ---
@@ -68,6 +68,7 @@
 - **摘要**：≤ 120 UTF-16 单位（emoji 占 2）。
 - **API 门槛**：`WECHAT_APPID` / `WECHAT_SECRET` + 后台 **IP 白名单**；未加白名单报 `40164`，错误信息带真实出口 IP，以微信返回为准（本机 curl 判断不可靠）。
 - **登录态**：`wechat-health --json` 看 `status: ready`；cookie 过期时 `moonpub login`（headed 扫码）；残留 `SingletonLock` 指向已死进程可清锁后重试。
+- **多账号登录态**：每个公众号/贴图号首次跑一次 `moonpub login --account <账号名>` 扫码，Chrome profile 与 session 分别落在 `~/.config/moonpub/accounts/<账号名>/chrome-profile` 与 `session.json`；之后该账号的 `test-yulan --tupian` / `publish-tupian` / `inspect-tupian` / `configure` / `wechat-health` / `step-test` 等命令都带同一个 `--account <账号名>` 即可切换，互不覆盖、不用重复扫码。不传 `--account` 沿用默认持久登录态；`--account` 与 `--temporary-profile` 互斥，账号名限字母数字中文 `-` `_`、≤64 字符。不知道账号名时用 `moonpub login --new-account`：在临时账号目录扫码，登录后从后台读取公众号名称并按名称落盘，输出里会给出后续要用的 `--account <名称>`（不能与 `--account` / `--temporary-profile` 同用）。`push` / `publish` 的 cookie 模式暂未接 `--account`，仍走默认登录态。
 - **真发状态（2026-12-17）**：图文版未发（排版在微信里被剥离样式，已弃用）；改用贴图，见下。
 
 ### 3.2 微信公众号（贴图 `newspic`）
@@ -76,15 +77,16 @@
 - **真发链路**（2026-12-17 实测两篇）：
   1. `wechat-image <图...> --title <标题> --text <描述> --to <wxid>` 建草稿（默认只建草稿+尝试手机预览）。
   2. 账号无手机预览接口权限时返回 `48001`（**草稿已在预览前落库**，不用重发）。
-  3. `test-yulan --tupian --title <标题> --to <wxid>` 生成二维码 PNG（默认 `tupian-preview-qrcode.png`）和回执 `.moonpub/newspic-preview.json`；**需本人手机扫码**。
-  4. `publish-tupian --title <标题>`：校验回执与当前草稿快照一致后才点发表。
+  3. `test-yulan --tupian --title <标题> --to <wxid> [--account <账号名>]` 生成二维码 PNG（默认 `tupian-preview-qrcode.png`）和回执 `.moonpub/newspic-preview.json`（带 `--account` 时为 `.moonpub/accounts/<账号名>/newspic-preview.json`）；**需本人手机扫码**。
+  4. `publish-tupian --title <标题> [--account <账号名>]`：只做校验与发表——校验回执与当前草稿快照一致后直接点发表，不重跑设置（赞赏/留言/合集/创作来源/广告已在第 3 步保存）；`--force` 才先补齐设置再发。**默认无头（headless）运行**，不弹浏览器窗口；没有可复用登录态时快速失败并提示 `moonpub login`，要观察过程或现场扫码才加 `--headed`（`inspect-tupian` 同样默认无头 + `--headed` 逃生门）。第 3 步 `test-yulan --tupian` 仍必须有头：编辑器在 headless 下不弹预览二维码（实测）。
 - **坑（已踩）**：
-  - `publish-tupian` 若自己保存了设置（赞赏/合集等），草稿快照会变，旧回执立即作废 → 重跑 `test-yulan --tupian` 生成新回执，**不要 `--force`**。
+  - 预览后若在后台手动改了草稿（包括赞赏/合集等设置），草稿快照会变，旧回执立即作废 → 重跑 `test-yulan --tupian` 生成新回执，**不要 `--force`**。`publish-tupian` 默认不再重设/保存设置（`--force` 除外），不会自己作废回执。
   - 同名草稿可能多份；用不同标题区分（本次旧版带逗号、新版无逗号）。
-  - `publish-tupian` 24 小时内默认拒绝重复发表同草稿（除非 `--force`）。
+  - `publish-tupian` 24 小时内默认拒绝重复发表同草稿（除非 `--force`）；贴图预览回执与 24h 重复发表回执按账号隔离在 `<articles>/.moonpub/accounts/<账号名>/newspic-preview.json` 与 `newspic-published.json`，同一篇草稿发多个账号时各自预览、各自发表，互不覆盖也不误拦；默认账号（不传 `--account`）仍在 `<articles>/.moonpub/` 旧路径。
   - 贴图不占公众号每日群发次数（客服/实测：22:37、23:31 同日两篇均发出）。
   - 后台「近期发表」刚发出显示「审核中」，随后转「已发表」。
 - **真发状态（2026-12-17）**：两篇均已发表——22:37 深色 5 图版、23:31 Notion 6 图版。
+- **真发状态（2026-12-22）**：「AI 写代码太快之后，数学证明突然值钱了」9 图贴图（合集「隐于流光」）11:46 提交发表，后台显示审核中。
 
 ### 3.3 小红书
 
@@ -104,9 +106,10 @@
 - **音乐**：取 `MOONPUB_DOUYIN_MUSIC` 或包 `manifest.music`；搜不到时退到默认/热门列表第一首；都没有才留空。本次传 `--music 轻音乐`，选中「轻音乐」。
 - **热点**：不再写死搜索词；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词，否则从标题/话题/正文派生最多 3 个候选词，优先匹配当前可见的平台热榜（话题 / ASCII 词 / 4 字以上公共子串），全不匹配时清空输入并收起，打印试过的候选。2026-12-16 真机热点库无匹配留空是旧记录；改为自动匹配后尚未真机复测。
 - **合集**：自动选单个；账号无合集保持默认。**声明**：`个人观点或见解` 已选。**封面**：保持默认首图（改封面页会卸载表单）。
-- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
+- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`（第二个抖音号用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录，支持 `~/` 前缀，如 `~/.config/moonpub/douyin-chrome-profile-2`）；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
 - **证据**：官方 C 端无发布 API；走网页创作中心自动化，账号风险自担。
 - **真发状态（2026-12-17 23:37）**：已提交，内容管理页可见「零基础真能学会编程吗」**审核中**（截图 `douyin-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
+- **真发状态（2026-12-22）**：第二个抖音账号（作品数 2347 的账号）补发《AI 写代码太快之后，数学证明突然值钱了》：`douyin-article` 长图文审核中（配乐《安静思考 钢琴曲》），9 图图文 `douyin-publish` 审核中（`MOONPUB_DOUYIN_MUSIC="专注 思考 钢琴曲"` 选中「安静思考 钢琴曲」，作品数 2347→2348，截图 `<pkg>/publish-log/05_verify_content.png`）。切号做法：把 `~/.config/moonpub/douyin-chrome-profile` 改名备份为 `douyin-chrome-profile.account1`（保留第一个号登录态），再 `--headed` 重新扫码登录第二个号。环境变量 `MOONPUB_DOUYIN_PROFILE_DIR`（支持 `~/` 前缀）可用两个独立目录并存两个账号，不必再改名切换。
 
 ### 3.5 快手
 
@@ -118,14 +121,16 @@
 - **设置（实测 2026-12-17；2026-12-20 起不传时默认启用）**：音乐按 `auto` 处理（不传 `--music` 也会按内容取词），第 1 个词「AI编程」搜到并添加；热点按 `auto` 处理（不传 `--hotspot` 也会按内容最多试 3 个词并优先匹配当前热榜），搜「AI编程」命中「老铁最AI」关联；`none` / `off` 显式关闭对应设置；声明 `--declare "个人观点"` → 页面选中「个人观点，仅供参考」。
 - **正式发布**：`kuaishou-publish <pkg> --execute --confirm-publish --article <md>`；登录 profile `~/.config/moonpub/kuaishou-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
 - **真发状态（2026-12-17 23:45）**：作品管理共 1 个作品「零基础真能学会编程吗」**审核中**（截图 `kuaishou-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
+- **真发状态（2026-12-22）**：《AI 写代码太快之后，数学证明突然值钱了》9 图图文审核中（`--music "治愈 钢琴曲"` 选中「治愈钢琴曲（纯音乐）」00:39，与抖音《安静思考 钢琴曲》不同；热点「老铁最AI」；作者声明「个人观点，仅供参考」；作品管理「待发布」共 1 个作品，截图 `<pkg>/publish-log/05_verify_content.png`）；登录态过期后 `--headed --execute` 重新扫码即可。
 
 ### 3.6 B 站
 
 - **图文动态**：`bili images --text <文案> --image <图>... [--article <md>] [--execute]`。最多 **9 张**（平台文档口径，未压满实测）；jpg/jpeg/png/gif；上传前剥 EXIF/GPS；正文本仓保护 ≤ 2000 字（超出平台回 `4100001`）。默认 DRY RUN，媒体/文案列表会先打印。
-- **专栏长文**：`bili article --title ... --file <md> [--draft-only] [--execute]`。标题 ≤ 40 字、正文可见字符 200–20000；先存草稿再提交审核；**发表后不可编辑**，先看 DRY RUN。
+- **专栏长文**：`bili article --title ... --file <md> [--category <name-or-id>] [--cover <image>] [--draft-only] [--execute]`。标题 ≤ 40 字、正文可见字符 200–20000；先存草稿再提交审核；**发表后不可编辑**，先看 DRY RUN。正文渲染支持 `##`/`###` 标题、`>` 引用、`:::intro`/`:::callout`/`:::pull-quote` → blockquote、`:::key-points` → 「划重点」+ 列表、`:::compact-links` 与以 `-` 开头的无序列表、围栏代码块、行内代码、`**加粗**`、`<url>` 自动链接与 `---` 分隔线；`:::` 围栏行不进入正文，本地图片行整行跳过（本命令不上传图片），预演打印 `images skipped: N`。封面用 `--cover <image>`：先 `POST /x/dynamic/feed/draw/upload_bfs`（`biz=article`）取 `data.image_url`，再同时写进 `banner_url`（头图）与 `image_urls` / `origin_image_urls`（单图卡封面），并把 `tid` 置为 `4`（自定义单图卡）；支持 jpg/jpeg/png/gif、≥640×360、≤8MB；不传时发 `tid=5` 由平台生成默认 banner，**不是真正封面**。字段口径以创作中心编辑器 JS `getDraftPostData` 为准：`tid` 是卡片模板（3=三图卡、4=自定义单图卡、5=默认单图）**不是分类**，分类走独立的 `category` 字段；只有 `banner_url` 而缺 `image_urls` / `origin_image_urls` 时，线上卡片（`opus.article.cover`）仍显示默认 banner（2026-12-22 实测 cvid 54504234 过审后 `template_id:5`、`image_urls` 为默认占位图）。已发表专栏不可在线编辑：删稿用 `POST https://member.bilibili.com/x/web/article/delete`（表单 `aid=<cvid>` + `csrf`，破坏性操作需用户确认）后再重投；B 站每日发文上限 5 篇。
 - **凭据**：`BILI_COOKIE` 或 `~/.config/moonpub/bili-session.json`（`bili login` 扫码，mode 600）。公开读不读 cookie；`whoami` 脱敏显示 mid。
-- **证据**：官方开放平台提交接口要企业资质；本项目走网页端点，账号风险自担。
+- **证据**：官方开放平台提交接口要企业资质；本项目走网页端点，账号风险自担。图文动态接口 `POST /x/dynamic/feed/create/dyn`（`src/bili/image_post.rs`）无音乐字段，本仓 B 站图文链路不添加音乐（音乐只用于视频投稿）。
 - **真发状态（2026-12-17 23:33）**：动态已发并公开可见 `https://t.bilibili.com/1282834623158550528`（公开页 `https://www.bilibili.com/opus/1282834623158550528` 核实文案+6 图+标签），台账 `published`。
+- **真发状态（2026-12-22）**：「AI 写代码太快之后，数学证明突然值钱了」首版专栏（`cvid 54503595`，草稿 aid 383340）已过审上线但未带 `--cover`，`viewinfo.banner_url` 为空、`image_urls` 只有平台默认 banner（1071×315），线上**没有真正封面**；经用户确认后删稿重投：`POST https://member.bilibili.com/x/web/article/delete` 返回 `{"code":0}`，旧 cvid 在 `article/list` 消失、`viewinfo` 变 `-404`；带 `--cover` 重投得 `cvid 54504234`（草稿 aid 383342）并过审（`state 0`），但用户反馈仍看不到封面——读回 `template_id:5`、`image_urls` 与 `opus.article.cover` 仍是平台默认 banner（旧代码把 `tid` 写成分类 26 且缺 `image_urls` / `origin_image_urls`，只写 `banner_url` 仅更新头图）；修复 `src/bili/article.rs`（有封面发 `tid=4` + `image_urls`/`origin_image_urls`/`banner_url`，无封面发 `tid=5`）并在真实测试草稿 aid 383347 的 `draft/view` 读回 `template_id:4`、`image_urls` 为封面 URL 后，再次删除 `cvid 54504234`（delete 返回 `{"code":0}`、`viewinfo` `-404`）并重投成功：新 `cvid 54504823`、草稿 aid 383348、分类科技 26、可见字数 4384、6 张本地图片跳过，提交时 `state -2` 审核中，随后过审 `state 0` 上线：`https://www.bilibili.com/read/cv54504823`（公开页重定向 `https://www.bilibili.com/opus/1284565297411391506`，无头浏览器截图复核首屏已显示自定义封面），`article/list` 读回 `template_id:4`，`viewinfo` 的 `banner_url` / `image_urls` / `origin_image_urls` 均为 `https://i0.hdslb.com/bfs/new_dyn/2c16ac483e15ba84de21677da66cf404408226866.png`（CDN 200、`image/png`、50759 字节与本地封面一致，900×500），台账已改 `published`；B 站每日发文上限 5 篇，今日已提交 3 篇（草稿 383340/383342/383348）；此前 9 图动态 `https://t.bilibili.com/1284348281290227747`。
 
 ### 3.7 视频号
 
@@ -138,6 +143,7 @@
   3. 页面是 Wujie 微前端 + open shadow root：表单/按钮在 shadow DOM 里，`document.evaluate` 对 shadow root 会抛 `NotSupportedError`，按钮/文案命中要走穿透 shadow root 的遍历；页面壳菜单与表单异步渲染，探测前要等 7 秒左右，不能只看 2.5 秒。
   4. 图片素材必须是**绝对路径**（`DOM.setFileInputFiles` 由浏览器进程解析，相对路径会静默忽略）；上传 6 张后等约 4 秒缩略图落位再填标题/描述，最后点 `button` 文案精确等于「发表」（不要误点页头标题「发表动态」）。
   5. 成功标志：页面出现 toast「已发表」；图文列表「图文 (4)」出现新帖即视为已发布。`--article` 会写统一台账 `published`。
+- **音乐**：网页图文发表页有「选择背景音乐」设置行（2026-12-21 由内容微前端 JS 取证：`finderNewLifeCreate` 的 `PostFinderNewLife` 传 `uiController.bgm.visible=true`，`PostWithBgm` 提供搜索框「搜索歌名/歌手/歌词/情绪」与推荐列表；普通视频表单 `bgm.visible=false`），接口 `/post/get_bgm_list`、`/post/get_bgm_category_list`。本仓：`channels-image-post --music <关键词|auto|none>` 写入 `compliance.json.music`，`channels-publish <pkg> --execute --music ...`（优先级 CLI > `MOONPUB_CHANNELS_MUSIC` > 包内）穿透 shadow DOM 打开该行、搜索并 CDP 可信点击第一个结果，`auto` 取推荐第一首；任何一步失败只写 `report.music` 软失败说明，不阻断填表与发表。当前真机登录态 `needs_login`，此音乐步骤尚未登录复测，首次实发前先用 `channels-doctor --headed` 扫码并留意 `report.music`。小红书网页图文无音乐控件、B 站图文动态 API 无音乐字段（音乐仅在视频投稿）、X 图文无音乐；已发内容无法补加。
 - **真发状态**：**已发布**（2026-12-18 00:19，Notion 风 6 图 + 493 字描述 + 短标题「零基础，真能学会编程吗？」，账号「寻月隐」；图文列表确认，台账 `published`）。
 
 ### 3.8 X（推特）

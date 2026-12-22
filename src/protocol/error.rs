@@ -1000,6 +1000,8 @@ fn classify_automation_error(error: &AppError) -> Option<(ErrorCode, String)> {
 fn platform_automation_class(command: Option<&str>) -> (ErrorCode, String) {
     let next = match command {
         Some("xhs-publish") => "moonpub xhs-publish <package> --all".to_owned(),
+        Some("xhs-longform") => "moonpub xhs-longform <article.md>".to_owned(),
+        Some("douyin-article") => "moonpub douyin-article <article.md>".to_owned(),
         Some("xhs-skill-upload") => "moonpub xhs-skill-upload <skill-dir>".to_owned(),
         Some("publish-all") => "moonpub publish-status".to_owned(),
         Some("bili") => "moonpub bili login".to_owned(),
@@ -1021,6 +1023,8 @@ fn build_failed_next_step(step: &str) -> &'static str {
         // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
         // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
         "xhs-publish" => "moonpub xhs-publish <package> --all",
+        "xhs-longform" => "moonpub xhs-longform <article.md>",
+        "douyin-article" => "moonpub douyin-article <article.md>",
         // 不带 --execute 的 xhs-skill-upload 同样是纯本地预演，重跑零副作用。
         "xhs-skill-upload" => "moonpub xhs-skill-upload <skill-dir>",
         "douyin-package" => "moonpub help douyin-package",
@@ -1491,6 +1495,8 @@ mod tests {
             "photo-article",
             "xhs-package",
             "xhs-publish",
+            "xhs-longform",
+            "douyin-article",
             "xhs-skill-upload",
             "publish-ledger",
             "brand-new",
@@ -1525,6 +1531,11 @@ mod tests {
         assert_eq!(
             next_of("xhs-publish"),
             "moonpub xhs-publish <package> --all"
+        );
+        assert_eq!(next_of("xhs-longform"), "moonpub xhs-longform <article.md>");
+        assert_eq!(
+            next_of("douyin-article"),
+            "moonpub douyin-article <article.md>"
         );
         assert_eq!(
             next_of("xhs-skill-upload"),

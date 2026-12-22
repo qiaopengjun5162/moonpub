@@ -252,6 +252,21 @@ fn browser_flags(args: &[String]) -> Result<(bool, bool), AppError> {
     Ok((headed, temporary_profile))
 }
 
+/// Same as [`browser_flags`] plus `--account <name>` for WeChat browser
+/// automation: a named account keeps its own profile and session.json under
+/// `~/.config/moonpub/accounts/<name>/` so accounts never overwrite each other.
+fn wechat_browser_flags(args: &[String]) -> Result<(bool, bool, Option<String>), AppError> {
+    let mut headed = false;
+    let mut temporary_profile = false;
+    let mut account = None;
+    Tokens::args(args)
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
+        .run()?;
+    Ok((headed, temporary_profile, account))
+}
+
 /// Splits `rest[1..]` into the single positional path and the remaining flag
 /// tokens for commands whose flags are all boolean (e.g. `preview`, `push`,
 /// `preflight`, `draft-from-inbox`).
@@ -561,10 +576,13 @@ pub enum Command {
     },
     Login {
         temporary_profile: bool,
+        account: Option<String>,
+        new_account: bool,
     },
     WechatHealth {
         headed: bool,
         temporary_profile: bool,
+        account: Option<String>,
     },
     /// 视频号只读诊断：只读后台 URL 路径与平台壳菜单，不登录自动化、不发布。
     ChannelsHealth {
@@ -586,29 +604,38 @@ pub enum Command {
         article: Option<PathBuf>,
         headed: bool,
         temporary_profile: bool,
+        music: Option<String>,
     },
     Configure {
         steps: Vec<String>,
         headed: bool,
         temporary_profile: bool,
+        /// 命名账号登录态；不给则用默认持久登录态。
+        account: Option<String>,
         evidence_dir: Option<PathBuf>,
         title: Option<String>,
+        /// 图文合集覆盖；未给时用 `[wechat] collection`（未配置则跳过合集步）。
+        collection: Option<String>,
     },
     StepTest {
         headed: bool,
         temporary_profile: bool,
+        account: Option<String>,
     },
     TestZanshang {
         headed: bool,
         temporary_profile: bool,
+        account: Option<String>,
     },
     TestChuangzuo {
         headed: bool,
         temporary_profile: bool,
+        account: Option<String>,
     },
     TestYulan {
         headed: bool,
         temporary_profile: bool,
+        account: Option<String>,
         title: Option<String>,
         to_wxname: Option<String>,
         /// 贴图（newspic）预览：走后台贴图编辑器的扫码预览，抓二维码 PNG。
@@ -620,10 +647,12 @@ pub enum Command {
         /// 按草稿 appmsgid 精确打开后台编辑器（迭代期绕开同名草稿堆）。
         appmsgid: Option<String>,
     },
-    /// Publish one newspic draft from the backend 贴图 tab (headed browser only).
+    /// Publish one newspic draft from the backend 贴图 tab.
     PublishTupian {
+        headed: bool,
         title: Option<String>,
         temporary_profile: bool,
+        account: Option<String>,
         /// 贴图合集覆盖；未给时用 `[wechat] newspic_collection` / 「隐于流光」。
         collection: Option<String>,
         /// Skip the preview-receipt and duplicate-publish guards.
@@ -631,8 +660,10 @@ pub enum Command {
     },
     /// Read-only inspection of one newspic draft: settings, image count, preview state.
     InspectTupian {
+        headed: bool,
         title: Option<String>,
         temporary_profile: bool,
+        account: Option<String>,
     },
     ListDrafts,
     DeleteDraft {
@@ -751,6 +782,7 @@ pub enum Command {
         copy_file: Option<PathBuf>,
         title_file: Option<PathBuf>,
         allow_terms: Option<String>,
+        music: Option<String>,
     },
     /// 快手合规包打包：纯本地，不登录不上传不发布，只出素材+文案+终审清单。
     KuaishouPackage {
@@ -832,6 +864,31 @@ pub enum Command {
         execute: bool,
         headed: bool,
         temporary_profile: bool,
+    },
+    /// 小红书写长文：把一篇 Markdown 文章导入创作中心的「写长文 → 从文件导入」
+    /// 编辑器，进入发布设置页填标题/描述/话题并点「发布」；默认预演，`--execute` 才真发。
+    XhsLongform {
+        article: PathBuf,
+        title: Option<String>,
+        desc: Option<String>,
+        tags: Option<String>,
+        execute: bool,
+        headed: bool,
+        temporary_profile: bool,
+    },
+    /// 抖音文章（长图文）：把一篇 Markdown 文章填进创作中心的文章编辑器；
+    /// 默认预演，`--execute` 只填表停在发布前，`--confirm-publish` 才点「发布」。
+    DouyinArticle {
+        article: PathBuf,
+        title: Option<String>,
+        summary: Option<String>,
+        tags: Option<String>,
+        cover: Option<PathBuf>,
+        head_image: Option<PathBuf>,
+        music: Option<String>,
+        execute: bool,
+        confirm_publish: bool,
+        headed: bool,
     },
     WorkflowRegistry,
     EvidenceStatus {
@@ -916,6 +973,8 @@ impl Command {
                 | Self::XhsAnalyze { .. }
                 | Self::XhsKeywords { .. }
                 | Self::XhsSkillUpload { .. }
+                | Self::XhsLongform { .. }
+                | Self::DouyinArticle { .. }
                 | Self::XhsPackage { .. }
                 | Self::ChannelsPackage { .. }
                 | Self::ChannelsImagePost { .. }
@@ -1503,16 +1562,8 @@ fn parse_command(
             Tokens::from_tokens(&flags).flag("--png", &mut png).run()?;
             Command::Cards { article, png }
         }
-        "login" => Command::Login {
-            temporary_profile: flag_in(rest, &["--temporary-profile"], "--temporary-profile")?,
-        },
-        "wechat-health" => {
-            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
-            Command::WechatHealth {
-                headed,
-                temporary_profile,
-            }
-        }
+        "login" => parse_login(rest)?,
+        "wechat-health" => parse_wechat_health(rest)?,
         "channels-doctor" => {
             let (headed, temporary_profile) = browser_flags(&rest[1..])?;
             Command::ChannelsHealth {
@@ -1522,27 +1573,9 @@ fn parse_command(
         }
         "channels-publish" => parse_channels_publish(rest)?,
         "configure" => parse_configure(rest)?,
-        "step-test" => {
-            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
-            Command::StepTest {
-                headed,
-                temporary_profile,
-            }
-        }
-        "test-zanshang" => {
-            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
-            Command::TestZanshang {
-                headed,
-                temporary_profile,
-            }
-        }
-        "test-chuangzuo" => {
-            let (headed, temporary_profile) = browser_flags(&rest[1..])?;
-            Command::TestChuangzuo {
-                headed,
-                temporary_profile,
-            }
-        }
+        "step-test" => parse_step_test(rest)?,
+        "test-zanshang" => parse_test_zanshang(rest)?,
+        "test-chuangzuo" => parse_test_chuangzuo(rest)?,
         "test-yulan" => parse_test_yulan(rest)?,
         "publish-tupian" => parse_publish_tupian(rest)?,
         "inspect-tupian" => parse_inspect_tupian(rest)?,
@@ -1589,9 +1622,11 @@ fn parse_command(
         "kuaishou-publish" => parse_kuaishou_publish(rest)?,
         "douyin-package" => parse_douyin_package(rest)?,
         "douyin-publish" => parse_douyin_publish(rest)?,
+        "douyin-article" => parse_douyin_article(rest)?,
         "xhs-analyze" => parse_xhs_analyze(rest)?,
         "xhs-keywords" => parse_xhs_keywords(rest)?,
         "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
+        "xhs-longform" => parse_xhs_longform(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "feedback" => Command::Feedback(parse_feedback_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
@@ -1820,20 +1855,76 @@ fn parse_delete_draft(rest: &[String]) -> Result<Command, AppError> {
     Ok(Command::DeleteDraft { media_id })
 }
 
+fn parse_login(rest: &[String]) -> Result<Command, AppError> {
+    let mut temporary_profile = false;
+    let mut account = None;
+    let mut new_account = false;
+    Tokens::args(&rest[1..])
+        .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
+        .flag("--new-account", &mut new_account)
+        .run()?;
+    Ok(Command::Login {
+        temporary_profile,
+        account,
+        new_account,
+    })
+}
+
+fn parse_wechat_health(rest: &[String]) -> Result<Command, AppError> {
+    let (headed, temporary_profile, account) = wechat_browser_flags(&rest[1..])?;
+    Ok(Command::WechatHealth {
+        headed,
+        temporary_profile,
+        account,
+    })
+}
+
+fn parse_step_test(rest: &[String]) -> Result<Command, AppError> {
+    let (headed, temporary_profile, account) = wechat_browser_flags(&rest[1..])?;
+    Ok(Command::StepTest {
+        headed,
+        temporary_profile,
+        account,
+    })
+}
+
+fn parse_test_zanshang(rest: &[String]) -> Result<Command, AppError> {
+    let (headed, temporary_profile, account) = wechat_browser_flags(&rest[1..])?;
+    Ok(Command::TestZanshang {
+        headed,
+        temporary_profile,
+        account,
+    })
+}
+
+fn parse_test_chuangzuo(rest: &[String]) -> Result<Command, AppError> {
+    let (headed, temporary_profile, account) = wechat_browser_flags(&rest[1..])?;
+    Ok(Command::TestChuangzuo {
+        headed,
+        temporary_profile,
+        account,
+    })
+}
+
 /// `configure`：微信后台一次性配置。步骤名走 `free`，但当场用
 /// `is_valid_configure_step` 校验——非法步骤报 `UnknownCommand("configure <step>")`，
 /// 不是 `UnknownOption`，由 GOLDEN 表 `configure bogus-step` 一行钉着。
 fn parse_configure(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
+    let mut account = None;
     let mut evidence_dir = None;
     let mut title = None;
+    let mut collection = None;
     let mut steps = Vec::new();
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
         .path("--evidence-dir", &mut evidence_dir)
         .text("--title", &mut title)
+        .text("--collection", &mut collection)
         .free(|step| {
             if !crate::publish::is_valid_configure_step(step) {
                 return Err(AppError::UnknownCommand(format!("configure {step}")));
@@ -1846,8 +1937,10 @@ fn parse_configure(rest: &[String]) -> Result<Command, AppError> {
         steps,
         headed,
         temporary_profile,
+        account,
         evidence_dir,
         title,
+        collection,
     })
 }
 
@@ -1857,6 +1950,7 @@ fn parse_configure(rest: &[String]) -> Result<Command, AppError> {
 fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     let mut headed = false;
     let mut temporary_profile = false;
+    let mut account = None;
     let mut tupian = false;
     let mut title = None;
     let mut to_wxname = None;
@@ -1869,6 +1963,7 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     Tokens::args(&rest[1..])
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
         .flag("--tupian", &mut tupian)
         .val("--title", "test-yulan --title <title>", |value| {
             title = Some(value);
@@ -1894,6 +1989,7 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
     Ok(Command::TestYulan {
         headed,
         temporary_profile,
+        account,
         title,
         to_wxname,
         tupian,
@@ -1904,14 +2000,19 @@ fn parse_test_yulan(rest: &[String]) -> Result<Command, AppError> {
 }
 
 /// `publish-tupian`：发表后台「贴图」tab 里的一条 newspic 草稿。
-/// 必须给 `--title`，避免落到第一条草稿造成误发；mode 固定 headed。
+/// 必须给 `--title`，避免落到第一条草稿造成误发；默认无头（headless）运行，
+/// 只有 `--headed` 才弹出可见窗口供观察/扫码。
 fn parse_publish_tupian(rest: &[String]) -> Result<Command, AppError> {
+    let mut headed = false;
     let mut temporary_profile = false;
+    let mut account = None;
     let mut title = None;
     let mut collection = None;
     let mut force = false;
     Tokens::args(&rest[1..])
+        .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
         .flag("--force", &mut force)
         .val("--title", "publish-tupian --title <title>", |value| {
             title = Some(value);
@@ -1927,27 +2028,36 @@ fn parse_publish_tupian(rest: &[String]) -> Result<Command, AppError> {
         )
         .run()?;
     Ok(Command::PublishTupian {
+        headed,
         title,
         temporary_profile,
+        account,
         collection,
         force,
     })
 }
 
 /// `inspect-tupian`：只读打开贴图编辑器，汇报当前设置/图片数/预览快照，不保存不发。
+/// 默认无头（headless）运行，`--headed` 才显示窗口。
 fn parse_inspect_tupian(rest: &[String]) -> Result<Command, AppError> {
+    let mut headed = false;
     let mut temporary_profile = false;
+    let mut account = None;
     let mut title = None;
     Tokens::args(&rest[1..])
+        .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
+        .text("--account", &mut account)
         .val("--title", "inspect-tupian --title <title>", |value| {
             title = Some(value);
             Ok(())
         })
         .run()?;
     Ok(Command::InspectTupian {
+        headed,
         title,
         temporary_profile,
+        account,
     })
 }
 
@@ -2155,6 +2265,98 @@ fn parse_xhs_skill_upload(rest: &[String]) -> Result<Command, AppError> {
     })
 }
 
+/// `xhs-longform`：把一篇 Markdown 文章导入小红书「写长文 → 从文件导入」并发布。
+///
+/// `--title` / `--desc` / `--tags` 分别覆盖 frontmatter 的 title / digest / tags；
+/// 写操作默认预演，`--execute` 才过台账、打开浏览器并点「发布」。
+fn parse_xhs_longform(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        crate::xhs_longform::XHS_LONGFORM_USAGE,
+        &["--title", "--desc", "--tags"],
+    )?;
+    let mut title = None;
+    let mut desc = None;
+    let mut tags = None;
+    let mut execute = false;
+    let mut headed = false;
+    let mut temporary_profile = false;
+    Tokens::from_tokens(&tokens)
+        .text_once("--title", &mut title)
+        .text_once("--desc", &mut desc)
+        .text_once("--tags", &mut tags)
+        .flag("--execute", &mut execute)
+        .flag("--headed", &mut headed)
+        .flag("--temporary-profile", &mut temporary_profile)
+        .run()?;
+    Ok(Command::XhsLongform {
+        article,
+        title,
+        desc,
+        tags,
+        execute,
+        headed,
+        temporary_profile,
+    })
+}
+
+/// `douyin-article`：把一篇 Markdown 文章填进抖音创作中心的文章编辑器。
+///
+/// `--title` / `--summary` / `--tags` 覆盖 frontmatter 的 title / digest / tags；
+/// `--music` 控制配乐（缺省 auto：内容相符 + 热门 + 适合阅读；none 关闭；也可给搜索关键词）；
+/// 默认预演，`--execute` 打开浏览器填表并停在发布前，再加 `--confirm-publish` 才点「发布」。
+fn parse_douyin_article(rest: &[String]) -> Result<Command, AppError> {
+    let (article, tokens) = path_and_flags_with_values(
+        rest,
+        crate::douyin_article::DOUYIN_ARTICLE_USAGE,
+        &[
+            "--title",
+            "--summary",
+            "--tags",
+            "--cover",
+            "--head-image",
+            "--music",
+        ],
+    )?;
+    let mut title = None;
+    let mut summary = None;
+    let mut tags = None;
+    let mut cover: Option<String> = None;
+    let mut head_image: Option<String> = None;
+    let mut music: Option<String> = None;
+    let mut execute = false;
+    let mut confirm_publish = false;
+    let mut headed = false;
+    Tokens::from_tokens(&tokens)
+        .text_once("--title", &mut title)
+        .text_once("--summary", &mut summary)
+        .text_once("--tags", &mut tags)
+        .text_once("--cover", &mut cover)
+        .text_once("--head-image", &mut head_image)
+        .text_once("--music", &mut music)
+        .flag("--execute", &mut execute)
+        .flag("--confirm-publish", &mut confirm_publish)
+        .flag("--headed", &mut headed)
+        .run()?;
+    if confirm_publish && !execute {
+        return Err(AppError::MissingValue(
+            "--confirm-publish 需要同时给 --execute",
+        ));
+    }
+    Ok(Command::DouyinArticle {
+        article,
+        title,
+        summary,
+        tags,
+        cover: cover.map(PathBuf::from),
+        head_image: head_image.map(PathBuf::from),
+        music,
+        execute,
+        confirm_publish,
+        headed,
+    })
+}
+
 /// `xhs-package`：把归档目录打成小红书发布包。
 fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
     let (src, tokens) = path_and_flags_with_values(
@@ -2235,6 +2437,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     let mut probe = false;
     let mut execute = false;
     let mut article: Option<PathBuf> = None;
+    let mut music: Option<String> = None;
     let mut positional: Option<PathBuf> = None;
     let mut extra_positional = false;
     Tokens::args(&rest[1..])
@@ -2243,6 +2446,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
         .flag("--probe", &mut probe)
         .flag("--execute", &mut execute)
         .path_once("--article", &mut article)
+        .text_once("--music", &mut music)
         .free(|tok| {
             if positional.is_none() {
                 positional = Some(PathBuf::from(tok));
@@ -2263,6 +2467,11 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
         if article.is_some() {
             return Err(AppError::UnknownCommand(
                 "channels-publish --probe 不接受 --article".to_owned(),
+            ));
+        }
+        if music.is_some() {
+            return Err(AppError::UnknownCommand(
+                "channels-publish --probe 不接受 --music".to_owned(),
             ));
         }
         if positional.is_some() || execute {
@@ -2297,6 +2506,7 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
             article,
             headed,
             temporary_profile,
+            music,
         });
     }
     if headed || temporary_profile {
@@ -2307,6 +2517,11 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
     if article.is_some() {
         return Err(AppError::UnknownCommand(
             "channels-publish <package-dir> 的 --article 只用于 --execute".to_owned(),
+        ));
+    }
+    if music.is_some() {
+        return Err(AppError::UnknownCommand(
+            "channels-publish <package-dir> 的 --music 只用于 --execute".to_owned(),
         ));
     }
     Ok(Command::ChannelsPublish { package })
@@ -2342,13 +2557,20 @@ fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
 fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
     let (images_dir, tokens) = path_and_flags_with_values(
         rest,
-        "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
-        &["--out", "--copy-file", "--title-file", "--allow-terms"],
+        "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--music <关键词|auto|none>]",
+        &[
+            "--out",
+            "--copy-file",
+            "--title-file",
+            "--allow-terms",
+            "--music",
+        ],
     )?;
     let mut out = None;
     let mut copy_file = None;
     let mut title_file = None;
     let mut allow_terms = None;
+    let mut music = None;
     // 与 `channels-package` 同一条不对称：只有 `--out` 只许给一次，`--title-file` 和
     // `--allow-terms` 重复都是后值覆盖。这是上游原样，基准表里那两条 `--title-file a --title-file b`
     // / `--allow-terms a --allow-terms b` 钉的就是它，别顺手改成 `_once`。
@@ -2357,6 +2579,7 @@ fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
         .path("--copy-file", &mut copy_file)
         .path("--title-file", &mut title_file)
         .text("--allow-terms", &mut allow_terms)
+        .text_once("--music", &mut music)
         .run()?;
     let out = out.ok_or(AppError::MissingValue(
         "channels-image-post 需要 --out <dir>",
@@ -2367,6 +2590,7 @@ fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
         copy_file,
         title_file,
         allow_terms,
+        music,
     })
 }
 
@@ -3020,6 +3244,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "kuaishou-package",
     "douyin-package",
     "douyin-publish",
+    "douyin-article",
     "kuaishou-publish",
     "xhs-publish",
     "mark-published",
@@ -3032,6 +3257,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "xhs-analyze",
     "xhs-keywords",
     "xhs-skill-upload",
+    "xhs-longform",
     "twitter-publish",
     // Both declare `has_structured_json_output()`, and `cover-safe-zone`'s
     // notes advertise `--json` for a structured verdict; neither was listed.
@@ -3577,34 +3803,45 @@ mod tests {
         ),
         ("cards a.md x", "Err(UnknownCommand(\"x\"))"),
         ("cards a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
-        ("login", "Ok(Login { temporary_profile: false })"),
+        (
+            "login",
+            "Ok(Login { temporary_profile: false, account: None, new_account: false })",
+        ),
         (
             "login --temporary-profile",
-            "Ok(Login { temporary_profile: true })",
+            "Ok(Login { temporary_profile: true, account: None, new_account: false })",
+        ),
+        (
+            "login --new-account",
+            "Ok(Login { temporary_profile: false, account: None, new_account: true })",
         ),
         ("login x", "Err(UnknownCommand(\"x\"))"),
         ("login --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "wechat-health",
-            "Ok(WechatHealth { headed: false, temporary_profile: false })",
+            "Ok(WechatHealth { headed: false, temporary_profile: false, account: None })",
         ),
         (
             "wechat-health --headed --temporary-profile",
-            "Ok(WechatHealth { headed: true, temporary_profile: true })",
+            "Ok(WechatHealth { headed: true, temporary_profile: true, account: None })",
         ),
         ("wechat-health x", "Err(UnknownCommand(\"x\"))"),
         ("wechat-health --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "configure",
-            "Ok(Configure { steps: [], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+            "Ok(Configure { steps: [], headed: false, temporary_profile: false, account: None, evidence_dir: None, title: None, collection: None })",
         ),
         (
             "configure yuanzhuang",
-            "Ok(Configure { steps: [\"yuanzhuang\"], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+            "Ok(Configure { steps: [\"yuanzhuang\"], headed: false, temporary_profile: false, account: None, evidence_dir: None, title: None, collection: None })",
         ),
         (
             "configure yuanzhuang zanshang liuyan",
-            "Ok(Configure { steps: [\"yuanzhuang\", \"zanshang\", \"liuyan\"], headed: false, temporary_profile: false, evidence_dir: None, title: None })",
+            "Ok(Configure { steps: [\"yuanzhuang\", \"zanshang\", \"liuyan\"], headed: false, temporary_profile: false, account: None, evidence_dir: None, title: None, collection: None })",
+        ),
+        (
+            "configure heji mingpian --collection AI",
+            "Ok(Configure { steps: [\"heji\", \"mingpian\"], headed: false, temporary_profile: false, account: None, evidence_dir: None, title: None, collection: Some(\"AI\") })",
         ),
         (
             "configure bogus-step",
@@ -3612,52 +3849,56 @@ mod tests {
         ),
         (
             "configure --headed --temporary-profile --evidence-dir d --title t yulan",
-            "Ok(Configure { steps: [\"yulan\"], headed: true, temporary_profile: true, evidence_dir: Some(\"d\"), title: Some(\"t\") })",
+            "Ok(Configure { steps: [\"yulan\"], headed: true, temporary_profile: true, account: None, evidence_dir: Some(\"d\"), title: Some(\"t\"), collection: None })",
         ),
         (
             "configure --evidence-dir",
             "Err(MissingValue(\"--evidence-dir\"))",
         ),
         ("configure --title", "Err(MissingValue(\"--title\"))"),
+        (
+            "configure --collection",
+            "Err(MissingValue(\"--collection\"))",
+        ),
         ("configure --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "step-test",
-            "Ok(StepTest { headed: false, temporary_profile: false })",
+            "Ok(StepTest { headed: false, temporary_profile: false, account: None })",
         ),
         (
             "step-test --headed",
-            "Ok(StepTest { headed: true, temporary_profile: false })",
+            "Ok(StepTest { headed: true, temporary_profile: false, account: None })",
         ),
         ("step-test x", "Err(UnknownCommand(\"x\"))"),
         (
             "test-zanshang",
-            "Ok(TestZanshang { headed: false, temporary_profile: false })",
+            "Ok(TestZanshang { headed: false, temporary_profile: false, account: None })",
         ),
         (
             "test-zanshang --temporary-profile",
-            "Ok(TestZanshang { headed: false, temporary_profile: true })",
+            "Ok(TestZanshang { headed: false, temporary_profile: true, account: None })",
         ),
         ("test-zanshang x", "Err(UnknownCommand(\"x\"))"),
         (
             "test-chuangzuo",
-            "Ok(TestChuangzuo { headed: false, temporary_profile: false })",
+            "Ok(TestChuangzuo { headed: false, temporary_profile: false, account: None })",
         ),
         ("test-chuangzuo --bogus", "Err(UnknownOption(\"--bogus\"))"),
         (
             "test-yulan",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, account: None, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "test-yulan --headed --temporary-profile",
-            "Ok(TestYulan { headed: true, temporary_profile: true, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
+            "Ok(TestYulan { headed: true, temporary_profile: true, account: None, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "test-yulan --title t --to wx",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false, collection: None, output: None, appmsgid: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, account: None, title: Some(\"t\"), to_wxname: Some(\"wx\"), tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "test-yulan --appmsgid 100020536",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: Some(\"100020536\") })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, account: None, title: None, to_wxname: None, tupian: false, collection: None, output: None, appmsgid: Some(\"100020536\") })",
         ),
         (
             "test-yulan --appmsgid",
@@ -3971,6 +4212,30 @@ mod tests {
             "Err(UnknownOption(\"--bogus\"))",
         ),
         (
+            "xhs-longform",
+            "Err(MissingValue(\"xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]\"))",
+        ),
+        (
+            "xhs-longform a.md",
+            "Ok(XhsLongform { article: \"a.md\", title: None, desc: None, tags: None, execute: false, headed: false, temporary_profile: false })",
+        ),
+        (
+            "xhs-longform a.md --title 标题 --desc 描述 --tags #AI,#Rust --execute --headed --temporary-profile",
+            "Ok(XhsLongform { article: \"a.md\", title: Some(\"标题\"), desc: Some(\"描述\"), tags: Some(\"#AI,#Rust\"), execute: true, headed: true, temporary_profile: true })",
+        ),
+        (
+            "douyin-article",
+            "Err(MissingValue(\"douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]\"))",
+        ),
+        (
+            "douyin-article a.md",
+            "Ok(DouyinArticle { article: \"a.md\", title: None, summary: None, tags: None, cover: None, head_image: None, music: None, execute: false, confirm_publish: false, headed: false })",
+        ),
+        (
+            "douyin-article a.md --title 标题 --summary 摘要 --tags #AI,#Rust --cover c.png --head-image h.jpg --music 钢琴曲 --execute --confirm-publish --headed",
+            "Ok(DouyinArticle { article: \"a.md\", title: Some(\"标题\"), summary: Some(\"摘要\"), tags: Some(\"#AI,#Rust\"), cover: Some(\"c.png\"), head_image: Some(\"h.jpg\"), music: Some(\"钢琴曲\"), execute: true, confirm_publish: true, headed: true })",
+        ),
+        (
             "xhs-skill-upload",
             "Err(MissingValue(\"xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]\"))",
         ),
@@ -4177,11 +4442,11 @@ mod tests {
         ),
         (
             "configure --title a --title b",
-            "Ok(Configure { steps: [], headed: false, temporary_profile: false, evidence_dir: None, title: Some(\"b\") })",
+            "Ok(Configure { steps: [], headed: false, temporary_profile: false, account: None, evidence_dir: None, title: Some(\"b\"), collection: None })",
         ),
         (
             "test-yulan --title a --title b",
-            "Ok(TestYulan { headed: false, temporary_profile: false, title: Some(\"b\"), to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
+            "Ok(TestYulan { headed: false, temporary_profile: false, account: None, title: Some(\"b\"), to_wxname: None, tupian: false, collection: None, output: None, appmsgid: None })",
         ),
         (
             "preflight a.md --strict --strict",
@@ -4305,15 +4570,23 @@ mod tests {
         ),
         (
             "channels-image-post",
-            "Err(MissingValue(\"channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]\"))",
+            "Err(MissingValue(\"channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--music <关键词|auto|none>]\"))",
         ),
         (
             "channels-image-post imgs --out d",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None })",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None, music: None })",
         ),
         (
-            "channels-image-post imgs --out d --copy-file c.txt --title-file t.txt --allow-terms a|b",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: Some(\"c.txt\"), title_file: Some(\"t.txt\"), allow_terms: Some(\"a|b\") })",
+            "channels-image-post imgs --out d --copy-file c.txt --title-file t.txt --allow-terms a|b --music 科技感",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: Some(\"c.txt\"), title_file: Some(\"t.txt\"), allow_terms: Some(\"a|b\"), music: Some(\"科技感\") })",
+        ),
+        (
+            "channels-image-post imgs --out d --music a --music b",
+            "Err(UnknownOption(\"--music (repeated)\"))",
+        ),
+        (
+            "channels-image-post imgs --out d --music",
+            "Err(MissingValue(\"--music\"))",
         ),
         (
             "channels-image-post imgs --out d1 --out d2",
@@ -4341,7 +4614,7 @@ mod tests {
         ),
         (
             "channels-image-post --out d imgs",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None })",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None, music: None })",
         ),
         (
             "channels-image-post imgs --out",
@@ -4543,11 +4816,27 @@ mod tests {
         ),
         (
             "channels-publish pkg --execute",
-            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: false, temporary_profile: false })",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: false, temporary_profile: false, music: None })",
         ),
         (
             "channels-publish pkg --execute --headed --temporary-profile",
-            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: true, temporary_profile: true })",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: true, temporary_profile: true, music: None })",
+        ),
+        (
+            "channels-publish pkg --execute --music 科技感",
+            "Ok(ChannelsPublishExecute { package: \"pkg\", article: None, headed: false, temporary_profile: false, music: Some(\"科技感\") })",
+        ),
+        (
+            "channels-publish pkg --execute --music a --music b",
+            "Err(UnknownOption(\"--music (repeated)\"))",
+        ),
+        (
+            "channels-publish pkg --music 科技感",
+            "Err(UnknownCommand(\"channels-publish <package-dir> 的 --music 只用于 --execute\"))",
+        ),
+        (
+            "channels-publish --probe --music 科技感",
+            "Err(UnknownCommand(\"channels-publish --probe 不接受 --music\"))",
         ),
         (
             "channels-publish --probe --execute",
@@ -5497,6 +5786,8 @@ mod tests {
             "title.txt".to_owned(),
             "--allow-terms".to_owned(),
             "微信".to_owned(),
+            "--music".to_owned(),
+            "科技感".to_owned(),
         ])?;
         assert_eq!(
             opts.command,
@@ -5506,6 +5797,7 @@ mod tests {
                 copy_file: Some(PathBuf::from("note.txt")),
                 title_file: Some(PathBuf::from("title.txt")),
                 allow_terms: Some("微信".to_owned()),
+                music: Some("科技感".to_owned()),
             }
         );
         Ok(())
@@ -6518,6 +6810,7 @@ mod tests {
             Command::TestYulan {
                 headed: true,
                 temporary_profile: false,
+                account: None,
                 title: Some("AI 日报".to_owned()),
                 to_wxname: Some("wxid_demo".to_owned()),
                 tupian: false,
@@ -8355,6 +8648,8 @@ mod tests {
             options.command,
             Command::Login {
                 temporary_profile: true,
+                account: None,
+                new_account: false,
             }
         );
         Ok(())
@@ -8394,9 +8689,32 @@ mod tests {
                 article: None,
                 headed: true,
                 temporary_profile: true,
+                music: None,
             }
         );
         assert!(options.command.has_structured_json_output());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_channels_publish_execute_with_music() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "channels-publish".to_owned(),
+            "/tmp/channels-pkg".to_owned(),
+            "--execute".to_owned(),
+            "--music".to_owned(),
+            "科技感 专注".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::ChannelsPublishExecute {
+                package: PathBuf::from("/tmp/channels-pkg"),
+                article: None,
+                headed: false,
+                temporary_profile: false,
+                music: Some("科技感 专注".to_owned()),
+            }
+        );
         Ok(())
     }
 
@@ -8478,6 +8796,7 @@ mod tests {
             Command::WechatHealth {
                 headed: true,
                 temporary_profile: true,
+                account: None,
             }
         );
         Ok(())
@@ -8514,8 +8833,10 @@ mod tests {
                 steps: vec![],
                 headed: true,
                 temporary_profile: true,
+                account: None,
                 evidence_dir: None,
                 title: None,
+                collection: None,
             }
         );
         Ok(())
@@ -8537,8 +8858,10 @@ mod tests {
                 steps: vec!["yulan".to_owned()],
                 headed: true,
                 temporary_profile: false,
+                account: None,
                 evidence_dir: Some(PathBuf::from("docs/first-run-evidence/wechat")),
                 title: None,
+                collection: None,
             }
         );
         Ok(())
@@ -8604,6 +8927,7 @@ mod tests {
             Command::TestYulan {
                 headed: false,
                 temporary_profile: true,
+                account: None,
                 title: None,
                 to_wxname: None,
                 tupian: false,
@@ -8628,6 +8952,7 @@ mod tests {
             Command::TestYulan {
                 headed: false,
                 temporary_profile: false,
+                account: None,
                 title: Some("AI · Web3 最新日报｜2026-07-14".to_owned()),
                 to_wxname: None,
                 tupian: false,
@@ -8657,6 +8982,7 @@ mod tests {
             Command::TestYulan {
                 headed: false,
                 temporary_profile: false,
+                account: None,
                 title: Some("贴图A".to_owned()),
                 to_wxname: None,
                 tupian: true,
@@ -8677,8 +9003,10 @@ mod tests {
         assert_eq!(
             options.command,
             Command::PublishTupian {
+                headed: false,
                 title: Some("贴图A".to_owned()),
                 temporary_profile: false,
+                account: None,
                 collection: Some("合集A".to_owned()),
                 force: true,
             }
@@ -8692,8 +9020,28 @@ mod tests {
         assert_eq!(
             options.command,
             Command::InspectTupian {
+                headed: false,
                 title: Some("贴图A".to_owned()),
                 temporary_profile: false,
+                account: None,
+            }
+        );
+
+        let options = Options::parse([
+            "publish-tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--headed".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::PublishTupian {
+                headed: true,
+                title: Some("贴图A".to_owned()),
+                temporary_profile: false,
+                account: None,
+                collection: None,
+                force: false,
             }
         );
         Ok(())
@@ -8712,6 +9060,160 @@ mod tests {
             Command::StepTest {
                 headed: true,
                 temporary_profile: true,
+                account: None,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_named_account_for_wechat_browser_commands() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "login".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::Login {
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+                new_account: false,
+            }
+        );
+
+        let options = Options::parse([
+            "wechat-health".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::WechatHealth {
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+            }
+        );
+
+        let options = Options::parse([
+            "configure".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+            "yulan".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::Configure {
+                steps: vec!["yulan".to_owned()],
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+                evidence_dir: None,
+                title: None,
+                collection: None,
+            }
+        );
+
+        let options = Options::parse([
+            "step-test".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::StepTest {
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+            }
+        );
+
+        let options = Options::parse([
+            "test-zanshang".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::TestZanshang {
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+            }
+        );
+
+        let options = Options::parse([
+            "test-chuangzuo".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::TestChuangzuo {
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+            }
+        );
+
+        let options = Options::parse([
+            "test-yulan".to_owned(),
+            "--tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::TestYulan {
+                headed: false,
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+                title: Some("贴图A".to_owned()),
+                to_wxname: None,
+                tupian: true,
+                collection: None,
+                output: None,
+                appmsgid: None,
+            }
+        );
+
+        let options = Options::parse([
+            "publish-tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::PublishTupian {
+                headed: false,
+                title: Some("贴图A".to_owned()),
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
+                collection: None,
+                force: false,
+            }
+        );
+
+        let options = Options::parse([
+            "inspect-tupian".to_owned(),
+            "--title".to_owned(),
+            "贴图A".to_owned(),
+            "--account".to_owned(),
+            "寻月阁".to_owned(),
+        ])?;
+        assert_eq!(
+            options.command,
+            Command::InspectTupian {
+                headed: false,
+                title: Some("贴图A".to_owned()),
+                temporary_profile: false,
+                account: Some("寻月阁".to_owned()),
             }
         );
         Ok(())

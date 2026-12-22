@@ -7,7 +7,7 @@ use crate::footer::FooterConfig;
 use crate::wechat_whitelist::{Channel, WhitelistConfigError, WhitelistSettings, merge_settings};
 
 #[cfg(test)]
-const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox";
+const THEME_HINT: &str = "default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red";
 
 /// cookie 通道实际覆盖的命令。
 ///
@@ -136,6 +136,9 @@ pub struct Config {
     pub wechat_auto_publish: bool,
     pub wechat_theme: Option<String>,
     pub wechat_collection: Option<String>,
+    /// `[wechat] profile_name`：configure 的 mingpian 步骤要插入的账号名片名，
+    /// 未配置（或为空）时用内置默认「寻月隐君」。
+    pub wechat_profile_name: Option<String>,
     /// `[wechat] newspic_collection`：贴图（newspic）默认合集，未配置时用「隐于流光」。
     pub wechat_newspic_collection: Option<String>,
     pub blog_kind: Option<String>,
@@ -197,6 +200,7 @@ impl Config {
                         "auto_publish" => cfg.wechat_auto_publish = value == "true",
                         "theme" => cfg.wechat_theme = Some(value),
                         "collection" => cfg.wechat_collection = Some(value),
+                        "profile_name" => cfg.wechat_profile_name = Some(value),
                         "newspic_collection" => cfg.wechat_newspic_collection = Some(value),
                         "thumb_media_id" => cfg.wechat_thumb_media_id = Some(value),
                         "author_bio" => cfg.author_bio = Some(value),
@@ -341,8 +345,9 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 # expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
 # whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
-theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 collection = ""
+profile_name = "" # 账号名片搜索名（空则用内置默认）
 newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""
 author_bio = ""
@@ -396,8 +401,9 @@ auth_method = "appsecret" # appsecret (default, needs IP whitelist) | cookie (br
 # expected_egress_ip = "1.2.3.4" # 可选：期望公网出口 IP 字面量（仅用于漂移诊断，不会当成当前 IP）
 # whitelist_policy = "guide" # guide (default) | browser_assist (Phase 2 可选辅助，默认不启动浏览器)
 auto_publish = false
-theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "default" # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 collection = ""
+profile_name = "" # 账号名片搜索名（空则用内置默认）
 newspic_collection = "" # 贴图默认合集（空则「隐于流光」）
 thumb_media_id = ""
 author_bio = ""
@@ -729,6 +735,19 @@ name = "My Standard Ending"
 "#,
         );
         assert_eq!(cfg.template_name, Some("My Standard Ending".to_owned()));
+    }
+
+    #[test]
+    fn parse_wechat_profile_name() {
+        let cfg = Config::from_toml(
+            r#"
+[wechat]
+collection = "AI"
+profile_name = "寻月隐君"
+"#,
+        );
+        assert_eq!(cfg.wechat_collection, Some("AI".to_owned()));
+        assert_eq!(cfg.wechat_profile_name, Some("寻月隐君".to_owned()));
     }
 
     #[test]

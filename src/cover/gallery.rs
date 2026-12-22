@@ -1,7 +1,7 @@
 //! 封面样张总览（contact sheet）：一次把所有模板封面渲成一张图。
 //!
-//! 起因：22 种封面风格只靠名字选不出来。`cover --style X` 一次只能看一张，
-//! 想挑风格得连着渲 22 次、再在文件管理器里翻 22 个 PNG，来回切窗口对比。
+//! 起因：23 种封面风格只靠名字选不出来。`cover --style X` 一次只能看一张，
+//! 想挑风格得连着渲 23 次、再在文件管理器里翻 23 个 PNG，来回切窗口对比。
 //! 这里把同一篇文章按全部风格渲染，缩到一半、四列排开、每格左上角打上
 //! `01 editorial` 这样的坐标角标，出一张 `*.cover-gallery.png`。
 //!
@@ -38,6 +38,7 @@ pub struct GalleryRequest<'a> {
     pub subtitle: &'a str,
     pub author: &'a str,
     pub tag: Option<&'a str>,
+    pub date: Option<&'a str>,
     pub styles: &'a [&'a str],
     pub cols: u32,
 }
@@ -125,7 +126,7 @@ fn badge_markup(label: &str) -> String {
 
 /// 把角标塞进封面 HTML 的 `</body>` 之前。
 ///
-/// 用 `position:fixed` 而不是普通块：22 个模板的 `body` 都是
+/// 用 `position:fixed` 而不是普通块：23 个模板的 `body` 都是
 /// `height:500px;overflow:hidden`，普通元素会被裁掉，固定定位则贴着视口走。
 fn inject_badge(html: &str, label: &str) -> String {
     let badge = badge_markup(label);
@@ -198,6 +199,7 @@ fn build_gallery_with(
             request.author,
             style,
             request.tag,
+            request.date,
         );
         let stem = format!("{index:02}-{}", slugify(name));
         let html_path = directory.path().join(format!("{stem}.html"));
@@ -337,6 +339,7 @@ mod tests {
             subtitle: "检查从来没跑过",
             author: "寻月隐君",
             tag: None,
+            date: None,
             styles,
             cols: DEFAULT_COLS,
         }

@@ -145,7 +145,7 @@ moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--
                                       （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
                                       文案扫导流/联系方式红线；不登录不上传不发布。
 
-moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b]
+moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b] [--music <关键词|auto|none>]
                                       本地视频号图文动态合规包：吃 `cards --png` 产物（按 manifest 顺序）
                                       或普通图片目录；硬校验 ≤18 张、宽高比 0.33–3.0、禁 GIF；
                                       20MB/文案/短标题只提醒（官方未公布或数值冲突）。
@@ -164,6 +164,11 @@ moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [-
                                       小红书 RedSkill；默认预演，只做本地校验与打包；
                                       --execute 才打开真实上传页并点发布，成功只认页面 toast，
                                       不声称审核通过或已上架。
+
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+                                      把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文
+                                      笔记；默认预演（不开浏览器、不联网）；--execute 才导入
+                                      清洗后的正文、填标题/描述/话题并点发布。
 ```
 
 ### 快手合规包（全程离线，由人发布）
@@ -206,13 +211,39 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
                                      话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；MOONPUB_DOUYIN_HOT_TOPIC
                                      可指定单个词）/合集，**停在发布前**（封面保留默认第一张图，不点「编辑封面」）；
                                      默认无头运行（不开可见窗口）；加 --headed 才显示窗口，便于观察或首次扫码登录，
-                                     无头模式缺登录态会快速失败并提示加 --headed；--confirm-publish（需同时给
+                                     无头模式缺登录态会快速失败并提示加 --headed；profile 目录默认
+                                     ~/.config/moonpub/douyin-chrome-profile，第二个抖音号用
+                                     MOONPUB_DOUYIN_PROFILE_DIR 指向独立目录（支持 ~/ 前缀），
+                                     两个号登录态互不覆盖；--confirm-publish（需同时给
                                      --execute）才进入发布分支：发布前先校验 URL / 标题 / 每段正文，
                                      发布按钮文案硬闸、点发布、最多 5 分钟等
                                      短信/设备验证（绝不自动解）、按标题核验内容管理页，但无平台侧证据时
                                      回执绝不宣称已发布。遇验证码/频控立即停并保留现场。
                                      选择器集中在源码常量、来自 2026-08-28 真机记录与 2026-12-15/16/17 真机校准，
                                      首次使用先跑 --probe。
+```
+
+### 抖音文章（长图文，停在发布前）
+
+```
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
+                                     默认预演（不打开浏览器、不联网）：把 Markdown 渲染成文章编辑器
+                                     的 tiptap 子集 HTML，校验标题 30 / 摘要 30（UTF-16 单位）/ 正文
+                                     20000 字符 / 最多 5 个话题，以及本地正文图片、封面（文章旁或
+                                     ../ready/ 下的 <stem>.cover.*）与可选头图。--execute 用独立抖音
+                                     profile 打开 creator.douyin.com/creator-micro/content/post/article，
+                                     原生 setter 写标题/摘要、setContent 写正文、经工具栏图片图标逐张
+                                     插入正文卡片图（文件框 hook + DOM.setFileInputFiles）、上传封面
+                                     （点「完成」等弹窗关闭并出现「编辑封面」）与头图、逐个确认候选
+                                     精确等于 #名称 的平台话题、默认按阅读友好热门挑配乐
+                                     （--music auto）、回读表单后**停在发布前**。profile 目录默认
+                                     ~/.config/moonpub/douyin-chrome-profile（与 douyin-publish 共用），
+                                     第二个抖音号用 MOONPUB_DOUYIN_PROFILE_DIR 指向独立目录（支持 ~/ 前缀）。
+                                     --confirm-publish（需同时给 --execute）点文本精确为「发布」且
+                                     class 含 primary 的可见按钮，等短信/设备验证（绝不自动喂码）
+                                     并到内容管理页做现场判定。回执永不宣称 Published：统一台账最高
+                                     只记 PackageReady。截图与状态文件落 <文章目录>/publish-log/douyin-article/。
+                                     --json 返回 douyin-article/v1 报告。
 ```
 
 ### 快手浏览器填表（停在发布前）
@@ -277,6 +308,52 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   场景标签在 8 秒预算内轮询等待渲染；平台返回含「文件格式」的失败 toast 会追加提示，
   检查 skill 包内是否有 `.template` 这类不支持的扩展名。`--json` 返回
   `xhs-skill-upload/v1` 报告。不接统一发布台账：它上传的是 skill 包，不是文章。
+
+- `xhs-longform` 默认预演（不打开浏览器、不联网）：读取文章、去 frontmatter、
+  清洗 Markdown（`:::intro` / `:::callout` / `:::pull-quote` 转成 `>` 引用，
+  `:::key-points` 输出加粗的划重点标题，其它 `:::` 围栏去围栏保留内容，图片行
+  整行移除并把移除张数写进警告；代码围栏原样保留），再按小红书限制校验标题与
+  描述/话题，全程不碰平台。标题取 `--title` > frontmatter `title` > 文件名（与
+  `xhs-publish` 同一套计长规则，上限 20 单位）；描述取 `--desc` > frontmatter
+  `digest`；话题取 `--tags`（`,` / `，` / `;` / `；` / 空白分隔，去 `#`）>
+  frontmatter `tags`；描述 + 话题合计不超过 1000 字符且至少一项非空。
+  `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
+  2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
+  「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的
+  `.md` 注入 `input.file-input`、等导入编辑器出现正文后点「下一步」，在设置页
+  填标题与描述编辑器（`Input.insertText`，话题前发真回车），最后点可见的「发布」
+  按钮。成功只认与 `xhs-publish` 相同的正向证据（成功文案或跳转
+  `/publish/success`）；否则记为「未确认」并在 `publish-log/xhs-longform/`
+  留截图与状态文件。发布成功在 xhs 台账记 `longform-<slug>`；统一发布台账记
+  `Published`，若该文章此前已有小红书链接（例如先发过的短图文）则保留旧链接、
+  把长文新链接写进 `detail`。打开浏览器之前的失败归本地构建失败（退出码 65，
+  `--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。`--json`
+  返回 `xhs-longform/v1` 报告。
+
+- `douyin-article` 默认预演（不打开浏览器、不联网）：把文章渲染成抖音文章编辑器的
+  tiptap 子集 HTML（h2-h4 标题、段落、列表、`:::intro` / `:::callout` /
+  `:::pull-quote` 转引用、`:::key-points` 输出加粗划重点标题、其它 `:::` 去围栏保留
+  内容、分割线跳过、代码块每行一段、`**粗体**` 转 strong；编辑器 schema 没有
+  链接与代码 mark），并校验标题 30 单位、摘要 30 单位、正文 20000 字符、最多
+  5 个话题，不碰平台。正文图片按文章目录 → `<stem>.cards/<文件名>` → `../ready/`
+  逐级查找；封面默认 `<stem>.cover.{png,jpg,jpeg}`（文章旁或 `../ready/`），
+  `--cover` 可覆盖，`--execute` 必须有封面。`--music` 默认 `auto`：按文章主题
+  生成几组查询（科技 / 阅读 / 生活启发式），合并候选后排除动感 / 节奏 / 卡点 /
+  DJ / 说唱 / 摇滚 / 鬼畜 / 电音等不适合阅读的曲风，再按阅读友好关键词（钢琴曲 /
+  纯音乐 / 安静 / 思考 / 专注 / 阅读 / 舒缓 / 治愈 等）、抖音使用人数（如
+  260.2万人使用）与 1–3 分钟时长打分，挑出与文章内容相符、热门且节奏适合阅读的
+  歌；`--music <关键词>` 先按你的词搜（没有可用候选再回退自动池），`--music none`
+  跳过配乐。选中的卡片要先鼠标悬停才会显示 CSS 隐藏的「使用」按钮，点完后回读
+  页面「修改音乐」与歌名；配乐失败会直接报错而不是静默无音乐，选中的歌名 / 作者 /
+  时长 / 使用量 / 查询词会写进回执、state JSON 与报告。`--execute` 打开文章页填好并
+  **停在发布前**；`--confirm-publish`（必须同时给 `--execute`）才点文本精确为
+  「发布」的主按钮，随后到内容管理页做现场判定。回执永不宣称 Published：统一
+  台账最高只记 `PackageReady`，`published` / `reviewing` / `unverified` /
+  `rejected` 都只是页面现场观察。截图与状态文件落
+  `<文章目录>/publish-log/douyin-article/`。打开浏览器之前的失败归本地构建失败
+  （退出码 65，`--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。
+  `--json` 返回 `douyin-article/v1` 报告。RISK：抖音平台规则不鼓励用自动化脚本
+  代替人工发布；只用于发布自己的真实内容，低频、不要批量或互动。
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
@@ -392,8 +469,8 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
 ## 发布与平台后台
 
 ```
-moonpub login [--temporary-profile]   一次性扫码登录微信后台
-moonpub wechat-health [--headed] [--temporary-profile]
+moonpub login [--account <名>] [--new-account] [--temporary-profile]   一次性扫码登录微信后台
+moonpub wechat-health [--account <名>] [--headed] [--temporary-profile]
                                       检查已保存的浏览器会话是否可复用
 moonpub channels-doctor [--headed] [--temporary-profile]
                                       只读检查视频号登录态，绝不上传或发布
@@ -401,7 +478,7 @@ moonpub channels-publish --probe [--headed] [--temporary-profile]
                                       视频号发表页只读 DOM 探测，不填不点不发
 moonpub channels-publish <package-dir> [--json]
                                       从 channels-package/channels-image-post 合规包派生离线发布计划（不打开浏览器）
-moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
+moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--music <关键词|auto|none>] [--json]
                                       显式 opt-in 自动发布：先探测校准，再上传/填表/安全闸点击；未校准则拒绝
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
@@ -413,19 +490,19 @@ moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
 moonpub ship <article.md> [--style <name>] [--ai]
                                       封面 + 渲染 + 推送 + 配置 + 导出一步到位
-moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
-                                      自动配置原创 / 赞赏 / 留言 / 创作来源并预览发送
-moonpub step-test [--headed] [--temporary-profile]
+moonpub configure [<step>..] [--account <名>] [--collection <name>] [--headed] [--temporary-profile] [--evidence-dir <dir>]
+                                      自动配置原创 / 赞赏 / 合集 / 留言 / 创作来源 / 模板 / 账号名片并预览发送
+moonpub step-test [--account <名>] [--headed] [--temporary-profile]
                                       交互式浏览器自动化测试
-moonpub test-zanshang [--headed] [--temporary-profile]
+moonpub test-zanshang [--account <名>] [--headed] [--temporary-profile]
                                       只测试赞赏步骤
-moonpub test-chuangzuo [--headed] [--temporary-profile]
+moonpub test-chuangzuo [--account <名>] [--headed] [--temporary-profile]
                                       只测试创作来源步骤
-moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]
+moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--account <名>] [--headed] [--temporary-profile]
                                       只测试后台预览发送步骤
-moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
+moonpub publish-tupian --title <text> [--collection <name>] [--force] [--account <名>] [--headed] [--temporary-profile]
                                       从后台「贴图」tab 发表一条贴图草稿
-moonpub inspect-tupian --title <text> [--temporary-profile]
+moonpub inspect-tupian --title <text> [--account <名>] [--headed] [--temporary-profile]
                                       只读检查一条贴图草稿
 moonpub list-drafts                   列出所有微信草稿及 media_id 和标题
 moonpub delete-draft <media_id>       按 media_id 删除草稿
@@ -496,6 +573,15 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   窗口先弹出、人再到手机旁边时经常不够用，用 `MOONPUB_LOGIN_TIMEOUT_SECS=900`
   可以拉到十五分钟（空值、非数字、`0` 都回落 120 秒，不会变成「立刻超时」）。
   超时报错里的秒数就是实际等待时长；`push` / `ship` 会话过期后的自动登录走同一个值。
+- 多账号登录态：每个账号跑一次 `moonpub login --account <账号名>` 扫码，Chrome profile 与
+  `session.json` 存在 `~/.config/moonpub/accounts/<账号名>/`，互不覆盖；之后该账号的
+  `wechat-health` / `configure` / `test-yulan` / `publish-tupian` / `inspect-tupian` 等微信浏览器命令
+  带同一个 `--account <账号名>` 即可切换，不用重复扫码。不传 `--account` 仍用默认持久登录态。
+  带 `--account` 时贴图回执落到 `<articles>/.moonpub/accounts/<账号名>/`（预览与 24 小时重复发表守卫），
+  同一篇草稿发到不同账号不会互相误拦。不知道账号名时可用 `moonpub login --new-account`：
+  先在临时账号目录扫码，登录后从微信后台读取公众号名称，再把 profile/session 落成
+  `~/.config/moonpub/accounts/<检测到的名称>/`，成功信息会打印后续要带的 `--account <名>`；
+  不能与 `--account` 或 `--temporary-profile` 同用。
 - `[wechat].auth_method = "cookie"`（或 `WECHAT_AUTH_METHOD=cookie`）时 `push` 和
   `ship` 复用 `moonpub login` 保存的浏览器会话绕开微信 IP 白名单；cookie 模式下两者
   都不需要 `WECHAT_APPID` / `WECHAT_SECRET`。非空的 `WECHAT_AUTH_METHOD` 覆盖配置值，
@@ -559,12 +645,14 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   Obsidian 插件发出的 `ship --ai <路径>` 能正常解析。
 - `test-yulan --title` / `--to` 后面必须跟值：紧跟另一个 flag 会报缺值，
   不会被当成标题。
-- `configure [<step>..]` 只接受这些步骤名：`yuanzhuang`、`zanshang`、`liuyan`、
-  `chuangzuo`、`moban`、`yulan`。不传步骤表示执行全部；拼错的步骤名会非零退出，
-  不会被静默跳过。
+- `configure [<step>..]` 只接受这些步骤名：`yuanzhuang`、`zanshang`、`heji`、
+  `liuyan`、`chuangzuo`、`moban`、`mingpian`、`yulan`。不传步骤表示执行全部；
+  拼错的步骤名会非零退出，不会被静默跳过。`heji` 的目标合集来自 `--collection <name>`
+  或 `[wechat] collection`，两者都没配置时该步设计性跳过；`mingpian` 在模板插入之后、
+  保存之前把账号名片插进正文，搜索名来自 `[wechat] profile_name`，默认「寻月隐君」。
 - `configure` 的每一步都是软失败，退出码仍为 0；但被跳过或未能确认的步骤会在收尾
   那一行逐条点名（带原因码和一条可直接粘贴的下一步），这一轮就不会再打 `✓ done`。
-  重跑命令只点名上面那六个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
+  重跑命令只点名上面那八个可选步骤；`baocun` / `fucha` 不可单独重跑，只能重跑整条流水线。
 - 最终发布始终由人工在微信后台确认，这是设计边界。
 - `mark-published` 写入统一发布台账（`<articles>/.moonpub/publish-ledger.json`，可用
   `MOONPUB_PUBLISH_LEDGER` 覆盖）。默认平台 `wechat` 同时保持历史行为：把 ready 包移动到
@@ -661,15 +749,20 @@ youtube 行为说明：
   绝不会是 `published`。
 - 自动化车道：用**独立**的 Chrome profile（`~/.config/moonpub/youtube-chrome-profile`），
   与微信 / 小红书 / B 站都不共用；文件通过 CDP `DOM.setFileInputFiles` 注入，
-  不走原生对话框。默认无头运行（不开可见窗口）；`--headed` 才打开窗口，便于首次
-  登录或人工核对；无头模式命中登录页会按登录超时报错并提示加 `--headed`。API 车道
-  会写 `--tag` 标签；浏览器车道目前只填标题与描述（标签尚未接入 Studio 自动化）。
-  它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮；带 `--headed` 时只要
-  发布无法确认（包括报错时）就保留浏览器窗口——关掉浏览器会打断正在上传的任务，
-  重跑就会多出一条重复视频；无头模式则打印该提示并关闭浏览器。
-  `MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件输入
-  与等发布后视频 id 的时长；`MOONPUB_YOUTUBE_CDP_TIMEOUT_MS`（默认 15000）给单次 CDP
-  调用设上限，因为页面崩溃后 CDP 调用**永不返回**。
+  不走原生对话框。注入前把视频路径 canonicalize 成绝对路径（CDP 在 Chrome 自己的 cwd
+  下解析相对路径，否则页面报「文件不可读」）。默认无头运行（不开可见窗口）；`--headed`
+  才打开窗口，便于首次登录或人工核对；无头模式命中登录页会按登录超时报错并提示加
+  `--headed`。API 车道会写 `--tag` 标签；浏览器车道目前只填标题与描述（标签尚未接入
+  Studio 自动化）。向导打开后背景编辑页也有同名的儿童向 / 可见性单选且
+  `getClientRects()` 非空，所以向导内的查找与点击限定在 `ytcp-uploads-dialog` 作用域；
+  返回坐标前先用 `document.elementFromPoint` 确认命中目标（防止 `tp-yt-iron-overlay-backdrop`
+  吃掉可信点击），点完回读 `aria-checked` / `checked` 确认真的选中。
+  它对 `--privacy public` 即使带了 `--execute` 也默认不按发布按钮（只有显式
+  `MOONPUB_YOUTUBE_ALLOW_PUBLIC=1` 才放行）；带 `--headed` 时只要发布无法确认（包括
+  报错时）就保留浏览器窗口——关掉浏览器会打断正在上传的任务，重跑就会多出一条重复视频；
+  无头模式则打印该提示并关闭浏览器。`MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件
+  输入与等发布后视频 id 的时长；`MOONPUB_YOUTUBE_CDP_TIMEOUT_MS`（默认 15000）给单次
+  CDP 调用设上限，因为页面崩溃后 CDP 调用**永不返回**。
 - 每一次运行都以中立回执收尾（`src/receipt.rs`）：`status:` 那一行的措辞**由
   `execution` 派生**而不是另设判据，再加一行给机器的 `receipt:`，字段是 `platform` /
   `execution`（`previewed`|`package_ready`|`published`）/ `url` / `skipped`
@@ -681,10 +774,12 @@ youtube 行为说明：
   默认每天 100 次调用、每次 1 点，其余端点共用每天 10,000 单位。所以 `quotaExceeded`
   绝不能循环重试：重试不会把额度变多，只会更快烧完当天那 100 次。
 - 验证边界：API 车道已经对着本地 mock 端到端跑过（init / PUT / 回读、中途碰到登录页、
-  `invalid_grant`、OAuth token 端点），自动化车道的几个判定函数（候选 file input 怎
-  么选、字段回读算不算写进去、发布闸门、能否确认）有单测。但自动化车道的 **CDP 调用
-  序列没有任何测试覆盖，也从未在真实 YouTube 账号上跑过**——那些选择器是未验证的猜测，
-  口径与 `src/xhs.rs` 模块头写明的相同。
+  `invalid_grant`、OAuth token 端点）；自动化车道的判定函数（候选 file input 怎么选、
+  字段回读、弹窗作用域点击 / 选中回读脚本形状、发布闸门、确认判据）有单测，2026-12-22
+  在真实账号上真机上传 Shorts 并匿名 oEmbed HTTP 200 复核公开。**CDP 调用序列本身仍没有
+  被自动化测试覆盖**（真机冒烟需人工复跑），Studio 改版仍可能让选择器失效——所以
+  `Staged::confirmed()` 坚持四证齐全（点了按钮 + 读到视频 id + 标题/描述回读一致 +
+  向导内回读到目标可见性单选选中），失败显性停在 `package_ready`，不报假阳性 `published`。
 
 twitter-publish 行为说明：
 
@@ -795,6 +890,10 @@ moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|artic
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
                                       上传本地 Agent Skill 到小红书 RedSkill；默认预演，--execute 才发布
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+                                      把 Markdown 文章发成小红书长文笔记；默认预演，--execute 才发布
+moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
+                                      把 Markdown 文章填进抖音「文章」编辑器；默认预演，--execute 只填表停在发布前
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
                                       读小红书搜索下拉词；只读、不登录
 moonpub wiki import [--from <dir>] [--out <dir>] [--dry-run]
@@ -965,6 +1064,7 @@ moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
 moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] [--execute]
 moonpub bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] [--execute]
+moonpub bili article --title <text> --file <article.md> [--category <name-or-id>] [--cover <image>] [--draft-only] [--article <article.md>] [--execute]
 ```
 
 bili 行为说明：
@@ -984,7 +1084,7 @@ bili 行为说明：
   `https://` 与协议相对的 `//`。端点链路、分段阈值与语言优先级来自
   `qishuai6/bilibili-summarizer`（MIT，第三方 Chrome 扩展）——**不是官方文档**，也
   **没有在真实账号上验证过**。
-- `whoami` / `stat` / `subtitle` / `submit --execute` / `images --execute` 才读凭据：先看 `BILI_COOKIE`
+- `whoami` / `stat` / `subtitle` / `submit --execute` / `images --execute` / `article --execute` 才读凭据：先看 `BILI_COOKIE`
   （`SESSDATA`、`bili_jct`、`DedeUserID`），没设才回落到 `login` 存下的登录态。`whoami` 会写明
   凭据来自哪一条，并输出脱敏摘要；两边都没有时零请求。
 - `BILI_COOKIE` 设了但解析不了时**不会**静默改用登录态：写命令会把内容发到平台上，
@@ -1001,6 +1101,14 @@ bili 行为说明：
   上传失败会直接停，不会带着残缺图片去发动态。
 - `images` 成功只代表动态建出来了，不等于已发布。输出里的
   `https://t.bilibili.com/<id>` 是按返回的 id 拼的，**未在真实账号上验证过**。
+
+- `article` 发 B 站专栏长文：默认预演，`--execute` 先存草稿
+  （`x/article/creative/draft/addupdate`）再提交审核（`x/article/creative/article/submit`），
+  `--draft-only` 存完草稿就停。平台上的已发表专栏不可编辑，先看预演。`--cover <image>`
+  先以 `biz=article` 传到 `upload_bfs`，再把返回的 URL 作为 `banner_url` 与
+  `image_urls` / `origin_image_urls` 并带 `tid=4`（单图卡封面）随草稿与提交一起发
+  （jpg/jpeg/png/gif、至少 640×360、最多 8 MB）；不传时发 `tid=5`，B 站只会生成默认
+  banner，不是真正封面。
 
 wiki import 行为说明：
 
@@ -1072,8 +1180,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`、`session_source`（`file` / `browser` / `none`）、`whitelist`（与 `doctor --json` 同源视图）
 - `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
-- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
-- `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
+- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`music`，以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`）；`plan.music` 来自 `compliance.json.music`（`none`/`off` 归一为 null）。不打开浏览器、不填 不点不发。
+- `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`music`（背景音乐步骤软失败说明；未配置音乐时为 null）、`receipt` 。显式 opt-in：同样的合规门禁，再开隔离浏览器、先探测校准，四组选择器未全部命中 或未登录就拒绝填表点击。`--music <关键词|auto|none>`（优先级高于 `MOONPUB_CHANNELS_MUSIC` 与 `compliance.json.music`；`auto` 取推荐第一首；`none`/`off` 关闭）用 CDP 可信点击操作发表页的音乐下拉，软失败不阻断填表与发表。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中 运营规范 4.3，须本人知情同意。
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`

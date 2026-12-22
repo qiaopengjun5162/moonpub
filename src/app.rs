@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::ai_workflow::{draft_from_inbox, expand_article, polish_article, write_article};
 use crate::app_article_commands::{
     CoverCommand, CoverGalleryCommand, CoverSafeZoneCommand, RenderCommand, run_cards_command,
@@ -6,21 +8,22 @@ use crate::app_article_commands::{
 };
 use crate::app_draft_follow_up::{DraftFollowUp, DraftJsonKind, finalize_draft_follow_up};
 use crate::app_publish_commands::{
-    PushCommand, run_publish_automation, run_publish_command, run_step_test_command,
-    run_wechat_draft_command,
+    PublishAutomationFn, PushCommand, run_publish_automation, run_publish_command,
+    run_step_test_command, run_wechat_draft_command,
 };
 use crate::app_support::{
     load_config, run_feishu_intake_source, run_mcp_config_command, run_wechat_health,
     wechat_channel_resolutions, whitelist_view_from_config,
 };
 use crate::app_syndicate::{
-    run_bili_command, run_channels_publish_execute_command, run_douyin_publish_command,
-    run_kuaishou_publish_command, run_mark_published, run_publish_all, run_publish_status,
-    run_twitter_publish_command, run_xhs_analyze_command, run_xhs_keywords_command,
-    run_xhs_publish_command, run_xhs_skill_upload_command, run_youtube_command,
-    ship_wechat_article, ship_wechat_article_ai,
+    run_bili_command, run_channels_publish_execute_command, run_douyin_article_command,
+    run_douyin_publish_command, run_kuaishou_publish_command, run_mark_published, run_publish_all,
+    run_publish_status, run_twitter_publish_command, run_xhs_analyze_command,
+    run_xhs_keywords_command, run_xhs_longform_command, run_xhs_publish_command,
+    run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article, ship_wechat_article_ai,
 };
 use crate::article::{article_slug, resolve_article_path};
+use crate::cdp::BrowserFlags;
 use crate::cli::{Command, Options, PreviewOptions};
 use crate::config::Config;
 use crate::draft::new_article;
@@ -117,11 +120,45 @@ fn run_douyin_package_command(command: &Command, json: bool) -> Result<String, A
     }
 }
 
+/// `channels-image-post`：构造包选项并离线生成，返回 JSON 或人类可读摘要。
+fn run_channels_image_post_command(command: &Command, json: bool) -> Result<String, AppError> {
+    let Command::ChannelsImagePost {
+        images_dir,
+        out,
+        copy_file,
+        title_file,
+        allow_terms,
+        music,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("channels-image-post".to_owned()));
+    };
+    let opts = crate::channels_image_post::ChannelsImagePostOptions {
+        images_dir: images_dir.clone(),
+        out: out.clone(),
+        copy_file: copy_file.clone(),
+        title_file: title_file.clone(),
+        allow_terms: allow_terms.clone(),
+        music: music.clone(),
+    };
+    let compliance = crate::channels_image_post::build_package(&opts)
+        .map_err(|m| build_failed("channels-image-post", m))?;
+    if json {
+        serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+            path: out.clone(),
+            source: std::io::Error::other(e),
+        })
+    } else {
+        Ok(crate::channels_image_post::render_text(&compliance, out))
+    }
+}
+
 /// `test-yulan`：按 appmsgid / 标题 / 贴图模式分发公众号预览发送。
 fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String, AppError> {
     let Command::TestYulan {
         headed,
         temporary_profile,
+        account,
         title,
         to_wxname,
         tupian,
@@ -132,6 +169,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
     else {
         return Err(AppError::UnknownCommand("test-yulan".to_owned()));
     };
+    let browser = BrowserFlags::new(*temporary_profile, account.as_deref());
     let result = if *tupian {
         let cfg = load_config(options)?;
         let resolved = crate::publish::resolve_newspic_collection(
@@ -142,7 +180,8 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         // 微信编辑器在 headless 下不弹二维码，必须 headed（实测）。
         crate::publish::test_yulan_tupian(
             true,
-            *temporary_profile,
+            browser,
+            &options.articles,
             title.as_deref(),
             output.as_deref(),
             Some(&resolved),
@@ -151,7 +190,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         crate::publish::test_yulan_for_appmsgid(
             &options.articles,
             *headed,
-            *temporary_profile,
+            browser,
             appmsgid,
             to_wxname.as_deref(),
         )
@@ -159,7 +198,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         crate::publish::test_yulan_for_title(
             &options.articles,
             *headed,
-            *temporary_profile,
+            browser,
             Some(title),
             to_wxname.as_deref(),
         )
@@ -167,7 +206,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         crate::publish::test_yulan_for_title(
             &options.articles,
             *headed,
-            *temporary_profile,
+            browser,
             None,
             to_wxname.as_deref(),
         )
@@ -177,6 +216,186 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
         message,
         ip_hint: None,
     })
+}
+
+/// `publish-tupian`：解析合集名后走贴图校验/发表流程（默认无头，`--headed` 才开窗口）。
+fn run_publish_tupian_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::PublishTupian {
+        headed,
+        title,
+        temporary_profile,
+        account,
+        collection,
+        force,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("publish-tupian".to_owned()));
+    };
+    let cfg = load_config(options)?;
+    let resolved = crate::publish::resolve_newspic_collection(
+        collection.as_deref(),
+        cfg.wechat_newspic_collection.as_deref(),
+    );
+    crate::publish::publish_tupian(
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+        &options.articles,
+        title.as_deref(),
+        Some(&resolved),
+        *force,
+    )
+    .map_err(|message| AppError::PushFailed {
+        message,
+        ip_hint: None,
+    })
+}
+
+/// `configure`：先按 `--collection` > `[wechat] collection` 解析图文合集名，再跑后台设置流水线。
+fn run_configure_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::Configure {
+        steps,
+        headed,
+        temporary_profile,
+        account,
+        evidence_dir,
+        title,
+        collection,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("configure".to_owned()));
+    };
+    let cfg = load_config(options)?;
+    let resolved = crate::publish::resolve_article_collection(
+        collection.as_deref(),
+        cfg.wechat_collection.as_deref(),
+    );
+    crate::publish::auto_configure(
+        &options.articles,
+        "",
+        steps,
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+        crate::publish::ConfigureNames {
+            template: cfg.template_name.as_deref(),
+            collection: resolved.as_deref(),
+            profile_name: cfg.wechat_profile_name.as_deref(),
+        },
+        evidence_dir.as_deref(),
+        title.as_deref(),
+    )
+    .map(|report| report.summary())
+    .map_err(|e| AppError::PushFailed {
+        message: e,
+        ip_hint: None,
+    })
+}
+
+fn push_failed(message: String) -> AppError {
+    AppError::PushFailed {
+        message,
+        ip_hint: None,
+    }
+}
+
+/// `login`：按 `--account` / `--new-account` / `--temporary-profile` 打开对应登录态浏览器。
+fn run_login_command(command: &Command) -> Result<String, AppError> {
+    let Command::Login {
+        temporary_profile,
+        account,
+        new_account,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("login".to_owned()));
+    };
+    if *new_account {
+        if *temporary_profile || account.is_some() {
+            return Err(push_failed(
+                "--new-account 不能与 --account 或 --temporary-profile 同时使用".to_owned(),
+            ));
+        }
+        return crate::publish::login_new_account().map_err(push_failed);
+    }
+    crate::publish::login(BrowserFlags::new(*temporary_profile, account.as_deref()))
+        .map_err(push_failed)
+}
+
+/// `wechat-health`：只读检查指定账号登录态是否可复用。
+fn run_wechat_health_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::WechatHealth {
+        headed,
+        temporary_profile,
+        account,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("wechat-health".to_owned()));
+    };
+    run_wechat_health(
+        options,
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+    )
+}
+
+/// `step-test`：透传 `--account` 登录态。
+fn dispatch_step_test_command(articles_dir: &Path, command: &Command) -> Result<String, AppError> {
+    let Command::StepTest {
+        headed,
+        temporary_profile,
+        account,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("step-test".to_owned()));
+    };
+    run_step_test_command(
+        articles_dir,
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+    )
+}
+
+/// `test-zanshang` / `test-chuangzuo`：共享 action 类型，透传 `--account` 登录态。
+fn run_publish_automation_command(
+    command: &Command,
+    action: PublishAutomationFn,
+) -> Result<String, AppError> {
+    let (Command::TestZanshang {
+        headed,
+        temporary_profile,
+        account,
+    }
+    | Command::TestChuangzuo {
+        headed,
+        temporary_profile,
+        account,
+    }) = command
+    else {
+        return Err(AppError::UnknownCommand("browser automation".to_owned()));
+    };
+    run_publish_automation(
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+        action,
+    )
+}
+
+/// `inspect-tupian`：只读检查指定账号下的贴图草稿与预览回执。
+fn run_inspect_tupian_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::InspectTupian {
+        headed,
+        title,
+        temporary_profile,
+        account,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("inspect-tupian".to_owned()));
+    };
+    crate::publish::inspect_tupian(
+        *headed,
+        BrowserFlags::new(*temporary_profile, account.as_deref()),
+        &options.articles,
+        title.as_deref(),
+    )
+    .map_err(push_failed)
 }
 
 pub fn run(options: &Options) -> Result<String, AppError> {
@@ -378,16 +597,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 options.json,
             )
         }
-        Command::Login { temporary_profile } => {
-            crate::publish::login(*temporary_profile).map_err(|e| AppError::PushFailed {
-                message: e,
-                ip_hint: None,
-            })
-        }
-        Command::WechatHealth {
-            headed,
-            temporary_profile,
-        } => run_wechat_health(options, *headed, *temporary_profile),
+        Command::Login { .. } => run_login_command(&options.command),
+        Command::WechatHealth { .. } => run_wechat_health_command(&options.command, options),
         Command::ChannelsHealth {
             headed,
             temporary_profile,
@@ -416,74 +627,17 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::ChannelsPublishExecute { .. } => {
             run_channels_publish_execute_command(&options.articles, &options.command, options.json)
         }
-        Command::Configure {
-            steps,
-            headed,
-            temporary_profile,
-            evidence_dir,
-            title,
-        } => {
-            let cfg = load_config(options)?;
-            crate::publish::auto_configure(
-                &options.articles,
-                "",
-                steps,
-                *headed,
-                *temporary_profile,
-                cfg.template_name.as_deref(),
-                evidence_dir.as_deref(),
-                title.as_deref(),
-            )
-            .map(|report| report.summary())
-            .map_err(|e| AppError::PushFailed {
-                message: e,
-                ip_hint: None,
-            })
+        Command::Configure { .. } => run_configure_command(&options.command, options),
+        Command::StepTest { .. } => dispatch_step_test_command(&options.articles, &options.command),
+        Command::TestZanshang { .. } => {
+            run_publish_automation_command(&options.command, crate::publish::test_zanshang)
         }
-        Command::StepTest {
-            headed,
-            temporary_profile,
-        } => run_step_test_command(&options.articles, *headed, *temporary_profile),
-        Command::TestZanshang {
-            headed,
-            temporary_profile,
-        } => run_publish_automation(*headed, *temporary_profile, crate::publish::test_zanshang),
         Command::TestYulan { .. } => run_test_yulan_command(&options.command, options),
-        Command::PublishTupian {
-            title,
-            temporary_profile,
-            collection,
-            force,
-        } => {
-            let cfg = load_config(options)?;
-            let resolved = crate::publish::resolve_newspic_collection(
-                collection.as_deref(),
-                cfg.wechat_newspic_collection.as_deref(),
-            );
-            crate::publish::publish_tupian(
-                *temporary_profile,
-                title.as_deref(),
-                Some(&resolved),
-                *force,
-            )
-            .map_err(|message| AppError::PushFailed {
-                message,
-                ip_hint: None,
-            })
+        Command::PublishTupian { .. } => run_publish_tupian_command(&options.command, options),
+        Command::InspectTupian { .. } => run_inspect_tupian_command(&options.command, options),
+        Command::TestChuangzuo { .. } => {
+            run_publish_automation_command(&options.command, crate::publish::test_chuangzuo)
         }
-        Command::InspectTupian {
-            title,
-            temporary_profile,
-        } => crate::publish::inspect_tupian(*temporary_profile, title.as_deref()).map_err(
-            |message| AppError::PushFailed {
-                message,
-                ip_hint: None,
-            },
-        ),
-        Command::TestChuangzuo {
-            headed,
-            temporary_profile,
-        } => run_publish_automation(*headed, *temporary_profile, crate::publish::test_chuangzuo),
         Command::ListDrafts => {
             let cfg = load_config(options)?;
             list_drafts(&cfg)
@@ -997,32 +1151,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 Ok(crate::channels_package::render_text(&compliance, out))
             }
         }
-        Command::ChannelsImagePost {
-            images_dir,
-            out,
-            copy_file,
-            title_file,
-            allow_terms,
-        } => {
-            let opts = crate::channels_image_post::ChannelsImagePostOptions {
-                images_dir: images_dir.clone(),
-                out: out.clone(),
-                copy_file: copy_file.clone(),
-                title_file: title_file.clone(),
-                allow_terms: allow_terms.clone(),
-            };
-            let compliance = crate::channels_image_post::build_package(&opts)
-                .map_err(|m| build_failed("channels-image-post", m))?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                        path: out.clone(),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                Ok(crate::channels_image_post::render_text(&compliance, out))
-            }
+        Command::ChannelsImagePost { .. } => {
+            run_channels_image_post_command(&options.command, options.json)
         }
         Command::KuaishouPackage {
             src,
@@ -1064,6 +1194,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::DouyinPublish { .. } => {
             run_douyin_publish_command(&options.articles, &options.command, options.json)
         }
+        Command::DouyinArticle { .. } => {
+            run_douyin_article_command(&options.articles, &options.command, options.json)
+        }
         Command::KuaishouPublish { .. } => {
             run_kuaishou_publish_command(&options.articles, &options.command, options.json)
         }
@@ -1087,6 +1220,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::XhsKeywords { .. } => run_xhs_keywords_command(&options.command, options.json),
         Command::XhsSkillUpload { .. } => {
             run_xhs_skill_upload_command(&options.command, options.json)
+        }
+        Command::XhsLongform { .. } => {
+            run_xhs_longform_command(&options.articles, &options.command, options.json)
         }
         Command::Capabilities => {
             if options.json {
@@ -1336,6 +1472,34 @@ pub(crate) fn map_xhs_publish_error(stage: crate::xhs::XhsPublishError) -> AppEr
             AppError::PlatformAutomationFailed { message }
         }
         crate::xhs::XhsPublishError::Preflight(message) => build_failed("xhs-publish", message),
+    }
+}
+
+/// 抖音文章失败按阶段归因：读文章/限额/图片缺失/缺封面是本地构建问题，
+/// 浏览器阶段才是自动化失败（与 `xhs-longform` 同一口径）。
+pub(crate) fn map_douyin_article_error(
+    stage: crate::douyin_article::DouyinArticleError,
+) -> AppError {
+    match stage {
+        crate::douyin_article::DouyinArticleError::Browser(message) => {
+            AppError::PlatformAutomationFailed { message }
+        }
+        crate::douyin_article::DouyinArticleError::Preflight(message) => {
+            build_failed("douyin-article", message)
+        }
+    }
+}
+
+/// 小红书写长文失败按阶段归因：导入/清洗/限制/台账拒绝是本地构建问题，
+/// 浏览器阶段才是自动化失败（与 `xhs-publish` 同一口径）。
+pub(crate) fn map_xhs_longform_error(stage: crate::xhs_longform::XhsLongformError) -> AppError {
+    match stage {
+        crate::xhs_longform::XhsLongformError::Browser(message) => {
+            AppError::PlatformAutomationFailed { message }
+        }
+        crate::xhs_longform::XhsLongformError::Preflight(message) => {
+            build_failed("xhs-longform", message)
+        }
     }
 }
 
@@ -2828,6 +2992,7 @@ mod tests {
                     copy_file: None,
                     title_file: None,
                     allow_terms: None,
+                    music: None,
                 },
             ),
             (

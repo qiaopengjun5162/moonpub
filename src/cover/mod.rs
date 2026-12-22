@@ -1,8 +1,8 @@
-//! Article cover generation: 22 styles, AI prompt derivation, HTML/PNG capture.
+//! Article cover generation: 23 styles, AI prompt derivation, HTML/PNG capture.
 //!
 //! 拆成四个文件，按职责而不是按行数：
 //! - `mod.rs`：对外 API（`CoverStyle` 注册表、路径推导、`generate_cover_html` 分发、HTML 写盘）
-//! - `styles.rs`：22 个 `render_*_cover` 模板与 editorial 的内容驱动配色
+//! - `styles.rs`：23 个 `render_*_cover` 模板与 editorial 的内容驱动配色
 //! - `ai.rs`：AI 绘图 prompt 推导（`generate_ai_cover_prompt` / `generate_ai_cover`）
 //! - `capture.rs`：调 Chrome 截图并把 PNG 原子替换到位
 //!
@@ -16,7 +16,7 @@ mod safe_zone;
 mod square;
 mod styles;
 
-// 外部只需要这几个：AI 封面落盘、截图、样张总览。其余（22 个模板、prompt 推导细节）
+// 外部只需要这几个：AI 封面落盘、截图、样张总览。其余（23 个模板、prompt 推导细节）
 // 留在子模块里。
 pub use ai::generate_ai_cover;
 pub use capture::{capture_cover_png, capture_html_png_measured};
@@ -30,7 +30,7 @@ pub use square::{
     capture_square_png, short_title_issues, square_html_path, square_png_path, write_square_html,
 };
 
-use styles::*; // 22 个 render_* 模板与 editorial 的配色表，只给本模块的 dispatcher 用
+use styles::*; // 23 个 render_* 模板与 editorial 的配色表，只给本模块的 dispatcher 用
 
 /// FNV-1a：ai.rs 与 styles.rs 都要用同一个稳定哈希，放父模块避免互相依赖。
 pub(super) fn fnv1a(text: &str) -> u32 {
@@ -82,6 +82,8 @@ pub enum CoverStyle {
     Noir,
     /// 包豪斯几何：原色圆 / 方 / 三角构成 + 大字标题。
     Bauhaus,
+    /// 纸本·朱砂：暖纸底、墨黑宋体大标题、朱砂强调与右下角「证毕」方块。
+    PaperRed,
 }
 
 pub struct CoverArtifact {
@@ -204,6 +206,7 @@ pub const STYLE_NAMES: &[&str] = &[
     "riso",
     "noir",
     "bauhaus",
+    "paper-red",
     "ai-art",
     "dark",
     "geek-black",
@@ -248,6 +251,7 @@ fn style_lookup(name: &str) -> Option<CoverStyle> {
         "riso" | "risograph" | "print" => CoverStyle::Riso,
         "noir" | "film" | "cinema" => CoverStyle::Noir,
         "bauhaus" | "geo" | "geometric" => CoverStyle::Bauhaus,
+        "paper-red" | "paper_red" | "cinnabar" => CoverStyle::PaperRed,
         "swiss-dark" | "swiss_dark" | "swissdark" => CoverStyle::SwissDark,
         _ => return None,
     };
@@ -366,15 +370,24 @@ fn closest_style_name(name: &str) -> Option<&'static str> {
     best.map(|(_, candidate)| candidate)
 }
 
+/// 封面模板可选的附加文字（正文之外的版面信息）。
+///
+/// `write_cover_html` 的参数上限是 6 个（clean.toml max_params），tag 与 date
+/// 因此收进一个结构体——新增版面字段时不必再改签名。
+pub struct CoverMeta<'a> {
+    pub tag: Option<&'a str>,
+    pub date: Option<&'a str>,
+}
+
 pub fn write_cover_html(
     article_path: &Path,
     title: &str,
     digest: &str,
     author: &str,
     style: CoverStyle,
-    tag: Option<&str>,
+    meta: &CoverMeta<'_>,
 ) -> Result<CoverArtifact, AppError> {
-    let html = generate_cover_html(title, digest, author, style, tag);
+    let html = generate_cover_html(title, digest, author, style, meta.tag, meta.date);
     let html_path = cover_html_path(article_path);
     fs::write(&html_path, &html).map_err(|source| AppError::Io {
         path: html_path.clone(),
@@ -454,12 +467,15 @@ pub fn cover_image_path(article_path: &Path) -> Option<PathBuf> {
 }
 
 /// Generate a standalone HTML cover page from article frontmatter.
+///
+/// `date` 是可选的版面信息（paper-red 在右上角标文章日期），其余模板忽略它。
 pub fn generate_cover_html(
     title: &str,
     subtitle: &str,
     author: &str,
     style: CoverStyle,
     tag: Option<&str>,
+    date: Option<&str>,
 ) -> String {
     // 内容驱动风（Editorial）需要原文做主题匹配，先保留未转义的标题+摘要。
     let design_text = format!("{title} {subtitle}");
@@ -468,6 +484,10 @@ pub fn generate_cover_html(
     let subtitle = escape_html(&subtitle);
     let author = escape_html(author.trim());
     let tag = tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(escape_html);
+    let date = date
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(escape_html);
@@ -503,6 +523,11 @@ pub fn generate_cover_html(
             // 显式给了 tag 就用它（如 SOLANA · WEB3），否则回退到主题 kicker。
             let kicker = tag.as_deref().unwrap_or(COVER_THEMES[theme_idx].kicker);
             render_poster_cover(style, &title, &author, kicker, seed, &subtitle)
+        }
+        CoverStyle::PaperRed => {
+            let (theme_idx, _) = derive_cover_design(&design_text);
+            let kicker = tag.as_deref().unwrap_or(COVER_THEMES[theme_idx].kicker);
+            render_paper_red_cover(&title, &author, kicker, &subtitle, date.as_deref())
         }
         CoverStyle::AiArt => {
             "<!-- AiArt cover: use generate_ai_cover() to produce a PNG image, not HTML -->"
@@ -710,6 +735,7 @@ mod tests {
             "Test Author",
             CoverStyle::Dark,
             None,
+            None,
         );
         assert!(html.contains("测试标题"));
         assert!(html.contains("READING"));
@@ -718,14 +744,14 @@ mod tests {
 
     #[test]
     fn clean_cover_no_gradient() {
-        let html = generate_cover_html("T", "S", "A", CoverStyle::Clean, None);
+        let html = generate_cover_html("T", "S", "A", CoverStyle::Clean, None, None);
         assert!(html.contains("T"));
         assert!(!html.contains("linear-gradient"));
     }
 
     #[test]
     fn minimal_cover_uses_serif() {
-        let html = generate_cover_html("T", "S", "A", CoverStyle::Minimal, None);
+        let html = generate_cover_html("T", "S", "A", CoverStyle::Minimal, None, None);
         assert!(html.contains("serif"));
         assert!(html.contains("text-align:center"));
     }
@@ -800,7 +826,7 @@ mod tests {
 
     #[test]
     fn cover_html_well_formed() {
-        let html = generate_cover_html("测试", "副标题", "作者", CoverStyle::Dark, None);
+        let html = generate_cover_html("测试", "副标题", "作者", CoverStyle::Dark, None, None);
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("</html>"));
     }
@@ -814,6 +840,7 @@ mod tests {
             "<script>alert(1)</script>",
             CoverStyle::Literary,
             None,
+            None,
         );
 
         assert!(html.contains("R&amp;&lt;W&gt;&quot;d&quot;"));
@@ -824,7 +851,14 @@ mod tests {
 
     #[test]
     fn empty_title_promotes_subtitle_to_primary_line() {
-        let html = generate_cover_html("   ", "这是摘要标题", "作者", CoverStyle::Literary, None);
+        let html = generate_cover_html(
+            "   ",
+            "这是摘要标题",
+            "作者",
+            CoverStyle::Literary,
+            None,
+            None,
+        );
 
         assert!(html.contains("<h1 class=\"title\">这是摘要标题</h1>"));
         assert!(!html.contains("<p class=\"subtitle\">这是摘要标题</p>"));
@@ -1042,7 +1076,7 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("did you mean `swiss`?"), "{msg}");
-        // 22 个正名的数量写进提示，避免用户去数文档。
+        // 23 个正名的数量写进提示，避免用户去数文档。
         assert!(msg.contains(&STYLE_NAMES.len().to_string()), "{msg}");
         assert!(msg.contains("layout-recipes"), "{msg}");
     }
@@ -1096,7 +1130,7 @@ mod tests {
         assert_eq!(name, "swiss");
         assert_eq!(style, CoverStyle::Swiss);
 
-        let html = generate_cover_html("标题", resolve_subtitle(&front), "作者", style, None);
+        let html = generate_cover_html("标题", resolve_subtitle(&front), "作者", style, None, None);
         assert!(html.contains(r#"data-cover-style="swiss""#), "{html}");
         assert!(html.contains("摘要"), "swiss 应渲染副标题：{html}");
     }
@@ -1108,6 +1142,7 @@ mod tests {
             "用本地自动化减少重复动作",
             "Test Author",
             CoverStyle::GeekBlack,
+            None,
             None,
         );
 
@@ -1126,6 +1161,7 @@ mod tests {
             "把关键边界画清楚",
             "Test Author",
             CoverStyle::Blueprint,
+            None,
             None,
         );
 
@@ -1146,6 +1182,7 @@ mod tests {
             "Test Author",
             CoverStyle::Blueprint,
             Some("MOONPUB · 使用说明"),
+            None,
         );
 
         assert!(html.contains("MOONPUB · 使用说明"));
@@ -1162,6 +1199,7 @@ mod tests {
             "记录一次 AI 工程实践",
             "Test Author",
             CoverStyle::AiLab,
+            None,
             None,
         );
 
@@ -1185,7 +1223,7 @@ mod tests {
             "一二三四五六七八九十",
         ];
         for title in titles {
-            let html = generate_cover_html(title, "副标题", "作者", CoverStyle::AiLab, None);
+            let html = generate_cover_html(title, "副标题", "作者", CoverStyle::AiLab, None, None);
             assert!(
                 html.contains("<!DOCTYPE html>"),
                 "ai-lab failed for title: {title}"
@@ -1248,13 +1286,15 @@ mod tests {
             CoverStyle::Workflow,
             CoverStyle::Editorial,
             CoverStyle::Swiss,
+            CoverStyle::SwissDark,
             CoverStyle::Aurora,
             CoverStyle::Riso,
             CoverStyle::Noir,
             CoverStyle::Bauhaus,
+            CoverStyle::PaperRed,
         ] {
             for title in titles {
-                let html = generate_cover_html(title, "副标题", "作者", style, None);
+                let html = generate_cover_html(title, "副标题", "作者", style, None, None);
                 assert!(
                     html.contains("<!DOCTYPE html>"),
                     "{style:?} failed for title: {title}"
@@ -1270,6 +1310,7 @@ mod tests {
             "从内容到手机预览",
             "Test Author",
             CoverStyle::Workflow,
+            None,
             None,
         );
 
@@ -1295,7 +1336,10 @@ mod tests {
             "Digest",
             "Author",
             CoverStyle::Clean,
-            None,
+            &CoverMeta {
+                tag: None,
+                date: None,
+            },
         )?;
 
         assert_eq!(
@@ -1328,20 +1372,20 @@ mod tests {
 
     #[test]
     fn warm_cover_uses_orange() {
-        let html = generate_cover_html("T", "S", "A", CoverStyle::Warm, None);
+        let html = generate_cover_html("T", "S", "A", CoverStyle::Warm, None, None);
         assert!(html.contains("fef9e7"));
         assert!(html.contains("e67e22"));
     }
 
     #[test]
     fn serif_cover_uses_serif_font() {
-        let html = generate_cover_html("T", "S", "A", CoverStyle::Serif, None);
+        let html = generate_cover_html("T", "S", "A", CoverStyle::Serif, None, None);
         assert!(html.contains("Noto Serif SC"));
     }
 
     #[test]
     fn gradient_cover_has_purple() {
-        let html = generate_cover_html("T", "S", "A", CoverStyle::Gradient, None);
+        let html = generate_cover_html("T", "S", "A", CoverStyle::Gradient, None, None);
         assert!(html.contains("764ba2")); // typos:ignore
     }
 
@@ -1364,13 +1408,15 @@ mod tests {
             CoverStyle::Workflow,
             CoverStyle::Editorial,
             CoverStyle::Swiss,
+            CoverStyle::SwissDark,
             CoverStyle::Aurora,
             CoverStyle::Riso,
             CoverStyle::Noir,
             CoverStyle::Bauhaus,
+            CoverStyle::PaperRed,
         ];
         for &style in &styles {
-            let html = generate_cover_html("T", "S", "A", style, None);
+            let html = generate_cover_html("T", "S", "A", style, None, None);
             assert!(html.contains("<!DOCTYPE html>"), "{style:?} 未产出 HTML");
         }
     }
@@ -1400,15 +1446,19 @@ mod tests {
             (CoverStyle::Riso, "riso"),
             (CoverStyle::Noir, "noir"),
             (CoverStyle::Bauhaus, "bauhaus"),
+            (CoverStyle::PaperRed, "paper-red"),
         ] {
-            let html = generate_cover_html("测试标题", "摘要", "作者", style, None);
+            let html = generate_cover_html("测试标题", "摘要", "作者", style, None, None);
             assert!(
                 html.contains(&format!("data-cover-style=\"{name}\"")),
                 "{name} 缺少 data-cover-style 标记"
             );
             assert!(html.contains("测试标题"));
-            if matches!(style, CoverStyle::Swiss | CoverStyle::SwissDark) {
-                // swiss 两个版本都有副标题位（标题 + 一句话说明 + 署名三层）。
+            if matches!(
+                style,
+                CoverStyle::Swiss | CoverStyle::SwissDark | CoverStyle::PaperRed
+            ) {
+                // swiss 两个版本与 paper-red 都有副标题位。
                 assert!(html.contains("摘要"), "{name} 应渲染副标题");
             } else {
                 assert!(!html.contains("摘要"), "{name} 不应渲染副标题文字");
@@ -1423,6 +1473,7 @@ mod tests {
             "四个多月后只剩 469 字节",
             "作者",
             CoverStyle::Swiss,
+            None,
             None,
         );
         // 硬数据提到右侧大字号锚点，标题里的 4967 不参与提取（只看副标题）。
@@ -1442,6 +1493,7 @@ mod tests {
             "作者",
             CoverStyle::Swiss,
             None,
+            None,
         );
         assert!(html.contains(r#"<div class="mark"></div>"#), "{html}");
         assert!(
@@ -1458,6 +1510,7 @@ mod tests {
             "作者",
             CoverStyle::Swiss,
             None,
+            None,
         );
         assert!(html.contains(r#"font-weight:800">98%</strong>"#), "{html}");
         assert!(html.contains(r#"font-weight:800">25%</strong>"#), "{html}");
@@ -1465,9 +1518,44 @@ mod tests {
     }
 
     #[test]
+    fn paper_red_breaks_the_title_at_the_pause_and_marks_the_date_and_qed() {
+        let html = generate_cover_html(
+            "AI 写代码太快之后，数学证明突然值钱了",
+            "测试通过 98%，生产流量只对上 25%",
+            "寻月隐君",
+            CoverStyle::PaperRed,
+            Some("TECH · AI 与可信"),
+            Some("2026-12-19"),
+        );
+        assert!(html.contains(r#"data-cover-style="paper-red""#), "{html}");
+        // 字数 > 10 且带句读：在首个逗号后断行（与手写稿一致），不能挤成单行。
+        assert!(
+            html.contains("AI 写代码太快之后，<br>数学证明突然值钱了"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<div class="meta">2026.12.19</div>"#),
+            "{html}"
+        );
+        assert!(html.contains("TECH · AI 与可信"), "{html}");
+        // 硬数据用朱砂强调；右下角 QED 方块是纸本·朱砂的固定元素。
+        assert!(html.contains(r#"font-weight:800">98%</strong>"#), "{html}");
+        assert!(html.contains(r#"font-weight:800">25%</strong>"#), "{html}");
+        assert!(html.contains(r#"<div class="qed"></div>"#), "{html}");
+        assert!(html.contains("background:#f7f4ee"), "{html}");
+    }
+
+    #[test]
+    fn paper_red_omits_the_date_when_the_article_has_none() {
+        let html = generate_cover_html("短标题", "", "寻月隐君", CoverStyle::PaperRed, None, None);
+        assert!(html.contains(r#"<div class="meta"></div>"#), "{html}");
+        assert!(!html.contains("<div class=\"sub\">"), "{html}");
+    }
+
+    #[test]
     fn swiss_dark_inverts_the_palette_but_keeps_the_grid() {
-        let light = generate_cover_html("标题", "", "作者", CoverStyle::Swiss, None);
-        let dark = generate_cover_html("标题", "", "作者", CoverStyle::SwissDark, None);
+        let light = generate_cover_html("标题", "", "作者", CoverStyle::Swiss, None, None);
+        let dark = generate_cover_html("标题", "", "作者", CoverStyle::SwissDark, None, None);
 
         assert!(light.contains("background:#f4f1ea"));
         assert!(dark.contains("background:#0d0f12"));
@@ -1482,7 +1570,7 @@ mod tests {
         // 对外清单必须和 style_lookup 对齐：漏注册的名字会被用户直接抄进 frontmatter，
         // 两个名字指向同一风格则说明清单里混进了别名。
         let names = style_names();
-        assert_eq!(names.len(), 22, "新增风格时同步这段计数与 README");
+        assert_eq!(names.len(), 23, "新增风格时同步这段计数与 README");
         let mut seen = Vec::new();
         for name in names {
             assert!(is_known_style(name), "{name} 未在 style_lookup 注册");
@@ -1523,11 +1611,11 @@ mod tests {
             CoverStyle::Noir,
             CoverStyle::Bauhaus,
         ] {
-            let a = generate_cover_html("Rust 异步编程实战", "摘要", "作者", style, None);
-            let b = generate_cover_html("Rust 异步编程实战", "摘要", "作者", style, None);
+            let a = generate_cover_html("Rust 异步编程实战", "摘要", "作者", style, None, None);
+            let b = generate_cover_html("Rust 异步编程实战", "摘要", "作者", style, None, None);
             assert_eq!(a, b, "{style:?} 同一输入应产出同一封面");
 
-            let c = generate_cover_html("亲密关系里的孤独", "摘要", "作者", style, None);
+            let c = generate_cover_html("亲密关系里的孤独", "摘要", "作者", style, None, None);
             assert_ne!(a, c, "{style:?} 不同内容应产出不同封面");
         }
     }
@@ -1540,6 +1628,7 @@ mod tests {
             "讲清 await 与运行时的关系",
             "Test Author",
             CoverStyle::Editorial,
+            None,
             None,
         );
         assert!(html.contains("data-cover-style=\"editorial\""));
@@ -1570,15 +1659,29 @@ mod tests {
 
     #[test]
     fn editorial_cover_is_deterministic_for_same_input() {
-        let a = generate_cover_html("同一主题文章", "摘要", "作者", CoverStyle::Editorial, None);
-        let b = generate_cover_html("同一主题文章", "摘要", "作者", CoverStyle::Editorial, None);
+        let a = generate_cover_html(
+            "同一主题文章",
+            "摘要",
+            "作者",
+            CoverStyle::Editorial,
+            None,
+            None,
+        );
+        let b = generate_cover_html(
+            "同一主题文章",
+            "摘要",
+            "作者",
+            CoverStyle::Editorial,
+            None,
+            None,
+        );
         assert_eq!(a, b);
     }
 
     #[test]
     fn editorial_cover_falls_back_to_hash_theme_when_no_keywords() {
         // 全无关键词命中时仍按哈希兜底选主题，且一定有封面。
-        let html = generate_cover_html("zxqwvbnm", "", "作者", CoverStyle::Editorial, None);
+        let html = generate_cover_html("zxqwvbnm", "", "作者", CoverStyle::Editorial, None, None);
         assert!(html.contains("data-cover-style=\"editorial\""));
         assert!(html.contains("class=\"kicker\""));
     }
@@ -1591,12 +1694,14 @@ mod tests {
             "作者",
             CoverStyle::Editorial,
             None,
+            None,
         );
         let b = generate_cover_html(
             "周末爬山看海日记",
             "自然与日常",
             "作者",
             CoverStyle::Editorial,
+            None,
             None,
         );
         assert_ne!(a, b); // 不同内容 → 不同配色/母题
@@ -1612,7 +1717,7 @@ mod tests {
 
     #[test]
     fn ai_art_cover_returns_placeholder_html() {
-        let html = generate_cover_html("测试", "副标题", "作者", CoverStyle::AiArt, None);
+        let html = generate_cover_html("测试", "副标题", "作者", CoverStyle::AiArt, None, None);
         assert!(html.contains("AiArt cover"));
     }
 
@@ -1688,7 +1793,7 @@ mod tests {
 
     #[test]
     fn geek_black_default_tag_no_longer_hardcodes_web3() {
-        let html = generate_cover_html("测试", "", "作者", CoverStyle::GeekBlack, None);
+        let html = generate_cover_html("测试", "", "作者", CoverStyle::GeekBlack, None, None);
         // The chip should show TECH · NOTES instead of the old WEB3 · DEV
         assert!(
             html.contains("TECH · NOTES"),

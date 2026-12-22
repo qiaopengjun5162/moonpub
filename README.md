@@ -45,7 +45,7 @@ Supported destinations today (each with its own documented risk level — see
 
 Also in the box: intake from Feishu Minutes, photo sets and video; `radar` / `wiki` / `fetch`
 for sourcing and research; optional AI writing commands (`write` / `expand` / `polish` /
-`humanize`); an Obsidian plugin and an MCP server; 31 themes, 22 cover styles and 20 block
+`humanize`); an Obsidian plugin and an MCP server; 32 themes, 23 cover styles and 20 block
 templates.
 
 ## See It Work (30 Seconds, No WeChat Account)
@@ -246,11 +246,13 @@ moonpub package-all article.md --out <pkg> --tags '写作|工具'  # one article
 moonpub douyin-publish <pkg> --probe                        # read-only login/layout check: no fill, no click, no publish (headless)
 moonpub douyin-publish <pkg> --execute                      # fill the creator form, STOP before publish (headless; add --headed for first scan-login or to watch)
 moonpub douyin-publish <pkg> --execute --confirm-publish    # public action: click publish, wait for SMS/verify, check content manager
+moonpub douyin-article article.md --tags '#AI,#形式化验证' --head-image hero.jpg --music auto  # dry-run Douyin Article (long-form) plan; add --execute to fill (picks reading-friendly popular music, stops before publish), --confirm-publish to post
 moonpub xhs-publish <pkg> --probe --headed                 # read-only DOM check: no fill, no click, no publish
 moonpub xhs-publish <pkg> --note note-01 --execute --headed  # auto-post (RISK; dry-run without --execute)
 moonpub xhs-analyze --limit 20                            # read-only account diagnosis: your own notes' metrics, no publish control touched
 moonpub xhs-keywords <seed> --depth 1                      # read-only search suggestions for a seed keyword; never logs in
 moonpub xhs-skill-upload <skill-dir> --tag 编程开发          # dry-run RedSkill upload plan; add --execute to publish for real
+moonpub xhs-longform article.md --tags '#AI编程,#Rust'      # dry-run Xiaohongshu long-form plan; add --execute to import and publish
 moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt  # dry-run X plan: 280-weighted check + media rules, no browser
 moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --probe    # read-only X composer DOM snapshot (headless)
 moonpub twitter-publish tweet.txt-cover.png --text-file tweet.txt --execute  # post one tweet to X in a dedicated profile (headless; add --headed for first login or to watch)
@@ -499,7 +501,7 @@ During `push` or `ship`, the image is **automatically uploaded** to WeChat perma
 If no `cover` field is set, MoonPub generates a cover card from frontmatter fields — title, digest, and author are typeset into a styled HTML card:
 
 ```bash
-moonpub cover article.md --style editorial|swiss|swiss-dark|aurora|riso|noir|bauhaus|dark|geek-black|blueprint|ai-lab|clean|minimal|warm|serif|gradient|literary|ink|sunset|forest|workflow|ai-art --screenshot
+moonpub cover article.md --style editorial|swiss|swiss-dark|aurora|riso|noir|bauhaus|paper-red|dark|geek-black|blueprint|ai-lab|clean|minimal|warm|serif|gradient|literary|ink|sunset|forest|workflow|ai-art --screenshot
 ```
 
 Cover title fallback is shared by `cover` and `ship`: frontmatter `title` → first `#` heading → first meaningful body line → normalized file name. When title is still empty, the digest is promoted to the primary title line instead of rendering a placeholder like `无标题`.
@@ -553,7 +555,7 @@ root = "/path/to/your/articles"
 [wechat]
 appid = "wx..."
 author = "Your Name"
-theme = "geek"                 # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox
+theme = "geek"                 # default | warm | dark | geek | geek-black | blueprint | ai-lab | paper | magazine | notebook | classic | forest | sunset | ocean | mono | editorial | zen | newsletter | academic | cyber | letter | mist | gallery | moonlit | porcelain | fieldnote | monokai | dracula | nord | one-dark | gruvbox | paper-red
 account_type = "personal"     # personal | verified | service | wecom
 auto_publish = false           # keep false for assisted/manual publish workflow
 thumb_media_id = ""            # pre-uploaded cover image media_id (optional)
@@ -637,6 +639,7 @@ model = "deepseek-chat"    # optional, defaults per provider
 | `nord` | Nord cool palette for restrained engineering notes |
 | `one-dark` | One Dark editor feel for code-heavy articles |
 | `gruvbox` | Gruvbox retro warm palette with terminal nostalgia |
+| `paper-red` | Ink-black Songti body with cinnabar accents on white, matching the paper-red cover |
 
 Standard Markdown headings, lead paragraphs, paragraphs, inline highlight / strikethrough, blockquotes, dividers, figures with captions, tables, unordered / ordered / task lists, and triple-backtick code blocks are rendered with WeChat-compatible inline CSS.
 
@@ -671,7 +674,7 @@ moonpub step-test --temporary-profile --headed  # Full interactive test with an 
 moonpub test-zanshang --headed       # Debug single step
 ```
 
-If `[template].name` is configured in `moonpub.toml`, `configure` / `ship` will also try to insert that saved WeChat backend template before preview. If it is missing, the step is soft-skipped.
+If `[template].name` is configured in `moonpub.toml`, `configure` / `ship` will also try to insert that saved WeChat backend template before preview. If it is missing, the step is soft-skipped. The article collection comes from `--collection <name>` or `[wechat] collection` (the 合集 step is soft-skipped when neither is set), and the account profile card is inserted after the template and before saving (search name from `[wechat] profile_name`, or the default 寻月隐君).
 
 Docker: login on host, configure in container.
 
@@ -808,11 +811,13 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub kuaishou-package` | Build a Kuaishou compliance package from local images/video: EXIF/GPS stripped, SHA-256 manifest, link/contact/coordinate guard, AI-declaration reminder; fully offline, human publishes |
 | `moonpub douyin-package` | Build a Douyin image-text compliance package from local assets: EXIF/GPS stripped, SHA-256 manifest, official image count/size spec + title max 20 chars hard gate (editor prompt) + content-chosen --music query + third-party-labelled caption/tag guards; fully offline, human publishes on creator.douyin.com |
 | `moonpub package-all` | Build five offline platform packages (overall plan: `xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`) from one article's `cards --png` directory and optional `publish-copy.md`; explicit flags win and sources are recorded, no title/body/tag fabrication, per-platform gates unchanged (`--allow-terms` only forwarded to xhs / channels); writes `<out>/manifest.json` (`package-all/v1`) and a next-step `publish-all` preview command (xhs/douyin/kuaishou/channels/bili; Kuaishou fills the form and stops before the manual publish click unless `--kuaishou-confirm-publish` is added; Bilibili posts a `bili images` dynamic from `--bili-package` whose receipt stays PackageReady until `mark-published`) |
-| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, music from manifest.music or first default/popular item, hot topic derived from title/tags/caption with up to 3 queries preferring matches against the visible platform hot board, collection, topic tags; cover stays the default first image) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Runs headless by default; `--headed` shows the window to watch the run or scan the QR login once. Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub douyin-publish` | Fill a `douyin-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` fills plus post settings (declaration, music from manifest.music or first default/popular item, hot topic derived from title/tags/caption with up to 3 queries preferring matches against the visible platform hot board, collection, topic tags; cover stays the default first image) but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, checks content manager) yet never claims Published without platform proof (selectors calibrated from a real-device run; see `help douyin-publish`). Runs headless by default; `--headed` shows the window to watch the run or scan the QR login once. Uses the Douyin profile `~/.config/moonpub/douyin-chrome-profile` (set `MOONPUB_DOUYIN_PROFILE_DIR` to a separate directory, `~/` allowed, for a second Douyin account; logins never overwrite each other). Pass `--article` to gate on and record the unified publish ledger |
+| `moonpub douyin-article` | Fill a Markdown article into the Douyin creator centre Article (long-form) editor: dry-run by default (renders Markdown to tiptap HTML, checks title 30 / summary 30 / body 20000 characters / up to 5 topics and local image + cover files), `--execute` opens the Article page, writes title/summary/body, inserts body card images through the toolbar image picker, uploads the cover and optional head image, confirms each exact `#topic` tag, picks reading-friendly popular music by default (`--music auto`: article-theme queries, high-tempo styles excluded, ranked by calm keywords + Douyin usage count + 1-3 min duration; `--music <keywords>` for custom terms, `--music none` to skip; a failed music step fails the run) and re-reads the form, then STOPS before publish; `--confirm-publish` (only with `--execute`) clicks the real publish button and checks the content-manage page; the receipt never claims Published (unified ledger records at most PackageReady); uses the Douyin profile `~/.config/moonpub/douyin-chrome-profile` (set `MOONPUB_DOUYIN_PROFILE_DIR` for a second Douyin account) |
 | `moonpub kuaishou-publish` | Fill a `kuaishou-package` into the creator form in an independent browser profile: default plan-only, `--probe` read-only DOM check, `--execute` uploads images/single video and fills title/body/up to 3 topics plus post settings that default to automatic when omitted — `--music <keyword\|auto\|none>` (adds the first search result; omitted/`auto`/`根据内容` tries up to 3 content-derived keywords, then falls back to the first default/popular track; `none`/`off` disables music), `--hotspot <keyword\|auto\|none>` (links the first match; omitted/`auto`/`根据内容` tries up to 3 content-derived keywords against the current platform hot board and links nothing when all miss, printing the board; `none`/`off` disables hot topics) and `--declare <text>` (e.g. `个人观点` → `个人观点，仅供参考`) — but STOPS before publish; `--confirm-publish` posts for real (button hard-gate, waits for SMS/device verification, confirms the modal if present, checks the video manager) yet never claims Published without platform proof. Runs headless by default; `--headed` shows the window to watch the run or scan the QR login once. The image-text flow (upload, description, publish click, manager-page check, music/hot-topic/declaration settings) was calibrated on a real Kuaishou account on 2026-12-16; selectors come from third-party open-source implementations (dreammis/social-auto-upload, huiguyy/kuaishou-fill) plus that calibration, and the video flow is not yet calibrated on a real account — run `--probe` first; see `help kuaishou-publish`. Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-publish` | Auto-publish a compliance-checked Xiaohongshu note; `--probe` is a read-only DOM check (RISK: see `help xhs-publish`; verified-vs-unverified list in `docs/XHS_PUBLISH_ZH.md`). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 | `moonpub xhs-skill-upload` | Upload a local Agent Skill (a directory with `SKILL.md`, or a `.zip`) to Xiaohongshu RedSkill; dry-run by default (local validation + deterministic zip, no browser), `--execute` drives the real two-step upload page and clicks publish; success is only the page toast and never claims review approval |
+| `moonpub xhs-longform` | Publish a Markdown article to Xiaohongshu as a long-form note through the write-long-form file import editor; dry-run by default (cleans Markdown, checks title/description limits), `--execute` passes the Xiaohongshu ledger, imports the cleaned `.md` via CDP and clicks publish; success is only positive page evidence and the unified ledger keeps an earlier Xiaohongshu URL while putting the long-form URL in detail |
 
 ### Publish & platform backends
 
@@ -827,7 +832,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
 | `moonpub ship` | Cover + render + push + configure + export in one go |
-| `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |
+| `moonpub configure` | Configure 原创 / 赞赏 / 合集 / 留言 / 创作来源 / 模板 / 账号名片 and preview-send |
 | `moonpub step-test` | Interactive browser automation test |
 | `moonpub test-zanshang` | Test the 赞赏 (reward) step only |
 | `moonpub test-chuangzuo` | Test the 创作来源 (creation source) step only |

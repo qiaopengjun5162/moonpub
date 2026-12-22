@@ -185,8 +185,12 @@ fn push_wechat_draft(
         &drafted.media_id,
         &[],
         false,
-        temporary_profile,
-        cfg.template_name.as_deref(),
+        crate::cdp::BrowserFlags::new(temporary_profile, None),
+        crate::publish::ConfigureNames {
+            template: cfg.template_name.as_deref(),
+            collection: cfg.wechat_collection.as_deref(),
+            profile_name: cfg.wechat_profile_name.as_deref(),
+        },
         None,
         Some(&drafted.draft_title),
     );

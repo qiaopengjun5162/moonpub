@@ -70,7 +70,7 @@ fn ask(io: &mut impl WizardIo, question: &str, default: &str) -> String {
 /// 以前是 31 行 `println!` 和 31 个 `match` 分支各写一遍顺序——两侧任何一次
 /// 插入或删除都会让「打印出来的编号」和「选出来的主题」错位，而错位不会报错：
 /// 用户敲 5 拿到 notebook 还是 paper，全靠两份列表碰巧还对得上。
-const THEME_MENU: [(&str, &str); 31] = [
+const THEME_MENU: [(&str, &str); 32] = [
     ("default", "白底简洁"),
     ("warm", "暖色阅读风"),
     ("dark", "深蓝黑"),
@@ -102,6 +102,7 @@ const THEME_MENU: [(&str, &str); 31] = [
     ("nord", "Nord 北欧冷调风"),
     ("one-dark", "One Dark 编辑器风"),
     ("gruvbox", "Gruvbox 复古暖调风"),
+    ("paper-red", "纸本·朱砂风"),
 ];
 
 /// 空输入 / 越界 / 非数字都落到这个主题（也是菜单里标的「推荐」）。
@@ -181,7 +182,7 @@ pub fn init_config_with(
 
     println!("\n  选择主题风格:");
     print_theme_menu();
-    let theme = theme_from_choice(&ask(io, "  选择 [1-31]:", "4"));
+    let theme = theme_from_choice(&ask(io, &format!("  选择 [1-{}]:", THEME_MENU.len()), "4"));
 
     println!();
     let want_footer = ask(
@@ -254,6 +255,7 @@ pub fn init_config_with(
          auto_publish = false\n\
          theme = \"{theme}\"\n\
          collection = \"\"\n\
+         profile_name = \"\"\n\
          newspic_collection = \"\"\n\
          thumb_media_id = \"\"\n\
          author_bio = \"\"\n\
@@ -464,7 +466,7 @@ mod tests {
     fn theme_from_choice_falls_back_to_recommended_theme() {
         // 空输入、越界、0、负数、非数字、带空白 —— 全部落到推荐主题，
         // 而不是生成一个 `theme = ""` 的坏配置。
-        for bad in ["", " ", "0", "32", "999", "-1", "abc", "4.5", " 25 "] {
+        for bad in ["", " ", "0", "33", "999", "-1", "abc", "4.5", " 25 "] {
             let expected = if bad.trim() == "25" {
                 "blueprint"
             } else {

@@ -414,7 +414,7 @@ fn parse_post_images(args: &[String]) -> Result<BiliCommand, AppError> {
     }))
 }
 
-const ARTICLE_VALUE_FLAGS: &[&str] = &["--title", "--file", "--category", "--article"];
+const ARTICLE_VALUE_FLAGS: &[&str] = &["--title", "--file", "--category", "--cover", "--article"];
 
 /// 专栏分类只收常见几个名字，其余直接给数字 ID；不猜「读书笔记」属于哪一类。
 fn category_id(raw: Option<&str>) -> Result<String, AppError> {
@@ -442,6 +442,7 @@ fn parse_article(args: &[String]) -> Result<BiliCommand, AppError> {
         title: tokens.require("--title")?,
         file: PathBuf::from(tokens.require("--file")?),
         category: category_id(tokens.value("--category"))?,
+        cover: tokens.value("--cover").map(PathBuf::from),
         draft_only: tokens.switches.contains(&"--draft-only"),
         execute: tokens.switches.contains(&"--execute"),
         article: tokens.value("--article").map(PathBuf::from),
@@ -653,6 +654,10 @@ fn render_article(plan: &ArticlePlan, data: &Value) -> String {
         "visible chars: {}\n",
         pretty_text(data, "/visible_chars")
     ));
+    match data.pointer("/cover_url").and_then(Value::as_str) {
+        Some(url) => out.push_str(&format!("cover url: {url}\n")),
+        None => out.push_str("cover: (none) — bilibili will use a default banner\n"),
+    }
     if !plan.draft_only {
         out.push_str(&format!("cvid: {}\n", pretty_text(data, "/cvid")));
         out.push_str(&format!("state: {}\n", pretty_text(data, "/state")));
@@ -1215,6 +1220,38 @@ mod tests {
             matches!(&err, AppError::UnknownOption(v) if v.contains("--page")),
             "{err:?}"
         );
+    }
+
+    /// `bili article` 的 `--cover` 是可选的：不传是 None，传了要原样带着。
+    #[test]
+    fn article_takes_an_optional_cover() {
+        let dry = parse_bili_command(&args(&["article", "--title", "标题", "--file", "a.md"]))
+            .expect("dry run");
+        let BiliCommand::Article(plan) = dry else {
+            panic!("expected Article");
+        };
+        assert_eq!(plan.cover, None);
+        assert!(!plan.execute);
+
+        let live = parse_bili_command(&args(&[
+            "article",
+            "--title",
+            "标题",
+            "--file",
+            "a.md",
+            "--category",
+            "科技",
+            "--cover",
+            "c.png",
+            "--execute",
+        ]))
+        .expect("execute");
+        let BiliCommand::Article(plan) = live else {
+            panic!("expected Article");
+        };
+        assert_eq!(plan.cover, Some(PathBuf::from("c.png")));
+        assert_eq!(plan.category, "26");
+        assert!(plan.execute);
     }
 
     /// 搜索结果里的标题带 `<em class="keyword">` 高亮，必须剥掉。

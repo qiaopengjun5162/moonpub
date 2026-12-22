@@ -90,7 +90,7 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 | 发布判据（正向证据） | 通过 | `publish-log/note-01.png`：居中「发布成功」+ 绿色对勾 +「4 秒后将返回发布页」，URL 落在 `/publish/success` |
 | 台账写入 + 第二次执行被拒 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 里有 note-01 的指纹条目；再跑一次同一条命令：被台账拦下、返回非零、**未打开发布页** |
 
-**这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、长文通道、标题真实计长 —— 仍在 §2。
+**这一节只覆盖这个包的 note-01。** 不覆盖旧包（1.1–1.3）、`--all` 多篇与篇间冷却、话题是否真话题、段落形态、图片观感、标题真实计长 —— 仍在 §2；长文通道见 §1.6。
 
 ### 1.5 2026-12-14 卡片图源真机重跑：`cards --png` 的产物端到端发出去（当时 FRESH，本树复跑 → STALE）
 
@@ -117,6 +117,25 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 - 成功页只证明「这一次提交成功了」。笔记事后是否公开可见、卡片在手机上是否好看，仍要自己打开小红书看 —— 见 §2「图片/封面观感」。
 - 只覆盖单篇 `note-01`、7 张图。`--all` 多篇、篇间冷却、卡片包超 18 张的拆分路径都没在卡片图源上跑过（§2）。
 
+### 1.6 2026-12-22 长文通道真机发布：「写长文 → 从文件导入」把公众号文章发成一篇长文
+
+`moonpub xhs-longform`（`src/xhs_longform.rs`）把 `Articles/published/AI写代码太快之后数学证明突然值钱了.md` 去 frontmatter、把 `:::intro` / `:::callout` / `:::pull-quote` 等指令清洗成普通 Markdown（4425 字符，移除 6 张图片并给出警告），用 `DOM.setFileInputFiles` 注入隐藏 `input.file-input` 导入「写长文」编辑器，点「下一步」进入同 URL 的设置页，填标题「AI 写代码太快之后，数学证明突然值钱了」（19/20 单位）、描述 100 字符 + 6 个话题（含话题合计 153/1000 字符），经 `xhs::prepare_before_publish` 关闭引导弹窗、打开「原创声明」并清掉权益浮层，再用 CDP 可信鼠标点击底部「发布」，落到 `/publish/success`。证据：`Articles/published/publish-log/xhs-longform/AI写代码太快之后数学证明突然值钱了.png`（「发布成功」+ 绿色对勾 +「5 秒后将返回发布页」，账号「寻月隐君」）与同名 `.state.json`（`outcome=succeeded`、`published=true`、`cleaned_chars=4425`、`desc_chars=153`、`removed_images=6`）。
+
+| 验证项 | 结果 | 证据 |
+| --- | --- | --- |
+| 点「写长文」tab 并用 `SetFileInputFiles` 导入清洗后的 `.md` | 通过 | `Articles/published/publish-log/xhs-longform/AI写代码太快之后数学证明突然值钱了.state.json` 的 `cleaned_chars=4425`；`url_before` 为发布页 |
+| 设置页标题 / 描述 / 话题回读比对 | 通过 | 同名 `.state.json` 的 `title`、`desc_chars=153`、`tags` 六项（`AI编程` / `Rust` / `形式化验证` / `技术科普` / `AI安全` / `开源项目`） |
+| 原创声明 + 点「发布」 | 通过 | `src/xhs_longform.rs::prepare_longform_publish` 调 `xhs::prepare_before_publish`；`Articles/published/publish-log/xhs-longform/AI写代码太快之后数学证明突然值钱了.png` 是点中可见「发布」后的成功页 |
+| 发布判据（正向证据） | 通过 | 同名 `.state.json` 的 `url_after` 落在 `/publish/success`、`outcome=succeeded`、`published=true` |
+| 台账写入 | 通过 | `~/.config/moonpub/xhs-publish-ledger.json` 末条 `note=longform-AI写代码太快之后数学证明突然值钱了`、`at=1797918780`；统一台账 `.moonpub/publish-ledger.json` 该 slug 的 xhs 记录保留旧短图文链接、detail 写入长文链接 |
+| 正文 6 张图片 | **未导入（已知边界）** | 同名 `.state.json` 的 `removed_images=6`；命令只导入清洗后的 Markdown 文本并打印警告，需到编辑器手动补图 |
+
+**三个边界，不要当成「完全等价于公众号文章」**：
+
+- **6 张正文图片没有导入**：文章里 6 条 `![…](…cards/0X.png)` 被清洗删除（其中几条路径本身还含换行造成的空格）。长文目前是纯文字版，要完整观感需人工到编辑器补图。
+- **成功页 URL 不是笔记 permalink**：`url_after` 是 `creator.xiaohongshu.com/publish/success?...`（与图文通道一致），长文在手机端的观感、是否公开展示仍需自己打开小红书确认。
+- **只覆盖这一篇**：`--title` / `--desc` / `--tags` 覆盖、`--headed` / `--temporary-profile` 与台账拦截后的重跑没有在长文通道上逐个真机复测；失败重试轮次可能在小红书创作中心留下自动保存草稿，需要人工核对清理。
+
 ## 2. 未验证（禁止当成已确认）
 
 | 项目 | 状态 | 说明 |
@@ -125,7 +144,7 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 | 段落间补一个空行 | 未实现 | 参照 `xiaohongshu-mcp` 的 `<p>…</p><p><br></p>`：**单空行允许，连续空行才被拒**。当前是零空行，手机上段落贴死 |
 | 话题是否为「真话题」 | 未核实 | 新包 note-01 正文最后一行是 `#夜拍 #星空 #银河`。主流开源项目（17.7k★ / 2.1k★）全都只写纯文本，推测平台会自动识别；**没有任何证据**证明能点进话题页 |
 | 图片/封面观感 | 已发布（照片 §1.4、卡片 §1.5），**观感未确认** | 两次的成功截图都只证明「发出去了」，不证明图好看；卡片还没在真机上肉眼看过裁切与字号，需自己打开小红书看 |
-| 长文通道 | 未实现 | 「写长文」是同一发布页的第三个 tab：`写长文` → `新的创作` → `一键排版` → `.template-card` → `下一步` |
+| 长文通道 | **已实现并真机发布成功（§1.6，2026-12-22）**，仍有边界 | `moonpub xhs-longform` 走「写长文 → 从文件导入」；已发 `Articles/published/AI写代码太快之后数学证明突然值钱了.md`。**未覆盖**：正文 6 张图片未导入（需手动补图）、`--title` / `--desc` / `--tags` 覆盖路径、长文在手机端的观感与是否公开可见、失败重试留在创作中心的自动草稿 |
 | 标题真实计长 | **已按平台规则实现**，平台侧未核对 | 平台按「非 ASCII 记 2 字节、ASCII 记 1 字节，折半向上取整」计，等价中文 1 字 / ASCII 0.5 字，上限 20。`src/xhs.rs::title_len` 与 `xhs_package.py::title_len` 同一把尺子（含 emoji 走 UTF-16 代理对），单测钉死 20/21、40/41、混排 20、emoji 边界。**未做**：真机确认平台是否真按此截断 |
 | 点选改为命中检测 | 正例已真机（§1.4 点中「发布」并落到 `/publish/success`），**反例仍未真机** | 「被引导弹窗遮挡」「点中暂存离开」两条只有单测 + 受控变异双向验证（去掉文案过滤、忽略遮挡标志，守卫各红一次），没有真机点中它们的截图 |
 | 发布判据收紧 | 正例已真机（§1.4），**反例仍未真机** | 正例 `/publish/success` 有真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
@@ -150,6 +169,19 @@ moonpub xhs-publish <合规包目录> --all --execute --headed           # 首�
 ```
 
 `--probe` 与 `--execute` / `--note` / `--all` **互斥**，走独立入口 `run_xhs_probe()`。
+
+长文通道是独立命令 `moonpub xhs-longform`（`src/xhs_longform.rs`）：
+
+```bash
+# 4) 长文预演（纯本地：清洗 Markdown、校验标题/描述/话题限制，不打开浏览器）
+moonpub xhs-longform <article.md> --tags '#AI编程,#Rust'
+
+# 5) 长文真发：过小红书台账 → 「写长文 → 从文件导入」→ 填标题/描述/话题 → 开原创声明 → 点发布
+moonpub xhs-longform <article.md> --execute
+moonpub xhs-longform <article.md> --execute --headed               # 首次扫码登录 / 需肉眼盯时
+```
+
+长文证据写在文章同级的 `publish-log/xhs-longform/<slug>.png` 与 `<slug>.state.json`（点击失败另留 `<slug>.failed.png` 现场图）；正文里的图片会被清洗掉并打印警告，需到编辑器手动补图。
 
 `--all` 逐篇发布，篇间强制冷却：默认 90 秒、下限 30 秒（`publish_interval_secs()`，`MOONPUB_XHS_INTERVAL_SECS` 可调但被 `max(30)` 夹住）。这是代码事实，由单测保证，不是真机观察。
 
@@ -190,6 +222,8 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
 | 上传图片后约 1 秒页面崩溃，命令报「上传图片后未进入图文编辑态」，`note-*.diag.json` 是 `null`、截图没生成 | CDP 把 workspace 里的原路径（`~/Code/...`）直接喂给 `setFileInputFiles`，页面建 `blob:` URL 后渲染进程回读不到该文件：`log.entryAdded net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE` → `targetCrashed` | 已内建 `UploadStaging`：上传前复制到系统临时目录、**活到整篇发布结束**才删。排查时看 `note-*.watch.json` 的 `cdp_events`；对照实验＝同一张图分别放 workspace / `~/Downloads` / `/tmp` 各跑一次，配 `MOONPUB_XHS_STOP_AFTER_UPLOAD=1`（§3）避免把笔记发出去 |
 | 页面崩溃后整条流程挂死、什么都不落盘 | 崩溃后 `url()` / `evaluate()` / `find_element()` 可能**永不返回**，没有超时就是永远等，事件日志也没机会写 | 所有 CDP 调用套 `cdp_with_timeout`（`CDP_CALL_TIMEOUT_MS = 5_000`）；`wait_editor_ready` 失联或超时时**先 `write_watch` 落盘再 dump** |
 | 崩溃现场被下一轮覆盖，事后无法复核 | `note-*.watch.json` / `immediate.json` 是固定文件名，成功那轮会把崩溃那轮重写掉 | 复核失败现场必须**当场**另存副本或抄进记录。2026-12-12 就吃过这个亏：崩溃时的 `watch.json` 被成功那轮覆盖成 `lost_at_ms: null`，`cdp_events` 原文只剩会话记录 |
+| 长文设置页报「等待长文发布设置页的『发布』按钮超时」（20000ms），页面里能找到文案为「发布」的 `<button>` 但 `getClientRects=0` | 可见的「发布」按钮在 `<xhs-publish-btn>` 的 **closed shadow root** 里：`document.querySelectorAll` / `elementFromPoint` / `outerHTML` 都看不到它；页面上另一个「发布」button 属于已隐藏的编辑步骤（零宽高） | 已改用 CDP `DOM.getDocument(depth=-1, pierce=true)` 穿透 shadow DOM 找发布按钮 + `DOM.getContentQuads` 取视口坐标，再走 Rust 侧 CDP 可信点击（`src/xhs_longform.rs::find_visible_publish_point`）；失败会在 `publish-log/xhs-longform/<slug>.failed.png` 留现场图，先看它确认页面停在哪个步骤 |
+| 长文设置页布局很窄（vw=800×600）、底部操作栏像被裁掉 | chromiumoxide 0.9.1 的 `BrowserConfigBuilder::default()` 自带 `viewport: Some(Viewport::default())`（800×600），会覆盖 `--window-size` / `--start-maximized` | `src/xhs.rs::open_browser` 已显式设 1920×1080 桌面 viewport（`emulating_mobile: false`），headed 与 headless 一致 |
 
 ## 5. 发布前检查清单
 
@@ -216,6 +250,7 @@ MOONPUB_XHS_STOP_AFTER_UPLOAD=1 moonpub xhs-publish <合规包目录> --note not
   - **历史**：2026-12-12 之前这一行写的是「由 `runbook_rows_point_at_evidence` 测试守着」，但仓库里没有这个名字的测试。实际存在的是 `src/xhs.rs::verified_rows_point_at_evidence_and_state_freshness`（id=17），它守的是另一组东西：§1 必须点名 `scripts/xhs-evidence.sh`、必须给出 STALE/FRESH 结论、表格列数一致、提到截图的行必须写 `publish-log/`。**它不守「每行都指得到证据」** —— 名字像，但证据单元格空着只要列数对就过。所以那句话把一个不存在的守卫当成了已实现；现在补上的才是它真正承诺的东西。
   - 边界：两者都只管「写得对不对」，管不了「指的东西新不新」—— 后者看 `xhs-evidence check`（见下一条）。
 - `publish-log/` 产物约定：`<note>.png` 是**唯一**算发布证据的截图（`xhs-evidence check` 只认这个名字）；`<note>.uploaded.png` 是进编辑态现场；`<note>.immediate.json` 是上传后立刻抓的 file input / 选择器命中快照；`<note>.watch.json` 是等编辑态期间的采样 + CDP 事件；`<note>.diag.json` 为 `null` 说明 dump 根本没跑到（崩溃或超时）。
+- 长文通道证据在自己的目录：`<文章目录>/publish-log/xhs-longform/<slug>.png` 与 `<slug>.state.json`（点击发布失败时另写 `<slug>.failed.png` 现场图）；`xhs-evidence check` 只认合规包里的 `publish-log/<note>.png`，不覆盖长文通道。
 - **证据 FRESH 期间不要动 `src/xhs*.rs`**：`check` 比的是每篇截图 mtime 与最后一次改动 `src/xhs*.rs` 的提交，任何改动都会立刻让它变 STALE，而刷新只能靠再真发一次。
 - **证据是否过期不靠人看时间戳**：跑 `./scripts/xhs-evidence.sh check --package <目录>`。它比较截图 mtime 与 `src/xhs.rs` 最后一次提交，截图更老就 exit 1 并列出之后的改动。2026-12-11 那个「拿修复前截图当修复后证据」的错，就是因为这条判定当时只存在于人脑里。
 - **标题里那个 FRESH 是易腐标签，不是一个结论**：§1.4 / §1.5 这种小节标题写着「（FRESH）」，而契约测试只查这一节里出现了 FRESH 还是 STALE 这个词、不查这个词对不对得上当前树。所以每次 `src/xhs*.rs` 有改动合入，都要重跑 `xhs-evidence check` 并把标题措辞改掉（要么重写真机发布刷新成 FRESH，要么改成 STALE + 写明是哪个提交翻的）。2026-12-15 实测：§1.4 的 FRESH 在 main 上已经假了两天、跨了 10 个提交，没被任何闸门拦住。

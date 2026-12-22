@@ -374,12 +374,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "channels-image-post",
         group: Group::Publish,
-        usage: "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
+        usage: "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--music <关键词|auto|none>]",
         summary: "Build an offline WeChat Channels image-post package from cards (never publishes)",
         notes: &[
             "Offline and login-free: takes `cards --png` output (or a plain image dir), numbers images NN.ext in publish order, writes copy.txt, compliance.json and README.md. Never uploads or publishes; --json returns compliance.json.",
             "Hard checks follow official rules: <=18 images (PC auto-converts beyond), aspect 0.33-3.0, no GIF. 20MB / copy / title limits are warnings only because official values are unpublished or conflicting (reviewed 2026-12-14).",
             "Scans copy and title for off-platform steering / contact red lines (shared rule family with channels-package). Privacy and contact terms are never waivable; image content needs human review per the README checklist.",
+            "--music writes compliance.json.music (background-music search keyword; `auto` takes the first recommended track, `none`/`off` disables). `channels-publish <package-dir> --execute` reads it to pick the first result in the post page's background-music dropdown; soft-fails without blocking the publish flow.",
             "Exit code 0 means only 'package ready', never 'published'. Upload manually on channels.weixin.qq.com (phone up to 20 images, PC assistant 18).",
         ],
     },
@@ -424,7 +425,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "After filling it applies post settings for real and soft-fails with printed results: self-declaration (personal-opinion option), music (searches MOONPUB_DOUYIN_MUSIC or the package manifest.music chosen for this content; when neither is set or the search finds nothing it picks the first visible item from the default/popular list, leaving it empty only if no song exists), hot topic (derives up to 3 queries from the title/tags/caption, preferring matches against the platform's currently visible hot board, searches them in order and clears the box leaving it empty when nothing matches; MOONPUB_DOUYIN_HOT_TOPIC overrides with one explicit query) and collection (auto-picks a single collection, honours MOONPUB_DOUYIN_COLLECTION; keeps the default when the account has none). Cover stays the default first image: the Edit cover page is not opened because it navigates away and unloads the filled form (observed 2026-12-17). Body paragraphs are typed one by one with real Enter key events: a single InsertText containing newlines renders literal `*` separators in the mobile preview.",
             "The package gate rejects a title over 20 characters before any browser work (the Douyin editor reports 'title content supports only 20 characters'). Body hashtags are re-entered one by one and confirmed through the topic suggestion spans so they become real tags; image upload waits for the positive done marker and clicks the in-page retry link up to twice on failure, and an incomplete upload errors out before any publish click.",
             "The receipt NEVER claims Published: a button click or URL change is not platform proof. A title seen in the content manager is recorded as on-site detail only; verify in the creator centre yourself.",
-            "Independent Chrome profile under ~/.config/moonpub/douyin-chrome-profile: runs headless by default (no visible window), pass --headed to watch the run or scan the QR login once; in headless mode a missing login fails fast with a hint to re-run with --headed. Never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
+            "Independent Chrome profile under ~/.config/moonpub/douyin-chrome-profile (set MOONPUB_DOUYIN_PROFILE_DIR to a separate directory, with ~/ expansion, for a second Douyin account; logins never overwrite each other): runs headless by default (no visible window), pass --headed to watch the run or scan the QR login once; in headless mode a missing login fails fast with a hint to re-run with --headed. Never reuses or pollutes the WeChat profile; no cookie export, no third-party relay.",
             "--article <article.md> links the package to an article slug so --execute checks the unified publish ledger first and records the receipt afterwards.",
         ],
     },
@@ -497,21 +498,57 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "xhs-longform",
+        group: Group::Publish,
+        usage: "xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]",
+        summary: "Publish a Markdown article to Xiaohongshu as a long-form note via the write-long-form file import editor (dry-run by default)",
+        notes: &[
+            "Default is DRY RUN: reads the article, cleans the Markdown, checks the Xiaohongshu title/description limits and prints the plan; no browser is opened and no network request is made. --execute passes the Xiaohongshu publish ledger, opens the long-form editor, imports the cleaned Markdown file, fills the publish settings and clicks the publish button.",
+            "The live page ignores synthetic JS clicks for the long-form tab, so the flow drives the real page via CDP with trusted mouse clicks: it clicks the long-form tab, injects the local .md through DOM.setFileInputFiles into input.file-input, waits for the imported editor text, clicks the next-step button, then fills the title input, the description editor (Input.insertText plus a real Enter before the hashtags) and clicks the visible publish button.",
+            "Only cleaned Markdown text is imported: frontmatter is stripped, :::intro / :::callout / :::pull-quote become '>' quotes, :::key-points becomes a bold key-points heading, other ::: fences are dropped while keeping their content, and image lines are removed (the removed count is reported as a warning; add images manually in the editor if needed). Code fences are left untouched.",
+            "Title comes from --title, then frontmatter title, then the file name; it is measured with the same Xiaohongshu title units as xhs-publish (non-ASCII counts 2, ASCII counts 1, limit 20). Description comes from --desc then frontmatter digest; tags come from --tags (comma/semicolon/space separated, '#' stripped) then frontmatter tags; description plus tags together must fit 1000 characters and at least one must be non-empty.",
+            "Before opening the browser, --execute checks the separate Xiaohongshu publish ledger (same title+body fingerprint dedupe and rolling 24h quota, default 2 notes/day; MOONPUB_XHS_IGNORE_LEDGER=1 bypasses). A published long-form note is recorded as longform-<slug>; the unified publish ledger records Published while keeping an earlier Xiaohongshu URL (for example a short image note) in its url field and putting the long-form URL in detail.",
+            "Success is judged only by the same positive evidence as xhs-publish (success toast / /publish/success navigation); if the page gives no positive evidence the result is reported as unconfirmed with a screenshot at <article dir>/publish-log/xhs-longform/<slug>.png and <slug>.state.json. RISK: Xiaohongshu's 2026-03 governance notice forbids scripts acting for a human; only publish your own real content, keep it low-frequency and do no interaction.",
+            "Shares the separate Xiaohongshu Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*); --headed scans the login QR once and --temporary-profile isolates only the Chrome user-data-dir (the session still saves to xhs-session.json). Failures before the browser opens are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured xhs-longform/v1 report.",
+        ],
+    },
+    CommandSpec {
+        name: "douyin-article",
+        group: Group::Publish,
+        usage: "douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]",
+        summary: "Fill a Markdown article into the Douyin creator centre Article editor (title, summary, rich body with inline images, cover, optional head image, topics, reading-friendly music); dry-run by default",
+        notes: &[
+            "Default is DRY RUN: reads the article, renders the Markdown into the editor's tiptap HTML subset and checks the Douyin limits (title 30 units, summary 30 units, body 20000 characters, at most 5 topics) plus local image/cover files; no browser is opened and no network request is made. --execute opens the Article page and fills everything but STOPS BEFORE PUBLISHING; --confirm-publish (only together with --execute) clicks the real publish button and then checks the content-manage page.",
+            "Title comes from --title, then frontmatter title, then the file name; summary from --summary, then frontmatter digest (--summary \"\" leaves it empty); topics from --tags (comma/semicolon/space separated, '#' stripped) then frontmatter tags. Topics must be real Douyin hashtags: each one is typed into the topic modal and the candidate must match the exact '#name' or the run fails naming the candidates it saw.",
+            "Body is written with tiptap setContent(html): headings h2-h4, paragraphs, ul/ol lists, blockquotes (:::intro / :::callout / :::pull-quote), :::key-points becomes a bold key-points heading, other ::: fences are dropped keeping their content, horizontal rules are skipped, code blocks become one paragraph per line, **bold** -> strong (code marks and links do not exist in the schema). Body images are inserted through the editor toolbar image icon via DOM.setFileInputFiles; references resolve relative to the article directory, then <stem>.cards/<file>, then ../ready/ variants.",
+            "Cover defaults to <stem>.cover.{png,jpg,jpeg} next to the article or under ../ready/; --cover overrides. --execute requires a cover. --head-image optionally uploads the article head image. Evidence screenshots and state JSON go to <article dir>/publish-log/douyin-article/<slug>.png and <slug>.state.json.",
+            "Music: --music defaults to auto. Auto picks a few article-theme search queries (tech / reading / life heuristics), merges the results, drops high-tempo styles (dynamic beats / DJ / rap / rock / dance / upbeat anthems etc.) and ranks the rest by reading-friendly keywords (piano / instrumental / calm / focus / reading / soothing / healing ...), Douyin usage count (e.g. 2.6 million people used) and a 1-3 minute duration, so the song fits the article, is popular and calm enough to read to. --music <keywords> searches your terms first and falls back to the auto pool if no result is usable; --music none skips music. The chosen card is hovered with the mouse before clicking its CSS-hidden Use button, the page is re-read for the applied music + song name, and a missing or failed pick fails the run instead of publishing silently without music. The chosen name/author/duration/usage/query is written to the receipt, state JSON and report.",
+            "Uses the separate Douyin Chrome profile (~/.config/moonpub/douyin-chrome-profile; set MOONPUB_DOUYIN_PROFILE_DIR to a separate directory, with ~/ expansion, for a second Douyin account) shared with douyin-publish; --headed shows the window so you can scan the login QR once. Failures before the browser opens are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured douyin-article/v1 report.",
+            "The receipt never claims Published: the unified publish ledger records at most PackageReady, and 'published' / 'reviewing' / 'unverified' / 'rejected' are page-side observations from the content-manage page, not platform evidence. Use mark-published after you verify in the Douyin app or creator centre. RISK: Douyin's rules discourage scripts acting for a human; only publish your own real content, keep it low-frequency and do no interaction.",
+        ],
+    },
+    CommandSpec {
         name: "login",
         group: Group::Publish,
-        usage: "login [--temporary-profile]",
+        usage: "login [--account <name>] [--new-account] [--temporary-profile]",
         summary: "One-time WeChat backend login by QR scan",
-        notes: &["Only needed when [wechat] auth_method = \"cookie\"."],
+        notes: &[
+            "Only needed when [wechat] auth_method = \"cookie\".",
+            "With --account <name>, the Chrome profile and session.json live under ~/.config/moonpub/accounts/<name>/ so multiple WeChat accounts keep separate login sessions.",
+            "Run `moonpub login --account <name>` once per account, then pass the same --account <name> to later WeChat browser commands.",
+            "With --new-account, the account name is read from the WeChat backend after the QR scan and the login is saved under ~/.config/moonpub/accounts/<detected name>/. It cannot be combined with --account or --temporary-profile.",
+        ],
     },
     CommandSpec {
         name: "wechat-health",
         group: Group::Publish,
-        usage: "wechat-health [--headed] [--temporary-profile]",
+        usage: "wechat-health [--account <name>] [--headed] [--temporary-profile]",
         summary: "Check whether the saved browser session is reusable",
         notes: &[
             "Run this before configure or a backend preview-send.",
             "Default is local read-only: reads saved session metadata only, makes no WeChat API call and opens no browser; only --headed runs the browser probe.",
             "Also shows the same local IP-whitelist diagnosis as doctor; delete .moonpub/wechat-whitelist-state.json to clear local state (receipts stay).",
+            "--account <name> checks the saved login session for that account.",
         ],
     },
     CommandSpec {
@@ -529,7 +566,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "channels-publish",
         group: Group::Publish,
-        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--execute] [--headed] [--temporary-profile] [--article <article.md>]",
+        usage: "channels-publish --probe [--headed] [--temporary-profile] | <package-dir> [--execute] [--headed] [--temporary-profile] [--article <article.md>] [--music <关键词|auto|none>]",
         summary: "WeChat Channels: read-only probe, offline plan, or --execute auto-publish from a compliance package",
         notes: &[
             "STEP 1 --probe: scans the post/create page for real upload/title/description/cover/button selectors.",
@@ -538,6 +575,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "STEP 3 <package-dir> --execute: real auto-publish. First probes for calibration, then uploads/fills/clicks; refuses if key selectors are uncalibrated or login is missing.",
             "--execute is explicit opt-in and risks the whole WeChat account. Publish-button gate never picks draft/save labels; only an explicit success flag counts as published.",
             "Video accounts have no public write API; auto-publish breaches Terms 4.3. Real-user consent, own content only, low frequency, isolated profile. Use --headed to scan the QR yourself.",
+            "--music (only with --execute): background-music search keyword. Precedence --music > MOONPUB_CHANNELS_MUSIC > compliance.json.music; `auto` takes the first recommended track, `none`/`off` disables. Uses CDP trusted clicks on the post page's background-music dropdown and soft-fails (reported in report.music) without blocking the publish flow.",
             "--article <article.md> links the package to an article slug: with --execute the unified publish ledger blocks already-published articles first and records the receipt afterwards.",
         ],
     },
@@ -600,46 +638,50 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "configure",
         group: Group::Publish,
-        usage: "configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]",
-        summary: "Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send",
+        usage: "configure [<step>..] [--account <name>] [--collection <name>] [--headed] [--temporary-profile] [--evidence-dir <dir>]",
+        summary: "Configure 原创 / 赞赏 / 合集 / 留言 / 创作来源 / 模板 / 账号名片 and preview-send",
         notes: &[
             "The draft must already exist in the WeChat backend.",
+            "--account <name> uses the saved login session for that account.",
             "The first run needs a recipient: --to, WECHAT_PREVIEW_TO, or <articles>/.moonpub/preview_to.",
-            "Steps: yuanzhuang, zanshang, liuyan, chuangzuo, moban, yulan; an unknown step is an error.",
+            "--collection sets the target collection for the article (fallback: [wechat] collection); with neither set the heji step is soft-skipped.",
+            "mingpian inserts the account profile card after moban and before saving; the profile name comes from [wechat] profile_name or the built-in default profile name.",
+            "Steps: yuanzhuang, zanshang, heji, liuyan, chuangzuo, moban, mingpian, yulan; an unknown step is an error.",
         ],
     },
     CommandSpec {
         name: "step-test",
         group: Group::Publish,
-        usage: "step-test [--headed] [--temporary-profile]",
+        usage: "step-test [--account <name>] [--headed] [--temporary-profile]",
         summary: "Interactive browser automation test",
         notes: &[],
     },
     CommandSpec {
         name: "test-zanshang",
         group: Group::Publish,
-        usage: "test-zanshang [--headed] [--temporary-profile]",
+        usage: "test-zanshang [--account <name>] [--headed] [--temporary-profile]",
         summary: "Test the 赞赏 (reward) step only",
         notes: &[],
     },
     CommandSpec {
         name: "test-chuangzuo",
         group: Group::Publish,
-        usage: "test-chuangzuo [--headed] [--temporary-profile]",
+        usage: "test-chuangzuo [--account <name>] [--headed] [--temporary-profile]",
         summary: "Test the 创作来源 (creation source) step only",
         notes: &[],
     },
     CommandSpec {
         name: "test-yulan",
         group: Group::Publish,
-        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--headed] [--temporary-profile]",
+        usage: "test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [--collection <name>] [--output <path>] [--account <name>] [--headed] [--temporary-profile]",
         summary: "Test the backend preview-send step only",
         notes: &[
             "The recipient comes from --to, WECHAT_PREVIEW_TO, or <articles>/.moonpub/preview_to.",
             "--title selects an exact draft by title; ambiguous when drafts share a title; --tupian requires it.",
             "--appmsgid opens the draft editor directly by draft id (use during iteration).",
             "--tupian previews a newspic by QR code (headed only; scan with phone).",
-            "--tupian writes a preview receipt to .moonpub/newspic-preview.json for publish-tupian.",
+            "--tupian writes a preview receipt to .moonpub/newspic-preview.json for publish-tupian; with --account <name> it goes to .moonpub/accounts/<name>/newspic-preview.json.",
+            "--account <name> uses the saved login session for that account.",
             "--collection overrides the newspic collection (default: [wechat] newspic_collection or the built-in default).",
             "--output overrides the QR PNG path (default: tupian-preview-qrcode.png).",
             "--title and --to require a value; a following flag is a missing-value error.",
@@ -648,11 +690,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "publish-tupian",
         group: Group::Publish,
-        usage: "publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]",
+        usage: "publish-tupian --title <text> [--collection <name>] [--force] [--account <name>] [--headed] [--temporary-profile]",
         summary: "Publish one newspic draft from the backend 贴图 tab",
         notes: &[
             "--title is required and must match a draft in the backend newspic tab.",
+            "--account <name> uses the saved login session and the per-account receipts under .moonpub/accounts/<name>/.",
+            "Runs headless by default (no visible browser window); pass --headed to watch the run or when the saved session needs a QR scan.",
             "By default requires a fresh preview receipt for the same title and draft snapshot; --force skips that gate.",
+            "By default it only verifies the saved draft snapshot and clicks publish, without redoing the settings that test-yulan --tupian saved; --force re-runs those settings first and is the only mode where --collection applies.",
             "Also refuses to republish the same draft within 24 hours unless --force is given.",
             "The command clicks the publish button once after the confirmation dialog is verified.",
             "Scan the QR from test-yulan --tupian on your phone before running this.",
@@ -661,10 +706,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "inspect-tupian",
         group: Group::Publish,
-        usage: "inspect-tupian --title <text> [--temporary-profile]",
+        usage: "inspect-tupian --title <text> [--account <name>] [--headed] [--temporary-profile]",
         summary: "Inspect one newspic draft without changing it",
         notes: &[
             "--title is required and must match a draft in the backend newspic tab.",
+            "--account <name> uses the saved login session and the per-account receipts under .moonpub/accounts/<name>/.",
+            "Runs headless by default (no visible browser window); pass --headed to watch the run or when the saved session needs a QR scan.",
             "Read-only: it does not save, preview, or publish the draft.",
             "Prints JSON with image count, settings text, snapshot hash, and preview-receipt match state.",
         ],
@@ -745,7 +792,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Precedence: --title / --douyin-title / --copy-file / --tags override the publish copy. Missing values are never invented: each platform falls back to its own placeholder or default, and manifest inputs records where each value came from (or null).",
             "Output subdirectories under <out>: xhs, douyin, kuaishou, channels-image-post, bili. --platforms selects a subset (comma-separated, aliases and duplicates accepted); wechat and youtube have no offline package here.",
             "Platform gates are not relaxed or auto-waived: a forbidden term fails that platform exactly as the single-platform command would. --allow-terms is forwarded only to xhs and channels (privacy/contact terms stay non-waivable); if publish-copy tags hit an xhs term (for example the default tag mentioning a WeChat Official Account), rerun with --tags or --allow-terms.",
-            "--max-images accepts 1..=30 and is clamped to each platform's own cap (xhs and kuaishou 18, douyin 30, bili 9). --ai is forwarded to douyin, kuaishou and bili (AI declaration reminder). --music is written to the douyin manifest.",
+            "--max-images accepts 1..=30 and is clamped to each platform's own cap (xhs and kuaishou 18, douyin 30, bili 9). --ai is forwarded to douyin, kuaishou and bili (AI declaration reminder). --music is written to the douyin manifest and the channels-image-post compliance.json.",
             "One platform returning a build error still writes manifest.json (with failed_platforms and the error text) and exits as build_failed; overall_passed=false with every package built exits 0. next_step is a plan-only `moonpub publish-all` command for every built and passed package (including kuaishou via --kuaishou-package, which fills the form and stops before the manual publish click by default; add --kuaishou-confirm-publish to let publish-all click publish, then close it with mark-published; and bili via --bili-package, which posts a bili images dynamic whose receipt stays PackageReady until mark-published).",
             "--json prints the package-all/v1 manifest.",
         ],
@@ -844,7 +891,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "bili stat [--what up|trend|source|article] — reads your own creator-center data; needs a session (bili login) or BILI_COOKIE",
             "bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] — DRY RUN by default; --execute really uploads and submits; with --article the unified publish ledger blocks already-published articles and records the package-ready result",
             "bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] — posts one image dynamic (at most 9 images, jpg/png/gif); EXIF/GPS is stripped from every image before upload; DRY RUN by default; --execute really uploads every image and posts",
-            "bili article --title <text> --file <article.md> [--category <name-or-id>] [--draft-only] [--article <article.md>] — posts a long-form Bilibili article; the body must have 200-20000 visible characters and the title at most 40; DRY RUN by default, --execute saves a draft then submits it for review, --draft-only stops after saving; published articles cannot be edited, so review the dry run first",
+            "bili article --title <text> --file <article.md> [--category <name-or-id>] [--cover <image>] [--draft-only] [--article <article.md>] — posts a long-form Bilibili article; the body must have 200-20000 visible characters and the title at most 40; --cover uploads an image to Bilibili's CDN (biz=article) and sends the returned URL as banner_url plus image_urls/origin_image_urls with tid=4 (single-image card cover) on both the draft and the submit, and accepts the same jpg/jpeg/png/gif formats as bili images but at least 640x360 and at most 8 MB; without --cover it sends tid=5 and Bilibili falls back to a default banner instead of a real cover; DRY RUN by default, --execute saves a draft then submits it for review, --draft-only stops after saving; published articles cannot be edited, so review the dry run first; Markdown is rendered to simple HTML (headings, quotes, lists, fenced and inline code, ::: intro/callout/pull-quote/key-points fences, <url> autolinks) and local image lines are skipped, with the skipped count printed in the dry run",
             "These are bilibili's web endpoints, not the official open platform: the official submission API needs a company account, and a third-party API collection was taken down by bilibili in 2026-01. Account risk is yours.",
             "Public reads never read BILI_COOKIE; only whoami / stat / subtitle / submit --execute / images --execute / article --execute do. BILI_COOKIE overrides the saved session.",
         ],
@@ -862,7 +909,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--via api refuses instead of falling back, and --via browser never uses the API even when credentials exist: the two lanes have different risk shapes, so switching one into the other silently is not an option.",
             "--privacy defaults to private: a mistyped flag must not put a video on a public channel page. --title omitted falls back to the file stem, and the preview prints the title it settled on.",
             "--kids accepts only yes or no, and omitting it writes no madeForKids field at all: whether a video is made for children is a COPPA judgement, not something a CLI should guess from a default.",
-            "The browser lane never presses Publish for --privacy public, even with --execute: it uploads and fills the fields, then stops before the button, because publishing is irreversible and the Studio page structure has not been measured on a real account.",
+            "The browser lane never presses Publish for --privacy public even with --execute unless MOONPUB_YOUTUBE_ALLOW_PUBLIC=1 explicitly opts in: it uploads and fills the fields, then stops before the button. Before injecting the file it canonicalizes the video path (CDP resolves relative paths against Chrome's own cwd); wizard lookups and clicks are scoped to ytcp-uploads-dialog (the background editor has same-named radios that look visible), click coordinates are checked with document.elementFromPoint so an overlay backdrop cannot swallow them, and radio clicks are read back via aria-checked / checked. Published requires all four: #done-button clicked, a video id read, title/description readback matching, and the target visibility radio confirmed selected in the wizard; otherwise the receipt stays PackageReady and says why (for example visibility unconfirmed / possibly a private draft).",
             "The browser lane with --headed keeps the window open whenever publication cannot be confirmed (including on error): dropping the browser would abort an in-flight upload, and a re-run would then create a duplicate video. In headless mode it prints a note and closes the browser instead.",
             "Two platform facts constrain retrying: an unverified (testing-status) OAuth app loses its grants after 7 days, and videos.insert has its own daily call bucket separate from the shared per-project quota. A quotaExceeded reply must therefore never be retried in a loop — retrying cannot raise the cap, it only spends the day's allowance faster. Current numbers: docs/COMMANDS.md, section youtube.",
             "MOONPUB_YOUTUBE_WAIT_SECS raises the browser lane's wait for the file input and for the post-publish video id (default 180); MOONPUB_YOUTUBE_CDP_TIMEOUT_MS caps a single CDP call (default 15000), because a crashed page makes CDP calls never return.",
@@ -1403,13 +1450,14 @@ mod tests {
         // `package-all` (2026-12-16) to 96, `publish-tupian`
         // (2026-12-17) to 97, and `inspect-tupian` (2026-12-17) to 98, and
         // `xhs-skill-upload` (2026-12-17) to 99, and
-        // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101,
-        // and `mcp-config` (2026-12-22) to 102 —
-        // twenty-two lines past a strict 80-row terminal. This guard catches
+        // `twitter-publish` (2026-12-18) to 100, and
+        // `feedback` (2026-12-20) to 101, and `mcp-config` (2026-12-22) to 102,
+        // and `xhs-longform` (2026-12-22) to 103, and `douyin-article` (2026-12-22) to 104 —
+        // twenty-four lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 102, "overview grew to {lines} lines");
+        assert!(lines <= 104, "overview grew to {lines} lines");
     }
 
     #[test]

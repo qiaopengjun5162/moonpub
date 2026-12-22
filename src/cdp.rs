@@ -382,12 +382,38 @@ pub fn js_str(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserProfileMode {
     Persistent,
-    Temporary { dir: PathBuf },
+    /// 按账号名保存的登录态：profile 与 session.json 都在
+    /// `~/.config/moonpub/accounts/<name>/` 下，多个账号互不覆盖。
+    Account {
+        name: String,
+    },
+    Temporary {
+        dir: PathBuf,
+    },
 }
 
 impl BrowserProfileMode {
     pub fn persistent() -> Self {
         Self::Persistent
+    }
+
+    /// `--temporary-profile` / `--account <name>` 的统一解析入口。
+    /// 两者互斥；都不传时沿用默认持久登录态（兼容现有账号）。
+    pub fn from_flags(temporary_profile: bool, account: Option<&str>) -> Result<Self, String> {
+        match account {
+            Some(name) => {
+                if temporary_profile {
+                    return Err(
+                        "--account 与 --temporary-profile 不能同时使用：前者按账号保存登录态，后者是一次性临时浏览器"
+                            .to_owned(),
+                    );
+                }
+                Ok(Self::Account {
+                    name: valid_account_name(name)?,
+                })
+            }
+            None => Ok(Self::from_temporary_flag(temporary_profile)),
+        }
     }
 
     pub fn temporary() -> Self {
@@ -411,11 +437,174 @@ impl BrowserProfileMode {
             Self::persistent()
         }
     }
+
+    /// 新账号首次扫码用的临时账号目录：登录成功后由后台读到的公众号名称
+    /// 落成最终账号名。
+    pub fn pending_account() -> Self {
+        let unique = format!(
+            "pending-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        Self::Account { name: unique }
+    }
+
+    pub fn account_name(&self) -> Option<&str> {
+        match self {
+            Self::Account { name } => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// 账号名会用作 `~/.config/moonpub/accounts/<name>/` 的目录名，只允许
+/// 字母、数字、中文、`-` 与 `_`，拒绝空串和路径分隔符（避免写出配置目录）。
+fn valid_account_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("--account 不能为空，例如 `moonpub login --account 寻月阁`".to_owned());
+    }
+    if name.chars().count() > 64 {
+        return Err(format!("账号名「{name}」太长（最多 64 个字符）"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "账号名「{name}」只能包含字母、数字、中文、`-` 和 `_`（它会用作本地配置目录名）"
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn moonpub_config_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(format!("{home}/.config/moonpub"))
+}
+
+pub(crate) fn account_config_dir(name: &str) -> PathBuf {
+    moonpub_config_dir().join("accounts").join(name)
+}
+
+/// 把微信后台读到的公众号名称清洗成合法的 `--account` 目录名：
+/// 字母数字中文原样保留，空白与符号折叠成 `-`，裁剪到 64 个字符。
+pub fn account_name_from_nickname(nickname: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in nickname.trim().chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            if pending_dash && !out.is_empty() && ch != '_' {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(ch);
+        } else if ch == '-' {
+            pending_dash = !out.is_empty();
+        } else if !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+    let cleaned: String = out.chars().take(64).collect();
+    if cleaned.is_empty() {
+        return Err(format!(
+            "没能把公众号名称「{nickname}」转成合法的账号目录名"
+        ));
+    }
+    valid_account_name(&cleaned)
+}
+
+/// 新账号扫码完成后，把 staging 账号目录落成真实账号名目录。
+/// 目标账号目录已存在时只更新其 `session.json`（保留既有 profile），
+/// 并移除 staging 目录，避免覆盖已有登录态或留下垃圾目录。
+fn promote_account_dir(
+    base: &Path,
+    staging_name: &str,
+    final_name: &str,
+) -> Result<PathBuf, String> {
+    let from = base.join(staging_name);
+    let to = base.join(final_name);
+    if !from.exists() {
+        return Err(format!("找不到新账号的临时目录: {}", from.display()));
+    }
+    if to.exists() {
+        let session = from.join("session.json");
+        let payload = std::fs::read(&session)
+            .map_err(|e| format!("读取账号登录态失败 ({}): {e}", session.display()))?;
+        std::fs::write(to.join("session.json"), payload)
+            .map_err(|e| format!("写入账号登录态失败: {e}"))?;
+        let _ = std::fs::remove_dir_all(&from);
+        return Ok(to);
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建账号目录失败: {e}"))?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| format!("保存账号目录失败: {e}"))?;
+    Ok(to)
+}
+
+/// 把 `pending-*` staging 目录落成以公众号名称命名的账号目录。
+pub fn promote_pending_account(staging_name: &str, final_name: &str) -> Result<PathBuf, String> {
+    let base = moonpub_config_dir().join("accounts");
+    promote_account_dir(&base, staging_name, final_name)
+}
+
+const BACKEND_ACCOUNT_NAME_JS: &str = r#"(function(){
+  try {
+    var el = document.querySelector('.weui-desktop-account__nickname');
+    var t = el ? (el.textContent || '').trim() : '';
+    if (!t && window.wx && window.wx.commonData) {
+      var c = window.wx.commonData;
+      t = (c.nick_name || (c.data && c.data.nick_name) || '').trim();
+    }
+    if (!t && window.wx && window.wx.data) {
+      t = (window.wx.data.nick_name || window.wx.data.nickname || '').trim();
+    }
+    return t || '';
+  } catch (e) { return ''; }
+})()"#;
+
+fn account_name_from_eval(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
+/// 从微信公众平台后台页面读取当前登录公众号的名称（账号名）。
+pub async fn read_backend_account_name(page: &Page) -> Option<String> {
+    let raw = page
+        .evaluate(BACKEND_ACCOUNT_NAME_JS)
+        .await
+        .ok()
+        .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+        .unwrap_or_default();
+    account_name_from_eval(&raw)
+}
+
+/// 首页账号名可能是异步渲染的：在 `wait_ms` 预算内轮询直到读到。
+pub async fn wait_backend_account_name(page: &Page, wait_ms: u64) -> Option<String> {
+    let mut waited = 0;
+    loop {
+        if let Some(name) = read_backend_account_name(page).await {
+            return Some(name);
+        }
+        if waited >= wait_ms {
+            return None;
+        }
+        let step = 500.min(wait_ms - waited);
+        sleep_ms(step).await;
+        waited += step;
+    }
 }
 
 pub fn profile_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let p = PathBuf::from(format!("{home}/.config/moonpub/chrome-profile"));
+    let p = moonpub_config_dir().join("chrome-profile");
     std::fs::create_dir_all(&p).ok();
     p
 }
@@ -436,6 +625,11 @@ pub fn session_file() -> PathBuf {
 pub fn profile_dir_for(mode: &BrowserProfileMode) -> PathBuf {
     match mode {
         BrowserProfileMode::Persistent => profile_dir(),
+        BrowserProfileMode::Account { name } => {
+            let p = account_config_dir(name).join("chrome-profile");
+            std::fs::create_dir_all(&p).ok();
+            p
+        }
         BrowserProfileMode::Temporary { dir } => {
             std::fs::create_dir_all(dir).ok();
             dir.clone()
@@ -446,6 +640,7 @@ pub fn profile_dir_for(mode: &BrowserProfileMode) -> PathBuf {
 pub fn session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
     match mode {
         BrowserProfileMode::Persistent => Some(session_file()),
+        BrowserProfileMode::Account { name } => Some(account_config_dir(name).join("session.json")),
         BrowserProfileMode::Temporary { .. } => None,
     }
 }
@@ -454,7 +649,32 @@ pub fn session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
 pub fn readonly_session_file_for(mode: &BrowserProfileMode) -> Option<PathBuf> {
     match mode {
         BrowserProfileMode::Persistent => Some(session_file_path()),
+        BrowserProfileMode::Account { name } => Some(account_config_dir(name).join("session.json")),
         BrowserProfileMode::Temporary { .. } => None,
+    }
+}
+
+/// `--temporary-profile` / `--account <name>` 两个浏览器登录态开关。
+///
+/// 所有微信浏览器自动化命令都从这里解析登录态：`--account` 把 profile 和
+/// session.json 放到 `~/.config/moonpub/accounts/<name>/`，不传则沿用默认
+/// 持久登录态（兼容现有账号）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BrowserFlags<'a> {
+    pub temporary_profile: bool,
+    pub account: Option<&'a str>,
+}
+
+impl<'a> BrowserFlags<'a> {
+    pub fn new(temporary_profile: bool, account: Option<&'a str>) -> Self {
+        Self {
+            temporary_profile,
+            account,
+        }
+    }
+
+    pub fn mode(self) -> Result<BrowserProfileMode, String> {
+        BrowserProfileMode::from_flags(self.temporary_profile, self.account)
     }
 }
 
@@ -617,6 +837,7 @@ fn unix_now() -> u64 {
 pub fn local_wechat_health_report(mode: &BrowserProfileMode, now: u64) -> WechatHealthReport {
     let profile_mode = match mode {
         BrowserProfileMode::Persistent => "persistent",
+        BrowserProfileMode::Account { .. } => "account",
         BrowserProfileMode::Temporary { .. } => "temporary",
     };
     let session_file = readonly_session_file_for(mode);
@@ -720,6 +941,11 @@ fn persist_session(path: &Path, payload: Option<SessionPayload>) -> SessionSave 
     let Some(payload) = payload else {
         return SessionSave::SkippedEmpty;
     };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return SessionSave::Failed(format!("{}: {e}", parent.display()));
+    }
     match std::fs::write(path, &payload.json) {
         Ok(()) => SessionSave::Saved(payload.count),
         Err(e) => SessionSave::Failed(format!("{}: {e}", path.display())),
@@ -809,6 +1035,7 @@ pub async fn check_wechat_health(
     let session_file_exists = session_file.as_ref().is_some_and(|path| path.exists());
     let profile_mode = match mode {
         BrowserProfileMode::Persistent => "persistent",
+        BrowserProfileMode::Account { .. } => "account",
         BrowserProfileMode::Temporary { .. } => "temporary",
     };
     let BrowserSession {
@@ -853,6 +1080,9 @@ pub async fn check_wechat_health(
 pub fn headless_login_required_message(mode: &BrowserProfileMode) -> String {
     match mode {
         BrowserProfileMode::Persistent => "saved WeChat browser session is not reusable in headless mode. Run `moonpub login` once to refresh the saved session, or rerun `moonpub configure --headed` if you want to scan the QR code in the visible browser.".to_owned(),
+        BrowserProfileMode::Account { name } => format!(
+            "saved WeChat browser session for account `{name}` is not reusable in headless mode. Run `moonpub login --account {name}` once to refresh the saved session, or rerun with --headed to scan the QR code in the visible browser."
+        ),
         BrowserProfileMode::Temporary { .. } => "temporary profile cannot reuse the saved WeChat browser session in headless mode. Rerun with --headed to scan the QR code for this one-off browser session, or remove --temporary-profile to use the persistent saved session.".to_owned(),
     }
 }
@@ -862,7 +1092,7 @@ pub fn sanitize_wechat_url(url: &str) -> String {
 }
 
 pub fn browser_launch_error_message(error: &str, mode: &BrowserProfileMode) -> String {
-    if matches!(mode, BrowserProfileMode::Persistent)
+    if !matches!(mode, BrowserProfileMode::Temporary { .. })
         && (error.contains("SingletonLock") || error.contains("ProcessSingleton"))
     {
         return "launch: MoonPub persistent Chrome profile is already in use. Close the existing MoonPub automation Chrome window, or rerun with --temporary-profile for a one-off isolated browser session.".to_owned();
@@ -905,7 +1135,7 @@ pub async fn open_browser(
             .map_err(|e| e.to_string())?
     };
     let temporary_profile = match mode {
-        BrowserProfileMode::Persistent => None,
+        BrowserProfileMode::Persistent | BrowserProfileMode::Account { .. } => None,
         BrowserProfileMode::Temporary { dir } => Some(TemporaryProfileGuard { dir: dir.clone() }),
     };
     Ok(BrowserSession {
@@ -1309,10 +1539,11 @@ mod tests {
 
     use super::{
         BrowserProfileMode, LocalSessionState, SessionSave, SessionSource, WechatHealthStatus,
-        browser_launch_error_message, editor_url, inspect_saved_session, js_str, local_health_next,
-        local_wechat_health_report, login_timeout_message, login_wait_secs, login_wait_secs_from,
-        persist_session, profile_dir_for, sanitize_wechat_url, session_file_for, session_payload,
-        wechat_token_from_url, with_retained_resource,
+        account_name_from_eval, account_name_from_nickname, browser_launch_error_message,
+        editor_url, inspect_saved_session, js_str, local_health_next, local_wechat_health_report,
+        login_timeout_message, login_wait_secs, login_wait_secs_from, persist_session,
+        profile_dir_for, promote_account_dir, sanitize_wechat_url, session_file_for,
+        session_payload, wechat_token_from_url, with_retained_resource,
     };
 
     #[test]
@@ -1452,6 +1683,123 @@ mod tests {
     }
 
     #[test]
+    fn account_profile_isolated_per_account_name() {
+        let mode = BrowserProfileMode::from_flags(false, Some(" 寻月阁 ")).expect("valid account");
+        assert_eq!(
+            mode,
+            BrowserProfileMode::Account {
+                name: "寻月阁".to_owned()
+            }
+        );
+        let dir = super::account_config_dir("寻月阁");
+        assert!(dir.ends_with(".config/moonpub/accounts/寻月阁"));
+        assert_eq!(session_file_for(&mode), Some(dir.join("session.json")));
+        assert_ne!(dir, super::account_config_dir("寻月隐君"));
+    }
+
+    #[test]
+    fn account_name_rejects_empty_path_like_and_temporary_combo() {
+        for bad in ["", "  ", "../escape", "a/b", "a b", "账号.1"] {
+            let err = BrowserProfileMode::from_flags(false, Some(bad))
+                .expect_err("must reject bad account name");
+            assert!(
+                !err.is_empty(),
+                "bad account {bad:?} should produce a message"
+            );
+        }
+        let err = BrowserProfileMode::from_flags(true, Some("寻月阁"))
+            .expect_err("temporary profile and account are mutually exclusive");
+        assert!(err.contains("--account"), "{err}");
+        assert!(err.contains("--temporary-profile"), "{err}");
+        assert_eq!(
+            BrowserProfileMode::from_flags(false, None).expect("default flags"),
+            BrowserProfileMode::persistent()
+        );
+        assert!(matches!(
+            BrowserProfileMode::from_flags(true, None).expect("temporary flags"),
+            BrowserProfileMode::Temporary { .. }
+        ));
+    }
+
+    #[test]
+    fn pending_account_names_are_unique_and_account_mode() {
+        let a = BrowserProfileMode::pending_account();
+        let b = BrowserProfileMode::pending_account();
+        assert!(a.account_name().is_some_and(|n| n.starts_with("pending-")));
+        assert_ne!(a.account_name(), b.account_name());
+        assert!(BrowserProfileMode::persistent().account_name().is_none());
+    }
+
+    #[test]
+    fn account_name_from_nickname_keeps_unicode_and_folds_separators() {
+        assert_eq!(
+            account_name_from_nickname(" 寻月阁 ").expect("valid"),
+            "寻月阁"
+        );
+        assert_eq!(
+            account_name_from_nickname("MoonPub 实验室!!").expect("valid"),
+            "MoonPub-实验室"
+        );
+        assert_eq!(
+            account_name_from_nickname("a / b\t_c").expect("valid"),
+            "a-b_c"
+        );
+        let long = "号".repeat(80);
+        assert_eq!(
+            account_name_from_nickname(&long)
+                .expect("valid")
+                .chars()
+                .count(),
+            64
+        );
+        assert!(account_name_from_nickname("!!!").is_err());
+    }
+
+    #[test]
+    fn account_name_from_eval_trims_and_rejects_blank() {
+        assert_eq!(
+            account_name_from_eval(" \n寻月阁\t "),
+            Some("寻月阁".to_owned())
+        );
+        assert_eq!(account_name_from_eval("   "), None);
+    }
+
+    #[test]
+    fn promote_account_dir_renames_staging_and_keeps_existing_profile() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().join("accounts");
+        let staging = base.join("pending-1");
+        std::fs::create_dir_all(staging.join("chrome-profile")).expect("mkdir");
+        std::fs::write(staging.join("session.json"), "first").expect("seed session");
+        std::fs::write(staging.join("chrome-profile/Cookies"), "profile-1").expect("seed profile");
+
+        let first = promote_account_dir(&base, "pending-1", "寻月阁").expect("promote");
+        assert_eq!(first, base.join("寻月阁"));
+        assert!(!staging.exists());
+        assert_eq!(
+            std::fs::read_to_string(first.join("session.json")).expect("read"),
+            "first"
+        );
+        assert!(first.join("chrome-profile/Cookies").exists());
+
+        let staging2 = base.join("pending-2");
+        std::fs::create_dir_all(staging2.join("chrome-profile")).expect("mkdir2");
+        std::fs::write(staging2.join("session.json"), "second").expect("seed session2");
+        let second = promote_account_dir(&base, "pending-2", "寻月阁").expect("promote2");
+        assert_eq!(second, first);
+        assert!(!staging2.exists());
+        assert_eq!(
+            std::fs::read_to_string(second.join("session.json")).expect("read2"),
+            "second"
+        );
+        assert_eq!(
+            std::fs::read_to_string(second.join("chrome-profile/Cookies")).expect("kept"),
+            "profile-1"
+        );
+        assert!(promote_account_dir(&base, "missing", "X").is_err());
+    }
+
+    #[test]
     fn sanitize_wechat_url_removes_query_token() {
         let url = "https://mp.weixin.qq.com/cgi-bin/home?t=home/index&token=secret";
 
@@ -1487,6 +1835,18 @@ mod tests {
         assert!(message.contains("headless mode"));
         assert!(message.contains("moonpub login"));
         assert!(message.contains("configure --headed"));
+    }
+
+    #[test]
+    fn headless_login_required_message_names_the_account() {
+        let mode = BrowserProfileMode::from_flags(false, Some("寻月阁")).expect("valid account");
+        let message = super::headless_login_required_message(&mode);
+
+        assert!(
+            message.contains("moonpub login --account 寻月阁"),
+            "{message}"
+        );
+        assert!(message.contains("--headed"), "{message}");
     }
 
     #[test]

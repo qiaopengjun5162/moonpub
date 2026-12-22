@@ -14,8 +14,10 @@
 //!   2026-08-28 真机发布成功记录（上传 → 标题 → 正文 → 发布 → 内容管理页核验），
 //!   用多候选兜底。运行前 `layout_selfcheck` 只读断言，缺控件报 `layout-changed`
 //!   并点名缺什么，不硬点；页面改版以现场为准，改这里。
-//! - **独立 profile，不碰微信/小红书登录态**：profile 落在
-//!   `~/.config/moonpub/douyin-chrome-profile/`，首次需本人有头扫码登录一次
+//! - **独立 profile，不碰微信/小红书登录态**：profile 默认落在
+//!   `~/.config/moonpub/douyin-chrome-profile/`，可用 `MOONPUB_DOUYIN_PROFILE_DIR`
+//!   （支持 `~/` 前缀）改到独立目录给第二个抖音号用，两个号登录态互不覆盖；首次需本人
+//!   有头扫码登录一次
 //!   （`--execute` 未登录时保持浏览器打开等待，超时用 `MOONPUB_LOGIN_TIMEOUT_SECS`）。
 //! - **不导 cookie、不传登录态、不解题、不绕过验证码**：遇短信/设备验证停下来等人，
 //!   超时保留现场并报错，绝不自动喂码、不绕频控。
@@ -1571,13 +1573,46 @@ async fn publish_and_verify(
     Ok((button_text, verified))
 }
 
+/// 默认抖音 profile 目录：`$HOME/.config/moonpub/douyin-chrome-profile`。
+fn default_douyin_profile(home: Option<&str>) -> PathBuf {
+    home.filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
+        .unwrap_or_else(|| std::env::temp_dir().join("moonpub-douyin-profile"))
+}
+
+/// 解析抖音 profile 目录：`MOONPUB_DOUYIN_PROFILE_DIR`（支持 `~/` 前缀）优先，
+/// 否则回落默认目录。多账号时每个号给一个目录各自扫码一次，登录态互不覆盖。
+fn douyin_profile_dir() -> PathBuf {
+    douyin_profile_dir_from(
+        std::env::var("MOONPUB_DOUYIN_PROFILE_DIR").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+/// 从给定输入解析 profile 目录（抽纯函数便于单测，不读进程环境）。
+fn douyin_profile_dir_from(raw: Option<&str>, home: Option<&str>) -> PathBuf {
+    let home = home.filter(|h| !h.is_empty());
+    let Some(dir) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return default_douyin_profile(home);
+    };
+    if dir == "~" {
+        return home
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("~"));
+    }
+    if let (Some(rest), Some(home)) = (dir.strip_prefix("~/"), home) {
+        return PathBuf::from(format!("{home}/{rest}"));
+    }
+    PathBuf::from(dir)
+}
+
 /// 与 xhs 同构：独立 profile 启动浏览器，不碰微信/小红书登录态。
 ///
 /// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
-async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
-    let profile = std::env::var("HOME")
-        .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
-        .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"));
+pub(crate) async fn open_page(
+    headed: bool,
+) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
+    let profile = douyin_profile_dir();
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
     // 窗口必须 1440×900：真机 douyin.py 用这个 viewport，窄屏下投稿区不渲染。
     let mut config = chromiumoxide::browser::BrowserConfig::builder()
@@ -1609,7 +1644,7 @@ async fn open_page(headed: bool) -> Result<(chromiumoxide::Browser, chromiumoxid
 
 /// 登录态判定：URL 不含 login/passport/sso，且完整正文无登录表单字样。
 /// 注意登录框可能排在宣传文案后面——必须看整段 body，不能只看前 300 字（真机踩过）。
-async fn douyin_logged_in(page: &Page) -> bool {
+pub(crate) async fn douyin_logged_in(page: &Page) -> bool {
     let url = page.url().await.ok().flatten().unwrap_or_default();
     if ["login", "passport", "sso"].iter().any(|k| url.contains(k)) {
         return false;
@@ -1628,7 +1663,7 @@ async fn douyin_logged_in(page: &Page) -> bool {
 
 /// 等待本人扫码登录：连续 3 次（间隔 2s）都判定已登录才算成功，避免弹窗消失瞬间的误判
 /// （真机 douyin.py::run_login 同款 stable>=3）；成功后重新导航回投稿页。超时返回空串。
-async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
+pub(crate) async fn wait_logged_in(page: &Page, timeout_secs: u64) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut stable = 0;
     loop {
@@ -1711,7 +1746,7 @@ async fn upload_with_retry(page: &Page, images: &[PathBuf]) -> bool {
 }
 
 /// 可见正文文本（只读）。
-async fn body_text(page: &Page) -> String {
+pub(crate) async fn body_text(page: &Page) -> String {
     match tokio::time::timeout(
         Duration::from_millis(CDP_CALL_TIMEOUT_MS),
         page.evaluate("document.body ? (document.body.innerText||'') : ''"),
@@ -2070,7 +2105,7 @@ async fn click_publish(page: &Page) -> bool {
 }
 
 /// 短信/设备验证：检测关键词，停等人完成，最多 5 分钟。绝不自动喂码。
-async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
+pub(crate) async fn wait_for_manual_verification(page: &Page) -> Result<(), String> {
     let body = body_text(page).await;
     if !VERIFICATION_KEYWORDS.iter().any(|k| body.contains(k)) {
         return Ok(());
@@ -2105,7 +2140,7 @@ async fn verify_published(page: &Page, title: &str) -> String {
 }
 
 /// 纯函数：按标题是否出现 + 状态词判现场状态，便于单测。
-fn classify_verification(title: &str, body: &str) -> String {
+pub(crate) fn classify_verification(title: &str, body: &str) -> String {
     if title.is_empty() || !body.contains(title) {
         return "unverified".to_owned();
     }
@@ -2508,5 +2543,42 @@ mod tests {
             ]
         );
         assert!(body_paragraphs("\n \n").is_empty());
+    }
+
+    #[test]
+    fn douyin_profile_dir_prefers_env_and_expands_tilde() {
+        let home = Some("/Users/alice");
+        // 未设置或空白：默认单账号目录。
+        assert_eq!(
+            douyin_profile_dir_from(None, home),
+            PathBuf::from("/Users/alice/.config/moonpub/douyin-chrome-profile")
+        );
+        assert_eq!(
+            douyin_profile_dir_from(Some("  "), home),
+            PathBuf::from("/Users/alice/.config/moonpub/douyin-chrome-profile")
+        );
+        // 显式路径：原样使用。
+        assert_eq!(
+            douyin_profile_dir_from(Some("/tmp/douyin-2"), home),
+            PathBuf::from("/tmp/douyin-2")
+        );
+        // ~/ 前缀按 HOME 展开。
+        assert_eq!(
+            douyin_profile_dir_from(Some("~/.config/moonpub/douyin-2"), home),
+            PathBuf::from("/Users/alice/.config/moonpub/douyin-2")
+        );
+        assert_eq!(
+            douyin_profile_dir_from(Some("~"), home),
+            PathBuf::from("/Users/alice")
+        );
+        // 没有 HOME：默认目录回落临时目录，~ 无法展开保持原样。
+        assert_eq!(
+            douyin_profile_dir_from(None, None),
+            std::env::temp_dir().join("moonpub-douyin-profile")
+        );
+        assert_eq!(
+            douyin_profile_dir_from(Some("~/douyin-2"), None),
+            PathBuf::from("~/douyin-2")
+        );
     }
 }
