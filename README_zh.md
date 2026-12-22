@@ -229,6 +229,7 @@ moonpub --json doctor
 ```bash
 moonpub init                         # 创建 moonpub.toml
 moonpub new "我的第一篇文章"          # 创建文章（带 frontmatter 模板）
+moonpub new "图文教程示例" --template tutorial  # 教程骨架：步骤 + 预期结果 + 排错表
 moonpub render Articles/drafts/我的第一篇文章.md
 moonpub preview Articles/drafts/我的第一篇文章.md
 moonpub cover Articles/drafts/我的第一篇文章.md --style literary

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
+use crate::draft::NewTemplate;
 use crate::error::AppError;
 use crate::feedback::{FeedbackCommand, parse_feedback_command};
 use crate::mcp_config::McpClient;
@@ -99,6 +100,47 @@ fn join_free_text(rest: &[String], usage: &'static str) -> Result<String, AppErr
         return Err(AppError::MissingValue(usage));
     }
     Ok(text)
+}
+
+/// Parses `new <title> [--template tutorial]`.
+///
+/// Mirrors `quote_text_flags`: free-form title words may appear before or after
+/// `--template`, unknown flags are rejected, repeating the flag is an error, and
+/// a trailing `--json` stays tolerated (the spelling `join_free_text` kept).
+fn parse_new_command(rest: &[String]) -> Result<Command, AppError> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut template: Option<NewTemplate> = None;
+    let mut index = 1;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        if arg == "--template" {
+            if template.is_some() {
+                return Err(AppError::UnknownOption(arg.to_owned()));
+            }
+            index += 1;
+            let value = flag_value(&mut rest[index..].iter(), "--template")?;
+            let Some(parsed) = NewTemplate::parse(&value) else {
+                return Err(AppError::UnknownOption(format!("--template {value}")));
+            };
+            template = Some(parsed);
+            index += 1;
+            continue;
+        }
+        if arg == "--json" {
+            index += 1;
+            continue;
+        }
+        if looks_like_switch(arg) {
+            return Err(AppError::UnknownOption(arg.to_owned()));
+        }
+        words.push(arg);
+        index += 1;
+    }
+    let title = words.join(" ");
+    if title.trim().is_empty() {
+        return Err(AppError::MissingValue("new <title> [--template tutorial]"));
+    }
+    Ok(Command::New { title, template })
 }
 
 /// `quote` 的全部输入：一句原文 + 四个可选件。
@@ -651,6 +693,7 @@ pub enum Command {
     },
     New {
         title: String,
+        template: Option<NewTemplate>,
     },
     Write {
         idea: String,
@@ -1369,9 +1412,7 @@ fn parse_command(
 ) -> Result<Command, AppError> {
     let command = match command_name {
         "init" => parse_init(rest, articles_dir)?,
-        "new" => Command::New {
-            title: join_free_text(rest, "new <title>")?,
-        },
+        "new" => parse_new_command(rest)?,
         "write" => Command::Write {
             idea: join_free_text(rest, "write <idea>")?,
         },
@@ -3257,6 +3298,7 @@ mod tests {
         Command, FeishuIntakeSource, INTAKE_FEISHU_USAGE, INTAKE_PHOTOS_USAGE, Options,
         PreviewOptions, parse_command, path_and_flags_with_values,
     };
+    use crate::draft::NewTemplate;
     use crate::error::AppError;
     use crate::package_all::PackagePlatform;
 
@@ -3290,10 +3332,38 @@ mod tests {
             "Ok(Init { path: \"a.toml\", yes: true })",
         ),
         ("init --bogus", "Err(UnknownOption(\"--bogus\"))"),
-        ("new", "Err(MissingValue(\"new <title>\"))"),
+        (
+            "new",
+            "Err(MissingValue(\"new <title> [--template tutorial]\"))",
+        ),
         (
             "new 我的 第一篇 文章",
-            "Ok(New { title: \"我的 第一篇 文章\" })",
+            "Ok(New { title: \"我的 第一篇 文章\", template: None })",
+        ),
+        (
+            "new 我的 教程 --template tutorial",
+            "Ok(New { title: \"我的 教程\", template: Some(Tutorial) })",
+        ),
+        (
+            "new --template tutorial 写教程",
+            "Ok(New { title: \"写教程\", template: Some(Tutorial) })",
+        ),
+        (
+            "new --template default 标题",
+            "Ok(New { title: \"标题\", template: Some(Default) })",
+        ),
+        (
+            "new --template bogus 标题",
+            "Err(UnknownOption(\"--template bogus\"))",
+        ),
+        ("new --template", "Err(MissingValue(\"--template\"))"),
+        (
+            "new --template tutorial --template default 标题",
+            "Err(UnknownOption(\"--template\"))",
+        ),
+        (
+            "new --json 标题",
+            "Ok(New { title: \"标题\", template: None })",
         ),
         ("new --bogus x", "Err(UnknownOption(\"--bogus\"))"),
         ("write", "Err(MissingValue(\"write <idea>\"))"),
@@ -6175,7 +6245,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{command} {args:?} must parse: {err:?}"))
             .command
         {
-            Command::New { title } => title,
+            Command::New { title, .. } => title,
             Command::Write { idea } => idea,
             other => panic!("{command}: expected a free-text command, got {other:?}"),
         }
@@ -8058,10 +8128,27 @@ mod tests {
     #[test]
     fn parses_new_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["new".to_owned(), "我的文章标题".to_owned()])?;
-        let Command::New { title } = options.command else {
+        let Command::New { title, .. } = options.command else {
             panic!("expected New");
         };
         assert_eq!(title, "我的文章标题");
+        Ok(())
+    }
+
+    #[test]
+    fn parses_new_with_tutorial_template() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse([
+            "new".to_owned(),
+            "写一篇".to_owned(),
+            "教程".to_owned(),
+            "--template".to_owned(),
+            "tutorial".to_owned(),
+        ])?;
+        let Command::New { title, template } = options.command else {
+            panic!("expected New with tutorial template");
+        };
+        assert_eq!(title, "写一篇 教程");
+        assert_eq!(template, Some(NewTemplate::Tutorial));
         Ok(())
     }
 
