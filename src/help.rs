@@ -849,6 +849,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar import <file.csv> [--platform <name>]",
             "radar analyze <article.md> --platform <name> [--top <n>]",
             "radar suggest <article.md> --platform <name> [--top <n>]",
+            "radar suggest quotes local publish feedback (.moonpub/feedback.jsonl) and reviews under 30-INDEX/reviews/ for the article slug as a history basis; prints a no-history-basis marker when nothing links and never changes candidate titles",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
             "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",

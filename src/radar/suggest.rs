@@ -2,8 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::{
-    article::{parse_frontmatter, resolve_article_path, strip_frontmatter},
+    article::{article_slug, parse_frontmatter, resolve_article_path, strip_frontmatter},
     error::AppError,
+    feedback::{FeedbackRecord, FeedbackRow, feedback_path, load_latest_filtered, metrics_line},
+    publish_ledger::{Platform, stamp},
 };
 
 use super::topic::{Confidence, CostGuard, Evidence, TopicCandidate, TopicReceipt};
@@ -137,6 +139,12 @@ pub fn suggest_titles(
     }
     output.push('\n');
 
+    // ── 历史依据：把发布反馈与复盘反哺进下一轮选题建议 ──
+    let slug = article_slug(&article)?;
+    output.push_str("────────────────────────────────────────\n");
+    push_history_basis(&mut output, articles_dir, &slug, platform);
+    output.push('\n');
+
     // ── trending references（只作参考，不参与拼标题）──
     push_trending(&mut output, &top_trends, top);
 
@@ -158,6 +166,118 @@ fn push_hook_block(
     } else {
         output.push_str(&format!("  {empty_note}\n\n"));
     }
+}
+
+/// 复盘目录（相对 articles 根，与 `knowledge::directory_map` 的「复盘」映射同源）。
+const REVIEWS_REL_DIR: &str = "30-INDEX/reviews";
+/// 复盘依据最多列几份，避免把整个复盘目录灌进建议。
+const MAX_REVIEW_REFS: usize = 3;
+
+/// 把历史发布反馈与复盘作为「经验反哺选题」的依据写进建议。
+///
+/// 依据只取自本地事实：`.moonpub/feedback.jsonl` 里与该文章 slug 关联的最新
+/// 快照（按平台各取一条），以及 `30-INDEX/reviews/` 下提到该 slug 的复盘文件。
+/// 找不到关联时明确写「无历史依据」，不猜测；记录读不出来时明示失败原因，
+/// 不把损坏的记录说成「无历史依据」。本段只做引用，不改候选标题与置信度。
+fn push_history_basis(output: &mut String, articles_dir: &Path, slug: &str, platform: &str) {
+    output.push_str("▎历史依据（经验反哺选题：引用本地发布反馈与复盘，不据此改动候选）\n");
+    let mut linked = false;
+    match load_latest_filtered(articles_dir, None) {
+        Ok(records) => {
+            linked |= push_feedback_basis(output, articles_dir, slug, platform, &records);
+        }
+        Err(err) => {
+            output.push_str(&format!(
+                "  ! 历史反馈读取失败：{err}（不据此认定有无历史记录）\n"
+            ));
+            linked = true;
+        }
+    }
+    let reviews = review_refs(articles_dir, slug);
+    for review in &reviews {
+        output.push_str(&format!("  · 基于复盘：{review}（提及 {slug}）\n"));
+    }
+    if !reviews.is_empty() {
+        linked = true;
+    }
+    if !linked {
+        output.push_str(&format!(
+            "  · 无历史依据（未找到 `{slug}` 的发布反馈，也没有提及它的复盘）\n"
+        ));
+    }
+}
+
+/// 写出与该文章 slug 关联的每条最新反馈（目标平台排最前）；有可引用记录返回真。
+fn push_feedback_basis(
+    output: &mut String,
+    articles_dir: &Path,
+    slug: &str,
+    platform: &str,
+    records: &[FeedbackRecord],
+) -> bool {
+    let target = Platform::parse(platform);
+    let mut matched: Vec<&FeedbackRecord> = records.iter().filter(|r| r.slug == slug).collect();
+    matched.sort_by_key(|record| feedback_sort_key(record, target));
+    for record in &matched {
+        push_feedback_entry(output, articles_dir, record);
+    }
+    !matched.is_empty()
+}
+
+/// 目标平台排最前，其余按 `Platform::ALL` 的固定展示顺序。
+fn feedback_sort_key(record: &FeedbackRecord, target: Option<Platform>) -> (u8, usize) {
+    let target_rank = u8::from(Some(record.platform) != target);
+    let platform_rank = Platform::ALL
+        .iter()
+        .position(|candidate| *candidate == record.platform)
+        .unwrap_or(usize::MAX);
+    (target_rank, platform_rank)
+}
+
+/// 写出一条「基于发布」的依据：平台、指标、录入时间、出处、链接与备注。
+fn push_feedback_entry(output: &mut String, articles_dir: &Path, record: &FeedbackRecord) {
+    let row = FeedbackRow::from_record(record.clone());
+    output.push_str(&format!(
+        "  · 基于发布：{} @ {}（{}）\n",
+        record.slug,
+        record.platform.label(),
+        record.display_title()
+    ));
+    output.push_str(&format!("    指标：{}\n", metrics_line(&row)));
+    let mut origin = format!(
+        "录入 {} · 出处 {}",
+        stamp(record.recorded_at),
+        feedback_path(articles_dir).display()
+    );
+    if let Some(url) = record.url.as_deref().filter(|u| !u.trim().is_empty()) {
+        origin.push_str(&format!(" · 链接 {}", url.trim()));
+    }
+    output.push_str(&format!("    {origin}\n"));
+    if !record.note.trim().is_empty() {
+        output.push_str(&format!("    备注：{}\n", record.note.trim()));
+    }
+}
+
+/// 在复盘目录下找提到该文章 slug 的 Markdown 复盘，返回相对 articles 根的路径。
+fn review_refs(articles_dir: &Path, slug: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(articles_dir.join(REVIEWS_REL_DIR)) else {
+        return Vec::new();
+    };
+    let mut refs: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(slug)))
+        .map(|path| {
+            path.strip_prefix(articles_dir)
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    refs.sort();
+    refs.truncate(MAX_REVIEW_REFS);
+    refs
 }
 
 /// 写出现平台热度参考列表（只作参考，不参与拼标题）。
@@ -1228,5 +1348,122 @@ mod tests {
     #[test]
     fn first_paragraph_hook_none_when_empty() {
         assert_eq!(first_paragraph_hook("\n\n# 标题\n"), None);
+    }
+
+    // ── 历史依据（经验反哺选题）──
+
+    fn history_article_root() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+        let root = crate::test_helpers::temp_root("suggest-history")?;
+        crate::test_helpers::create_file(
+            &root.join("demo.md"),
+            "---\ntitle: 一篇测试文章\n---\n\n正文第一句写得足够具体。\n",
+        )?;
+        Ok(root)
+    }
+
+    fn add_history_feedback(
+        root: &std::path::Path,
+        slug: &str,
+        platform: crate::publish_ledger::Platform,
+        views: u64,
+        likes: u64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let record = crate::feedback::FeedbackRecord {
+            slug: slug.to_owned(),
+            title: "一篇测试文章".to_owned(),
+            platform,
+            url: Some("https://example.com/post".to_owned()),
+            views: Some(views),
+            likes: Some(likes),
+            comments: Some(0),
+            collects: None,
+            shares: None,
+            note: "手工录入".to_owned(),
+            recorded_at: 1_700_000_000,
+        };
+        crate::feedback::append_record(&feedback_path(root), &record)?;
+        Ok(())
+    }
+
+    #[test]
+    fn suggest_titles_quotes_feedback_and_review_as_history_basis()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::publish_ledger::Platform;
+
+        let root = history_article_root()?;
+        add_history_feedback(&root, "demo", Platform::Wechat, 200, 20)?;
+        add_history_feedback(&root, "demo", Platform::Xhs, 500, 100)?;
+        add_history_feedback(&root, "other", Platform::Wechat, 999, 99)?;
+        crate::test_helpers::create_file(
+            &root.join("30-INDEX/reviews/loop-review-7d.md"),
+            "| slug | platform | observed_at | missing |\n\
+             | --- | --- | --- | --- |\n\
+             | demo | wechat | 2023-11-14 22:13 UTC | — |\n",
+        )?;
+        crate::test_helpers::create_file(
+            &root.join("30-INDEX/reviews/loop-review-30d.md"),
+            "| slug | platform | observed_at | missing |\n| --- | --- | --- | --- |\n| other | wechat | 2023-11-14 22:13 UTC | — |\n",
+        )?;
+
+        let output = suggest_titles(&root, &root.join("demo.md"), "xhs", 3)?;
+
+        assert!(output.contains("▎历史依据"), "{output}");
+        assert!(output.contains("基于发布：demo @ 小红书"), "{output}");
+        assert!(output.contains("基于发布：demo @ 微信公众号"), "{output}");
+        assert!(
+            output.find("demo @ 小红书") < output.find("demo @ 微信公众号"),
+            "目标平台排最前：{output}"
+        );
+        assert!(output.contains("互动率=20.00%"), "{output}");
+        assert!(output.contains("互动率=10.00%"), "{output}");
+        assert!(output.contains("链接 https://example.com/post"), "{output}");
+        assert!(output.contains("备注：手工录入"), "{output}");
+        assert!(
+            output.contains("基于复盘：30-INDEX/reviews/loop-review-7d.md"),
+            "{output}"
+        );
+        assert!(
+            !output.contains("loop-review-30d.md"),
+            "未提及该文章的复盘不应被引用：{output}"
+        );
+        assert!(!output.contains("基于发布：other"), "{output}");
+        assert!(!output.contains("无历史依据"), "{output}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn suggest_titles_states_no_historical_basis_when_nothing_links()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::publish_ledger::Platform;
+
+        let root = history_article_root()?;
+        add_history_feedback(&root, "other", Platform::Wechat, 999, 99)?;
+
+        let output = suggest_titles(&root, &root.join("demo.md"), "wechat", 3)?;
+
+        assert!(output.contains("▎历史依据"), "{output}");
+        assert!(output.contains("无历史依据"), "{output}");
+        assert!(!output.contains("基于发布："), "{output}");
+        assert!(!output.contains("基于复盘："), "{output}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn suggest_titles_reports_unreadable_feedback_without_claiming_no_history()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = history_article_root()?;
+        crate::test_helpers::create_file(&root.join(".moonpub/feedback.jsonl"), "{not json\n")?;
+
+        let output = suggest_titles(&root, &root.join("demo.md"), "wechat", 3)?;
+
+        assert!(output.contains("历史反馈读取失败"), "{output}");
+        assert!(!output.contains("无历史依据"), "{output}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

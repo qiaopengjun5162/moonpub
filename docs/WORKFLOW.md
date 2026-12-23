@@ -195,7 +195,7 @@ moonpub radar add --platform wechat --keyword 读书 --title "我读了100本书
 # 分析文章与热点的关键词重合度
 moonpub radar analyze Articles/drafts/文章名.md --platform wechat
 
-# 生成标题建议（4 种公式）
+# 生成标题建议（正文钩子 + 历史反馈/复盘依据）
 moonpub radar suggest Articles/drafts/文章名.md --platform wechat
 ```
 

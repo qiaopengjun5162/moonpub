@@ -1022,6 +1022,12 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 `missing value for --platform`，rc=1），不再把开关当成值后返回 rc=0 的空结果。
 多余路径、未知开关、重复开关一律报错，用户给的 token 不会被静默丢掉。
 
+`radar suggest` 在标题候选、钩子与证据链自检之后给出「历史依据（经验反哺选题）」段：
+按当前文章 slug 从 `.moonpub/feedback.jsonl` 取各平台最新反馈（目标平台排最前，逐条标
+注录入时间、出处、指标、互动率与链接），并在 `30-INDEX/reviews/` 下找提及该 slug 的
+复盘文件（最多列 3 份）。关联不上时明确写「无历史依据」；反馈文件读不出来时明示读取
+失败，不把它当作无历史依据。这段只做可追溯引用，不改候选标题或置信度。
+
 `radar import` 的 `likes` / `collects` / `comments` 列可以留空，但填了必须是非负整数；
 填错会报 `invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入
 （不会先写入前面的行再报错），互动数据不会被静默丢掉。
