@@ -791,6 +791,9 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub publish-status` | 跨平台发布矩阵（全部文章或单篇）：哪些已发布、包就绪、仅预演、未发布；台账为空时公众号回退读 Articles/published（`--json` 输出 publish-status/v1） |
 | `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目，其余只出计划或 `--execute` 真发，输出各平台结果与台账状态；`--material <目录>` 从 `package-all` 的 `manifest.json` 自动推导离线包，`--xhs-longform` / `--douyin-article` 直接用文章正文车道，`--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入 X（推特）；`--explain` 只打印逐平台计划（动作 + 规则码 + 原因），即使带 `--execute` 也不执行（`--json` 输出 publish-plan/v1，普通模式仍为 publish-all/v1） |
 | `moonpub feedback` | 发布后闭环：`add` 录入指标，`list` 看每篇每平台的最新快照，`report` 复盘平台均值与文章榜单（`--window 7d\|30d` 追加窗口内首尾快照增长），`brief` 发布前体检，`sync-xhs <report.json>` 按台账 note id 导入 `xhs-analyze --json` 报告（`--match-title` 才启用标题兜底，`--apply` 才写入，同一 UTC 日跳过；不开浏览器、不写平台） |
+| `moonpub archive` | 向 Obsidian vault 衔接归档：`plan` 只读预演可追溯条目、frontmatter 缺项与目标目录，`apply --plan <file> --yes` 应用已保存的计划，`verify` 检查必填字段、断链与重复条目（`--json` 输出 archive-plan/v1、archive-result/v1、archive-verify/v1）。M0 骨架：只读子命令返回空报告，`apply` 缺 `--yes` 拒绝、带 `--yes` 如实报 `action=not_implemented` |
+| `moonpub retention` | 源资产 / 派生产物分级：`scan` 把本地产物归入 git / obsidian / discard / manual（每条保留都挂闭集理由），`apply --report <file> --yes` 只删已确认的丢弃档（`--json` 输出 retention-report/v1、retention-result/v1）。M0 骨架：`scan` 返回空报告，`apply` 缺 `--yes` 拒绝、带 `--yes` 如实报 `action=not_implemented`；dataless 云占位文件会跳过并计数 |
+| `moonpub loop` | 输入→输出→存档→复盘→优化→重构的闭环：`status` 报各环节记录与断点（如已发布但无反馈），`review --window 7d\|30d` 预演反馈复盘，`advice` 列出标记为建议或待观察的优化候选（`--json` 输出 loop/v1、loop-review/v1、loop-advice/v1）。M0 骨架：三个子命令都返回空报告，`--write` 暂不写盘 |
 | `moonpub export` | 通用导出入口 |
 | `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演） |
 

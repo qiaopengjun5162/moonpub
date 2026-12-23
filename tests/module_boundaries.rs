@@ -464,6 +464,48 @@ const RULES: &[Rule] = &[
         ],
         why: "微信 IP 白名单半自动辅助适配层只该认识 wechat_whitelist 领域模型、cdp 会话层与外部 crate；一旦认识命令层、推送、发布、协议或平台实现，就把浏览器辅助与发布链耦在一起，默认 guide 不启动浏览器的边界也没法单测",
     },
+    // 2026-12-23 新增：knowledge loop（archive / retention / loop）只读本地事实源
+    // （feedback / publish_ledger / provenance / article / intake / system），不许认识
+    // 平台实现、浏览器、网络、渲染/发布链或命令层。`cli` 不禁：与 bili::cli /
+    // radar::cli / feedback::cli 同一条 `cli::flag_value`。
+    Rule {
+        module: "knowledge",
+        forbidden: &[
+            "ai",
+            "ai_workflow",
+            "app",
+            "app_article_commands",
+            "app_content_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "app_syndicate",
+            "bili",
+            "cards",
+            "cdp",
+            "channels_publish",
+            "cover",
+            "douyin_publish",
+            "http_client",
+            "kuaishou_publish",
+            "markdown",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "twitter_publish",
+            "wechat",
+            "wechat_image",
+            "xhs_ledger",
+            "xhs_package",
+            "youtube",
+        ],
+        why: "归档/分级/闭环只读本地事实源；一旦认识平台实现、浏览器、网络栈、发布链或命令层，判据就会随发布链路漂移，也没法脱离浏览器/网络单独单测",
+    },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
