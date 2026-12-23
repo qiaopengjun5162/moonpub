@@ -5,8 +5,9 @@
 //! 幂等写 vault 与 `_archive_manifest.json`，verify 只读校验缺字段/断链/重复。
 //! M2 已落地 `retention scan|apply`：scan 按 `policy::RULES` 四档分级并落封签报告
 //! （`<articles>/.moonpub/retention-report-*.json`），apply 需 `--yes` 并重新验签、
-//! 复核引用链后只删超期且无引用的 `丢弃` 档文件。`loop` 仍是 M0 骨架（M3 落地）：
-//! 只读子命令返回空报告。
+//! 复核引用链后只删超期且无引用的 `丢弃` 档文件。M3 已落地 `loop status|review|advice`：
+//! status 实时计算六环节与断点（不落盘），review 复用 `feedback::report` 且默认 dry-run、
+//! `--write` 才落复盘文档，advice 只给「建议」/「待观察」候选（从不自动执行）。
 //!
 //! 边界：本模块只读本地事实源，不触碰渲染、封面、推送、平台实现与命令层，
 //! 由 `tests/module_boundaries.rs` 的 `knowledge` 规则钉死。
@@ -16,6 +17,7 @@ mod classify;
 mod cli;
 mod directory_map;
 mod frontmatter;
+mod loopstage;
 mod model;
 mod plan_store;
 mod policy;
@@ -122,6 +124,10 @@ struct LoopStatusPayload {
     action: &'static str,
     stages: Vec<LoopStageRecord>,
     breaks: Vec<Break>,
+    total_breaks: usize,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ledger_warning: Option<String>,
     next_command: &'static str,
     redacted: bool,
 }
@@ -135,7 +141,7 @@ struct LoopReviewPayload {
     write: bool,
     path: Option<String>,
     records: Vec<LoopReviewRecord>,
-    next_command: &'static str,
+    next_command: String,
     requires_confirmation: bool,
     redacted: bool,
 }
@@ -373,58 +379,136 @@ fn run_retention_apply(
 
 /// 执行 `moonpub loop <status|review|advice>`。
 pub fn run_loop(
-    _articles_dir: &Path,
+    articles_dir: &Path,
     command: &LoopCommand,
     json_output: bool,
 ) -> Result<String, AppError> {
     match command {
-        LoopCommand::Status => {
-            let payload = LoopStatusPayload {
-                schema: "loop/v1",
-                version: SCHEMA_VERSION,
-                action: "reported",
-                stages: Vec::new(),
-                breaks: Vec::new(),
-                next_command: "moonpub loop review --json",
-                redacted: true,
-            };
-            let text = "loop status (skeleton): 0 stage records, 0 breaks".to_owned();
-            render(json_output, &payload, text)
-        }
+        LoopCommand::Status => run_loop_status(articles_dir, json_output),
         LoopCommand::Review { window, write } => {
-            let action = if *write { "not_implemented" } else { "planned" };
-            let payload = LoopReviewPayload {
-                schema: "loop-review/v1",
-                version: SCHEMA_VERSION,
-                action,
-                window: window.as_str(),
-                write: *write,
-                path: None,
-                records: Vec::new(),
-                next_command: "moonpub loop status --json",
-                requires_confirmation: false,
-                redacted: true,
-            };
-            let text = format!(
-                "loop review (skeleton): window {}d, {} record(s); nothing written",
-                window.days(),
-                0
-            );
-            render(json_output, &payload, text)
+            run_loop_review(articles_dir, *window, *write, json_output)
         }
-        LoopCommand::Advice => {
-            let payload = LoopAdvicePayload {
-                schema: "loop-advice/v1",
-                version: SCHEMA_VERSION,
-                action: "reported",
-                candidates: Vec::new(),
-                next_command: "moonpub loop status --json",
-                redacted: true,
-            };
-            let text = "loop advice (skeleton): 0 candidate(s)".to_owned();
-            render(json_output, &payload, text)
-        }
+        LoopCommand::Advice => run_loop_advice(articles_dir, json_output),
     }
+}
+
+fn run_loop_status(articles_dir: &Path, json_output: bool) -> Result<String, AppError> {
+    let outcome = loopstage::loop_status(articles_dir)?;
+    let payload = LoopStatusPayload {
+        schema: "loop/v1",
+        version: SCHEMA_VERSION,
+        action: "reported",
+        stages: outcome.stages,
+        breaks: outcome.breaks,
+        total_breaks: outcome.total_breaks,
+        truncated: outcome.truncated,
+        ledger_warning: outcome.ledger_warning,
+        next_command: "moonpub loop review --json",
+        redacted: true,
+    };
+    let mut text = format!(
+        "loop status: {} stage(s), {} break(s){}",
+        payload.stages.len(),
+        payload.total_breaks,
+        if payload.truncated {
+            " (truncated)"
+        } else {
+            ""
+        }
+    );
+    for stage in &payload.stages {
+        text.push_str(&format!(
+            "\n  stage {}: {} -> {} [{}]",
+            stage.stage.id(),
+            stage.artifact,
+            stage.destination.id(),
+            if stage.broken { "broken" } else { "ok" }
+        ));
+    }
+    for gap in &payload.breaks {
+        text.push_str(&format!(
+            "\n  break {}: {} · {} (observed_at={})",
+            gap.kind, gap.slug, gap.platform, gap.observed_at
+        ));
+    }
+    if let Some(warning) = &payload.ledger_warning {
+        text.push_str(&format!("\n  warning: {warning}"));
+    }
+    text.push_str("\n  next: moonpub loop review --json");
+    render(json_output, &payload, text)
+}
+
+fn run_loop_review(
+    articles_dir: &Path,
+    window: RetentionWindow,
+    write: bool,
+    json_output: bool,
+) -> Result<String, AppError> {
+    let outcome = loopstage::loop_review(articles_dir, window, write)?;
+    let path = outcome.path.display().to_string();
+    let action = if write { "written" } else { "planned" };
+    let next_command = if write {
+        "moonpub loop status --json".to_owned()
+    } else {
+        format!(
+            "moonpub loop review --window {} --write --json",
+            window.as_str()
+        )
+    };
+    let payload = LoopReviewPayload {
+        schema: "loop-review/v1",
+        version: SCHEMA_VERSION,
+        action,
+        window: window.as_str(),
+        write,
+        path: Some(path.clone()),
+        records: outcome.records,
+        next_command: next_command.clone(),
+        requires_confirmation: !write,
+        redacted: true,
+    };
+    let text = format!(
+        "loop review: window {}d, {} record(s); {}\n  path: {}\n  next: {next_command}",
+        window.days(),
+        payload.records.len(),
+        if write {
+            "written"
+        } else {
+            "nothing written (add --write to write it)"
+        },
+        path
+    );
+    render(json_output, &payload, text)
+}
+
+fn run_loop_advice(articles_dir: &Path, json_output: bool) -> Result<String, AppError> {
+    let outcome = loopstage::loop_advice(articles_dir)?;
+    let payload = LoopAdvicePayload {
+        schema: "loop-advice/v1",
+        version: SCHEMA_VERSION,
+        action: "reported",
+        candidates: outcome.candidates,
+        next_command: "moonpub loop status --json",
+        redacted: true,
+    };
+    let mut text = format!(
+        "loop advice: {} candidate(s) (suggestions only, never executed)",
+        payload.candidates.len()
+    );
+    for candidate in &payload.candidates {
+        text.push_str(&format!(
+            "\n  [{}] {} — {}{}",
+            candidate.status.id(),
+            candidate.id,
+            candidate.summary,
+            if candidate.missing_evidence {
+                " (missing evidence)"
+            } else {
+                ""
+            }
+        ));
+    }
+    render(json_output, &payload, text)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! knowledge loop 契约：真实二进制跑 `archive plan` → `apply` → `verify`（M1）
-//! 与 `retention scan` → `apply`（M2）。
+//! 、`retention scan` → `apply`（M2）与 `loop status` / `review` / `advice`（M3）。
 //!
 //! 夹具（articles 根 + 独立 vault）落在 tempdir，HOME 隔离到 tempdir，
 //! vault 用 `MOONPUB_KNOWLEDGE_VAULT` 指定。真实 SF_DATALESS 文件在非 root /
@@ -489,4 +489,199 @@ fn retention_apply_refuses_tampered_report_and_keeps_files() {
     ]));
     assert_eq!(refused["error"]["code"], "build_failed", "{refused}");
     assert!(html.is_file(), "验签失败不得删除任何文件");
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 手写旧格式（无审计链）台账：`Ledger::load` 会读入并给出 legacy 警告。
+fn ledger_json(entries: &[(&str, &str, i64)]) -> String {
+    let entries = entries
+        .iter()
+        .map(|(slug, platform, at)| {
+            format!(
+                "{{\"slug\":\"{slug}\",\"platform\":\"{platform}\",\"execution\":\"published\",\"detail\":\"published\",\"at\":{at}}}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"entries\":[{entries}]}}")
+}
+
+#[test]
+fn loop_status_reports_published_without_feedback_and_skips_feedback_without_publish() {
+    let sandbox = sandbox();
+    let now = now_secs();
+    sandbox.write("Inbox/idea.md", "# idea\n");
+    sandbox.write(
+        ".moonpub/publish-ledger.json",
+        &ledger_json(&[("gap", "wechat", now - 100)]),
+    );
+    sandbox.write(
+        ".moonpub/feedback.jsonl",
+        &format!(
+            "{{\"slug\":\"has\",\"title\":\"has\",\"platform\":\"xhs\",\"views\":100,\"likes\":5,\"recorded_at\":{}}}\n\
+             {{\"slug\":\"orphan\",\"title\":\"orphan\",\"platform\":\"bili\",\"views\":10,\"likes\":1,\"recorded_at\":{}}}\n",
+            now - 40,
+            now - 30
+        ),
+    );
+
+    let status = json_ok(&sandbox.archives(&["loop", "status"]));
+    assert_eq!(status["schema"], "loop/v1");
+    assert_eq!(status["version"], "1");
+    assert_eq!(status["action"], "reported");
+    assert_eq!(status["redacted"], true);
+    assert_eq!(status["total_breaks"], 1, "{status}");
+    assert_eq!(status["truncated"], false);
+    let breaks = status["breaks"].as_array().expect("breaks array");
+    assert_eq!(breaks.len(), 1, "{status}");
+    assert_eq!(breaks[0]["kind"], "published_without_feedback");
+    assert_eq!(breaks[0]["slug"], "gap");
+    assert_eq!(breaks[0]["platform"], "wechat");
+    assert_eq!(breaks[0]["observed_at"], (now - 100) as u64);
+    assert!(
+        status["ledger_warning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("旧格式")),
+        "legacy 台账警告必须透传：{status}"
+    );
+    let stages = status["stages"].as_array().expect("stages array");
+    let ids: Vec<&str> = stages
+        .iter()
+        .filter_map(|stage| stage["stage"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "input", "output", "archive", "review", "optimize", "refactor"
+        ],
+        "{status}"
+    );
+    assert_eq!(stages[0]["broken"], false, "Inbox 有文件，输入不断链");
+    assert_eq!(stages[1]["broken"], false, "台账有已发布，输出不断链");
+    assert_eq!(stages[2]["broken"], true, "没有归档清单，存档断链");
+    assert_eq!(stages[3]["broken"], false, "有反馈快照，总结经验不断链");
+}
+
+#[test]
+fn loop_review_dry_run_writes_nothing_and_write_marks_observed_at_and_missing() {
+    let sandbox = sandbox();
+    let now = now_secs();
+    sandbox.write(
+        ".moonpub/publish-ledger.json",
+        &ledger_json(&[("partial", "wechat", now - 50), ("gap", "wechat", now - 40)]),
+    );
+    sandbox.write(
+        ".moonpub/feedback.jsonl",
+        &format!(
+            "{{\"slug\":\"partial\",\"title\":\"partial\",\"platform\":\"wechat\",\"views\":50,\"recorded_at\":{}}}\n",
+            now - 30
+        ),
+    );
+
+    let dry = json_ok(&sandbox.archives(&["loop", "review", "--window", "7d"]));
+    assert_eq!(dry["schema"], "loop-review/v1");
+    assert_eq!(dry["version"], "1");
+    assert_eq!(dry["action"], "planned");
+    assert_eq!(dry["window"], "7d");
+    assert_eq!(dry["write"], false);
+    assert_eq!(dry["requires_confirmation"], true);
+    assert_eq!(dry["redacted"], true);
+    let path = dry["path"].as_str().expect("path");
+    assert!(path.contains("vault"), "复盘必须落到 vault：{path}");
+    assert!(
+        path.ends_with("30-INDEX/reviews/loop-review-7d.md"),
+        "{path}"
+    );
+    assert!(!sandbox.vault.exists(), "dry-run 不得写 vault");
+    let records = dry["records"].as_array().expect("records array");
+    let partial = records
+        .iter()
+        .find(|record| record["slug"] == "partial")
+        .expect("partial record");
+    assert_eq!(partial["observed_at"], (now - 30) as u64);
+    let missing = partial["missing"].as_array().expect("missing array");
+    assert!(missing.iter().any(|name| name == "likes"), "{partial}");
+    assert!(
+        !missing.iter().any(|name| name == "views"),
+        "views 有值不得标 missing：{partial}"
+    );
+    let gap = records
+        .iter()
+        .find(|record| record["slug"] == "gap")
+        .expect("gap record");
+    assert_eq!(gap["missing"], serde_json::json!(["feedback"]));
+    assert_eq!(gap["observed_at"], (now - 40) as u64);
+
+    let written = json_ok(&sandbox.archives(&["loop", "review", "--window", "7d", "--write"]));
+    assert_eq!(written["action"], "written", "{written}");
+    assert_eq!(written["write"], true);
+    assert_eq!(written["requires_confirmation"], false);
+    let body = fs::read_to_string(path).expect("review markdown");
+    assert!(body.contains("category: 复盘"), "{body}");
+    assert!(body.contains("source: loop-review"), "{body}");
+    assert!(body.contains("observed_at"), "{body}");
+    assert!(body.contains("| partial | wechat |"), "{body}");
+    assert!(body.contains("likes"), "{body}");
+    assert!(body.contains("| feedback |"), "{body}");
+}
+
+#[test]
+fn loop_advice_grades_suggested_and_watch_with_evidence_threshold() {
+    let sandbox = sandbox();
+    let empty = json_ok(&sandbox.archives(&["loop", "advice"]));
+    assert_eq!(empty["schema"], "loop-advice/v1");
+    assert_eq!(empty["version"], "1");
+    assert_eq!(empty["action"], "reported");
+    assert_eq!(empty["redacted"], true);
+    let candidates = empty["candidates"].as_array().expect("candidates array");
+    assert_eq!(candidates.len(), 1, "{empty}");
+    assert_eq!(candidates[0]["id"], "refactor-sample");
+    assert_eq!(candidates[0]["status"], "watch");
+    assert_eq!(candidates[0]["missing_evidence"], true);
+    assert_eq!(candidates[0]["evidence"], serde_json::json!([]));
+
+    let now = now_secs();
+    sandbox.write(
+        ".moonpub/publish-ledger.json",
+        &ledger_json(&[("gap", "wechat", now - 100)]),
+    );
+    let lessons = sandbox.vault.join("30-INDEX/lessons");
+    fs::create_dir_all(&lessons).expect("create lessons dir");
+    fs::write(
+        lessons.join("only-words.md"),
+        "# 教训\n\n只有文字，没有机制。\n",
+    )
+    .expect("write lesson");
+    fs::write(
+        lessons.join("guarded.md"),
+        "# 教训\n\n守卫：tests/knowledge_contract.rs 钉住。\n",
+    )
+    .expect("write guarded lesson");
+
+    let advice = json_ok(&sandbox.archives(&["loop", "advice"]));
+    let candidates = advice["candidates"].as_array().expect("candidates array");
+    let gap = candidates
+        .iter()
+        .find(|candidate| candidate["id"] == "feedback-gap")
+        .expect("feedback-gap candidate");
+    assert_eq!(gap["status"], "suggested", "{gap}");
+    assert_eq!(gap["missing_evidence"], false);
+    assert_eq!(gap["evidence"], serde_json::json!(["ledger:gap:wechat"]));
+    let lesson = candidates
+        .iter()
+        .find(|candidate| candidate["id"] == "lesson-guard")
+        .expect("lesson-guard candidate");
+    assert_eq!(lesson["status"], "suggested", "{lesson}");
+    assert_eq!(lesson["missing_evidence"], false);
+    assert_eq!(
+        lesson["evidence"],
+        serde_json::json!(["30-INDEX/lessons/only-words.md"]),
+        "有守卫机制的教训不得进入建议证据：{lesson}"
+    );
 }

@@ -24,6 +24,7 @@ mod store;
 mod sync;
 
 pub(crate) use cli::parse_feedback_command;
+pub(crate) use report::{GrowthRow, MissingFeedback, PlatformSummary, ReportData, build_report};
 pub use store::FeedbackRecord;
 pub(crate) use store::{append_record, feedback_path, latest_records, load_records};
 
