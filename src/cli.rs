@@ -793,6 +793,9 @@ pub enum Command {
         /// 语境类禁词的豁免表（`|` 分隔）。只影响本包，命中会写进
         /// `compliance.json.allowed_terms`；隐私/联系方式类词会被打包器直接拒。
         allow_terms: Option<String>,
+        /// 内容含 AI 生成成分：写进 `compliance.json.ai_generated` 与
+        /// `checks.json.ai_declaration_required`；发布侧据此拒 `--execute`。
+        ai_generated: bool,
     },
     /// 视频号离线合规包：只出待上传目录，不登录不上传不发布。
     ChannelsPackage {
@@ -2347,7 +2350,7 @@ fn parse_douyin_article(rest: &[String]) -> Result<Command, AppError> {
 fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
     let (src, tokens) = path_and_flags_with_values(
         rest,
-        "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]",
+        "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号] [--ai]",
         &[
             "--out",
             "--article",
@@ -2373,6 +2376,7 @@ fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
     let mut bg = "#1e4d42".to_owned();
     let mut cards = None;
     let mut allow_terms = None;
+    let mut ai_generated = false;
     // 三个「只许给一次」的 flag 在取值前查重，与原先先 `is_some()` 再
     // `flag_value` 的顺序一致：`--out o --out` 报的是 `(repeated)`，不是缺值。
     Tokens::from_tokens(&tokens)
@@ -2387,6 +2391,7 @@ fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
         .string("--bg", &mut bg)
         .path_once("--cards", &mut cards)
         .text_once("--allow-terms", &mut allow_terms)
+        .flag("--ai", &mut ai_generated)
         .run()?;
     let out = out.ok_or(AppError::MissingValue("xhs-package 需要 --out <dir>"))?;
     let max_images = max_images
@@ -2405,6 +2410,7 @@ fn parse_xhs_package(rest: &[String]) -> Result<Command, AppError> {
         bg,
         cards,
         allow_terms,
+        ai_generated,
     })
 }
 
@@ -4078,15 +4084,15 @@ mod tests {
         ),
         (
             "xhs-package",
-            "Err(MissingValue(\"xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]\"))",
+            "Err(MissingValue(\"xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号] [--ai]\"))",
         ),
         (
             "xhs-package src --out o",
-            "Ok(XhsPackage { src: \"src\", out: \"o\", article: None, titles: None, title_base: None, copy_file: None, tags: None, fit: \"keep\", max_images: 18, bg: \"#1e4d42\", cards: None, allow_terms: None })",
+            "Ok(XhsPackage { src: \"src\", out: \"o\", article: None, titles: None, title_base: None, copy_file: None, tags: None, fit: \"keep\", max_images: 18, bg: \"#1e4d42\", cards: None, allow_terms: None, ai_generated: false })",
         ),
         (
-            "xhs-package src --out o --article a.md --titles t.txt --title-base 夜拍 --copy-file c.txt --tags 夜拍|星空 --fit fill --max-images 9 --bg #000000 --cards s.cards --allow-terms 微信|公众号",
-            "Ok(XhsPackage { src: \"src\", out: \"o\", article: Some(\"a.md\"), titles: Some(\"t.txt\"), title_base: Some(\"夜拍\"), copy_file: Some(\"c.txt\"), tags: Some(\"夜拍|星空\"), fit: \"fill\", max_images: 9, bg: \"#000000\", cards: Some(\"s.cards\"), allow_terms: Some(\"微信|公众号\") })",
+            "xhs-package src --out o --article a.md --titles t.txt --title-base 夜拍 --copy-file c.txt --tags 夜拍|星空 --fit fill --max-images 9 --bg #000000 --cards s.cards --allow-terms 微信|公众号 --ai",
+            "Ok(XhsPackage { src: \"src\", out: \"o\", article: Some(\"a.md\"), titles: Some(\"t.txt\"), title_base: Some(\"夜拍\"), copy_file: Some(\"c.txt\"), tags: Some(\"夜拍|星空\"), fit: \"fill\", max_images: 9, bg: \"#000000\", cards: Some(\"s.cards\"), allow_terms: Some(\"微信|公众号\"), ai_generated: true })",
         ),
         (
             "xhs-package src --out o --out p",
@@ -5971,6 +5977,7 @@ mod tests {
                 bg: "#1e4d42".to_owned(),
                 cards: None,
                 allow_terms: None,
+                ai_generated: false,
             }
         );
         Ok(())
@@ -6001,6 +6008,7 @@ mod tests {
             "demo.cards".to_owned(),
             "--allow-terms".to_owned(),
             "微信|公众号".to_owned(),
+            "--ai".to_owned(),
         ])?;
         let Command::XhsPackage {
             fit,
@@ -6009,6 +6017,7 @@ mod tests {
             titles,
             cards,
             allow_terms,
+            ai_generated,
             ..
         } = opts.command
         else {
@@ -6020,6 +6029,7 @@ mod tests {
         assert_eq!(titles.as_deref(), Some("云隙银河|第二篇"));
         assert_eq!(cards, Some(PathBuf::from("demo.cards")));
         assert_eq!(allow_terms.as_deref(), Some("微信|公众号"));
+        assert!(ai_generated);
         Ok(())
     }
 

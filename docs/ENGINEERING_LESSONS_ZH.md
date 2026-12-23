@@ -16,7 +16,19 @@
 
 ## 高优先级经验
 
-### 2026-12-23 iCloud vault 的 dataless 占位符让 `status` / `health` 阻塞：遍历时不碰 `SF_DATALESS` 并报告 `skipped_dataless`
+### 2026-12-24 小红书 AI 生成内容没有声明链路：合规包无 `ai_generated` 标记，发布侧也不拦自动发布
+
+**现象：** 用户反馈小红书账号已经违规；按平台 2026-03 薯管家治理公告「禁止 AI 生成内容自动发布」复查本地链路：`xhs-package` / `package-all --ai` 对抖音、快手、B 站都写了 `ai_declaration_required` 与 README AI 声明清单，独独小红书包的 `XhsPackageOptions` 没有 `ai_generated` 字段——`package-all --ai` 也传不进去，`compliance.json` / `checks.json` 都没有 AI 标记，`xhs-publish --execute` 对 AI 内容照发不误，预检也不提一个字。
+
+**根因：** `xhs_package` 是从照片归档演化出来的早期包，AI 声明字段只在后来的三平台包里补过，没有回头补到小红书包；发布侧 `plan_package` 只读 `overall_passed` / `publish_action` / 源指纹，不知道 AI 标记；`XhsPackageOptions` 是结构体字面量构造（无 `Default`），加字段后 12 处测试构造点会直接编译报错，这也是漏改未被发现的原因。
+
+**修复：** ① `src/xhs_package.rs`：`XhsPackageOptions.ai_generated`；图文与视频两条构造分支都写 `compliance.json.ai_generated`、每篇 `checks.json.ai_declaration_required`，README 加「内容含 AI 生成成分（`--ai`）… 请人工 App 内发布并勾选平台 AI 声明」与第 4 条人工清单。② `src/xhs.rs`：`XhsReport.ai_generated`（`serde(default)`）；`plan_package` 读 `compliance.json.ai_generated` 并在为真时向 `warnings` push 警告；`run_xhs_publish` 在 `!report.passed` 之后、`!execute` 早退之前，对 `execute && ai_generated` 返回 `XhsPublishError::Preflight`（不开浏览器）；预检仍可跑。③ `src/cli.rs`：`XhsPackage.ai_generated`、`--ai` flag、usage 与 golden 表更新；`src/app_content_commands.rs` / `src/package_all.rs` 透传（`package-all --ai` 终于传到 xhs）。④ `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md`（§2 未验证表 + §5 + §6） / README 同步。
+
+**防复发：** ① 平台治理公告写死「禁止 AI 生成内容自动发布」的，打包端要有标记字段、发布端要在碰浏览器之前硬拒，两者缺一不可——只有 README 提醒等于没有门禁。② 给多平台 `SharedInputs` 加字段时，逐个平台检查是否透传，别只看 `assert_eq!(manifest["inputs"][...])`——manifest 对了不代表子包吃到了。③ 内容是否 AI 生成只能由人用 `--ai` 声明；不加而绕过是掩耳盗铃，不能当合规结论。
+
+**证据：** 新增单测：`xhs_package::tests::ai_generated_flag_is_recorded_in_compliance_checks_and_readme`、`ai_generated_video_package_also_records_declaration`、`xhs::tests::ai_generated_package_warns_in_preflight_and_refuses_execute`、`non_ai_package_has_no_ai_warning`，`package_all` 测试补 xhs `ai_generated` / `ai_declaration_required` 断言；`cli` golden 加 `--ai`。**边界：** 未真机验证小红书 App 内 AI 声明入口与流程；不能回滚已下发的违规；非 AI 内容自动发布是否合规仍属平台治理公告的灰区（§6 已写明）。
+
+### 2026-12-23 iCloud vault 的 dataless 占位符让 `status` / `health` 阻塞：遍历 时不碰 `SF_DATALESS` 并报告 `skipped_dataless`
 
 **现象：** 用户的 Obsidian vault 放在 iCloud Drive，43200 个文件里约 36318 个是 dataless 占位符（本地只有元数据，内容还在云端），`moonpub status` 跑满 60 秒超时；`check` 还会把占位 `.media_id` 当成已推送或触发按需下载，`health` 递归扫 vault 同样卡住。
 
