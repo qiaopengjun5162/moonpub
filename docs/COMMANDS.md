@@ -1109,12 +1109,18 @@ moonpub loop <status|review|advice> [subcommand options]
 
 archive subcommands:
 
-- `moonpub archive plan [--scope <path|glob|category>]...` — read-only preview
-  of entries, frontmatter gaps, broken links and target directories; `--json`
-  emits `archive-plan/v1`.
-- `moonpub archive apply --plan <file> --yes` — apply a saved plan; without
-  `--yes` or with a tampered plan it refuses and writes nothing; `--json` emits
-  `archive-result/v1`.
+- `moonpub archive plan [--scope <path|glob|category>]...` — read-only scan
+  of entries, frontmatter gaps, broken links and target directories; writes a
+  sealed plan (`seal = sha256` of canonical JSON) to
+  `<articles>/.moonpub/archive-plan-<unix>.json` and never touches the vault;
+  `--json` emits `archive-plan/v1`.
+- `moonpub archive apply --plan <file> --yes` — re-verifies the saved plan's
+  seal, writes marker-delimited archive copies with `lifecycle: 存档` and
+  `archived_from`, and records idempotency keys in
+  `<vault>/_archive_manifest.json`; without `--yes`, with a tampered or
+  unreadable plan, or when the manifest is corrupt it refuses and writes
+  nothing; existing targets are counted as `conflicts` and never overwritten;
+  `--json` emits `archive-result/v1`.
 - `moonpub archive verify [--scope ...]` — read-only check for missing required
   fields, broken links and duplicate archive entries; `--json` emits
   `archive-verify/v1`.
@@ -1143,20 +1149,23 @@ loop subcommands:
 archive / retention / loop behavior notes:
 
 - **Dry-run by default.** `archive apply` and `retention apply` refuse without
-  `--yes` and write nothing; `loop review --write` is the only other write path.
-  Repeated switches, stray positionals, unknown switches and an invalid
-  `--window` all fail before anything is read or written.
-- **Local facts only.** The vault root comes from `MOONPUB_KNOWLEDGE_VAULT` and
-  `MOONPUB_KNOWLEDGE_MAP` overrides single mappings; nothing calls a platform
-  API or browser. Dataless cloud placeholders are skipped and counted, never
-  read or deleted.
+  `--yes` and write nothing; `archive plan` only writes its sealed plan file
+  under `<articles>/.moonpub/` (never the vault); `loop review --write` is the
+  only other write path. Repeated switches, stray positionals, unknown
+  switches and an invalid `--window` all fail before anything is read or written.
+- **Local facts only.** The vault root comes from `MOONPUB_KNOWLEDGE_VAULT`
+  (defaults to the articles root) and `MOONPUB_KNOWLEDGE_MAP`
+  (`key=dir;key=dir`, category ids) overrides single mappings — unknown keys
+  fail closed; nothing calls a platform API or browser. Dataless cloud
+  placeholders are skipped and counted, never read or deleted.
 - **A keep needs a reason.** Every retention keep carries a closed-set reason
   (`referenced`, `evidence`, `published`, `only-copy`); unreadable or unknown
   items land in `manual` and are never deleted automatically.
-- **M0 skeleton.** Today the read-only subcommands return a valid empty report
-  (`entries: []` / all-zero `totals` / `stages: []`), and the apply paths with
-  `--yes` return `action: "not_implemented"` — the archive and retention
-  engines land in M1/M2.
+- **M1 archive engine / M0 retention and loop.** `archive plan|apply|verify`
+  are implemented end to end (frontmatter contract, sealed plan, marker/
+  manifest idempotent writes); `retention scan` and `loop status|review|advice`
+  still return valid empty reports, and `retention apply --yes` /
+  `loop review --write` report `action: "not_implemented"` until M2/M3 land.
 
 ## Import & research
 
@@ -1530,8 +1539,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`
 - `moonpub feedback brief <article.md> ... --json` → `schema: "feedback-brief/v1"`, `path`, `slug`, `title`, `article`, `platform`, `ledger[]`, `history[]`, `benchmarks[]`, `recommended_platform`, `checklist[]` (`key`, `status`, `message`), `suggestions[]`, optional `ledger_warning`
-- `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`, `version: "1"`, `action: "planned"`, `entries[]`, `broken_links[]`, `skipped_dataless`, `next_command`, `requires_confirmation: true`, `redacted: true`
-- `moonpub archive apply --plan <file> --yes --json` → `schema: "archive-result/v1"`, `version`, `action`, `confirmed`, `skipped_already_archived`, `skipped_dataless`, `conflicts`, `broken_links[]`, `next_command`, `requires_confirmation`, `redacted`
+- `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`, `version: "1"`, `action: "planned"`, `entries[]` (`path`, `target`, `action` (`archive` / `source_missing`), `missing_fields[]`, `idempotency_key`, `entry`), `broken_links[]`, `skipped_dataless`, `plan_path`, `seal`, `next_command`, `requires_confirmation: true`, `redacted: true`
+- `moonpub archive apply --plan <file> --yes --json` → `schema: "archive-result/v1"`, `version`, `action: "applied"`, `confirmed`, `skipped_already_archived`, `skipped_dataless`, `conflicts`, `broken_links[]`, `next_command`, `requires_confirmation`, `redacted`
 - `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`, `version`, `action: "reported"`, `checked`, `missing_fields[]`, `broken_links[]`, `duplicates[]`, `next_command`, `redacted`
 - `moonpub retention scan ... --json` → `schema: "retention-report/v1"`, `version`, `action: "planned"`, `totals` (`git`, `obsidian`, `discard`, `manual`), `reclaimable_bytes`, `skipped_dataless`, `items[]` (`path`, `kind`, `tier`, `reason`, `basis`, `size`, `referenced_by[]`), `next_command`, `requires_confirmation: true`, `redacted: true`
 - `moonpub retention apply --report <file> --yes --json` → `schema: "retention-result/v1"`, `version`, `action`, `deleted`, `reclaimed_bytes`, `skipped_dataless`, `next_command`, `redacted`
