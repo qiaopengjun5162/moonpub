@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.77](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.76...v0.4.77) (2026-12-23)
+
+
+### Bug Fixes
+
+* **compliance:** 五平台合规包禁词扫描补裸域名，拦下无协议头的站外导流 ([#599](https://github.com/qiaopengjun5162/moonpub/issues/599)) ([b2d55c6](https://github.com/qiaopengjun5162/moonpub/commit/b2d55c6d569959a365d427f5266cb7f20e4eb34a))
+
 ## [0.4.76](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.75...v0.4.76) (2026-12-23)
 
 
