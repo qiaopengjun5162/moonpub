@@ -4015,6 +4015,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **证据：** 2026-12-21 在 worktree `target/wt-factseal-adopt`（基点 `origin/main` `18ede96`，Cargo 0.4.64）实测：`./scripts/check-gates.sh` → `OK：12 道门禁与 check 链一致、均有覆盖方式、gates.lock 指纹一致`；`--selftest` → **25 场景全通过**；`cargo test --bin check-gates` → **28 passed**；`cargo nextest run --all-features` → **2971 passed / 2 skipped**；`cargo nextest run --all-features --test gates_selftest_contract` → **13 passed**；`cargo clippy --all-targets --all-features --tests --benches -- -D warnings` 干净；`cargo fmt --all -- --check` 干净；`./scripts/check-invariants.sh` → 86 条（auto 85 / manual 1，上限 2），`--selftest` 11 场景；`./scripts/check-clean.sh` → 2896 个生产函数、在册债 29 笔；`taplo fmt --option reorder_keys=true --check invariants.toml` 通过。factseal 侧实测（clone HEAD `9481bec`，MIT）：`factseal-xtask proof-check` 28 承诺/59 证据/20 Kani harness/18 Lean 定理全有据可查、`--selftest` 7 变异体全拦；`gates ci --list` 22 道门禁；`release-assess --offline --scope production` 在 HEAD 上 rc=1（见防复发⑤）。**诚实边界：** 本轮未提交、未开 PR；真实账号/外部服务零接触；`gates.lock` 只有本仓一份，不涉及其他平台。
 
+## 2026-12-23 真实仓库的旧台账让 `retention scan` 整体 fail-closed（rc=65）：判定失败应降级为「待人工判定」而不是整单停摆
+
+**现象：** M4 收口在真实仓库跑 `moonpub --json --articles . retention scan --root writing/operations`，返回 rc=65（`build_failed`），错误指向本地 `.moonpub/publish-ledger.json` 是旧格式（无审计链、已读入 38 条）——`retention` 在自家仓库完全不可用，连「哪些派生件可清理」的只读盘点都拿不到。这个 fail-closed 是 M2 为「不删已发布文章」刻意加的，但把「台账不可信」和「不能做判定」混成了同一个结果。
+
+**根因：** 引用保护的输入（publish-ledger + feedback）不可信时，`runtime_evidence_slugs` 直接 `Err`，整张扫描报告都不生成；规格 §4.2.2 要的却是「判定失败时把条目标记为待人工判定，而不是默认归入丢弃或默认通过」。而且旧格式台账并非读不出——`Ledger::load` 已经带 warning 读入了 38 条，只是没有审计链：把它当作零引用会误删已发布文章，把它当作整单失败又让工具在存量仓库里永远打不开，两个极端都错。
+
+**修复：** 方案 A——① `classify::downgrade_untrusted_ledger` 只把 `Discard` 候选改判 `Manual`（`reason=None`、`basis=manual.ledger-untrusted`），Obsidian/Git 保护档不动；② `runtime_evidence_slugs` 改为返回 `(slugs, warning)`，已读入的 38 条仍用于引用保护（旧台账里 `published` 的 `post-1` 仍判 `obsidian/published`）；③ 报告 JSON、`--json` 载荷与文本输出带可选 `ledger_warning`（`skip_serializing_if = "Option::is_none"` 保持旧契约）；④ `retention_apply` 在重算引用发现台账不可信且报告含**任何** `Discard` 项时整单 `BuildFailed`（`publish ledger cannot be trusted for deletion: ...`），报告无丢弃项则零删除成功——即使 scan 来自台账可信时期、apply 时台账退化也不删。
+
+**防复发：** ①「判定失败」与「不能给结论」分开建模：不可信输入要产出可读的降级结论 + 显式 warning，不是把整条只读链路打死；② 降级只降最危险的那一档（`Discard`→`Manual`），不要顺手把已读入条目当零引用——「读取带 warning」不等于「没有数据」；③ 写操作端必须再独立校验一次不可信信号，不能只信扫描时快照（用 `apply_refuses_discard_report_when_ledger_becomes_untrusted` 钉住「报告里已有 Discard 但 apply 时台账退化」的时序差）；④ 新增可选 JSON 字段一律 `skip_serializing_if = "Option::is_none"`，避免污染旧契约测试；⑤ 插桩覆盖率运行出现与本切片无关的并发偶发失败时，先单独跑该测试确认再重跑整轮，不要把它当成本轮引入的回归，也不要改测试绕过。
+
+**证据：** 2026-12-23 实测：真实仓库 `moonpub --json --articles . retention scan --root writing/operations` → **rc=0**、`totals={git:0,obsidian:50,discard:0,manual:0}`、`total_items=50`、`ledger_warning`「发布台账 ... 是旧格式（无审计链）：已读入 38 条，下一次写入会补建审计链」；`cargo nextest run --all-features` → **3267 passed / 2 skipped**（旧 3263 + classify 1、retention 2、contract 1）；`cargo nextest run --all-features --test wechat_whitelist_contract` 单独 13/13 通过；`check-clean` 3552 / 28、`check-invariants` 89、`check-gates` 14、`lint-docs --changed` 0 issues、obsidian-plugin 24 tests + build OK；`evidence.json` 重录于 `4a2f61d`（3267 passed、行覆盖 81.69%、`source_hash=f36fd2ff…`、`recorded_at=2026-12-23T09:43:08Z`）。**诚实边界：** 真实 `writing/operations` 范围本轮没有 Discard 项，降级与 apply 拒绝由临时夹具测试证明；未加台账迁移命令。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。

@@ -1132,12 +1132,18 @@ retention subcommands:
   protects anything referenced by markdown links, the publish ledger or
   feedback records, hints at credential files without ever deleting them,
   counts skipped dataless placeholders and writes a sealed report to
-  `<articles>/.moonpub/retention-report-*.json`; `--json` emits
-  `retention-report/v1`.
+  `<articles>/.moonpub/retention-report-*.json`; when the publish ledger is
+  untrusted (legacy format without an audit chain, broken chain, unreadable),
+  scan fails closed instead of erroring out: entries already read still protect
+  references, the report carries `ledger_warning`, and every discard candidate
+  is downgraded to `manual` with `basis: manual.ledger-untrusted`; `--json`
+  emits `retention-report/v1`.
 - `moonpub retention apply --report <file> --yes` — re-verifies the report
   seal, re-checks references and deletes only due discard-tier items whose
-  basis still points at a discard policy rule; without `--yes` it refuses and
-  deletes nothing; `--json` emits `retention-result/v1`.
+  basis still points at a discard policy rule; refuses the whole report when
+  the publish ledger became untrusted and the report contains any discard
+  item; without `--yes` it refuses and deletes nothing; `--json` emits
+  `retention-result/v1`.
 
 loop subcommands:
 
@@ -1558,7 +1564,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`, `version: "1"`, `action: "planned"`, `entries[]` (`path`, `target`, `action` (`archive` / `source_missing`), `missing_fields[]`, `idempotency_key`, `entry`), `broken_links[]`, `skipped_dataless`, `plan_path`, `seal`, `next_command`, `requires_confirmation: true`, `redacted: true`
 - `moonpub archive apply --plan <file> --yes --json` → `schema: "archive-result/v1"`, `version`, `action: "applied"`, `confirmed`, `skipped_already_archived`, `skipped_dataless`, `conflicts`, `broken_links[]`, `next_command`, `requires_confirmation: false`, `redacted`; without `--yes` it exits 2 with `action: "refused_needs_confirmation"`, `requires_confirmation: true`, all counts 0 and a `next_command` carrying `--yes`
 - `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`, `version`, `action: "reported"`, `checked`, `missing_fields[]`, `broken_links[]`, `duplicates[]`, `next_command`, `requires_confirmation: false`, `redacted`
-- `moonpub retention scan ... --json` → `schema: "retention-report/v1"`, `version`, `action: "planned"`, `root`, `totals` (`git`, `obsidian`, `discard`, `manual`), `reclaimable_bytes`, `skipped_dataless`, `total_items`, `truncated_items`, `credential_hints[]`, `items[]` (`path`, `kind`, `tier`, `reason`, `basis`, `size`, `referenced_by[]`), `report_path`, `seal`, `next_command`, `requires_confirmation: true`, `redacted: true`
+- `moonpub retention scan ... --json` → `schema: "retention-report/v1"`, `version`, `action: "planned"`, `root`, `totals` (`git`, `obsidian`, `discard`, `manual`), `reclaimable_bytes`, `skipped_dataless`, `total_items`, `truncated_items`, `credential_hints[]`, `items[]` (`path`, `kind`, `tier`, `reason`, `basis`, `size`, `referenced_by[]`), optional `ledger_warning`, `report_path`, `seal`, `next_command`, `requires_confirmation: true`, `redacted: true`
 - `moonpub retention apply --report <file> --yes --json` → `schema: "retention-result/v1"`, `version`, `action: "applied"`, `deleted`, `reclaimed_bytes`, `skipped_dataless`, `skipped_not_due`, `skipped_missing`, `skipped_not_regular`, `next_command`, `requires_confirmation: false`, `redacted`; without `--yes` it exits 2 with `action: "refused_needs_confirmation"`, `requires_confirmation: true`, all counts 0 and a `next_command` carrying `--yes`
 - `moonpub loop status --json` → `schema: "loop/v1"`, `version`, `action: "reported"`, `stages[]`, `breaks[]`, `total_breaks`, `truncated`, optional `ledger_warning`, `next_command`, `requires_confirmation: false`, `redacted`
 - `moonpub loop review ... --json` → `schema: "loop-review/v1"`, `version`, `action` (`planned` dry-run / `written`), `window` (`7d` / `30d`), `write`, `path`, `records[]` (each with `observed_at`, optional `missing[]`), `next_command`, `requires_confirmation`, `redacted`

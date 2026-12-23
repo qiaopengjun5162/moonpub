@@ -887,11 +887,14 @@ retention 子命令：
 - `moonpub retention scan [--root <目录>]` —— 只读：按一张有序策略表把文件分到
 git / obsidian / discard / manual，统计体积，被 markdown 链接、发布台账或
 feedback 记录引用的产物受保护，凭据文件只提示不删，被跳过的 dataless 占位文件
-计数，并把封签报告写到 `<articles>/.moonpub/retention-report-*.json`；`--json`
-输出 `retention-report/v1`。
+计数，并把封签报告写到 `<articles>/.moonpub/retention-report-*.json`；发布台账
+不可信（旧格式无审计链 / 链校验失败 / 不可读）时按 fail-closed 降级而不是整轮
+报错：已读入的条目仍用于引用保护，报告带 `ledger_warning`，所有丢弃候选改判
+`manual` 且 `basis: manual.ledger-untrusted`；`--json` 输出 `retention-report/v1`。
 - `moonpub retention apply --report <文件> --yes` —— 重新验签、二次复核引用后，
-只删 basis 仍指向丢弃策略规则且已过期的丢弃档条目；缺 `--yes` 拒绝且不删任何
-东西；`--json` 输出 `retention-result/v1`。
+只删 basis 仍指向丢弃策略规则且已过期的丢弃档条目；台账已变成不可信且报告里
+含任何丢弃项时整单拒绝；缺 `--yes` 拒绝且不删任何东西；`--json` 输出
+`retention-result/v1`。
 
 loop 子命令：
 
@@ -1231,7 +1234,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`、`version: "1"`、`action: "planned"`、`entries[]`（`path`、`target`、`action`（`archive` / `source_missing`）、`missing_fields[]`、`idempotency_key`、`entry`）、`broken_links[]`、`skipped_dataless`、`plan_path`、`seal`、`next_command`、`requires_confirmation: true`、`redacted: true`
 - `moonpub archive apply --plan <文件> --yes --json` → `schema: "archive-result/v1"`、`version`、`action: "applied"`、`confirmed`、`skipped_already_archived`、`skipped_dataless`、`conflicts`、`broken_links[]`、`next_command`、`requires_confirmation: false`、`redacted`；缺 `--yes` 时退出码 2，输出 `action: "refused_needs_confirmation"`、`requires_confirmation: true`、计数全 0，且 `next_command` 带 `--yes`
 - `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`、`version`、`action: "reported"`、`checked`、`missing_fields[]`、`broken_links[]`、`duplicates[]`、`next_command`、`requires_confirmation: false`、`redacted`
-- `moonpub retention scan ... --json` → `schema: "retention-report/v1"`、`version`、`action: "planned"`、`root`、`totals`（`git`、`obsidian`、`discard`、`manual`）、`reclaimable_bytes`、`skipped_dataless`、`total_items`、`truncated_items`、`credential_hints[]`、`items[]`（`path`、`kind`、`tier`、`reason`、`basis`、`size`、`referenced_by[]`）、`report_path`、`seal`、`next_command`、`requires_confirmation: true`、`redacted: true`
+- `moonpub retention scan ... --json` → `schema: "retention-report/v1"`、`version`、`action: "planned"`、`root`、`totals`（`git`、`obsidian`、`discard`、`manual`）、`reclaimable_bytes`、`skipped_dataless`、`total_items`、`truncated_items`、`credential_hints[]`、`items[]`（`path`、`kind`、`tier`、`reason`、`basis`、`size`、`referenced_by[]`）、可选 `ledger_warning`、`report_path`、`seal`、`next_command`、`requires_confirmation: true`、`redacted: true`
 - `moonpub retention apply --report <文件> --yes --json` → `schema: "retention-result/v1"`、`version`、`action: "applied"`、`deleted`、`reclaimed_bytes`、`skipped_dataless`、`skipped_not_due`、`skipped_missing`、`skipped_not_regular`、`next_command`、`requires_confirmation: false`、`redacted`；缺 `--yes` 时退出码 2，输出 `action: "refused_needs_confirmation"`、`requires_confirmation: true`、计数全 0，且 `next_command` 带 `--yes`
 - `moonpub loop status --json` → `schema: "loop/v1"`、`version`、`action: "reported"`、`stages[]`、`breaks[]`、`total_breaks`、`truncated`、可选 `ledger_warning`、`next_command`、`requires_confirmation: false`、`redacted`
 - `moonpub loop review ... --json` → `schema: "loop-review/v1"`、`version`、`action`（预演 `planned` / 写盘 `written`）、`window`（`7d` / `30d`）、`write`、`path`、`records[]`（每条带 `observed_at` 与可选 `missing[]`）、`next_command`、`requires_confirmation`、`redacted`
