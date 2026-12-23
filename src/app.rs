@@ -1270,6 +1270,7 @@ mod tests {
             }],
             warnings: vec!["源指纹无法复核：包里没有 fingerprint".to_owned()],
             ai_generated: false,
+            copy_risk_high: Vec::new(),
             risk_notice: "真发前请确认账号风险".to_owned(),
             passed: true,
         };

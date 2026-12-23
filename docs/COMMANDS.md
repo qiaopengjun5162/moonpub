@@ -197,6 +197,7 @@ moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--t
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
                                       Re-published content, the same source repackaged, or >2 notes/24h is refused by the local ledger
+                                      --execute refuses before opening the browser on ai_generated=true or any copy_risk high-risk hit
 
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       Read-only diagnosis of your own account's notes: views / likes /
@@ -450,6 +451,11 @@ Behavior notes:
   shows a warning, and `--execute` hard-refuses before the browser opens (the platform's
   2026-03 governance notice forbids auto-publishing AI-generated content) — such content can
   only be published manually in the Xiaohongshu app with its AI declaration ticked.
+- Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
+  "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
+  and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
+  hits ("best season" style context words) only warn. Packaging and `preflight` still never flip
+  `passed` on copy_risk; fix the copy and repack.
 
 - Whether a card fits is decided by the browser: the layout model only picks the font size and
   words the warning, while the gate is the spill in pixels that the same headless Chrome launch
