@@ -1,9 +1,10 @@
 //! `repo-hygiene`：把 git 工作区未提交项分类成可复核的报告（默认只读）。
 //!
 //! 默认不写任何文件；只有显式 `--apply` 才把缺失的 ignore 规则幂等追加到
-//! 仓库根 `.gitignore` 与 `writing/articles/.gitignore` 的 marker 块。
-//! `--vault` 提供 vault 后可按 `--check` 追加插件版本/署名、体检快照、重复 slug 与
-//! 分支收尾检查（全部只读，不读 dataless 内容、不写 vault）。
+//! 仓库根 `.gitignore` 与 `writing/articles/.gitignore` 的 marker 块；只有显式
+//! `--apply-snapshot` 才重写 vault 的 `30-INDEX/文章管线体检.md`（`--rebuild-snapshot`
+//! 只预演）。`--vault` 提供 vault 后可按 `--check` 追加插件版本/署名、体检快照、重复 slug 与
+//! 分支收尾检查（全部只读，不读 dataless 内容、不写 vault；快照重算需显式开关）。
 //! 不执行 `git add` / `git commit` / `git push` / `git switch`；不新增 `moonpub`
 //! 子命令，因此不动 `src/cli.rs` / `src/help.rs::COMMANDS` / MCP 契约。
 //! 退出码：0 = 报告已输出/变更已完成；1 = `--strict` 命中需人工确认项；2 = 输入/环境/写入错误。
@@ -14,7 +15,7 @@ use std::process::Command;
 
 use moonpub::hygiene::{
     self, BranchCheck, CommitGroup, DuplicateSlug, HygieneReport, IgnoreApplyOutcome, IgnorePlan,
-    IgnoreSuggestion, Item, PluginCheck, SnapshotCheck,
+    IgnoreSuggestion, Item, PluginCheck, SnapshotCheck, SnapshotRebuild,
 };
 
 const HELP: &str = "\
@@ -27,9 +28,12 @@ repo-hygiene —— 只读分类 git 工作区未提交项
   --json                输出 hygiene/v1 JSON（带 plugin/snapshot/duplicates/branch_switch 子对象）
   --strict              存在 review 项、快照过期、插件不一致或分支阻塞时退出 1
   --apply               把缺失的 ignore 规则幂等追加到 .gitignore / writing/articles/.gitignore
+  --rebuild-snapshot    只读预演：计算 vault 的 30-INDEX/文章管线体检.md 新内容（带时间戳/数据来源/阶段计数），需 --vault
+  --apply-snapshot      显式写入：重算并重写 vault 的 30-INDEX/文章管线体检.md，需 --vault
   --help, -h            显示本帮助
 
-不带 --apply 时不写任何文件；--apply 只接受 git 仓库根，且只写上述两个 .gitignore。
+不带 --apply / --apply-snapshot 时不写任何文件；--apply 只接受 git 仓库根，且只写上述两个 .gitignore；
+--apply-snapshot 只写 vault 的 30-INDEX/文章管线体检.md，拒符号链接与 dataless 占位符，内容未变不写盘。
 省略 --vault 时跳过 plugin/health/duplicate 检查；分支收尾检查只给检测与选项，不执行 switch/stash。
 退出码：0 = 报告已输出/变更已完成；1 = --strict 命中需人工确认项；2 = 输入/环境/写入错误。";
 
@@ -65,6 +69,8 @@ struct Args {
     json: bool,
     strict: bool,
     apply: bool,
+    rebuild_snapshot: bool,
+    apply_snapshot: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -76,6 +82,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         json: false,
         strict: false,
         apply: false,
+        rebuild_snapshot: false,
+        apply_snapshot: false,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -107,6 +115,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--json" => parsed.json = true,
             "--strict" => parsed.strict = true,
             "--apply" => parsed.apply = true,
+            "--rebuild-snapshot" => parsed.rebuild_snapshot = true,
+            "--apply-snapshot" => parsed.apply_snapshot = true,
             other => return Err(format!("未知参数：{other}")),
         }
     }
@@ -444,6 +454,71 @@ fn run_apply(repo: &Path, json: bool) -> i32 {
     0
 }
 
+fn print_snapshot_rebuild(rebuild: &SnapshotRebuild) {
+    let mode = if rebuild.written {
+        "written"
+    } else if rebuild.changed {
+        "preview (not written)"
+    } else {
+        "unchanged"
+    };
+    println!("snapshot rebuild: {}  [{mode}]", rebuild.path);
+    println!("  generated_at: {}", rebuild.generated_at);
+    println!("  data_source: {}", rebuild.data_source);
+    println!(
+        "  stages: drafts={} ready={} published={} skipped_dataless={}",
+        rebuild.stages.drafts,
+        rebuild.stages.ready,
+        rebuild.stages.published,
+        rebuild.stages.skipped_dataless
+    );
+    println!("  duplicates: {}", rebuild.duplicates.len());
+    if rebuild.written {
+        println!(
+            "snapshot summary: {} written ({} bytes)",
+            rebuild.path,
+            rebuild.content.len()
+        );
+    } else if rebuild.changed {
+        println!("--- preview ---");
+        print!("{}", rebuild.content);
+    } else {
+        println!("snapshot summary: unchanged");
+    }
+}
+
+fn run_snapshot_rebuild(vault: &Path, apply: bool, json: bool) -> i32 {
+    let generated_at = hygiene::now_utc_stamp();
+    let result = if apply {
+        hygiene::apply_snapshot_rebuild(vault, &generated_at)
+    } else {
+        hygiene::snapshot_rebuild_preview(vault, &generated_at)
+    };
+    let rebuild = match result {
+        Ok(rebuild) => rebuild,
+        Err(error) => {
+            eprintln!("repo-hygiene：{error}");
+            return 2;
+        }
+    };
+    if json {
+        let payload = serde_json::json!({
+            "schema": hygiene::SCHEMA,
+            "snapshot_rebuild": rebuild,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("repo-hygiene：序列化结果失败：{error}");
+                return 2;
+            }
+        }
+    } else {
+        print_snapshot_rebuild(&rebuild);
+    }
+    0
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -457,6 +532,21 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if parsed.rebuild_snapshot && parsed.apply {
+        eprintln!("--apply 只用于 ignore 规则；重算体检快照请用 --apply-snapshot\n\n{HELP}");
+        std::process::exit(2);
+    }
+    if parsed.rebuild_snapshot || parsed.apply_snapshot {
+        let Some(vault) = parsed.vault.as_deref() else {
+            eprintln!("repo-hygiene：--rebuild-snapshot / --apply-snapshot 需要 --vault <dir>");
+            std::process::exit(2);
+        };
+        std::process::exit(run_snapshot_rebuild(
+            vault,
+            parsed.apply_snapshot,
+            parsed.json,
+        ));
+    }
     let repo = match resolve_repo(parsed.repo.as_deref()) {
         Ok(repo) => repo,
         Err(error) => {

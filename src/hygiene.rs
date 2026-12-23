@@ -3,8 +3,9 @@
 //! 体检快照过期、重复 slug 与分支切换阻塞文件。
 //!
 //! 只读边界：除显式 `--apply` 的 `ignore_apply_plan` / `apply_ignore_plan`（只写仓库根
-//! `.gitignore` 与 `writing/articles/.gitignore`）外，本模块所有函数都不写盘、
-//! 不执行 `git add` / `git commit` / `git switch` / 写 vault。
+//! `.gitignore` 与 `writing/articles/.gitignore`）与显式 `--apply-snapshot` 的
+//! `apply_snapshot_rebuild`（只重写 vault 的 `30-INDEX/文章管线体检.md`）外，本模块
+//! 所有函数都不写盘、不执行 `git add` / `git commit` / `git switch`。
 //!
 //! 规则表采用「首个命中生效」的有序判定：先看是否已跟踪，再按备份、运行态、
 //! `writing/articles/`、新源码/文档的次序归类，最后兜底 `Other/Review`。
@@ -1022,6 +1023,235 @@ fn markdown_slugs(dir: &Path) -> BTreeSet<String> {
         }
     }
     slugs
+}
+
+/// 体检快照重算时写进「数据来源」行的固定口径说明。
+pub const SNAPSHOT_DATA_SOURCE: &str = "moonpub repo-hygiene 体检快照重算（只统计 Articles/{drafts,ready,published}/*.md 目录项，不读正文）";
+
+/// 各阶段文章数（只统计目录项；`skipped_dataless` 为未下载到本机的占位符数）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageCounts {
+    pub drafts: usize,
+    pub ready: usize,
+    pub published: usize,
+    pub skipped_dataless: usize,
+}
+
+impl StageCounts {
+    pub fn total(&self) -> usize {
+        self.drafts + self.ready + self.published
+    }
+}
+
+/// 体检快照重算结果；默认只预演（`written=false`），显式写入开关才落盘。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotRebuild {
+    pub path: &'static str,
+    pub generated_at: String,
+    pub data_source: &'static str,
+    pub stages: StageCounts,
+    pub duplicates: Vec<DuplicateSlug>,
+    pub changed: bool,
+    pub written: bool,
+    pub content: String,
+}
+
+/// 当前 UTC 时间戳（`YYYY-MM-DD HH:MM UTC`）；纯库测试注入固定时间。
+pub fn now_utc_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    format_utc_stamp(secs)
+}
+
+fn format_utc_stamp(secs: i64) -> String {
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
+    let within_day = secs.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        within_day / 3_600,
+        (within_day % 3_600) / 60
+    )
+}
+
+fn stage_counts(vault: &Path) -> StageCounts {
+    let (drafts, skipped_drafts) = count_stage_markdown(&vault.join("Articles/drafts"));
+    let (ready, skipped_ready) = count_stage_markdown(&vault.join("Articles/ready"));
+    let (published, skipped_published) = count_stage_markdown(&vault.join("Articles/published"));
+    StageCounts {
+        drafts,
+        ready,
+        published,
+        skipped_dataless: skipped_drafts + skipped_ready + skipped_published,
+    }
+}
+
+fn count_stage_markdown(dir: &Path) -> (usize, usize) {
+    if crate::system::is_dataless_placeholder(dir) {
+        return (0, 1);
+    }
+    let (paths, skipped) = crate::system::read_dir_skipping(dir, |path| {
+        crate::system::is_dataless_placeholder(path)
+            && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+    });
+    let count = paths
+        .iter()
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("md"))
+        .count();
+    (count, skipped)
+}
+
+fn render_snapshot_markdown(
+    generated_at: &str,
+    stages: &StageCounts,
+    duplicates: &[DuplicateSlug],
+) -> String {
+    let mut out = String::new();
+    out.push_str("# MoonPub 文章管线体检\n\n");
+    out.push_str(&format!(
+        "> 生成时间：{generated_at} · 数据来源：{SNAPSHOT_DATA_SOURCE}。\n\n"
+    ));
+    out.push_str("## 结论\n\n");
+    out.push_str(&format!("- 文章总数：{}\n", stages.total()));
+    out.push_str(&format!(
+        "- 体检结果：BLOCKER {} / WARN 0 / INFO 0\n\n",
+        duplicates.len()
+    ));
+    out.push_str("## 阻塞项\n\n");
+    if duplicates.is_empty() {
+        out.push_str("- 无跨阶段重名 slug。\n\n");
+    } else {
+        for duplicate in duplicates {
+            out.push_str(&format!(
+                "- `{}` 同时存在于 草稿、待发布：先人工确认权威版本，再按审计报告的候选清单清理。\n",
+                duplicate.slug
+            ));
+        }
+        out.push('\n');
+    }
+    out.push_str("## 阶段摘要\n\n| 阶段 | 文章 |\n|---|---:|\n");
+    out.push_str(&format!("| 草稿 | {} |\n", stages.drafts));
+    out.push_str(&format!("| 待发布 | {} |\n", stages.ready));
+    out.push_str(&format!("| 已发布 | {} |\n\n", stages.published));
+    if stages.skipped_dataless > 0 {
+        out.push_str(&format!(
+            "> 有 {} 个 iCloud dataless 占位符未计入（不读取内容），请先在 Finder 下载后重算。\n\n",
+            stages.skipped_dataless
+        ));
+    }
+    out.push_str("## 说明\n\n");
+    out.push_str("- 口径：统计 `Articles/drafts`、`Articles/ready`、`Articles/published` 下的 `*.md` 目录项，不读正文。\n");
+    out.push_str("- 重名检查：`Articles/drafts` 与 `Articles/ready` 的 `.md` slug 交集。\n");
+    out.push_str(
+        "- 完整审计（bundle 完整性、孤儿文件、已推送状态）仍以 vault 的 `just doctor` 为准。\n",
+    );
+    out
+}
+
+/// 只读预演：计算体检快照的新内容与阶段计数，不写盘。
+pub fn snapshot_rebuild_preview(
+    vault: &Path,
+    generated_at: &str,
+) -> Result<SnapshotRebuild, String> {
+    snapshot_rebuild_with(
+        vault,
+        generated_at,
+        false,
+        &crate::system::is_dataless_placeholder,
+    )
+}
+
+/// 显式写入：重算并重写 `30-INDEX/文章管线体检.md`；内容未变时不写盘（字节不变）。
+pub fn apply_snapshot_rebuild(vault: &Path, generated_at: &str) -> Result<SnapshotRebuild, String> {
+    snapshot_rebuild_with(
+        vault,
+        generated_at,
+        true,
+        &crate::system::is_dataless_placeholder,
+    )
+}
+
+fn snapshot_rebuild_with(
+    vault: &Path,
+    generated_at: &str,
+    apply: bool,
+    is_dataless: &dyn Fn(&Path) -> bool,
+) -> Result<SnapshotRebuild, String> {
+    let root = std::fs::canonicalize(vault)
+        .map_err(|error| format!("无法解析 vault 目录 {}: {error}", vault.display()))?;
+    if !root.is_dir() {
+        return Err(format!("vault 不是目录：{}", root.display()));
+    }
+    let existing = read_snapshot_bytes(&root, is_dataless)?;
+    let stages = stage_counts(&root);
+    let duplicates = duplicate_slugs(&root);
+    let content = render_snapshot_markdown(generated_at, &stages, &duplicates);
+    let changed = existing.as_deref() != Some(content.as_bytes());
+    let mut written = false;
+    if apply && changed {
+        let target = safe_snapshot_target(&root)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("创建目录 {} 失败：{error}", parent.display()))?;
+        }
+        std::fs::write(&target, content.as_bytes())
+            .map_err(|error| format!("写入 {SNAPSHOT_REL} 失败：{error}"))?;
+        written = true;
+    }
+    Ok(SnapshotRebuild {
+        path: SNAPSHOT_REL,
+        generated_at: generated_at.to_owned(),
+        data_source: SNAPSHOT_DATA_SOURCE,
+        stages,
+        duplicates,
+        changed,
+        written,
+        content,
+    })
+}
+
+fn read_snapshot_bytes(
+    root: &Path,
+    is_dataless: &dyn Fn(&Path) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let path = root.join(SNAPSHOT_REL);
+    if is_dataless(&path) {
+        return Err(format!(
+            "{SNAPSHOT_REL} 是 iCloud dataless 占位符，未读取也未写入；请先在 Finder 下载后再重算"
+        ));
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("读取 {SNAPSHOT_REL} 失败：{error}")),
+    }
+}
+
+fn safe_snapshot_target(root: &Path) -> Result<PathBuf, String> {
+    let index_dir = root.join("30-INDEX");
+    let target = index_dir.join("文章管线体检.md");
+    if let Ok(meta) = std::fs::symlink_metadata(&index_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("30-INDEX 是符号链接，拒绝写入".to_owned());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&target)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!("{SNAPSHOT_REL} 是符号链接，拒绝写入"));
+    }
+    if index_dir.exists() {
+        let resolved = std::fs::canonicalize(&index_dir)
+            .map_err(|error| format!("无法解析 30-INDEX 目录：{error}"))?;
+        if !resolved.starts_with(root) {
+            return Err(format!(
+                "30-INDEX 目录越出 vault 根：{}",
+                resolved.display()
+            ));
+        }
+    }
+    Ok(target)
 }
 
 /// 分支切换阻塞检查结果；只给检测与选项，不执行 switch/stash。
@@ -2065,5 +2295,121 @@ mod tests {
 
         let err = branch_switch_blockers(root, "no-such-branch").unwrap_err();
         assert!(err.contains("目标分支不存在"), "unexpected: {err}");
+    }
+
+    fn snapshot_vault() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        write_file(vault, "Articles/drafts/a.md", "# draft a\n");
+        write_file(vault, "Articles/drafts/b.md", "# draft b\n");
+        write_file(vault, "Articles/drafts/shared.md", "# draft shared\n");
+        write_file(vault, "Articles/ready/shared.md", "# ready shared\n");
+        write_file(vault, "Articles/ready/only-ready.md", "# ready\n");
+        write_file(vault, "Articles/published/old.md", "# published\n");
+        write_file(vault, "Articles/drafts/notes.txt", "ignored\n");
+        write_file(
+            vault,
+            SNAPSHOT_REL,
+            "# 旧快照\n> 生成时间：2020-01-01 00:00\n",
+        );
+        dir
+    }
+
+    #[test]
+    fn snapshot_preview_renders_timestamp_source_and_stage_counts_without_writing() {
+        let dir = snapshot_vault();
+        let vault = dir.path();
+        let before = fs::read(vault.join(SNAPSHOT_REL)).unwrap();
+        let preview = snapshot_rebuild_preview(vault, "2026-12-23 14:05 UTC").unwrap();
+        assert_eq!(preview.path, SNAPSHOT_REL);
+        assert_eq!(preview.generated_at, "2026-12-23 14:05 UTC");
+        assert_eq!(preview.data_source, SNAPSHOT_DATA_SOURCE);
+        assert_eq!(
+            preview.stages,
+            StageCounts {
+                drafts: 3,
+                ready: 2,
+                published: 1,
+                skipped_dataless: 0,
+            }
+        );
+        assert_eq!(preview.stages.total(), 6);
+        assert_eq!(preview.duplicates.len(), 1);
+        assert_eq!(preview.duplicates[0].slug, "shared");
+        assert!(preview.changed);
+        assert!(!preview.written);
+        assert!(preview.content.contains("生成时间：2026-12-23 14:05 UTC"));
+        assert!(preview.content.contains("数据来源："));
+        assert!(preview.content.contains("- 文章总数：6"));
+        assert!(preview.content.contains("| 草稿 | 3 |"));
+        assert!(preview.content.contains("| 待发布 | 2 |"));
+        assert!(preview.content.contains("| 已发布 | 1 |"));
+        assert!(
+            preview
+                .content
+                .contains("- `shared` 同时存在于 草稿、待发布")
+        );
+        // 只读预演：预演不写盘，旧快照字节不变
+        assert_eq!(fs::read(vault.join(SNAPSHOT_REL)).unwrap(), before);
+    }
+
+    #[test]
+    fn snapshot_apply_writes_timestamped_stages_and_is_idempotent() {
+        let dir = snapshot_vault();
+        let vault = dir.path();
+        let applied = apply_snapshot_rebuild(vault, "2026-12-23 14:05 UTC").unwrap();
+        assert!(applied.changed);
+        assert!(applied.written);
+        let written = fs::read(vault.join(SNAPSHOT_REL)).unwrap();
+        assert_eq!(written, applied.content.as_bytes());
+        let check = snapshot_check(vault, "2026-12-23");
+        assert!(!check.stale);
+        assert_eq!(check.reason, "fresh");
+        assert_eq!(check.date.as_deref(), Some("2026-12-23"));
+
+        // 同一时间戳再写：内容一致，不重复写盘
+        let again = apply_snapshot_rebuild(vault, "2026-12-23 14:05 UTC").unwrap();
+        assert!(!again.changed);
+        assert!(!again.written);
+        assert_eq!(fs::read(vault.join(SNAPSHOT_REL)).unwrap(), written);
+
+        // 换时间戳：内容变化并写盘
+        let later = apply_snapshot_rebuild(vault, "2026-12-23 14:06 UTC").unwrap();
+        assert!(later.changed);
+        assert!(later.written);
+        let after = String::from_utf8(fs::read(vault.join(SNAPSHOT_REL)).unwrap()).unwrap();
+        assert!(after.contains("生成时间：2026-12-23 14:06 UTC"));
+    }
+
+    #[test]
+    fn snapshot_apply_refuses_dataless_and_symlink_targets() {
+        let dir = snapshot_vault();
+        let vault = dir.path();
+        let target = fs::canonicalize(vault).unwrap().join(SNAPSHOT_REL);
+        let before = fs::read(&target).unwrap();
+        let dataless = |path: &Path| path == target;
+        let error =
+            snapshot_rebuild_with(vault, "2026-12-23 14:05 UTC", true, &dataless).unwrap_err();
+        assert!(error.contains("dataless"), "error: {error}");
+        assert_eq!(fs::read(&target).unwrap(), before);
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let outside_file = outside.path().join("snapshot.md");
+            fs::write(&outside_file, "outside").unwrap();
+            fs::remove_file(&target).unwrap();
+            std::os::unix::fs::symlink(&outside_file, &target).unwrap();
+            let error = apply_snapshot_rebuild(vault, "2026-12-23 14:05 UTC").unwrap_err();
+            assert!(error.contains("符号链接"), "error: {error}");
+            assert_eq!(fs::read(&outside_file).unwrap(), b"outside");
+        }
+    }
+
+    #[test]
+    fn format_utc_stamp_formats_epoch_and_minutes() {
+        assert_eq!(format_utc_stamp(0), "1970-01-01 00:00 UTC");
+        assert_eq!(format_utc_stamp(3_600 + 43 * 60), "1970-01-01 01:43 UTC");
+        assert!(now_utc_stamp().ends_with(" UTC"));
     }
 }
