@@ -1141,14 +1141,18 @@ retention subcommands:
 
 loop subcommands:
 
-- `moonpub loop status` — six stage records computed from the publish ledger,
-  feedback and archive manifests, plus breaks such as published-without-feedback;
-  `--json` emits `loop/v1`.
+- `moonpub loop status` — six stage records computed live from the publish
+  ledger, feedback, archive manifest and vault lessons, plus breaks
+  (`published_without_feedback`, `lesson_without_guard`); `--json` emits
+  `loop/v1` with `total_breaks`, `truncated` and an optional `ledger_warning`.
 - `moonpub loop review [--window 7d|30d] [--write]` — feedback review (default
-  window `30d`, dry-run); `--write` saves the review document; `--json` emits
-  `loop-review/v1`.
-- `moonpub loop advice` — read-only optimisation/refactor candidates, each
-  marked `suggested` or `watch`; `--json` emits `loop-advice/v1`.
+  window `30d`, dry-run); each record carries `observed_at` and `missing`;
+  `--write` saves the review document under the vault review dir; `--json`
+  emits `loop-review/v1`.
+- `moonpub loop advice` — read-only optimisation/refactor candidates graded
+  `suggested` (with verifiable evidence) or `watch` (insufficient evidence,
+  `missing_evidence: true`); suggestions are never executed; `--json` emits
+  `loop-advice/v1`.
 
 archive / retention / loop behavior notes:
 
@@ -1165,12 +1169,12 @@ archive / retention / loop behavior notes:
 - **A keep needs a reason.** Every retention keep carries a closed-set reason
   (`referenced`, `evidence`, `published`, `only-copy`); unreadable or unknown
   items land in `manual` and are never deleted automatically.
-- **M2 archive + retention engines / M1 loop skeleton.** `archive
-  plan|apply|verify` and `retention scan|apply` are implemented end to end
-  (frontmatter contract, sealed plans/reports, marker/manifest idempotent
-  writes, reference protection); `loop status|review|advice` still return
-  valid empty reports, and `loop review --write` reports
-  `action: "not_implemented"` until M3 lands.
+- **M3 archive / retention / loop engines.** `archive plan|apply|verify`,
+  `retention scan|apply` and `loop status|review|advice` are implemented end to
+  end (frontmatter contract, sealed plans/reports, marker/manifest idempotent
+  writes, reference protection, live stage/break recomputation, honest review
+  with `observed_at`/`missing`, evidence-graded advice); `loop review` stays
+  dry-run unless `--write` is given.
 
 ## Import & research
 
@@ -1549,9 +1553,9 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`, `version`, `action: "reported"`, `checked`, `missing_fields[]`, `broken_links[]`, `duplicates[]`, `next_command`, `redacted`
 - `moonpub retention scan ... --json` → `schema: "retention-report/v1"`, `version`, `action: "planned"`, `root`, `totals` (`git`, `obsidian`, `discard`, `manual`), `reclaimable_bytes`, `skipped_dataless`, `total_items`, `truncated_items`, `credential_hints[]`, `items[]` (`path`, `kind`, `tier`, `reason`, `basis`, `size`, `referenced_by[]`), `report_path`, `seal`, `next_command`, `requires_confirmation: true`, `redacted: true`
 - `moonpub retention apply --report <file> --yes --json` → `schema: "retention-result/v1"`, `version`, `action: "applied"`, `deleted`, `reclaimed_bytes`, `skipped_dataless`, `skipped_not_due`, `skipped_missing`, `skipped_not_regular`, `next_command`, `redacted`
-- `moonpub loop status --json` → `schema: "loop/v1"`, `version`, `action: "reported"`, `stages[]`, `breaks[]`, `next_command`, `redacted`
-- `moonpub loop review ... --json` → `schema: "loop-review/v1"`, `version`, `action`, `window` (`7d` / `30d`), `write`, `path`, `records[]`, `next_command`, `requires_confirmation`, `redacted`
-- `moonpub loop advice --json` → `schema: "loop-advice/v1"`, `version`, `action`, `candidates[]`, `next_command`, `redacted`
+- `moonpub loop status --json` → `schema: "loop/v1"`, `version`, `action: "reported"`, `stages[]`, `breaks[]`, `total_breaks`, `truncated`, optional `ledger_warning`, `next_command`, `redacted`
+- `moonpub loop review ... --json` → `schema: "loop-review/v1"`, `version`, `action` (`planned` dry-run / `written`), `window` (`7d` / `30d`), `write`, `path`, `records[]` (each with `observed_at`, optional `missing[]`), `next_command`, `requires_confirmation`, `redacted`
+- `moonpub loop advice --json` → `schema: "loop-advice/v1"`, `version`, `action`, `candidates[]` (`id`, `summary`, `evidence[]`, `missing_evidence`, `status`: `suggested` / `watch`), `next_command`, `redacted`
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`

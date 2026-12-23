@@ -96,7 +96,7 @@ pub(crate) fn run_report(
     Ok(report_text(&data, platform))
 }
 
-fn build_report(
+pub(crate) fn build_report(
     articles_dir: &Path,
     platform: Option<Platform>,
     top: usize,

@@ -448,6 +448,26 @@ fn load_manifest(vault_root: &Path) -> Result<ArchiveManifest, AppError> {
     })
 }
 
+/// 已归档条目的事实视图（供 `loop` 闭环计算「输出 × 存档」差集）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArchivedRecord {
+    pub source_path: String,
+    pub target: String,
+}
+
+/// 读取 vault 归档清单；文件不存在算空清单，损坏则拒绝（fail-closed）。
+pub(crate) fn archived_records(vault_root: &Path) -> Result<Vec<ArchivedRecord>, AppError> {
+    let manifest = load_manifest(vault_root)?;
+    Ok(manifest
+        .entries
+        .into_iter()
+        .map(|record| ArchivedRecord {
+            source_path: record.source_path,
+            target: record.target,
+        })
+        .collect())
+}
+
 fn save_manifest(vault_root: &Path, manifest: &ArchiveManifest) -> Result<(), AppError> {
     let path = vault_root.join(MANIFEST_NAME);
     fs::create_dir_all(vault_root).map_err(|source| AppError::Io {
