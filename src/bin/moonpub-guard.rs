@@ -1,8 +1,10 @@
 //! 命令/路径/数据流护栏与脱敏的独立命令行入口（不新增 `moonpub` 子命令，见规格 §5 开放问题 4/5）。
 //!
-//! `command` 判定消费声明式策略 `<articles>/.moonpub/policy.toml`：articles 根目录来自子命令前的
+//! 声明式策略来自 `<articles>/.moonpub/policy.toml`：articles 根目录来自子命令前的
 //! `--articles <dir>`（优先）或环境变量 `MOONPUB_ARTICLES`；两者都未指定时用内置默认策略。
 //! 显式指定的策略文件存在但解析失败/取值非法时 fail-closed（退出码 3），只有文件不存在才回落默认。
+//! `command` 判定消费策略的 `cmd_enabled` / `cmd_extra_deny`；`op` 判定消费 `allowed_ops` /
+//! `amount_cap` 与敏感内容外发约束（`decide_with_policy`）。
 //!
 //! 退出码：0 = 放行或脱敏成功；1 = 阻断；2 = 复核；3 = 用法/输入错误或策略坏数据（非 0，绝不静默放行）。
 
@@ -10,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use moonpub::guard::{FlowStep, check_command_with_policy, check_file, check_flow, redact_pii};
-use moonpub::policy::{Decision, Policy};
+use moonpub::policy::{Decision, OpKind, OperationRequest, Policy, decide_with_policy};
 
 fn exit_code(decision: &Decision) -> u8 {
     match decision {
@@ -21,7 +23,7 @@ fn exit_code(decision: &Decision) -> u8 {
 }
 
 fn usage() -> &'static str {
-    "用法：moonpub-guard [--articles <dir>] command <shell 命令> | file <操作> <路径> | flow <tool:detail>... | redact <文本>"
+    "用法：moonpub-guard [--articles <dir>] command <shell 命令> | file <操作> <路径> | flow <tool:detail>... | op <发布操作> [金额] [--private] | redact <文本>"
 }
 
 /// 剥离子命令之前的全局选项：`--articles <dir>`（覆盖环境变量 `MOONPUB_ARTICLES`）。
@@ -64,6 +66,45 @@ fn load_policy(articles: Option<&str>) -> Result<Policy, String> {
         Some(dir) => Policy::load(Path::new(dir)).map_err(|err| err.to_string()),
         None => Ok(Policy::default()),
     }
+}
+
+/// 解析 `op <发布操作> [金额] [--private]`：金额缺省 0，负值原样交给内核转复核；
+/// 未知操作名归 `OpKind::Other`（白名单外，由判定门面转复核），非法参数按用法错误 fail-closed。
+fn parse_operation(rest: &[String]) -> Result<OperationRequest, String> {
+    let mut op_name: Option<&str> = None;
+    let mut amount: Option<i64> = None;
+    let mut contains_private = false;
+    for token in rest {
+        if token == "--private" {
+            contains_private = true;
+            continue;
+        }
+        if token.starts_with("--") {
+            return Err(format!("未知选项「{token}」；{}", usage()));
+        }
+        if op_name.is_none() {
+            if token.trim().is_empty() {
+                return Err(format!("空操作名无法判定；{}", usage()));
+            }
+            op_name = Some(token);
+            continue;
+        }
+        if amount.is_some() {
+            return Err(format!("多余的参数「{token}」；{}", usage()));
+        }
+        let parsed = token
+            .parse::<i64>()
+            .map_err(|_| format!("金额必须是整数：「{token}」；{}", usage()))?;
+        amount = Some(parsed);
+    }
+    let Some(op_name) = op_name else {
+        return Err(usage().to_string());
+    };
+    Ok(OperationRequest {
+        op: OpKind::from_name(op_name),
+        amount: amount.unwrap_or(0),
+        contains_private,
+    })
 }
 
 #[derive(Debug)]
@@ -112,6 +153,10 @@ fn run(args: &[String], env_articles: Option<&str>) -> Result<Outcome, String> {
             }
             Ok(Outcome::Decision(check_flow(&steps)))
         }
+        "op" => Ok(Outcome::Decision(decide_with_policy(
+            &parse_operation(rest)?,
+            &policy,
+        ))),
         "redact" => {
             let joined = rest.join(" ");
             if joined.is_empty() {
@@ -277,5 +322,42 @@ mod tests {
         }
         assert!(run(&["--articles".into()], None).is_err());
         assert!(run(&["--mystery".into(), "command".into(), "ls".into()], None).is_err());
+    }
+
+    #[test]
+    fn op_subcommand_consumes_allowed_ops_amount_cap_and_private() {
+        // 默认策略：preview 放行、delete_draft 不在白名单转复核、超上限与私密外发阻断。
+        assert!(decision(&argv(&["op", "preview"])).is_allow());
+        let draft = decision(&argv(&["op", "delete_draft"]));
+        assert!(draft.is_review(), "{draft}");
+        let over_cap = decision(&argv(&["op", "publish", "51"]));
+        assert!(over_cap.is_block(), "{over_cap}");
+        let private = decision(&argv(&["op", "publish", "--private"]));
+        assert!(private.is_block(), "{private}");
+        let negative = decision(&argv(&["op", "publish", "-1"]));
+        assert!(negative.is_review(), "{negative}");
+        let unknown = decision(&argv(&["op", "unmapped_op"]));
+        assert!(unknown.is_review(), "{unknown}");
+
+        // 自定义策略：白名单与上限都经策略文件生效。
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 path");
+        write_policy(dir.path(), "allowed_ops = [\"preview\"]\namount_cap = 2\n");
+        let not_allowed = decision(&argv(&["--articles", root, "op", "publish", "1"]));
+        assert!(not_allowed.is_review(), "{not_allowed}");
+        let at_cap = decision(&argv(&["--articles", root, "op", "preview", "2"]));
+        assert!(at_cap.is_allow(), "{at_cap}");
+        let over_custom_cap = decision(&argv(&["--articles", root, "op", "preview", "3"]));
+        assert!(over_custom_cap.is_block(), "{over_custom_cap}");
+
+        // 参数错误 fail-closed；坏策略在子命令分发前就报错。
+        assert!(run(&["op".into()], None).is_err());
+        assert!(run(&["op".into(), "publish".into(), "abc".into()], None).is_err());
+        assert!(run(&["op".into(), "publish".into(), "--mystery".into()], None).is_err());
+        let bad_dir = tempfile::tempdir().expect("tempdir");
+        let bad = bad_dir.path().to_str().expect("utf8 path");
+        write_policy(bad_dir.path(), "amount_cap = -1\n");
+        let err = run(&argv(&["--articles", bad, "op", "preview"]), None).unwrap_err();
+        assert!(err.contains("策略取值非法"), "{err}");
     }
 }
