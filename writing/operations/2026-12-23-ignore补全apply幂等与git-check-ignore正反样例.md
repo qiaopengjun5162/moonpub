@@ -70,6 +70,7 @@ repo-hygiene --repo . 输出 modified: 2, untracked: 1, total: 3（本 worktree 
 
 - PR：<https://github.com/qiaopengjun5162/moonpub/pull/618>
 - 提交：见 PR commits
+- 合并 `origin/main`（#619 youtube 非阻塞空读修复）后本分支与 main 在 `PROGRESS.md`（末尾双方各追加一条，保留两条）与 `evidence.json` 冲突；变基后重录证据：提交 `f35b042`，全量 **3298 passed / 2 skipped**、行覆盖 **81.94%**、`source_hash` `7e9531b0…`、`recorded_at` `2026-12-23T13:11:11Z`。
 - 复算命令：
 
 ```bash
