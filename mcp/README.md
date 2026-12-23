@@ -91,15 +91,18 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
 诊断：`doctor` / `workspace` / `status` / `capabilities` / `layout_recipes` / `list_drafts` / `health`
 发布闭环：`preflight` / `render` / `cover` / `cover_safe_zone` / `cards` / `push` / `preview` / `publish` / `ship` / `mark_ready` / `delete_draft`
 跨平台：`package_all`（离线五平台合规包）/ `publish_status`（发布矩阵，只读）/ `publish_all`（默认只出预演，execute=true 才真发）/ `feedback_brief`（发布前体检，只读）
+知识闭环：`loop_status`（六环节与断点，只读）/ `loop_review`（反馈复盘预演，只读；window 取 7d 或 30d，默认 30d）
 浏览器自动化：`login` / `test_yulan`
 创作：`new` / `write`
 素材：`intake_feishu` / `intake_photos`
 通用：`run`（escape hatch，执行任意子命令）
 护栏：`guard`（`kind=command` / `kind=file` / `kind=flow` / `kind=redact`，调用独立 `moonpub-guard` 二进制；放行 `isError=false`，阻断 / 复核 / 输入错误 `isError=true`）
 
-共 30 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
+共 32 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
 少一个或改一个名字，调用会直接失败。新工具里除了 `publish_all`（不带 `--execute` 只出预演）
-其余都是只读或离线预演；`publish_all` 的 `execute=true` 会真正操作外部平台，调用前必须先征得用户同意。
+其余都是只读或离线预演；`loop_status` / `loop_review` 是知识闭环的只读入口，`loop_review`
+不暴露 `--write`（要落盘复盘文档由用户在终端确认后走 `run` 显式加 `--write`）；`publish_all` 的
+`execute=true` 会真正操作外部平台，调用前必须先征得用户同意。
 
 ## 注意事项（踩坑点）
 
@@ -136,10 +139,11 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
 cargo nextest run --all-features --bin moonpub-mcp
 ```
 
-> 期望：28 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
-> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、30 个 tool 注册与
+> 期望：31 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
+> `intake_feishu` source 四种解析、`run` escape-hatch 拆分、32 个 tool 注册与
 > schema、跨平台/诊断工具（`health` / `cards` / `cover_safe_zone` / `layout_recipes` /
-> `package_all` / `publish_status` / `publish_all` / `feedback_brief`）的 argv 与必填校验、
+> `package_all` / `publish_status` / `publish_all` / `feedback_brief`）与知识闭环只读工具
+> （`loop_status` / `loop_review`，含 `--write` 不转发）的 argv 与必填校验、
 > `guard` 四种 kind 的参数转发与错误输入拒绝、JSON-RPC 握手 / 通知不响应 /
 > 未知方法 / parse error，以及**真实子进程**的超时 kill、binary not found、stdout JSON
 > 解析与非零退出码及 `isError` 映射。
