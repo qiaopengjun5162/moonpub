@@ -10,8 +10,9 @@
 //! 真值从源码解析、文档说法从 README 解析，两边都不硬编码；改任一处不同步即红。
 //!
 //! 边界：本文件守「名字集合 + 数量」的文档对齐，并在进程边界验证 `guard` tool 的
-//! `isError` 契约（放行 `false`，阻断 / 复核 / 缺参走错误）；tool 的 argv 构造、schema
-//! 与其余子进程行为由 `moonpub-mcp` bin 内的 31 个单测覆盖，不重复。
+//! `isError` 契约（放行 `false`，阻断 / 复核 / 缺参走错误）与 articles 目录下
+//! `.moonpub/policy.toml` 的策略消费（附加拒绝项阻断、坏策略 fail-closed）；tool 的
+//! argv 构造、schema 与其余子进程行为由 `moonpub-mcp` bin 内的 32 个单测覆盖，不重复。
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -237,4 +238,50 @@ fn guard_tool_marks_non_allow_decisions_as_mcp_errors() {
     assert_eq!(redact["isError"], false, "脱敏成功不应标记错误：{redact}");
     let redact_text = redact["content"][0]["text"].as_str().expect("text");
     assert!(redact_text.contains("138****8000"), "{redact_text}");
+}
+
+#[test]
+fn guard_tool_reads_policy_from_articles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy_path = dir.path().join(".moonpub").join("policy.toml");
+    std::fs::create_dir_all(policy_path.parent().expect("policy parent")).expect("mkdir");
+    std::fs::write(&policy_path, "cmd_extra_deny = [\"production-db\"]\n").expect("write policy");
+    let articles = dir.path().to_string_lossy().into_owned();
+    let call = |id: u32, value: &str| {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "guard",
+                "arguments": { "kind": "command", "value": value, "articles": articles }
+            }
+        })
+    };
+    let responses = call_mcp_lines(&[
+        call(1, "psql production-db -c 'select 1'"),
+        call(2, "ls -la"),
+    ]);
+    let blocked = &responses[0]["result"];
+    assert_eq!(
+        blocked["isError"], true,
+        "策略附加拒绝项必须阻断：{blocked}"
+    );
+    let text = blocked["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"exit_code\": 1"), "{text}");
+    assert!(text.contains("policy-extra-deny"), "{text}");
+    let allowed = &responses[1]["result"];
+    assert_eq!(
+        allowed["isError"], false,
+        "未命中附加拒绝项应放行：{allowed}"
+    );
+
+    // 坏策略 fail-closed：同一条 ls -la 也要 isError=true 且退出 3。
+    std::fs::write(&policy_path, "amount_cap = -5\n").expect("rewrite policy");
+    let responses = call_mcp_lines(&[call(1, "ls -la")]);
+    let broken = &responses[0]["result"];
+    assert_eq!(broken["isError"], true, "坏策略必须 fail-closed：{broken}");
+    let text = broken["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"exit_code\": 3"), "{text}");
+    assert!(text.contains("FAIL-CLOSED"), "{text}");
 }

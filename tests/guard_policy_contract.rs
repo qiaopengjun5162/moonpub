@@ -1,0 +1,197 @@
+//! 声明式策略接入 `moonpub-guard` 的真实二进制契约。
+//!
+//! 覆盖：未给 articles 时使用内置默认策略；articles 根目录缺 `.moonpub/policy.toml` 时回落默认；
+//! `cmd_extra_deny` 附加拒绝项阻断、`cmd_enabled = false` 显式跳过内置护栏但附加拒绝仍生效；
+//! 坏策略（负上限、未知字段）对任何子命令都 fail-closed 退出 3；`MOONPUB_ARTICLES` 回落与
+//! `--articles` 显式覆盖（优先级）。
+//!
+//! 边界：只证明策略文件经真实 CLI 被读取并影响 `command` 判定，不证明规则覆盖率，也不构成
+//! 形式化验证；`Policy` 的库层严格解析由 `tests/fail_direction_contract.rs` 与 `src/policy.rs`
+//! 单测覆盖。
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn run_guard(args: &[&str], env_articles: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moonpub-guard"));
+    command.args(args);
+    match env_articles {
+        Some(dir) => {
+            command.env("MOONPUB_ARTICLES", dir);
+        }
+        None => {
+            command.env_remove("MOONPUB_ARTICLES");
+        }
+    }
+    command.output().expect("spawn moonpub-guard")
+}
+
+fn write_policy(dir: &Path, text: &str) {
+    let path = dir.join(".moonpub").join("policy.toml");
+    std::fs::create_dir_all(path.parent().expect("policy parent")).expect("mkdir");
+    std::fs::write(path, text).expect("write policy");
+}
+
+fn exit_of(output: &Output) -> i32 {
+    output.status.code().unwrap_or(-1)
+}
+
+fn stdout_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn default_policy_and_missing_policy_file_match_builtin_rules() {
+    let allow = run_guard(&["command", "ls", "-la"], None);
+    assert_eq!(exit_of(&allow), 0, "{}", stderr_of(&allow));
+    assert!(stdout_of(&allow).contains("ALLOW"), "{}", stdout_of(&allow));
+
+    let block = run_guard(&["command", "rm", "-rf", "/"], None);
+    assert_eq!(exit_of(&block), 1);
+    assert!(stdout_of(&block).contains("BLOCK"), "{}", stdout_of(&block));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_str().expect("utf8 path");
+    let allow = run_guard(&["--articles", root, "command", "ls -la"], None);
+    assert_eq!(
+        exit_of(&allow),
+        0,
+        "缺 policy.toml 应回落默认策略：{}",
+        stderr_of(&allow)
+    );
+    let block = run_guard(&["--articles", root, "command", "rm -rf /"], None);
+    assert_eq!(exit_of(&block), 1, "默认策略下 rm -rf / 必须阻断");
+}
+
+#[test]
+fn policy_extra_deny_blocks_and_disabled_guards_skip_builtin_rules() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_str().expect("utf8 path");
+    write_policy(dir.path(), "cmd_extra_deny = [\"production-db\"]\n");
+
+    let blocked = run_guard(
+        &[
+            "--articles",
+            root,
+            "command",
+            "psql production-db -c 'select 1'",
+        ],
+        None,
+    );
+    assert_eq!(exit_of(&blocked), 1, "{}", stdout_of(&blocked));
+    assert!(
+        stdout_of(&blocked).contains("BLOCK"),
+        "{}",
+        stdout_of(&blocked)
+    );
+    assert!(
+        stdout_of(&blocked).contains("policy-extra-deny"),
+        "{}",
+        stdout_of(&blocked)
+    );
+
+    let allow = run_guard(&["--articles", root, "command", "ls -la"], None);
+    assert_eq!(exit_of(&allow), 0, "{}", stderr_of(&allow));
+
+    let disabled_dir = tempfile::tempdir().expect("tempdir");
+    let disabled_root = disabled_dir.path().to_str().expect("utf8 path");
+    write_policy(
+        disabled_dir.path(),
+        "cmd_enabled = false\ncmd_extra_deny = [\"production-db\"]\n",
+    );
+    let allow = run_guard(&["--articles", disabled_root, "command", "rm -rf /"], None);
+    assert_eq!(
+        exit_of(&allow),
+        0,
+        "cmd_enabled=false 显式跳过内置护栏：{}",
+        stdout_of(&allow)
+    );
+    let blocked = run_guard(
+        &["--articles", disabled_root, "command", "psql production-db"],
+        None,
+    );
+    assert_eq!(
+        exit_of(&blocked),
+        1,
+        "附加拒绝项在 cmd_enabled=false 时仍生效：{}",
+        stdout_of(&blocked)
+    );
+}
+
+#[test]
+fn corrupt_policy_fails_closed_for_every_subcommand() {
+    for bad in [
+        "amount_cap = -5\n",
+        "unknown_field = 1\n",
+        "allowed_ops = [\"not_an_op\"]\n",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 path");
+        write_policy(dir.path(), bad);
+        for args in [
+            vec!["--articles", root, "command", "ls -la"],
+            vec!["--articles", root, "file", "read", "notes.txt"],
+            vec!["--articles", root, "redact", "call 13800138000"],
+        ] {
+            let output = run_guard(&args, None);
+            assert_eq!(
+                exit_of(&output),
+                3,
+                "坏策略 {bad:?} 对 {args:?} 必须退出 3，stdout={}",
+                stdout_of(&output)
+            );
+            assert!(
+                !stdout_of(&output).contains("ALLOW"),
+                "坏策略不得静默放行：{args:?} -> {}",
+                stdout_of(&output)
+            );
+            assert!(
+                stderr_of(&output).contains("FAIL-CLOSED"),
+                "stderr 应标 FAIL-CLOSED：{}",
+                stderr_of(&output)
+            );
+        }
+    }
+    let missing = run_guard(&["--articles"], None);
+    assert_eq!(exit_of(&missing), 3);
+    assert!(stderr_of(&missing).contains("FAIL-CLOSED"));
+}
+
+#[test]
+fn env_falls_back_and_explicit_flag_overrides_it() {
+    let bad_dir = tempfile::tempdir().expect("tempdir");
+    write_policy(bad_dir.path(), "amount_cap = -5\n");
+    let err = run_guard(&["command", "ls -la"], Some(bad_dir.path()));
+    assert_eq!(
+        exit_of(&err),
+        3,
+        "环境变量指向坏策略时应 fail-closed：{}",
+        stdout_of(&err)
+    );
+    assert!(stderr_of(&err).contains("FAIL-CLOSED"));
+
+    let good_dir = tempfile::tempdir().expect("tempdir");
+    let good_root = good_dir.path().to_str().expect("utf8 path");
+    write_policy(good_dir.path(), "cmd_extra_deny = [\"production-db\"]\n");
+    let overridden = run_guard(
+        &["--articles", good_root, "command", "psql production-db"],
+        Some(bad_dir.path()),
+    );
+    assert_eq!(
+        exit_of(&overridden),
+        1,
+        "--articles 应覆盖坏环境变量：{}",
+        stderr_of(&overridden)
+    );
+    assert!(stdout_of(&overridden).contains("policy-extra-deny"));
+
+    let ok = run_guard(
+        &["--articles", good_root, "command", "ls -la"],
+        Some(bad_dir.path()),
+    );
+    assert_eq!(exit_of(&ok), 0, "{}", stderr_of(&ok));
+}

@@ -441,7 +441,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "guard",
-        description: "执行命令/路径/数据流护栏或脱敏（调用独立 moonpub-guard 二进制）。kind 取 command（value 为 shell 命令）/ file（value 为路径，action 取 read/write/delete 等，默认 read）/ flow（value 为逗号或换行分隔的 tool:detail 步骤）/ redact（value 为待脱敏文本）。放行时 isError=false；阻断、复核或输入错误时 isError=true 且退出码非 0。判定是确定性规则/模式匹配层（放行 < 复核 < 阻断，fail-closed），不是形式化证明；真实操作仍需人工确认。",
+        description: "执行命令/路径/数据流护栏或脱敏（调用独立 moonpub-guard 二进制）。kind 取 command（value 为 shell 命令）/ file（value 为路径，action 取 read/write/delete 等，默认 read）/ flow（value 为逗号或换行分隔的 tool:detail 步骤）/ redact（value 为待脱敏文本）。articles 可选，指向 articles 根目录：moonpub-guard 会读 <articles>/.moonpub/policy.toml（cmd_enabled / cmd_extra_deny 影响 command 判定；缺省回落 MOONPUB_ARTICLES，再缺省用内置默认策略；策略文件存在但损坏时 fail-closed 退出码 3 → isError=true）。放行时 isError=false；阻断、复核或输入错误时 isError=true 且退出码非 0。判定是确定性规则/模式匹配层（放行 < 复核 < 阻断，fail-closed），不是形式化证明；真实操作仍需人工确认。",
         params: &[
             Param {
                 name: "kind",
@@ -455,6 +455,11 @@ const TOOLS: &[Tool] = &[
             },
             Param {
                 name: "action",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "articles",
                 kind: ParamKind::Str,
                 required: false,
             },
@@ -787,6 +792,25 @@ fn build_intake_photos_args(args: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// `guard` tool 的完整 argv：`[guard_bin, (--articles, dir)?, ...guard args]`。
+///
+/// 带 articles 时 `moonpub-guard` 会读 `<articles>/.moonpub/policy.toml`（`cmd_enabled` /
+/// `cmd_extra_deny` 影响 `command` 判定；坏策略 fail-closed 退出 3）；缺省回落
+/// `MOONPUB_ARTICLES`，与 moonpub tool 的 articles 传递一致。
+fn build_guard_argv(
+    guard_bin: &str,
+    arguments: &Value,
+    articles: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut argv = vec![guard_bin.to_owned()];
+    if let Some(dir) = articles.filter(|s| !s.is_empty()) {
+        argv.push("--articles".to_owned());
+        argv.push(dir.to_owned());
+    }
+    argv.extend(build_guard_invocation(arguments)?);
+    Ok(argv)
+}
+
 /// `guard` tool 的 argv（不含 bin）：直接转发给独立 `moonpub-guard`，不走 `moonpub --json`。
 fn build_guard_invocation(args: &Value) -> Result<Vec<String>, String> {
     let kind = req_str(args, "kind")?;
@@ -973,17 +997,16 @@ fn call_tool_with(
     guard_bin: &str,
 ) -> Result<(String, bool), String> {
     let tool = find_tool(name).ok_or_else(|| format!("unknown tool: {name}"))?;
+    let articles = opt_str(arguments, "articles").or_else(|| {
+        std::env::var("MOONPUB_ARTICLES")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    });
     let result = if tool.name == "guard" {
-        let mut argv = vec![guard_bin.to_owned()];
-        argv.extend(build_guard_invocation(arguments)?);
+        let argv = build_guard_argv(guard_bin, arguments, articles.as_deref())?;
         run(&argv, timeout_secs())
     } else {
         let args = build_args(tool.name, arguments)?;
-        let articles = opt_str(arguments, "articles").or_else(|| {
-            std::env::var("MOONPUB_ARTICLES")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        });
         let argv = build_argv(moonpub_bin, &args, articles.as_deref());
         run(&argv, timeout_secs())
     };
@@ -1298,6 +1321,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("twitter_media"), "{err}");
+    }
+
+    #[test]
+    fn guard_argv_prepends_articles_when_present() {
+        let args = json!({ "kind": "command", "value": "ls -la" });
+        assert_eq!(
+            build_guard_argv("moonpub-guard", &args, None).unwrap(),
+            vec!["moonpub-guard", "command", "ls -la"]
+        );
+        assert_eq!(
+            build_guard_argv("moonpub-guard", &args, Some("/art")).unwrap(),
+            vec!["moonpub-guard", "--articles", "/art", "command", "ls -la"]
+        );
+        assert_eq!(
+            build_guard_argv("moonpub-guard", &args, Some("")).unwrap(),
+            vec!["moonpub-guard", "command", "ls -la"]
+        );
     }
 
     #[test]
