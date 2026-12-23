@@ -25,6 +25,7 @@ pub mod guard;
 pub mod health;
 pub mod help;
 pub mod http_client;
+pub mod hygiene;
 mod image_dedup;
 mod image_frame;
 pub mod init;

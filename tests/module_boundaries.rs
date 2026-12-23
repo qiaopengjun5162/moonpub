@@ -506,6 +506,37 @@ const RULES: &[Rule] = &[
         ],
         why: "归档/分级/闭环只读本地事实源；一旦认识平台实现、浏览器、网络栈、发布链或命令层，判据就会随发布链路漂移，也没法脱离浏览器/网络单独单测",
     },
+    // 2026-12-23 新增：未提交项治理（uncommitted_obsidian）的只读分类/整合检查库。
+    // 它只解析 git 输出、读本地文件与 `system` 的 dataless 判定；一旦认识平台实现、
+    // 浏览器、网络栈、渲染/发布链或命令层，「只读报告」就会变成带副作用的半条发布链。
+    Rule {
+        module: "hygiene",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_content_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "app_syndicate",
+            "cdp",
+            "cli",
+            "http_client",
+            "protocol",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "render",
+            "ship",
+            "status",
+            "wechat",
+            "wechat_image",
+            "xhs",
+            "youtube",
+        ],
+        why: "未提交项治理库只做只读分类与整合检查：只该认识 git 输出、本地文件与 system；一旦认识平台实现、浏览器、网络栈、发布链或命令层，只读报告就会带副作用并随发布链路漂移",
+    },
 ];
 
 /// 底座模块：它们是别人的地基，自己不许踩任何东西。
