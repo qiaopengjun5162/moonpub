@@ -71,11 +71,12 @@ const fn bool_param(name: &'static str) -> Param {
     }
 }
 
-/// 30 个 tool。名字、描述与参数是对外契约：MCP client 侧的 tool 列表由 agent 拿来拼调用，
+/// 32 个 tool。名字、描述与参数是对外契约：MCP client 侧的 tool 列表由 agent 拿来拼调用，
 /// 少一个或改名都会让调用直接失败。最初 22 个逐条对齐迁移前的 `mcp/server.py`，之后按
 /// 实际用法补齐：2026-12-22 加了 8 个只读/预演优先的跨平台与诊断工具（`health` /
 /// `cards` / `cover_safe_zone` / `layout_recipes` / `package_all` / `publish_status` /
-/// `publish_all` / `feedback_brief`）。
+/// `publish_all` / `feedback_brief`）；2026-12-23 加了 2 个知识闭环只读入口
+/// （`loop_status` / `loop_review`，`loop_review` 不暴露 `--write`）。
 /// 例外是 `guard`：它调用独立 `moonpub-guard` 二进制，不走 `moonpub --json`（见
 /// `build_guard_invocation` 与 `call_tool_with`）。
 const TOOLS: &[Tool] = &[
@@ -405,6 +406,23 @@ const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "loop_status",
+        description: "知识闭环体检（只读）：从发布台账、反馈、归档清单与 vault 教训目录实时算出六个环节记录，并列出断点（published_without_feedback / lesson_without_guard）。返回 loop/v1（含 total_breaks、truncated 与可选 ledger_warning）。只读本地文件，不访问平台接口。",
+        params: &[ARTICLES],
+    },
+    Tool {
+        name: "loop_review",
+        description: "知识闭环反馈复盘（只读预演）：按窗口列出带 observed_at 与 missing 的观测记录及复盘文档路径；window 取 7d 或 30d（默认 30d）。不落盘（不暴露 --write；需要落盘请由用户在终端确认后用 run 显式加 --write）。返回 loop-review/v1。",
+        params: &[
+            Param {
+                name: "window",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            ARTICLES,
+        ],
+    },
+    Tool {
         name: "run",
         description: "通用执行任意 moonpub 子命令。command 为子命令名（如 preflight/radar/export），args 为空格分隔的剩余参数（按空格拆分后拼接）。用于覆盖上述未单独封装的命令。例如 command=\"help\"、args=\"errors\" 可在运行时枚举全部 error/v1 错误码与各码的示例下一步，不必硬抄清单。",
         params: &[
@@ -672,7 +690,7 @@ fn build_wechat_family_args(tool: &str, args: &Value) -> Result<Option<Vec<Strin
     Ok(Some(out))
 }
 
-/// 跨平台发布、打包与反馈体检 tools；不认识的 tool 在这里报错。
+/// 跨平台发布、打包、反馈体检与知识闭环 tools；不认识的 tool 在这里报错。
 fn build_platform_family_args(tool: &str, args: &Value) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     match tool {
@@ -712,6 +730,16 @@ fn build_platform_family_args(tool: &str, args: &Value) -> Result<Vec<String>, S
             out.push("brief".into());
             out.push(req_str(args, "article")?);
             push_opt(&mut out, args, "platform", "--platform");
+        }
+        "loop_status" => {
+            out.push("loop".into());
+            out.push("status".into());
+        }
+        "loop_review" => {
+            out.push("loop".into());
+            out.push("review".into());
+            // 只读预演：故意不转发 `--write`（落盘复盘文档要用户在终端显式确认）。
+            push_opt(&mut out, args, "window", "--window");
         }
         other => return Err(format!("unknown tool: {other}")),
     }
@@ -1071,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn all_thirty_tools_are_registered() {
+    fn all_registered_tools_match_the_expected_list() {
         let expected = [
             "doctor",
             "workspace",
@@ -1101,10 +1129,12 @@ mod tests {
             "intake_feishu",
             "intake_photos",
             "feedback_brief",
+            "loop_status",
+            "loop_review",
             "run",
             "guard",
         ];
-        assert_eq!(TOOLS.len(), 30);
+        assert_eq!(TOOLS.len(), 32);
         for name in expected {
             assert!(find_tool(name).is_some(), "缺少 tool: {name}");
         }
@@ -1143,6 +1173,39 @@ mod tests {
                 json!({ "article": "a.md", "platform": "xhs" })
             ),
             vec!["feedback", "brief", "a.md", "--platform", "xhs"]
+        );
+    }
+
+    #[test]
+    fn loop_tools_map_to_expected_argv() {
+        assert_eq!(args_of("loop_status", json!({})), vec!["loop", "status"]);
+        assert_eq!(args_of("loop_review", json!({})), vec!["loop", "review"]);
+        assert_eq!(
+            args_of("loop_review", json!({ "window": "7d" })),
+            vec!["loop", "review", "--window", "7d"]
+        );
+        // 薄壳不替 CLI 校验窗口：非法值原样转发，由 moonpub 自己报错。
+        assert_eq!(
+            args_of("loop_review", json!({ "window": "90d" })),
+            vec!["loop", "review", "--window", "90d"]
+        );
+    }
+
+    #[test]
+    fn loop_tools_stay_read_only_and_never_forward_write() {
+        let tool = find_tool("loop_review").expect("loop_review 必须注册");
+        assert!(
+            !tool.params.iter().any(|param| param.name == "write"),
+            "loop_review 只暴露只读预演，不暴露 write 参数"
+        );
+        // 即使调用方硬塞 write=true，argv 里也不能出现 --write。
+        let args = args_of("loop_review", json!({ "window": "30d", "write": true }));
+        assert_eq!(args, vec!["loop", "review", "--window", "30d"]);
+        assert!(!args.iter().any(|arg| arg == "--write"), "{args:?}");
+        let status = find_tool("loop_status").expect("loop_status 必须注册");
+        assert!(
+            status.params.iter().all(|param| param.name == "articles"),
+            "loop_status 不接受除 articles 之外的参数"
         );
     }
 
@@ -1472,7 +1535,7 @@ mod tests {
         let parsed: Value =
             serde_json::from_str(&handle_line(line).expect("must respond")).expect("valid json");
         let tools = parsed["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 32);
         for tool in tools {
             assert!(tool["name"].as_str().is_some());
             assert!(tool["description"].as_str().is_some());
