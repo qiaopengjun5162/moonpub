@@ -178,3 +178,37 @@ fn preview_json_and_text_agree_on_the_next_command() {
 
     fs::remove_dir_all(root).ok();
 }
+
+/// 普通工作区（没有 iCloud dataless 占位符）里，`status` / `workspace` 的 JSON
+/// 也必须稳定暴露 `skipped_dataless: 0`：字段时有时无会让脚本的字段读取跟着飘。
+#[test]
+fn status_and_workspace_json_expose_zero_skipped_dataless() {
+    let root = workspace("dataless-zero");
+
+    let status = run(&root, &["status", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&status.stdout)
+        .expect("status --json must print one valid JSON object");
+    assert!(status.status.success(), "status --json 失败：{value}");
+    assert_eq!(value["skipped_dataless"], 0, "{value}");
+    for stage in value["stages"].as_array().expect("stages array") {
+        assert_eq!(stage["skipped_dataless"], 0, "{value}");
+    }
+
+    let workspace_out = run(&root, &["workspace", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&workspace_out.stdout)
+        .expect("workspace --json must print one valid JSON object");
+    assert!(
+        workspace_out.status.success(),
+        "workspace --json 失败：{value}"
+    );
+    assert_eq!(value["skipped_dataless"], 0, "{value}");
+
+    let text_out = run(&root, &["workspace"]);
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(
+        !text.contains("skipped_dataless"),
+        "没有跳过时不该多出这一行：{text}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

@@ -51,6 +51,11 @@ moonpub version                       显示版本号
 `status --json` 的 `next_command` / `next_step` 同源，空工作区时指向
 `moonpub new`。
 
+iCloud vault 里未下载到本机的占位符（`SF_DATALESS`）会被跳过而不是读取；有跳过
+的阶段会打印 `⚠ skipped N iCloud dataless files (not downloaded)`，同样数量也体现在
+`status --json` / `workspace --json` 的 `skipped_dataless` 字段（恒存在，没跳过时为
+`0`）。
+
 这套写法是全命令统一的：`new`、`render`、`check`（文本与 JSON）、`preview`
 （文本与 JSON）、`preflight`、`push` 印工作区内的路径时都是这个相对形式，
 所以同一篇文章在每条命令、两种输出模式下只有**一个**字符串。工作区外的路径
@@ -121,6 +126,7 @@ moonpub check <article.md>            检查文章包 md / html / draft.json 三
 moonpub preflight <article.md> [--strict] [--links]
                                       发布前本地只读质量门：三件套 + 排版审计 + 下一步
 moonpub health [<目录>] [--strict]    一次巡检全部文章；列出「推过但没记发表」的草稿
+                                      （跳过 iCloud dataless 占位符并报告数量）
 moonpub layout-audit <html>           检查微信 HTML 的编辑器兼容风险
 moonpub layout-recipes                列出排版配方和推荐主题
 moonpub preview <article.md> [--no-open]
@@ -1214,7 +1220,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub help <command> --json` → 同一注册表里的单命令页
 - `moonpub --json help errors` → `schema_version: "help/v1"`、`moonpub_version` 、`error_schema_version: "error/v1"`、`error_codes[]`；每项含 `code` / `summary` / `example_next_step` / `exit_code`
 - `moonpub doctor --json` → `command`、`schema_version: "doctor/v1"`、`moonpub_version`、`articles_root`、`config_status`、`capabilities_summary[]`、`wechat_auth`、`ai_status`、`warnings[]`、`next_step`、`next_command`、`wechat_channels[]`（`command`、`configured_auth_method`、可选 `env_override`、`resolved_channel`、`cookie_supported`）、`whitelist`（`schema_version`、`state_readable`、`state_path`、`whitelist_blocked`，及可选 `current_ip`、`previous_ip`、`last_errcode`、`last_observed_at`、`last_success_at`、`last_command`、`user_marked_added_at`、`expected_egress_ip`、`drift_detected`、`unreadable_reason`）
-- `moonpub workspace --json` → `command`、`schema_version: "workspace/v1"`、`workspace_kind`、`entry_path`、`entry_path_label`、`total_articles`、`stage_counts`、`stages[]`、`capabilities[]`、`next_command`、`next_step`
+- `moonpub workspace --json` → `command`、`schema_version: "workspace/v1"`、`workspace_kind`、`entry_path`、`entry_path_label`、`total_articles`、`stage_counts`、`stages[]`、`capabilities[]`、`next_command`、`next_step`、`skipped_dataless`（跳过的 iCloud dataless 占位符数；每个 stage 也带各自的 `skipped_dataless`）
 - `moonpub workflow-registry --json` → `command`、`schema_version: "workflow-registry/v1"`、`source`、`workflows[]`；每条含 `id`、`package`、`status`、`owner`、`safe_start_command`、`next_command`、`user_value`、风险标记、生产边界、证据状态和文档入口
 - `moonpub evidence-status --json` → `command`、`schema_version: "evidence-status/v1"`、`base_dir`、`passed`、`required_count`、`present_count`、`missing_count`、`missing_paths[]`、`sections[]`、`next_step`、`next_command`
 - `moonpub release-check --json` → `command`、`schema_version: "release-check/v1"`、`release_version`、`repo_root`、`passed`、`checks[]`、`next_step`、`next_command`。其中 `next_command` 是**人工核对提示**（可能是 `review README.md ...` 这类散文，也可能是 `git status --short` 这类 shell 片段），不保证是 `moonpub` 命令，不要直接当命令执行；加 `--strict` 失败时，`error/v1` 里的 `next_step` 仍保证可执行
@@ -1239,10 +1245,10 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub loop status --json` → `schema: "loop/v1"`、`version`、`action: "reported"`、`stages[]`、`breaks[]`、`total_breaks`、`truncated`、可选 `ledger_warning`、`next_command`、`requires_confirmation: false`、`redacted`
 - `moonpub loop review ... --json` → `schema: "loop-review/v1"`、`version`、`action`（预演 `planned` / 写盘 `written`）、`window`（`7d` / `30d`）、`write`、`path`、`records[]`（每条带 `observed_at` 与可选 `missing[]`）、`next_command`、`requires_confirmation`、`redacted`
 - `moonpub loop advice --json` → `schema: "loop-advice/v1"`、`version`、`action`、`candidates[]`（`id`、`summary`、`evidence[]`、`missing_evidence`、`status`: `suggested` / `watch`）、`next_command`、`requires_confirmation: false`、`redacted`
-- `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`；每个 stage 含 `stage`、`count`、`files[]`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
+- `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`、`skipped_dataless`（跳过的 iCloud dataless 占位符数）；每个 stage 含 `stage`、`count`、`files[]`、`skipped_dataless`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
-- `moonpub health [<目录>] --json` → `command`、`root`、`scanned`、`clean`、`failed`、`warned`、`issues[]`（`article`、`severity`、`details[]`）、`waiting[]`（`slug`、`media_id`）
+- `moonpub health [<目录>] --json` → `command`、`root`、`scanned`、`clean`、`failed`、`warned`、`issues[]`（`article`、`severity`、`details[]`）、`waiting[]`（`slug`、`media_id`）、`skipped_dataless`（跳过的 iCloud dataless 文件/目录数）
 - `moonpub preview <article.md> --json` → `command`、`schema_version: "preview/v1"`、`article_path`、`html_path`、`opened_browser`、`next_command`
 - `moonpub push <article.md> --json` → `command`、`schema_version: "push/v1"`、`article_path`、`media_id`、`stage`、`next_step`
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`、`schema_version: "draft-from-inbox/v1"`、`input_path`、`draft_path`、可选 `html_path`、`action`、`next_command`；加 `--push` 时还有 `pushed`、`media_id`、`stage`、`next_step`

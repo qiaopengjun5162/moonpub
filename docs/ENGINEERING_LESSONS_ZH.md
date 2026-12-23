@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-23 iCloud vault 的 dataless 占位符让 `status` / `health` 阻塞：遍历时不碰 `SF_DATALESS` 并报告 `skipped_dataless`
+
+**现象：** 用户的 Obsidian vault 放在 iCloud Drive，43200 个文件里约 36318 个是 dataless 占位符（本地只有元数据，内容还在云端），`moonpub status` 跑满 60 秒超时；`check` 还会把占位 `.media_id` 当成已推送或触发按需下载，`health` 递归扫 vault 同样卡住。
+
+**根因：** 读目录后直接对每个条目做 `path.exists()` / `fs::read_to_string()` / `has_frontmatter()`，macOS 遇到 dataless 占位符会触发云端按需下载（或长时间挂起）。占位符不能只靠扩展名识别，必须读 `st_flags()` 的 `SF_DATALESS`（`0x4000_0000`）。
+
+**修复：** 复用 `src/system.rs` 的 `is_dataless_placeholder`（`symlink_metadata` + `st_flags`，非 macOS 恒 `false`）与 `read_dir_skipping(dir, skip) -> (路径, 跳过数)`：`src/status.rs` 的 `list_markdown_files_skipping` 跳过并计数 dataless `.md`，`read_statuses_skipping` 把 dataless 状态日志当空，`StatusStageReport.skipped_dataless` 汇总到 `status --json` / `workspace --json` 顶层与每个 stage，文本在阶段行后打印 `⚠ skipped N iCloud dataless files (not downloaded)`；`src/health.rs` 的 `walk` 跳过并计数 dataless 文件与目录，`waiting.media_id` 改走 `bundle::read_media_id_file`（不触发下载），`HealthReport.skipped_dataless` 进 JSON 并在文本首行给出警告；`src/bundle.rs::read_media_id_file` 入口判 dataless 返回 `Ok(None)`。所有公开入口默认用真实探测，内部函数接受 `is_dataless: impl Fn(&Path) -> bool` 供单测注入闭包模拟（临时目录造不出真实 dataless 文件）。`schema_version` 不变，JSON 字段恒存在，为 0 时文本不打印该行。
+
+**防复发：** ① 任何遍历用户 vault 的路径（`read_dir` / 递归 `walk` / 读文件）必须先过 dataless 判据，不能先 `exists()` 或直接 `read_to_string`；② 新增遍历消费者时从 `system::read_dir_skipping` 取路径与跳过数，不要各自写 `fs::read_dir`；③ 计数口径要明确（status 只计 `.md`、health 文件与目录都计）并在文本与 JSON 同时暴露；④ 「跳过」必须带警告与计数，不能静默丢文件；⑤ 测试用闭包注入，不依赖真实 iCloud 环境。
+
+**证据：** `cargo nextest run --all-features` 3276 passed / 2 skipped（独立 `CARGO_TARGET_DIR`）；新增单测：`status.rs` 4 条（dataless markdown 跳过计数、dataless 阶段目录、dataless 状态日志、文本警告行）、`health.rs` 2 条（walk 跳过文件与目录并计数、文本警告）、`bundle.rs` 1 条（dataless media_id 按未推送）、`protocol/workspace.rs` 1 条（`skipped_dataless` 在 status/workspace JSON 与文本的 >0 / 0 行为）；`tests/status_contract.rs` 新增 1 条（真实二进制 `status --json` / `workspace --json` 顶层与每 stage 的 `skipped_dataless` 为 0，文本不多行）。**边界：** 测试用闭包模拟 dataless（临时目录无法构造 `SF_DATALESS` 文件），未在真实 iCloud vault 上重跑 36318 文件场景；未跑变异测试；`read_dir_skipping` 读目录失败时软失败返回空（不再返回 `AppError::Io`）。
+
 ### 2026-12-23 五平台合规包 `FORBIDDEN` 只认 `http(s)://` / `www.`：裸域名文案带着 `overall_passed=true` 发出去，被平台按站外导流提示违规
 
 **现象：** 2026-12-22 发布的小红书笔记（iPhone 单张照片视频化 v1/v2 与 Ferry 项目图文）发布截图显示「发布成功」，随后收到平台违规提示；本地 `compliance.json` / `checks.json` 却全是 `overall_passed: true`、`forbidden_hits: []`。对应文案里带着配乐署名 `incompetech.com`、项目仓库 `github.com/qiaopengjun5162/ferry`，都没有协议头也没有 `www.`。本地 `.moonpub/` 与 `writing/` 没有任何平台违规记录，平台具体判定哪一篇只能到创作者后台通知/违规中心核对。
