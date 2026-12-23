@@ -131,6 +131,10 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
   显式跳过内置命令护栏（默认开启）；策略文件不存在时回落内置默认策略，文件存在但解析失败/
   含未知字段/取值非法时 fail-closed 退出 3 → `isError=true`（`file` / `flow` / `redact` 的
   判定不受策略改写，但坏策略同样先退 3，绝不静默放行）。
+- **独立二进制的 `op` 子命令**：`moonpub-guard` CLI 另有 `op <发布操作> [金额] [--private]`，
+  复用同一策略加载并消费 allowed_ops / amount_cap 与私密外发约束（放行 0 / 阻断 1 / 复核 2 /
+  用法或坏策略 3）；MCP `guard` tool 的 kind 暂未暴露该子命令，需要时用 `run` escape hatch 或
+  直接调 `moonpub-guard`。
 - 子进程的 stdin 是 `/dev/null`（Python 版本继承 MCP 的 stdin，会让 moonpub 读到
   JSON-RPC 流）。moonpub 的命令都是参数驱动的，不需要读 stdin。
 
@@ -156,7 +160,7 @@ cargo nextest run --all-features --bin moonpub-mcp
 > 不依赖真实 `moonpub` 二进制或网络；`tests/mcp_contract.rs` 另用真实 `moonpub-guard`
 > 进程验证阻断/复核的 `isError=true` 与 articles 目录下策略文件的消费（附加拒绝项阻断、
 > 坏策略 fail-closed）；`tests/guard_policy_contract.rs` 用真实 `moonpub-guard` 验证
-> `--articles` 与 `MOONPUB_ARTICLES` 的策略加载。
+> `--articles` 与 `MOONPUB_ARTICLES` 的策略加载，以及 `op` 子命令的 allowed_ops / amount_cap / 私密外发判定。
 
 ## 迁移记录
 

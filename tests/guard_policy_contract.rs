@@ -3,7 +3,7 @@
 //! 覆盖：未给 articles 时使用内置默认策略；articles 根目录缺 `.moonpub/policy.toml` 时回落默认；
 //! `cmd_extra_deny` 附加拒绝项阻断、`cmd_enabled = false` 显式跳过内置护栏但附加拒绝仍生效；
 //! 坏策略（负上限、未知字段）对任何子命令都 fail-closed 退出 3；`MOONPUB_ARTICLES` 回落与
-//! `--articles` 显式覆盖（优先级）。
+//! `--articles` 显式覆盖（优先级）；`op` 子命令按 `allowed_ops` / `amount_cap` 与私密内容外发约束判定。
 //!
 //! 边界：只证明策略文件经真实 CLI 被读取并影响 `command` 判定，不证明规则覆盖率，也不构成
 //! 形式化验证；`Policy` 的库层严格解析由 `tests/fail_direction_contract.rs` 与 `src/policy.rs`
@@ -194,4 +194,63 @@ fn env_falls_back_and_explicit_flag_overrides_it() {
         Some(bad_dir.path()),
     );
     assert_eq!(exit_of(&ok), 0, "{}", stderr_of(&ok));
+}
+
+#[test]
+fn op_subcommand_wires_allowed_ops_amount_cap_and_private_content() {
+    // 默认策略（无 articles）：preview 放行、delete_draft 转复核、超上限与私密外发阻断。
+    let allow = run_guard(&["op", "preview"], None);
+    assert_eq!(exit_of(&allow), 0, "{}", stderr_of(&allow));
+    assert!(stdout_of(&allow).contains("ALLOW"), "{}", stdout_of(&allow));
+
+    let draft = run_guard(&["op", "delete_draft"], None);
+    assert_eq!(exit_of(&draft), 2, "{}", stdout_of(&draft));
+    assert!(
+        stdout_of(&draft).contains("REVIEW"),
+        "{}",
+        stdout_of(&draft)
+    );
+
+    let over_cap = run_guard(&["op", "publish", "51"], None);
+    assert_eq!(exit_of(&over_cap), 1, "{}", stdout_of(&over_cap));
+    assert!(
+        stdout_of(&over_cap).contains("超过策略上限"),
+        "{}",
+        stdout_of(&over_cap)
+    );
+
+    let private = run_guard(&["op", "publish", "--private"], None);
+    assert_eq!(exit_of(&private), 1, "{}", stdout_of(&private));
+    assert!(
+        stdout_of(&private).contains("禁止外发"),
+        "{}",
+        stdout_of(&private)
+    );
+
+    let negative = run_guard(&["op", "publish", "-1"], None);
+    assert_eq!(exit_of(&negative), 2, "{}", stdout_of(&negative));
+
+    let usage = run_guard(&["op", "publish", "abc"], None);
+    assert_eq!(exit_of(&usage), 3);
+    assert!(stderr_of(&usage).contains("FAIL-CLOSED"));
+
+    // 自定义策略文件：白名单与上限同时生效。
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_str().expect("utf8 path");
+    write_policy(dir.path(), "allowed_ops = [\"preview\"]\namount_cap = 2\n");
+    let not_allowed = run_guard(&["--articles", root, "op", "publish", "1"], None);
+    assert_eq!(exit_of(&not_allowed), 2, "{}", stdout_of(&not_allowed));
+    let at_cap = run_guard(&["--articles", root, "op", "preview", "2"], None);
+    assert_eq!(exit_of(&at_cap), 0, "{}", stderr_of(&at_cap));
+    let over_custom = run_guard(&["--articles", root, "op", "preview", "3"], None);
+    assert_eq!(exit_of(&over_custom), 1, "{}", stdout_of(&over_custom));
+
+    // 坏策略在读盘后、子命令分发前 fail-closed，op 也不能静默放行。
+    let bad_dir = tempfile::tempdir().expect("tempdir");
+    let bad_root = bad_dir.path().to_str().expect("utf8 path");
+    write_policy(bad_dir.path(), "amount_cap = -5\n");
+    let bad = run_guard(&["--articles", bad_root, "op", "preview"], None);
+    assert_eq!(exit_of(&bad), 3, "{}", stdout_of(&bad));
+    assert!(!stdout_of(&bad).contains("ALLOW"));
+    assert!(stderr_of(&bad).contains("FAIL-CLOSED"));
 }
