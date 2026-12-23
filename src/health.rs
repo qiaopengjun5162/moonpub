@@ -69,6 +69,8 @@ pub struct HealthReport {
     pub clean: usize,
     pub issues: Vec<ArticleIssue>,
     pub waiting: Vec<WaitingDraft>,
+    /// 巡检时被跳过的 iCloud dataless 占位符数量（内容未下载到本机，不读）。
+    pub skipped_dataless: usize,
 }
 
 impl HealthReport {
@@ -87,39 +89,65 @@ impl HealthReport {
     }
 }
 
+/// 递归收集的结果：文章清单 + 跳过的 iCloud dataless 占位符数量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedArticles {
+    pub articles: Vec<PathBuf>,
+    pub skipped_dataless: usize,
+}
+
 /// 递归收集 `<root>` 下所有带 YAML frontmatter 的 `.md`。
 ///
 /// 过滤条件是「首行 `---`」而不是「后缀 .md」：文章目录里躺着 `BACKLOG.md`
 /// 这类索引文件，把它当文章跑 preflight 只会刷出一堆「html missing」的假硬伤。
-pub fn collect_articles(root: &Path) -> Result<Vec<PathBuf>, AppError> {
-    let mut out = Vec::new();
-    walk(root, &mut out)?;
-    out.sort();
+pub fn collect_articles(root: &Path) -> Result<CollectedArticles, AppError> {
+    collect_articles_skipping(root, crate::system::is_dataless_placeholder)
+}
+
+/// 同 [`collect_articles`]，dataless 判定可注入（单测用闭包模拟 iCloud 占位符）。
+fn collect_articles_skipping(
+    root: &Path,
+    is_dataless: impl Fn(&Path) -> bool,
+) -> Result<CollectedArticles, AppError> {
+    let mut out = CollectedArticles {
+        articles: Vec::new(),
+        skipped_dataless: 0,
+    };
+    walk(root, &mut out, &is_dataless)?;
+    out.articles.sort();
     Ok(out)
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), AppError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        // 子目录读不了（权限 / 符号链接断掉）不该让整次巡检失败：
-        // 巡检的价值是「把能看的都看了」，不是「有一处读不了就全不出报告」。
-        Err(_) => return Ok(()),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
+fn walk(
+    dir: &Path,
+    out: &mut CollectedArticles,
+    is_dataless: &dyn Fn(&Path) -> bool,
+) -> Result<(), AppError> {
+    // 目录本身就是占位符时整棵子树都不进去，只计 1；内容未下载，递归只会徒劳。
+    if is_dataless(dir) {
+        out.skipped_dataless += 1;
+        return Ok(());
+    }
+    // 条目级命中（文件与目录）也计数并跳过：`has_frontmatter` 只会在非占位符上调用。
+    let (paths, skipped) = crate::system::read_dir_skipping(dir, is_dataless);
+    out.skipped_dataless += skipped;
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
         if path.is_dir() {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            walk(&path, out)?;
+            walk(&path, out, is_dataless)?;
             continue;
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
             continue;
         }
         if has_frontmatter(&path) {
-            out.push(path);
+            out.articles.push(path);
         }
     }
     Ok(())
@@ -140,7 +168,9 @@ fn has_frontmatter(path: &Path) -> bool {
 /// 跑一次巡检。`root` 是要扫的目录，`articles_dir` 是配置里的文章根
 /// （`preflight_article` 用它解析相对路径与找 `<slug>.media_id`）。
 pub fn run_health(root: &Path, articles_dir: &Path) -> Result<HealthReport, AppError> {
-    let articles = collect_articles(root)?;
+    let collected = collect_articles(root)?;
+    let skipped_dataless = collected.skipped_dataless;
+    let articles = collected.articles;
     let statuses = crate::status::last_status_by_slug(articles_dir)?;
     let mut issues = Vec::new();
     let mut waiting = Vec::new();
@@ -204,10 +234,11 @@ pub fn run_health(root: &Path, articles_dir: &Path) -> Result<HealthReport, AppE
             if has_media_id && statuses.get(slug).map(String::as_str) == Some("ready") {
                 waiting.push(WaitingDraft {
                     slug: slug.to_owned(),
-                    media_id: fs::read_to_string(&media_path)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned(),
+                    // 复用 `read_media_id_file`：dataless 占位符不读内容，按无 id 处理。
+                    media_id: crate::bundle::read_media_id_file(&media_path)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -219,6 +250,7 @@ pub fn run_health(root: &Path, articles_dir: &Path) -> Result<HealthReport, AppE
         clean,
         issues,
         waiting,
+        skipped_dataless,
     })
 }
 
@@ -232,6 +264,12 @@ pub fn report_text(report: &HealthReport) -> String {
         report.clean,
         report.issues.len()
     ));
+    if report.skipped_dataless > 0 {
+        out.push_str(&format!(
+            "⚠ skipped {} iCloud dataless files (not downloaded)\n",
+            report.skipped_dataless
+        ));
+    }
 
     let mut ordered: Vec<&ArticleIssue> = report.issues.iter().collect();
     ordered.sort_by_key(|issue| (issue.severity != Severity::Fail, issue.article.clone()));
@@ -354,6 +392,7 @@ pub fn report_json(report: &HealthReport) -> String {
         "warned": report.issues.iter().filter(|i| i.severity == Severity::Warn).count(),
         "issues": issues,
         "waiting": waiting,
+        "skipped_dataless": report.skipped_dataless,
     });
     serde_json::to_string_pretty(&payload)
         .unwrap_or_else(|error| format!("{{\"serialization_error\":\"{error}\"}}"))
@@ -397,10 +436,12 @@ mod tests {
 
         let found = collect_articles(&root).unwrap();
         let names: Vec<String> = found
+            .articles
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["a.md", "b.md"]);
+        assert_eq!(found.skipped_dataless, 0);
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -414,7 +455,12 @@ mod tests {
         write(&root.join("real.md"), &article("Real"));
 
         let found = collect_articles(&root).unwrap();
-        assert_eq!(found.len(), 1, "只有 real.md 该被收：{found:?}");
+        assert_eq!(
+            found.articles.len(),
+            1,
+            "只有 real.md 该被收：{:?}",
+            found.articles
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -427,7 +473,12 @@ mod tests {
         write(&root.join("plain.md"), "正文开头没有 frontmatter\n");
 
         let found = collect_articles(&root).unwrap();
-        assert_eq!(found.len(), 2, "BOM 和空行开头都该认：{found:?}");
+        assert_eq!(
+            found.articles.len(),
+            2,
+            "BOM 和空行开头都该认：{:?}",
+            found.articles
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -557,6 +608,7 @@ mod tests {
                 has_media_id: false,
             }],
             waiting: Vec::new(),
+            skipped_dataless: 0,
         };
 
         assert!(
@@ -590,6 +642,7 @@ mod tests {
                 slug: "c".to_owned(),
                 media_id: "100019525".to_owned(),
             }],
+            skipped_dataless: 2,
         };
 
         let json = report_json(&report);
@@ -599,6 +652,7 @@ mod tests {
         assert_eq!(parsed["clean"], 1);
         assert_eq!(parsed["failed"], 1);
         assert_eq!(parsed["warned"], 1);
+        assert_eq!(parsed["skipped_dataless"], 2);
         assert_eq!(parsed["issues"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["waiting"][0]["slug"], "c");
     }
@@ -624,6 +678,7 @@ mod tests {
                 },
             ],
             waiting: Vec::new(),
+            skipped_dataless: 0,
         };
 
         let text = report_text(&report);
@@ -631,5 +686,63 @@ mod tests {
         let warn_at = text.find("warn.md").expect("warn article listed");
         assert!(fail_at < warn_at, "硬伤必须排在警告前面：\n{text}");
         assert!(text.contains("moonpub preflight"));
+        assert!(
+            !text.contains("skipped"),
+            "没跳过时不该多出警告行：\n{text}"
+        );
+    }
+
+    /// 闭包标记的 dataless 文件/目录不计入文章，只进 skipped_dataless。
+    #[test]
+    fn walk_skips_dataless_files_and_directories_and_counts_them() {
+        let root = temp_root("dataless-walk");
+        write(&root.join("a.md"), &article("A"));
+        write(&root.join("b.md"), &article("B"));
+        write(&root.join("sub/c.md"), &article("C"));
+        write(&root.join("skipdir/d.md"), &article("D"));
+
+        let found = collect_articles_skipping(&root, |path| {
+            matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("b.md" | "skipdir")
+            )
+        })
+        .unwrap();
+
+        let names: Vec<String> = found
+            .articles
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["a.md", "c.md"]);
+        assert_eq!(found.skipped_dataless, 2);
+
+        // 根目录本身是占位符：整次扫描空结果 + 计数 1（不递归）。
+        let whole = collect_articles_skipping(&root, |_| true).unwrap();
+        assert!(whole.articles.is_empty());
+        assert_eq!(whole.skipped_dataless, 1);
+        // 普通临时文件不是 dataless：默认入口计数恒为 0。
+        assert_eq!(collect_articles(&root).unwrap().skipped_dataless, 0);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_report_warns_about_skipped_dataless_files() {
+        let report = HealthReport {
+            root: PathBuf::from("writing/articles"),
+            scanned: 0,
+            clean: 0,
+            issues: Vec::new(),
+            waiting: Vec::new(),
+            skipped_dataless: 5,
+        };
+
+        let text = report_text(&report);
+
+        assert!(
+            text.contains("⚠ skipped 5 iCloud dataless files (not downloaded)"),
+            "{text}"
+        );
     }
 }

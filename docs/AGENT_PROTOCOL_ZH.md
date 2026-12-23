@@ -237,6 +237,7 @@ stdout 有没有内容，取决于调用方式：
 - `capabilities`
 - `next_command`
 - `next_step`
+- `skipped_dataless`（跳过的 iCloud dataless 占位符数；每个 stage 也带各自的数量）
 
 推荐做法：
 

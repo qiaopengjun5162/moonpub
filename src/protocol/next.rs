@@ -64,6 +64,7 @@ mod tests {
                 has_html,
                 media_id: media_id.map(str::to_owned),
             }],
+            skipped_dataless: 0,
         }
     }
 
@@ -73,6 +74,7 @@ mod tests {
             .map(|stage| StatusStageReport {
                 stage: (*stage).to_owned(),
                 files: Vec::new(),
+                skipped_dataless: 0,
             })
             .collect()
     }
