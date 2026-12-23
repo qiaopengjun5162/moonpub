@@ -147,7 +147,7 @@
 - **登录与 profile**：独立 Chrome profile `~/.config/moonpub/twitter-chrome-profile`；浏览器默认无头，首次登录或观察加 `--headed`（程序不代解验证码 / 2FA）。
 - **安全闸**：默认预演；`--probe` 只读探测并输出到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`）；`--execute` 才真正提交；只有服务端 `CreateTweet` 响应带回 tweet id 且回读一致才记 `Published`，否则记 `package_ready`。
 - **选择器状态**：按 2026-12 的 x.com DOM 快照对齐，尚未真机 `--execute` 复测——首次运行先跑 `--probe`；x.com 改版后可能失效。
-- **台账与总控**：`--article <md>` 写入统一发布台账（平台 id `twitter`）；`publish-all` 暂未接入 twitter 输入。
+- **台账与总控**：`--article <md>` 写入统一发布台账（平台 id `twitter`）；`publish-all` 通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入同一浏览器车道（`package-all` 仍不产出 X 离线包）。
 - **真发状态**：尚未真机发布；首次运行前先手机端确认文案/媒体，再 `--probe`、再 `--execute`。
 
 ---
@@ -195,3 +195,4 @@
 | 2026-12-18 | 视频号图文真发打通并记录：标题 ≤22 字、描述 ≤1000 字；图文入口 `finderNewLifeCreate`；修复 `channels-publish` 图文路由、shadow DOM 按钮命中、相对素材路径、登录 cookie 兼容与渲染等待 | 视频号图文 00:19 真发成功（图文列表第 4 条 + 「已发表」toast），`cargo test --lib channels_publish` 34 passed |
 | 2026-12-18 | 新增发布前置硬规则：正式发表前必须先在手机端预览并由用户确认，禁止跳过预览直接真发 | 用户要求「下次要先手机预览」 |
 | 2026-12-22 | 补记 X（推特）浏览器车道：≤ 280 加权字符、≤ 4 图或恰好 1 视频不可混放、独立 profile `twitter-chrome-profile`、默认无头 / `--headed`、无离线包、`publish-all` 暂未接入；选择器为 2026-12 快照待真机 `--execute` 复测 | `moonpub help twitter-publish` 与 PR #513/#520/#535 源码口径对齐 |
+| 2026-12-23 | 修正 X（推特）总控状态：`publish-all` 已通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入同一 `twitter-publish` 浏览器车道（`package-all` 仍不含 X），取代 2026-12-22 行里「`publish-all` 暂未接入」的当前状态判断 | `moonpub help publish-all`、`src/publish_plan.rs`、`src/app_syndicate.rs` 与 README 口径对齐 |

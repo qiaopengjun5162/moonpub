@@ -29,7 +29,7 @@ This document is not a disclaimer. It writes down the real boundaries so that "t
 - Login and captcha are not bypassed: the browser runs headless by default and fails fast when the session is missing; use `--headed` to sign in or watch the run. MoonPub never solves captchas or 2FA for you.
 - Selectors track a 2026-12 DOM snapshot of x.com and have not been re-verified with a real `--execute` run: run `--probe` first (read-only, output under `MOONPUB_TWITTER_PROBE_DIR`, default `/tmp/moonpub-twitter-probe`), and expect breakage when x.com changes.
 - One tweet per run: up to 280 weighted characters (CJK 2, Latin 1, URL 23), and either up to 4 images or exactly 1 video — mixed media is rejected.
-- `published` is recorded only when a `CreateTweet` response returns a tweet id that read-back confirms; otherwise the ledger keeps `package_ready`. `publish-all` does not pick up twitter yet.
+- `published` is recorded only when a `CreateTweet` response returns a tweet id that read-back confirms; otherwise the ledger keeps `package_ready`. `publish-all` runs the same browser lane via `--twitter-media` plus `--twitter-text` / `--twitter-text-file`; `package-all` still produces no X package.
 
 ## Feedback-side limits
 
