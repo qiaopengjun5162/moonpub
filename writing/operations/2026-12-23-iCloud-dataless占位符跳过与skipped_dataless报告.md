@@ -56,7 +56,7 @@ status_contract: 6 passed（含新增 status_and_workspace_json_expose_zero_skip
 
 ## 证据
 
-- PR：<https://github.com/qiaopengjun5162/moonpub/pull/PRNUM>
+- PR：<https://github.com/qiaopengjun5162/moonpub/pull/616>
 - 提交：见 PR commits
 - 复算命令：
 
