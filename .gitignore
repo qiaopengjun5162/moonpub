@@ -158,6 +158,9 @@ writing/articles/**/.moonpub/
 /.moonpub/preview_to.*
 /.moonpub/publish-ledger.json
 /.moonpub/wechat-image/
+# knowledge loop 的封签计划与存档体检报告（`archive plan` / `retention scan` 的产物）。
+/.moonpub/archive-plan-*.json
+/.moonpub/retention-report-*.json
 
 # Machine-specific tool caches / scan configs.
 /.arts/
