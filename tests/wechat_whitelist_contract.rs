@@ -114,10 +114,26 @@ fn record_one(
     requests: &Arc<Mutex<Vec<String>>>,
     responses: &Arc<Mutex<VecDeque<String>>>,
 ) {
+    // 从 nonblocking listener accept 的 socket 在 macOS 上会继承 O_NONBLOCK：
+    // 刚 accept、请求字节还没到时 read 立刻 WouldBlock，旧写法 unwrap_or(0) 会把
+    // 这次空读记成一条空请求（" "）并回默认响应，高负载并行全量里偶发假红。
+    // 与 whitelist_runtime_contract / mock_wechat 的夹具一样显式切回阻塞。
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let mut buf = [0u8; 2048];
-    let read = stream.read(&mut buf).unwrap_or(0);
-    let text = String::from_utf8_lossy(&buf[..read]);
+    let mut text = String::new();
+    for _ in 0..8 {
+        let mut buf = [0u8; 2048];
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => {
+                text.push_str(&String::from_utf8_lossy(&buf[..read]));
+                if text.contains('\n') {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
     let first_line = text.lines().next().unwrap_or("");
     requests
         .lock()

@@ -713,6 +713,10 @@ pub(crate) fn wait_for_callback(port: u16, within: Duration) -> Result<String, A
 /// 读一行而不是读干净：浏览器随后还会发 favicon 请求，那个端口的其余字节没有任何用途；
 /// 读满 buffer 反而会把「客户端还没发完」误判成错误。
 fn read_request_line(stream: &mut std::net::TcpStream) -> String {
+    // macOS 上从 nonblocking listener accept 出的 socket 会继承 O_NONBLOCK：
+    // 浏览器先建连、请求行后到时，不切回阻塞就会立刻 WouldBlock 读成空串，
+    // 回调解码拿不到 code/state。切回阻塞后再靠 2s 读超时兼顾浏览器不发请求的场景。
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut line = String::new();
     let mut byte = [0_u8; 1];
@@ -1417,5 +1421,39 @@ mod tests {
             request.contains("redirect_uri=http%3A%2F%2Flocalhost%3A8765"),
             "redirect_uri 必须原样送回去：{request}"
         );
+    }
+
+    /// 回调请求行可能在 accept 之后才到（浏览器先建连，再把请求写进来）。
+    ///
+    /// macOS 上 nonblocking listener accept 出的 socket 会继承 O_NONBLOCK：
+    /// 旧实现在这里读到 WouldBlock、返回空串，回调解码拿不到 code/state。
+    #[test]
+    fn wait_for_callback_reads_a_request_that_arrives_after_accept() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("pick port");
+        let port = probe.local_addr().expect("addr").port();
+        drop(probe);
+
+        let client = thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(stream) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => panic!("connect callback listener: {error}"),
+                }
+            };
+            // 让 accept 落在请求字节到达之前，重现「先建连、后发请求」的时序。
+            thread::sleep(Duration::from_millis(300));
+            stream
+                .write_all(b"GET /?code=CODE123&state=XYZ HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .expect("write callback request");
+            stream.flush().expect("flush callback request");
+        });
+
+        let line = wait_for_callback(port, Duration::from_secs(5)).expect("callback");
+        client.join().expect("client");
+        assert_eq!(line, "GET /?code=CODE123&state=XYZ HTTP/1.1");
     }
 }
