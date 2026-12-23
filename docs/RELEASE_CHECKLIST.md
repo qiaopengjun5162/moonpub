@@ -118,6 +118,8 @@ cargo deny check
 
 ## 发版流程（实际生效机制）
 
+**触发条件：只由用户明确要求。** 合并常规代码/文档 PR 不等于发版——release-please 自动开的「`chore(main): release X.Y.Z`」PR 在用户没开口时保持 open 当作待发批次：不要合并它，不要把 draft release 改成发布态（`gh release edit ... --draft=false`），不要手推 `v*` tag，也不要触发 `release.yml`。2026-12-23 实测：把每个小切片合并都接上发版链，一天内连出多个 patch 版本，用户明确要求改成「可以合并，但不要发布」。只有用户明确说「发版 / 发布 / 上线」时才从下面第 1 步走起。
+
 release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不会自动构建资产**——根因是 release-please 用默认 `GITHUB_TOKEN` 创建 release/tag，而 GitHub 规定 GITHUB_TOKEN 产生的事件不会触发其它 workflow。所以 `release: published` 和 `push: tags` 都点不着火（v0.4.8/v0.4.9 都曾因此 0 资产）。
 
 每一步：
