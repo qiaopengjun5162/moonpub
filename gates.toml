@@ -96,7 +96,7 @@ why = "check-promises.rs --selftest 用 12 个变异样本证明检查器会红�
 coverage = "selftest"
 name = "specs"
 script = "scripts/spec-lint.sh"
-why = "spec-lint --selftest 用合成规格文档双向证明：合规样本与被注入空格的标题（`成 功标 准`、`不 包 含`）必须放行；缺 H1 / 目标 / 范围 / 验收节、验收节只有空壳没有可核对条目必须红并点名规则；只缺建议项（边界 / 仓库路径）默认档放行而 --strict 必须红；反引号里引用的仓库路径不存在时默认档只提示、--strict 计入失败、--root 下探针存在时放行，通配符与仓库外路径不误报；--advice 对验收条目里的模糊词与缺可核对线索、跳过代码块与行内代码后的占位符残留、只写「暂无」的空壳风险节给出不阻断提示（验收标题强键优先、忽略 H1 文档标题；写实风险节不误报；--strict 仍 0、不加 --advice 不输出）；不存在的目录与空目录必须按输入错退出 2（空清单上的全部通过是假绿）。调用点在 Justfile 的 specs recipe 与 CI 同名步骤各两行，删任一处 check-gates 会红；量仓库那条显式带 --strict，由 tests/gates_selftest_contract.rs::the_specs_gate_runs_in_strict_mode_in_justfile_and_ci 对账（去掉 --strict 会红）"
+why = "spec-lint --selftest 用合成规格文档双向证明：合规样本与被注入空格的标题（`成 功标 准`、`不 包 含`）必须放行；缺 H1 / 目标 / 范围 / 验收节、验收节只有空壳没有可核对条目必须红并点名规则；H1 文档标题不能冒充目标 / 范围 / 验收 / 边界节（只认 level ≥ 2 的节标题），验收节只有围栏代码块里的列表项必须缺 acceptance_items；只缺建议项（边界 / 仓库路径）默认档放行而 --strict 必须红；反引号里引用的仓库路径不存在时默认档只提示、--strict 计入失败、--root 下探针存在时放行，通配符与仓库外路径不误报；--advice 对验收条目里的模糊词与缺可核对线索、跳过代码块与行内代码后的占位符残留、只写「暂无」的空壳风险节给出不阻断提示（验收标题强键优先、忽略 H1 文档标题；写实风险节不误报；--strict 仍 0、不加 --advice 不输出）；不存在的目录与空目录必须按输入错退出 2（空清单上的全部通过是假绿）。调用点在 Justfile 的 specs recipe 与 CI 同名步骤各两行，删任一处 check-gates 会红；量仓库那条显式带 --strict，由 tests/gates_selftest_contract.rs::the_specs_gate_runs_in_strict_mode_in_justfile_and_ci 对账（去掉 --strict 会红）"
 
 [[gate]]
 coverage = "selftest"

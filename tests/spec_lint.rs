@@ -6,7 +6,8 @@
 //! 合成目录里缺验收节的规格必须退出 1 并点名 `acceptance`；目录不存在或为空目录必须退出
 //! 2（输入错，而不是门禁红）；引用不存在的仓库路径默认档只提示、`--strict` 计入失败、
 //! `--root` 下探针存在时放行；`--advice` 打印质量提示但永不改退出码（`--strict` 也不阻断），
-//! 验收强键优先 / 占位符残留 / 风险节空壳三类扩展提示在真实二进制上同样只提示不阻断。
+//! 验收强键优先 / 占位符残留 / 风险节空壳三类扩展提示在真实二进制上同样只提示不阻断；
+//! H1 文档标题不能冒充目标 / 范围 / 验收节，围栏代码块里的列表项不算验收条目。
 
 use std::fs;
 use std::path::PathBuf;
@@ -274,6 +275,43 @@ fn advice_is_printed_only_with_flag_and_never_blocks() {
     );
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn h1_title_and_fenced_blocks_cannot_fake_sections_through_the_binary() {
+    let dir = fixture("section-guard-specs");
+    fs::write(
+        dir.join("spec.md"),
+        "# 目标与范围与验收\n\n只有文档标题，没有节标题。\n",
+    )
+    .expect("write h1 spec");
+    let h1 = run(&["--dir", &dir.display().to_string()]);
+    let h1_body = text(&h1);
+    assert_eq!(code(&h1), 1, "H1 不该满足必需节：{h1_body}");
+    assert!(
+        h1_body.contains("缺必需节 [goal, scope, acceptance]"),
+        "没点名 H1 不能充当必需节：{h1_body}"
+    );
+
+    let fenced_dir = fixture("fenced-acceptance-specs");
+    fs::write(
+        fenced_dir.join("spec.md"),
+        "# 围栏验收样本\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- Out of Scope：不改发布链路\n\n## Acceptance Criteria\n\n```text\n1. 围栏里的条目不是验收项\n```\n",
+    )
+    .expect("write fenced spec");
+    let fenced = run(&["--dir", &fenced_dir.display().to_string()]);
+    let fenced_body = text(&fenced);
+    assert_eq!(
+        code(&fenced),
+        1,
+        "围栏里的列表项不该满足验收条目：{fenced_body}"
+    );
+    assert!(
+        fenced_body.contains("缺必需节 [acceptance_items]"),
+        "没点名围栏条目不算验收条目：{fenced_body}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&fenced_dir);
 }
 
 #[test]
