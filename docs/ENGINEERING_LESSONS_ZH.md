@@ -4039,6 +4039,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **证据：** 2026-12-23 实测：真实仓库 `moonpub --json --articles . retention scan --root writing/operations` → **rc=0**、`totals={git:0,obsidian:50,discard:0,manual:0}`、`total_items=50`、`ledger_warning`「发布台账 ... 是旧格式（无审计链）：已读入 38 条，下一次写入会补建审计链」；`cargo nextest run --all-features` → **3267 passed / 2 skipped**（旧 3263 + classify 1、retention 2、contract 1）；`cargo nextest run --all-features --test wechat_whitelist_contract` 单独 13/13 通过；`check-clean` 3552 / 28、`check-invariants` 89、`check-gates` 14、`lint-docs --changed` 0 issues、obsidian-plugin 24 tests + build OK；`evidence.json` 重录于 `4a2f61d`（3267 passed、行覆盖 81.69%、`source_hash=f36fd2ff…`、`recorded_at=2026-12-23T09:43:08Z`）。**诚实边界：** 真实 `writing/operations` 范围本轮没有 Discard 项，降级与 apply 拒绝由临时夹具测试证明；未加台账迁移命令。
 
+## 2026-12-23 nonblocking listener accept 出的 socket 在 macOS 上继承 O_NONBLOCK：YouTube 授权回调与微信测试夹具都读到空串
+
+**现象：** ① YouTube 授权回调 `youtube::auth::wait_for_callback` 在浏览器先建连、请求行稍后才到时会返回空串，回调解码拿不到 `code` / `state`；② 微信契约测试夹具 `tests/wechat_whitelist_contract.rs::record_one` 偶发把一次请求记成空条目（`" "`），高负载并行全量里 `wechat_image_default_appsecret_flow_stays_unchanged` / `wechat_image_env_override_of_toml_cookie_still_uses_appsecret` 随机红，三次阻塞 `evidence.sh record`。
+
+**根因：** `TcpListener::set_nonblocking(true)` 之后 `accept()` 返回的 `TcpStream` 在 macOS 上继承 `O_NONBLOCK`；连接刚被 accept、客户端请求字节还没到时 `read` 立刻返回 `WouldBlock`。`read_request_line` 用 `stream.read(&mut byte).unwrap_or(0) == 1` 当循环条件、`record_one` 用 `stream.read(&mut buf).unwrap_or(0)` 当读到的字节数，都把这次空读当成了「请求为空」而不是「还没读到」。负载高、客户端进程被调度延后时才发作，所以单跑通过、并行全量偶发红。
+
+**修复：** 两处都在读之前显式 `stream.set_nonblocking(false)`（与 `src/mock_wechat.rs`、`src/lib.rs`、`tests/whitelist_runtime_contract.rs` 已有做法一致），超时仍由 `set_read_timeout` 约束；`record_one` 同时改为最多读 8 块直到首行出现换行，避免首包被分段时首行为空。回调用例新增 `wait_for_callback_reads_a_request_that_arrives_after_accept`（客户端建连后 sleep 300ms 再发请求行），在旧实现下稳定返回 `""` 而红、修复后返回完整请求行。
+
+**防复发：** ① 任何用 `set_nonblocking(true)` 轮询 accept 的测试桩/回调服务器，必须在读之前显式 `set_nonblocking(false)`，不能信任平台不继承该标志；② 「读失败」与「读到空」不能用 `unwrap_or(0)` 混成一个值；③ 夹具的随机红要先查是否把 `WouldBlock` 静默当成了空数据，别先用重试掩盖。
+
+**证据：** 探针实测 macOS 上 nonblocking listener accept 出的 stream 立刻 `read` 返回 `Err(WouldBlock)`；新用例在旧实现上 `left: "" / right: "GET /?code=CODE123&state=XYZ HTTP/1.1"` 失败（0.31s），加 `set_nonblocking(false)` 后 0.317s 通过；`tests/wechat_whitelist_contract.rs` 13 passed；修复后全量 `cargo nextest run --all-features` 通过。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
