@@ -154,6 +154,10 @@ pub struct XhsPackageOptions {
     /// 从禁词扫描里豁免的词（`|` 分隔）。只影响本包，且命中会原样写进
     /// `checks.json.allowed_terms` / `compliance.json.allowed_terms` 留痕。
     pub allow_terms: Option<String>,
+    /// 内容是否含 AI 生成成分。为真时写进 `compliance.json.ai_generated` 与
+    /// `checks.json.ai_declaration_required`，README 强制提示发布时勾选平台 AI 声明；
+    /// 发布侧据此拒绝 `--execute` 自动发布（平台治理公告禁止 AI 生成内容自动发布）。
+    pub ai_generated: bool,
 }
 
 /// 从 index.md 图注里解析出的时间事实：来源标签、最早/最晚时间戳、允许日期集合。
@@ -673,6 +677,26 @@ fn read_card_dir(dir: &Path) -> Result<CardImages, String> {
     Ok(out)
 }
 
+/// 图文与视频两条 README 共用同一段 AI 声明提示：同一句合规要求只留一份，
+/// 免得一边改了另一边的清单还在说「不用管」。返回（说明条目，人工清单第 4 条）。
+fn ai_readme_lines(ai_generated: bool) -> (String, String) {
+    if !ai_generated {
+        return (String::new(), String::new());
+    }
+    (
+        "- 内容含 AI 生成成分（`--ai`）：平台治理公告禁止 AI 生成内容自动发布，`xhs-publish --execute` 会拒绝本包；请在小红书 App 内人工发布并勾选平台 AI 声明。\n"
+            .to_owned(),
+        "4. 发布时已勾选小红书「AI 生成内容」声明（内容含 AI 生成成分）。\n".to_owned(),
+    )
+}
+
+/// README 的卡片目录行：卡片模式才有，非卡片模式留空不让模板多出一行。
+fn cards_dir_line(cards_dir: Option<&Path>) -> String {
+    cards_dir
+        .map(|d| format!("- 卡片目录：`{}`\n", d.display()))
+        .unwrap_or_default()
+}
+
 /// 生成合规包。返回 compliance.json 的内容，便于 `--json` 输出与测试断言。
 pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     // 豁免表先解析：标签和正文走同一份，不然会出「正文放行、标签被拒」这种说不清的包。
@@ -908,6 +932,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "all_exif_gps_stripped": exif_ok,
             "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
             "allowed_terms": waived,
+            "ai_declaration_required": opts.ai_generated,
             "copy_risk": copy_risk_json(&copy),
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_source.clone(),
@@ -987,6 +1012,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
         "allowed_terms": waived,
+        "ai_generated": opts.ai_generated,
         "blocking_reasons": blocking,
         "failure_hint": failure_hint,
         "publish_action": "none",
@@ -1001,10 +1027,8 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     } else {
         "1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n"
     };
-    let cards_line = cards_dir
-        .as_ref()
-        .map(|d| format!("- 卡片目录：`{}`\n", d.display()))
-        .unwrap_or_default();
+    let cards_line = cards_dir_line(cards_dir.as_deref());
+    let (ai_note, ai_step) = ai_readme_lines(opts.ai_generated);
     let readme = format!(
         "# 小红书合规素材包（未发布）\n\n\
          - 来源归档：`{}`\n\
@@ -1014,11 +1038,14 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
          - 标题控制在 {TITLE_LIMIT} 字内（小红书编辑器上限）。\n\
          - 话题标签保留在正文末尾，小红书据此建立话题入口。\n\
          - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
-         - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\n\
+         - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\
+         {ai_note}\
+         \n\
          发布前人工清单：\n\n\
          {review_step}\
          2. 确认文案和图片均无站外导流（微信/二维码/外链/口令/联系方式）。\n\
-         3. 确认标题、话题标签符合当期平台规则；发布后按平台门禁复查。\n",
+         3. 确认标题、话题标签符合当期平台规则；发布后按平台门禁复查。\n\
+         {ai_step}",
         src.display(),
         sources.len(),
         note_count,
@@ -1121,6 +1148,7 @@ fn build_video_package(
         "video_sha256": sha,
         "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
         "allowed_terms": waived,
+        "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk_json(&copy),
         "copy_dates_all_from_facts": bad_dates.is_empty(),
         "passed": passed,
@@ -1142,6 +1170,7 @@ fn build_video_package(
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
         "allowed_terms": waived,
+        "ai_generated": opts.ai_generated,
         "blocking_reasons": blocking,
         "publish_action": "none",
         "notes": [check],
@@ -1153,17 +1182,21 @@ fn build_video_package(
         "overall_passed": passed,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
+    let (ai_note, ai_step) = ai_readme_lines(opts.ai_generated);
     let readme = format!(
         "# 小红书视频笔记合规素材包（未发布）\n\n\
          - 来源归档：`{}`\n\
          - 视频 1 个：`video/{name}`（{} 字节，sha256 `{}`）；原样复制不转码。\n\
          - 标题控制在 {TITLE_LIMIT} 字内；话题标签保留在正文末尾。\n\
          - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
-         - **本包不会自动发布**；`xhs-publish --execute` 会走视频投稿 tab 上传并发布。\n\n\
+         - **本包不会自动发布**；`xhs-publish --execute` 会走视频投稿 tab 上传并发布。\n\
+         {ai_note}\
+         \n\
          发布前人工清单：\n\n\
          1. 完整看一遍视频，确认画面/字幕/配乐可发布（配乐版权由发布账号承担）。\n\
          2. 确认文案无站外导流（微信/二维码/外链/口令/联系方式）。\n\
-         3. 确认标题、话题标签符合当期平台规则。\n",
+         3. 确认标题、话题标签符合当期平台规则。\n\
+         {ai_step}",
         src.display(),
         bytes.len(),
         sha,
@@ -1758,6 +1791,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
         assert_eq!(comp["overall_passed"], true);
@@ -1851,6 +1885,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
 
@@ -1895,6 +1930,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
 
@@ -1954,6 +1990,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
         let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
@@ -1999,6 +2036,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
 
@@ -2050,6 +2088,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "err={err}");
@@ -2078,6 +2117,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "{err}");
@@ -2100,6 +2140,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         };
         assert!(build_package(&base).unwrap_err().contains("标签不应自带"));
         let mut bad_fit = base;
@@ -2234,6 +2275,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: Some(cards.clone()),
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
         assert_eq!(comp["source_kind"], "cards");
@@ -2284,6 +2326,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: Some(cards),
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "{err}");
@@ -2318,6 +2361,7 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: Some(cards.clone()),
             allow_terms: allow.map(str::to_owned),
+            ai_generated: false,
         };
 
         let blocked = build_package(&opts(None, src.join("pkg-blocked"))).unwrap();
@@ -2374,10 +2418,106 @@ mod tests {
             bg: "#1e4d42".to_owned(),
             cards: None,
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
         let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
         assert!(note.starts_with("# 测试\n"), "{note}");
         assert!(!note.contains("（1/1）"), "{note}");
+    }
+
+    /// `--ai` 是合规声明链路：打包期必须同时写进 `compliance.json` 与每篇
+    /// `checks.json`，并在 README 补上「发布时已勾选平台 AI 声明」这条人工清单；
+    /// 默认（非 AI）不能出现这些字样，否则清单会变成狼来了。
+    #[test]
+    fn ai_generated_flag_is_recorded_in_compliance_checks_and_readme() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(dir.path(), "![拍摄时间 2025-08-07 15:19:31](0001.png)\n", 1);
+        let build = |out: PathBuf, ai_generated: bool| {
+            build_package(&XhsPackageOptions {
+                src: dir.path().to_path_buf(),
+                out,
+                article: Some("index.md".to_owned()),
+                titles: None,
+                title_base: Some("测试".to_owned()),
+                copy_file: None,
+                tags: None,
+                fit: "keep".to_owned(),
+                max_images: 18,
+                bg: "#1e4d42".to_owned(),
+                cards: None,
+                allow_terms: None,
+                ai_generated,
+            })
+            .unwrap()
+        };
+
+        let plain_out = dir.path().join("plain");
+        let plain = build(plain_out.clone(), false);
+        assert_eq!(plain["ai_generated"], false);
+        let plain_checks: Value = serde_json::from_str(
+            &fs::read_to_string(plain_out.join("note-01/checks.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plain_checks["ai_declaration_required"], false);
+        let plain_readme = fs::read_to_string(plain_out.join("README.md")).unwrap();
+        assert!(!plain_readme.contains("AI 生成"), "{plain_readme}");
+
+        let ai_out = dir.path().join("ai");
+        let ai = build(ai_out.clone(), true);
+        assert_eq!(ai["ai_generated"], true);
+        assert_eq!(ai["overall_passed"], true);
+        let ai_checks: Value =
+            serde_json::from_str(&fs::read_to_string(ai_out.join("note-01/checks.json")).unwrap())
+                .unwrap();
+        assert_eq!(ai_checks["ai_declaration_required"], true);
+        assert_eq!(ai_checks["passed"], true);
+        let ai_readme = fs::read_to_string(ai_out.join("README.md")).unwrap();
+        assert!(ai_readme.contains("--execute` 会拒绝本包"), "{ai_readme}");
+        assert!(
+            ai_readme.contains("4. 发布时已勾选小红书「AI 生成内容」声明"),
+            "{ai_readme}"
+        );
+    }
+
+    /// 视频包走的是另一条构造分支（`build_video_package`），`--ai` 不能只写在图文一半。
+    #[test]
+    fn ai_generated_video_package_also_records_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("clip.mp4"), b"not-a-real-video").unwrap();
+        fs::write(dir.path().join("index.md"), "正文只写 2025-08-07。\n").unwrap();
+        let copy = dir.path().join("copy.txt");
+        fs::write(&copy, "正文只写 2025-08-07。\n").unwrap();
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("测试视频".to_owned()),
+            title_base: None,
+            copy_file: Some(copy.to_string_lossy().to_string()),
+            tags: Some("工具".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
+            ai_generated: true,
+        })
+        .unwrap();
+        assert_eq!(comp["source_kind"], "video");
+        assert_eq!(comp["ai_generated"], true);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("note-01/checks.json")).unwrap())
+                .unwrap();
+        assert_eq!(checks["ai_declaration_required"], true);
+        let readme = fs::read_to_string(out.join("README.md")).unwrap();
+        assert!(readme.contains("AI 生成内容"), "{readme}");
+        assert!(
+            readme.contains("已勾选小红书「AI 生成内容」声明"),
+            "{readme}"
+        );
     }
 }

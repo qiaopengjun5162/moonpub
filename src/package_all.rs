@@ -560,6 +560,7 @@ fn build_one(
             bg: "#1e4d42".to_owned(),
             cards: Some(shared.cards.clone()),
             allow_terms: shared.allow_terms.clone(),
+            ai_generated: shared.ai_generated,
         }),
         PackagePlatform::Douyin => douyin_package::build_package(&DouyinPackageOptions {
             src: shared.cards.clone(),
@@ -1336,6 +1337,11 @@ mod tests {
         );
         let xhs_compliance = read_json(&out.join("xhs/compliance.json"));
         assert_eq!(xhs_compliance["topic_tags"], json!(["工具", "效率"]));
+        assert_eq!(xhs_compliance["ai_generated"], true);
+        assert_eq!(
+            read_json(&out.join("xhs/note-01/checks.json"))["ai_declaration_required"],
+            true
+        );
         let bili_checks = read_json(&out.join("bili/checks.json"));
         assert_eq!(bili_checks["ai_declaration_required"], true);
         let bili_text = fs::read_to_string(out.join("bili/text.txt")).unwrap();

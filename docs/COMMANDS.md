@@ -172,10 +172,15 @@ moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night]
 ### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
-moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号]
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号] [--ai]
                                       Build a compliance package locally: jpeg/png/webp -> jpg,
                                       dates must come from caption facts, no login/upload
                                       --cards takes images from `cards --png` output (no assets/ needed)
+                                      --ai marks AI-generated content: writes compliance.json.ai_generated
+                                      and per-note checks.json.ai_declaration_required, adds a mandatory
+                                      "AI declaration ticked" item to the README checklist; xhs-publish
+                                      --execute then refuses the package (governance notice forbids
+                                      auto-publishing AI content) — publish manually and tick the app's AI declaration
 
 moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
                                       Offline WeChat Channels package: ffprobe checks real specs
@@ -438,6 +443,13 @@ Behavior notes:
   `compliance.json.allowed_terms` and every `checks.json`, and cannot cover privacy or
   contact terms (phone numbers, coordinates, GPS, real place names) — those are never a
   matter of context.
+- AI-generated content: pass `--ai` at packaging time and it writes
+  `compliance.json.ai_generated` plus per-note `checks.json.ai_declaration_required`, and adds
+  a "platform AI declaration ticked when publishing" item to the README checklist;
+  `package-all --ai` forwards the flag to the Xiaohongshu package too. `xhs-publish` preflight
+  shows a warning, and `--execute` hard-refuses before the browser opens (the platform's
+  2026-03 governance notice forbids auto-publishing AI-generated content) — such content can
+  only be published manually in the Xiaohongshu app with its AI declaration ticked.
 
 - Whether a card fits is decided by the browser: the layout model only picks the font size and
   words the warning, while the gate is the spill in pixels that the same headless Chrome launch
