@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 小红书广告法高危词只提示不拦：极限词上线即发，发布侧没有最后一道闸
+
+**现象：** 用户反馈小红书账号已经违规；复核 `copy_risk` 链路：`xhs-package` 在 `checks.json` 写了 `copy_risk` 块（`blocking: false`），`plan_package` 根本不读它，`xhs-publish --execute` 对「行业第一」「最佳」这类 `high-risk` 命中照发，预检也一字不提。
+
+**根因：** 2026-12-13 接入 `copy_risk` 时按「打包器只提示不制造噪音」的取舍把它排除在 `passed` 外；`plan_package` 只读 `compliance.json.overall_passed` / `publish_action` 与每篇 `checks.json.passed`，于是「打包端只提示」被默认推广成了「整条链只提示」。当时决策的放行前提（已有其它 fail 级硬门禁兜底、且使用者是手写作者）在自动发布 + 账号已违规的场景下不成立。
+
+**修复：** ① `src/xhs.rs`：`CopyRiskFinding{note,word,origin}`、`XhsReport.copy_risk_high`（`serde default`）；`plan_package` 读每篇 `checks.json.copy_risk.hits`，按 `crate::copy_risk::Level::High.label()` 过滤出 `high-risk` 命中并推警告；`execute_refusal(&XhsReport)` 先判 `ai_generated` 再判 `copy_risk_high`；`run_xhs_publish` 在 `!execute` 早退之前用它返回 `XhsPublishError::Preflight`（不碰浏览器 / 台账 / `RISK_NOTICE`）。打包端 `checks.json.passed` / `overall_passed` 与 `plan_package().passed` 不变，`notice` 级（最好/最强/最大）只警告。② `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md`（§2 / §5 / §6）/ README / `xhs_package.rs` 注释同步。
+
+**防复发：** ① 「某检查只提示不拦」的取舍绑定在具体层（打包 / preflight），跨层复用要逐层确认——这次是打包与预检的取舍被默认推广到了发布侧；② 两级词表（High/Notice）要按消费场景选硬拒阈值（发布前对 High 硬拒、Notice 保留语境），不要一刀切；③ 判据复用 `Level::High.label()` 而非手写字面量，词表改了两边不会漂。
+
+**证据：** 新增 `xhs::tests::high_risk_copy_blocks_execute_and_notice_only_warns`（high-risk 预检告警 + `--execute` 归 `Preflight` + notice 不拒），`xhs_package::tests::copy_risk_warns_without_blocking_the_package` 补 `copy_risk_high` 断言。**边界：** 未真机复测 `--execute` 拒绝路径；只扫标题与正文（按 `copy_risk::scan_markdown` 既有规则），不改写文案也不判语境，「行业第一」这类语界仍靠人；其它平台包未加发布侧高危险拒。
+
 ### 2026-12-24 小红书 AI 生成内容没有声明链路：合规包无 `ai_generated` 标记，发布侧也不拦自动发布
 
 **现象：** 用户反馈小红书账号已经违规；按平台 2026-03 薯管家治理公告「禁止 AI 生成内容自动发布」复查本地链路：`xhs-package` / `package-all --ai` 对抖音、快手、B 站都写了 `ai_declaration_required` 与 README AI 声明清单，独独小红书包的 `XhsPackageOptions` 没有 `ai_generated` 字段——`package-all --ai` 也传不进去，`compliance.json` / `checks.json` 都没有 AI 标记，`xhs-publish --execute` 对 AI 内容照发不误，预检也不提一个字。

@@ -430,7 +430,7 @@ fn dedup_reasons(items: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// 把一篇里拦住它的门禁名拼出来。字段与 `checks.json` 一一对应，只统计参与
-/// `passed` 判定的那几项（`copy_risk` 不拦，所以不进这里）。
+/// `passed` 判定的那几项（`copy_risk` 不翻 `passed`，发布侧 `--execute` 才硬拒，所以不进这里）。
 fn blocking_reasons(note: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if note["title_within_limit"].as_bool() == Some(false) {
@@ -918,9 +918,9 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
 
         let copy_check = forbidden_hits(&copy, &waived);
         let title_ok = title_len(&title) <= TITLE_LIMIT;
-        // 广告法极限词：只提示不拦。照片笔记里「第一次去」「最好的季节」是常态，
-        // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，
-        // 见 src/copy_risk.rs 顶部注释）。所以 copy_risk 不参与 passed 判定。
+        // 广告法极限词：打包端只提示不拦（passed 不变）。照片笔记里「第一次去」「最好的季节」是常态，
+        // 硬拦会让打包器变成噪音、真问题反而被淹掉（与 preflight 同一取舍，见 src/copy_risk.rs
+        // 顶部注释）；发布侧 `xhs-publish --execute` 对 high-risk 命中硬拒（见 src/xhs.rs）。
         let check = json!({
             "note": idx,
             "title": title,
@@ -1066,9 +1066,9 @@ fn input_formats(sources: &[PathBuf]) -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// 广告法极限词段落：只提示不拦，两个打包入口共用同一形状，避免各自漂移。
-/// 照片笔记里「第一次去」「最好的季节」是常态，硬拦会让真问题反而被淹掉
-/// （与 preflight 同一取舍，见 src/copy_risk.rs 顶部注释）。
+/// 广告法极限词段落：打包端只提示不拦，两个打包入口共用同一形状，避免各自漂移。
+/// 照片笔记里「第一次去」「最好的季节」是常态，硬拦会让真问题反而被淹掉；
+/// 发布侧 `xhs-publish --execute` 对 `high-risk` 命中硬拒（见 src/xhs.rs::execute_refusal）。
 fn copy_risk_json(copy: &str) -> Value {
     let risk = crate::copy_risk::scan_markdown(copy);
     json!({
@@ -2020,7 +2020,7 @@ mod tests {
             1,
         );
         let copy_path = dir.path().join("hype.txt");
-        // 极限词是提示不是门禁：照片笔记里「第一次去」「最好的季节」是常态。
+        // 极限词在打包端是提示不是门禁：照片笔记里「第一次去」「最好的季节」是常态。
         fs::write(&copy_path, "这是 2025-08-07 存进来的那张，行业第一好看。\n").unwrap();
         let out = dir.path().join("out");
         let comp = build_package(&XhsPackageOptions {
@@ -2053,13 +2053,13 @@ mod tests {
             "排名宣称是 high-risk：{hits:?}"
         );
 
-        // 关键：命中了但包仍然放行，下游发布门禁也不拦。
+        // 关键：打包与预检都不翻 passed（改文案才是出路），硬拒只发生在 xhs-publish --execute。
         assert_eq!(comp["overall_passed"], true, "copy_risk 命中不能让包变红");
+        let plan = crate::xhs::plan_package(&out, Some("note-01"), false).unwrap();
+        assert!(plan.passed, "预检不因 copy_risk 翻 passed");
         assert!(
-            crate::xhs::plan_package(&out, Some("note-01"), false)
-                .unwrap()
-                .passed,
-            "下游门禁也不该因为 copy_risk 拦下"
+            !plan.copy_risk_high.is_empty(),
+            "high-risk 命中要带进预检报告，发布侧 --execute 凭它硬拒"
         );
     }
 

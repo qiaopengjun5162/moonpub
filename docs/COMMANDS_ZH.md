@@ -174,6 +174,7 @@ moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.tx
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       发布合规包里的图文笔记；默认只预检不发布
                                       同一份内容或同一份源素材发过、或 24 小时内已达上限（默认 2 篇）会被台账拦下
+                                      --execute 遇到 ai_generated 或 copy_risk high-risk 命中会在开浏览器前拒绝
 
 moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       只读诊断自己账号的笔记：观看 / 点赞 / 收藏 / 评论 / 分享、
@@ -361,6 +362,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   小红书『AI 生成内容』声明」；`package-all --ai` 也同步传给小红书包。`xhs-publish` 的预检
   会给出警告，`--execute` 在打开浏览器之前就直接拒绝（平台 2026-03 治理公告禁止 AI 生成
   内容自动发布）——这类内容只能人工在小红书 App 内发布并勾选平台 AI 声明。
+- 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
+  由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
+  （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。打包端与 `preflight`
+  仍不因 copy_risk 翻 `passed`（照片笔记里「第一次去」「最好的季节」是常态）；先改文案再重新打包。
 
 - 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
   启动回传的 `.card` 溢出像素。386 字的一节模型会选 40px 说「装得下」，Chrome 实测要 1216px——

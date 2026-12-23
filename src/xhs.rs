@@ -265,6 +265,15 @@ pub struct SkippedNote {
     pub reason: String,
 }
 
+/// `checks.json.copy_risk.hits` 里一条 `high-risk` 命中（广告法极限词 / 承诺效果等）。
+/// 打包端只提示不翻 `passed`；发布侧 `--execute` 凭它硬拒，所以要把篇目、词和位置原样带出来。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CopyRiskFinding {
+    pub note: String,
+    pub word: String,
+    pub origin: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct XhsReport {
     pub package: String,
@@ -281,6 +290,10 @@ pub struct XhsReport {
     /// 为真时 `--execute` 会被拒绝：平台治理公告禁止 AI 生成内容自动发布。
     #[serde(default)]
     pub ai_generated: bool,
+    /// 每篇 `checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（广告法极限词等）。
+    /// 打包端只提示不拦；非空时 `--execute` 在碰浏览器之前硬拒（见 `execute_refusal`）。
+    #[serde(default)]
+    pub copy_risk_high: Vec<CopyRiskFinding>,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -503,6 +516,81 @@ fn note_media_passed(
     }
 }
 
+/// 合规包标记 AI 生成内容时预检给一条警告；非 AI 包返回 `None`（不制造噪音）。
+/// 打包端写 `compliance.json.ai_generated`，发布侧 `--execute` 凭它硬拒（见 `execute_refusal`）。
+fn ai_generated_warning(ai_generated: bool) -> Option<String> {
+    ai_generated.then(|| {
+        "合规包标记了 AI 生成内容（ai_generated=true）：平台治理公告禁止 AI 生成内容自动发布，\
+         `--execute` 会拒绝；请人工在小红书 App 内发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// 从一篇 `checks.json` 里挑出 `copy_risk.hits` 中 `level == high-risk` 的命中。
+/// 判据取 `copy_risk::Level::High.label()` 而不是手写字面量：词表或标签改名时两边不会漂。
+fn copy_risk_high_findings(note: &str, check: &serde_json::Value) -> Vec<CopyRiskFinding> {
+    let high = crate::copy_risk::Level::High.label();
+    check["copy_risk"]["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["level"].as_str() == Some(high))
+        .filter_map(|h| {
+            Some(CopyRiskFinding {
+                note: note.to_owned(),
+                word: h["word"].as_str()?.to_owned(),
+                origin: h["origin"].as_str().unwrap_or("?").to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// 把高危词命中压成一行可读清单：最多列 5 条 `word@origin（note）`，超出只报总数。
+fn list_copy_risk_findings(findings: &[CopyRiskFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}（{}）", f.word, f.origin, f.note))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 广告法高危词预检警告：打包端不翻 `passed`（照片笔记里「第一次去」「最好的季节」是常态），
+/// 但 `--execute` 会凭 `copy_risk_high` 硬拒，警告里必须把词与位置点出来。
+fn copy_risk_warning(findings: &[CopyRiskFinding]) -> String {
+    format!(
+        "合规包命中广告法高危词（high-risk）{} 处：{}；`--execute` 会拒绝，请改文案后重新打包",
+        findings.len(),
+        list_copy_risk_findings(findings)
+    )
+}
+
+/// `--execute` 前的硬拒理由：先 AI 生成内容声明，再广告法高危词；都干净返回 `None`。
+/// 两条都在碰浏览器 / 台账 / `RISK_NOTICE` 之前判，预检（不带 `--execute`）仍可跑。
+fn execute_refusal(report: &XhsReport) -> Option<String> {
+    if report.ai_generated {
+        return Some(
+            "合规包标记了 AI 生成内容（ai_generated=true）：小红书治理公告禁止 AI 生成内容自动发布，\
+             拒绝 --execute；请人工在小红书 App 内发布并勾选「AI 生成内容」声明"
+                .to_owned(),
+        );
+    }
+    if !report.copy_risk_high.is_empty() {
+        return Some(format!(
+            "合规包命中广告法高危词（high-risk）{} 处：{}；小红书对绝对化用语、承诺效果类文案有处罚先例，\
+             拒绝 --execute；请改文案后重新打包，或人工确认后在小红书 App 内发布",
+            report.copy_risk_high.len(),
+            list_copy_risk_findings(&report.copy_risk_high)
+        ));
+    }
+    None
+}
+
 /// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
 pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
     let compliance_path = package.join("compliance.json");
@@ -519,13 +607,8 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
 
     let mut warnings = check_source_fingerprint(&compliance)?;
     let ai_generated = compliance["ai_generated"].as_bool().unwrap_or(false);
-    if ai_generated {
-        warnings.push(
-            "合规包标记了 AI 生成内容（ai_generated=true）：平台治理公告禁止 AI 生成内容自动发布，\
-             `--execute` 会拒绝；请人工在小红书 App 内发布并勾选平台 AI 声明"
-                .to_owned(),
-        );
-    }
+    warnings.extend(ai_generated_warning(ai_generated));
+    let mut copy_risk_high: Vec<CopyRiskFinding> = Vec::new();
 
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
         .map_err(|e| format!("读取包目录失败：{e}"))?
@@ -565,6 +648,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         let check: serde_json::Value = serde_json::from_str(&check_raw)
             .map_err(|e| format!("{name} checks.json 解析失败：{e}"))?;
         let check_passed = check["passed"].as_bool() == Some(true);
+        copy_risk_high.extend(copy_risk_high_findings(&name, &check));
 
         let note_md = std::fs::read_to_string(dir.join("note.md"))
             .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
@@ -585,6 +669,9 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         });
     }
 
+    if !copy_risk_high.is_empty() {
+        warnings.push(copy_risk_warning(&copy_risk_high));
+    }
     let all_passed = plans.iter().all(|p| p.passed);
     Ok(XhsReport {
         package: package.display().to_string(),
@@ -594,6 +681,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         skipped: Vec::new(),
         warnings,
         ai_generated,
+        copy_risk_high,
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
     })
@@ -3041,15 +3129,12 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
             "合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned(),
         ));
     }
-    // 平台 2026-03 薯管家治理公告禁止「AI 生成内容自动发布」。打包时用 `--ai`
-    // 标记的内容，发布侧必须在碰浏览器之前硬拒：预检仍可跑（让人觉得到警告），
-    // 但 `--execute` 一律不自动发，只留人工在 App 内发布并勾选 AI 声明这条路。
-    if opts.execute && report.ai_generated {
-        return Err(XhsPublishError::Preflight(
-            "合规包标记了 AI 生成内容（ai_generated=true）：小红书治理公告禁止 AI 生成内容自动发布，\
-             拒绝 --execute；请人工在小红书 App 内发布并勾选「AI 生成内容」声明"
-                .to_owned(),
-        ));
+    // 发布侧硬拒：AI 生成内容（平台治理公告禁止自动发布）与广告法高危词（极限词/承诺效果）
+    // 都在碰浏览器之前拒绝 `--execute`；预检仍可跑，让人看得到 warnings 与 `copy_risk_high`。
+    if opts.execute
+        && let Some(reason) = execute_refusal(&report)
+    {
+        return Err(XhsPublishError::Preflight(reason));
     }
     if !opts.execute {
         report.mode = "preflight-only";
@@ -3150,22 +3235,22 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTENT_SELECTORS, DEFAULT_RESTORE_WAIT_SECS, EDITOR_READY_SELECTOR, EVENT_DETAIL_MAX,
-        IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES, MAX_TITLE_UNITS,
-        MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan,
+        CONTENT_SELECTORS, CopyRiskFinding, DEFAULT_RESTORE_WAIT_SECS, EDITOR_READY_SELECTOR,
+        EVENT_DETAIL_MAX, IMAGE_TAB_LABEL, Jitter, KEY_DELAY_MAX_MS, KEY_DELAY_MIN_MS, MAX_IMAGES,
+        MAX_TITLE_UNITS, MIN_INTERVAL_SECS, MOUSE_STEP_MAX_MS, MOUSE_STEP_MIN_MS, NotePlan,
         ONBOARDING_DISMISS_LABELS, PUBLISH_CLICK_RATIOS, PUBLISH_LABEL, PUBLISH_POINT_RATIOS,
         PUBLISH_POLL_ROUNDS, PUBLISH_SUCCESS_TEXTS, PUBLISH_SUCCESS_URL_MARKERS,
         PUBLISH_VERIFY_TEXTS, PUBLISH_XPATH, PUNCT_PAUSE_MAX_MS, PUNCT_PAUSE_MIN_MS, PathBuf,
         ProbeHit, PublishOutcome, PublishReceipt, RestoreFailure, SAVE_LABEL_MARKERS,
         TITLE_SELECTORS, UPLOAD_SELECTORS, UploadStaging, XhsProbeReport, XhsPublishError,
         XhsPublishOptions, cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line,
-        file_inputs_js, fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js,
-        is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_modal_js,
-        original_switch_js, package_source_fingerprint, parse_note_md, plan_package,
-        plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs, publish_points_js,
-        publish_poll_done, publish_state_js, restore_nav_needs_retry, restore_wait_secs_from,
-        run_xhs_publish, stop_after_upload_requested, temporary_profile_note, title_len,
-        upload_images, xhs_launch_error_message, xhs_logged_in,
+        execute_refusal, file_inputs_js, fill_field, find_and_human_click, image_tab_click_js,
+        image_tab_probe_js, is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser,
+        original_modal_js, original_switch_js, package_source_fingerprint, parse_note_md,
+        plan_package, plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs,
+        publish_points_js, publish_poll_done, publish_state_js, restore_nav_needs_retry,
+        restore_wait_secs_from, run_xhs_publish, stop_after_upload_requested,
+        temporary_profile_note, title_len, upload_images, xhs_launch_error_message, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -4398,5 +4483,82 @@ mod tests {
             "非 AI 包不该出现 AI 警告：{:?}",
             report.warnings
         );
+    }
+
+    /// 广告法极限词：打包端只提示（`checks.json.passed` 不变），预检把 `high-risk`
+    /// 带进 `copy_risk_high` 并给警告；`--execute` 在碰浏览器之前按 `Preflight` 硬拒。
+    /// `notice` 级（最好/最强/最大）不拒，保留「照片笔记里的常态措词」这条路。
+    #[test]
+    fn high_risk_copy_blocks_execute_and_notice_only_warns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), "");
+        let pkg = dir.path().join("pkg");
+        let note_checks = pkg.join("note-01/checks.json");
+        std::fs::write(
+            &note_checks,
+            r#"{"passed":true,"copy_risk":{"blocking":false,"hits":[
+                {"rule_id":"absolute","level":"high-risk","word":"最佳","origin":"title"},
+                {"rule_id":"absolute-soft","level":"notice","word":"最好","origin":"body:L1"}
+            ],"summary":"high-risk 最佳@title、notice 最好@body:L1"}}"#,
+        )
+        .unwrap();
+
+        let report = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert!(report.passed, "打包端不因 copy_risk 翻 passed：{report:?}");
+        assert_eq!(
+            report.copy_risk_high,
+            vec![CopyRiskFinding {
+                note: "note-01".to_owned(),
+                word: "最佳".to_owned(),
+                origin: "title".to_owned(),
+            }],
+            "只收 high-risk，不收 notice"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("广告法高危词") && w.contains("最佳@title")),
+            "warnings 要列出高危词与位置：{:?}",
+            report.warnings
+        );
+
+        let opts = XhsPublishOptions {
+            package: pkg.clone(),
+            note: Some("note-01".to_owned()),
+            all: false,
+            headed: false,
+            temporary_profile: false,
+            execute: true,
+            probe: false,
+        };
+        let err = run_xhs_publish(&opts).expect_err("广告法高危词不得自动发布");
+        let XhsPublishError::Preflight(message) = err else {
+            panic!("copy_risk 门禁该归预检失败而不是浏览器失败：{err:?}");
+        };
+        assert!(message.contains("广告法高危词"), "{message}");
+        assert!(message.contains("最佳@title"), "{message}");
+        assert!(message.contains("--execute"), "{message}");
+
+        // 预检仍可跑：人能拿到 copy_risk_high 与 warnings。
+        let preflight = XhsPublishOptions {
+            execute: false,
+            ..opts
+        };
+        let report = run_xhs_publish(&preflight).expect("预检仍可跑");
+        assert_eq!(report.mode, "preflight-only");
+        assert_eq!(report.copy_risk_high.len(), 1);
+
+        // 只有 notice 级时只警告不拒：照片笔记里「最好的季节」不该被硬拦。
+        std::fs::write(
+            &note_checks,
+            r#"{"passed":true,"copy_risk":{"blocking":false,"hits":[
+                {"rule_id":"absolute-soft","level":"notice","word":"最好","origin":"body:L1"}
+            ],"summary":"notice 最好@body:L1"}}"#,
+        )
+        .unwrap();
+        let notice_only = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert!(notice_only.copy_risk_high.is_empty(), "{notice_only:?}");
+        assert!(execute_refusal(&notice_only).is_none(), "notice 级不该硬拒");
     }
 }
