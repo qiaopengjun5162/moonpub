@@ -11,8 +11,9 @@
 //!
 //! 边界：本文件守「名字集合 + 数量」的文档对齐，并在进程边界验证 `guard` tool 的
 //! `isError` 契约（放行 `false`，阻断 / 复核 / 缺参走错误）与 articles 目录下
-//! `.moonpub/policy.toml` 的策略消费（附加拒绝项阻断、坏策略 fail-closed）；tool 的
-//! argv 构造、schema 与其余子进程行为由 `moonpub-mcp` bin 内的 32 个单测覆盖，不重复。
+//! `.moonpub/policy.toml` 的策略消费（`command` 附加拒绝项阻断、`op` 的 allowed_ops /
+//! amount_cap / 私密外发判定、坏策略 fail-closed）；tool 的 argv 构造、schema 与其余子进程
+//! 行为由 `moonpub-mcp` bin 内的 33 个单测覆盖，不重复。
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -279,6 +280,140 @@ fn guard_tool_reads_policy_from_articles() {
     // 坏策略 fail-closed：同一条 ls -la 也要 isError=true 且退出 3。
     std::fs::write(&policy_path, "amount_cap = -5\n").expect("rewrite policy");
     let responses = call_mcp_lines(&[call(1, "ls -la")]);
+    let broken = &responses[0]["result"];
+    assert_eq!(broken["isError"], true, "坏策略必须 fail-closed：{broken}");
+    let text = broken["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"exit_code\": 3"), "{text}");
+    assert!(text.contains("FAIL-CLOSED"), "{text}");
+}
+
+#[test]
+fn guard_tool_op_consumes_allowed_ops_amount_cap_and_private() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy_path = dir.path().join(".moonpub").join("policy.toml");
+    std::fs::create_dir_all(policy_path.parent().expect("policy parent")).expect("mkdir");
+    std::fs::write(
+        &policy_path,
+        "allowed_ops = [\"preview\"]\namount_cap = 2\n",
+    )
+    .expect("write policy");
+    let articles = dir.path().to_string_lossy().into_owned();
+    let call = |id: u32, arguments: serde_json::Value| {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "guard", "arguments": arguments }
+        })
+    };
+    let responses = call_mcp_lines(&[
+        serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" }),
+        call(
+            1,
+            serde_json::json!({ "kind": "op", "value": "preview", "articles": articles }),
+        ),
+        call(
+            2,
+            serde_json::json!({
+                "kind": "op",
+                "value": "preview",
+                "amount": "3",
+                "articles": articles
+            }),
+        ),
+        call(
+            3,
+            serde_json::json!({
+                "kind": "op",
+                "value": "publish",
+                "amount": 1,
+                "articles": articles
+            }),
+        ),
+    ]);
+    let guard_schema = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools 数组")
+        .iter()
+        .find(|tool| tool["name"] == "guard")
+        .expect("guard 必须出现在 tools/list");
+    let props = &guard_schema["inputSchema"]["properties"];
+    assert!(
+        props.get("amount").is_some(),
+        "guard schema 应声明 amount：{props}"
+    );
+    assert!(
+        props.get("private").is_some(),
+        "guard schema 应声明 private：{props}"
+    );
+
+    let allow = &responses[1]["result"];
+    assert_eq!(allow["isError"], false, "白名单内未超上限应放行：{allow}");
+    let allow_text = allow["content"][0]["text"].as_str().expect("text");
+    assert!(allow_text.contains("ALLOW"), "{allow_text}");
+
+    let over_cap = &responses[2]["result"];
+    assert_eq!(
+        over_cap["isError"], true,
+        "超 amount_cap 必须阻断：{over_cap}"
+    );
+    let over_text = over_cap["content"][0]["text"].as_str().expect("text");
+    assert!(over_text.contains("\"exit_code\": 1"), "{over_text}");
+    assert!(over_text.contains("超过策略上限 2"), "{over_text}");
+
+    let not_allowed = &responses[3]["result"];
+    assert_eq!(
+        not_allowed["isError"], true,
+        "白名单外操作必须复核：{not_allowed}"
+    );
+    let review_text = not_allowed["content"][0]["text"].as_str().expect("text");
+    assert!(review_text.contains("\"exit_code\": 2"), "{review_text}");
+    assert!(review_text.contains("不在策略白名单"), "{review_text}");
+
+    // 空 articles 目录（无策略文件）回落内置默认策略：publish 允许但私 密外发与超上限阻断。
+    let empty = tempfile::tempdir().expect("empty tempdir");
+    let default_articles = empty.path().to_string_lossy().into_owned();
+    let responses = call_mcp_lines(&[
+        call(
+            1,
+            serde_json::json!({
+                "kind": "op",
+                "value": "publish",
+                "private": true,
+                "articles": default_articles
+            }),
+        ),
+        call(
+            2,
+            serde_json::json!({
+                "kind": "op",
+                "value": "publish",
+                "amount": 51,
+                "articles": default_articles
+            }),
+        ),
+    ]);
+    let private = &responses[0]["result"];
+    assert_eq!(private["isError"], true, "私密内容外发必须阻断：{private}");
+    let text = private["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"exit_code\": 1"), "{text}");
+    assert!(text.contains("敏感/私密信息"), "{text}");
+
+    let default_cap = &responses[1]["result"];
+    assert_eq!(
+        default_cap["isError"], true,
+        "默认策略超上限必须阻断：{default_cap}"
+    );
+    let text = default_cap["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"exit_code\": 1"), "{text}");
+    assert!(text.contains("超过策略上限 50"), "{text}");
+
+    // 坏策略 fail-closed：op 也要 isError=true 且退出 3。
+    std::fs::write(&policy_path, "amount_cap = -5\n").expect("rewrite policy");
+    let responses = call_mcp_lines(&[call(
+        1,
+        serde_json::json!({ "kind": "op", "value": "preview", "articles": articles }),
+    )]);
     let broken = &responses[0]["result"];
     assert_eq!(broken["isError"], true, "坏策略必须 fail-closed：{broken}");
     let text = broken["content"][0]["text"].as_str().expect("text");
