@@ -352,7 +352,7 @@ const ARTICLE_IGNORE_RULES: &[(&str, &str)] = &[
 
 /// 根 `.gitignore` 的补全建议表：(pattern, reason)。**不**忽略 `.moonpub/status.jsonl`。
 const ROOT_IGNORE_RULES: &[(&str, &str)] = &[
-    (".miora", "本机编辑器会话文件，非项目配置"),
+    ("*.miora", "本机编辑器会话文件，非项目配置"),
     (".arts/", "本机工具缓存目录"),
     (".security/scan-config.json", "本机扫描配置"),
     ("tupian-preview-qrcode.*", "本地贴图预览二维码临时产物"),
@@ -397,6 +397,182 @@ pub fn ignore_suggestions(repo: &Path) -> Vec<IgnoreSuggestion> {
         }
     }
     suggestions
+}
+
+/// `--apply` 写入的 marker 行；重复执行时在同一个块末尾继续追加。
+pub const IGNORE_MARKER: &str = "# moonpub repo-hygiene ignore";
+
+/// 某个 `.gitignore` 还缺哪些建议模式（只含目标文件与缺失模式）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnorePlan {
+    pub file: &'static str,
+    pub missing: Vec<&'static str>,
+}
+
+/// 某个 `.gitignore` 实际追加了哪些模式；`appended` 为空表示无需改动。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnoreApplyOutcome {
+    pub file: &'static str,
+    pub appended: Vec<&'static str>,
+}
+
+/// 从建议表按固定顺序归并出每个 `.gitignore` 的缺失模式（不读盘、不写盘）。
+pub fn ignore_plan(suggestions: &[IgnoreSuggestion]) -> Vec<IgnorePlan> {
+    [ARTICLES_IGNORE_FILE, ROOT_IGNORE_FILE]
+        .into_iter()
+        .map(|file| IgnorePlan {
+            file,
+            missing: suggestions
+                .iter()
+                .filter(|suggestion| suggestion.file == file && !suggestion.already_present)
+                .map(|suggestion| suggestion.pattern)
+                .collect(),
+        })
+        .collect()
+}
+
+/// 校验 `repo` 确实是 git 仓库根，并返回本次 `--apply` 将要追加的缺失模式（不写盘）。
+pub fn ignore_apply_plan(repo: &Path) -> Result<Vec<IgnorePlan>, String> {
+    let root = canonical_repo_root(repo)?;
+    Ok(ignore_plan(&ignore_suggestions(&root)))
+}
+
+/// 幂等追加缺失的 ignore 规则到 `# moonpub repo-hygiene ignore` marker 块。
+///
+/// 只允许写仓库根下的 `.gitignore` 与 `writing/articles/.gitignore`；拒绝非仓库根、
+/// 符号链接目标与越出仓库根的父目录；没有缺失模式时不写盘（字节不变）。
+pub fn apply_ignore_plan(repo: &Path) -> Result<Vec<IgnoreApplyOutcome>, String> {
+    let root = canonical_repo_root(repo)?;
+    let plan = ignore_plan(&ignore_suggestions(&root));
+    let mut outcomes = Vec::new();
+    for entry in plan {
+        if entry.missing.is_empty() {
+            outcomes.push(IgnoreApplyOutcome {
+                file: entry.file,
+                appended: Vec::new(),
+            });
+            continue;
+        }
+        let target = safe_ignore_target(&root, entry.file)?;
+        write_ignore_append(&target, entry.file, &entry.missing)?;
+        outcomes.push(IgnoreApplyOutcome {
+            file: entry.file,
+            appended: entry.missing,
+        });
+    }
+    Ok(outcomes)
+}
+
+fn canonical_repo_root(repo: &Path) -> Result<PathBuf, String> {
+    let toplevel = git_text(repo, &["rev-parse", "--show-toplevel"])?;
+    let toplevel = PathBuf::from(toplevel);
+    let root = std::fs::canonicalize(&toplevel)
+        .map_err(|error| format!("无法解析仓库根 {}: {error}", toplevel.display()))?;
+    let given = std::fs::canonicalize(repo)
+        .map_err(|error| format!("无法解析仓库路径 {}: {error}", repo.display()))?;
+    if given != root {
+        return Err(format!(
+            "--apply 只接受 git 仓库根（{}），收到 {}",
+            root.display(),
+            given.display()
+        ));
+    }
+    Ok(root)
+}
+
+fn safe_ignore_target(root: &Path, file: &str) -> Result<PathBuf, String> {
+    if file != ROOT_IGNORE_FILE && file != ARTICLES_IGNORE_FILE {
+        return Err(format!(
+            "--apply 只允许写 {ROOT_IGNORE_FILE} 与 {ARTICLES_IGNORE_FILE}，收到 {file}"
+        ));
+    }
+    let target = root.join(file);
+    if let Ok(meta) = std::fs::symlink_metadata(&target)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!("{file} 是符号链接，拒绝写入"));
+    }
+    let parent = target.parent().unwrap_or(root);
+    let mut cursor = parent;
+    loop {
+        if cursor.exists() {
+            let resolved = std::fs::canonicalize(cursor)
+                .map_err(|error| format!("无法解析 {file} 的父目录：{error}"))?;
+            if !resolved.starts_with(root) {
+                return Err(format!("{file} 的父目录越出仓库根：{}", resolved.display()));
+            }
+            return Ok(target);
+        }
+        match cursor.parent() {
+            Some(next) => cursor = next,
+            None => return Err(format!("无法定位 {file} 的父目录")),
+        }
+    }
+}
+
+fn write_ignore_append(target: &Path, file: &str, missing: &[&str]) -> Result<(), String> {
+    let existing = match std::fs::read(target) {
+        Ok(bytes) => {
+            String::from_utf8(bytes).map_err(|_| format!("{file} 不是合法 UTF-8，拒绝改写"))?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("读取 {file} 失败：{error}")),
+    };
+    let updated = append_missing_patterns(&existing, missing);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("创建目录 {} 失败：{error}", parent.display()))?;
+    }
+    std::fs::write(target, updated).map_err(|error| format!("写入 {file} 失败：{error}"))
+}
+
+/// 把缺失模式写进已有 marker 块末尾；没有 marker 则在文件末尾新建一个块。
+/// 原有其它字节保持不变。
+fn append_missing_patterns(content: &str, missing: &[&str]) -> String {
+    if missing.is_empty() {
+        return content.to_owned();
+    }
+    let marker_index = content
+        .split('\n')
+        .position(|line| line.trim() == IGNORE_MARKER);
+    match marker_index {
+        Some(index) => insert_into_marker_block(content, index, missing),
+        None => append_marker_block(content, missing),
+    }
+}
+
+fn insert_into_marker_block(content: &str, marker_index: usize, missing: &[&str]) -> String {
+    let mut lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
+    if content.ends_with('\n') {
+        lines.pop();
+    }
+    let mut insert_at = marker_index + 1;
+    while insert_at < lines.len() && !lines[insert_at].trim().is_empty() {
+        insert_at += 1;
+    }
+    for (offset, pattern) in missing.iter().enumerate() {
+        lines.insert(insert_at + offset, (*pattern).to_owned());
+    }
+    let mut rebuilt = lines.join("\n");
+    rebuilt.push('\n');
+    rebuilt
+}
+
+fn append_marker_block(content: &str, missing: &[&str]) -> String {
+    let mut output = String::from(content);
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    output.push_str(IGNORE_MARKER);
+    output.push('\n');
+    for pattern in missing {
+        output.push_str(pattern);
+        output.push('\n');
+    }
+    output
 }
 
 fn is_feedback_path(path: &str) -> bool {
@@ -875,7 +1051,7 @@ mod tests {
         assert!(!find("writing/articles/.gitignore", "*.jpg").already_present);
         assert!(find(".gitignore", ".arts/").already_present);
         assert!(find(".gitignore", ".moonpub/publish-ledger.json").already_present);
-        assert!(!find(".gitignore", ".miora").already_present);
+        assert!(!find(".gitignore", "*.miora").already_present);
         assert!(
             suggestions
                 .iter()
@@ -1081,5 +1257,126 @@ mod tests {
         write_file(dir.path(), "scratch.txt", "x");
         let with_review = build_report(dir.path()).expect("report with fallback");
         assert!(has_review_items(&with_review));
+    }
+
+    #[test]
+    fn apply_ignore_plan_is_idempotent_and_preserves_existing_bytes() {
+        let dir = sample_repo();
+        let root = dir.path();
+        write_file(root, ".gitignore", "# local rules\n*.log\n");
+        write_file(root, "writing/articles/.gitignore", "*.png\n*.html\n");
+        let root_before = fs::read(root.join(".gitignore")).unwrap();
+        let articles_before = fs::read(root.join("writing/articles/.gitignore")).unwrap();
+        let plan = ignore_apply_plan(root).expect("plan should build");
+        // 预演不写盘
+        assert_eq!(fs::read(root.join(".gitignore")).unwrap(), root_before);
+        assert_eq!(
+            fs::read(root.join("writing/articles/.gitignore")).unwrap(),
+            articles_before
+        );
+        let plan_of = |file: &str| {
+            plan.iter()
+                .find(|entry| entry.file == file)
+                .unwrap_or_else(|| panic!("missing plan {file}"))
+                .missing
+                .clone()
+        };
+        assert_eq!(plan_of("writing/articles/.gitignore").len(), 21);
+        assert!(!plan_of("writing/articles/.gitignore").contains(&"*.png"));
+        assert_eq!(plan_of(".gitignore").len(), ROOT_IGNORE_RULES.len());
+
+        let outcomes = apply_ignore_plan(root).expect("apply should succeed");
+        assert_eq!(outcomes[0].file, "writing/articles/.gitignore");
+        assert_eq!(outcomes[0].appended, plan_of("writing/articles/.gitignore"));
+        assert_eq!(outcomes[1].file, ".gitignore");
+        assert_eq!(outcomes[1].appended, plan_of(".gitignore"));
+        let root_after = fs::read_to_string(root.join(".gitignore")).unwrap();
+        let articles_after = fs::read_to_string(root.join("writing/articles/.gitignore")).unwrap();
+        // 原有字节作为前缀保留，新规则追加在 marker 块里
+        assert!(root_after.starts_with("# local rules\n*.log\n"));
+        assert!(root_after.contains(&format!("{IGNORE_MARKER}\n")));
+        assert!(root_after.contains("*.miora\n"));
+        assert!(!root_after.contains(".moonpub/status.jsonl"));
+        assert!(articles_after.starts_with("*.png\n*.html\n"));
+        assert!(articles_after.contains(&format!("{IGNORE_MARKER}\n")));
+        assert!(articles_after.contains("xhs-pkg/\n"));
+        assert!(!articles_after.lines().any(|line| line.trim() == "*.md"));
+
+        // 第二次运行：不追加任何行，文件字节不变
+        let again = apply_ignore_plan(root).expect("second apply should succeed");
+        assert!(again.iter().all(|outcome| outcome.appended.is_empty()));
+        assert_eq!(
+            fs::read(root.join(".gitignore")).unwrap(),
+            root_after.as_bytes()
+        );
+        assert_eq!(
+            fs::read(root.join("writing/articles/.gitignore")).unwrap(),
+            articles_after.as_bytes()
+        );
+    }
+
+    #[test]
+    fn apply_ignore_plan_inserts_missing_into_existing_marker_block() {
+        let dir = sample_repo();
+        let root = dir.path();
+        let existing = format!("# custom\n*.log\n\n{IGNORE_MARKER}\n.arts/\n\n# tail\nfoo\n");
+        write_file(root, ".gitignore", &existing);
+        let outcomes = apply_ignore_plan(root).expect("apply should succeed");
+        let root_outcome = outcomes
+            .iter()
+            .find(|outcome| outcome.file == ".gitignore")
+            .expect("root outcome");
+        assert!(!root_outcome.appended.contains(&".arts/"));
+        assert!(root_outcome.appended.contains(&"*.miora"));
+        let updated = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(updated.starts_with("# custom\n*.log\n\n"));
+        assert!(updated.ends_with("\n\n# tail\nfoo\n"));
+        let marker_block = updated
+            .split("\n\n")
+            .find(|block| block.starts_with(IGNORE_MARKER))
+            .expect("marker block");
+        assert!(marker_block.starts_with(IGNORE_MARKER));
+        assert!(marker_block.contains("\n.arts/\n"));
+        assert!(marker_block.contains("\n*.miora\n"));
+        assert!(
+            !marker_block.contains("# tail"),
+            "marker 块只到首个空行为止：{marker_block}"
+        );
+        let again = apply_ignore_plan(root).expect("second apply should succeed");
+        assert!(again.iter().all(|outcome| outcome.appended.is_empty()));
+    }
+
+    #[test]
+    fn apply_ignore_plan_rejects_nested_path_and_non_git_dir() {
+        let dir = sample_repo();
+        let root = dir.path();
+        let nested = root.join("src");
+        let err = ignore_apply_plan(&nested).unwrap_err();
+        assert!(err.contains("仓库根"), "unexpected error: {err}");
+        let err = apply_ignore_plan(&nested).unwrap_err();
+        assert!(err.contains("仓库根"), "unexpected error: {err}");
+        assert!(!root.join(".gitignore").exists());
+        let outside = tempfile::tempdir().unwrap();
+        let err = apply_ignore_plan(outside.path()).unwrap_err();
+        assert!(!err.is_empty());
+        assert!(!outside.path().join(".gitignore").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_ignore_plan_rejects_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = sample_repo();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("gitignore");
+        fs::write(&outside_file, "outside\n").unwrap();
+        fs::create_dir_all(root.join("writing/articles")).unwrap();
+        symlink(&outside_file, root.join("writing/articles/.gitignore")).unwrap();
+        let err = apply_ignore_plan(root).unwrap_err();
+        assert!(err.contains("符号链接"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "outside\n");
+        assert!(!root.join(".gitignore").exists());
     }
 }
