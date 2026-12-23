@@ -29,7 +29,7 @@
 - 不绕过登录和验证码：浏览器默认无头，缺少登录态会快速失败；首次登录或观察用 `--headed`。程序不代为过验证码或 2FA。
 - 选择器对齐的是 2026-12 的 x.com DOM 快照，尚未真机 `--execute` 复测：依赖它之前先跑 `--probe`（只读，输出在 `MOONPUB_TWITTER_PROBE_DIR`，默认 `/tmp/moonpub-twitter-probe`），x.com 改版后可能失效。
 - 每次只发 1 条推文：≤ 280 加权字符（CJK 记 2、拉丁记 1、URL 记 23），且只能 ≤ 4 张图或恰好 1 个视频，不可混放。
-- 只有 `CreateTweet` 响应带回 tweet id 且回读一致才记 `published`，否则台账保持 `package_ready`；`publish-all` 暂未接入 twitter 输入。
+- 只有 `CreateTweet` 响应带回 tweet id 且回读一致才记 `published`，否则台账保持 `package_ready`；`publish-all` 已通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入同一浏览器车道（`package-all` 不产出 X 离线包）。
 
 ### 反馈入口
 
