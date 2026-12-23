@@ -169,7 +169,7 @@ fn path_matches(prefix: &str, rel: &str) -> bool {
 }
 
 /// `*` 匹配任意字符（含 `/`）、`?` 匹配单个字符，其余逐字相等。
-fn glob_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let (mut p, mut t) = (0usize, 0usize);

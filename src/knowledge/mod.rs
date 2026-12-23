@@ -3,18 +3,23 @@
 //! M1 已落地 `archive plan|apply|verify`：plan 只读并落封签计划文件（
 //! `<articles>/.moonpub/archive-plan-*.json`），apply 需 `--yes` 并重新验签后
 //! 幂等写 vault 与 `_archive_manifest.json`，verify 只读校验缺字段/断链/重复。
-//! `retention` 与 `loop` 仍是 M0 骨架（M2/M3 落地）：只读子命令返回空报告，
-//! `retention apply` 缺 `--yes` 时拒绝且零写，带 `--yes` 如实报 `not_implemented`。
+//! M2 已落地 `retention scan|apply`：scan 按 `policy::RULES` 四档分级并落封签报告
+//! （`<articles>/.moonpub/retention-report-*.json`），apply 需 `--yes` 并重新验签、
+//! 复核引用链后只删超期且无引用的 `丢弃` 档文件。`loop` 仍是 M0 骨架（M3 落地）：
+//! 只读子命令返回空报告。
 //!
 //! 边界：本模块只读本地事实源，不触碰渲染、封面、推送、平台实现与命令层，
 //! 由 `tests/module_boundaries.rs` 的 `knowledge` 规则钉死。
 
 mod archive;
+mod classify;
 mod cli;
 mod directory_map;
 mod frontmatter;
 mod model;
 mod plan_store;
+mod policy;
+mod retention;
 
 use std::path::Path;
 
@@ -80,11 +85,17 @@ struct RetentionReportPayload {
     schema: &'static str,
     version: &'static str,
     action: &'static str,
+    root: String,
     totals: RetentionTotals,
     reclaimable_bytes: u64,
     skipped_dataless: usize,
+    total_items: usize,
+    truncated_items: usize,
+    credential_hints: Vec<String>,
     items: Vec<RetentionItem>,
-    next_command: &'static str,
+    report_path: String,
+    seal: String,
+    next_command: String,
     requires_confirmation: bool,
     redacted: bool,
 }
@@ -97,6 +108,9 @@ struct RetentionResultPayload {
     deleted: usize,
     reclaimed_bytes: u64,
     skipped_dataless: usize,
+    skipped_not_due: usize,
+    skipped_missing: usize,
+    skipped_not_regular: usize,
     next_command: &'static str,
     redacted: bool,
 }
@@ -260,56 +274,101 @@ fn run_archive_verify(
 
 /// 执行 `moonpub retention <scan|apply>`。
 pub fn run_retention(
-    _articles_dir: &Path,
+    articles_dir: &Path,
     command: &RetentionCommand,
     json_output: bool,
 ) -> Result<String, AppError> {
     match command {
         RetentionCommand::Scan { root } => {
-            let payload = RetentionReportPayload {
-                schema: "retention-report/v1",
-                version: SCHEMA_VERSION,
-                action: "planned",
-                totals: RetentionTotals::default(),
-                reclaimable_bytes: 0,
-                skipped_dataless: 0,
-                items: Vec::new(),
-                next_command: "moonpub retention scan --json",
-                requires_confirmation: true,
-                redacted: true,
-            };
-            let target = root
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "<articles>".to_owned());
-            let text = format!(
-                "retention scan (skeleton): root {target}\n  tiers: git=0 obsidian=0 discard=0 manual=0\n  reclaimable: 0 bytes\n  skipped dataless: 0"
-            );
-            render(json_output, &payload, text)
+            run_retention_scan(articles_dir, root.as_deref(), json_output)
         }
         RetentionCommand::Apply { report, yes } => {
-            if !*yes {
-                return Err(AppError::MissingValue(
-                    "--yes (retention apply deletes only after explicit confirmation)",
-                ));
-            }
-            let payload = RetentionResultPayload {
-                schema: "retention-result/v1",
-                version: SCHEMA_VERSION,
-                action: "not_implemented",
-                deleted: 0,
-                reclaimed_bytes: 0,
-                skipped_dataless: 0,
-                next_command: "moonpub retention scan --json",
-                redacted: true,
-            };
-            let text = format!(
-                "retention apply (skeleton): nothing deleted for report {}\n  the cleanup engine lands in M2; rerun `moonpub retention scan` once it does",
-                report.display()
-            );
-            render(json_output, &payload, text)
+            run_retention_apply(articles_dir, report, *yes, json_output)
         }
     }
+}
+
+fn run_retention_scan(
+    articles_dir: &Path,
+    root: Option<&Path>,
+    json_output: bool,
+) -> Result<String, AppError> {
+    let scan_root = root.unwrap_or(articles_dir);
+    let planned = retention::retention_scan(scan_root, articles_dir)?;
+    let report_path = planned.report_path.display().to_string();
+    let next_command = format!("moonpub retention apply --report {report_path} --yes --json");
+    let payload = RetentionReportPayload {
+        schema: "retention-report/v1",
+        version: SCHEMA_VERSION,
+        action: "planned",
+        root: planned.root.display().to_string(),
+        totals: planned.totals,
+        reclaimable_bytes: planned.reclaimable_bytes,
+        skipped_dataless: planned.skipped_dataless,
+        total_items: planned.total_items,
+        truncated_items: planned.truncated_items,
+        credential_hints: planned.credential_hints,
+        items: planned.items,
+        report_path,
+        seal: planned.seal,
+        next_command: next_command.clone(),
+        requires_confirmation: true,
+        redacted: true,
+    };
+    let text = format!(
+        "retention scan: {} item(s) ({} shown), {} bytes reclaimable\n  root: {}\n  tiers: git={} obsidian={} discard={} manual={}\n  skipped dataless: {}\n  credential hints: {}\n  report: {}\n  seal: {}\n  next: {next_command}",
+        payload.total_items,
+        payload.items.len(),
+        payload.reclaimable_bytes,
+        payload.root,
+        payload.totals.git,
+        payload.totals.obsidian,
+        payload.totals.discard,
+        payload.totals.manual,
+        payload.skipped_dataless,
+        payload.credential_hints.join(", "),
+        payload.report_path,
+        payload.seal,
+    );
+    render(json_output, &payload, text)
+}
+
+fn run_retention_apply(
+    articles_dir: &Path,
+    report: &Path,
+    yes: bool,
+    json_output: bool,
+) -> Result<String, AppError> {
+    if !yes {
+        return Err(AppError::MissingValue(
+            "--yes (retention apply deletes only after explicit confirmation)",
+        ));
+    }
+    let outcome = retention::retention_apply(articles_dir, report)?;
+    let payload = RetentionResultPayload {
+        schema: "retention-result/v1",
+        version: SCHEMA_VERSION,
+        action: "applied",
+        deleted: outcome.deleted,
+        reclaimed_bytes: outcome.reclaimed_bytes,
+        skipped_dataless: outcome.skipped_dataless,
+        skipped_not_due: outcome.skipped_not_due,
+        skipped_missing: outcome.skipped_missing,
+        skipped_not_regular: outcome.skipped_not_regular,
+        next_command: "moonpub retention scan --json",
+        redacted: true,
+    };
+    let text = format!(
+        "retention apply: {} deleted, {} bytes reclaimed\n  skipped: {} not due, {} missing, {} not regular, {} dataless\n  report: {}\n  next: moonpub retention scan --json",
+        payload.deleted,
+        payload.reclaimed_bytes,
+        payload.skipped_not_due,
+        payload.skipped_missing,
+        payload.skipped_not_regular,
+        payload.skipped_dataless,
+        report.display()
+    );
+    render(json_output, &payload, text)
 }
 
 /// 执行 `moonpub loop <status|review|advice>`。
@@ -535,6 +594,42 @@ mod tests {
         )?;
         assert!(review.contains("window 7d"));
         assert!(review.contains("nothing written"));
+        let scan = run_retention(dir.path(), &RetentionCommand::Scan { root: None }, false)?;
+        assert!(scan.starts_with("retention scan"), "{scan}");
+        assert!(serde_json::from_str::<serde_json::Value>(&scan).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn retention_scan_json_reports_policy_fields_and_sealed_report() -> Result<(), AppError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let output = run_retention(root, &RetentionCommand::Scan { root: None }, true)?;
+        let value: serde_json::Value = serde_json::from_str(&output).expect("合法 JSON");
+        assert_eq!(value["schema"], "retention-report/v1");
+        assert_eq!(value["version"], "1");
+        assert_eq!(value["action"], "planned");
+        assert_eq!(
+            value["root"],
+            root.canonicalize()
+                .expect("canonical root")
+                .display()
+                .to_string()
+        );
+        assert_eq!(value["total_items"], 0);
+        assert_eq!(value["truncated_items"], 0);
+        assert_eq!(value["skipped_dataless"], 0);
+        assert_eq!(value["credential_hints"], serde_json::json!([]));
+        assert_eq!(value["requires_confirmation"], true);
+        assert_eq!(value["redacted"], true);
+        assert_eq!(value["seal"].as_str().map(str::len), Some(64));
+        let report_path = value["report_path"].as_str().expect("report_path");
+        assert!(Path::new(report_path).is_file(), "{report_path}");
+        assert!(
+            value["next_command"]
+                .as_str()
+                .is_some_and(|cmd| cmd.contains(report_path) && cmd.contains("--yes"))
+        );
         Ok(())
     }
 }
