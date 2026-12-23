@@ -14,7 +14,8 @@
 //!   - `acceptance_items`：验收节里至少有 1 条列表或编号项（能逐条核对，跳过围栏代码块）。
 //!
 //! 建议项（默认只 warn，`--strict` 才计入失败）：
-//!   - `boundary`：明确写出不做什么（Out of Scope / 不包含类标题，或范围节里的否定边界句）；
+//!   - `boundary`：明确写出不做什么（Out of Scope / 不包含类标题，或范围节里围栏与行内
+//!     代码之外的否定边界句）；
 //!   - `traceability`：提到仓库内路径或命令，把规格接回真实代码。
 //!
 //! 路径核验（默认档只提示，`--strict` 计入失败）：
@@ -41,7 +42,8 @@
 //!
 //! 边界：阻断判定只检查节的存在、验收条目形状与仓库路径存在性，不判断规格内容对不对、
 //! 验收标准够不够可验证；质量提示只是不阻断的启发式，不是评分器；不解析 Markdown AST，
-//! 标题与列表按行匹配，跳过 fenced code block 里的行。
+//! 标题（ATX `#` 与 setext `===` / `---` 下划线）与列表按行匹配，跳过 fenced code block
+//! 与文档开头的 YAML frontmatter。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -263,26 +265,91 @@ fn parse_heading(line: &str) -> Option<(usize, &str)> {
     Some((level, rest.trim()))
 }
 
-/// 收集标题，跳过 ``` / ~~~ 围起来的代码块（其中的 `# 注释` 不是标题）。
+/// setext 标题下划线：整行仅由 `=`（H1）或 `-`（H2）组成；`---` 前面是空行时只是水平线，
+/// 由调用方用 `is_setext_title_text` 按「上一行必须是标题文本」过滤。
+fn setext_level(line: &str) -> Option<usize> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b == b'=') {
+        return Some(1);
+    }
+    if trimmed.bytes().all(|b| b == b'-') {
+        return Some(2);
+    }
+    None
+}
+
+/// setext 标题上方的文本行：非空、不缩进（4 空格 / Tab 是代码块）、不是 ATX 标题、
+/// 列表项、引用块或下划线本身。
+fn is_setext_title_text(line: &str) -> bool {
+    if line.trim().is_empty() || line.starts_with("    ") || line.starts_with('\t') {
+        return false;
+    }
+    if parse_heading(line).is_some() || setext_level(line).is_some() || is_list_item(line) {
+        return false;
+    }
+    !line.trim_start().starts_with('>')
+}
+
+/// 文档以 `---` 开头时的 YAML frontmatter：返回正文起始行下标（无 frontmatter 或未闭合返回 0）。
+fn frontmatter_end_line(lines: &[&str]) -> usize {
+    if lines.first().map(|line| line.trim()) != Some("---") {
+        return 0;
+    }
+    lines
+        .iter()
+        .skip(1)
+        .position(|line| matches!(line.trim(), "---" | "..."))
+        .map(|offset| offset + 2)
+        .unwrap_or(0)
+}
+
+/// 收集标题（ATX `#` 与 setext `===` / `---` 下划线式），跳过 ``` / ~~~ 围起来的代码块
+/// （其中的 `# 注释` 不是标题）与文档开头的 YAML frontmatter；setext 标题的 `line` 记
+/// 下划线行号（正文从下一行起），与 `section_end` / `non_fenced_body_lines` 对齐。
 fn collect_headings(lines: &[&str]) -> Vec<Heading> {
     let mut out = Vec::new();
     let mut fenced = false;
-    for (line_no, line) in lines.iter().enumerate() {
+    let frontmatter_end = frontmatter_end_line(lines);
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             fenced = !fenced;
+            idx += 1;
             continue;
         }
-        if fenced {
+        if fenced || idx < frontmatter_end {
+            idx += 1;
             continue;
         }
         if let Some((level, title)) = parse_heading(line) {
             out.push(Heading {
                 level,
                 title: normalize(title),
-                line: line_no,
+                line: idx,
             });
+            idx += 1;
+            continue;
         }
+        let setext = if is_setext_title_text(line) {
+            lines.get(idx + 1).and_then(|next| setext_level(next))
+        } else {
+            None
+        };
+        if let Some(level) = setext {
+            out.push(Heading {
+                level,
+                title: normalize(line.trim()),
+                line: idx + 1,
+            });
+            idx += 2;
+            continue;
+        }
+        idx += 1;
     }
     out
 }
@@ -325,6 +392,7 @@ fn has_acceptance_items(lines: &[&str], headings: &[Heading], heading: &Heading)
 }
 
 /// 边界既可以是 `### Out of Scope` / `### 不包含` 标题，也可以是范围节正文里的否定句。
+/// 正文只认围栏代码块与行内代码之外的逐行文本，代码示例里的字眼不算边界。
 fn has_boundary(lines: &[&str], headings: &[Heading], scope: Option<&Heading>) -> bool {
     if headings
         .iter()
@@ -336,11 +404,10 @@ fn has_boundary(lines: &[&str], headings: &[Heading], scope: Option<&Heading>) -
         return false;
     };
     let end = section_end(lines.len(), headings, scope);
-    let body: String = lines[scope.line + 1..end].concat();
-    let normalized = normalize(&body);
-    BOUNDARY_TEXT_KEYS
-        .iter()
-        .any(|key| normalized.contains(key))
+    non_fenced_body_lines(lines, scope, end).any(|(_, line)| {
+        let prose = normalize(&strip_inline_code(line));
+        BOUNDARY_TEXT_KEYS.iter().any(|key| prose.contains(key))
+    })
 }
 
 fn has_traceability(text: &str) -> bool {
@@ -930,6 +997,7 @@ fn selftest_cases(root: &Path) -> Result<u8, String> {
     passed += selftest_advice_cases(root)?;
     passed += selftest_advice_extended_cases(root)?;
     passed += selftest_section_guard_cases(root)?;
+    passed += selftest_setext_boundary_cases(root)?;
     passed += selftest_input_cases(root)?;
     println!("[selftest] OK：{passed} 个场景全过");
     Ok(0)
@@ -1330,6 +1398,42 @@ fn selftest_section_guard_cases(root: &Path) -> Result<usize, String> {
     Ok(passed)
 }
 
+fn selftest_setext_boundary_cases(root: &Path) -> Result<usize, String> {
+    let mut passed = 0usize;
+
+    let setext = "Spec 标题\n==========\n\nGoal\n----\n\n补齐输出。\n\nScope\n-----\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\nAcceptance Criteria\n-------------------\n\n1. `src/demo.rs` 有单测覆盖。\n";
+    let dir = write_fixture(root, "setext-sections", &[("spec.md", setext)])?;
+    expect(
+        &dir,
+        root,
+        &ExpectCase {
+            label: "setext 下划线式标题满足必需节",
+            strict: false,
+            code: 0,
+            missing: &[],
+            warnings: &[],
+        },
+    )?;
+    passed += 1;
+
+    let fenced_boundary = "# 围栏边界样本\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n\n```text\n不包含：这行在围栏代码块里\n```\n\n示例里的 `不包含` 只是演示。\n\n## Acceptance Criteria\n\n1. `src/demo.rs` 有单测覆盖。\n";
+    let dir = write_fixture(root, "fenced-boundary", &[("spec.md", fenced_boundary)])?;
+    expect(
+        &dir,
+        root,
+        &ExpectCase {
+            label: "围栏与行内代码里的不包含不算边界",
+            strict: false,
+            code: 0,
+            missing: &[],
+            warnings: &["boundary"],
+        },
+    )?;
+    passed += 1;
+
+    Ok(passed)
+}
+
 fn selftest_input_cases(root: &Path) -> Result<usize, String> {
     let missing_dir = root.join("does-not-exist");
     if scan_dir(&missing_dir, root).is_ok() {
@@ -1500,5 +1604,53 @@ mod tests {
         assert!(!scan_text("x.md", solid, Path::new(".")).advice.hollow_risk);
         let none = "# T\n\n## Goal\n\n没有风险节。\n";
         assert!(!scan_text("x.md", none, Path::new(".")).advice.hollow_risk);
+    }
+
+    #[test]
+    fn setext_headings_satisfy_required_sections() {
+        let text = "Spec 标题\n==========\n\nGoal\n----\n\n补齐输出。\n\nScope\n-----\n\nOut of Scope：不改。\n\nAcceptance Criteria\n-------------------\n\n1. `src/demo.rs` 有单测覆盖。\n";
+        let report = scan_text("x.md", text, Path::new("."));
+        assert!(report.missing.is_empty());
+        assert!(!report.warnings.contains(&"boundary"));
+    }
+
+    #[test]
+    fn thematic_break_and_frontmatter_do_not_create_headings() {
+        let lines = vec![
+            "---",
+            "title: 示例",
+            "---",
+            "",
+            "Scope",
+            "-----",
+            "",
+            "---",
+            "",
+            "```text",
+            "Fake",
+            "====",
+            "```",
+        ];
+        let headings = collect_headings(&lines);
+        let titles: Vec<&str> = headings.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, vec!["scope"]);
+        assert_eq!(headings[0].level, 2);
+        assert_eq!(headings[0].line, 5);
+
+        let empty = vec!["text", "", "---", ""];
+        assert!(collect_headings(&empty).is_empty());
+        let list = vec!["- item", "---"];
+        assert!(collect_headings(&list).is_empty());
+    }
+
+    #[test]
+    fn boundary_words_in_fence_or_inline_code_do_not_count() {
+        let text = "# T\n\n## Goal\n\nx\n\n## Scope\n\n- 改 `src/demo.rs`\n\n```text\n不包含：围栏示例\n```\n\n`不包含` 只是行内示例。\n\n## Acceptance Criteria\n\n1. 通过。\n";
+        let report = scan_text("x.md", text, Path::new("."));
+        assert!(report.warnings.contains(&"boundary"));
+
+        let real = "# T\n\n## Goal\n\nx\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\n## Acceptance Criteria\n\n1. 通过。\n";
+        let report = scan_text("x.md", real, Path::new("."));
+        assert!(!report.warnings.contains(&"boundary"));
     }
 }

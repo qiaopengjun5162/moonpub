@@ -322,11 +322,21 @@
 - **存量实测不变**：6 份存量规格的 H1 标题均不含目标 / 范围 / 验收 / 边界关键词，`--strict --advice` 仍只有 2 条质量提示、退出码 0。
 - **边界**：收紧的是「H1 与围栏代码块不能冒充节与验收条目」这两条形状规则；仍不判断规格内容对不对、验收标准是否可验证，不新增必需节，仍是词表 / 结构启发式。
 
+### 17. 结构判定再收紧：setext 标题识别 + 边界正文只认围栏与行内代码外的文本（§16 边界收口）
+
+§16 的边界与 ops 待办里留了两处已知缺口：`collect_headings` 只认 ATX `#` 标题，setext 下划线式标题（`===` / `---`）会被漏判；`has_boundary` 的范围节正文是整段 `lines[..].concat()` 后做关键词匹配，围栏代码块与行内代码里的「不包含」也会冒充边界，跨行拼接还可能拼出关键词。本轮仍只动 `src/bin/spec-lint.rs` 与 `tests/spec_lint.rs`，不改 Justfile / CI 调用点、不新增门禁与 `invariants.toml` 编号：
+
+- **setext 标题**：`collect_headings` 识别紧贴文本行下方的 `===`（H1）/ `---`（H2）下划线式标题，`line` 记下划线行号（正文从下一行起，与 `section_end` / `non_fenced_body_lines` 对齐）；前一行必须是标题文本（非空、不缩进、不是 ATX 标题 / 列表项 / 引用块 / 下划线本身），所以空行后的 `---` 只是水平线、列表项后的 `---` 也不算；围栏代码块与文档开头的 YAML frontmatter 里的「文本 + 下划线」不识别（`frontmatter_end_line` 跳过开头 `---` 到闭合 `---` / `...`）。
+- **边界正文口径收紧**：`has_boundary` 改用 `non_fenced_body_lines` 逐行扫描范围节正文，每行先 `strip_inline_code` 去掉行内代码再匹配 `BOUNDARY_TEXT_KEYS`；围栏代码块与行内代码里的「不包含」不再算边界，跨行拼接的假匹配也不复存在。
+- **自测扩到 23 个场景**：新增 2 个合成场景（setext 下划线式标题满足必需节必须放行；围栏与行内代码里的「不包含」不算边界必须只剩 `boundary` 建议项），单测增 `setext_headings_satisfy_required_sections`、`thematic_break_and_frontmatter_do_not_create_headings` 与 `boundary_words_in_fence_or_inline_code_do_not_count`，`tests/spec_lint.rs` 增一条真实二进制契约测试。
+- **存量实测不变**：6 份存量规格均为 ATX 标题、边界正文没有只出现在代码里的情况，`--strict --advice` 仍只有 2 条质量提示、退出码 0。
+- **边界**：仍不解析完整 Markdown AST（标题 / 列表按行匹配，setext 识别是 CommonMark 近似），仍不判断规格内容对不对、边界是否写清楚。
+
 ## 边界与未移植
 
-- **阻断只查结构与路径存在性，质量提示不阻断**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析 Markdown AST（跳过 fenced code block 后按行匹配标题与列表；必需节 / 边界标题只认 level ≥ 2 的节标题，H1 是文档标题，验收条目也跳过围栏代码块，见 §16）；`--strict` 额外要求反引号里的仓库路径（`src/`、`tests/`、`scripts/`、`docs/`、`.github/`、`mcp/`、`obsidian-plugin/` 前缀或顶层已提交文件）在 `--root` 下真实存在（§14），但这只是「路径别写错」；`--advice` 的四类提示只供人看。把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
+- **阻断只查结构与路径存在性，质量提示不阻断**：`spec-lint` 不判断规格写得对不对、验收标准是否真的可验证，也不解析完整的 Markdown AST（跳过 fenced code block 与开头 frontmatter 后按行匹配 ATX / setext 标题与列表；必需节 / 边界标题只认 level ≥ 2 的节标题，H1 是文档标题，验收条目也跳过围栏代码块，见 §16 / §17）；`--strict` 额外要求反引号里的仓库路径（`src/`、`tests/`、`scripts/`、`docs/`、`.github/`、`mcp/`、`obsidian-plugin/` 前缀或顶层已提交文件）在 `--root` 下真实存在（§14），但这只是「路径别写错」；`--advice` 的四类提示只供人看。把判定写成「有某个标题」很容易被空壳应付，真正的质量仍靠评审与测试。
 - **只覆盖跟踪的 `docs/superpowers/specs/*.md`**：`.codeartsdoer/specs/` 是本地未跟踪工作规格，不在仓库里，默认不扫；要扫别的目录用 `--dir`，但门禁只量默认目录。
-- **`--strict` 已进门禁，但边界 / 路径规则仍不是内容判定**：门禁以 `--strict` 运行后，新增规格必须显式写出边界、提到仓库路径 / 命令，且反引号里以仓库目录前缀开头的路径必须在 `--root` 下真实存在（默认就是当前目录，门禁在仓库根运行），否则红；判定仍不看「说得对不对」——边界靠正文否定句里出现关键词也算（如「不包含」），路径存在也不代表需求到代码有强映射。
+- **`--strict` 已进门禁，但边界 / 路径规则仍不是内容判定**：门禁以 `--strict` 运行后，新增规格必须显式写出边界、提到仓库路径 / 命令，且反引号里以仓库目录前缀开头的路径必须在 `--root` 下真实存在（默认就是当前目录，门禁在仓库根运行），否则红；判定仍不看「说得对不对」——边界靠正文否定句里出现关键词也算（如「不包含」，只看围栏与行内代码之外的正文行，见 §17），路径存在也不代表需求到代码有强映射。
 - **不做培训课程与通用 AI 提示模板**：幻灯片里的「全天培训」与「直接提示 vs 规范驱动」教学部分不是 MoonPub 的职责。
 - **五环节里的 Design / Code / Test 没有新增检查**：接口与数据契约由 `tests/module_boundaries.rs`、实现由 clippy / clean、测试由 nextest / coverage / mutants 各自兜着，本轮没有重复造轮子。
 - **不做企业级 SDD 全套平台**：第三页的规范驱动面向企业 / 大型 / 复杂项目；MoonPub 只取「先写规格、再写代码」与规格最低结构门禁，不搭需求管理 / 任务拆解 / 规格生成平台。
@@ -374,7 +384,7 @@
 ./scripts/spec-lint.sh --strict   # 门禁实际运行的档位（建议项与不存在的仓库路径也计入失败）
 ./scripts/spec-lint.sh --strict --advice # 额外看质量提示（模糊词 / 验收缺可核对线索 / 占位符残留 / 风险节空壳，不阻断）
 ./scripts/spec-lint.sh --root . --strict # 显式指定仓库根做路径核验（默认当前目录）
-./scripts/spec-lint.sh --selftest # 21 个合成场景双向证明
+./scripts/spec-lint.sh --selftest # 23 个合成场景双向证明
 ./scripts/check-gates.sh          # 14 道门禁 + gates.lock 指纹一致
 ./scripts/check-invariants.sh     # 89 条（auto 88 / manual 1）
 ./scripts/check-promises.sh       # 11 条承诺 / 30 条证据
