@@ -1,15 +1,16 @@
 //! 未提交项分类与整合检查的纯库层：解析 `git status --porcelain=v1 -z`、
-//! 把路径分门别类、给出 ignore 补全建议与提交拆分分组。
+//! 把路径分门别类、给出 ignore 补全建议与提交拆分分组，并检查插件版本/署名、
+//! 体检快照过期、重复 slug 与分支切换阻塞文件。
 //!
-//! 只读边界：本模块所有函数都不执行 `git add` / `git commit` / 写盘；
-//! `ignore_suggestions` 只读取 `.gitignore` 判断某条规则是否已存在。
-//! `--apply` 的写入逻辑由后续里程碑单独实现。
+//! 只读边界：除显式 `--apply` 的 `ignore_apply_plan` / `apply_ignore_plan`（只写仓库根
+//! `.gitignore` 与 `writing/articles/.gitignore`）外，本模块所有函数都不写盘、
+//! 不执行 `git add` / `git commit` / `git switch` / 写 vault。
 //!
 //! 规则表采用「首个命中生效」的有序判定：先看是否已跟踪，再按备份、运行态、
 //! `writing/articles/`、新源码/文档的次序归类，最后兜底 `Other/Review`。
 //! 每个 `Item` 都带上命中的规则名，报告可解释、可复算。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -688,6 +689,454 @@ pub fn has_review_items(report: &HygieneReport) -> bool {
         .items
         .iter()
         .any(|item| item.advice == Advice::Review)
+}
+
+// ---------------------------------------------------------------------------
+// 整合检查（只读）：插件版本/署名、体检快照、重复 slug、分支收尾
+// ---------------------------------------------------------------------------
+
+/// 仓库里 Obsidian 插件 manifest 的相对路径。
+const REPO_PLUGIN_MANIFEST: &str = "obsidian-plugin/manifest.json";
+/// vault 里安装的插件 manifest 相对路径。
+const VAULT_PLUGIN_MANIFEST: &str = ".obsidian/plugins/moonpub/manifest.json";
+/// 署名规范：`writing/STYLE.md` 固定 `wechat_author: 寻月隐君`。
+pub const AUTHOR_EXPECTED: &str = "寻月隐君";
+/// vault 里体检快照的相对路径。
+const SNAPSHOT_REL: &str = "30-INDEX/文章管线体检.md";
+/// 体检快照过期阈值（天）：`age_days > 7` 才算过期。
+pub const SNAPSHOT_STALE_DAYS: i64 = 7;
+
+/// 插件版本 / 署名 / `node_modules` 的只读比对结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginCheck {
+    pub repo_version: Option<String>,
+    pub vault_version: Option<String>,
+    pub vault_manifest_dataless: bool,
+    pub in_sync: bool,
+    pub author_repo: Option<String>,
+    pub author_expected: &'static str,
+    pub author_ok: bool,
+    pub node_modules_present: bool,
+    pub notes: Vec<String>,
+}
+
+/// 默认入口：vault 侧 manifest 先按 `system::is_dataless_placeholder` 判定，命中则不读。
+pub fn plugin_check(repo: &Path, vault: &Path) -> PluginCheck {
+    plugin_check_with(repo, vault, &crate::system::is_dataless_placeholder)
+}
+
+/// 可注入 dataless 判定的 `plugin_check`，便于单测证明「不读 dataless」。
+pub fn plugin_check_with(
+    repo: &Path,
+    vault: &Path,
+    is_dataless: &dyn Fn(&Path) -> bool,
+) -> PluginCheck {
+    let mut notes = Vec::new();
+    let repo_manifest = read_manifest_value(
+        &repo.join(REPO_PLUGIN_MANIFEST),
+        "仓库插件 manifest",
+        &mut notes,
+    );
+    let vault_path = vault.join(VAULT_PLUGIN_MANIFEST);
+    let mut vault_manifest_dataless = false;
+    let vault_manifest = if is_dataless(&vault_path) {
+        vault_manifest_dataless = true;
+        notes.push(format!(
+            "vault 插件 manifest 是 iCloud dataless 占位符（{VAULT_PLUGIN_MANIFEST}），未读取内容；请先在 Finder 下载后再比对"
+        ));
+        None
+    } else {
+        read_manifest_value(&vault_path, "vault 插件 manifest", &mut notes)
+    };
+    let repo_version = manifest_string(repo_manifest.as_ref(), "version");
+    let vault_version = manifest_string(vault_manifest.as_ref(), "version");
+    let author_repo = manifest_string(repo_manifest.as_ref(), "author");
+    let in_sync = repo_version.is_some() && repo_version == vault_version;
+    if let (Some(repo_v), Some(vault_v)) = (&repo_version, &vault_version) {
+        if repo_v != vault_v {
+            notes.push(format!(
+                "插件版本不一致：仓库 {repo_v} / vault {vault_v}；本工具只提示不写 vault，请手动同步 vault 插件"
+            ));
+        }
+    } else if repo_version.is_some() && vault_version.is_none() && !vault_manifest_dataless {
+        notes.push("无法确认 vault 插件版本：vault manifest 缺失或不可解析".to_owned());
+    }
+    let author_ok = author_repo.as_deref() == Some(AUTHOR_EXPECTED);
+    if let Some(author) = &author_repo
+        && !author_ok
+    {
+        notes.push(format!(
+            "插件署名不一致：仓库 manifest author={author}，规范期望 {AUTHOR_EXPECTED}（见 writing/STYLE.md）"
+        ));
+    } else if author_repo.is_none() && repo_manifest.is_some() {
+        notes.push(format!(
+            "仓库插件 manifest 缺少 author 字段，规范期望 {AUTHOR_EXPECTED}"
+        ));
+    }
+    let node_modules_present = repo.join("obsidian-plugin/node_modules").exists();
+    if !node_modules_present {
+        notes.push(
+            "obsidian-plugin/node_modules 缺失：先运行 cd obsidian-plugin && npm ci".to_owned(),
+        );
+    }
+    PluginCheck {
+        repo_version,
+        vault_version,
+        vault_manifest_dataless,
+        in_sync,
+        author_repo,
+        author_expected: AUTHOR_EXPECTED,
+        author_ok,
+        node_modules_present,
+        notes,
+    }
+}
+
+fn read_manifest_value(
+    path: &Path,
+    label: &str,
+    notes: &mut Vec<String>,
+) -> Option<serde_json::Value> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            notes.push(format!("{label} 不存在：{}", path.display()));
+            return None;
+        }
+        Err(error) => {
+            notes.push(format!("{label} 读取失败：{error}"));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            notes.push(format!("{label} JSON 解析失败：{error}"));
+            None
+        }
+    }
+}
+
+fn manifest_string(manifest: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    manifest?.get(key)?.as_str().map(str::to_owned)
+}
+
+/// 体检快照过期检查结果；`reason` 取 `fresh` / `stale` / `unparsable` / `missing` / `dataless` / `unreadable`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotCheck {
+    pub path: &'static str,
+    pub date: Option<String>,
+    pub age_days: Option<i64>,
+    pub threshold_days: i64,
+    pub stale: bool,
+    pub reason: &'static str,
+}
+
+/// 默认入口：快照文件先按 dataless 判定，命中则不读内容。
+pub fn snapshot_check(vault: &Path, today: &str) -> SnapshotCheck {
+    snapshot_check_with(vault, today, &crate::system::is_dataless_placeholder)
+}
+
+/// 可注入 dataless 判定的 `snapshot_check`；`today` 为 `YYYY-MM-DD`，不取系统时钟。
+pub fn snapshot_check_with(
+    vault: &Path,
+    today: &str,
+    is_dataless: &dyn Fn(&Path) -> bool,
+) -> SnapshotCheck {
+    let path = vault.join(SNAPSHOT_REL);
+    let mut check = SnapshotCheck {
+        path: SNAPSHOT_REL,
+        date: None,
+        age_days: None,
+        threshold_days: SNAPSHOT_STALE_DAYS,
+        stale: true,
+        reason: "missing",
+    };
+    if is_dataless(&path) {
+        check.reason = "dataless";
+        return check;
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return check,
+        Err(_) => {
+            check.reason = "unreadable";
+            return check;
+        }
+    };
+    let content = String::from_utf8_lossy(&bytes);
+    let Some(date) = extract_snapshot_date(&content) else {
+        check.reason = "unparsable";
+        return check;
+    };
+    check.date = Some(date.clone());
+    let (Some(snapshot_days), Some(today_days)) = (parse_ymd_exact(&date), parse_ymd_exact(today))
+    else {
+        check.reason = "unparsable";
+        return check;
+    };
+    let age = today_days - snapshot_days;
+    check.age_days = Some(age);
+    check.stale = age > SNAPSHOT_STALE_DAYS;
+    check.reason = if check.stale { "stale" } else { "fresh" };
+    check
+}
+
+fn extract_snapshot_date(content: &str) -> Option<String> {
+    for line in content.lines() {
+        if line.contains("生成时间")
+            && let Some(date) = find_date(line)
+        {
+            return Some(date);
+        }
+    }
+    find_date(content)
+}
+
+fn find_date(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    for start in 0..=bytes.len() - 10 {
+        let slice = &bytes[start..start + 10];
+        let shaped = slice[4] == b'-'
+            && slice[7] == b'-'
+            && slice[..4].iter().all(u8::is_ascii_digit)
+            && slice[5..7].iter().all(u8::is_ascii_digit)
+            && slice[8..].iter().all(u8::is_ascii_digit);
+        if !shaped {
+            continue;
+        }
+        let candidate = std::str::from_utf8(slice).ok()?;
+        if parse_ymd_exact(candidate).is_some() {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
+}
+
+fn parse_ymd_exact(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    // 先按字节确认形状，避免对含多字节字符的 10 字节串切片时落在字符边界外。
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: u32 = text[5..7].parse().ok()?;
+    let day: u32 = text[8..10].parse().ok()?;
+    days_from_civil(year, month, day)
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day == 0 || day > max_day {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 {
+        i64::from(month) - 3
+    } else {
+        i64::from(month) + 9
+    };
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year, month as u32, day as u32)
+}
+
+/// 当前 UTC 日期（`YYYY-MM-DD`）；供 CLI 的快照过期检查使用，纯库测试注入 `today`。
+pub fn today_ymd() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days(secs / 86_400);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// 跨阶段重名 slug 条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateSlug {
+    pub slug: String,
+    pub in_drafts: bool,
+    pub in_ready: bool,
+}
+
+/// 列出 `Articles/drafts/*.md` 与 `Articles/ready/*.md` 的交集（只看目录项，不读内容），按 slug 排序。
+pub fn duplicate_slugs(vault: &Path) -> Vec<DuplicateSlug> {
+    let drafts = markdown_slugs(&vault.join("Articles/drafts"));
+    let ready = markdown_slugs(&vault.join("Articles/ready"));
+    drafts
+        .intersection(&ready)
+        .map(|slug| DuplicateSlug {
+            slug: slug.clone(),
+            in_drafts: true,
+            in_ready: true,
+        })
+        .collect()
+}
+
+fn markdown_slugs(dir: &Path) -> BTreeSet<String> {
+    let mut slugs = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return slugs;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md")
+            && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            slugs.insert(stem.to_owned());
+        }
+    }
+    slugs
+}
+
+/// 分支切换阻塞检查结果；只给检测与选项，不执行 switch/stash。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BranchCheck {
+    pub target: String,
+    pub blockers: Vec<String>,
+    pub can_switch: bool,
+    pub options: Vec<String>,
+    pub merged_branches: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// 只读检测切到 `target` 会冲突的脏文件：
+/// 已跟踪改动 ∩ `git diff HEAD <target>`，以及未跟踪路径 ∩ `git ls-tree <target>`。
+pub fn branch_switch_blockers(repo: &Path, target: &str) -> Result<BranchCheck, String> {
+    let root = PathBuf::from(git_text(repo, &["rev-parse", "--show-toplevel"])?);
+    verify_branch_exists(&root, target)?;
+    let raw = git_output(&root, &["status", "--porcelain=v1", "-z", "-uall"])?;
+    let entries = parse_status_porcelain_z(&raw);
+    let tracked: BTreeSet<String> = entries
+        .iter()
+        .filter(|entry| entry.tracked)
+        .map(|entry| entry.path.clone())
+        .collect();
+    let untracked: BTreeSet<String> = entries
+        .iter()
+        .filter(|entry| !entry.tracked)
+        .map(|entry| entry.path.clone())
+        .collect();
+    let diff_names = split_nul(&git_output(
+        &root,
+        &["diff", "--name-only", "-z", "HEAD", target],
+    )?);
+    let tree_names = split_nul(&git_output(
+        &root,
+        &["ls-tree", "-r", "--name-only", "-z", target],
+    )?);
+    let mut blockers: BTreeSet<String> = BTreeSet::new();
+    for path in tracked.intersection(&diff_names) {
+        blockers.insert(path.clone());
+    }
+    for path in untracked.intersection(&tree_names) {
+        blockers.insert(path.clone());
+    }
+    let blockers: Vec<String> = blockers.into_iter().collect();
+    let merged_branches = merged_local_branches(&root, target)?;
+    let can_switch = blockers.is_empty();
+    let mut notes = Vec::new();
+    if can_switch {
+        notes.push(format!("无阻塞，可直接切换到 {target}"));
+    }
+    if !merged_branches.is_empty() {
+        notes.push(format!(
+            "已合并进 {target} 的本地分支（可删除）：{}",
+            merged_branches.join(", ")
+        ));
+    }
+    Ok(BranchCheck {
+        target: target.to_owned(),
+        blockers,
+        can_switch,
+        options: branch_options(can_switch),
+        merged_branches,
+        notes,
+    })
+}
+
+fn verify_branch_exists(root: &Path, target: &str) -> Result<(), String> {
+    let spec = format!("{target}^{{commit}}");
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", &spec])
+        .output()
+        .map_err(|error| format!("无法执行 git：{error}"))?;
+    if !output.status.success() {
+        return Err(format!("目标分支不存在或不可解析：{target}"));
+    }
+    Ok(())
+}
+
+fn split_nul(bytes: &[u8]) -> BTreeSet<String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .map(|field| String::from_utf8_lossy(field).into_owned())
+        .collect()
+}
+
+fn merged_local_branches(root: &Path, target: &str) -> Result<Vec<String>, String> {
+    let current = git_text(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+    let text = git_text(
+        root,
+        &["branch", "--merged", target, "--format=%(refname:short)"],
+    )?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != target && *name != current)
+        .map(str::to_owned)
+        .collect())
+}
+
+fn branch_options(can_switch: bool) -> Vec<String> {
+    if can_switch {
+        return vec!["无阻塞，可直接切换到目标分支".to_owned()];
+    }
+    vec![
+        "保留改动切换：先提交阻塞文件（或在目标分支保留同等改动），再 git switch <target>"
+            .to_owned(),
+        "暂存后切换：git stash push --include-untracked -- <blockers>，切换完成后再 git stash pop"
+            .to_owned(),
+        "等待并发会话：若阻塞文件正由其它会话修改，等其结束后再切换".to_owned(),
+    ]
 }
 
 #[cfg(test)]
@@ -1378,5 +1827,243 @@ mod tests {
         assert!(err.contains("符号链接"), "unexpected error: {err}");
         assert_eq!(fs::read_to_string(&outside_file).unwrap(), "outside\n");
         assert!(!root.join(".gitignore").exists());
+    }
+
+    #[test]
+    fn plugin_check_reports_sync_author_node_modules_and_dataless() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let vault = dir.path().join("vault");
+        write_file(
+            &repo,
+            "obsidian-plugin/manifest.json",
+            r#"{"version":"0.4.2","author":"寻月隐君"}"#,
+        );
+        write_file(
+            &vault,
+            ".obsidian/plugins/moonpub/manifest.json",
+            r#"{"version":"0.4.2","author":"寻月隐君"}"#,
+        );
+        fs::create_dir_all(repo.join("obsidian-plugin/node_modules")).unwrap();
+        let synced = plugin_check(&repo, &vault);
+        assert!(synced.in_sync);
+        assert!(synced.author_ok);
+        assert!(synced.node_modules_present);
+        assert!(!synced.vault_manifest_dataless);
+        assert_eq!(synced.repo_version.as_deref(), Some("0.4.2"));
+        assert_eq!(synced.vault_version.as_deref(), Some("0.4.2"));
+        assert!(synced.notes.is_empty(), "notes: {:?}", synced.notes);
+
+        // 反向：vault 旧版本 + 仓库署名不符 + 缺 node_modules
+        fs::remove_dir_all(repo.join("obsidian-plugin/node_modules")).unwrap();
+        write_file(
+            &repo,
+            "obsidian-plugin/manifest.json",
+            r#"{"version":"0.4.2","author":"Paxon Qiao"}"#,
+        );
+        write_file(
+            &vault,
+            ".obsidian/plugins/moonpub/manifest.json",
+            r#"{"version":"0.4.1","author":"寻月隐君"}"#,
+        );
+        let drifted = plugin_check(&repo, &vault);
+        assert!(!drifted.in_sync);
+        assert!(!drifted.author_ok);
+        assert!(!drifted.node_modules_present);
+        assert_eq!(drifted.author_repo.as_deref(), Some("Paxon Qiao"));
+        assert!(drifted.notes.iter().any(|note| note.contains("版本不一致")));
+        assert!(drifted.notes.iter().any(|note| note.contains("署名不一致")));
+        assert!(
+            drifted
+                .notes
+                .iter()
+                .any(|note| note.contains("node_modules"))
+        );
+
+        // dataless：注入判定，命中后不读 vault manifest 内容
+        write_file(
+            &repo,
+            "obsidian-plugin/manifest.json",
+            r#"{"version":"0.4.2","author":"寻月隐君"}"#,
+        );
+        let dataless = plugin_check_with(&repo, &vault, &|path: &Path| {
+            path.to_string_lossy().contains(".obsidian")
+        });
+        assert!(dataless.vault_manifest_dataless);
+        assert_eq!(dataless.vault_version, None);
+        assert!(!dataless.in_sync);
+        assert_eq!(dataless.repo_version.as_deref(), Some("0.4.2"));
+        assert!(dataless.notes.iter().any(|note| note.contains("dataless")));
+
+        // 不可解析的 manifest 给 notes 而不是 panic
+        write_file(
+            &vault,
+            ".obsidian/plugins/moonpub/manifest.json",
+            "{not json",
+        );
+        let broken = plugin_check(&repo, &vault);
+        assert_eq!(broken.vault_version, None);
+        assert!(!broken.in_sync);
+        assert!(
+            broken
+                .notes
+                .iter()
+                .any(|note| note.contains("JSON 解析失败"))
+        );
+    }
+
+    #[test]
+    fn snapshot_check_flags_stale_fresh_unparsable_and_dataless() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let snapshot = vault.join("30-INDEX/文章管线体检.md");
+        fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+        fs::write(
+            &snapshot,
+            "# 体检\n> 生成时间：2026-09-06 15:50 · 其它日期 2026-01-01\n",
+        )
+        .unwrap();
+        let stale = snapshot_check(vault, "2026-12-20");
+        assert!(stale.stale);
+        assert_eq!(stale.reason, "stale");
+        assert_eq!(stale.date.as_deref(), Some("2026-09-06"));
+        assert_eq!(stale.age_days, Some(105));
+        assert_eq!(stale.threshold_days, SNAPSHOT_STALE_DAYS);
+
+        let fresh = snapshot_check(vault, "2026-09-10");
+        assert!(!fresh.stale);
+        assert_eq!(fresh.reason, "fresh");
+        assert_eq!(fresh.age_days, Some(4));
+
+        // 7 天阈值边界：7 天不过期，8 天才过期
+        assert_eq!(snapshot_check(vault, "2026-09-13").reason, "fresh");
+        assert_eq!(snapshot_check(vault, "2026-09-14").reason, "stale");
+
+        let dataless = snapshot_check_with(vault, "2026-09-10", &|path: &Path| path == snapshot);
+        assert!(dataless.stale);
+        assert_eq!(dataless.reason, "dataless");
+        assert_eq!(dataless.date, None);
+
+        fs::write(&snapshot, "# 体检\n没有日期\n").unwrap();
+        let unparsable = snapshot_check(vault, "2026-12-20");
+        assert!(unparsable.stale);
+        assert_eq!(unparsable.reason, "unparsable");
+        assert_eq!(unparsable.date, None);
+
+        fs::remove_file(&snapshot).unwrap();
+        let missing = snapshot_check(vault, "2026-12-20");
+        assert!(missing.stale);
+        assert_eq!(missing.reason, "missing");
+
+        // 生成时间行没有日期时退回全文首个日期
+        fs::write(&snapshot, "生成时间：待补\n其它 2026-12-01\n").unwrap();
+        let fallback = snapshot_check(vault, "2026-12-03");
+        assert_eq!(fallback.date.as_deref(), Some("2026-12-01"));
+        assert_eq!(fallback.reason, "fresh");
+    }
+
+    #[test]
+    fn today_ymd_is_a_parseable_calendar_date() {
+        let today = today_ymd();
+        assert_eq!(today.len(), 10);
+        assert!(parse_ymd_exact(&today).is_some(), "today={today}");
+        // 已知锚点：1970-01-01 为第 0 天；civil_from_days 与 days_from_civil 互逆
+        assert_eq!(days_from_civil(1970, 1, 1), Some(0));
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(parse_ymd_exact("2026-09-06"), days_from_civil(2026, 9, 6));
+        assert!(parse_ymd_exact("2026-02-29").is_none());
+        assert!(parse_ymd_exact("2024-02-29").is_some());
+        // 10 字节但含多字节字符：不得 panic
+        assert!(parse_ymd_exact("一二三a").is_none());
+        assert!(parse_ymd_exact("2026-12-2").is_none());
+    }
+
+    #[test]
+    fn duplicate_slugs_lists_all_intersections_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        for slug in ["os-a", "os-b", "os-c", "os-d", "os-e"] {
+            write_file(vault, &format!("Articles/drafts/{slug}.md"), "draft\n");
+            write_file(vault, &format!("Articles/ready/{slug}.md"), "ready\n");
+        }
+        write_file(vault, "Articles/drafts/only-draft.md", "x\n");
+        write_file(vault, "Articles/ready/only-ready.md", "x\n");
+        write_file(vault, "Articles/drafts/os-a.txt", "x\n");
+        let duplicates = duplicate_slugs(vault);
+        let slugs: Vec<&str> = duplicates.iter().map(|dup| dup.slug.as_str()).collect();
+        assert_eq!(slugs, ["os-a", "os-b", "os-c", "os-d", "os-e"]);
+        assert!(duplicates.iter().all(|dup| dup.in_drafts && dup.in_ready));
+
+        let empty = tempfile::tempdir().unwrap();
+        write_file(empty.path(), "Articles/drafts/a.md", "x\n");
+        write_file(empty.path(), "Articles/ready/b.md", "x\n");
+        assert!(duplicate_slugs(empty.path()).is_empty());
+        assert!(duplicate_slugs(&empty.path().join("missing-vault")).is_empty());
+    }
+
+    #[test]
+    fn branch_switch_blockers_lists_conflicts_and_stays_read_only() {
+        let dir = sample_repo();
+        let root = dir.path();
+        write_file(root, "docs/main-only.md", "# main\n");
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "add main-only"]);
+        git(root, &["switch", "-c", "feat"]);
+        git(root, &["rm", "-q", "docs/main-only.md"]);
+        write_file(root, "src/a.rs", "fn a() { /* feat commit */ }\n");
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "feat changes"]);
+        // 工作区：改已跟踪 src/a.rs（HEAD..main 有差异）、改 docs/guide.md（main 与 HEAD 一致，不是阻塞），
+        // 再把 main 树里有的 docs/main-only.md 以未跟踪形式放回工作区
+        write_file(root, "src/a.rs", "fn a() { /* working */ }\n");
+        write_file(root, "docs/guide.md", "# guide\nworking\n");
+        write_file(root, "docs/main-only.md", "# recreated untracked\n");
+        let before = git(root, &["status", "--porcelain=v1", "-uall"]);
+        let check = branch_switch_blockers(root, "main").expect("branch check");
+        let after = git(root, &["status", "--porcelain=v1", "-uall"]);
+        assert_eq!(before, after, "branch_switch_blockers 不得改动工作区");
+        assert!(git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).trim() == "feat");
+        assert_eq!(check.target, "main");
+        assert!(!check.can_switch);
+        assert_eq!(check.blockers, ["docs/main-only.md", "src/a.rs"]);
+        assert_eq!(check.options.len(), 3);
+        assert!(
+            check
+                .options
+                .iter()
+                .any(|option| option.contains("保留改动"))
+        );
+        assert!(
+            check
+                .options
+                .iter()
+                .any(|option| option.contains("暂存后切换"))
+        );
+        assert!(
+            check
+                .options
+                .iter()
+                .any(|option| option.contains("等待并发会话"))
+        );
+
+        // 提交工作区改动后无阻塞；可提示已合并进 main 的本地分支
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "commit working"]);
+        git(root, &["branch", "merged-branch", "main"]);
+        let clean = branch_switch_blockers(root, "main").expect("clean check");
+        assert!(clean.can_switch);
+        assert!(clean.blockers.is_empty());
+        assert_eq!(clean.options.len(), 1);
+        assert_eq!(clean.merged_branches, ["merged-branch"]);
+        assert!(clean.notes.iter().any(|note| note.contains("无阻塞")));
+        assert!(
+            clean
+                .notes
+                .iter()
+                .any(|note| note.contains("merged-branch"))
+        );
+
+        let err = branch_switch_blockers(root, "no-such-branch").unwrap_err();
+        assert!(err.contains("目标分支不存在"), "unexpected: {err}");
     }
 }
