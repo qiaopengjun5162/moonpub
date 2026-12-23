@@ -7,7 +7,8 @@
 //! 2（输入错，而不是门禁红）；引用不存在的仓库路径默认档只提示、`--strict` 计入失败、
 //! `--root` 下探针存在时放行；`--advice` 打印质量提示但永不改退出码（`--strict` 也不阻断），
 //! 验收强键优先 / 占位符残留 / 风险节空壳三类扩展提示在真实二进制上同样只提示不阻断；
-//! H1 文档标题不能冒充目标 / 范围 / 验收节，围栏代码块里的列表项不算验收条目。
+//! H1 文档标题不能冒充目标 / 范围 / 验收节，围栏代码块里的列表项不算验收条目；
+//! setext 下划线式标题能承接必需节，围栏与行内代码里的「不包含」不算边界。
 
 use std::fs;
 use std::path::PathBuf;
@@ -377,5 +378,60 @@ fn advice_extended_hints_stay_unblocking_through_the_binary() {
     );
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&solid_dir);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn setext_headings_work_and_fenced_boundary_words_are_ignored_through_the_binary() {
+    let dir = fixture("setext-specs");
+    fs::write(
+        dir.join("spec.md"),
+        "Spec 标题\n==========\n\nGoal\n----\n\n补齐输出。\n\nScope\n-----\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\nAcceptance Criteria\n-------------------\n\n1. `src/demo.rs` 有单测覆盖。\n",
+    )
+    .expect("write setext spec");
+    let root = fixture("setext-root");
+    let probe = root.join("src/demo.rs");
+    fs::create_dir_all(probe.parent().expect("probe parent")).expect("create probe dir");
+    fs::write(&probe, "// probe\n").expect("write probe");
+    let root_arg = root.display().to_string();
+    let setext = run(&[
+        "--dir",
+        &dir.display().to_string(),
+        "--root",
+        &root_arg,
+        "--strict",
+    ]);
+    let setext_body = text(&setext);
+    assert_eq!(
+        code(&setext),
+        0,
+        "setext 标题应满足必需节与建议项：{setext_body}"
+    );
+
+    let fenced_dir = fixture("fenced-boundary-specs");
+    fs::write(
+        fenced_dir.join("spec.md"),
+        "# 围栏边界样本\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n\n```text\n不包含：这行在围栏代码块里\n```\n\n示例里的 `不包含` 只是演示。\n\n## Acceptance Criteria\n\n1. `src/demo.rs` 有单测覆盖。\n",
+    )
+    .expect("write fenced boundary spec");
+    let strict = run(&[
+        "--dir",
+        &fenced_dir.display().to_string(),
+        "--root",
+        &root_arg,
+        "--strict",
+    ]);
+    let strict_body = text(&strict);
+    assert_eq!(
+        code(&strict),
+        1,
+        "围栏与行内代码里的不包含不算边界，--strict 必须红：{strict_body}"
+    );
+    assert!(
+        strict_body.contains("boundary"),
+        "没点名缺 boundary：{strict_body}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&fenced_dir);
     let _ = fs::remove_dir_all(&root);
 }
