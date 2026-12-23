@@ -749,7 +749,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub cover` | 从 frontmatter 生成封面 |
 | `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
-| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、外链/导流守卫含无协议头裸域名、语境类禁词可用 `--allow-terms` 豁免并留痕；`--ai` 标记 AI 生成内容，`xhs-publish --execute` 会拒该包，需人工 App 内发布并勾选 AI 声明；不登录不上传） |
+| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、外链/导流守卫含无协议头裸域名、语境类禁词可用 `--allow-terms` 豁免并留痕；`--ai` 标记 AI 生成内容，`xhs-publish --execute` 会拒该包，需人工 App 内发布并勾选 AI 声明；`checks.json.copy_risk` 的 `high-risk` 命中同样让 `xhs-publish --execute` 拒绝（`notice` 只警告）；不登录不上传） |
 | `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视 频号合规包（规格 + 文案导流红线校验，含裸域名），不登录不上传不发布 |
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验，含裸域名），不登录 不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包： 剥 EXIF/GPS、SHA-256 清单、外链（含裸域名）/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
