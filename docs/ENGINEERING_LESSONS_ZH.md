@@ -26,7 +26,7 @@
 
 **防复发：** ① 合规包禁词表里凡涉及「站外链接」，必须同时覆盖带协议头与裸域名两种写法，且由同一个共享判据提供，别各包抄一份正则再漂。② 裸域名判据只认常见顶级域而非「任意 `word.word`」，避免把文件名 / 版本号 / 技术名词误报成违规。③ 平台给出违规提示时，先拿本地 `compliance.json` 与文案逐项对账，别把 `overall_passed=true` 当成平台审核结论。
 
-**证据：** `cargo nextest run --all-features --lib bare_domains` 11 passed；`cargo nextest run --all-features` 3181 passed / 2 skipped、严格 clippy 0 warning、`./scripts/check-clean.sh` 3381 个生产函数 / 28 笔债、`./scripts/lint-docs.sh --changed` 0 issues（同一 worktree）。**边界：** 裸域名判据是常见顶级域词表 + 形状校验，不查 DNS、不覆盖需要 `--allow-terms` 语境判断的短词；也不能回滚平台已经下发的违规判定，已发笔记需到创作者后台改文案或申诉。
+**证据：** `cargo nextest run --all-features --lib bare_domains` 11 passed；`cargo nextest run --all-features` 3184 passed / 2 skipped、严格 clippy 0 warning、`./scripts/check-clean.sh` 3383 个生产函数 / 28 笔债、`./scripts/lint-docs.sh --changed` 0 issues（同一 worktree）。**边界：** 裸域名判据是常见顶级域词表 + 形状校验，不查 DNS、不覆盖需要 `--allow-terms` 语境判断的短词；也不能回滚平台已经下发的违规判定，已发笔记需到创作者后台改文案或申诉。
 
 ### 2026-12-22 Windows 发布资产 `.sha256` 用 `Out-File` 写出大写 hex + CRLF：`shasum -a 256 -c` 把 `\r` 算进文件名
 
