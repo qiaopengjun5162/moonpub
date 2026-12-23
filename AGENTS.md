@@ -31,6 +31,7 @@ MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台
 - 默认用中文回复。
 - 先验证真实状态，再更新进度或下结论；不要只依赖文档自述。
 - 改动后同步更新与本次变更直接相关的 README / README_zh / PROGRESS / CLAUDE / docs。
+- **合并与发布解耦**（2026-12-23）：常规代码/文档 PR 验证通过后可以合并到 `main`，但**发版必须等用户明确要求**。不要自动合并 release-please 的「`chore(main): release X.Y.Z`」PR，不要执行 `gh release edit vX.Y.Z --draft=false`、手推 `v*` tag 或 `gh workflow run release.yml`；用户没开口时让 release PR 保持 open 当作待发批次。只有用户明确说「发版 / 发布 / 上线」时才按 `docs/RELEASE_CHECKLIST.md` 走发版链。
 - 不要读取、打印或提交真实凭据；`.env`、`moonpub.toml` 可能包含本地账号配置。
 - 根目录 `moonpub.toml` 视为本地配置，默认由 `.gitignore` 忽略；需要公开示例时使用脱敏的 example 配置或文档片段。
 - 排障前先检索 `docs/ENGINEERING_LESSONS_ZH.md` / `docs/ENGINEERING_LESSONS.md`；修复真实用户路径、隐私、发布或跨平台问题后，必须按该文档模板补“现象 / 根因 / 修复 / 防复发 / 证据”，不能只留在聊天记录、提交信息或临时日志里。

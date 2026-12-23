@@ -144,6 +144,7 @@ npx markdownlint-cli2
 - 放宽飞书/微信/AI 的权限或数据边界
 - 替换或删除 `AGENTS.md`、核心架构文档或发布门禁
 - 删除历史归档、rollback 材料或证据文件
+- 合并 release PR（`chore(main): release X.Y.Z`）、把 draft GitHub Release 改成发布态、手推 `v*` tag 或触发 `release.yml`——这些等同于对外发版，必须等用户明确要求
 
 ## PR 创建规则
 
@@ -162,11 +163,11 @@ npx markdownlint-cli2
 
 ## Release 流程
 
-仓库使用 Release Please 管理 release PR 和 draft release：
+仓库使用 Release Please 管理 release PR 和 draft release。**合并 ≠ 发布（2026-12-23 定）**：常规 feature / fix / docs PR 验证通过后可以照常合并到 `main`，但发版只在用户明确要求时进行；用户没开口时 release-please 的 release PR 保持 open 当作待发批次，不合并它，也不把 draft release 改成发布态、不推 tag、不触发 `release.yml`（2026-12-23 实测：把每次小切片合并都当发版收尾，一天内连出多个 patch 版本，用户明确要求「可以合并，但不要发布」）。只有用户明确说「发版 / 发布 / 上线」时才执行下面第 3–6 步：
 
 1. 合并 feature / fix PR 到 `main` 后，Release Please action 会自动维护一个 release PR。
 2. release PR 包含根据 Conventional Commits 生成的 `CHANGELOG.md`、版本号（更新 `Cargo.toml` / `Cargo.lock` / `.release-please-manifest.json`）。
-3. owner 审核并合并 release PR。
+3. 用户明确要求发版后，owner 审核并合并 release PR。
 4. Release Please 创建 draft GitHub Release。
 5. owner 手动发布该 draft release，生成 tag。
 6. 现有的 `.github/workflows/release.yml` 会监听 tag push（`v*`），自动构建多平台二进制和 Obsidian 插件包，并上传到 release assets。
