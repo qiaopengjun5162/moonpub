@@ -35,10 +35,11 @@ NEXTEST_TEST_THREADS=6 ./scripts/evidence.sh record
   moonpub-mcp bin: 33 passed（旧 32 + guard_op_amount_accepts_string_or_integer_and_rejects_other_types）
   mcp_contract: 4 passed（旧 3 + guard_tool_op_consumes_allowed_ops_amount_cap_and_private）
 cargo fmt --all -- --check: FMT_OK；严格 clippy: 0 warning
-全量 nextest: 3327 tests run: 3327 passed, 2 skipped（基线 3325 + 2）
-check-clean: 3650 个生产函数（+1 opt_amount）/ 在册历史债 28 笔
+全量 nextest: 首次 @69d4632 3327 tests run: 3327 passed, 2 skipped（基线 3325 + 2）；合入 #628 后在 4bdcd0e 重录
+check-clean: 3650 个生产函数（+1 opt_amount）/ 在册历史债 28 笔；合并 #628 后 3652 个
 check-invariants: 89 条（auto 88 / manual 1）；check-gates: 14 道门禁一致
 evidence record @ 69d4632: 3327 passed / 行覆盖 82.10% / recorded_at 2026-12-23T17:31:43Z
+evidence record @ 4bdcd0e（合并 origin/main #628 后重录）: 3331 passed / 行覆盖 82.25% / recorded_at 2026-12-23T17:57:45Z
 ```
 
 真实二进制冒烟（`moonpub-guard` debug 产物；自定义策略 `allowed_ops=["preview"]`、`amount_cap=2`）：
@@ -70,11 +71,11 @@ MCP 侧同口径由 `tests/mcp_contract.rs::guard_tool_op_consumes_allowed_ops_a
 1. `src/bin/moonpub-mcp.rs`：`guard` tool description 补 `op` 说明与策略字段；params 在 `action` 后新增可选 `amount`（`ParamKind::Str`）与 `private`（`ParamKind::Bool`）；`build_guard_invocation` 新增 `"op"` 分支（`["op", value, amount?, "--private"?]`）；新增 `opt_amount`（字符串 / 整数接受，其它类型报错）；单测 32→33（`guard_invocation_routes_each_kind` 补 op 四组断言、新增 `guard_op_amount_accepts_string_or_integer_and_rejects_other_types`、缺 `value` 的 op 报错）。
 2. `tests/mcp_contract.rs`：头注释更新为 33 个 bin 单测 + op 覆盖；新增 `guard_tool_op_consumes_allowed_ops_amount_cap_and_private`（一次 spawn 验 `tools/list` schema 含 `amount`/`private`、自定义策略放行 0 / 超上限 1 / 白名单外 2、默认策略 `publish private:true` 阻断 1 与 `publish amount:51` 超上限 50、坏策略退出 3 `FAIL-CLOSED`），契约 3→4。
 3. 文档：`mcp/README.md`（护栏行加 `kind=op` 与 `allowed_ops` / `amount_cap`、`guard` 策略消费段补 op 判定、`op` 子命令段改为已通过 `kind="op"` 暴露、本地测试期望 33 passed / 五种 kind 与 mcp_contract 覆盖点）；`docs/MULTIPLATFORM_PUBLISH_ARCHITECTURE_ZH.md` 追加 2026-12-24 补记并注明取代上一段「MCP `guard` 未暴露 `op`」的当前状态判断。
-4. 代码提交 `69d4632` 后在干净 `src/` 树上重录 `evidence.json`（`3327 passed` / 行覆盖 `82.10%`）并单独提交 `chore(evidence)`，再提交文档、`PROGRESS.md` 与本文。
+4. 代码提交 `69d4632` 后在干净 `src/` 树上重录 `evidence.json`（`3327 passed` / 行覆盖 `82.10%`）并单独提交 `chore(evidence)`（`e53597b`），再提交文档、`PROGRESS.md` 与本文（`b80fb91`）。推前 `origin/main` 已前进到 `404682e`（#628 小红书 AI 声明），`git merge origin/main` 后在 `4bdcd0e` 重录证据（`3331 passed` / 行覆盖 `82.25%`）并提交 `chore(evidence)`（`7523ff6`）；`PROGRESS.md` 冲突按「上游条目在前、本分支条目在后」解决。
 
 ## 证据
 
-- 代码提交：`69d4632`（`feat(guard): MCP guard 工具支持 op 发布操作判定`）；证据提交 `e53597b`（`chore(evidence)`）。
+- 代码提交：`69d4632`（`feat(guard): MCP guard 工具支持 op 发布操作判定`）；证据提交 `e53597b` / 合并后重录 `7523ff6`（`chore(evidence)`）；文档提交 `b80fb91`（`docs(guard)`）。
 - 复算命令：
 
 ```bash
