@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.76](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.75...v0.4.76) (2026-12-23)
+
+
+### Bug Fixes
+
+* **spec:** 结构判定收紧——H1 不充当必需节，围栏代码块不算验收条目 ([#596](https://github.com/qiaopengjun5162/moonpub/issues/596)) ([7580643](https://github.com/qiaopengjun5162/moonpub/commit/7580643ae83deb297dc70e3d9266f92896917fd7))
+
 ## [0.4.75](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.74...v0.4.75) (2026-12-22)
 
 
