@@ -58,6 +58,12 @@ box. The `next:` / `step:` pair at the bottom mirrors `next_command` / `next_ste
 from `status --json`, including on an empty workspace where it points at
 `moonpub new`.
 
+On iCloud vaults, un-downloaded placeholders (`SF_DATALESS`) are skipped instead of
+read; a stage with skipped files prints
+`⚠ skipped N iCloud dataless files (not downloaded)`, and the same counts surface
+as `skipped_dataless` in `status --json` / `workspace --json` (always present,
+`0` when nothing was skipped).
+
 The same spelling applies everywhere: `new`, `render`, `check` (text and JSON),
 `preview` (text and JSON), `preflight` and `push` all print paths inside the
 workspace in that workspace-relative form, so one article has exactly one string
@@ -140,6 +146,7 @@ moonpub preflight <article.md> [--strict] [--links]
                                       Read-only publish gate: bundle, layout audit, next action
 moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
                                       that were pushed but never marked published
+                                      (skips iCloud dataless placeholders and reports them)
 moonpub layout-audit <html>           Flag WeChat editor compatibility risks in rendered HTML
 moonpub layout-recipes                List layout recipes and recommended themes
 moonpub preview <article.md> [--no-open]
@@ -1553,7 +1560,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub help <command> --json` → one command's page from the same registry
 - `moonpub --json help errors` → `schema_version: "help/v1"`, `moonpub_version`, `error_schema_version: "error/v1"`, `error_codes[]`; each entry has `code` / `summary` / `example_next_step` / `exit_code`
 - `moonpub doctor --json` → `command`, `schema_version: "doctor/v1"`, `moonpub_version`, `articles_root`, `config_status`, `capabilities_summary[]`, `wechat_auth`, `ai_status`, `warnings[]`, `next_step`, `next_command`, `wechat_channels[]` (`command`, `configured_auth_method`, optional `env_override`, `resolved_channel`, `cookie_supported`), `whitelist` (`schema_version`, `state_readable`, `state_path`, `whitelist_blocked`, plus optional `current_ip`, `previous_ip`, `last_errcode`, `last_observed_at`, `last_success_at`, `last_command`, `user_marked_added_at`, `expected_egress_ip`, `drift_detected`, `unreadable_reason`)
-- `moonpub workspace --json` → `command`, `schema_version: "workspace/v1"`, `workspace_kind`, `entry_path`, `entry_path_label`, `total_articles`, `stage_counts`, `stages[]`, `capabilities[]`, `next_command`, `next_step`
+- `moonpub workspace --json` → `command`, `schema_version: "workspace/v1"`, `workspace_kind`, `entry_path`, `entry_path_label`, `total_articles`, `stage_counts`, `stages[]`, `capabilities[]`, `next_command`, `next_step`, `skipped_dataless` (iCloud dataless placeholders skipped; each stage carries its own `skipped_dataless`)
 - `moonpub workflow-registry --json` → `command`, `schema_version: "workflow-registry/v1"`, `source`, `workflows[]`; each workflow includes `id`, `package`, `status`, `owner`, `safe_start_command`, `next_command`, `user_value`, risk flags, boundary text, evidence status, and docs
 - `moonpub evidence-status --json` → `command`, `schema_version: "evidence-status/v1"`, `base_dir`, `passed`, `required_count`, `present_count`, `missing_count`, `missing_paths[]`, `sections[]`, `next_step`, `next_command`
 - `moonpub release-check --json` → `command`, `schema_version: "release-check/v1"`, `release_version`, `repo_root`, `passed`, `checks[]`, `next_step`, `next_command`. Its `next_command` is a **human checklist hint** (it may be prose such as `review README.md ...`, or a shell snippet such as `git status --short`), not necessarily a `moonpub` command; do not execute it blindly. On `--strict` failure the `error/v1` object still carries an executable `next_step`
@@ -1578,10 +1585,10 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub loop status --json` → `schema: "loop/v1"`, `version`, `action: "reported"`, `stages[]`, `breaks[]`, `total_breaks`, `truncated`, optional `ledger_warning`, `next_command`, `requires_confirmation: false`, `redacted`
 - `moonpub loop review ... --json` → `schema: "loop-review/v1"`, `version`, `action` (`planned` dry-run / `written`), `window` (`7d` / `30d`), `write`, `path`, `records[]` (each with `observed_at`, optional `missing[]`), `next_command`, `requires_confirmation`, `redacted`
 - `moonpub loop advice --json` → `schema: "loop-advice/v1"`, `version`, `action`, `candidates[]` (`id`, `summary`, `evidence[]`, `missing_evidence`, `status`: `suggested` / `watch`), `next_command`, `requires_confirmation: false`, `redacted`
-- `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
+- `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`, `skipped_dataless` (iCloud dataless placeholders skipped); per stage `stage`, `count`, `files[]`, `skipped_dataless` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
-- `moonpub health [<dir>] --json` → `command`, `root`, `scanned`, `clean`, `failed`, `warned`, `issues[]` (`article`, `severity`, `details[]`), `waiting[]` (`slug`, `media_id`)
+- `moonpub health [<dir>] --json` → `command`, `root`, `scanned`, `clean`, `failed`, `warned`, `issues[]` (`article`, `severity`, `details[]`), `waiting[]` (`slug`, `media_id`), `skipped_dataless` (iCloud dataless files/directories skipped)
 - `moonpub preview <article.md> --json` → `command`, `schema_version: "preview/v1"`, `article_path`, `html_path`, `opened_browser`, `next_command`
 - `moonpub push <article.md> --json` → `command`, `schema_version: "push/v1"`, `article_path`, `media_id`, `stage`, `next_step`
 - `moonpub draft-from-inbox <inbox.md> --json` → `command`, `schema_version: "draft-from-inbox/v1"`, `input_path`, `draft_path`, optional `html_path`, `action`, `next_command`; with `--push`, also `pushed`, `media_id`, `stage`, `next_step`

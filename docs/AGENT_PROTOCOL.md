@@ -260,6 +260,7 @@ Current key fields:
 - `capabilities`
 - `next_command`
 - `next_step`
+- `skipped_dataless` (iCloud dataless placeholders skipped; each stage carries its own count)
 
 Recommended practice:
 

@@ -28,6 +28,8 @@ pub struct StatusFileEntry {
 pub struct StatusStageReport {
     pub stage: String,
     pub files: Vec<StatusFileEntry>,
+    /// 该阶段目录里被跳过的 iCloud dataless 占位符数量（内容未下载到本机，不读）。
+    pub skipped_dataless: usize,
 }
 
 pub fn status(root: &Path) -> Result<String, AppError> {
@@ -42,9 +44,11 @@ pub fn status_report(root: &Path) -> Result<Vec<StatusStageReport>, AppError> {
 
     for stage in ["drafts", "ready", "published"] {
         let dir = articles_dir.join(stage);
+        let (files, skipped_dataless) = list_markdown_files(&dir, &statuses)?;
         stages.push(StatusStageReport {
             stage: stage.to_owned(),
-            files: list_markdown_files(&dir, &statuses)?,
+            files,
+            skipped_dataless,
         });
     }
 
@@ -173,8 +177,19 @@ pub fn add_status_note(articles_dir: &Path, slug: &str, status: &str, detail: &s
 }
 
 fn read_statuses(articles_dir: &Path) -> Result<Vec<(String, String, String)>, AppError> {
+    read_statuses_skipping(articles_dir, crate::system::is_dataless_placeholder)
+}
+
+/// 同 [`read_statuses`]，dataless 判定可注入。
+///
+/// 状态日志是 iCloud 占位符时与文件缺失同语义：不读内容（避免触发下载），
+/// 按「还没有状态记录」返回空列表。
+fn read_statuses_skipping(
+    articles_dir: &Path,
+    is_dataless: impl Fn(&Path) -> bool,
+) -> Result<Vec<(String, String, String)>, AppError> {
     let path = status_store_path(articles_dir);
-    if !path.exists() {
+    if is_dataless(&path) || !path.exists() {
         return Ok(Vec::new());
     }
     let content = fs::read_to_string(&path).map_err(|source| AppError::Io {
@@ -217,49 +232,59 @@ pub fn last_status_by_slug(
 fn list_markdown_files(
     dir: &Path,
     statuses: &[(String, String, String)],
-) -> Result<Vec<StatusFileEntry>, AppError> {
+) -> Result<(Vec<StatusFileEntry>, usize), AppError> {
+    list_markdown_files_skipping(dir, statuses, crate::system::is_dataless_placeholder)
+}
+
+/// 同 [`list_markdown_files`]，dataless 判定可注入（单测用闭包模拟 iCloud 占位符）。
+///
+/// 只统计被跳过的 `.md` 占位符；目录本身是占位符时按空目录 + 计数 1 处理。
+/// 目录读不了时沿用 `system::read_dir_skipping` 的软失败口径：空列表、计数 0。
+fn list_markdown_files_skipping(
+    dir: &Path,
+    statuses: &[(String, String, String)],
+    is_dataless: impl Fn(&Path) -> bool,
+) -> Result<(Vec<StatusFileEntry>, usize), AppError> {
+    if is_dataless(dir) {
+        return Ok((Vec::new(), 1));
+    }
     if !dir.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
 
+    let (paths, skipped_dataless) = crate::system::read_dir_skipping(dir, |path| {
+        is_dataless(path) && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+    });
     let mut files = Vec::new();
-    let entries = fs::read_dir(dir).map_err(|source| AppError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-
-    for entry in entries {
-        let entry = entry.map_err(|source| AppError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("md")
-            && let Some(name) = path.file_name().and_then(|name| name.to_str())
-        {
-            let file = name.to_owned();
-            let slug = file.trim_end_matches(".md").to_owned();
-            let media_id = read_media_id(dir, &slug)?;
-            let latest = statuses
-                .iter()
-                .rev()
-                .find(|(entry_slug, _, _)| entry_slug == &slug);
-            let (latest_status, latest_detail) =
-                effective_status_for_stage(dir, latest.cloned(), media_id.as_deref());
-            let has_html = path.with_extension("html").exists();
-            files.push(StatusFileEntry {
-                file,
-                slug,
-                latest_status,
-                latest_detail,
-                has_html,
-                media_id,
-            });
+    for path in paths {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+            continue;
         }
+        let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let file = file.to_owned();
+        let slug = file.trim_end_matches(".md").to_owned();
+        let media_id = read_media_id(dir, &slug)?;
+        let latest = statuses
+            .iter()
+            .rev()
+            .find(|(entry_slug, _, _)| entry_slug == &slug);
+        let (latest_status, latest_detail) =
+            effective_status_for_stage(dir, latest.cloned(), media_id.as_deref());
+        let has_html = path.with_extension("html").exists();
+        files.push(StatusFileEntry {
+            file,
+            slug,
+            latest_status,
+            latest_detail,
+            has_html,
+            media_id,
+        });
     }
 
     files.sort_by(|left, right| left.file.cmp(&right.file));
-    Ok(files)
+    Ok((files, skipped_dataless))
 }
 
 /// ready / published 阶段的真实状态，比状态日志更可信。
@@ -409,6 +434,12 @@ fn format_status(stages: &[StatusStageReport]) -> String {
                     stage.stage, file.file, latest, media
                 ));
             }
+        }
+        if stage.skipped_dataless > 0 {
+            output.push_str(&format!(
+                "  ⚠ skipped {} iCloud dataless files (not downloaded)\n",
+                stage.skipped_dataless
+            ));
         }
     }
     let (next_command, next_step) = next_action(stages);
@@ -815,5 +846,88 @@ mod tests {
         assert_eq!(rendered.latest_status.as_deref(), Some("rendered"));
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    /// dataless 的 `.md` 不生成条目、只计数；普通文件照常列出。
+    #[test]
+    fn dataless_markdown_is_skipped_and_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-dataless")?;
+        let drafts = root.join("Articles/drafts");
+        create_file(&drafts.join("a.md"), "# a")?;
+        create_file(&drafts.join("b.md"), "# b")?;
+        create_file(&drafts.join("c.md"), "# c")?;
+        create_file(&drafts.join("c.html"), "<p>c</p>")?;
+
+        let (files, skipped) = super::list_markdown_files_skipping(&drafts, &[], |path| {
+            path.file_name().and_then(|name| name.to_str()) == Some("c.md")
+        })?;
+
+        let names: Vec<&str> = files.iter().map(|entry| entry.file.as_str()).collect();
+        assert_eq!(names, vec!["a.md", "b.md"]);
+        assert_eq!(skipped, 1);
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 目录本身就是占位符：当空目录 + 计数 1；不存在目录：空 + 0。
+    #[test]
+    fn a_dataless_stage_directory_is_empty_with_one_skipped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-dataless-dir")?;
+        let drafts = root.join("Articles/drafts");
+        create_file(&drafts.join("a.md"), "# a")?;
+
+        let (files, skipped) =
+            super::list_markdown_files_skipping(&drafts, &[], |path| path == drafts.as_path())?;
+        assert!(files.is_empty());
+        assert_eq!(skipped, 1);
+
+        let missing = root.join("Articles/missing");
+        let (files, skipped) = super::list_markdown_files_skipping(
+            &missing,
+            &[],
+            crate::system::is_dataless_placeholder,
+        )?;
+        assert!(files.is_empty());
+        assert_eq!(skipped, 0);
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// dataless 的状态日志与文件缺失同语义：返回空，不去读内容。
+    #[test]
+    fn a_dataless_status_log_is_treated_as_empty() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("status-dataless-log")?;
+        let log = root.join(".moonpub/status.jsonl");
+        create_file(
+            &log,
+            "{\"slug\":\"a\",\"status\":\"rendered\",\"detail\":\"\"}\n",
+        )?;
+
+        let statuses = super::read_statuses_skipping(&root, |path| path == log.as_path())?;
+        assert!(statuses.is_empty());
+        assert_eq!(super::read_statuses(&root)?.len(), 1, "普通文件照常读取");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 跳过了占位符时，文本清单要给出警告而不是默不作声。
+    #[test]
+    fn status_text_warns_about_skipped_dataless_files() {
+        let stages = vec![super::StatusStageReport {
+            stage: "drafts".to_owned(),
+            files: Vec::new(),
+            skipped_dataless: 2,
+        }];
+
+        let text = super::format_status(&stages);
+
+        assert!(
+            text.contains("⚠ skipped 2 iCloud dataless files (not downloaded)"),
+            "{text}"
+        );
     }
 }

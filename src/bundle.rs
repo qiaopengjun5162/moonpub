@@ -188,6 +188,21 @@ impl ArticleBundle {
 /// 当 `update-draft` / `delete-draft` 的参数，就必须确认它非空——空串会一路传进
 /// 命令行变成 `delete-draft ""`，报的错跟真实原因毫无关系。
 pub fn read_media_id_file(path: &Path) -> Result<Option<String>, AppError> {
+    read_media_id_file_skipping(path, crate::system::is_dataless_placeholder)
+}
+
+/// 同 [`read_media_id_file`]，但把「哪些路径算 dataless 占位符」交给调用方注入。
+///
+/// 生产路径传 [`crate::system::is_dataless_placeholder`]；单测传闭包模拟 iCloud
+/// 占位符——真实 dataless 文件没法在临时目录里造出来。命中时不读文件内容，直接按
+/// 「没有 id」处理：读占位符会触发 iCloud 下载，正是要避免的卡顿。
+fn read_media_id_file_skipping(
+    path: &Path,
+    is_dataless: impl Fn(&Path) -> bool,
+) -> Result<Option<String>, AppError> {
+    if is_dataless(path) {
+        return Ok(None);
+    }
     if !path.exists() {
         return Ok(None);
     }
@@ -332,6 +347,26 @@ mod tests {
             Some(ArticleStage::Published)
         );
         assert_eq!(ArticleStage::from_dir(Path::new("/vault/Articles")), None);
+    }
+
+    /// dataless 的 `.media_id` 不能当「已推送」读出来，也不能真的去读它的内容。
+    #[test]
+    fn a_dataless_media_id_reads_as_not_pushed() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bundle-dataless-media-id")?;
+        let path = root.join("Articles/drafts/demo.media_id");
+        create_file(&path, "R1LkThumb\n")?;
+
+        let skipped =
+            super::read_media_id_file_skipping(&path, |candidate| candidate == path.as_path())?;
+        assert_eq!(skipped, None, "占位符按没有 id 处理，不触发下载");
+        assert_eq!(
+            super::read_media_id_file(&path)?,
+            Some("R1LkThumb".to_owned()),
+            "普通文件照常读出 id"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
