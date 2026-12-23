@@ -1,5 +1,6 @@
 //! knowledge loop 契约：真实二进制跑 `archive plan` → `apply` → `verify`（M1）
-//! 、`retention scan` → `apply`（M2）与 `loop status` / `review` / `advice`（M3）。
+//! 、`retention scan` → `apply`（M2）、`loop status` / `review` / `advice`（M3）
+//! 与 M4 的越权拒绝外信封（无 `--yes` 的 apply → `action=refused_needs_confirmation`）。
 //!
 //! 夹具（articles 根 + 独立 vault）落在 tempdir，HOME 隔离到 tempdir，
 //! vault 用 `MOONPUB_KNOWLEDGE_VAULT` 指定。真实 SF_DATALESS 文件在非 root /
@@ -9,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 struct Sandbox {
     _tmp: tempfile::TempDir,
@@ -174,10 +175,18 @@ fn plan_apply_verify_round_trip_is_idempotent() {
     assert!(next_command.contains(plan_path), "{next_command}");
     assert!(next_command.contains("--yes"), "{next_command}");
 
-    // 缺 --yes：非零、零写（vault 不创建）
+    // 缺 --yes：非零、零写（vault 不创建），输出与成功同 schema 的拒绝外信封
     let refused = json_failure(&sandbox.archives(&["archive", "apply", "--plan", plan_path]));
-    assert_eq!(refused["schema_version"], "error/v1");
-    assert_eq!(refused["error"]["code"], "missing_value");
+    assert_eq!(refused["schema"], "archive-result/v1", "{refused}");
+    assert_eq!(refused["version"], "1", "{refused}");
+    assert_eq!(refused["action"], "refused_needs_confirmation", "{refused}");
+    assert_eq!(refused["requires_confirmation"], true);
+    assert_eq!(refused["redacted"], true);
+    assert_eq!(refused["confirmed"], 0, "{refused}");
+    assert_eq!(refused["conflicts"], 0, "{refused}");
+    let refusal_next = refused["next_command"].as_str().expect("next_command");
+    assert!(refusal_next.contains(plan_path), "{refusal_next}");
+    assert!(refusal_next.contains("--yes"), "{refusal_next}");
     assert!(!sandbox.vault.exists(), "缺 --yes 不得写 vault");
 
     // 带 --yes：真正写 vault 与 manifest
@@ -398,12 +407,20 @@ fn retention_scan_classifies_and_apply_deletes_only_confirmed_discard() {
     assert!(next_command.contains(&report_path), "{next_command}");
     assert!(next_command.contains("--yes"), "{next_command}");
 
-    // 缺 --yes：非零、零写
+    // 缺 --yes：非零、零写，输出与成功同 schema 的拒绝外信封
     let reports_before = list_files(&sandbox.root.join(".moonpub")).len();
     let refused =
         json_failure(&sandbox.retention(&["retention", "apply", "--report", &report_path]));
-    assert_eq!(refused["schema_version"], "error/v1");
-    assert_eq!(refused["error"]["code"], "missing_value");
+    assert_eq!(refused["schema"], "retention-result/v1", "{refused}");
+    assert_eq!(refused["version"], "1", "{refused}");
+    assert_eq!(refused["action"], "refused_needs_confirmation", "{refused}");
+    assert_eq!(refused["requires_confirmation"], true);
+    assert_eq!(refused["redacted"], true);
+    assert_eq!(refused["deleted"], 0, "{refused}");
+    assert_eq!(refused["reclaimed_bytes"], 0, "{refused}");
+    let refusal_next = refused["next_command"].as_str().expect("next_command");
+    assert!(refusal_next.contains(&report_path), "{refusal_next}");
+    assert!(refusal_next.contains("--yes"), "{refusal_next}");
     assert_eq!(
         list_files(&sandbox.root.join(".moonpub")).len(),
         reports_before,
@@ -489,6 +506,67 @@ fn retention_apply_refuses_tampered_report_and_keeps_files() {
     ]));
     assert_eq!(refused["error"]["code"], "build_failed", "{refused}");
     assert!(html.is_file(), "验签失败不得删除任何文件");
+}
+
+#[test]
+fn hermes_without_tty_and_minimal_path_is_refused_and_executes_only_after_yes() {
+    let sandbox = sandbox();
+    let html = sandbox.write("output/agent.html", "<h1>agent</h1>");
+    sandbox.write("Inbox/note.md", "# note\n");
+
+    let scan = json_ok(&sandbox.retention(&["retention", "scan"]));
+    let report_path = scan["report_path"]
+        .as_str()
+        .expect("report_path")
+        .to_owned();
+    let root = sandbox.root.display().to_string();
+
+    // Hermes 场景：子进程无 TTY（stdin=null、TERM=dumb）、精简 PATH、未带 --yes
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moonpub"));
+    command
+        .args([
+            "--json",
+            "--articles",
+            root.as_str(),
+            "retention",
+            "apply",
+            "--report",
+            report_path.as_str(),
+        ])
+        .current_dir(&sandbox.root)
+        .env("HOME", sandbox.root.join("home"))
+        .env("MOONPUB_KNOWLEDGE_VAULT", &sandbox.vault)
+        .env("PATH", "/usr/bin:/bin")
+        .env("TERM", "dumb")
+        .stdin(Stdio::null())
+        .env_remove("MOONPUB_KNOWLEDGE_MAP")
+        .env_remove("MOONPUB_FEEDBACK_PATH")
+        .env_remove("MOONPUB_PUBLISH_LEDGER")
+        .env_remove("WECHAT_APPID")
+        .env_remove("WECHAT_SECRET");
+    let refused_output = command.output().expect("run moonpub binary");
+    assert_eq!(
+        refused_output.status.code(),
+        Some(2),
+        "退出码复用 protocol::error_exit_code（missing_value → 2）"
+    );
+    let refused = json_failure(&refused_output);
+    assert_eq!(refused["schema"], "retention-result/v1", "{refused}");
+    assert_eq!(refused["action"], "refused_needs_confirmation", "{refused}");
+    assert_eq!(refused["requires_confirmation"], true);
+    assert_eq!(refused["redacted"], true);
+    assert_eq!(refused["deleted"], 0, "{refused}");
+    assert!(html.is_file(), "越权拦截必须零写（不得删除文件）");
+    let next_command = refused["next_command"].as_str().expect("next_command");
+    assert!(next_command.contains(&report_path), "{next_command}");
+    assert!(next_command.contains("--yes"), "{next_command}");
+
+    // 人类确认后（--yes）仍按计划执行
+    let applied =
+        json_ok(&sandbox.retention(&["retention", "apply", "--report", &report_path, "--yes"]));
+    assert_eq!(applied["action"], "applied", "{applied}");
+    assert_eq!(applied["deleted"], 1, "{applied}");
+    assert!(!html.exists(), "带 --yes 应删除超期丢弃项");
 }
 
 fn now_secs() -> i64 {

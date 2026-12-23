@@ -24,8 +24,16 @@ fn main() -> ExitCode {
         Err(error) => {
             // Only callers that explicitly opted into JSON get a machine-readable
             // failure. Text mode keeps stdout empty and stderr human-readable.
+            // 缺 `--yes` 的越权拒绝走它自己的外信封（`action=refused_needs_confirmation`）：
+            // `error/v1` 的顶层键集合是冻结契约，不能往里加字段。
             if args.iter().any(|arg| arg == "--json") {
-                println!("{}", moonpub::protocol::error_json(&args, &error));
+                let refusal = error
+                    .downcast_ref::<AppError>()
+                    .and_then(AppError::refusal_json);
+                match refusal {
+                    Some(payload) => println!("{payload}"),
+                    None => println!("{}", moonpub::protocol::error_json(&args, &error)),
+                }
             }
             // 与 std 给 `Result<(), E: Debug>` 的终止实现逐字一致（`Error: {err:?}`
             // 加一个换行），只把退出码换成按失败分类的那个。写失败不 panic：
