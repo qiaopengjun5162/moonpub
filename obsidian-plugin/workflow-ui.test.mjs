@@ -315,6 +315,7 @@ test("knowledge summaries validate the contract envelope before rendering", () =
     reclaimable_bytes: 2048,
     skipped_dataless: 0,
     credential_hints: [".env"],
+    ledger_warning: "旧格式",
     report_path: "/vault/.moonpub/retention-report-1.json",
     next_command: "moonpub retention apply --report /vault/.moonpub/retention-report-1.json --yes --json",
     requires_confirmation: true,
@@ -325,6 +326,7 @@ test("knowledge summaries validate the contract envelope before rendering", () =
   assert.equal(retention.headline, "共 5 条，丢弃 1 条（可回收 2.0 KB）");
   assert.ok(retention.lines.some((line) => line.includes("git 1 · obsidian 2 · discard 1 · manual 1")));
   assert.ok(retention.lines.some((line) => line.includes("凭据文件提示（永不自动删除）：1 个")));
+  assert.ok(retention.lines.some((line) => line.includes("台账警告：旧格式")));
   assert.ok(retention.lines.some((line) => line.includes("报告：/vault/.moonpub/retention-report-1.json")));
 
   const loop = ui.knowledgeSummary("loop", {

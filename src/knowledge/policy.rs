@@ -22,6 +22,10 @@ pub(crate) const FALLBACK_BASIS: &str = "manual.fallback";
 /// 被引用保护生效时的依据：派生产物因引用链被留下，不删。
 pub(crate) const PROTECTED_BASIS: &str = "reference.protected";
 
+/// 台账不可信（旧格式无审计链 / 链校验失败 / 解析失败）时的 fail-closed 依据：
+/// 引用事实不完整，原本要进 `丢弃` 的条目一律改判 `待人工判定`。
+pub(crate) const LEDGER_UNTRUSTED_BASIS: &str = "manual.ledger-untrusted";
+
 /// 密钥/凭据类的依据：只提示不删。
 pub(crate) const CREDENTIAL_BASIS: &str = "runtime.credential";
 
@@ -485,5 +489,8 @@ mod tests {
         assert!(FALLBACK_BASIS != PROTECTED_BASIS);
         assert!(rule_by_basis(FALLBACK_BASIS).is_none());
         assert!(rule_by_basis(PROTECTED_BASIS).is_none());
+        assert!(rule_by_basis(LEDGER_UNTRUSTED_BASIS).is_none());
+        assert_ne!(LEDGER_UNTRUSTED_BASIS, FALLBACK_BASIS);
+        assert_ne!(LEDGER_UNTRUSTED_BASIS, PROTECTED_BASIS);
     }
 }

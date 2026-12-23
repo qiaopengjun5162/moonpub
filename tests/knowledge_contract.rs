@@ -461,6 +461,51 @@ fn retention_scan_classifies_and_apply_deletes_only_confirmed_discard() {
 }
 
 #[test]
+fn retention_scan_degrades_to_manual_when_publish_ledger_is_legacy() {
+    let sandbox = sandbox();
+    let html = sandbox.write("output/legacy.html", "<h1>legacy</h1>");
+    let published = sandbox.write("output/post-1.html", "<h1>1</h1>");
+    sandbox.write(
+        ".moonpub/publish-ledger.json",
+        r#"{"entries":[{"slug":"post-1","platform":"wechat","execution":"published","detail":"published","at":1}]}"#,
+    );
+
+    let scan = json_ok(&sandbox.retention(&["retention", "scan"]));
+    assert_eq!(scan["schema"], "retention-report/v1");
+    assert_eq!(scan["action"], "planned");
+    assert_eq!(scan["totals"]["discard"], 0, "{scan}");
+    assert_eq!(scan["reclaimable_bytes"], 0, "{scan}");
+    let warning = scan["ledger_warning"]
+        .as_str()
+        .expect("legacy ledger warning");
+    assert!(warning.contains("旧格式"), "{warning}");
+
+    let degraded = find_item(&scan, "output/legacy.html");
+    assert_eq!(degraded["tier"], "manual", "{scan}");
+    assert_eq!(degraded["basis"], "manual.ledger-untrusted", "{scan}");
+    assert!(degraded.get("reason").is_none(), "{scan}");
+    let protected = find_item(&scan, "output/post-1.html");
+    assert_eq!(protected["tier"], "obsidian", "{scan}");
+    assert_eq!(protected["reason"], "published", "{scan}");
+
+    let report_path = scan["report_path"]
+        .as_str()
+        .expect("report_path")
+        .to_owned();
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report_path).expect("read report"))
+            .expect("report json");
+    assert_eq!(report["ledger_warning"], warning);
+
+    let applied =
+        json_ok(&sandbox.retention(&["retention", "apply", "--report", &report_path, "--yes"]));
+    assert_eq!(applied["action"], "applied", "{applied}");
+    assert_eq!(applied["deleted"], 0, "{applied}");
+    assert!(html.is_file(), "降级报告不得删除任何文件");
+    assert!(published.is_file());
+}
+
+#[test]
 fn retention_refuses_when_a_discard_item_is_referenced_since_scan() {
     let sandbox = sandbox();
     let linked = sandbox.write("output/linked.html", "<h1>linked</h1>");

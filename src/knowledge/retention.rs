@@ -6,8 +6,10 @@
 //!   封签报告）；遍历用 `system::read_dir_skipping` 跳过 dataless 占位符并计数。
 //! - 引用事实取三处：markdown 归档 frontmatter 的 `links` / `external_id` /
 //!   `source_ref`、已发布台账（只认 `Execution::Published`）、反馈记录。台账读入
-//!   带警告（旧格式 / 链校验失败 / 解析失败）时 fail-closed 直接拒绝，不在不可信
-//!   台账上做删除判定。
+//!   带警告（旧格式 / 链校验失败 / 解析失败）时按 fail-closed 降级：已读入的条目
+//!   仍用于引用保护，报告记录 `ledger_warning`，所有原本要进 `丢弃` 的候选改判
+//!   `待人工判定`（`basis=manual.ledger-untrusted`），不做删除判定；`apply` 遇到
+//!   不可信台账且报告含 `丢弃` 项时整单拒绝。
 //! - `apply` 先验签；缺 `--yes` 由调用方在进入这里之前拒绝（零写）。逐项复核：
 //!   只处理 `丢弃` 档、`basis` 必须是策略表里的丢弃规则、凭据类永不删；出现
 //!   `..` / 绝对路径一律拒绝；被引用项出现在待删清单 → 整单拒绝、零删（先收集
@@ -29,7 +31,7 @@ use crate::publish_ledger::{Ledger, ledger_path, unix_now};
 use crate::receipt::Execution;
 use crate::system::{is_dataless_placeholder, read_dir_skipping};
 
-use super::classify::{Classification, classify};
+use super::classify::{Classification, classify, downgrade_untrusted_ledger};
 use super::frontmatter::ArchiveFrontmatter;
 use super::model::{RetentionItem, RetentionTier, RetentionTotals};
 use super::plan_store;
@@ -52,6 +54,7 @@ pub(crate) struct PlannedRetention {
     pub total_items: usize,
     pub truncated_items: usize,
     pub credential_hints: Vec<String>,
+    pub ledger_warning: Option<String>,
     pub seal: String,
     pub report_path: PathBuf,
 }
@@ -67,6 +70,9 @@ pub(crate) struct RetentionApplyOutcome {
     pub skipped_not_regular: usize,
 }
 
+/// 运行态引用证据：已读入的 `(slug, 证据标签)` 与台账读入警告。
+type RuntimeEvidence = (Vec<(String, String)>, Option<String>);
+
 /// 引用索引：markdown 链接指向 + 运行态证据（台账已发布 / 反馈记录）。
 #[derive(Debug, Default)]
 struct ReferenceIndex {
@@ -74,6 +80,8 @@ struct ReferenceIndex {
     links: Vec<(String, String)>,
     /// (slug, 证据标签)
     slugs: Vec<(String, String)>,
+    /// 台账不可信时的读入警告；`Some` 时所有 `丢弃` 候选降为 `待人工判定`。
+    ledger_warning: Option<String>,
 }
 
 /// 扫描到的一个普通文件（符号链接与目录不在此列）。
@@ -97,6 +105,7 @@ struct ScanAcc {
     totals: RetentionTotals,
     reclaimable_bytes: u64,
     credential_hints: Vec<String>,
+    ledger_warning: Option<String>,
 }
 
 /// 报告落盘所需的摘要字段。
@@ -150,7 +159,10 @@ fn retention_scan_with(
     let now = unix_now().max(0) as u64;
     let mut walk = WalkAcc::default();
     walk_files(&scan_root, &scan_root, 0, skip, &mut walk);
-    let mut acc = ScanAcc::default();
+    let mut acc = ScanAcc {
+        ledger_warning: index.ledger_warning.clone(),
+        ..Default::default()
+    };
     for file in &walk.files {
         acc.record(file, &base, &index, now);
     }
@@ -176,6 +188,7 @@ fn retention_scan_with(
         total_items,
         truncated_items,
         credential_hints: acc.credential_hints,
+        ledger_warning: acc.ledger_warning,
         seal,
         report_path,
     })
@@ -186,7 +199,7 @@ fn write_report(
     summary: &ScanSummary,
     acc: &ScanAcc,
 ) -> Result<(PathBuf, String), AppError> {
-    let payload = json!({
+    let mut payload = json!({
         "schema": REPORT_SCHEMA,
         "version": "1",
         "action": "planned",
@@ -202,6 +215,9 @@ fn write_report(
         "requires_confirmation": true,
         "redacted": true,
     });
+    if let Some(warning) = &acc.ledger_warning {
+        payload["ledger_warning"] = json!(warning);
+    }
     let (path, sealed) = plan_store::write_plan(articles_dir, REPORT_KIND, payload)?;
     let seal = sealed
         .get("seal")
@@ -217,6 +233,11 @@ impl ScanAcc {
         let classify_rel = slash_rel(base, &file.abs).unwrap_or_else(|| file.rel.clone());
         let referenced_by = references_for(index, &classify_rel);
         let classification = classify(&classify_rel, has_provenance, &referenced_by);
+        let classification = if index.ledger_warning.is_some() {
+            downgrade_untrusted_ledger(classification)
+        } else {
+            classification
+        };
         bump_totals(&mut self.totals, classification.tier);
         if classification.credential {
             self.credential_hints.push(file.rel.clone());
@@ -368,8 +389,12 @@ fn collect_references(
         .map(|(target, source)| (resolve_alias(&aliases, &target), source))
         .collect();
     let mut slugs = runtime_evidence_slugs(base)?;
-    slugs.sort();
-    Ok(ReferenceIndex { links, slugs })
+    slugs.0.sort();
+    Ok(ReferenceIndex {
+        links,
+        slugs: slugs.0,
+        ledger_warning: slugs.1,
+    })
 }
 
 fn resolve_alias(aliases: &[(String, String)], target: &str) -> String {
@@ -381,14 +406,9 @@ fn resolve_alias(aliases: &[(String, String)], target: &str) -> String {
         .unwrap_or_else(|| needle.to_owned())
 }
 
-fn runtime_evidence_slugs(base: &Path) -> Result<Vec<(String, String)>, AppError> {
+fn runtime_evidence_slugs(base: &Path) -> Result<RuntimeEvidence, AppError> {
     let mut out = Vec::new();
     let (ledger, warning) = Ledger::load(&ledger_path(base));
-    if let Some(warning) = warning {
-        return Err(scan_err(format!(
-            "publish ledger cannot be trusted for reference protection: {warning}"
-        )));
-    }
     for record in &ledger.entries {
         if record.execution == Execution::Published {
             out.push((
@@ -401,7 +421,7 @@ fn runtime_evidence_slugs(base: &Path) -> Result<Vec<(String, String)>, AppError
         let tag = format!("feedback:{}:{}", record.slug, record.platform.id());
         out.push((record.slug, tag));
     }
-    Ok(out)
+    Ok((out, warning))
 }
 
 fn collect_markdown(
@@ -472,6 +492,16 @@ pub(crate) fn retention_apply(
     let scan_root = resolve_root(Path::new(&snapshot.root))?;
     let base = canonical_or(articles_dir);
     let index = collect_references(&base, &|path| is_dataless_placeholder(path))?;
+    if let Some(warning) = &index.ledger_warning
+        && snapshot
+            .items
+            .iter()
+            .any(|item| item.tier == RetentionTier::Discard)
+    {
+        return Err(apply_err(format!(
+            "publish ledger cannot be trusted for deletion: {warning}"
+        )));
+    }
     let now = unix_now().max(0) as u64;
     let ctx = ApplyContext {
         scan_root,
@@ -705,13 +735,6 @@ fn is_html(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
 }
 
-fn scan_err(message: String) -> AppError {
-    AppError::BuildFailed {
-        step: "retention scan",
-        message,
-    }
-}
-
 fn apply_err(message: String) -> AppError {
     AppError::BuildFailed {
         step: "retention apply",
@@ -722,7 +745,7 @@ fn apply_err(message: String) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::super::model::{RetentionKind, RetentionReason};
-    use super::super::policy::FALLBACK_BASIS;
+    use super::super::policy::{FALLBACK_BASIS, LEDGER_UNTRUSTED_BASIS};
     use super::*;
     use std::time::{Duration, SystemTime};
 
@@ -1137,5 +1160,83 @@ mod tests {
         let unrelated_size = fs::metadata(&unrelated).expect("unrelated meta").len();
         assert_eq!(planned.reclaimable_bytes, unrelated_size);
         assert!(published.exists() && measured.exists());
+    }
+
+    fn write_legacy_ledger(articles: &Path, slug: &str) {
+        let ledger_file = ledger_path(articles);
+        fs::create_dir_all(ledger_file.parent().expect("ledger parent")).expect("create .moonpub");
+        fs::write(
+            &ledger_file,
+            format!(
+                r#"{{"entries":[{{"slug":"{slug}","platform":"wechat","execution":"published","detail":"published","at":1}}]}}"#
+            ),
+        )
+        .expect("write legacy ledger");
+    }
+
+    #[test]
+    fn untrusted_ledger_downgrades_discard_candidates_to_manual() {
+        let fx = Fixture::new();
+        write_legacy_ledger(&fx.articles, "post-1");
+        let output = fx.write("output/x.html", "<h1>x</h1>");
+        let published = fx.write("output/post-1.html", "<h1>1</h1>");
+        let inbox = fx.write("Inbox/note.md", "note");
+
+        let planned =
+            retention_scan(&fx.articles, &fx.articles).expect("scan 应降级而不是整轮失败");
+        let warning = planned
+            .ledger_warning
+            .clone()
+            .expect("旧格式台账应带 ledger_warning");
+        assert!(warning.contains("旧格式"), "{warning}");
+        assert!(warning.contains("1 条"), "{warning}");
+        assert_eq!(planned.totals.discard, 0, "{:?}", planned.items);
+        assert_eq!(planned.reclaimable_bytes, 0);
+
+        let item = find(&planned, "output/x.html");
+        assert_eq!(item.tier, RetentionTier::Manual);
+        assert_eq!(item.basis, LEDGER_UNTRUSTED_BASIS);
+        assert!(item.reason.is_none());
+        assert!(item.referenced_by.is_empty());
+
+        let protected = find(&planned, "output/post-1.html");
+        assert_eq!(protected.tier, RetentionTier::Obsidian);
+        assert_eq!(protected.reason, Some(RetentionReason::Published));
+        assert_eq!(
+            find(&planned, "Inbox/note.md").tier,
+            RetentionTier::Obsidian
+        );
+
+        let report: Value =
+            serde_json::from_str(&fs::read_to_string(&planned.report_path).expect("read report"))
+                .expect("report json");
+        assert_eq!(report["ledger_warning"], warning);
+        assert_eq!(report["totals"]["discard"], 0);
+
+        // 报告里已无丢弃项：apply 是成功的零删除操作，不报错也不删文件
+        let outcome = retention_apply(&fx.articles, &planned.report_path).expect("apply no-op");
+        assert_eq!(outcome.deleted, 0);
+        assert!(output.exists() && published.exists() && inbox.exists());
+    }
+
+    #[test]
+    fn apply_refuses_discard_report_when_ledger_becomes_untrusted() {
+        let fx = Fixture::new();
+        let html = fx.write("output/x.html", "<h1>x</h1>");
+        let planned = retention_scan(&fx.articles, &fx.articles).expect("scan");
+        assert!(planned.ledger_warning.is_none());
+        write_legacy_ledger(&fx.articles, "post-1");
+
+        let err = retention_apply(&fx.articles, &planned.report_path)
+            .expect_err("台账不可信时含丢弃项的报告必须整单拒绝");
+        assert!(
+            matches!(
+                &err,
+                AppError::BuildFailed { step, message }
+                    if *step == "retention apply" && message.contains("cannot be trusted")
+            ),
+            "{err:?}"
+        );
+        assert!(html.exists(), "拒绝路径不得删除任何文件");
     }
 }

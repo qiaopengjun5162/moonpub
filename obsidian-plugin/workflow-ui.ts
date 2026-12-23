@@ -515,6 +515,7 @@ function retentionSummary(
   const root = stringValue(payload, "root");
   const reportPath = stringValue(payload, "report_path");
   const hints = Array.isArray(payload.credential_hints) ? payload.credential_hints.length : 0;
+  const ledgerWarning = stringValue(payload, "ledger_warning");
   const lines = [
     `扫描根：${root}`,
     `四档：git ${git} · obsidian ${obsidian} · discard ${discard} · manual ${manual}`,
@@ -522,6 +523,7 @@ function retentionSummary(
     `跳过 dataless：${skippedDataless}`,
   ];
   if (hints > 0) lines.push(`凭据文件提示（永不自动删除）：${hints} 个`);
+  if (ledgerWarning) lines.push(`台账警告：${ledgerWarning}`);
   lines.push(`报告：${reportPath}`);
   const headline = `共 ${totalItems} 条，丢弃 ${discard} 条（可回收 ${formatBytes(reclaimable)}）`;
   return { ...base, headline, lines };

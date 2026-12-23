@@ -96,6 +96,8 @@ struct RetentionReportPayload {
     truncated_items: usize,
     credential_hints: Vec<String>,
     items: Vec<RetentionItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ledger_warning: Option<String>,
     report_path: String,
     seal: String,
     next_command: String,
@@ -348,13 +350,14 @@ fn run_retention_scan(
         truncated_items: planned.truncated_items,
         credential_hints: planned.credential_hints,
         items: planned.items,
+        ledger_warning: planned.ledger_warning,
         report_path,
         seal: planned.seal,
         next_command: next_command.clone(),
         requires_confirmation: true,
         redacted: true,
     };
-    let text = format!(
+    let mut text = format!(
         "retention scan: {} item(s) ({} shown), {} bytes reclaimable\n  root: {}\n  tiers: git={} obsidian={} discard={} manual={}\n  skipped dataless: {}\n  credential hints: {}\n  report: {}\n  seal: {}\n  next: {next_command}",
         payload.total_items,
         payload.items.len(),
@@ -369,6 +372,9 @@ fn run_retention_scan(
         payload.report_path,
         payload.seal,
     );
+    if let Some(warning) = &payload.ledger_warning {
+        text.push_str(&format!("\n  ledger warning: {warning}"));
+    }
     render(json_output, &payload, text)
 }
 

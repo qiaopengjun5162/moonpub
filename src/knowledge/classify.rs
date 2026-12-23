@@ -11,7 +11,9 @@
 
 use super::archive::glob_match;
 use super::model::{RetentionKind, RetentionReason, RetentionTier};
-use super::policy::{FALLBACK_BASIS, PROTECTED_BASIS, PathPattern, RULES, RetentionRule};
+use super::policy::{
+    FALLBACK_BASIS, LEDGER_UNTRUSTED_BASIS, PROTECTED_BASIS, PathPattern, RULES, RetentionRule,
+};
 
 /// 一条路径的分级结论：`basis` 指向命中规则或保护/兜底依据。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,20 @@ pub(crate) fn classify(
         reason: rule.reason,
         basis: rule.basis.to_owned(),
         credential: false,
+    }
+}
+
+/// 台账不可信时 fail-closed：把所有 `丢弃` 候选降为 `待人工判定` 并换上
+/// [`LEDGER_UNTRUSTED_BASIS`]，不在不完整的引用事实下给出可删除结论。
+pub(crate) fn downgrade_untrusted_ledger(classification: Classification) -> Classification {
+    if classification.tier != RetentionTier::Discard {
+        return classification;
+    }
+    Classification {
+        tier: RetentionTier::Manual,
+        reason: None,
+        basis: LEDGER_UNTRUSTED_BASIS.to_owned(),
+        ..classification
     }
 }
 
@@ -326,6 +342,26 @@ mod tests {
                 false,
             ),
         );
+    }
+
+    #[test]
+    fn untrusted_ledger_downgrades_only_discard_candidates() {
+        let discard = classify("output/x.html", false, &[]);
+        let downgraded = downgrade_untrusted_ledger(discard);
+        assert_eq!(downgraded.kind, RetentionKind::Derived);
+        assert_eq!(downgraded.tier, RetentionTier::Manual);
+        assert!(downgraded.reason.is_none());
+        assert_eq!(downgraded.basis, LEDGER_UNTRUSTED_BASIS);
+        assert!(!downgraded.credential);
+
+        for (rel, refs) in [
+            ("Inbox/note.md", Vec::new()),
+            (".env", Vec::new()),
+            ("output/post.html", vec!["ledger:post:wechat".to_owned()]),
+        ] {
+            let before = classify(rel, false, &refs);
+            assert_eq!(downgrade_untrusted_ledger(before.clone()), before);
+        }
     }
 
     #[test]
