@@ -8,10 +8,10 @@
 //!
 //! 必需项（缺一即退出 1）：
 //!   - `title`：至少一个非空 H1 标题；
-//!   - `goal`：目标 / 背景 / 结论类一节；
-//!   - `scope`：范围类一节；
-//!   - `acceptance`：验收标准 / 成功标准 / 测试策略类一节；
-//!   - `acceptance_items`：验收节里至少有 1 条列表或编号项（能逐条核对）。
+//!   - `goal`：目标 / 背景 / 结论类一节（只认 level ≥ 2 的节标题，H1 是文档标题）；
+//!   - `scope`：范围类一节（同样只认 level ≥ 2）；
+//!   - `acceptance`：验收标准 / 成功标准 / 测试策略类一节（同样只认 level ≥ 2）；
+//!   - `acceptance_items`：验收节里至少有 1 条列表或编号项（能逐条核对，跳过围栏代码块）。
 //!
 //! 建议项（默认只 warn，`--strict` 才计入失败）：
 //!   - `boundary`：明确写出不做什么（Out of Scope / 不包含类标题，或范围节里的否定边界句）；
@@ -287,8 +287,11 @@ fn collect_headings(lines: &[&str]) -> Vec<Heading> {
     out
 }
 
+/// 必需项 / 建议项的节标题匹配：只认 level ≥ 2 的节标题，H1 是文档标题。
 fn first_matching<'a>(headings: &'a [Heading], keys: &[&str]) -> Option<&'a Heading> {
-    headings.iter().find(|h| matches_any(&h.title, keys))
+    headings
+        .iter()
+        .find(|h| h.level >= 2 && matches_any(&h.title, keys))
 }
 
 /// 某个标题的节正文范围 `[start, end)`：到下一个级别不高于它的标题之前。
@@ -318,14 +321,14 @@ fn is_list_item(line: &str) -> bool {
 
 fn has_acceptance_items(lines: &[&str], headings: &[Heading], heading: &Heading) -> bool {
     let end = section_end(lines.len(), headings, heading);
-    lines[heading.line + 1..end].iter().any(|l| is_list_item(l))
+    non_fenced_body_lines(lines, heading, end).any(|(_, line)| is_list_item(line))
 }
 
 /// 边界既可以是 `### Out of Scope` / `### 不包含` 标题，也可以是范围节正文里的否定句。
 fn has_boundary(lines: &[&str], headings: &[Heading], scope: Option<&Heading>) -> bool {
     if headings
         .iter()
-        .any(|h| matches_any(&h.title, BOUNDARY_HEADING_KEYS))
+        .any(|h| h.level >= 2 && matches_any(&h.title, BOUNDARY_HEADING_KEYS))
     {
         return true;
     }
@@ -413,18 +416,38 @@ fn broken_repo_paths(text: &str, root: &Path) -> Vec<String> {
     broken
 }
 
-/// 验收节里的顶层列表项（不缩进），返回 `(行号, 原文行)`。
+/// 节正文里围栏代码块之外的行（带全文行号）；围栏里的 `- 项` / `1. 项` 不算列表项。
+fn non_fenced_body_lines<'a>(
+    lines: &[&'a str],
+    heading: &Heading,
+    end: usize,
+) -> impl Iterator<Item = (usize, &'a str)> {
+    let mut fenced = false;
+    lines[heading.line + 1..end]
+        .iter()
+        .enumerate()
+        .filter_map(move |(offset, line)| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fenced = !fenced;
+                return None;
+            }
+            if fenced {
+                return None;
+            }
+            Some((heading.line + 1 + offset, *line))
+        })
+}
+
+/// 验收节里的顶层列表项（不缩进、跳过围栏代码块），返回 `(行号, 原文行)`。
 fn top_level_list_items<'a>(
     lines: &[&'a str],
     headings: &[Heading],
     heading: &Heading,
 ) -> Vec<(usize, &'a str)> {
     let end = section_end(lines.len(), headings, heading);
-    lines[heading.line + 1..end]
-        .iter()
-        .enumerate()
+    non_fenced_body_lines(lines, heading, end)
         .filter(|(_, line)| !line.starts_with([' ', '\t']) && is_list_item(line))
-        .map(|(offset, line)| (heading.line + 1 + offset, *line))
         .collect()
 }
 
@@ -906,6 +929,7 @@ fn selftest_cases(root: &Path) -> Result<u8, String> {
     passed += selftest_path_cases(root)?;
     passed += selftest_advice_cases(root)?;
     passed += selftest_advice_extended_cases(root)?;
+    passed += selftest_section_guard_cases(root)?;
     passed += selftest_input_cases(root)?;
     println!("[selftest] OK：{passed} 个场景全过");
     Ok(0)
@@ -1254,6 +1278,58 @@ fn selftest_advice_extended_cases(root: &Path) -> Result<usize, String> {
     Ok(passed)
 }
 
+/// 结构判定的收紧：H1 文档标题不充当必需节 / 边界标题，围栏里的列表项不算验收条目。
+fn selftest_section_guard_cases(root: &Path) -> Result<usize, String> {
+    let mut passed = 0usize;
+
+    let h1_only = "# 目标与范围与验收\n\n只有文档标题，没有节标题。\n";
+    let dir = write_fixture(root, "h1-only", &[("spec.md", h1_only)])?;
+    expect(
+        &dir,
+        root,
+        &ExpectCase {
+            label: "H1 文档标题不能充当目标 / 范围 / 验收节",
+            strict: false,
+            code: 1,
+            missing: &["goal", "scope", "acceptance"],
+            warnings: &["boundary", "traceability"],
+        },
+    )?;
+    passed += 1;
+
+    let h1_boundary = "# 不包含\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n覆盖命令行入口。\n\n## 成功标准\n\n1. 全量门禁通过。\n";
+    let dir = write_fixture(root, "h1-boundary", &[("spec.md", h1_boundary)])?;
+    expect(
+        &dir,
+        root,
+        &ExpectCase {
+            label: "H1 文档标题不能充当边界节",
+            strict: false,
+            code: 0,
+            missing: &[],
+            warnings: &["boundary", "traceability"],
+        },
+    )?;
+    passed += 1;
+
+    let fenced_items = "# 围栏验收样本\n\n## Goal\n\n补齐输出。\n\n## Scope\n\n- In Scope：改 `src/demo.rs`\n- Out of Scope：不改发布链路\n\n## Acceptance Criteria\n\n```text\n1. 围栏里的条目不是验收项\n- 也不是\n```\n";
+    let dir = write_fixture(root, "fenced-acceptance", &[("spec.md", fenced_items)])?;
+    expect(
+        &dir,
+        root,
+        &ExpectCase {
+            label: "围栏代码块里的列表项不算验收条目",
+            strict: false,
+            code: 1,
+            missing: &["acceptance_items"],
+            warnings: &[],
+        },
+    )?;
+    passed += 1;
+
+    Ok(passed)
+}
+
 fn selftest_input_cases(root: &Path) -> Result<usize, String> {
     let missing_dir = root.join("does-not-exist");
     if scan_dir(&missing_dir, root).is_ok() {
@@ -1377,6 +1453,28 @@ mod tests {
         assert_eq!(report.advice.vague_words, vec!["清晰".to_owned()]);
         assert_eq!(report.advice.unverifiable_items, vec![1]);
         assert!(!report.advice.hollow_risk);
+    }
+
+    #[test]
+    fn h1_never_satisfies_required_sections_or_boundary() {
+        let h1_only = "# 目标与范围与验收\n\n只有文档标题。\n";
+        let report = scan_text("x.md", h1_only, Path::new("."));
+        assert_eq!(report.missing, vec!["goal", "scope", "acceptance"]);
+        assert_eq!(report.warnings, vec!["boundary", "traceability"]);
+
+        let h1_boundary =
+            "# 不包含\n\n## Goal\n\nx\n\n## Scope\n\n覆盖入口。\n\n## 成功标准\n\n1. 通过。\n";
+        let report = scan_text("x.md", h1_boundary, Path::new("."));
+        assert!(report.missing.is_empty());
+        assert_eq!(report.warnings, vec!["boundary", "traceability"]);
+    }
+
+    #[test]
+    fn fenced_list_items_do_not_satisfy_acceptance_items() {
+        let text = "# T\n\n## Goal\n\nx\n\n## Scope\n\nOut of Scope：不改。\n\n## Acceptance Criteria\n\n```text\n1. 围栏里的条目\n```\n";
+        let report = scan_text("x.md", text, Path::new("."));
+        assert_eq!(report.missing, vec!["acceptance_items"]);
+        assert!(report.advice.unverifiable_items.is_empty());
     }
 
     #[test]
