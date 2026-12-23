@@ -34,6 +34,8 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::bare_domains::bare_domain_hits;
+
 /// 电脑端（视频号助手）时长上限 8 小时；手机端 60 分钟另在 README 提示。
 pub const MAX_DURATION_SECS: f64 = 8.0 * 3600.0;
 /// 最短时长 3 秒，低于此平台直接拒收。
@@ -287,9 +289,10 @@ fn lower_contains(haystack: &str, needle: &str) -> bool {
 }
 
 /// 命中即拦的导流词。`waived` 只豁免"语境类"精确匹配；隐私/动作类永不豁免。
+/// 裸域名（`incompetech.com`、`github.com/...`）同属站外导流，也在这里一并拦下。
 pub fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
     let waived_lower: BTreeSet<String> = waived.iter().map(|s| s.to_lowercase()).collect();
-    FORBIDDEN
+    let mut hits: Vec<String> = FORBIDDEN
         .iter()
         .filter(|term| {
             let t = **term;
@@ -299,7 +302,9 @@ pub fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
             lower_contains(text, t)
         })
         .map(|s| (*s).to_owned())
-        .collect()
+        .collect();
+    hits.extend(bare_domain_hits(text));
+    hits
 }
 
 pub fn parse_allow_terms(raw: Option<&str>) -> Result<Vec<String>, String> {
@@ -620,6 +625,29 @@ mod tests {
         assert_eq!(waived, vec!["微信", "抖音"]);
         let hits = forbidden_hits("聊聊微信和抖音", &waived);
         assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    #[test]
+    fn bare_domains_are_blocked_and_never_waived() {
+        let hits = forbidden_hits(
+            "BGM：Bossa Antigua – Kevin MacLeod（incompetech.com），CC BY 3.0",
+            &[],
+        );
+        assert!(
+            hits.iter().any(|h| h == "站外域名（incompetech.com）"),
+            "{hits:?}"
+        );
+        let waived = parse_allow_terms(Some("站外域名（incompetech.com）")).unwrap();
+        let hits = forbidden_hits("见 incompetech.com 与 github.com/x", &waived);
+        assert!(
+            hits.iter().any(|h| h == "站外域名（incompetech.com）"),
+            "{hits:?}"
+        );
+        assert!(
+            hits.iter().any(|h| h == "站外域名（github.com）"),
+            "{hits:?}"
+        );
+        assert!(forbidden_hits("note.md 与 01.mp4，版本 v1.0", &[]).is_empty());
     }
 
     #[test]

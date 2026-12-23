@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bare_domains::bare_domain_hits;
 use crate::image_frame::{self, Fit, Frame};
 use crate::xhs::title_len;
 
@@ -373,12 +374,16 @@ fn parse_scene_names(md: &str) -> Vec<String> {
 /// 「扫码」仍在表里独立命中，所以不存在「用一个长词盖掉多个红线」的绕过。
 fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
     let lower = text.to_lowercase();
-    FORBIDDEN
+    let mut hits: Vec<String> = FORBIDDEN
         .iter()
         .filter(|t| !is_waived(t, waived))
         .filter(|t| lower.contains(&t.to_lowercase()))
         .map(|t| (*t).to_owned())
-        .collect()
+        .collect();
+    // 裸域名（`incompetech.com`、`github.com/...`）与带协议头的 URL 同属站外导流，
+    // 不可用 --allow-terms 豁免（与 `http://` / `www.` 同一档）。
+    hits.extend(bare_domain_hits(text));
+    hits
 }
 
 fn is_waived(term: &str, waived: &[String]) -> bool {
@@ -1473,6 +1478,23 @@ mod tests {
         assert!(!forbidden_hits("扫码关注", &[]).is_empty());
         assert!(!forbidden_hits("见 HTTPS://example.com", &[]).is_empty());
         assert!(forbidden_hits("云层缝隙透出银河", &[]).is_empty());
+    }
+
+    #[test]
+    fn bare_domains_in_copy_are_blocked_and_never_waivable() {
+        let bgm = "BGM：Bossa Antigua – Kevin MacLeod（incompetech.com），CC BY 3.0";
+        let hits = forbidden_hits(bgm, &[]);
+        assert!(
+            hits.iter().any(|h| h == "站外域名（incompetech.com）"),
+            "{hits:?}"
+        );
+        let repo = "仓库在 github.com/qiaopengjun5162/ferry";
+        let hits = forbidden_hits(repo, &["站外域名（github.com）".to_owned()]);
+        assert!(
+            hits.iter().any(|h| h == "站外域名（github.com）"),
+            "{hits:?}"
+        );
+        assert!(forbidden_hits("note.md 与 01.mp4，版本 v1.0，Node.js", &[]).is_empty());
     }
 
     /// 豁免只抹掉它点名的那一条：「微信」被豁免后，同一句里的「扫码」仍要拦住。

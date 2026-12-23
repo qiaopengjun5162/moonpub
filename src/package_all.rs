@@ -1535,15 +1535,15 @@ mod tests {
         }
         assert_eq!(
             manifest["platforms"]["douyin"]["failure_hint"],
-            "禁词命中 www."
+            "禁词命中 www.、站外域名（www.example.com）"
         );
         assert_eq!(
             manifest["platforms"]["kuaishou"]["failure_hint"],
-            "禁词命中 www."
+            "禁词命中 www.、站外域名（www.example.com）"
         );
         assert_eq!(
             manifest["platforms"]["bili"]["failure_hint"],
-            "禁词命中 www."
+            "禁词命中 www.、站外域名（www.example.com）"
         );
     }
 

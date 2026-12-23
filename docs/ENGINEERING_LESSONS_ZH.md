@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-23 五平台合规包 `FORBIDDEN` 只认 `http(s)://` / `www.`：裸域名文案带着 `overall_passed=true` 发出去，被平台按站外导流提示违规
+
+**现象：** 2026-12-22 发布的小红书笔记（iPhone 单张照片视频化 v1/v2 与 Ferry 项目图文）发布截图显示「发布成功」，随后收到平台违规提示；本地 `compliance.json` / `checks.json` 却全是 `overall_passed: true`、`forbidden_hits: []`。对应文案里带着配乐署名 `incompetech.com`、项目仓库 `github.com/qiaopengjun5162/ferry`，都没有协议头也没有 `www.`。本地 `.moonpub/` 与 `writing/` 没有任何平台违规记录，平台具体判定哪一篇只能到创作者后台通知/违规中心核对。
+
+**根因：** `src/xhs_package.rs` / `channels_package.rs` / `kuaishou_package.rs` / `douyin_package.rs` / `bili_package.rs` 的 `FORBIDDEN` 只匹配 `http://`、`https://`、`www.` 这三种外壳；`incompetech.com` 与 `github.com/...` 属于裸域名，扫描直接放行。平台审核对「站外导流」认的是域名而不是协议头，本地门禁与平台口径之间就留了一条缝。
+
+**修复：** 新增 `src/bare_domains.rs`，扫描连续 ASCII 域名 token 并要求「至少两段标签、每段非空且 ≤63 字符、不以 `-` 开头/结尾、末段是纯字母且在 `COMMON_TLDS` 里」，命中输出 `站外域名（<domain>）`；五个合规包的 `forbidden_hits` 统一追加 `bare_domain_hits(text)`（与带协议头 URL 同档，不接受 `--allow-terms` 豁免）。kuaishou / douyin / bili 的 `forbidden_hits` 返回类型从 `Vec<&'static str>` 改为 `Vec<String>` 以携带域名。文件名与版本号不误报（`note.md`、`01.mp4`、`Node.js`、`v1.0`、`3.14`、`e.g.`、坐标数值对）。每个包各加一条裸域名命中 + 不误报单测，`bare_domains.rs` 自带 6 条单测。
+
+**防复发：** ① 合规包禁词表里凡涉及「站外链接」，必须同时覆盖带协议头与裸域名两种写法，且由同一个共享判据提供，别各包抄一份正则再漂。② 裸域名判据只认常见顶级域而非「任意 `word.word`」，避免把文件名 / 版本号 / 技术名词误报成违规。③ 平台给出违规提示时，先拿本地 `compliance.json` 与文案逐项对账，别把 `overall_passed=true` 当成平台审核结论。
+
+**证据：** `cargo nextest run --all-features --lib bare_domains` 11 passed；`cargo nextest run --all-features` 3181 passed / 2 skipped、严格 clippy 0 warning、`./scripts/check-clean.sh` 3381 个生产函数 / 28 笔债、`./scripts/lint-docs.sh --changed` 0 issues（同一 worktree）。**边界：** 裸域名判据是常见顶级域词表 + 形状校验，不查 DNS、不覆盖需要 `--allow-terms` 语境判断的短词；也不能回滚平台已经下发的违规判定，已发笔记需到创作者后台改文案或申诉。
+
 ### 2026-12-22 Windows 发布资产 `.sha256` 用 `Out-File` 写出大写 hex + CRLF：`shasum -a 256 -c` 把 `\r` 算进文件名
 
 **现象：** 核对已发布 release 资产时，Windows 的 `moonpub-windows-amd64.zip.sha256` 用 `shasum -a 256 -c` 自检直接失败，报错形如 `: No such file or directory64.zip`（见 `docs/RELEASE_CHECKLIST.md` 第 4 步 2026-12-17 对 v0.4.56 的实测记录）。Unix 的 `.tar.gz.sha256` 同一命令正常。
