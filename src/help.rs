@@ -21,6 +21,7 @@ pub enum Group {
     Publish,
     Import,
     Integrate,
+    Archive,
 }
 
 impl Group {
@@ -32,6 +33,7 @@ impl Group {
             Group::Publish => "Publish & platform backends",
             Group::Import => "Import & research",
             Group::Integrate => "Integration & release",
+            Group::Archive => "Archive & knowledge loop",
         }
     }
 
@@ -45,16 +47,18 @@ impl Group {
             Group::Publish => "publish",
             Group::Import => "import",
             Group::Integrate => "integrate",
+            Group::Archive => "archive",
         }
     }
 
-    const ALL: [Group; 6] = [
+    const ALL: [Group; 7] = [
         Group::Start,
         Group::Write,
         Group::Render,
         Group::Publish,
         Group::Import,
         Group::Integrate,
+        Group::Archive,
     ];
 }
 
@@ -989,6 +993,41 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Aggregate release gate status from docs and evidence",
         notes: &["Read-only: no WeChat API, no browser."],
     },
+    CommandSpec {
+        name: "archive",
+        group: Group::Archive,
+        usage: "archive <plan|apply|verify> [subcommand options]",
+        summary: "Plan, apply and verify Obsidian archive entries (dry-run by default)",
+        notes: &[
+            "archive plan [--scope <path|glob|category>]... — read-only preview of entries, frontmatter gaps, broken links and target directories; --json emits archive-plan/v1",
+            "archive apply --plan <file> --yes — apply a saved plan; without --yes or with a tampered plan it refuses and writes nothing; --json emits archive-result/v1",
+            "archive verify [--scope ...] — read-only check for missing required fields, broken links and duplicate archive entries; --json emits archive-verify/v1",
+            "Only local files are read; the vault root comes from MOONPUB_KNOWLEDGE_VAULT and MOONPUB_KNOWLEDGE_MAP overrides single mappings; dataless placeholders are skipped and counted",
+        ],
+    },
+    CommandSpec {
+        name: "retention",
+        group: Group::Archive,
+        usage: "retention <scan|apply> [subcommand options]",
+        summary: "Classify local artifacts into git/obsidian/discard/manual tiers (dry-run by default)",
+        notes: &[
+            "retention scan [--root <dir>] — read-only: classifies files as source or derived, sizes them and counts skipped dataless placeholders; --json emits retention-report/v1",
+            "retention apply --report <file> --yes — deletes only confirmed discard-tier items from a saved report after a second reference check; without --yes it refuses and deletes nothing; --json emits retention-result/v1",
+            "Every keep needs a closed-set reason (referenced, evidence, published, only copy); unreadable or unknown items land in manual review and are never deleted automatically",
+        ],
+    },
+    CommandSpec {
+        name: "loop",
+        group: Group::Archive,
+        usage: "loop <status|review|advice> [subcommand options]",
+        summary: "Inspect the input→output→archive→review→optimize→refactor loop and its breaks",
+        notes: &[
+            "loop status — read-only: six stage records computed from the publish ledger, feedback and archive manifest, plus breaks such as published-without-feedback; --json emits loop/v1",
+            "loop review [--window 7d|30d] [--write] — builds the feedback review (default window 30d, dry-run); --write saves the review document; --json emits loop-review/v1",
+            "loop advice — read-only optimization/refactor candidates, each marked suggested or watch; --json emits loop-advice/v1",
+            "Only local files are read: publish-ledger.json, feedback.jsonl and archive manifests; missing data is reported as missing, never guessed",
+        ],
+    },
 ];
 
 /// One global option. Kept as data so the text block and `--json help` cannot
@@ -1440,12 +1479,13 @@ mod tests {
         // `xhs-skill-upload` (2026-12-17) to 99, and
         // `twitter-publish` (2026-12-18) and `feedback` (2026-12-20) to 101,
         // and `mcp-config` (2026-12-22) to 102, and `xhs-longform` /
-        // `douyin-article` (2026-12-22) to 104 —
+        // `douyin-article` (2026-12-22) to 104, and the Archive & knowledge
+        // loop group with `archive` / `retention` / `loop` (2026-12-23) to 109 —
         // twenty-four lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         let lines = overview().lines().count();
-        assert!(lines <= 104, "overview grew to {lines} lines");
+        assert!(lines <= 109, "overview grew to {lines} lines");
     }
 
     #[test]
@@ -1619,7 +1659,15 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["start", "write", "render", "publish", "import", "integrate"]
+            [
+                "start",
+                "write",
+                "render",
+                "publish",
+                "import",
+                "integrate",
+                "archive"
+            ]
         );
         // 每个命令的 group 必须是已声明的 id 之一，否则消费方按 id 分组会漏。
         let commands = payload["commands"]

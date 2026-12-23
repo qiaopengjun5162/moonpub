@@ -34,6 +34,7 @@ use crate::evidence::{EvidenceReport, evidence_status};
 use crate::export::export_article;
 use crate::feedback::run_feedback;
 use crate::init::init_config;
+use crate::knowledge::{run_archive, run_loop, run_retention};
 use crate::layout_audit::{audit_html_file, layout_audit_text};
 use crate::package_all::run_package_all;
 use crate::preflight::{PreflightOptions, PreflightReport, preflight_article_with};
@@ -657,6 +658,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         }
         Command::Radar(command) => run_radar(&options.articles, command),
         Command::Feedback(command) => run_feedback(&options.articles, command, options.json),
+        Command::Archive(command) => run_archive(&options.articles, command, options.json),
+        Command::Retention(command) => run_retention(&options.articles, command, options.json),
+        Command::Loop(command) => run_loop(&options.articles, command, options.json),
         Command::Wiki(command) => run_wiki_in_cwd(command),
         Command::Bili(command) => run_bili_command(&options.articles, command),
         Command::Youtube(command) => run_youtube_command(&options.articles, command),

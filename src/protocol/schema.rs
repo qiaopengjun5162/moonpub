@@ -27,6 +27,14 @@ pub(crate) enum SchemaId {
     ComposeSession,
     Start,
     ProgressEvent,
+    ArchivePlan,
+    ArchiveResult,
+    ArchiveVerify,
+    RetentionReport,
+    RetentionResult,
+    LoopStatus,
+    LoopReview,
+    LoopAdvice,
 }
 
 /// 该 id 对应的 `schema_version` 字符串。
@@ -49,6 +57,14 @@ pub(crate) const fn version(id: SchemaId) -> &'static str {
         SchemaId::ComposeSession => "compose-session/v1",
         SchemaId::Start => "start/v1",
         SchemaId::ProgressEvent => "progress-event/v1",
+        SchemaId::ArchivePlan => "archive-plan/v1",
+        SchemaId::ArchiveResult => "archive-result/v1",
+        SchemaId::ArchiveVerify => "archive-verify/v1",
+        SchemaId::RetentionReport => "retention-report/v1",
+        SchemaId::RetentionResult => "retention-result/v1",
+        SchemaId::LoopStatus => "loop/v1",
+        SchemaId::LoopReview => "loop-review/v1",
+        SchemaId::LoopAdvice => "loop-advice/v1",
     }
 }
 
@@ -70,6 +86,14 @@ const ALL_SCHEMA_IDS: &[SchemaId] = &[
     SchemaId::ComposeSession,
     SchemaId::Start,
     SchemaId::ProgressEvent,
+    SchemaId::ArchivePlan,
+    SchemaId::ArchiveResult,
+    SchemaId::ArchiveVerify,
+    SchemaId::RetentionReport,
+    SchemaId::RetentionResult,
+    SchemaId::LoopStatus,
+    SchemaId::LoopReview,
+    SchemaId::LoopAdvice,
 ];
 
 #[cfg(test)]
@@ -103,6 +127,7 @@ mod tests {
     fn all_schema_ids_are_listed() {
         // 数量断言：新增 `SchemaId` 变体却没加进 `ALL_SCHEMA_IDS` 时，上面两个守卫会
         // 漏掉它。改这里之前先把新变体加入上面的列表。
-        assert_eq!(ALL_SCHEMA_IDS.len(), 14);
+        // 14 → 22：2026-12-23 knowledge loop 一次登记了 archive/retention/loop 的 8 个 schema。
+        assert_eq!(ALL_SCHEMA_IDS.len(), 22);
     }
 }

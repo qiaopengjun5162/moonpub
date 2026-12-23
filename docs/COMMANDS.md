@@ -1096,6 +1096,68 @@ feedback behavior notes:
   both before and after the command and emits `feedback-add/v1`,
   `feedback-list/v1`, `feedback-report/v1` or `feedback-brief/v1`.
 
+## Archive & knowledge loop
+
+```
+moonpub archive <plan|apply|verify> [subcommand options]
+                                      Plan, apply and verify Obsidian archive entries (dry-run by default)
+moonpub retention <scan|apply> [subcommand options]
+                                      Classify local artifacts into git/obsidian/discard/manual tiers (dry-run by default)
+moonpub loop <status|review|advice> [subcommand options]
+                                      Inspect the input→output→archive→review→optimize→refactor loop and its breaks
+```
+
+archive subcommands:
+
+- `moonpub archive plan [--scope <path|glob|category>]...` — read-only preview
+  of entries, frontmatter gaps, broken links and target directories; `--json`
+  emits `archive-plan/v1`.
+- `moonpub archive apply --plan <file> --yes` — apply a saved plan; without
+  `--yes` or with a tampered plan it refuses and writes nothing; `--json` emits
+  `archive-result/v1`.
+- `moonpub archive verify [--scope ...]` — read-only check for missing required
+  fields, broken links and duplicate archive entries; `--json` emits
+  `archive-verify/v1`.
+
+retention subcommands:
+
+- `moonpub retention scan [--root <dir>]` — read-only: classifies files as
+  source or derived, sizes them and counts skipped dataless placeholders;
+  `--json` emits `retention-report/v1`.
+- `moonpub retention apply --report <file> --yes` — deletes only confirmed
+  discard-tier items from a saved report after a second reference check;
+  without `--yes` it refuses and deletes nothing; `--json` emits
+  `retention-result/v1`.
+
+loop subcommands:
+
+- `moonpub loop status` — six stage records computed from the publish ledger,
+  feedback and archive manifests, plus breaks such as published-without-feedback;
+  `--json` emits `loop/v1`.
+- `moonpub loop review [--window 7d|30d] [--write]` — feedback review (default
+  window `30d`, dry-run); `--write` saves the review document; `--json` emits
+  `loop-review/v1`.
+- `moonpub loop advice` — read-only optimisation/refactor candidates, each
+  marked `suggested` or `watch`; `--json` emits `loop-advice/v1`.
+
+archive / retention / loop behavior notes:
+
+- **Dry-run by default.** `archive apply` and `retention apply` refuse without
+  `--yes` and write nothing; `loop review --write` is the only other write path.
+  Repeated switches, stray positionals, unknown switches and an invalid
+  `--window` all fail before anything is read or written.
+- **Local facts only.** The vault root comes from `MOONPUB_KNOWLEDGE_VAULT` and
+  `MOONPUB_KNOWLEDGE_MAP` overrides single mappings; nothing calls a platform
+  API or browser. Dataless cloud placeholders are skipped and counted, never
+  read or deleted.
+- **A keep needs a reason.** Every retention keep carries a closed-set reason
+  (`referenced`, `evidence`, `published`, `only-copy`); unreadable or unknown
+  items land in `manual` and are never deleted automatically.
+- **M0 skeleton.** Today the read-only subcommands return a valid empty report
+  (`entries: []` / all-zero `totals` / `stages: []`), and the apply paths with
+  `--yes` return `action: "not_implemented"` — the archive and retention
+  engines land in M1/M2.
+
 ## Import & research
 
 ```
@@ -1468,6 +1530,14 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`
 - `moonpub feedback brief <article.md> ... --json` → `schema: "feedback-brief/v1"`, `path`, `slug`, `title`, `article`, `platform`, `ledger[]`, `history[]`, `benchmarks[]`, `recommended_platform`, `checklist[]` (`key`, `status`, `message`), `suggestions[]`, optional `ledger_warning`
+- `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`, `version: "1"`, `action: "planned"`, `entries[]`, `broken_links[]`, `skipped_dataless`, `next_command`, `requires_confirmation: true`, `redacted: true`
+- `moonpub archive apply --plan <file> --yes --json` → `schema: "archive-result/v1"`, `version`, `action`, `confirmed`, `skipped_already_archived`, `skipped_dataless`, `conflicts`, `broken_links[]`, `next_command`, `requires_confirmation`, `redacted`
+- `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`, `version`, `action: "reported"`, `checked`, `missing_fields[]`, `broken_links[]`, `duplicates[]`, `next_command`, `redacted`
+- `moonpub retention scan ... --json` → `schema: "retention-report/v1"`, `version`, `action: "planned"`, `totals` (`git`, `obsidian`, `discard`, `manual`), `reclaimable_bytes`, `skipped_dataless`, `items[]` (`path`, `kind`, `tier`, `reason`, `basis`, `size`, `referenced_by[]`), `next_command`, `requires_confirmation: true`, `redacted: true`
+- `moonpub retention apply --report <file> --yes --json` → `schema: "retention-result/v1"`, `version`, `action`, `deleted`, `reclaimed_bytes`, `skipped_dataless`, `next_command`, `redacted`
+- `moonpub loop status --json` → `schema: "loop/v1"`, `version`, `action: "reported"`, `stages[]`, `breaks[]`, `next_command`, `redacted`
+- `moonpub loop review ... --json` → `schema: "loop-review/v1"`, `version`, `action`, `window` (`7d` / `30d`), `write`, `path`, `records[]`, `next_command`, `requires_confirmation`, `redacted`
+- `moonpub loop advice --json` → `schema: "loop-advice/v1"`, `version`, `action`, `candidates[]`, `next_command`, `redacted`
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`; per stage `stage`, `count`, `files[]` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`

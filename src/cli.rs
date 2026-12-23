@@ -5,6 +5,10 @@ use crate::config::Config;
 use crate::draft::NewTemplate;
 use crate::error::AppError;
 use crate::feedback::{FeedbackCommand, parse_feedback_command};
+use crate::knowledge::{
+    ArchiveCommand, LoopCommand, RetentionCommand, parse_archive_command, parse_loop_command,
+    parse_retention_command,
+};
 use crate::mcp_config::McpClient;
 use crate::package_all::{PackageAllArgs, PackagePlatform};
 use crate::publish_ledger::Platform;
@@ -932,6 +936,12 @@ pub enum Command {
     Wiki(WikiCommand),
     /// YouTube：有 OAuth 凭据走官方 Data API，没有就落到浏览器自动化；一律默认预演。
     Youtube(YoutubeCommand),
+    /// 归档衔接：把过程记录/知识资产按契约接进 Obsidian；只读预演，apply 需 --yes。
+    Archive(ArchiveCommand),
+    /// 存档分级：源/派生判定与四档归属；只读预演，apply 需 --yes。
+    Retention(RetentionCommand),
+    /// 全生命周期闭环：状态、复盘与优化建议；只读。
+    Loop(LoopCommand),
     /// X（推特）浏览器自动化发帖：默认预演，--probe 只读诊断，--execute 才真发。
     TwitterPublish {
         media: Vec<PathBuf>,
@@ -1005,6 +1015,9 @@ impl Command {
                 | Self::KuaishouPublish { .. }
                 | Self::PublishStatus { .. }
                 | Self::Feedback(..)
+                | Self::Archive(..)
+                | Self::Retention(..)
+                | Self::Loop(..)
                 | Self::PublishAll(..)
                 | Self::PackageAll(..)
                 | Self::PhotoArticle { .. }
@@ -1674,6 +1687,9 @@ fn parse_command(
         "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
         "feedback" => Command::Feedback(parse_feedback_command(&rest[1..])?),
+        "archive" => Command::Archive(parse_archive_command(&rest[1..])?),
+        "retention" => Command::Retention(parse_retention_command(&rest[1..])?),
+        "loop" => Command::Loop(parse_loop_command(&rest[1..])?),
         "wiki" => Command::Wiki(parse_wiki_command(&rest[1..])?),
         "bili" => Command::Bili(parse_bili_command(&rest[1..])?),
         "youtube" => Command::Youtube(parse_youtube_command(&rest[1..])?),
@@ -3241,6 +3257,9 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "publish-all",
     "package-all",
     "feedback",
+    "archive",
+    "retention",
+    "loop",
     // Added on main while this branch was introducing the shared list: both are
     // registered commands whose trailing `--json` the parser has to swallow.
     "xhs-analyze",

@@ -31,6 +31,7 @@ pub mod init;
 pub mod intake;
 pub mod intake_video;
 pub mod json_util;
+pub mod knowledge;
 mod kuaishou_package;
 mod kuaishou_publish;
 mod layout_audit;
