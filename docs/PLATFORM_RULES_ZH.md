@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|
 | 微信公众号 | 图文草稿 `push` | 正文 HTML 内嵌图 | ≤ 64 字（平台；超了编辑器截断） | 摘要 ≤ 120 UTF-16 单位（平台；emoji 算 2） | API 推草稿，后台人工发表 |
 | 微信公众号 | 贴图 `wechat-image` → `test-yulan --tupian` → `publish-tupian` | **≤ 20 张**，jpg/jpeg/png，**首图=封面**，**不剥 EXIF**（实测/帮助） | 未查平台上限（标题用于精确匹配草稿） | 描述纯文本；实测 492 字可发，上限未核实 | `publish-tupian`（需扫码预览回执） |
-| 小红书 | `xhs-package` → `xhs-publish --execute` | **≤ 18 张**（实测），建议 1080×1440 竖图 | ≤ 20 单位（待核实：非 ASCII 2 字节/ASCII 1 字节折算） | ≤ 1000 字（本仓保护阈值，非平台明文）；话题 6 个实测可发 | `--execute`（CDP 自动发布；台账日上限默认 2/24h） |
+| 小红书 | `xhs-package` → `xhs-publish --execute` | **≤ 18 张**（实测），建议 1080×1440 竖图 | ≤ 20 单位（待核实：非 ASCII 2 字节/ASCII 1 字节折算） | ≤ 1000 字（本仓保护阈值，非平台明文）；话题 6 个实测可发 | `--execute`（CDP 自动发布；台账日上限默认 2/24h）；`--ai` 包拒绝自动发布，只能人工 App 内发并勾选 AI 声明 |
 | 抖音 | `douyin-package` → `douyin-publish --execute --confirm-publish` | **≤ 30 张**，单张 ≤ 20MB；转 JPG 并剥 EXIF/GPS | **≤ 20 字**（平台编辑器报错：`title content supports only 20 characters`） | 492 字实测可发；官方上限未查到；话题 5 个实测均成真标签 | `--confirm-publish`（CDP 自动发布） |
 | 快手 | `kuaishou-package` → `kuaishou-publish --execute --confirm-publish` | 本仓上限 18（待核实；第三方有 9 张说法）；转 JPG 并剥 EXIF/GPS | 20 字（待核实）；10 字实测可发 | **≤ 500 字符**（含换行/标点/emoji/话题；实测 526 被拒「描述超过字数限制」，488 通过）；话题 3 个实测可发（上限 1–4 待核实） | `--confirm-publish`（CDP 自动发布） |
 | B 站 | 图文动态 `bili images --execute` | **≤ 9 张**（待核实：取自平台文档未压满测过）；jpg/jpeg/png/gif；剥 EXIF/GPS | 动态无独立标题，正文首句当钩子 | ≤ 2000 字（本仓保护阈值；超出平台回 `4100001`） | API 直发，公开页可验证 |
@@ -39,7 +39,7 @@
 
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
-- **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）。
+- **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -88,7 +88,7 @@
 
 ### 3.3 小红书
 
-- **图文包**：`xhs_package.py`（本地脚本）或 `xhs-package`。单篇 ≤ 18 图（实测 18 张全上传成功），建议 1080×1440 竖图（`--fit keep` 不裁不补）；转 JPG、剥 EXIF/GPS、`publish_action: none`。
+- **图文包**：`xhs_package.py`（本地脚本）或 `xhs-package`。单篇 ≤ 18 图（实测 18 张全上传成功），建议 1080×1440 竖图（`--fit keep` 不裁不补）；转 JPG、剥 EXIF/GPS、`publish_action: none`；`--ai` 标记 AI 生成内容，发布侧拒绝 `--execute`。
 - **标题**：≤ 20 单位（非 ASCII 记 2、ASCII 记 1 后折半；**平台是否真按此截断未核对**）。
 - **正文**：≤ 1000 字（**本仓保护阈值**，不是平台明文）；话题 6 个实测可发。
 - **日上限**：滚动 24 小时默认 **2 篇**（防高频风控）；`MOONPUB_XHS_DAILY_CAP=N` 可调高（本次发到 4）。下限硬卡 1。

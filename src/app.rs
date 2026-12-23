@@ -1269,6 +1269,7 @@ mod tests {
                 reason: "24 小时内同一篇已发过".to_owned(),
             }],
             warnings: vec!["源指纹无法复核：包里没有 fingerprint".to_owned()],
+            ai_generated: false,
             risk_notice: "真发前请确认账号风险".to_owned(),
             passed: true,
         };

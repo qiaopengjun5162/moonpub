@@ -151,10 +151,14 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
-moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号] [--ai]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
                                       （文案扫导流/联系方式红线，含不带协议头的裸域名）
                                       --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
+                                      --ai 标记内容含 AI 生成成分：写 compliance.json.ai_generated 与
+                                      每篇 checks.json.ai_declaration_required，README 补「已勾选平台 AI 声明」
+                                      清单；xhs-publish --execute 会拒绝该包（治理公告禁止 AI 生成内容
+                                      自动发布），请人工在小红书 App 内发布并勾选 AI 声明
 
 moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
                                       本地视频号合规包：ffprobe 校验真实规格
@@ -352,6 +356,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `checks.json` 反推。豁免只对当次打包生效，会原样写进 `compliance.json.allowed_terms`
   和每篇 `checks.json`；电话、坐标、GPS、真实地名这类不属于语境判断，给 `--allow-terms`
   也一律拒绝。
+- AI 生成内容：打包时加 `--ai` 会写入 `compliance.json.ai_generated` 与每篇
+  `checks.json.ai_declaration_required`，并在 README 的人工清单里加一条「发布时已勾选
+  小红书『AI 生成内容』声明」；`package-all --ai` 也同步传给小红书包。`xhs-publish` 的预检
+  会给出警告，`--execute` 在打开浏览器之前就直接拒绝（平台 2026-03 治理公告禁止 AI 生成
+  内容自动发布）——这类内容只能人工在小红书 App 内发布并勾选平台 AI 声明。
 
 - 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
   启动回传的 `.card` 溢出像素。386 字的一节模型会选 40px 说「装得下」，Chrome 实测要 1216px——

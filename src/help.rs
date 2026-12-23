@@ -352,7 +352,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "xhs-package",
         group: Group::Publish,
-        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b]",
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b] [--ai]",
         summary: "Build a compliance-checked Xiaohongshu package from a photo archive or rendered cards (local only)",
         notes: &[
             "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",
@@ -363,6 +363,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "checks.json also carries a non-blocking `copy_risk` block (advertising-law wording scan, same engine as preflight): it lists hits and never flips `passed` — photo notes legitimately use superlatives like \"first visit\" or \"best season\", so a hard block would only add noise — while FORBIDDEN off-platform steering stays a hard gate.",
             "--cards <dir> switches the image source from <archive>/assets to the output of `moonpub cards --png`: it reads manifest.json, keeps the manifest order as the publish order (01 is the cover, nothing is re-sorted) and needs no assets directory. Card packages carry no shutter time, so the date fact source becomes the article body given by --article: a card may restate a date the article already has and never a new one. Pass --article with --cards; without it every date in the copy is rejected.",
             "The forbidden-word scan is substring matching and cannot tell the product name \"WeChat\" from a sentence steering readers off-platform. When the red package is caused by such a name, the run prints which word hit and how to allow it; --allow-terms waives exactly those words for this package only, records them in compliance.json and per-note checks.json, and refuses to waive privacy or contact terms (phone numbers, coordinates, GPS, place names), which are never a matter of context.",
+            "--ai marks the content as containing AI-generated material: it writes compliance.json.ai_generated and per-note checks.json.ai_declaration_required, and adds a mandatory \"AI declaration ticked\" item to the README checklist. `xhs-publish --execute` then hard-refuses the package before touching the browser (the platform governance notice forbids auto-publishing AI-generated content); preflight still runs and shows the warning. Publish such content manually in the Xiaohongshu app and tick the platform AI declaration.",
         ],
     },
     CommandSpec {

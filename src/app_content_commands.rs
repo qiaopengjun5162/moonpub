@@ -207,6 +207,7 @@ pub(crate) fn run_xhs_package_command(command: &Command, json: bool) -> Result<S
         bg,
         cards,
         allow_terms,
+        ai_generated,
     } = command
     else {
         return Err(AppError::UnknownCommand("xhs-package".to_owned()));
@@ -224,6 +225,7 @@ pub(crate) fn run_xhs_package_command(command: &Command, json: bool) -> Result<S
         bg: bg.clone(),
         cards: cards.clone(),
         allow_terms: allow_terms.clone(),
+        ai_generated: *ai_generated,
     };
     let compliance =
         crate::xhs_package::build_package(&opts).map_err(|m| build_failed("xhs-package", m))?;

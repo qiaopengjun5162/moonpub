@@ -277,6 +277,10 @@ pub struct XhsReport {
     /// 预检阶段的不阻断警告（源指纹无法复核等）。空表示没有。
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// 合规包是否标记了 AI 生成内容（`compliance.json.ai_generated`）。
+    /// 为真时 `--execute` 会被拒绝：平台治理公告禁止 AI 生成内容自动发布。
+    #[serde(default)]
+    pub ai_generated: bool,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -513,7 +517,15 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
     }
 
-    let warnings = check_source_fingerprint(&compliance)?;
+    let mut warnings = check_source_fingerprint(&compliance)?;
+    let ai_generated = compliance["ai_generated"].as_bool().unwrap_or(false);
+    if ai_generated {
+        warnings.push(
+            "合规包标记了 AI 生成内容（ai_generated=true）：平台治理公告禁止 AI 生成内容自动发布，\
+             `--execute` 会拒绝；请人工在小红书 App 内发布并勾选平台 AI 声明"
+                .to_owned(),
+        );
+    }
 
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
         .map_err(|e| format!("读取包目录失败：{e}"))?
@@ -581,6 +593,7 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         receipts: Vec::new(),
         skipped: Vec::new(),
         warnings,
+        ai_generated,
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
     })
@@ -3028,6 +3041,16 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
             "合规包门禁未通过，见 notes[].passed；拒绝发布".to_owned(),
         ));
     }
+    // 平台 2026-03 薯管家治理公告禁止「AI 生成内容自动发布」。打包时用 `--ai`
+    // 标记的内容，发布侧必须在碰浏览器之前硬拒：预检仍可跑（让人觉得到警告），
+    // 但 `--execute` 一律不自动发，只留人工在 App 内发布并勾选 AI 声明这条路。
+    if opts.execute && report.ai_generated {
+        return Err(XhsPublishError::Preflight(
+            "合规包标记了 AI 生成内容（ai_generated=true）：小红书治理公告禁止 AI 生成内容自动发布，\
+             拒绝 --execute；请人工在小红书 App 内发布并勾选「AI 生成内容」声明"
+                .to_owned(),
+        ));
+    }
     if !opts.execute {
         report.mode = "preflight-only";
         return Ok(report);
@@ -3138,11 +3161,11 @@ mod tests {
         XhsPublishOptions, cdp_with_timeout, classify_publish, dismiss_onboarding_js, event_line,
         file_inputs_js, fill_field, find_and_human_click, image_tab_click_js, image_tab_probe_js,
         is_pause_punct, mark_image_upload_js, note_plan_passes, open_browser, original_modal_js,
-        original_switch_js, package_source_fingerprint, parse_note_md, plan_publish_clicks,
-        probe_script, probe_verdict, publish_interval_secs, publish_points_js, publish_poll_done,
-        publish_state_js, restore_nav_needs_retry, restore_wait_secs_from, run_xhs_publish,
-        stop_after_upload_requested, temporary_profile_note, title_len, upload_images,
-        xhs_launch_error_message, xhs_logged_in,
+        original_switch_js, package_source_fingerprint, parse_note_md, plan_package,
+        plan_publish_clicks, probe_script, probe_verdict, publish_interval_secs, publish_points_js,
+        publish_poll_done, publish_state_js, restore_nav_needs_retry, restore_wait_secs_from,
+        run_xhs_publish, stop_after_upload_requested, temporary_profile_note, title_len,
+        upload_images, xhs_launch_error_message, xhs_logged_in,
     };
     use crate::cdp;
     use std::path::Path;
@@ -4299,6 +4322,81 @@ mod tests {
             package_source_fingerprint(dir.path()),
             None,
             "坏 JSON 在预检阶段已经报错，这里不应 panic"
+        );
+    }
+
+    /// 造一个最小可过预检的合规包：`meta` 是额外写进 compliance.json 的字段，
+    /// 让每条门禁只看到自己想测的那一个输入。缺 source_fingerprint 或源目录不存在时
+    /// 只会多一条「无法复核」警告，不影响 `passed`。
+    fn write_minimal_package(root: &Path, meta: &str) {
+        let pkg = root.join("pkg");
+        let note = pkg.join("note-01");
+        std::fs::create_dir_all(note.join("images")).unwrap();
+        std::fs::write(note.join("images/01.jpg"), b"\xff\xd8\xff").unwrap();
+        std::fs::write(note.join("note.md"), "# 测试\n\n正文。\n").unwrap();
+        std::fs::write(note.join("checks.json"), r#"{"passed":true}"#).unwrap();
+        std::fs::write(
+            pkg.join("compliance.json"),
+            format!(r#"{{"overall_passed":true,"publish_action":"none"{meta}}}"#),
+        )
+        .unwrap();
+    }
+
+    /// 平台治理公告禁止「AI 生成内容自动发布」：预检必须把警告露出来，
+    /// `--execute` 必须在碰浏览器之前硬拒（归 Preflight），而不是让 AI 标记
+    /// 变成 compliance.json 里一个没人看的字段。
+    #[test]
+    fn ai_generated_package_warns_in_preflight_and_refuses_execute() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), r#","ai_generated":true"#);
+        let pkg = dir.path().join("pkg");
+
+        let report = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert!(report.passed, "{report:?}");
+        assert!(report.ai_generated);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("AI 生成")),
+            "warnings 没有提到 AI 声明：{:?}",
+            report.warnings
+        );
+
+        let opts = XhsPublishOptions {
+            package: pkg,
+            note: Some("note-01".to_owned()),
+            all: false,
+            headed: false,
+            temporary_profile: false,
+            execute: true,
+            probe: false,
+        };
+        let err = run_xhs_publish(&opts).expect_err("AI 生成内容不得自动发布");
+        let XhsPublishError::Preflight(message) = err else {
+            panic!("AI 门禁该归预检失败而不是浏览器失败：{err:?}");
+        };
+        assert!(message.contains("AI 生成内容"), "{message}");
+        assert!(message.contains("--execute"), "{message}");
+
+        // 预检仍可跑，只是不进浏览器——人要能看到那份警告。
+        let preflight = XhsPublishOptions {
+            execute: false,
+            ..opts
+        };
+        let report = run_xhs_publish(&preflight).expect("预检仍可跑");
+        assert_eq!(report.mode, "preflight-only");
+        assert!(report.ai_generated);
+    }
+
+    #[test]
+    fn non_ai_package_has_no_ai_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), "");
+        let report = plan_package(&dir.path().join("pkg"), Some("note-01"), false).unwrap();
+        assert!(report.passed, "{report:?}");
+        assert!(!report.ai_generated);
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("AI 生成")),
+            "非 AI 包不该出现 AI 警告：{:?}",
+            report.warnings
         );
     }
 }
