@@ -131,7 +131,7 @@ Obsidian 的 `30-INDEX/照片发布记录.md` 也已于 12-12 据此更正。
 | 发布判据收紧 | 正例已真机（§1.4），**反例仍未真机** | 正例 `/publish/success` 有真机截图；反例（`/publish/draft`、`/new/note-manage/draft`）只有单测，没有真机点中「暂存离开」的截图 |
 | `--all` 多篇 + 篇间冷却 | 未真机 | 2026-12-12 只发了单篇；90 秒冷却（`MOONPUB_XHS_INTERVAL_SECS`，下限 30）与逐篇台账在真机上没跑过 |
 | 旧合规包（Obsidian 归档，note-01 18 张 / note-02 5 张）在当前实现下重跑 | 未做 | 2026-12-12 只跑了新包的单篇；18 张多图与旧包文案在当前实现下没有真机证据 |
-| `copy_risk` 文案风险提示 | 已接入打包器，**未真机** | 2026-12-13 把 `src/copy_risk.rs` 的广告法极限词扫描接进 `xhs_package` 的 `checks.json`（新增 `copy_risk` 块，`blocking: false`）。只提示不拦：照片笔记里「第一次去」「最好的季节」是常态，硬拦会让打包器变成噪音（与 preflight 同一取舍）；站外导流仍由 `FORBIDDEN` 硬拦。**注意**：改 `src/xhs*.rs` 会让现有 FRESH 证据变 STALE，提交后需重跑真机发布才恢复 |
+| `copy_risk` 文案风险提示 | 已接入打包器，**未真机** | 2026-12-13 把 `src/copy_risk.rs` 的广告法极限词扫描接进 `xhs_package` 的 `checks.json`（新增 `copy_risk` 块，`blocking: false`）。只提示不拦：照片笔记里「第一次去」「最好的季节」是常态，硬拦会让打包器变成噪音（与 preflight 同一取舍）；站外导流仍由 `FORBIDDEN` 硬拦；2026-12-23 起补上裸域名识别（共享 `src/bare_domains.rs`，`incompetech.com` / `github.com/...` 没有协议头也会命中「站外域名」，且与带协议头 URL 同属不可 `--allow-terms` 豁免）。**注意**：改 `src/xhs*.rs` 会让现有 FRESH 证据变 STALE，提交后需重跑真机发布才恢复 |
 
 ## 3. 命令速查
 

@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bare_domains::bare_domain_hits;
 use crate::image_frame::{self, Fit, Frame};
 
 /// 抖音图文一手平台数字（2026-12-14 官方「创建图文作品」接口文档）：每次最多 30 张，
@@ -131,14 +132,16 @@ pub fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
     Ok(tags)
 }
 
-/// 大小写不敏感的子串命中；返回命中的词（原文常量）。
-pub fn forbidden_hits(text: &str) -> Vec<&'static str> {
+/// 大小写不敏感的子串命中；返回命中的词（原文常量与裸域名命中项）。
+pub fn forbidden_hits(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
-    FORBIDDEN
+    let mut hits: Vec<String> = FORBIDDEN
         .iter()
-        .copied()
         .filter(|word| lower.contains(&word.to_lowercase()))
-        .collect()
+        .map(|word| (*word).to_owned())
+        .collect();
+    hits.extend(bare_domain_hits(text));
+    hits
 }
 
 /// 只认两种写法的日期：`2026-12-14` / `2026年12月14日`。
@@ -501,9 +504,19 @@ mod tests {
     #[test]
     fn forbidden_and_dates_are_detected() {
         let hits = forbidden_hits("详情见 https://example.com 或加微信 abc");
-        assert!(hits.contains(&"https://") && hits.contains(&"加微信"));
+        assert!(hits.iter().any(|h| h == "https://") && hits.iter().any(|h| h == "加微信"));
         let dates = dates_in_copy("活动 2026-12-14 与 2026年12月15日 两天");
         assert_eq!(dates, vec!["2026-12-14", "2026年12月15日"]);
+    }
+
+    #[test]
+    fn bare_domains_are_blocked_in_captions() {
+        let hits = forbidden_hits("仓库在 github.com/qiaopengjun5162/ferry");
+        assert!(
+            hits.iter().any(|h| h == "站外域名（github.com）"),
+            "{hits:?}"
+        );
+        assert!(forbidden_hits("note.md 与 01.mp4，版本 v1.0").is_empty());
     }
 
     #[test]

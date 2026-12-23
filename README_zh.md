@@ -749,11 +749,11 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub cover` | 从 frontmatter 生成封面 |
 | `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
-| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、语境类禁词可用 `--allow-terms` 豁免并留痕，不登录不上传） |
-| `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视频号合规包（规格 + 文案导流红线校验），不登录不上传不发布 |
-| `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验），不登录不上传不发布 |
-| `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包：剥 EXIF/GPS、SHA-256 清单、外链/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
-| `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫；全程离线，由人在 creator.douyin.com 发布 |
+| `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、外链/导流守卫含无协议头裸域名、语境类禁词可用 `--allow-terms` 豁免并留痕，不登录不上传） |
+| `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视 频号合规包（规格 + 文案导流红线校验，含裸域名），不登录不上传不发布 |
+| `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验，含裸域名），不登录 不上传不发布 |
+| `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包： 剥 EXIF/GPS、SHA-256 清单、外链（含裸域名）/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
+| `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包 ：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器 提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫（外链含裸域名）；全程离线，由人在 creator.douyin.com 发布 |
 | `moonpub package-all` | 一份素材一次出五平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all --material <目录>` 预演命令（xhs/douyin/kuaishou/channels/bili；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布；B 站经 `--bili-package` 发图文动态，回执保持 PackageReady 直到 `mark-published`） |
 | `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点（从标题、话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词）/合集/话题标签（封面保留默认第一张图）但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，填完后的设置不传时默认自动启用——`--music <关键词\|auto\|none>`（搜索并添加第一条结果；不传或 `auto`/根据内容最多按内容试 3 个词，都找不到时回退默认热门音乐第一首；`none`/`off` 关闭音乐）、`--hotspot <关键词\|auto\|none>`（关联第一条匹配热点；不传或 `auto`/根据内容按内容最多试 3 次并优先匹配当前热榜，全不匹配就不关联并打印热榜；`none`/`off` 关闭热点）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。传 `--article` 可过统一发布台账闸门并入账 |

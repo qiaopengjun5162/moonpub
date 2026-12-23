@@ -28,6 +28,7 @@
 //!
 //! 扫描器（禁词 / 数值坐标 / 日期）与 douyin / kuaishou 包各自独立一份，不互相
 //! import：平台包之间的横向依赖会让一个平台的判据改动连带另一个平台一起漂。
+//! 裸域名识别是五个包共同依赖的纯判据，统一走 `crate::bare_domains`，避免各包抄一份正则再漂。
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -37,6 +38,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bare_domains::bare_domain_hits;
 use crate::bili;
 
 /// 一条图文动态最多 9 张图（`bili images` 判据同源，接口文档写死）。
@@ -117,19 +119,20 @@ pub fn normalize_tags(raw: Option<&str>) -> Result<Vec<String>, String> {
     Ok(tags)
 }
 
-/// 大小写不敏感的子串命中；返回命中的词（原文常量）。
+/// 大小写不敏感的子串命中；返回命中的词（原文常量与裸域名命中项）。
 /// 数值经纬度另走 `numeric_coordinates_in_copy`，命中时归一成 `COORDINATE_NUMBERS_HIT`，
 /// 不把用户原文里的精确位置写进 checks.json。
-pub fn forbidden_hits(text: &str) -> Vec<&'static str> {
+pub fn forbidden_hits(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
-    let mut hits: Vec<&'static str> = FORBIDDEN
+    let mut hits: Vec<String> = FORBIDDEN
         .iter()
-        .copied()
         .filter(|word| lower.contains(&word.to_lowercase()))
+        .map(|word| (*word).to_owned())
         .collect();
     if !numeric_coordinates_in_copy(text).is_empty() {
-        hits.push(COORDINATE_NUMBERS_HIT);
+        hits.push(COORDINATE_NUMBERS_HIT.to_owned());
     }
+    hits.extend(bare_domain_hits(text));
     hits
 }
 
@@ -701,18 +704,32 @@ mod tests {
     #[test]
     fn forbidden_hits_are_case_insensitive_and_never_waived() {
         let hits = forbidden_hits("看主页 HTTPS://example.com 或扫二维码，电话 13800000000");
-        assert!(hits.contains(&"https://"));
-        assert!(hits.contains(&"二维码"));
-        assert!(hits.contains(&"电话"));
+        assert!(hits.iter().any(|h| h == "https://"));
+        assert!(hits.iter().any(|h| h == "二维码"));
+        assert!(hits.iter().any(|h| h == "电话"));
         assert!(forbidden_hits("今天读完一本书，记录三点想法。").is_empty());
+    }
+
+    #[test]
+    fn bare_domains_are_blocked_in_copy() {
+        let hits = forbidden_hits("源码与 Release：github.com/qiaopengjun5162/ferry");
+        assert!(
+            hits.iter().any(|h| h == "站外域名（github.com）"),
+            "{hits:?}"
+        );
+        assert!(forbidden_hits("note.md 与 01.mp4，版本 v1.0").is_empty());
     }
 
     #[test]
     fn bare_coordinate_numbers_are_hard_gate_without_leaking_the_numbers() {
         let hits = forbidden_hits("位置 39.9042,116.4074，欢迎来跑");
-        assert!(hits.contains(&COORDINATE_NUMBERS_HIT), "{hits:?}");
+        assert!(hits.iter().any(|h| h == COORDINATE_NUMBERS_HIT), "{hits:?}");
         assert!(!hits.iter().any(|h| h.contains("39.9042")), "{hits:?}");
-        assert!(forbidden_hits("位置 39.9042，116.4074").contains(&COORDINATE_NUMBERS_HIT));
+        assert!(
+            forbidden_hits("位置 39.9042，116.4074")
+                .iter()
+                .any(|h| h == COORDINATE_NUMBERS_HIT)
+        );
         assert_eq!(
             numeric_coordinates_in_copy("39.9042,116.4074 和 39.9042,116.4074"),
             vec!["39.9042,116.4074".to_owned()]
@@ -725,9 +742,9 @@ mod tests {
         assert!(forbidden_hits("编号 999.1234,116.4074").is_empty());
         assert!(forbidden_hits("编号 91.1234,116.4074").is_empty());
         assert!(forbidden_hits("编号 39.9042,181.4074").is_empty());
-        assert!(forbidden_hits("坐标 39.9042").contains(&"坐标"));
-        assert!(forbidden_hits("纬度 39.9042").contains(&"纬度"));
-        assert!(forbidden_hits("经度 116.4074").contains(&"经度"));
+        assert!(forbidden_hits("坐标 39.9042").iter().any(|h| h == "坐标"));
+        assert!(forbidden_hits("纬度 39.9042").iter().any(|h| h == "纬度"));
+        assert!(forbidden_hits("经度 116.4074").iter().any(|h| h == "经度"));
     }
 
     #[test]

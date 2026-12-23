@@ -147,18 +147,19 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ```
 moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
+                                      （文案扫导流/联系方式红线，含不带协议头的裸域名）
                                       --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
 
 moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
                                       本地视频号合规包：ffprobe 校验真实规格
                                       （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
-                                      文案扫导流/联系方式红线；不登录不上传不发布。
+                                      文案扫导流/联系方式红线（含裸域名）；不登录不上传不发布。
 
 moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b]
                                       本地视频号图文动态合规包：吃 `cards --png` 产物（按 manifest 顺序）
                                       或普通图片目录；硬校验 ≤18 张、宽高比 0.33–3.0、禁 GIF；
                                       20MB/文案/短标题只提醒（官方未公布或数值冲突）。
-                                      文案与短标题扫导流红线；图片内容需人工复核；不登录不上传不发布。
+                                      文案与短标题扫导流红线（含裸域名）；图片内容需人工复核；不登录不上传不发布。
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       发布合规包里的图文笔记；默认只预检不发布
@@ -185,7 +186,7 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       另出 caption.txt / checks.json / README.md 与清洗后的 assets/
                                       不登录、不上传、不发布；图片转 jpg 并剥掉 EXIF/GPS，
                                       视频只复制并记 SHA-256、绝不转码。--ai 追加 AI 声明提醒。
-                                      外链/联系方式/坐标（含裸经纬度数值对）命中即检查不通过；
+                                      外链（含裸域名）/联系方式/坐标（含裸经纬度数值对）命中即检查不通过；
                                       日期只标注需人工核实。
 ```
 
@@ -201,7 +202,7 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
                                      「标题内容仅支持20 个字符」）；--music 按内容指定音乐搜索词写入
                                      manifest.music（缺省时发布侧从默认/热门列表选第一首）；
                                      正文/话题数仍取第三方口径交集并标注来源。
-                                     外链/联系方式命中即检查不通过；日期只标注需人工核实。
+                                     外链（含裸域名）/联系方式命中即检查不通过；日期只标注需人工核实。
 ```
 
 ### 抖音浏览器填表（停在发布前）
@@ -684,7 +685,7 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   并用 `--material <目录>` 指向本次清单（小红书 / 抖音 / 快手 / 视频号 / B 站）；
   快手在 `--execute` 时经 `kuaishou-publish` 填表，默认停在人工点发布前（加 `--kuaishou-confirm-publish` 才点发布），之后用
   `moonpub mark-published <article.md> --platform kuaishou --url <url>` 记台账。
-  B 站包走 `--bili-package`：只收 jpg/jpeg/png/gif（1..=9 张），禁词命中或正文超过 2000 字
+  B 站包走 `--bili-package`：只收 jpg/jpeg/png/gif（1..=9 张），禁词（含裸域名）命中或正文超过 2000 字
   会让 `checks.json` 的 `passed` 为 false，日期与 AI 声明只标记人工核实；发布文案缺失时
   正文用占位符（`text_is_placeholder`），`publish_action` 保持 `none`；
   用 `moonpub publish-all <article.md> --platforms bili --bili-package <pkg>/bili --execute`
