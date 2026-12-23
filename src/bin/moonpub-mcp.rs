@@ -441,7 +441,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "guard",
-        description: "执行命令/路径/数据流护栏或脱敏（调用独立 moonpub-guard 二进制）。kind 取 command（value 为 shell 命令）/ file（value 为路径，action 取 read/write/delete 等，默认 read）/ flow（value 为逗号或换行分隔的 tool:detail 步骤）/ redact（value 为待脱敏文本）。articles 可选，指向 articles 根目录：moonpub-guard 会读 <articles>/.moonpub/policy.toml（cmd_enabled / cmd_extra_deny 影响 command 判定；缺省回落 MOONPUB_ARTICLES，再缺省用内置默认策略；策略文件存在但损坏时 fail-closed 退出码 3 → isError=true）。放行时 isError=false；阻断、复核或输入错误时 isError=true 且退出码非 0。判定是确定性规则/模式匹配层（放行 < 复核 < 阻断，fail-closed），不是形式化证明；真实操作仍需人工确认。",
+        description: "执行命令/路径/数据流护栏或脱敏（调用独立 moonpub-guard 二进制）。kind 取 command（value 为 shell 命令）/ file（value 为路径，action 取 read/write/delete 等，默认 read）/ flow（value 为逗号或换行分隔的 tool:detail 步骤）/ op（value 为发布操作名，如 preview / publish / push / ship / delete_draft；可选 amount 为整数金额（字符串或整数，缺省 0，负值转复核）/ private=true 声明携带敏感私密内容）/ redact（value 为待脱敏文本）。articles 可选，指向 articles 根目录：moonpub-guard 会读 <articles>/.moonpub/policy.toml（cmd_enabled / cmd_extra_deny 影响 command 判定，allowed_ops / amount_cap 与私密外发约束影响 op 判定；缺省回落 MOONPUB_ARTICLES，再缺省用内置默认策略；策略文件存在但损坏时 fail-closed 退出码 3 → isError=true）。放行时 isError=false；阻断、复核或输入错误时 isError=true 且退出码非 0。判定是确定性规则/模式匹配层（放行 < 复核 < 阻断，fail-closed），不是形式化证明；真实操作仍需人工确认。",
         params: &[
             Param {
                 name: "kind",
@@ -456,6 +456,16 @@ const TOOLS: &[Tool] = &[
             Param {
                 name: "action",
                 kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "amount",
+                kind: ParamKind::Str,
+                required: false,
+            },
+            Param {
+                name: "private",
+                kind: ParamKind::Bool,
                 required: false,
             },
             Param {
@@ -795,8 +805,9 @@ fn build_intake_photos_args(args: &Value) -> Result<Vec<String>, String> {
 /// `guard` tool 的完整 argv：`[guard_bin, (--articles, dir)?, ...guard args]`。
 ///
 /// 带 articles 时 `moonpub-guard` 会读 `<articles>/.moonpub/policy.toml`（`cmd_enabled` /
-/// `cmd_extra_deny` 影响 `command` 判定；坏策略 fail-closed 退出 3）；缺省回落
-/// `MOONPUB_ARTICLES`，与 moonpub tool 的 articles 传递一致。
+/// `cmd_extra_deny` 影响 `command` 判定，`allowed_ops` / `amount_cap` 与私密外发约束
+/// 影响 `op` 判定；坏策略 fail-closed 退出 3）；缺省回落 `MOONPUB_ARTICLES`，与 moonpub
+/// tool 的 articles 传递一致。
 fn build_guard_argv(
     guard_bin: &str,
     arguments: &Value,
@@ -835,9 +846,37 @@ fn build_guard_invocation(args: &Value) -> Result<Vec<String>, String> {
             out.extend(steps);
             Ok(out)
         }
+        "op" => {
+            let mut out = vec!["op".to_owned(), value];
+            if let Some(amount) = opt_amount(args)? {
+                out.push(amount);
+            }
+            if flag(args, "private") {
+                out.push("--private".to_owned());
+            }
+            Ok(out)
+        }
         "redact" => Ok(vec!["redact".to_owned(), value]),
         other => Err(format!("unknown guard kind: {other}")),
     }
+}
+
+/// `guard` 的 `op` 可选金额：接受字符串或整数（负值原样转发给 `moonpub-guard` 转复核），
+/// 其它类型明确报错而不是静默按缺省 0 处理（避免把超上限金额悄悄丢成 0 放行）。
+fn opt_amount(args: &Value) -> Result<Option<String>, String> {
+    let Some(raw) = args.get("amount") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    if let Some(text) = raw.as_str() {
+        return Ok(Some(text.to_owned()));
+    }
+    if let Some(number) = raw.as_i64() {
+        return Ok(Some(number.to_string()));
+    }
+    Err("`amount` must be a string or integer".to_owned())
 }
 
 /// 完整 argv：`[bin, --json, (--articles, dir)?, ...args]`。
@@ -1369,12 +1408,49 @@ mod tests {
                 .unwrap(),
             vec!["redact", "call 13800138000"]
         );
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "op", "value": "preview" })).unwrap(),
+            vec!["op", "preview"]
+        );
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "op", "value": "publish", "amount": "51" }))
+                .unwrap(),
+            vec!["op", "publish", "51"]
+        );
+        assert_eq!(
+            build_guard_invocation(
+                &json!({ "kind": "op", "value": "publish", "amount": 3, "private": true })
+            )
+            .unwrap(),
+            vec!["op", "publish", "3", "--private"]
+        );
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "op", "value": "publish", "private": false }))
+                .unwrap(),
+            vec!["op", "publish"]
+        );
+    }
+
+    #[test]
+    fn guard_op_amount_accepts_string_or_integer_and_rejects_other_types() {
+        assert_eq!(
+            build_guard_invocation(&json!({ "kind": "op", "value": "publish", "amount": -1 }))
+                .unwrap(),
+            vec!["op", "publish", "-1"]
+        );
+        for bad in [json!(true), json!(1.5), json!(["1"]), json!({ "n": 1 })] {
+            let err =
+                build_guard_invocation(&json!({ "kind": "op", "value": "publish", "amount": bad }))
+                    .unwrap_err();
+            assert!(err.contains("amount"), "{err}");
+        }
     }
 
     #[test]
     fn guard_rejects_unknown_kind_missing_fields_and_empty_flow() {
         assert!(build_guard_invocation(&json!({ "kind": "nope", "value": "x" })).is_err());
         assert!(build_guard_invocation(&json!({ "kind": "command" })).is_err());
+        assert!(build_guard_invocation(&json!({ "kind": "op" })).is_err());
         assert!(build_guard_invocation(&json!({ "kind": "flow", "value": " , \n " })).is_err());
     }
 
