@@ -248,6 +248,156 @@ test("preview_to persistence is best-effort when root is empty", async () => {
   });
 });
 
+test("knowledge entry specs are three read-only entry points with fixed schemas", () => {
+  const specs = ui.knowledgeEntrySpecs();
+  assert.deepEqual(
+    specs.map((spec) => [spec.kind, spec.title, spec.args, spec.schema]),
+    [
+      ["archive", "归档工作台", ["archive", "plan"], "archive-plan/v1"],
+      ["retention", "存档体检", ["retention", "scan"], "retention-report/v1"],
+      ["loop", "闭环体检", ["loop", "status"], "loop/v1"],
+    ],
+  );
+  assert.equal(new Set(specs.map((spec) => spec.commandId)).size, 3);
+  for (const spec of specs) {
+    assert.match(spec.commandId, /^moonpub-knowledge-/);
+    assert.equal(spec.version, "1");
+    assert.ok(!spec.args.includes("apply"), `${spec.kind} 必须是只读入口，不得调用 apply`);
+    assert.ok(!spec.args.includes("--yes"), `${spec.kind} 不得自带 --yes`);
+    assert.ok(!spec.args.some((arg) => arg.startsWith("--") && arg !== "--json"), `${spec.kind} 不得携带写开关`);
+  }
+});
+
+test("formatBytes renders binary units for reports", () => {
+  assert.equal(ui.formatBytes(0), "0 B");
+  assert.equal(ui.formatBytes(512), "512 B");
+  assert.equal(ui.formatBytes(2048), "2.0 KB");
+  assert.equal(ui.formatBytes(5 * 1024 * 1024), "5.0 MB");
+});
+
+test("knowledge summaries validate the contract envelope before rendering", () => {
+  const archive = ui.knowledgeSummary("archive", {
+    schema: "archive-plan/v1",
+    version: "1",
+    action: "planned",
+    entries: [
+      { action: "archive", path: "writing/operations/a.md" },
+      { action: "source_missing", path: "Inbox/bad.md" },
+    ],
+    broken_links: ["Inbox/bad.md -> ghost"],
+    skipped_dataless: 2,
+    plan_path: "/vault/.moonpub/archive-plan-1.json",
+    seal: "0123456789abcdef0123456789abcdef",
+    next_command: "moonpub archive apply --plan /vault/.moonpub/archive-plan-1.json --yes --json",
+    requires_confirmation: true,
+    redacted: true,
+  });
+  assert.ok(archive);
+  assert.equal(archive.title, "归档工作台");
+  assert.equal(archive.headline, "共 2 条（可归档 1，待人工 1）");
+  assert.equal(archive.requiresConfirmation, true);
+  assert.equal(
+    archive.nextCommand,
+    "moonpub archive apply --plan /vault/.moonpub/archive-plan-1.json --yes --json",
+  );
+  assert.ok(archive.lines.some((line) => line.includes("可归档条目：1 / 2")));
+  assert.ok(archive.lines.some((line) => line.includes("断链：1")));
+  assert.ok(archive.lines.some((line) => line.includes("跳过 dataless：2")));
+  assert.ok(archive.lines.some((line) => line.includes("封签：0123456789abcdef…")));
+
+  const retention = ui.knowledgeSummary("retention", {
+    schema: "retention-report/v1",
+    version: "1",
+    action: "planned",
+    root: "/vault",
+    totals: { git: 1, obsidian: 2, discard: 1, manual: 1 },
+    total_items: 5,
+    reclaimable_bytes: 2048,
+    skipped_dataless: 0,
+    credential_hints: [".env"],
+    report_path: "/vault/.moonpub/retention-report-1.json",
+    next_command: "moonpub retention apply --report /vault/.moonpub/retention-report-1.json --yes --json",
+    requires_confirmation: true,
+    redacted: true,
+  });
+  assert.ok(retention);
+  assert.equal(retention.title, "存档体检");
+  assert.equal(retention.headline, "共 5 条，丢弃 1 条（可回收 2.0 KB）");
+  assert.ok(retention.lines.some((line) => line.includes("git 1 · obsidian 2 · discard 1 · manual 1")));
+  assert.ok(retention.lines.some((line) => line.includes("凭据文件提示（永不自动删除）：1 个")));
+  assert.ok(retention.lines.some((line) => line.includes("报告：/vault/.moonpub/retention-report-1.json")));
+
+  const loop = ui.knowledgeSummary("loop", {
+    schema: "loop/v1",
+    version: "1",
+    action: "reported",
+    stages: [
+      { stage: "input", artifact: "Inbox", destination: "vault", broken: false },
+      { stage: "archive", artifact: "_archive_manifest.json", destination: "vault", broken: true },
+    ],
+    breaks: [{ kind: "published_without_feedback", slug: "gap", platform: "wechat", observed_at: 10 }],
+    total_breaks: 1,
+    truncated: false,
+    ledger_warning: "旧格式",
+    next_command: "moonpub loop advice --json",
+    requires_confirmation: false,
+    redacted: true,
+  });
+  assert.ok(loop);
+  assert.equal(loop.title, "闭环体检");
+  assert.equal(loop.headline, "发现 1 个断点");
+  assert.equal(loop.requiresConfirmation, false);
+  assert.ok(loop.lines.some((line) => line.includes("输入：连通（Inbox → vault）")));
+  assert.ok(loop.lines.some((line) => line.includes("存档：断链（_archive_manifest.json → vault）")));
+  assert.ok(loop.lines.some((line) => line.includes("published_without_feedback · gap @ wechat")));
+  assert.ok(loop.lines.some((line) => line.includes("台账警告：旧格式")));
+
+  const connected = ui.knowledgeSummary("loop", {
+    schema: "loop/v1",
+    version: "1",
+    action: "reported",
+    stages: [],
+    breaks: [],
+    total_breaks: 0,
+    truncated: false,
+    next_command: "moonpub loop advice --json",
+    requires_confirmation: false,
+    redacted: true,
+  });
+  assert.ok(connected);
+  assert.equal(connected.headline, "六个环节全部连通");
+
+  // 契约不匹配 / 旧版 CLI 缺字段：拒绝渲染，而不是硬塞
+  assert.equal(ui.knowledgeSummary("archive", { schema: "retention-report/v1", version: "1" }), null);
+  assert.equal(ui.knowledgeSummary("loop", "not json"), null);
+  assert.equal(
+    ui.knowledgeSummary("loop", {
+      schema: "loop/v1",
+      version: "1",
+      action: "reported",
+      stages: [],
+      breaks: [],
+      total_breaks: 0,
+      truncated: false,
+      next_command: "moonpub loop advice --json",
+    }),
+    null,
+    "旧版 CLI 缺 requires_confirmation/redacted 时不得渲染",
+  );
+  assert.equal(
+    ui.knowledgeSummary("retention", {
+      schema: "retention-report/v1",
+      version: "1",
+      action: "planned",
+      redacted: true,
+      next_command: "x",
+      requires_confirmation: true,
+    }),
+    null,
+    "缺 totals 的报告不得渲染",
+  );
+});
+
 // The plugin persists exactly MoonPubPluginSettings via saveData(this.settings).
 // Guard the two structures that define that on-disk shape rather than grepping
 // the whole source (a future comment mentioning "token" must not trip this).
@@ -472,4 +622,21 @@ test("mutating commands show the WeChat/Chrome risk notice before dispatch", asy
     }
   }
   assert.ok(mutating >= 3, `只识别到 ${mutating} 个 mutating 调用（期望 >=3；解析漂移会让守卫恒真）`);
+});
+
+test("knowledge entry commands stay read-only inside the plugin", async () => {
+  const src = await readFile(new URL("./main.ts", import.meta.url), "utf8");
+  for (const kind of ["archive", "retention", "loop"]) {
+    assert.ok(
+      src.includes(`this.runKnowledgeEntry("${kind}")`),
+      `命令面板缺少 ${kind} 只读入口`,
+    );
+  }
+  const runner = blockAfter(src, "private async runKnowledgeEntry", "runKnowledgeEntry");
+  assert.match(runner, /knowledgeEntrySpec\(kind\)/, "runner 必须从只读 spec 取参数");
+  assert.match(runner, /knowledgeSummary\(kind, payload\)/, "runner 必须先校验契约外信封");
+  assert.match(runner, /new MoonPubKnowledgeModal/, "runner 必须用模态展示摘要");
+  assert.doesNotMatch(runner, /--yes/, "只读入口不得传 --yes");
+  assert.doesNotMatch(runner, /\bapply\b/, "只读入口不得调用 apply");
+  assert.doesNotMatch(runner, /runCmd|runShip|runPushForPath/, "只读入口不得走写/发布函数");
 });

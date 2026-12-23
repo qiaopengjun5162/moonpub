@@ -64,7 +64,7 @@ struct ArchiveResultPayload {
     skipped_dataless: usize,
     conflicts: usize,
     broken_links: Vec<String>,
-    next_command: &'static str,
+    next_command: String,
     requires_confirmation: bool,
     redacted: bool,
 }
@@ -79,6 +79,7 @@ struct ArchiveVerifyPayload {
     broken_links: Vec<String>,
     duplicates: Vec<String>,
     next_command: &'static str,
+    requires_confirmation: bool,
     redacted: bool,
 }
 
@@ -113,7 +114,8 @@ struct RetentionResultPayload {
     skipped_not_due: usize,
     skipped_missing: usize,
     skipped_not_regular: usize,
-    next_command: &'static str,
+    next_command: String,
+    requires_confirmation: bool,
     redacted: bool,
 }
 
@@ -129,6 +131,7 @@ struct LoopStatusPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     ledger_warning: Option<String>,
     next_command: &'static str,
+    requires_confirmation: bool,
     redacted: bool,
 }
 
@@ -153,7 +156,19 @@ struct LoopAdvicePayload {
     action: &'static str,
     candidates: Vec<AdviceCandidate>,
     next_command: &'static str,
+    requires_confirmation: bool,
     redacted: bool,
+}
+
+/// 缺 `--yes` 的越权拒绝：与成功输出同 schema 的外信封，但 `action=refused_needs_confirmation`、
+/// 计数全为 0、`requires_confirmation=true`，并附上带 `--yes` 的可执行下一步。
+fn refused_needs_confirmation<T: Serialize>(message: &'static str, payload: T) -> AppError {
+    let payload_json = serde_json::to_string(&payload)
+        .expect("knowledge refusal payload serialization should not fail");
+    AppError::RefusedNeedsConfirmation {
+        message,
+        payload_json,
+    }
 }
 
 /// JSON 模式序列化 payload，文本模式返回人读摘要。
@@ -222,8 +237,25 @@ fn run_archive_apply(
     json_output: bool,
 ) -> Result<String, AppError> {
     if !yes {
-        return Err(AppError::MissingValue(
-            "--yes (archive apply writes only after explicit confirmation)",
+        let next_command = format!(
+            "moonpub archive apply --plan {} --yes --json",
+            plan.display()
+        );
+        return Err(refused_needs_confirmation(
+            "archive apply requires --yes (writes only after explicit confirmation)",
+            ArchiveResultPayload {
+                schema: "archive-result/v1",
+                version: SCHEMA_VERSION,
+                action: "refused_needs_confirmation",
+                confirmed: 0,
+                skipped_already_archived: 0,
+                skipped_dataless: 0,
+                conflicts: 0,
+                broken_links: Vec::new(),
+                next_command,
+                requires_confirmation: true,
+                redacted: true,
+            },
         ));
     }
     let outcome = archive::archive_apply(articles_dir, plan)?;
@@ -236,7 +268,7 @@ fn run_archive_apply(
         skipped_dataless: outcome.skipped_dataless,
         conflicts: outcome.conflicts,
         broken_links: outcome.broken_links,
-        next_command: "moonpub archive verify --json",
+        next_command: "moonpub archive verify --json".to_owned(),
         requires_confirmation: false,
         redacted: true,
     };
@@ -266,6 +298,7 @@ fn run_archive_verify(
         broken_links: outcome.broken_links,
         duplicates: outcome.duplicates,
         next_command: "moonpub archive plan --json",
+        requires_confirmation: false,
         redacted: true,
     };
     let text = format!(
@@ -346,8 +379,26 @@ fn run_retention_apply(
     json_output: bool,
 ) -> Result<String, AppError> {
     if !yes {
-        return Err(AppError::MissingValue(
-            "--yes (retention apply deletes only after explicit confirmation)",
+        let next_command = format!(
+            "moonpub retention apply --report {} --yes --json",
+            report.display()
+        );
+        return Err(refused_needs_confirmation(
+            "retention apply requires --yes (deletes only after explicit confirmation)",
+            RetentionResultPayload {
+                schema: "retention-result/v1",
+                version: SCHEMA_VERSION,
+                action: "refused_needs_confirmation",
+                deleted: 0,
+                reclaimed_bytes: 0,
+                skipped_dataless: 0,
+                skipped_not_due: 0,
+                skipped_missing: 0,
+                skipped_not_regular: 0,
+                next_command,
+                requires_confirmation: true,
+                redacted: true,
+            },
         ));
     }
     let outcome = retention::retention_apply(articles_dir, report)?;
@@ -361,7 +412,8 @@ fn run_retention_apply(
         skipped_not_due: outcome.skipped_not_due,
         skipped_missing: outcome.skipped_missing,
         skipped_not_regular: outcome.skipped_not_regular,
-        next_command: "moonpub retention scan --json",
+        next_command: "moonpub retention scan --json".to_owned(),
+        requires_confirmation: false,
         redacted: true,
     };
     let text = format!(
@@ -404,6 +456,7 @@ fn run_loop_status(articles_dir: &Path, json_output: bool) -> Result<String, App
         truncated: outcome.truncated,
         ledger_warning: outcome.ledger_warning,
         next_command: "moonpub loop review --json",
+        requires_confirmation: false,
         redacted: true,
     };
     let mut text = format!(
@@ -489,6 +542,7 @@ fn run_loop_advice(articles_dir: &Path, json_output: bool) -> Result<String, App
         action: "reported",
         candidates: outcome.candidates,
         next_command: "moonpub loop status --json",
+        requires_confirmation: false,
         redacted: true,
     };
     let mut text = format!(
@@ -522,6 +576,77 @@ mod tests {
             .as_str()
             .expect("输出必须带 schema 字段")
             .to_owned()
+    }
+
+    /// ContractKey 外信封的六个必需键（design §2.2.2 D）；所有 knowledge `--json` 输出
+    /// （含越权拒绝）必须带齐。
+    const CONTRACT_KEYS: [&str; 6] = [
+        "schema",
+        "version",
+        "action",
+        "next_command",
+        "requires_confirmation",
+        "redacted",
+    ];
+
+    fn assert_envelope(value: &serde_json::Value, schema: &str) {
+        assert_eq!(value["schema"], schema, "{value}");
+        for key in CONTRACT_KEYS {
+            assert!(value.get(key).is_some(), "{schema} 缺契约键 {key}");
+        }
+        assert_eq!(value["redacted"], true, "{schema} 的 redacted 必须为 true");
+    }
+
+    fn refusal_payload(err: &AppError) -> serde_json::Value {
+        let AppError::RefusedNeedsConfirmation { payload_json, .. } = err else {
+            panic!("期望 RefusedNeedsConfirmation，得到 {err:?}");
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(payload_json).expect("拒绝外信封必须是合法 JSON");
+        let schema = value["schema"].as_str().unwrap_or_default().to_owned();
+        assert_envelope(&value, &schema);
+        value
+    }
+
+    #[test]
+    fn every_json_payload_carries_the_contract_envelope_keys() -> Result<(), AppError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let outputs = [
+            (
+                run_archive(root, &ArchiveCommand::Plan { scope: vec![] }, true)?,
+                "archive-plan/v1",
+            ),
+            (
+                run_archive(root, &ArchiveCommand::Verify { scope: vec![] }, true)?,
+                "archive-verify/v1",
+            ),
+            (
+                run_retention(root, &RetentionCommand::Scan { root: None }, true)?,
+                "retention-report/v1",
+            ),
+            (run_loop(root, &LoopCommand::Status, true)?, "loop/v1"),
+            (
+                run_loop(
+                    root,
+                    &LoopCommand::Review {
+                        window: RetentionWindow::Days30,
+                        write: false,
+                    },
+                    true,
+                )?,
+                "loop-review/v1",
+            ),
+            (
+                run_loop(root, &LoopCommand::Advice, true)?,
+                "loop-advice/v1",
+            ),
+        ];
+        for (output, schema) in outputs {
+            let value: serde_json::Value = serde_json::from_str(&output).expect("合法 JSON");
+            assert_envelope(&value, schema);
+        }
+        Ok(())
     }
 
     #[test]
@@ -619,17 +744,37 @@ mod tests {
             true,
         )
         .expect_err("缺 --yes 必须拒绝");
-        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+        let value = refusal_payload(&err);
+        assert_eq!(value["schema"], "archive-result/v1");
+        assert_eq!(value["action"], "refused_needs_confirmation");
+        assert_eq!(value["requires_confirmation"], true);
+        assert_eq!(value["confirmed"], 0);
+        assert!(
+            value["next_command"]
+                .as_str()
+                .is_some_and(|cmd| cmd.contains("archive apply --plan") && cmd.contains("--yes")),
+            "{value}"
+        );
         let err = run_retention(
             dir.path(),
             &RetentionCommand::Apply {
-                report: plan.clone(),
+                report: plan,
                 yes: false,
             },
             true,
         )
         .expect_err("缺 --yes 必须拒绝");
-        assert!(matches!(err, AppError::MissingValue(_)), "{err:?}");
+        let value = refusal_payload(&err);
+        assert_eq!(value["schema"], "retention-result/v1");
+        assert_eq!(value["action"], "refused_needs_confirmation");
+        assert_eq!(value["requires_confirmation"], true);
+        assert_eq!(value["deleted"], 0);
+        assert!(
+            value["next_command"].as_str().is_some_and(|cmd| cmd
+                .contains("retention apply --report")
+                && cmd.contains("--yes")),
+            "{value}"
+        );
         let entries: Vec<PathBuf> = std::fs::read_dir(dir.path())
             .expect("read_dir")
             .flatten()

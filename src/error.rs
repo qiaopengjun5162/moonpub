@@ -18,6 +18,20 @@ pub enum AppError {
     #[error("missing value for {0}")]
     MissingValueString(String),
 
+    /// 破坏性动作缺少显式 `--yes` 的越权拒绝（`archive apply` / `retention apply`）。
+    ///
+    /// 与普通 [`AppError::MissingValue`] 的差别只在 `--json` 输出：拒绝要交给编排器
+    /// `action=refused_needs_confirmation` 的拒绝外信封（`payload_json`，与成功同 schema），
+    /// 不能往 `error/v1` 顶层塞字段——那份信封的键集合被 `tests/json_error_contract.rs`
+    /// 冻结。退出码仍走 `protocol::error_exit_code`（归类 `missing_value` → 2），不新增
+    /// 独立退出码。
+    #[error("refused: {message}; nothing was written")]
+    RefusedNeedsConfirmation {
+        message: &'static str,
+        /// `--json` 模式写给 stdout 的拒绝外信封（由 `knowledge` 构造）。
+        payload_json: String,
+    },
+
     #[error(
         "unknown option: {0}\n\nRun `moonpub help <command>` to see the options that command accepts."
     )]
@@ -370,6 +384,17 @@ pub enum AppError {
         hint = youtube_hint(*status, message.as_str())
     )]
     YoutubeApi { status: u16, message: String },
+}
+
+impl AppError {
+    /// `--json` 模式下主动拒绝（需要显式确认）的自有外信封；其它错误返回 `None`，
+    /// 继续走 `protocol::error_json` 的 `error/v1`。
+    pub fn refusal_json(&self) -> Option<&str> {
+        match self {
+            Self::RefusedNeedsConfirmation { payload_json, .. } => Some(payload_json),
+            _ => None,
+        }
+    }
 }
 
 /// `push` 之前的整条链（`init` / `new` / `render` / `preview`）都不碰微信后台，

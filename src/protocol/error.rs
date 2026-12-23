@@ -829,6 +829,9 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         AppError::MissingValue(_) | AppError::MissingValueString(_) => {
             (ErrorCode::MissingValue, help_step())
         }
+        // 越权拒绝与缺参同码同退出码（2）：`--json` 下的拒绝外信封由 main 直接输出，
+        // 不走 error_json；这里只保证 `error_exit_code` 仍归到 2。
+        AppError::RefusedNeedsConfirmation { .. } => (ErrorCode::MissingValue, help_step()),
         AppError::UnknownOption(_) => (ErrorCode::UnknownOption, help_step()),
         AppError::UnknownCommand(_) => (ErrorCode::UnknownCommand, "moonpub help".to_owned()),
         AppError::Io { .. } => (ErrorCode::IoError, "moonpub doctor".to_owned()),
@@ -1238,6 +1241,12 @@ mod tests {
             AppError::MissingCommand.into(),
             AppError::MissingValue("cover <article.md>").into(),
             AppError::MissingValueString("cover".into()).into(),
+            AppError::RefusedNeedsConfirmation {
+                message: "retention apply requires --yes",
+                payload_json: r#"{"schema":"retention-result/v1","action":"refused_needs_confirmation"}"#
+                    .into(),
+            }
+            .into(),
             AppError::UnknownOption("--nope".into()).into(),
             AppError::UnknownCommand("badcmd".into()).into(),
             AppError::Io {

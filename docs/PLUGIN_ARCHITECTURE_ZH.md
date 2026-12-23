@@ -147,6 +147,7 @@ Obsidian 插件不应该重新实现发布流程。它应该：
 - 对当前文件执行 `render` / `preview` / `cover` / `check`。
 - 只有用户明确确认时才执行 `push` / `ship`。
 - 展示命令是否会触达网络、微信 API 或打开 Chrome。
+- 知识闭环只暴露三个**只读**入口：`归档工作台`（`archive plan --json`）、`存档体检`（`retention scan --json`）、`闭环体检`（`loop status --json`）。插件只校验契约外信封（`schema` / `version` / `action` / `next_command` / `requires_confirmation` / `redacted`）并用模态展示摘要与可复制的下一步命令；不写 vault、不改台账、不调用 `apply`，带 `--yes` 的写操作必须由用户在终端显式确认。
 
 ## 多平台顺序
 

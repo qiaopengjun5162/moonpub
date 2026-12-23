@@ -9,6 +9,8 @@ import {
   coverCommandForActiveFile,
   findThemeSpotlight,
   firstRunSteps,
+  knowledgeEntrySpec,
+  knowledgeSummary,
   layoutThemeCoverCommand,
   layoutThemeFrontmatterSnippet,
   layoutThemeGroupLine,
@@ -23,6 +25,8 @@ import {
   previewRecipientEnv,
   replaceModal,
   type ActiveContextKind,
+  type KnowledgeEntryKind,
+  type KnowledgeSummary,
   type LayoutThemeGroup,
   type LayoutThemeSpotlight,
   type PackageAllPayload,
@@ -655,6 +659,70 @@ class MoonPubPackageAllModal extends Modal {
   }
 }
 
+class MoonPubKnowledgeModal extends Modal {
+  constructor(
+    app: App,
+    private summary: KnowledgeSummary,
+    private actions: {
+      copyNextCommand: () => void;
+    },
+  ) {
+    super(app);
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("moonpub-homepage");
+
+    contentEl.createEl("h2", { text: this.summary.title });
+
+    const summaryCard = contentEl.createDiv({ cls: "moonpub-card" });
+    summaryCard.createEl("div", { cls: "moonpub-card-title", text: "只读摘要" });
+    summaryCard.createEl("p", { cls: "moonpub-summary", text: this.summary.headline });
+    const linesList = summaryCard.createEl("ul", { cls: "moonpub-muted" });
+    for (const line of this.summary.lines) {
+      linesList.createEl("li", { text: line });
+    }
+    summaryCard.createEl("p", {
+      cls: "moonpub-muted",
+      text: `契约：${this.summary.schema} · action=${this.summary.action} · requires_confirmation=${
+        this.summary.requiresConfirmation ? "true" : "false"
+      }`,
+    });
+
+    const nextCard = contentEl.createDiv({ cls: "moonpub-card" });
+    nextCard.createEl("div", { cls: "moonpub-card-title", text: "下一步命令" });
+    nextCard.createEl("p", { cls: "moonpub-muted", text: this.summary.nextCommand });
+    if (this.summary.requiresConfirmation) {
+      nextCard.createEl("p", {
+        cls: "moonpub-muted",
+        text: "命令里带 --yes 的写操作必须由你在终端显式确认；插件不会替你执行 apply。",
+      });
+    }
+
+    const actionCard = contentEl.createDiv({ cls: "moonpub-card" });
+    actionCard.createEl("div", { cls: "moonpub-card-title", text: "继续操作" });
+    const actionsRow = actionCard.createDiv({ cls: "moonpub-action-row" });
+    this.createActionButton(actionsRow, "复制下一步命令", this.actions.copyNextCommand);
+
+    contentEl.createEl("p", { cls: "moonpub-muted", text: this.summary.readOnlyNote });
+    contentEl.createEl("p", {
+      cls: "moonpub-muted",
+      text: "本面板只读：不写 vault、不改台账、不调用 apply。",
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+
+  private createActionButton(container: HTMLElement, label: string, action: () => void) {
+    const button = container.createEl("button", { text: label });
+    button.addEventListener("click", action);
+  }
+}
+
 class MoonPubLayoutAuditModal extends Modal {
   constructor(
     app: App,
@@ -1133,6 +1201,24 @@ export default class MoonPubPlugin extends Plugin {
       id: "moonpub-package-all",
       name: "生成五平台离线包（小红书/抖音/快手/视频号/B站）",
       callback: () => void this.runPackageAll(),
+    });
+
+    this.addCommand({
+      id: knowledgeEntrySpec("archive").commandId,
+      name: knowledgeEntrySpec("archive").title,
+      callback: () => void this.runKnowledgeEntry("archive"),
+    });
+
+    this.addCommand({
+      id: knowledgeEntrySpec("retention").commandId,
+      name: knowledgeEntrySpec("retention").title,
+      callback: () => void this.runKnowledgeEntry("retention"),
+    });
+
+    this.addCommand({
+      id: knowledgeEntrySpec("loop").commandId,
+      name: knowledgeEntrySpec("loop").title,
+      callback: () => void this.runKnowledgeEntry("loop"),
     });
 
     this.addCommand({
@@ -1938,6 +2024,50 @@ export default class MoonPubPlugin extends Plugin {
     const filePath = this.getActiveFilePath();
     if (!filePath) return;
     await this.runCheckForPath(filePath);
+  }
+
+  /** 知识闭环三个只读入口：只跑 plan / scan / status，绝不传 --yes、不调用 apply。 */
+  private async runKnowledgeEntry(kind: KnowledgeEntryKind) {
+    if (!this.checkMoonpubInstalled()) {
+      this.openMoonpubMissingModal();
+      return;
+    }
+    const spec = knowledgeEntrySpec(kind);
+    const args = this.buildJsonArgs(spec.args);
+    const notice = new Notice(`🔭 正在运行${spec.title}（只读）...`, 0);
+
+    execFile(this.moonpubPath, args, this.moonpubCommandOptions(120_000), (err, stdout, stderr) => {
+      notice.hide();
+      if (err) {
+        const msg = (stderr || err.message || "未知错误").trim();
+        new Notice(`❌ ${msg.slice(0, 160)}`, 0);
+        console.error(`moonpub ${spec.args.join(" ")} error:`, msg);
+        return;
+      }
+
+      try {
+        const payload: unknown = JSON.parse(stdout);
+        const summary = knowledgeSummary(kind, payload);
+        if (!summary) {
+          new Notice(
+            `⚠ ${spec.title}已完成，但返回结果不是预期 ${spec.schema} JSON（可能需要升级 CLI）`,
+            10_000,
+          );
+          console.warn(`moonpub ${spec.args.join(" ")} unexpected payload:`, payload);
+          return;
+        }
+        new Notice(`🔭 ${spec.title}：${summary.headline}`, 10_000);
+        new MoonPubKnowledgeModal(this.app, summary, {
+          copyNextCommand: () =>
+            void this.copyTextToClipboard(summary.nextCommand, "下一步命令"),
+        }).open();
+        console.log(`moonpub ${spec.args.join(" ")}:`, payload);
+      } catch (parseError) {
+        console.error(`moonpub ${spec.args.join(" ")} parse error:`, parseError);
+        new Notice(`⚠ ${spec.title}已完成，但返回结果不是预期 JSON；请看控制台日志`, 10_000);
+        if (stdout.trim()) console.log(`moonpub ${spec.args.join(" ")} raw:`, stdout);
+      }
+    });
   }
 
   private async runStatus() {

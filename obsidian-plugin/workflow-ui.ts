@@ -315,6 +315,249 @@ export function packageAllFailureMessage(stdout: string, stderr: string): string
   return fallback;
 }
 
+/** 命令面板三个只读知识闭环入口的标识。 */
+export type KnowledgeEntryKind = "archive" | "retention" | "loop";
+
+export interface KnowledgeEntrySpec {
+  kind: KnowledgeEntryKind;
+  commandId: string;
+  title: string;
+  args: string[];
+  schema: string;
+  version: string;
+  readOnlyNote: string;
+}
+
+const KNOWLEDGE_ENTRY_SPECS: Record<KnowledgeEntryKind, KnowledgeEntrySpec> = {
+  archive: {
+    kind: "archive",
+    commandId: "moonpub-knowledge-archive",
+    title: "归档工作台",
+    args: ["archive", "plan"],
+    schema: "archive-plan/v1",
+    version: "1",
+    readOnlyNote:
+      "只读预演：只扫描并落封签计划，不写 vault；需要确认后请在终端执行下一步命令里的 apply。",
+  },
+  retention: {
+    kind: "retention",
+    commandId: "moonpub-knowledge-retention",
+    title: "存档体检",
+    args: ["retention", "scan"],
+    schema: "retention-report/v1",
+    version: "1",
+    readOnlyNote: "只读扫描：不删除任何文件；apply 必须由你在终端带 --yes 显式确认。",
+  },
+  loop: {
+    kind: "loop",
+    commandId: "moonpub-knowledge-loop",
+    title: "闭环体检",
+    args: ["loop", "status"],
+    schema: "loop/v1",
+    version: "1",
+    readOnlyNote: "只读体检：实时计算六环节与断点，不改台账、不写 vault。",
+  },
+};
+
+/** 三个只读入口的固定 spec（顺序固定，便于命令注册与测试断言）。 */
+export function knowledgeEntrySpecs(): KnowledgeEntrySpec[] {
+  return [
+    KNOWLEDGE_ENTRY_SPECS.archive,
+    KNOWLEDGE_ENTRY_SPECS.retention,
+    KNOWLEDGE_ENTRY_SPECS.loop,
+  ];
+}
+
+export function knowledgeEntrySpec(kind: KnowledgeEntryKind): KnowledgeEntrySpec {
+  return KNOWLEDGE_ENTRY_SPECS[kind];
+}
+
+/** 供模态展示的知识闭环摘要（只读，不携带任何写操作）。 */
+export interface KnowledgeSummary {
+  kind: KnowledgeEntryKind;
+  title: string;
+  schema: string;
+  action: string;
+  headline: string;
+  lines: string[];
+  nextCommand: string;
+  requiresConfirmation: boolean;
+  readOnlyNote: string;
+}
+
+const LOOP_STAGE_LABELS: Record<string, string> = {
+  input: "输入",
+  output: "输出",
+  archive: "存档",
+  review: "总结经验",
+  optimize: "优化完善",
+  refactor: "重构",
+};
+
+const MAX_SHOWN_BREAKS = 5;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringValue(record: Record<string, unknown>, key: string, fallback = ""): string {
+  const value = record[key];
+  return typeof value === "string" ? value : fallback;
+}
+
+function numberValue(record: Record<string, unknown>, key: string, fallback = 0): number {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function boolValue(record: Record<string, unknown>, key: string, fallback = false): boolean {
+  const value = record[key];
+  return typeof value === "boolean" ? value : fallback;
+}
+
+/** 字节数转人类可读（二进制单位，保留一位小数）。 */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toFixed(1)} ${units[index]}`;
+}
+
+/**
+ * 把 knowledge `--json` 载荷压成模态摘要。
+ * 先校验契约外信封（`schema` / `version` / `redacted` / `action` / `next_command` /
+ * `requires_confirmation`）；不匹配（例如旧版 CLI）返回 `null`，由调用方提示升级，
+ * 不把错误形状硬塞进界面。
+ */
+export function knowledgeSummary(
+  kind: KnowledgeEntryKind,
+  payload: unknown,
+): KnowledgeSummary | null {
+  if (!isRecord(payload)) return null;
+  const spec = knowledgeEntrySpec(kind);
+  if (stringValue(payload, "schema") !== spec.schema) return null;
+  if (stringValue(payload, "version") !== spec.version) return null;
+  if (payload.redacted !== true) return null;
+  if (typeof payload.action !== "string" || typeof payload.next_command !== "string") return null;
+  if (typeof payload.requires_confirmation !== "boolean") return null;
+
+  const base = {
+    kind,
+    title: spec.title,
+    schema: spec.schema,
+    action: stringValue(payload, "action"),
+    nextCommand: stringValue(payload, "next_command"),
+    requiresConfirmation: payload.requires_confirmation,
+    readOnlyNote: spec.readOnlyNote,
+  };
+
+  switch (kind) {
+    case "archive":
+      return archiveSummary(payload, base);
+    case "retention":
+      return retentionSummary(payload, base);
+    case "loop":
+      return loopSummary(payload, base);
+  }
+}
+
+type SummaryBase = Pick<
+  KnowledgeSummary,
+  "kind" | "title" | "schema" | "action" | "nextCommand" | "requiresConfirmation" | "readOnlyNote"
+>;
+
+function archiveSummary(
+  payload: Record<string, unknown>,
+  base: SummaryBase,
+): KnowledgeSummary | null {
+  if (!Array.isArray(payload.entries)) return null;
+  const entries = payload.entries.filter(isRecord);
+  const actionable = entries.filter((entry) => entry.action === "archive").length;
+  const manual = entries.length - actionable;
+  const brokenLinks = Array.isArray(payload.broken_links) ? payload.broken_links.length : 0;
+  const skippedDataless = numberValue(payload, "skipped_dataless");
+  const planPath = stringValue(payload, "plan_path");
+  const seal = stringValue(payload, "seal");
+  const lines = [
+    `可归档条目：${actionable} / ${entries.length}`,
+    `待人工（缺字段/断链）：${manual}`,
+    `断链：${brokenLinks}`,
+    `跳过 dataless：${skippedDataless}`,
+    `计划文件：${planPath}`,
+  ];
+  if (seal) lines.push(`封签：${seal.slice(0, 16)}…`);
+  const headline =
+    entries.length === 0
+      ? "没有待归档条目"
+      : `共 ${entries.length} 条（可归档 ${actionable}，待人工 ${manual}）`;
+  return { ...base, headline, lines };
+}
+
+function retentionSummary(
+  payload: Record<string, unknown>,
+  base: SummaryBase,
+): KnowledgeSummary | null {
+  const totals = isRecord(payload.totals) ? payload.totals : null;
+  if (!totals) return null;
+  const git = numberValue(totals, "git");
+  const obsidian = numberValue(totals, "obsidian");
+  const discard = numberValue(totals, "discard");
+  const manual = numberValue(totals, "manual");
+  const totalItems = numberValue(payload, "total_items");
+  const reclaimable = numberValue(payload, "reclaimable_bytes");
+  const skippedDataless = numberValue(payload, "skipped_dataless");
+  const root = stringValue(payload, "root");
+  const reportPath = stringValue(payload, "report_path");
+  const hints = Array.isArray(payload.credential_hints) ? payload.credential_hints.length : 0;
+  const lines = [
+    `扫描根：${root}`,
+    `四档：git ${git} · obsidian ${obsidian} · discard ${discard} · manual ${manual}`,
+    `丢弃档可回收：${formatBytes(reclaimable)}`,
+    `跳过 dataless：${skippedDataless}`,
+  ];
+  if (hints > 0) lines.push(`凭据文件提示（永不自动删除）：${hints} 个`);
+  lines.push(`报告：${reportPath}`);
+  const headline = `共 ${totalItems} 条，丢弃 ${discard} 条（可回收 ${formatBytes(reclaimable)}）`;
+  return { ...base, headline, lines };
+}
+
+function loopSummary(payload: Record<string, unknown>, base: SummaryBase): KnowledgeSummary | null {
+  if (!Array.isArray(payload.stages)) return null;
+  const stages = payload.stages.filter(isRecord);
+  const breaks = Array.isArray(payload.breaks) ? payload.breaks.filter(isRecord) : [];
+  const totalBreaks = numberValue(payload, "total_breaks", breaks.length);
+  const truncated = boolValue(payload, "truncated");
+  const ledgerWarning = stringValue(payload, "ledger_warning");
+  const lines: string[] = [];
+  for (const stage of stages) {
+    const id = stringValue(stage, "stage");
+    const label = LOOP_STAGE_LABELS[id] ?? id;
+    const state = boolValue(stage, "broken") ? "断链" : "连通";
+    const artifact = stringValue(stage, "artifact");
+    const destination = stringValue(stage, "destination");
+    lines.push(`${label}：${state}（${artifact || "无产物"} → ${destination || "未知去向"}）`);
+  }
+  for (const item of breaks.slice(0, MAX_SHOWN_BREAKS)) {
+    const kind = stringValue(item, "kind");
+    const slug = stringValue(item, "slug");
+    const platform = stringValue(item, "platform");
+    lines.push(`断点：${kind} · ${slug}${platform ? ` @ ${platform}` : ""}`);
+  }
+  if (breaks.length > MAX_SHOWN_BREAKS) {
+    lines.push(`… 另有 ${breaks.length - MAX_SHOWN_BREAKS} 条断点未展开（完整清单见 CLI --json 输出）`);
+  }
+  if (truncated) lines.push("断点清单已按上限截断");
+  if (ledgerWarning) lines.push(`台账警告：${ledgerWarning}`);
+  const headline = totalBreaks === 0 ? "六个环节全部连通" : `发现 ${totalBreaks} 个断点`;
+  return { ...base, headline, lines };
+}
+
 export function shellQuotePath(path: string): string {
   if (/^[A-Za-z0-9_./:=@+-]+$/.test(path)) return path;
   return `'${path.replace(/'/g, "'\\''")}'`;

@@ -31,6 +31,9 @@
 - `预览文章`
 - `为当前文章生成封面`
 - `生成五平台离线包（小红书/抖音/快手/视频号/B站）`
+- `归档工作台`（只读）
+- `存档体检`（只读）
+- `闭环体检`（只读）
 - `AI 润色后发布到公众号`
 
 这些命令实际调用的是本地 `moonpub`：
@@ -45,6 +48,9 @@
 - `预览文章` -> `moonpub preview <当前文件>`
 - `为当前文章生成封面` -> `moonpub cover --style geek-black --screenshot <当前文件>`（生成 `<文件名>.cover.html` 与 `.cover.png`；固定 geek-black 是为了避开会回退到 editorial 的黄名单）
 - `生成五平台离线包（小红书/抖音/快手/视频号/B站）` -> `moonpub --json package-all <当前文件> --out <文章同级>/<文件名>.packages`（只出离线包和 `manifest.json`，不登录、不上传、不发布；结果工作台展示各平台通过/未通过/失败原因，并给出可复制的下一步 `publish-all ... --material <out>` 预演命令）
+- `归档工作台` -> `moonpub --articles <path> --json archive plan`（只读预演：展示可归档条目、待人工、断链、跳过 dataless、计划文件与封签；不写 vault，不调用 apply）
+- `存档体检` -> `moonpub --articles <path> --json retention scan`（只读扫描：展示本地产物四档分级、可回收字节、跳过 dataless、凭据提示与封签报告；不删除任何文件）
+- `闭环体检` -> `moonpub --articles <path> --json loop status`（只读体检：展示六个环节的连通/断链与断点清单；不改台账、不写 vault）
 - `发布到微信公众号` -> `moonpub ship <当前文件>`（推草稿 + 自动配置后台 + 发送手机预览）
 - `AI 润色后发布到公众号` -> `moonpub ship --ai <当前文件>`
 
@@ -173,6 +179,14 @@ moonpub --articles <path> ship <当前文件>
 `生成五平台离线包（小红书/抖音/快手/视频号/B站）` 对当前 Markdown 调用 `moonpub --json package-all <当前文件> --out <文章同级>/<文件名>.packages`，在文章旁边生成 `xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili` 五个离线包和 `manifest.json`。它只读本地素材（`cards --png` 卡片目录与可选 `publish-copy.md`），不登录、不上传、不发布。
 
 结果工作台展示整体结论、各平台通过 / 未通过 / 失败 / 跳过与原因，以及 `package-all` 给出的下一步 `moonpub publish-all <article> --platforms <ids> --material <out>` 预演命令（可一键复制；不加 `--execute` 只预演，不会触达网络或 Chrome）。
+
+### 知识闭环只读入口
+
+命令面板里的 `归档工作台` / `存档体检` / `闭环体检` 对应 `moonpub archive plan --json` / `moonpub retention scan --json` / `moonpub loop status --json`。三者都是只读入口：
+
+- 结果工作台先校验 CLI 的契约外信封（`schema` / `version` / `action` / `next_command` / `requires_confirmation` / `redacted`），不匹配时提示升级 CLI 而不是硬渲染
+- 只展示摘要与可复制的下一步命令，**不写 vault、不改台账、不调用 apply**
+- 下一步命令里带 `--yes` 的写操作（如 `archive apply` / `retention apply`）必须由你在终端显式确认，插件不会代为执行
 
 ### 飞书和照片结果工作台
 
