@@ -327,6 +327,7 @@ moonpub publish-all article.md --execute     # 按计划真跑；已发布的平
 
 - `publish-all --execute` 里抖音和快手默认 只填表停在发布前；分别加 `--douyin-confirm-publish` / `--kuaishou-confirm-publish` 才会在同一条命令里点发布（快手图文链路已于 2026-12-16 真机校准；视频链路选择器仍来自第三方开源实现，首次先 `kuaishou-publish --probe`）。
 - 已发布（`Execution::Published`）的平台再跑对应命令会被拦下，提示里带台账路径；确需重发设 `MOONPUB_PUBLISH_IGNORE_LEDGER=1`。
+- 跨平台发布要同步：同一条内容的各目标平台一起推进到同一终态，不能只发一部分平台就收工；收工前用 `moonpub publish-status article.md` 对账，未发布的平台补齐（视频号扫码登录、YouTube 上传、公众号后台发表等）或明确写出卡点与下一步；已发布但未入统一台账的（公众号贴图、小红书图文等）用 `moonpub mark-published` 补记，避免状态矩阵失真。
 - 公众号发表后、B 站提交核实后，用 `moonpub mark-published article.md --platform wechat --url <链接>` 补记（其它平台只写台账，不搬目录）。
 - 台账文件在 `<articles>/.moonpub/publish-ledger.json`，`publish-status --json` 输出 `publish-status/v1`，`publish-all --json` 输出 `publish-all/v1`，`publish-all --explain --json` 输出 `publish-plan/v1`。
 
