@@ -1309,6 +1309,15 @@ instead of becoming the value and returning rc=0 with an empty result.
 Extra paths, unknown switches and repeated switches are errors — none of the
 tokens the caller supplied are silently discarded.
 
+`radar suggest` ends its title suggestions with a "history basis" section for
+experience feedback: it matches the article slug against the latest per-platform
+records in `.moonpub/feedback.jsonl` (target platform first, each with recorded
+time, origin, metrics, engagement rate and link) and against Markdown reviews
+under `30-INDEX/reviews/` that mention the slug (up to 3). When nothing links it
+prints `无历史依据`; when the feedback file cannot be read it reports the error
+instead of pretending there is no history. This section is reference only and
+never changes candidate titles or confidence.
+
 `radar import` treats `likes` / `collects` / `comments` as optional columns: leaving
 one blank is fine, but a filled value must be a non-negative integer. A malformed
 value fails with `invalid csv: line N: invalid unsigned integer in '<column>' column: '<value>'`
