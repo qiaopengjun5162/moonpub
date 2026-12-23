@@ -45,7 +45,7 @@ moonpub-mcp          # stdio 传输，供 MCP client 连接
 |------|------|------|
 | `MOONPUB_BIN` | moonpub 可执行文件路径 | `moonpub`（需已在 PATH） |
 | `MOONPUB_GUARD_BIN` | moonpub-guard 可执行文件路径（`guard` tool 用） | `moonpub-guard`（需已在 PATH） |
-| `MOONPUB_ARTICLES` | 默认 articles 根目录，作为 `--articles` 传入 | 未设置则依赖 moonpub 自动发现（从文章路径向上找 `moonpub.toml`） |
+| `MOONPUB_ARTICLES` | 默认 articles 根目录，作为 `--articles` 传入（`guard` tool 也会转发给 `moonpub-guard`，用于读 `<articles>/.moonpub/policy.toml`） | 未设置则依赖 moonpub 自动发现（从文章路径向上找 `moonpub.toml`）；`guard` 则用内置默认策略 |
 | `MOONPUB_TIMEOUT` | 单条命令超时秒数 | `300` |
 
 > `MOONPUB_ARTICLES` 在迁移前的 Python 版本里**从未被读取**（`_build_argv` 只用 tool
@@ -96,12 +96,12 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
 创作：`new` / `write`
 素材：`intake_feishu` / `intake_photos`
 通用：`run`（escape hatch，执行任意子命令）
-护栏：`guard`（`kind=command` / `kind=file` / `kind=flow` / `kind=redact`，调用独立 `moonpub-guard` 二进制；放行 `isError=false`，阻断 / 复核 / 输入错误 `isError=true`）
+护栏：`guard`（`kind=command` / `kind=file` / `kind=flow` / `kind=redact`，调用独立 `moonpub-guard` 二进制；可选参数 articles 指向 articles 根目录，moonpub-guard 会读取该目录 `.moonpub/policy.toml` 的 cmd_enabled 与 cmd_extra_deny 策略，坏策略 fail-closed 退出 3；放行 `isError=false`，阻断 / 复核 / 输入错误 `isError=true`）
 
 共 32 个。tool 名、参数名与默认值都是对外契约——MCP client 侧的 agent 靠它们拼调用，
 少一个或改一个名字，调用会直接失败。新工具里除了 `publish_all`（不带 `--execute` 只出预演）
 其余都是只读或离线预演；`loop_status` / `loop_review` 是知识闭环的只读入口，`loop_review`
-不暴露 `--write`（要落盘复盘文档由用户在终端确认后走 `run` 显式加 `--write`）；`publish_all` 的
+不暴露 `--write`（要落盘复盘文档由用户在终端确认后走 `run` 显式加 `--write`）；`guard` 的 articles 参数指向项目根目录时消费 `policy.toml` 的策略开关与附加拒绝项；`publish_all` 的
 `execute=true` 会真正操作外部平台，调用前必须先征得用户同意。
 
 ## 注意事项（踩坑点）
@@ -125,6 +125,12 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
   以及任何 moonpub tool 的非零退出、缺少二进制、超时都标 `isError=true`——调用方必须把
   `isError=true` 当作「不可执行」，不能当成正常结果继续。`guard` 的判定是确定性规则/模式
   匹配层（放行 < 复核 < 阻断，fail-closed），不构成形式化验证，真实操作仍需人工确认。
+- **`guard` 的策略消费**：`guard` 转发可选参数 articles（缺省回落 `MOONPUB_ARTICLES`）为
+  `moonpub-guard --articles <dir>`，后者在 `command` 判定时读取 `<dir>/.moonpub/policy.toml`：
+  `cmd_extra_deny` 附加拒绝子串始终阻断（即便 `cmd_enabled=false`），`cmd_enabled=false`
+  显式跳过内置命令护栏（默认开启）；策略文件不存在时回落内置默认策略，文件存在但解析失败/
+  含未知字段/取值非法时 fail-closed 退出 3 → `isError=true`（`file` / `flow` / `redact` 的
+  判定不受策略改写，但坏策略同样先退 3，绝不静默放行）。
 - 子进程的 stdin 是 `/dev/null`（Python 版本继承 MCP 的 stdin，会让 moonpub 读到
   JSON-RPC 流）。moonpub 的命令都是参数驱动的，不需要读 stdin。
 
@@ -139,16 +145,18 @@ moonpub mcp-config --client claude --json   # 结构化 mcp-config/v1
 cargo nextest run --all-features --bin moonpub-mcp
 ```
 
-> 期望：31 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
+> 期望：32 passed。覆盖 argv 构造（默认 bin、注入 `--articles`、空值省略）、
 > `intake_feishu` source 四种解析、`run` escape-hatch 拆分、32 个 tool 注册与
 > schema、跨平台/诊断工具（`health` / `cards` / `cover_safe_zone` / `layout_recipes` /
 > `package_all` / `publish_status` / `publish_all` / `feedback_brief`）与知识闭环只读工具
 > （`loop_status` / `loop_review`，含 `--write` 不转发）的 argv 与必填校验、
-> `guard` 四种 kind 的参数转发与错误输入拒绝、JSON-RPC 握手 / 通知不响应 /
+> `guard` 四种 kind 的参数转发与错误输入拒绝、`guard` 注入 articles 为 `--articles`、JSON-RPC 握手 / 通知不响应 /
 > 未知方法 / parse error，以及**真实子进程**的超时 kill、binary not found、stdout JSON
 > 解析与非零退出码及 `isError` 映射。
 > 不依赖真实 `moonpub` 二进制或网络；`tests/mcp_contract.rs` 另用真实 `moonpub-guard`
-> 进程验证阻断/复核的 `isError=true`。
+> 进程验证阻断/复核的 `isError=true` 与 articles 目录下策略文件的消费（附加拒绝项阻断、
+> 坏策略 fail-closed）；`tests/guard_policy_contract.rs` 用真实 `moonpub-guard` 验证
+> `--articles` 与 `MOONPUB_ARTICLES` 的策略加载。
 
 ## 迁移记录
 

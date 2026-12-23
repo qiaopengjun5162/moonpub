@@ -22,8 +22,10 @@ use moonpub::policy_state::{PolicyStatus, gate_active};
 use moonpub::receipt::{SealStatus, parse_receipt_json, verify_tagged};
 
 fn run_guard(args: &[&str]) -> Output {
+    // 显式清掉 MOONPUB_ARTICLES，避免本机环境下的策略文件改变默认策略判定。
     Command::new(env!("CARGO_BIN_EXE_moonpub-guard"))
         .args(args)
+        .env_remove("MOONPUB_ARTICLES")
         .output()
         .expect("spawn moonpub-guard")
 }
