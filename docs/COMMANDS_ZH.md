@@ -870,10 +870,15 @@ moonpub loop <status|review|advice> [子命令选项]
 
 archive 子命令：
 
-- `moonpub archive plan [--scope <路径|glob|类别>]...` —— 只读预演可追溯条目、
-  frontmatter 缺项、断链与目标目录；`--json` 输出 `archive-plan/v1`。
-- `moonpub archive apply --plan <文件> --yes` —— 应用已保存的计划；缺 `--yes`
-  或计划被封签校验拦截时拒绝且零写；`--json` 输出 `archive-result/v1`。
+- `moonpub archive plan [--scope <路径|glob|类别>]...` —— 只读扫描可追溯条目、
+  frontmatter 缺项、断链与目标目录；把封签计划（`seal` 是去掉 `seal` 后规范 JSON 的
+  sha256）写到 `<articles>/.moonpub/archive-plan-<unix>.json`，不碰 vault；
+  `--json` 输出 `archive-plan/v1`。
+- `moonpub archive apply --plan <文件> --yes` —— 重新验签已保存计划，写入带 marker
+  与 `lifecycle: 存档` / `archived_from` 的归档副本，并在
+  `<vault>/_archive_manifest.json` 记录幂等键；缺 `--yes`、计划被篡改或不可读、
+  manifest 损坏时拒绝且零写；已存在目标计入 `conflicts` 且绝不覆盖；
+  `--json` 输出 `archive-result/v1`。
 - `moonpub archive verify [--scope ...]` —— 只读检查必填字段缺失、断链与归档重复条目；
   `--json` 输出 `archive-verify/v1`。
 
@@ -897,16 +902,19 @@ loop 子命令：
 archive / retention / loop 行为说明：
 
 - **默认只读预演**：`archive apply` 与 `retention apply` 缺 `--yes` 就拒绝且不写盘；
+  `archive plan` 只在 `<articles>/.moonpub/` 写封签计划文件（不碰 vault）；
   `loop review --write` 是另一条唯一写路径。重复开关、多余位置参数、未知开关与非法
   `--window` 都在读写之前失败。
-- **只读本地事实源**：vault 根目录来自 `MOONPUB_KNOWLEDGE_VAULT`，
-  `MOONPUB_KNOWLEDGE_MAP` 可覆盖单条映射；不调平台 API、不开浏览器。
+- **只读本地事实源**：vault 根目录来自 `MOONPUB_KNOWLEDGE_VAULT`（缺省为 articles
+  根），`MOONPUB_KNOWLEDGE_MAP`（`key=dir;key=dir`，key 为类别英文 id）可覆盖单条映射，
+  未知 key 直接报错（fail-closed）；不调平台 API、不开浏览器。
   dataless 云占位文件会被跳过并计数，既不读也不删。
 - **保留必须挂理由**：每条保留都落在闭集理由（`referenced`、`evidence`、`published`、
   `only-copy`）里；不可读或无法判定的条目归入 `manual`，永不自动删除。
-- **M0 骨架**：当前只读子命令返回合法的空报告（`entries: []` / `totals` 全 0 /
-  `stages: []`），带 `--yes` 的 apply 路径返回 `action: "not_implemented"`——
-  真正的归档与清理引擎在 M1/M2 落地。
+- **M1 归档引擎 / M0 retention 与 loop**：`archive plan|apply|verify` 已完整落地
+  （frontmatter 契约、封签计划、marker/manifest 幂等写）；`retention scan` 与
+  `loop status|review|advice` 仍返回合法的空报告，`retention apply --yes` /
+  `loop review --write` 在 M2/M3 落地前如实报 `action: "not_implemented"`。
 
 ## 导入与研究
 
@@ -1209,8 +1217,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`
 - `moonpub feedback brief <article.md> ... --json` → `schema: "feedback-brief/v1"`、`path`、`slug`、`title`、`article`、`platform`、`ledger[]`、`history[]`、`benchmarks[]`、`recommended_platform`、`checklist[]`（`key`、`status`、`message`）、`suggestions[]`、可选 `ledger_warning`
-- `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`、`version: "1"`、`action: "planned"`、`entries[]`、`broken_links[]`、`skipped_dataless`、`next_command`、`requires_confirmation: true`、`redacted: true`
-- `moonpub archive apply --plan <文件> --yes --json` → `schema: "archive-result/v1"`、`version`、`action`、`confirmed`、`skipped_already_archived`、`skipped_dataless`、`conflicts`、`broken_links[]`、`next_command`、`requires_confirmation`、`redacted`
+- `moonpub archive plan ... --json` → `schema: "archive-plan/v1"`、`version: "1"`、`action: "planned"`、`entries[]`（`path`、`target`、`action`（`archive` / `source_missing`）、`missing_fields[]`、`idempotency_key`、`entry`）、`broken_links[]`、`skipped_dataless`、`plan_path`、`seal`、`next_command`、`requires_confirmation: true`、`redacted: true`
+- `moonpub archive apply --plan <文件> --yes --json` → `schema: "archive-result/v1"`、`version`、`action: "applied"`、`confirmed`、`skipped_already_archived`、`skipped_dataless`、`conflicts`、`broken_links[]`、`next_command`、`requires_confirmation`、`redacted`
 - `moonpub archive verify ... --json` → `schema: "archive-verify/v1"`、`version`、`action: "reported"`、`checked`、`missing_fields[]`、`broken_links[]`、`duplicates[]`、`next_command`、`redacted`
 - `moonpub retention scan ... --json` → `schema: "retention-report/v1"`、`version`、`action: "planned"`、`totals`（`git`、`obsidian`、`discard`、`manual`）、`reclaimable_bytes`、`skipped_dataless`、`items[]`（`path`、`kind`、`tier`、`reason`、`basis`、`size`、`referenced_by[]`）、`next_command`、`requires_confirmation: true`、`redacted: true`
 - `moonpub retention apply --report <文件> --yes --json` → `schema: "retention-result/v1"`、`version`、`action`、`deleted`、`reclaimed_bytes`、`skipped_dataless`、`next_command`、`redacted`

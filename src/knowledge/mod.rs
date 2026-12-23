@@ -1,15 +1,20 @@
 //! 产出之后的归档衔接、存档分级与全生命周期闭环（`moonpub archive|retention|loop`）。
 //!
-//! M0 骨架：三个命令族已注册、JSON 报告契约已定。只读子命令（`archive plan`
-//! / `archive verify` / `retention scan` / `loop status|review|advice`）当前返回
-//! 合法的空报告；`archive apply` / `retention apply` 缺 `--yes` 时拒绝且零写，
-//! 带 `--yes` 时如实报 `action=not_implemented`（真正的归档与清理在 M1/M2 落地）。
+//! M1 已落地 `archive plan|apply|verify`：plan 只读并落封签计划文件（
+//! `<articles>/.moonpub/archive-plan-*.json`），apply 需 `--yes` 并重新验签后
+//! 幂等写 vault 与 `_archive_manifest.json`，verify 只读校验缺字段/断链/重复。
+//! `retention` 与 `loop` 仍是 M0 骨架（M2/M3 落地）：只读子命令返回空报告，
+//! `retention apply` 缺 `--yes` 时拒绝且零写，带 `--yes` 如实报 `not_implemented`。
 //!
 //! 边界：本模块只读本地事实源，不触碰渲染、封面、推送、平台实现与命令层，
 //! 由 `tests/module_boundaries.rs` 的 `knowledge` 规则钉死。
 
+mod archive;
 mod cli;
+mod directory_map;
+mod frontmatter;
 mod model;
+mod plan_store;
 
 use std::path::Path;
 
@@ -32,10 +37,12 @@ struct ArchivePlanPayload {
     schema: &'static str,
     version: &'static str,
     action: &'static str,
-    entries: Vec<ArchiveEntry>,
+    entries: Vec<archive::PlanEntry>,
     broken_links: Vec<String>,
     skipped_dataless: usize,
-    next_command: &'static str,
+    plan_path: String,
+    seal: String,
+    next_command: String,
     requires_confirmation: bool,
     redacted: bool,
 }
@@ -143,73 +150,112 @@ fn render<T: Serialize>(json_output: bool, payload: &T, text: String) -> Result<
 
 /// 执行 `moonpub archive <plan|apply|verify>`。
 pub fn run_archive(
-    _articles_dir: &Path,
+    articles_dir: &Path,
     command: &ArchiveCommand,
     json_output: bool,
 ) -> Result<String, AppError> {
     match command {
-        ArchiveCommand::Plan { scope } => {
-            let payload = ArchivePlanPayload {
-                schema: "archive-plan/v1",
-                version: SCHEMA_VERSION,
-                action: "planned",
-                entries: Vec::new(),
-                broken_links: Vec::new(),
-                skipped_dataless: 0,
-                next_command: "moonpub archive verify --json",
-                requires_confirmation: true,
-                redacted: true,
-            };
-            let text = format!(
-                "archive plan (skeleton): {} scope filter(s)\n  entries: 0\n  broken links: 0\n  skipped dataless: 0\n  next: moonpub archive verify --json",
-                scope.len()
-            );
-            render(json_output, &payload, text)
-        }
+        ArchiveCommand::Plan { scope } => run_archive_plan(articles_dir, scope, json_output),
         ArchiveCommand::Apply { plan, yes } => {
-            if !*yes {
-                return Err(AppError::MissingValue(
-                    "--yes (archive apply writes only after explicit confirmation)",
-                ));
-            }
-            let payload = ArchiveResultPayload {
-                schema: "archive-result/v1",
-                version: SCHEMA_VERSION,
-                action: "not_implemented",
-                confirmed: 0,
-                skipped_already_archived: 0,
-                skipped_dataless: 0,
-                conflicts: 0,
-                broken_links: Vec::new(),
-                next_command: "moonpub archive plan --json",
-                requires_confirmation: false,
-                redacted: true,
-            };
-            let text = format!(
-                "archive apply (skeleton): nothing written for plan {}\n  the archive engine lands in M1; rerun `moonpub archive plan` once it does",
-                plan.display()
-            );
-            render(json_output, &payload, text)
+            run_archive_apply(articles_dir, plan, *yes, json_output)
         }
-        ArchiveCommand::Verify { scope } => {
-            let payload = ArchiveVerifyPayload {
-                schema: "archive-verify/v1",
-                version: SCHEMA_VERSION,
-                action: "reported",
-                checked: 0,
-                missing_fields: Vec::new(),
-                broken_links: Vec::new(),
-                duplicates: Vec::new(),
-                next_command: "moonpub archive plan --json",
-                redacted: true,
-            };
-            let text = format!(
-                "archive verify (skeleton): {} scope filter(s)\n  checked: 0\n  missing fields: 0\n  broken links: 0\n  duplicates: 0",
-                scope.len()
-            );
-            render(json_output, &payload, text)
-        }
+        ArchiveCommand::Verify { scope } => run_archive_verify(articles_dir, scope, json_output),
     }
+}
+
+fn run_archive_plan(
+    articles_dir: &Path,
+    scope: &[String],
+    json_output: bool,
+) -> Result<String, AppError> {
+    let planned = archive::archive_plan(articles_dir, scope)?;
+    let plan_path = planned.plan_path.display().to_string();
+    let next_command = format!("moonpub archive apply --plan {plan_path} --yes --json");
+    let payload = ArchivePlanPayload {
+        schema: "archive-plan/v1",
+        version: SCHEMA_VERSION,
+        action: "planned",
+        entries: planned.entries,
+        broken_links: planned.broken_links,
+        skipped_dataless: planned.skipped_dataless,
+        plan_path,
+        seal: planned.seal,
+        next_command: next_command.clone(),
+        requires_confirmation: true,
+        redacted: true,
+    };
+    let text = format!(
+        "archive plan: {} entries, {} broken link(s), {} skipped dataless\n  plan: {}\n  seal: {}\n  next: {next_command}",
+        payload.entries.len(),
+        payload.broken_links.len(),
+        payload.skipped_dataless,
+        payload.plan_path,
+        payload.seal
+    );
+    render(json_output, &payload, text)
+}
+
+fn run_archive_apply(
+    articles_dir: &Path,
+    plan: &Path,
+    yes: bool,
+    json_output: bool,
+) -> Result<String, AppError> {
+    if !yes {
+        return Err(AppError::MissingValue(
+            "--yes (archive apply writes only after explicit confirmation)",
+        ));
+    }
+    let outcome = archive::archive_apply(articles_dir, plan)?;
+    let payload = ArchiveResultPayload {
+        schema: "archive-result/v1",
+        version: SCHEMA_VERSION,
+        action: "applied",
+        confirmed: outcome.confirmed,
+        skipped_already_archived: outcome.skipped_already_archived,
+        skipped_dataless: outcome.skipped_dataless,
+        conflicts: outcome.conflicts,
+        broken_links: outcome.broken_links,
+        next_command: "moonpub archive verify --json",
+        requires_confirmation: false,
+        redacted: true,
+    };
+    let text = format!(
+        "archive apply: {} confirmed, {} already archived, {} skipped dataless, {} conflict(s)\n  plan: {}\n  next: moonpub archive verify --json",
+        payload.confirmed,
+        payload.skipped_already_archived,
+        payload.skipped_dataless,
+        payload.conflicts,
+        plan.display()
+    );
+    render(json_output, &payload, text)
+}
+
+fn run_archive_verify(
+    articles_dir: &Path,
+    scope: &[String],
+    json_output: bool,
+) -> Result<String, AppError> {
+    let outcome = archive::archive_verify(articles_dir, scope)?;
+    let payload = ArchiveVerifyPayload {
+        schema: "archive-verify/v1",
+        version: SCHEMA_VERSION,
+        action: "reported",
+        checked: outcome.checked,
+        missing_fields: outcome.missing_fields,
+        broken_links: outcome.broken_links,
+        duplicates: outcome.duplicates,
+        next_command: "moonpub archive plan --json",
+        redacted: true,
+    };
+    let text = format!(
+        "archive verify: {} checked\n  missing fields: {}\n  broken links: {}\n  duplicates: {}",
+        payload.checked,
+        payload.missing_fields.len(),
+        payload.broken_links.len(),
+        payload.duplicates.len()
+    );
+    render(json_output, &payload, text)
 }
 
 /// 执行 `moonpub retention <scan|apply>`。
@@ -337,7 +383,8 @@ mod tests {
 
     #[test]
     fn read_only_subcommands_emit_their_schema_with_empty_data() -> Result<(), AppError> {
-        let root = Path::new("/tmp/articles");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
         assert_eq!(
             schema_of(&run_archive(
                 root,
@@ -386,8 +433,9 @@ mod tests {
 
     #[test]
     fn archive_plan_json_reports_empty_plan_with_confirmation_flag() -> Result<(), AppError> {
+        let dir = tempfile::tempdir().expect("tempdir");
         let output = run_archive(
-            Path::new("/tmp/articles"),
+            dir.path(),
             &ArchiveCommand::Plan {
                 scope: vec!["writing/operations".to_owned()],
             },
@@ -401,6 +449,17 @@ mod tests {
         assert_eq!(value["skipped_dataless"], 0);
         assert_eq!(value["requires_confirmation"], true);
         assert_eq!(value["redacted"], true);
+        let plan_path = value["plan_path"].as_str().expect("plan_path 字符串");
+        assert!(
+            Path::new(plan_path).is_file(),
+            "计划文件必须落盘：{plan_path}"
+        );
+        assert_eq!(value["seal"].as_str().map(str::len), Some(64));
+        assert!(
+            value["next_command"]
+                .as_str()
+                .is_some_and(|cmd| cmd.contains("archive apply --plan"))
+        );
         Ok(())
     }
 
@@ -437,33 +496,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_with_yes_is_honest_about_being_a_skeleton() -> Result<(), AppError> {
-        let output = run_archive(
-            Path::new("/tmp/articles"),
+    fn apply_with_a_bad_plan_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan = dir.path().join("plan.json");
+        let err = run_archive(
+            dir.path(),
             &ArchiveCommand::Apply {
-                plan: PathBuf::from("plan.json"),
+                plan: plan.clone(),
                 yes: true,
             },
             true,
-        )?;
-        let value: serde_json::Value = serde_json::from_str(&output).expect("合法 JSON");
-        assert_eq!(value["schema"], "archive-result/v1");
-        assert_eq!(value["action"], "not_implemented");
-        assert_eq!(value["confirmed"], 0);
-        Ok(())
+        )
+        .expect_err("坏计划必须拒绝");
+        assert!(matches!(err, AppError::Io { .. }), "{err:?}");
+        std::fs::write(&plan, "{not json").expect("write bad plan");
+        let err = run_archive(dir.path(), &ArchiveCommand::Apply { plan, yes: true }, true)
+            .expect_err("坏 JSON 计划必须拒绝");
+        assert!(matches!(err, AppError::BuildFailed { .. }), "{err:?}");
+        assert!(
+            !dir.path().join(".moonpub").exists(),
+            "拒绝路径不得创建 vault/计划产物"
+        );
     }
 
     #[test]
     fn text_mode_is_human_readable_and_never_json() -> Result<(), AppError> {
-        let text = run_archive(
-            Path::new("/tmp/articles"),
-            &ArchiveCommand::Plan { scope: vec![] },
-            false,
-        )?;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text = run_archive(dir.path(), &ArchiveCommand::Plan { scope: vec![] }, false)?;
         assert!(text.starts_with("archive plan"));
         assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
         let review = run_loop(
-            Path::new("/tmp/articles"),
+            dir.path(),
             &LoopCommand::Review {
                 window: RetentionWindow::Days7,
                 write: false,
