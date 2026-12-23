@@ -2,7 +2,9 @@
 //!
 //! 默认不写任何文件；只有显式 `--apply` 才把缺失的 ignore 规则幂等追加到
 //! 仓库根 `.gitignore` 与 `writing/articles/.gitignore` 的 marker 块。
-//! 不执行 `git add` / `git commit` / `git push`，不触碰 vault；不新增 `moonpub`
+//! `--vault` 提供 vault 后可按 `--check` 追加插件版本/署名、体检快照、重复 slug 与
+//! 分支收尾检查（全部只读，不读 dataless 内容、不写 vault）。
+//! 不执行 `git add` / `git commit` / `git push` / `git switch`；不新增 `moonpub`
 //! 子命令，因此不动 `src/cli.rs` / `src/help.rs::COMMANDS` / MCP 契约。
 //! 退出码：0 = 报告已输出/变更已完成；1 = `--strict` 命中需人工确认项；2 = 输入/环境/写入错误。
 
@@ -11,23 +13,55 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use moonpub::hygiene::{
-    self, CommitGroup, HygieneReport, IgnoreApplyOutcome, IgnorePlan, IgnoreSuggestion, Item,
+    self, BranchCheck, CommitGroup, DuplicateSlug, HygieneReport, IgnoreApplyOutcome, IgnorePlan,
+    IgnoreSuggestion, Item, PluginCheck, SnapshotCheck,
 };
 
 const HELP: &str = "\
 repo-hygiene —— 只读分类 git 工作区未提交项
 
-  --repo <dir>   要检查的 git 仓库（默认当前目录所在仓库根）
-  --json         输出 hygiene/v1 JSON
-  --strict       存在需人工确认（advice=review）的未提交项时退出 1
-  --apply        把缺失的 ignore 规则幂等追加到 .gitignore / writing/articles/.gitignore
-  --help, -h     显示本帮助
+  --repo <dir>          要检查的 git 仓库（默认当前目录所在仓库根）
+  --vault <dir>         Obsidian vault 根目录（提供后才做插件/体检/重复 slug 检查）
+  --check <kind>        all|hygiene|plugin|health|branch（默认 all）
+  --target <branch>     分支收尾检查的目标分支（默认 main）
+  --json                输出 hygiene/v1 JSON（带 plugin/snapshot/duplicates/branch_switch 子对象）
+  --strict              存在 review 项、快照过期、插件不一致或分支阻塞时退出 1
+  --apply               把缺失的 ignore 规则幂等追加到 .gitignore / writing/articles/.gitignore
+  --help, -h            显示本帮助
 
 不带 --apply 时不写任何文件；--apply 只接受 git 仓库根，且只写上述两个 .gitignore。
+省略 --vault 时跳过 plugin/health/duplicate 检查；分支收尾检查只给检测与选项，不执行 switch/stash。
 退出码：0 = 报告已输出/变更已完成；1 = --strict 命中需人工确认项；2 = 输入/环境/写入错误。";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckKind {
+    All,
+    Hygiene,
+    Plugin,
+    Health,
+    Branch,
+}
+
+impl CheckKind {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "all" => Ok(Self::All),
+            "hygiene" => Ok(Self::Hygiene),
+            "plugin" => Ok(Self::Plugin),
+            "health" => Ok(Self::Health),
+            "branch" => Ok(Self::Branch),
+            other => Err(format!(
+                "--check 只接受 all|hygiene|plugin|health|branch，收到 {other}"
+            )),
+        }
+    }
+}
 
 struct Args {
     repo: Option<PathBuf>,
+    vault: Option<PathBuf>,
+    check: CheckKind,
+    target: Option<String>,
     json: bool,
     strict: bool,
     apply: bool,
@@ -36,6 +70,9 @@ struct Args {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         repo: None,
+        vault: None,
+        check: CheckKind::All,
+        target: None,
         json: false,
         strict: false,
         apply: false,
@@ -48,6 +85,24 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     .next()
                     .ok_or_else(|| "--repo 后面需要跟目录".to_owned())?;
                 parsed.repo = Some(PathBuf::from(value));
+            }
+            "--vault" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--vault 后面需要跟目录".to_owned())?;
+                parsed.vault = Some(PathBuf::from(value));
+            }
+            "--check" => {
+                let value = iter.next().ok_or_else(|| {
+                    "--check 后面需要跟 all|hygiene|plugin|health|branch".to_owned()
+                })?;
+                parsed.check = CheckKind::parse(value)?;
+            }
+            "--target" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--target 后面需要跟分支名".to_owned())?;
+                parsed.target = Some(value.clone());
             }
             "--json" => parsed.json = true,
             "--strict" => parsed.strict = true,
@@ -136,6 +191,186 @@ fn print_text(report: &HygieneReport) {
     for item in &report.items {
         print_item(item);
     }
+}
+
+/// `--vault` / `--check` 追加的只读检查结果；`None` 表示本次没做该检查。
+#[derive(Default)]
+struct Checks {
+    plugin: Option<PluginCheck>,
+    snapshot: Option<SnapshotCheck>,
+    duplicates: Option<Vec<DuplicateSlug>>,
+    branch: Option<BranchCheck>,
+}
+
+impl Checks {
+    fn has_findings(&self) -> bool {
+        if let Some(plugin) = &self.plugin
+            && (!plugin.in_sync || !plugin.author_ok)
+        {
+            return true;
+        }
+        if let Some(snapshot) = &self.snapshot
+            && snapshot.stale
+        {
+            return true;
+        }
+        if let Some(branch) = &self.branch
+            && !branch.can_switch
+        {
+            return true;
+        }
+        false
+    }
+}
+
+fn run_checks(
+    repo: &Path,
+    vault: Option<&Path>,
+    kind: CheckKind,
+    target: &str,
+) -> Result<Checks, String> {
+    let mut checks = Checks::default();
+    if let Some(vault) = vault {
+        if matches!(kind, CheckKind::All | CheckKind::Plugin) {
+            checks.plugin = Some(hygiene::plugin_check(repo, vault));
+        }
+        if matches!(kind, CheckKind::All | CheckKind::Health) {
+            checks.snapshot = Some(hygiene::snapshot_check(vault, &hygiene::today_ymd()));
+            checks.duplicates = Some(hygiene::duplicate_slugs(vault));
+        }
+    }
+    if matches!(kind, CheckKind::All | CheckKind::Branch) {
+        checks.branch = Some(hygiene::branch_switch_blockers(repo, target)?);
+    }
+    Ok(checks)
+}
+
+fn print_plugin(plugin: &PluginCheck) {
+    println!("plugin:");
+    println!(
+        "  repo_version: {}",
+        plugin.repo_version.as_deref().unwrap_or("-")
+    );
+    if plugin.vault_manifest_dataless {
+        println!("  vault_version: (dataless，未读取)");
+    } else {
+        println!(
+            "  vault_version: {}",
+            plugin.vault_version.as_deref().unwrap_or("-")
+        );
+    }
+    println!("  in_sync: {}", plugin.in_sync);
+    println!(
+        "  author: {} (expected: {}, ok: {})",
+        plugin.author_repo.as_deref().unwrap_or("-"),
+        plugin.author_expected,
+        plugin.author_ok
+    );
+    println!("  node_modules_present: {}", plugin.node_modules_present);
+    for note in &plugin.notes {
+        println!("  note: {note}");
+    }
+}
+
+fn print_snapshot(snapshot: &SnapshotCheck) {
+    println!(
+        "snapshot: {} (stale: {}, reason: {})",
+        snapshot.path, snapshot.stale, snapshot.reason
+    );
+    println!(
+        "  date: {}, age_days: {}, threshold_days: {}",
+        snapshot.date.as_deref().unwrap_or("-"),
+        snapshot
+            .age_days
+            .map(|days| days.to_string())
+            .unwrap_or_else(|| "-".to_owned()),
+        snapshot.threshold_days
+    );
+}
+
+fn print_duplicates(duplicates: &[DuplicateSlug]) {
+    println!("duplicates: {}", duplicates.len());
+    for duplicate in duplicates {
+        println!(
+            "  {} (drafts: {}, ready: {})",
+            duplicate.slug, duplicate.in_drafts, duplicate.in_ready
+        );
+    }
+}
+
+fn print_branch(branch: &BranchCheck) {
+    println!(
+        "branch (target={}): {} blocker(s), can_switch: {}",
+        branch.target,
+        branch.blockers.len(),
+        branch.can_switch
+    );
+    for path in &branch.blockers {
+        println!("  blocker: {path}");
+    }
+    for option in &branch.options {
+        println!("  option: {option}");
+    }
+    if !branch.merged_branches.is_empty() {
+        println!(
+            "  merged branches (可删除): {}",
+            branch.merged_branches.join(", ")
+        );
+    }
+    for note in &branch.notes {
+        println!("  note: {note}");
+    }
+}
+
+fn print_checks(checks: &Checks) {
+    if let Some(plugin) = &checks.plugin {
+        print_plugin(plugin);
+    }
+    if let Some(snapshot) = &checks.snapshot {
+        print_snapshot(snapshot);
+    }
+    if let Some(duplicates) = &checks.duplicates {
+        print_duplicates(duplicates);
+    }
+    if let Some(branch) = &checks.branch {
+        print_branch(branch);
+    }
+}
+
+fn insert_json(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), String> {
+    // 报告顶层已有字段（如 branch 当前分支名）不得被检查子对象覆盖，撞名应报错。
+    if object.contains_key(key) {
+        return Err(format!("JSON 字段 {key} 与报告字段重名，拒绝覆盖"));
+    }
+    let encoded =
+        serde_json::to_value(value).map_err(|error| format!("序列化 {key} 失败：{error}"))?;
+    object.insert(key.to_owned(), encoded);
+    Ok(())
+}
+
+fn report_json(report: &HygieneReport, checks: &Checks) -> Result<String, String> {
+    let mut value =
+        serde_json::to_value(report).map_err(|error| format!("序列化报告失败：{error}"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "报告不是 JSON 对象".to_owned())?;
+    if let Some(plugin) = &checks.plugin {
+        insert_json(object, "plugin", plugin)?;
+    }
+    if let Some(snapshot) = &checks.snapshot {
+        insert_json(object, "snapshot", snapshot)?;
+    }
+    if let Some(duplicates) = &checks.duplicates {
+        insert_json(object, "duplicates", duplicates)?;
+    }
+    if let Some(branch) = &checks.branch {
+        insert_json(object, "branch_switch", branch)?;
+    }
+    serde_json::to_string_pretty(&value).map_err(|error| format!("序列化报告失败：{error}"))
 }
 
 fn print_apply_plan(plan: &[IgnorePlan]) {
@@ -239,18 +474,27 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let target = parsed.target.as_deref().unwrap_or("main");
+    let checks = match run_checks(&repo, parsed.vault.as_deref(), parsed.check, target) {
+        Ok(checks) => checks,
+        Err(error) => {
+            eprintln!("repo-hygiene：{error}");
+            std::process::exit(2);
+        }
+    };
     if parsed.json {
-        match serde_json::to_string_pretty(&report) {
+        match report_json(&report, &checks) {
             Ok(text) => println!("{text}"),
             Err(error) => {
-                eprintln!("repo-hygiene：序列化报告失败：{error}");
+                eprintln!("repo-hygiene：{error}");
                 std::process::exit(2);
             }
         }
     } else {
         print_text(&report);
+        print_checks(&checks);
     }
-    if parsed.strict && hygiene::has_review_items(&report) {
+    if parsed.strict && (hygiene::has_review_items(&report) || checks.has_findings()) {
         std::process::exit(1);
     }
 }
