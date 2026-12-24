@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 图文包不读文章 AI 声明：`xhs-package` / `package-all` 给 AI 写作产物打出的包 `compliance.json.ai_generated` 仍是 `false`
+
+**现象：** AI 写作命令已给产物写 frontmatter `ai_generated: true`，`xhs-longform` 读它并在 `--execute` 前硬拒；但图文包入口只认 `--ai`：`xhs-package <archive> --article index.md` 与 `package-all article.md` 在文章带 `ai_generated: true` 时打出的包 `compliance.json.ai_generated=false`、每篇 `checks.json.ai_declaration_required=false`、README 也没有 AI 声明清单，`xhs-publish --execute` 于是把 AI 生成的图文当人工内容照常自动发布。
+
+**根因：** `src/xhs_package.rs::build_package` / `build_video_package` 只把 `opts.ai_generated`（CLI `--ai`）写进包，虽已读取 `--article` 正文用于日期与图注事实，却从未解析它的 frontmatter；`src/package_all.rs::resolve_shared` 同样只透传 `args.ai_generated`，`manifest.inputs.ai_generated` 与抖音 / 快手 / B 站包对文章级声明一无所知。
+
+**修复：** ① `src/xhs_package.rs` 新增 `effective_ai_generated(flagged, article_md) = flagged || parse_frontmatter(article_md).ai_generated`，`build_package`（图文 / 卡片）与 `build_video_package` 都用它替代 `opts.ai_generated`，`compliance.json.ai_generated`、每篇 `checks.json.ai_declaration_required`、README 的 AI 声明条目三处同源；README 文案把来源写为「`--ai` 或文章 frontmatter `ai_generated: true`」；② `src/package_all.rs::resolve_shared` 读文章正文并算同一表达式，`SharedInputs.ai_generated` 传给小红书包与抖音 / 快手 / B 站包，并写进 `manifest.json` 的 `inputs.ai_generated`；③ `src/help.rs` 的 `xhs-package` / `xhs-publish` / `package-all` notes、`docs/COMMANDS*.md`、`docs/PLATFORM_RULES_ZH.md`（§2.1 / §3.3 / 变更记录）、`docs/XHS_PUBLISH_ZH.md`、`README*` 同步。
+
+**防复发：** ① 同一个合规声明在文章级 frontmatter 上有了真源，所有会产出发布物或合规包的入口（图文 / 卡片 / 视频包、五平台 `package-all`）都必须读它，不能只认新加的 CLI flag；② `--article` 已在打包器里被读取用于日期事实，声明解析应搭同一份文件读取，而不是另找路径或让作者重复传 `--ai`；③ `--ai` 仍保留为显式覆盖，方向为 `flag || frontmatter`，不反向。
+
+**证据：** 新增 3 条测试：`xhs_package::tests::article_frontmatter_ai_declaration_marks_the_photo_package`、`xhs_package::tests::video_package_inherits_article_frontmatter_ai_declaration`、`package_all::tests::article_frontmatter_ai_declaration_flows_into_every_package`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** `xhs-package` 只在给了 `--article` 时才有 frontmatter 源（不猜文章路径）；`package-all` 只读文章本身；视频号包仍无 `ai_declaration_required` 字段（本轮不改）；手改删掉声明或改 `false` 仍由作者负责；未真机复测（都是本地离线包，硬拒仍在 `xhs-publish --execute` 预检阶段）。
+
 ### 2026-12-25 AI 写作管线产物不带 AI 声明：`write` / `polish` / `expand` / `draft-from-inbox` / `ship --ai` 生成的文章可绕过 `xhs-longform` 门禁
 
 **现象：** `xhs-longform` 已按 frontmatter `ai_generated: true`（或 `--ai`）在 `--execute` 前硬拒，但声明全靠人手写：`moonpub write`、`draft-from-inbox`（含 `intake-* --draft`）、`polish`、`expand`、`ship --ai` 落盘的文件没有这个字段；把这篇文章直接交给 `xhs-longform --execute` 或 `publish-all --xhs-longform --execute`，会被当成人工内容照常自动发布。AI 生成声明最不该依赖模型自报或用户记忆。
@@ -28,7 +42,7 @@
 
 **证据：** 新增 9 条测试：`article::tests::mark_ai_generated_inserts_declaration_into_existing_frontmatter`、`article::tests::mark_ai_generated_overrides_false_and_is_idempotent`、`article::tests::mark_ai_generated_prepends_frontmatter_keeps_bom_and_passes_blanks_through`、`ai_workflow::tests::write_article_marks_generated_article_as_ai_generated`、`ai_workflow::tests::draft_from_inbox_marks_draft_as_ai_generated`、`ai_workflow::tests::polish_article_marks_rewritten_file_as_ai_generated`、`ai_workflow::tests::expand_article_keeps_original_frontmatter_and_marks_ai_generated`、`ai_workflow::tests::ship_ai_article_writes_ai_mark_before_ship_gate`、`ai_workflow::tests::write_article_output_trips_xhs_longform_ai_gate`（端到端断言 `run_xhs_longform` 预演 `ai_generated=true` 并警告、`--execute` 返回 `Preflight`）；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
 
-**边界：** 只覆盖上述五条落盘路径（`humanize` 离线规则、`photo-vision` 不动）；`xhs-package` 仍不读 frontmatter `ai_generated`、`publish-all` 仍无 `--ai` 参数；手改删掉声明或改写 `false` 由作者负责，工具无法证明文章非 AI 生成。
+**边界：** 只覆盖上述五条落盘路径（`humanize` 离线规则、`photo-vision` 不动）；`xhs-package` 当时不读 frontmatter `ai_generated`（随后已补，见本节上一条）、`publish-all` 仍无 `--ai` 参数；手改删掉声明或改写 `false` 由作者负责，工具无法证明文章非 AI 生成。
 
 ### 2026-12-25 小红书长文直发没有 AI 声明门禁：`xhs-longform --execute` 对 AI 生成内容照发
 

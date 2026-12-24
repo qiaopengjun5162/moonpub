@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::article::{article_slug, resolve_article_path};
+use crate::article::{article_slug, parse_frontmatter, resolve_article_path};
 use crate::bili_package::{self, BiliPackageOptions};
 use crate::channels_image_post::{self, ChannelsImagePostOptions};
 use crate::douyin_package::{self, DouyinPackageOptions};
@@ -466,6 +466,7 @@ fn shared_title_file(out_root: &Path, title: Option<&str>) -> Result<Option<Path
 
 fn resolve_shared(articles_dir: &Path, args: &PackageAllArgs) -> Result<SharedInputs, AppError> {
     let (article, slug, article_dir) = resolve_article(articles_dir, &args.article)?;
+    let article_md = read_text(&article, "文章")?;
     let article_name = article
         .file_name()
         .and_then(|name| name.to_str())
@@ -529,7 +530,8 @@ fn resolve_shared(articles_dir: &Path, args: &PackageAllArgs) -> Result<SharedIn
         copy_source,
         title_file,
         allow_terms: non_empty(&args.allow_terms),
-        ai_generated: args.ai_generated,
+        // `--ai` 显式声明，或文章 frontmatter `ai_generated: true`（AI 写作命令自动写入）。
+        ai_generated: args.ai_generated || parse_frontmatter(&article_md).ai_generated,
         max_images: args.max_images,
         music: non_empty(&args.music),
         out_root,
@@ -1347,6 +1349,40 @@ mod tests {
         let bili_text = fs::read_to_string(out.join("bili/text.txt")).unwrap();
         assert!(bili_text.contains("自定义正文，不含日期。"));
         assert!(bili_text.contains("#工具# #效率#"), "{bili_text}");
+    }
+
+    /// 文章 frontmatter `ai_generated: true`（AI 写作命令自动写入）不靠 `--ai` 也要流进
+    /// 全部平台的包与 manifest：每个包的 `ai_declaration_required` 与小红书的
+    /// `compliance.json.ai_generated` 必须一致。
+    #[test]
+    fn article_frontmatter_ai_declaration_flows_into_every_package() {
+        let (root, args) = workspace("package-all-frontmatter-ai");
+        fs::write(
+            root.join("demo.md"),
+            "---\ntitle: 三个工具\nai_generated: true\n---\n\n# 三个工具\n\n正文。\n",
+        )
+        .unwrap();
+        assert!(!args.ai_generated);
+        run_package_all(&root, &args, false).unwrap();
+        let out = root.join("pkg");
+        let manifest = read_json(&out.join("manifest.json"));
+        assert_eq!(manifest["inputs"]["ai_generated"], true);
+        assert_eq!(
+            read_json(&out.join("xhs/compliance.json"))["ai_generated"],
+            true
+        );
+        for checks in [
+            "xhs/note-01/checks.json",
+            "douyin/checks.json",
+            "kuaishou/checks.json",
+            "bili/checks.json",
+        ] {
+            assert_eq!(
+                read_json(&out.join(checks))["ai_declaration_required"],
+                true,
+                "{checks}"
+            );
+        }
     }
 
     #[test]

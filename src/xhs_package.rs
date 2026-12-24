@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::article::parse_frontmatter;
 use crate::bare_domains::bare_domain_hits;
 use crate::image_frame::{self, Fit, Frame};
 use crate::xhs::title_len;
@@ -677,6 +678,22 @@ fn read_card_dir(dir: &Path) -> Result<CardImages, String> {
     Ok(out)
 }
 
+/// 读 `--article` 指向的文章正文；没给或读不到就是空串。声明解析与日期事实
+/// 共用这一份读取，不各自拼路径。
+fn read_article_md(opts: &XhsPackageOptions, src: &Path) -> String {
+    opts.article
+        .as_ref()
+        .and_then(|name| fs::read_to_string(src.join(name)).ok())
+        .unwrap_or_default()
+}
+
+/// 包级 AI 声明：`--ai` 显式声明，或 `--article` 指向文章的 frontmatter
+/// `ai_generated: true`。AI 写作命令会自动写这个标记，若打包侧不继承，
+/// `xhs-publish --execute` 拿到 `compliance.json.ai_generated=false` 就会照常自动发布。
+fn effective_ai_generated(flagged: bool, article_md: &str) -> bool {
+    flagged || parse_frontmatter(article_md).ai_generated
+}
+
 /// 图文与视频两条 README 共用同一段 AI 声明提示：同一句合规要求只留一份，
 /// 免得一边改了另一边的清单还在说「不用管」。返回（说明条目，人工清单第 4 条）。
 fn ai_readme_lines(ai_generated: bool) -> (String, String) {
@@ -684,7 +701,7 @@ fn ai_readme_lines(ai_generated: bool) -> (String, String) {
         return (String::new(), String::new());
     }
     (
-        "- 内容含 AI 生成成分（`--ai`）：平台治理公告禁止 AI 生成内容自动发布，`xhs-publish --execute` 会拒绝本包；请在小红书 App 内人工发布并勾选平台 AI 声明。\n"
+        "- 内容含 AI 生成成分（`--ai` 或文章 frontmatter `ai_generated: true`）：平台治理公告禁止 AI 生成内容自动发布，`xhs-publish --execute` 会拒绝本包；请在小红书 App 内人工发布并勾选平台 AI 声明。\n"
             .to_owned(),
         "4. 发布时已勾选小红书「AI 生成内容」声明（内容含 AI 生成成分）。\n".to_owned(),
     )
@@ -752,11 +769,8 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     // 「编号 -> 顺序」的唯一真源换掉（照片模式已在 collect_sources 里排过）。
     let input_formats = input_formats(&sources);
 
-    let md = opts
-        .article
-        .as_ref()
-        .and_then(|name| fs::read_to_string(src.join(name)).ok())
-        .unwrap_or_default();
+    let md = read_article_md(opts, &src);
+    let ai_generated = effective_ai_generated(opts.ai_generated, &md);
     // 名字来源随图种变：照片读 index.md 的 `**场景名 HH:MM:SS**` 行，卡片读
     // manifest.json 里每张的小标题（就是文章自己的 H2）。两者都是已存在的事实，
     // 不是程序编出来的描述。
@@ -932,7 +946,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "all_exif_gps_stripped": exif_ok,
             "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
             "allowed_terms": waived,
-            "ai_declaration_required": opts.ai_generated,
+            "ai_declaration_required": ai_generated,
             "copy_risk": copy_risk_json(&copy),
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_source.clone(),
@@ -1012,7 +1026,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
         "allowed_terms": waived,
-        "ai_generated": opts.ai_generated,
+        "ai_generated": ai_generated,
         "blocking_reasons": blocking,
         "failure_hint": failure_hint,
         "publish_action": "none",
@@ -1028,7 +1042,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n"
     };
     let cards_line = cards_dir_line(cards_dir.as_deref());
-    let (ai_note, ai_step) = ai_readme_lines(opts.ai_generated);
+    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
     let readme = format!(
         "# 小红书合规素材包（未发布）\n\n\
          - 来源归档：`{}`\n\
@@ -1090,6 +1104,8 @@ fn build_video_package(
         ));
     }
     let (title, copy, allowed) = video_note_copy(opts, src, tags)?;
+    let article_md = read_article_md(opts, src);
+    let ai_generated = effective_ai_generated(opts.ai_generated, &article_md);
     let bad_dates = verify_copy_facts(&copy, &allowed);
     if !bad_dates.is_empty() {
         return Err(format!(
@@ -1138,7 +1154,7 @@ fn build_video_package(
         "video_sha256": sha,
         "copy_check": {"forbidden_hits": copy_check, "passed": copy_check.is_empty()},
         "allowed_terms": waived,
-        "ai_declaration_required": opts.ai_generated,
+        "ai_declaration_required": ai_generated,
         "copy_risk": copy_risk_json(&copy),
         "copy_dates_all_from_facts": bad_dates.is_empty(),
         "passed": passed,
@@ -1160,7 +1176,7 @@ fn build_video_package(
         "title_limit": TITLE_LIMIT,
         "topic_tags": tags,
         "allowed_terms": waived,
-        "ai_generated": opts.ai_generated,
+        "ai_generated": ai_generated,
         "blocking_reasons": blocking,
         "publish_action": "none",
         "notes": [check],
@@ -1172,7 +1188,7 @@ fn build_video_package(
         "overall_passed": passed,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
-    let (ai_note, ai_step) = ai_readme_lines(opts.ai_generated);
+    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
     let readme = format!(
         "# 小红书视频笔记合规素材包（未发布）\n\n\
          - 来源归档：`{}`\n\
@@ -1224,11 +1240,7 @@ fn video_note_copy(
         .ok_or_else(|| {
             "视频包需要 --copy-file <正文文件>（视频文案由人/模型撰写，不自动编）".to_owned()
         })?;
-    let md = opts
-        .article
-        .as_ref()
-        .and_then(|name| fs::read_to_string(src.join(name)).ok())
-        .unwrap_or_default();
+    let md = read_article_md(opts, src);
     let allowed: BTreeSet<String> = scan_dates(&md).into_iter().map(|(_, iso)| iso).collect();
     let body_lines = [
         format!("# {title}"),
@@ -2470,6 +2482,47 @@ mod tests {
         );
     }
 
+    /// 文章 frontmatter `ai_generated: true` 是 `--ai` 之外第二个声明源：AI 写作命令会
+    /// 自动写这个字段，打包侧不读它，`compliance.json.ai_generated` 就还是 false，
+    /// `xhs-publish --execute` 会当成人工内容照常自动发布。
+    #[test]
+    fn article_frontmatter_ai_declaration_marks_the_photo_package() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(
+            dir.path(),
+            "---\ntitle: 夜拍\nai_generated: true\n---\n\n![拍摄时间 2025-08-07 15:19:31](0001.png)\n",
+            1,
+        );
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: None,
+            title_base: Some("测试".to_owned()),
+            copy_file: None,
+            tags: None,
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
+            ai_generated: false,
+        })
+        .unwrap();
+        assert_eq!(comp["ai_generated"], true);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("note-01/checks.json")).unwrap())
+                .unwrap();
+        assert_eq!(checks["ai_declaration_required"], true);
+        let readme = fs::read_to_string(out.join("README.md")).unwrap();
+        assert!(readme.contains("AI 生成内容"), "{readme}");
+        assert!(
+            readme.contains("4. 发布时已勾选小红书「AI 生成内容」声明"),
+            "{readme}"
+        );
+    }
+
     /// 视频包走的是另一条构造分支（`build_video_package`），`--ai` 不能只写在图文一半。
     #[test]
     fn ai_generated_video_package_also_records_declaration() {
@@ -2509,5 +2562,45 @@ mod tests {
             readme.contains("已勾选小红书「AI 生成内容」声明"),
             "{readme}"
         );
+    }
+
+    /// 视频包同样继承文章 frontmatter 的 AI 声明：视频笔记的 `compliance.json.ai_generated`
+    /// 才是 `xhs-publish --execute` 读的那一份。
+    #[test]
+    fn video_package_inherits_article_frontmatter_ai_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("clip.mp4"), b"not-a-real-video").unwrap();
+        fs::write(
+            dir.path().join("index.md"),
+            "---\nai_generated: true\n---\n\n正文只写 2025-08-07。\n",
+        )
+        .unwrap();
+        let copy = dir.path().join("copy.txt");
+        fs::write(&copy, "正文只写 2025-08-07。\n").unwrap();
+        let out = dir.path().join("out");
+        let comp = build_package(&XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out: out.clone(),
+            article: Some("index.md".to_owned()),
+            titles: Some("测试视频".to_owned()),
+            title_base: None,
+            copy_file: Some(copy.to_string_lossy().to_string()),
+            tags: Some("工具".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
+            ai_generated: false,
+        })
+        .unwrap();
+        assert_eq!(comp["source_kind"], "video");
+        assert_eq!(comp["ai_generated"], true);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("note-01/checks.json")).unwrap())
+                .unwrap();
+        assert_eq!(checks["ai_declaration_required"], true);
     }
 }

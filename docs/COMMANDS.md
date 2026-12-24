@@ -188,7 +188,9 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
                                       and per-note checks.json.ai_declaration_required, adds a mandatory
                                       "AI declaration ticked" item to the README checklist; xhs-publish
                                       --execute then refuses the package (governance notice forbids
-                                      auto-publishing AI content) — publish manually and tick the app's AI declaration
+                                      auto-publishing AI content) — publish manually and tick the app's AI declaration;
+                                      frontmatter `ai_generated: true` in the --article file sets the same
+                                      declaration without --ai (photo, card and video packages alike)
 
 moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
                                       Offline WeChat Channels package: ffprobe checks real specs
@@ -508,6 +510,10 @@ Behavior notes:
   shows a warning, and `--execute` hard-refuses before the browser opens (the platform's
   2026-03 governance notice forbids auto-publishing AI-generated content) — such content can
   only be published manually in the Xiaohongshu app with its AI declaration ticked.
+  The `--article` file's frontmatter is read as well: `ai_generated: true` (written automatically
+  by the AI writing commands) sets the same declaration without `--ai`, in photo, card and video
+  packages; `package-all` forwards that flag to every platform package and records it in
+  `manifest.json` `inputs.ai_generated`.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -726,7 +732,7 @@ moonpub publish-status [article.md] [--platforms wechat,xhs,...]
 moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--material <dir>] [--xhs-package <dir>] [--xhs-longform] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-article] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--twitter-media <file>]... [--twitter-text <text> | --twitter-text-file <file>]
                                       Unified publish: skips already-published / package-ready platforms, plans or runs (--execute) the rest; --material <dir> derives package inputs from package-all's manifest.json; --xhs-longform / --douyin-article import the article directly; --explain prints the plan without executing (--json = publish-plan/v1); --json = publish-all/v1
 moonpub package-all <article.md> --out <dir> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <title>] [--douyin-title <title>] [--copy-file <file>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <keyword>]
-                                      Build five offline packages from one article (cards --png + optional publish-copy.md); --json = package-all/v1
+                                      Build five offline packages from one article (cards --png + optional publish-copy.md; article frontmatter ai_generated: true sets the AI declaration without --ai); --json = package-all/v1
 moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
                                       Append one post-publish metric snapshot for (article, platform); at least one metric required; --json = feedback-add/v1
 moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]
