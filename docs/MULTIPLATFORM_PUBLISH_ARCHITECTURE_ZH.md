@@ -741,3 +741,10 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 - **策略生效面**：`allowed_ops` 白名单外（如默认策略的 `delete_draft`）转复核；白名单内按 `amount_cap` 上限阻断、`--private` 命中私密内容外发则阻断；自定义策略文件同时改白名单与上限，判定随策略变化而判定内核不变。
 - **测试与验证**：`moonpub-guard` bin 单测 3→4（新增 `op_subcommand_consumes_allowed_ops_amount_cap_and_private`），`tests/guard_policy_contract.rs` 4→5 条真实二进制契约（`op_subcommand_wires_allowed_ops_amount_cap_and_private_content`）；真实二进制冒烟覆盖 `--articles` 自定义策略、默认策略与坏策略 fail-closed。
 - **诚实边界**：`op` 是独立工具的显式判定入口，`moonpub` 主 CLI 与发布流水线（`ship` / `push` / `publish`）尚未在真实发布过程中自动消费该判定；MCP `guard` tool 的 `kind` 仍只有 `command` / `file` / `flow` / `redact`，未暴露 `op`；`PolicyStatus` 生效状态机仍未接入运行链路；规则/策略层仍是启发性判定，不是形式化验证；未跑变异测试；只合并不发布。
+
+**补记（2026-12-24）：MCP `guard` 工具暴露 `op` kind（`allowed_ops` / `amount_cap` / 私密外发）**（`src/bin/moonpub-mcp.rs`、`tests/mcp_contract.rs`、`mcp/README.md`，取代上一段「MCP `guard` tool 的 `kind` 仍只有 `command` / `file` / `flow` / `redact`，未暴露 `op`」的当前状态判断）：
+
+- **参数与转发**：`guard` tool 的 `kind` 新增 `op`（`value` 为发布操作名，可选 `amount` 为整数金额、可选 `private` 声明携带敏感私密内容）；`build_guard_invocation` 拼为 `["op", value, amount?, "--private"?]`，与既有 `--articles` 叠加后整份 argv 原样交给独立 `moonpub-guard`。白名单 / 上限 / 私密判定全部由 `moonpub-guard` 的 `op` 子命令完成，MCP 薄壳不重复校验。
+- **`amount` 的失败方向**：schema 里按本文件惯例是可选字符串，但实现上同时接受 JSON 整数（负值原样转发给内核转复核），其它类型（浮点、布尔、数组、对象）直接报错——如果沿用 `opt_str` 静默丢弃，客户端传整数时会被当成缺省 0 而绕过 `amount_cap`（fail-open）。
+- **测试**：`moonpub-mcp` bin 单测 32→33（`guard_invocation_routes_each_kind` 补 op 四组断言；新增 `guard_op_amount_accepts_string_or_integer_and_rejects_other_types`；缺 `value` 的 op 报错）；`tests/mcp_contract.rs` 3→4 条真实进程测试，新增 `guard_tool_op_consumes_allowed_ops_amount_cap_and_private`（一次 spawn 同时验 `tools/list` schema 暴露 `amount`/`private`、自定义策略 `allowed_ops=["preview"]` / `amount_cap=2` 下放行 0 / 超上限 1 / 白名单外 2、默认策略下 `publish private=true` 阻断 1 与 `publish amount=51` 超上限 50 阻断 1、坏策略 `amount_cap=-5` 退出 3 `FAIL-CLOSED`）。
+- **诚实边界**：`moonpub` 主 CLI 与发布流水线（`ship` / `push` / `publish`）仍未在真实发布过程中自动消费 `decide_with_policy`，`guard` 的 `op` 是调用方（Agent / 脚本 / 人）显式发起的判定请求；`PolicyStatus` 生效状态机仍未接入运行链路；规则/策略层仍是启发性判定，不是形式化验证；未跑变异测试；只合并不发布。
