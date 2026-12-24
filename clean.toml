@@ -58,8 +58,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/douyin_package.rs::build_package"
-lines = 143
-why = "随 #401 抖音图文包落地登记：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 禁词/日期硬门 → 转码剥 EXIF/GPS 并算 SHA-256 → 写 caption/checks/manifest/README」的一次顺序流程，与 kuaishou_package::build_package 同形态，前一步产物直接喂下一步，拆开要引入中间结构体。本轮登记进棘轮让它可见，不重构刚落地的模块"
+lines = 146
+why = "随 #401 抖音图文包落地登记：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 禁词/日期硬门 → 转码剥 EXIF/GPS 并算 SHA-256 → 写 caption/checks/manifest/README」的一次顺序流程，与 kuaishou_package::build_package 同形态，前一步产物直接喂下一步，拆开要引入中间结构体。本轮登记进棘轮让它可见，不重构刚落地的模块；2026-12-24 增写非阻断 `copy_risk` 段（checks.json 与返回汇总各 +1 字段，见 `copy_risk_block`）使行数 143→146，仍是一次顺序流程，不拆"
 
 [[debt]]
 fn = "src/footer.rs::render_footer"
@@ -83,8 +83,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/kuaishou_package.rs::build_package"
-lines = 112
-why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 写 manifest 与文案」的一次顺序流程，前一步的产物直接喂下一步，拆开要引入中间结构体。本轮不重构别人刚落地的模块，只让它进棘轮可见"
+lines = 115
+why = "随 origin/main #394 落地进入本轮对账，不是本轮写坏的：`build_package` 是「校验 max-images → 归一 tags → canonicalize 素材目录 → 收集图片/视频 → 写 manifest 与文案」的一次顺序流程，前一步的产物直接喂下一步，拆开要引入中间结构体。本轮不重构别人刚落地的模块，只让它进棘轮可见；2026-12-24 增写非阻断 `copy_risk` 段（checks.json 与返回汇总各 +1 字段，见 `copy_risk_block`）使行数 112→115，仍是一次顺序流程，不拆"
 
 [[debt]]
 fn = "src/markdown/blocks.rs::render_fence_block"

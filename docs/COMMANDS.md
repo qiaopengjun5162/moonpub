@@ -230,7 +230,12 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
                                       SHA-256, never transcoded. --ai adds an AI-declaration
                                       reminder. Off-platform links / contacts / coordinates
                                       (including numeric lat/long pairs) fail checks; dates
-                                      are flagged for human review only.
+                                      are flagged for human review only. checks.json also carries
+                                      a non-blocking copy_risk block (ad-law wording scan of
+                                      caption.txt); kuaishou-publish --execute hard-refuses any
+                                      high-risk hit before opening the browser (recorded hits
+                                      merged with a fresh rescan of the filled description),
+                                      notice-level hits only warn.
 ```
 
 ### Douyin compliance package (offline)
@@ -250,6 +255,11 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
                                      in manifest.music; omitting it lets douyin-publish use the
                                      default/popular music list. Off-platform links/contacts fail
                                      checks; dates are flagged for human review only.
+                                     checks.json also carries a non-blocking copy_risk block
+                                     (ad-law wording scan of caption.txt); douyin-publish
+                                     --execute hard-refuses any high-risk hit before opening the
+                                     browser (recorded hits merged with a fresh rescan of the
+                                     title and caption.txt), notice-level hits only warn.
 ```
 
 ### Douyin browser fill (stops before publish)
@@ -258,6 +268,10 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
 moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      Only accepts a douyin-package/v1 package whose checks passed;
                                      a title over 20 characters is rejected before any browser work.
+                                     --execute hard-refuses before opening the browser when
+                                     checks.json.copy_risk or a fresh rescan of the title/caption.txt
+                                     finds any high-risk ad-law hit (recorded hits merged with the
+                                     rescan, deduplicated); notice-level hits only warn.
                                      Default: plan only, no browser. --probe: read-only login/layout
                                      diagnostic, fills and clicks nothing; screenshots go to
                                      <package>/publish-log/. --execute: independent Chrome profile,
@@ -291,6 +305,10 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
 moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <keyword|auto|none>] [--hotspot <keyword|auto|none>] [--declare <text>]
                                      Only accepts a kuaishou-package/v1 package whose checks passed
                                      (publish_action=none, passed=true, forbidden_is_hard_gate).
+                                     --execute hard-refuses before opening the browser when
+                                     checks.json.copy_risk or a fresh rescan of the filled description
+                                     finds any high-risk ad-law hit (recorded hits merged with the
+                                     rescan, deduplicated); notice-level hits only warn.
                                      Default: plan only, no browser. --probe: read-only login/layout
                                      diagnostic, fills and clicks nothing; screenshots go to
                                      <package>/publish-log/. --execute: independent Chrome profile
@@ -434,7 +452,11 @@ Behavior notes:
   `build_failed`); failures inside the browser session are automation errors.
   `--json` returns the `douyin-article/v1` report. RISK: Douyin's rules
   discourage scripts acting for a human; only publish your own real content,
-  keep it low-frequency and do no interaction.
+  keep it low-frequency and do no interaction. Every preview rescans the title,
+  summary, body Markdown and topics for advertising-law wording (`src/copy_risk.rs`)
+  and lists high-risk hits (superlatives / effect promises) in `copy_risk_high`
+  plus a warning; `--execute` hard-refuses before opening the browser while any
+  high-risk hit remains, notice-level hits only warn.
 
 - Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
   `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs

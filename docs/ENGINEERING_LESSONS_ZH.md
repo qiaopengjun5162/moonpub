@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 抖音 / 快手发布侧不读 copy_risk：checks.json 无该段，自动发布对极限词照发
+
+**现象：** 小红书（#629 / #631）与视频号（#632）都做了发布侧 `copy_risk` 硬拒后，抖音与快手仍是空白：`douyin-package` / `kuaishou-package` 的 `checks.json` 没有 `copy_risk` 段；`douyin-publish <pkg> --execute`、`kuaishou-publish <pkg> --execute` 直接开浏览器填表，`douyin-article <article.md> --execute` 连打包都不经过，标题 / 摘要 / 正文 / 话题或 caption 带「行业第一」「最佳」也会被真正发出去。
+
+**根因：** `copy_risk` 此前只接进小红书与视频号两条链；抖音 / 快手打包器与三条发布/直发链从未引用它。`douyin-publish` / `kuaishou-publish` 的 `plan_from_package` 只校验 schema / `publish_action == none` / `passed == true` / 标题长度，`douyin-article` 的 `build_plan` 只校验长度与文件存在，都与「广告法文案合规」无关；即便只信打包期产物，旧包、手改 `caption.txt` 或 `manifest.json` 标题同样绕得过（与小红书 #631 同一个坑）。
+
+**修复：** ① `src/douyin_package.rs` / `src/kuaishou_package.rs` 在 `checks.json`（与返回汇总）写非阻断 `copy_risk`（`src/copy_risk.rs::json_block` 扫 `caption.txt`），不翻 `passed`；② `src/douyin_publish.rs`：`DouyinCopyRiskFinding{word,origin}`、`DouyinPlan.copy_risk_high`，`collect_copy_risk_high` 先收 `checks.json.copy_risk.hits` 里 `high-risk` 记录，再独立扫 `caption.txt`（`scan_markdown`）与首行不等于标题时的 `title`（`scan_plain`），按 `word+origin` 去重（旧记录保守保留）；`run_douyin_publish` 在 preview 早退后、`cdp::run` 前仅 `execute` 调 `execute_copy_risk_gate`；③ `src/kuaishou_publish.rs` 同形，`validate_package` 改返回 `(manifest, checks)`，重扫 `description`，gate 在 `is_preview_run` 早退后、开浏览器前；④ `src/douyin_article.rs`：`DouyinArticleCopyRiskFinding`、`DouyinArticlePlan.copy_risk_high`，`collect_copy_risk_high(title, summary, body, tags)` 按标题 → 摘要 → 正文（`scan_markdown`）→ 话题顺序扫描并推 warning，`run_douyin_article` 在 `!opts.execute` 早退后调 gate（归 `DouyinArticleError::Preflight`），`notice` 级一律只警告；⑤ `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / README / `clean.toml` 同步。
+
+**防复发：** ① 合规门禁表（AI 声明、copy_risk 硬拒）在「能自动点发布 / 不经过打包直发」的平台之间要横向补齐——`douyin-article` 这种直发链没有 `checks.json` 可抄，必须在 `build_plan` 当场重扫；② 打包记录与重扫必须按 `word+origin` 去重，改干净文案但未重打包时旧记录保守保留；③ 打包器与发布端共用 `copy_risk::json_block` 与 `Level::High.label()`，形状和阈值改一处不会漂。
+
+**证据：** 新增 `douyin_package::tests::copy_risk_warns_without_blocking_the_package`、`kuaishou_package::tests::copy_risk_warns_without_blocking_the_package`、`douyin_publish::tests::plan_rescans_title_and_caption_and_dedupes_recorded_copy_risk`、`kuaishou_publish::tests::plan_rescans_description_and_dedupes_recorded_copy_risk`、`douyin_article::tests::build_plan_rescans_copy_and_gates_execute`（围栏代码里的词不算、notice 只警告）；全量 `cargo nextest run --all-features` **3342 passed / 2 skipped**。**边界：** 只扫 `caption.txt` / `description` / 标题 / 摘要 / 正文 / 话题，图片与卡片内文字仍靠人工；未真机复测 `--execute` 拒绝路径；B 站、公众号 `preflight` 仍未接发布侧硬拒；不改 `src/copy_risk.rs`，词表与扫描规则不变。
+
 ### 2026-12-24 视频号发布侧不读 copy_risk：compliance.json 没有这一段，自动发布对极限词照发
 
 **现象：** 小红书两片（#629 / #631）都做了发布侧 `high-risk` 硬拒后，视频号仍是空白：`channels-package` / `channels-image-post` 的 `compliance.json` 只有导流违规与 `overall_passed`，没有 `copy_risk` 段；`channels-publish <pkg> --execute` 直接开浏览器填表、点发表，文案或短标题带「行业第一」「最佳」也会被真正发出去。

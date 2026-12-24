@@ -337,6 +337,12 @@ fn build_caption(title: &str, body: &str, tags: &[String]) -> String {
     lines.join("\n")
 }
 
+/// 广告法极限词段落：扫 `caption.txt` 整段文案（标题 + 正文 + 话题），只提示不翻 `passed`。
+/// 发布侧 `kuaishou-publish --execute` 对 `high-risk` 命中硬拒（见 `src/kuaishou_publish.rs`）。
+fn copy_risk_block(copy: &str) -> Value {
+    crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
+}
+
 fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     let mut out = String::from(
         "## 人工终审清单（发布前逐项打勾）\n\n\
@@ -389,6 +395,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let passed = hits.is_empty();
+    let copy_risk = copy_risk_block(&copy);
 
     let out = &opts.out;
     let assets = out.join("assets");
@@ -430,6 +437,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "passed": passed,
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
+        "copy_risk": copy_risk.clone(),
         "caption_chars": copy.chars().count(),
         "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_local_limit_is_not_platform_spec": false,
@@ -482,6 +490,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "forbidden_hits": hits,
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
+        "copy_risk": copy_risk,
         "overall_passed": passed,
         "publish_action": "none",
     }))
@@ -641,6 +650,42 @@ mod tests {
         let caption = fs::read_to_string(out.join("caption.txt"))?;
         assert!(caption.contains("#生活记录"));
         assert!(caption.contains("#随手拍"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_risk_warns_without_blocking_the_package() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-risk")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([9, 9, 9]),
+        ));
+        img.save(src.join("01.png"))?;
+        let copy = root.join("copy.txt");
+        fs::write(&copy, "行业第一的方案，最佳推荐")?;
+
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(copy.to_string_lossy().into_owned());
+        let result = build_package(&o)?;
+        assert_eq!(result["overall_passed"], true, "copy_risk 命中不能让包变红");
+        assert_eq!(result["copy_risk"]["blocking"], false);
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks["passed"], true, "checks.passed 不因 copy_risk 翻转");
+        let words: Vec<&str> = checks["copy_risk"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["word"].as_str())
+            .collect();
+        assert!(
+            words.contains(&"第一") && words.contains(&"最佳"),
+            "{words:?}"
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

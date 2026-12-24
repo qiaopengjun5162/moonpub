@@ -102,6 +102,17 @@ pub struct DouyinArticlePlan {
     pub head_image: Option<String>,
     /// `auto`、`none` 或用户给的搜索关键词。
     pub music: String,
+    /// 发布前重扫标题 / 摘要 / 正文 / 话题得到的 `high-risk` 命中；
+    /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
+    pub copy_risk_high: Vec<DouyinArticleCopyRiskFinding>,
+}
+
+/// 广告法高危词命中（`high-risk` 级别）：从标题、摘要、正文与话题重扫合并、
+/// 按 `word@origin` 去重后的结果。`notice` 级不进这里（只警告不拒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DouyinArticleCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
 }
 
 /// 实际选中的配乐（浏览器阶段写入回执与 state.json）。
@@ -1101,6 +1112,65 @@ struct PreparedPlan {
     warnings: Vec<String>,
 }
 
+/// 重扫真正要填的标题、摘要、正文（Markdown）与话题，按 `word@origin` 去重合并。
+fn collect_copy_risk_high(
+    title: &str,
+    summary: &str,
+    body: &str,
+    tags: &[String],
+) -> Vec<DouyinArticleCopyRiskFinding> {
+    let mut findings: Vec<DouyinArticleCopyRiskFinding> = Vec::new();
+    let mut push_hits = |hits: Vec<crate::copy_risk::Hit>| {
+        for hit in hits {
+            if hit.level == crate::copy_risk::Level::High {
+                push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+            }
+        }
+    };
+    push_hits(crate::copy_risk::scan_plain(title, "title").hits);
+    if !summary.trim().is_empty() {
+        push_hits(crate::copy_risk::scan_plain(summary, "summary").hits);
+    }
+    push_hits(crate::copy_risk::scan_markdown(body).hits);
+    for tag in tags {
+        push_hits(crate::copy_risk::scan_plain(tag, "tags").hits);
+    }
+    findings
+}
+
+fn push_copy_risk_finding(
+    findings: &mut Vec<DouyinArticleCopyRiskFinding>,
+    word: String,
+    origin: String,
+) {
+    let finding = DouyinArticleCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn list_copy_risk_findings(findings: &[DouyinArticleCopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
+fn execute_copy_risk_gate(plan: &DouyinArticlePlan) -> Result<(), String> {
+    if plan.copy_risk_high.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "文案命中 {} 处广告法高危词（{}）：`douyin-article --execute` 在开浏览器之前拒，\
+         请先改标题 / 摘要 / 正文 / 话题再重试。",
+        plan.copy_risk_high.len(),
+        list_copy_risk_findings(&plan.copy_risk_high)
+    ))
+}
+
 fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticleError> {
     if opts.confirm_publish && !opts.execute {
         return Err(DouyinArticleError::Preflight(
@@ -1155,6 +1225,14 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
             "未找到封面图（{stem}.cover.png|jpg）：--execute 前需用 --cover 指定或先生成封面"
         ));
     }
+    let copy_risk_high = collect_copy_risk_high(&title, &summary, stripped, &tags);
+    if !copy_risk_high.is_empty() {
+        warnings.push(format!(
+            "广告法高危词命中 {} 处（{}）：--execute 会在开浏览器之前硬拒，请先改标题 / 摘要 / 正文 / 话题",
+            copy_risk_high.len(),
+            list_copy_risk_findings(&copy_risk_high)
+        ));
+    }
     let plan = DouyinArticlePlan {
         article: opts.article.display().to_string(),
         slug,
@@ -1168,6 +1246,7 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
         cover: cover_path.as_ref().map(|p| p.display().to_string()),
         head_image: head_path.as_ref().map(|p| p.display().to_string()),
         music: music_label(&music.mode),
+        copy_risk_high,
     };
     Ok(PreparedPlan {
         plan,
@@ -1332,6 +1411,7 @@ pub fn run_douyin_article(
             true,
         ));
     }
+    execute_copy_risk_gate(&prepared.plan).map_err(DouyinArticleError::Preflight)?;
     if opts.confirm_publish {
         eprintln!(
             "▶ 打开抖音文章发布页并填表，确认后点「发布」：{}",
@@ -2839,6 +2919,73 @@ mod tests {
         let mut exec = opts(article);
         exec.execute = true;
         assert!(build_plan(&exec).is_ok());
+    }
+
+    #[test]
+    fn build_plan_rescans_copy_and_gates_execute() {
+        let (_dir, article) = temp_article(
+            "risk",
+            "demo.md",
+            "---\ntitle: \"最佳方案\"\ndigest: \"行业第一的摘要\"\ntags: [AI, 顶级工具]\n---\n正文提到独家玩法。\n\n```rust\n// 第一版，最佳\n```\n",
+        );
+        let prepared = build_plan(&opts(article)).expect("plan");
+        assert_eq!(
+            prepared.plan.copy_risk_high,
+            vec![
+                DouyinArticleCopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "title".to_owned(),
+                },
+                DouyinArticleCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "summary".to_owned(),
+                },
+                DouyinArticleCopyRiskFinding {
+                    word: "独家".to_owned(),
+                    origin: "body:L1".to_owned(),
+                },
+                DouyinArticleCopyRiskFinding {
+                    word: "顶级".to_owned(),
+                    origin: "tags".to_owned(),
+                },
+            ],
+            "标题 / 摘要 / 话题 / 正文都要扫，围栏代码里的不算：{:?}",
+            prepared.plan.copy_risk_high
+        );
+        assert!(
+            prepared
+                .warnings
+                .iter()
+                .any(|w| w.contains("广告法高危词命中") && w.contains("最佳@title")),
+            "预演要提示命中：{:?}",
+            prepared.warnings
+        );
+        let err = execute_copy_risk_gate(&prepared.plan).unwrap_err();
+        assert!(
+            err.contains("最佳@title") && err.contains("独家@body:L1"),
+            "拒绝信息要列出命中：{err}"
+        );
+
+        // 干净文案放行；notice 级（最好）不进硬拒名单。
+        let (_clean_dir, clean) = temp_article(
+            "risk-clean",
+            "demo.md",
+            "---\ntitle: \"干净标题\"\ndigest: \"干净摘要\"\ntags: [AI]\n---\n最好用的工具评测。\n",
+        );
+        let prepared = build_plan(&opts(clean)).expect("clean plan");
+        assert!(prepared.plan.copy_risk_high.is_empty());
+        assert!(
+            execute_copy_risk_gate(&prepared.plan).is_ok(),
+            "notice 级只警告不拒"
+        );
+        assert!(
+            !prepared
+                .warnings
+                .iter()
+                .any(|w| w.contains("广告法高危词命中")),
+            "无高危命中就不该加警告：{:?}",
+            prepared.warnings
+        );
     }
 
     #[test]

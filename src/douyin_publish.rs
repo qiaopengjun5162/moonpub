@@ -154,6 +154,17 @@ pub struct DouyinPlan {
     pub videos: Vec<PathBuf>,
     /// 默认建议「仅自己可见」——由人决定要不要改，程序不擅自设公开。
     pub visibility_suggestion: &'static str,
+    /// 打包记录与发布前重扫（标题 / `caption.txt`）合并后的 `high-risk` 命中；
+    /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
+    pub copy_risk_high: Vec<DouyinCopyRiskFinding>,
+}
+
+/// 广告法高危词命中（`high-risk` 级别）：打包记录与发布前重扫合并、
+/// 按 `word@origin` 去重后的结果。`notice` 级不进这里（只警告不拒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DouyinCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
 }
 
 /// 一次填表的回执。不继承裸 `published` bool，走中立回执。
@@ -235,6 +246,77 @@ impl DouyinReport {
     }
 }
 
+/// 收 `checks.json.copy_risk.hits` 的 `high-risk` 记录（旧包可能没有这一段），
+/// 再独立重扫真正要填的标题与 `caption.txt`，按 `word@origin` 去重合并。
+/// 旧记录在重新打包前保守保留：改干净正文但没重打包时仍拦，重新打包才放行。
+fn collect_copy_risk_high(
+    checks: &Value,
+    title: &str,
+    caption: &str,
+) -> Vec<DouyinCopyRiskFinding> {
+    let high = crate::copy_risk::Level::High.label();
+    let mut findings: Vec<DouyinCopyRiskFinding> = Vec::new();
+    let recorded = checks["copy_risk"]["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["level"].as_str() == Some(high))
+        .filter_map(|h| {
+            Some((
+                h["word"].as_str()?.to_owned(),
+                h["origin"].as_str().unwrap_or("?").to_owned(),
+            ))
+        });
+    for (word, origin) in recorded {
+        push_copy_risk_finding(&mut findings, word, origin);
+    }
+    for hit in crate::copy_risk::scan_markdown(caption).hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+        }
+    }
+    // caption.txt 正常以标题开头，标题已被 scan_markdown 记成 body:L1；
+    // 只有首行对不上标题时才单独扫一遍标题，避免同一句算两处。
+    let caption_first = caption.lines().next().map(str::trim).unwrap_or("");
+    if !title.trim().is_empty() && caption_first != title.trim() {
+        for hit in crate::copy_risk::scan_plain(title, "title").hits {
+            if hit.level == crate::copy_risk::Level::High {
+                push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+            }
+        }
+    }
+    findings
+}
+
+fn push_copy_risk_finding(findings: &mut Vec<DouyinCopyRiskFinding>, word: String, origin: String) {
+    let finding = DouyinCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn list_copy_risk_findings(findings: &[DouyinCopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
+fn execute_copy_risk_gate(plan: &DouyinPlan) -> Result<(), String> {
+    if plan.copy_risk_high.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "合规包命中 {} 处广告法高危词（{}）：`douyin-publish --execute` 在开浏览器之前拒，\
+         请先改文案再重新打包（`douyin-package`），或人工在抖音创作者后台手动发表。",
+        plan.copy_risk_high.len(),
+        list_copy_risk_findings(&plan.copy_risk_high)
+    ))
+}
+
 /// 只从 `douyin-package` 的产物派生填表计划；读文件、做硬门禁，不联网、不登录。
 pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
     let manifest_path = package.join("manifest.json");
@@ -291,6 +373,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_owned);
+    let copy_risk_high = collect_copy_risk_high(&checks, &title, &caption);
 
     let mut images = Vec::new();
     let mut videos = Vec::new();
@@ -326,6 +409,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         images,
         videos,
         visibility_suggestion: "self",
+        copy_risk_high,
     })
 }
 
@@ -443,6 +527,9 @@ pub fn run_douyin_publish(
             logged_in: false,
             verified_state: None,
         });
+    }
+    if execute {
+        execute_copy_risk_gate(&plan)?;
     }
 
     // 截图存证目录：跟合规包同级的 publish-log/，与小红书证据链同纪律。
@@ -2136,6 +2223,7 @@ mod tests {
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
+            copy_risk_high: vec![],
         };
         for mode in ["preview", "filled", "published-pending-review"] {
             let report = DouyinReport {
@@ -2240,6 +2328,84 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn plan_rescans_title_and_caption_and_dedupes_recorded_copy_risk() {
+        let root = std::env::temp_dir().join(format!("douyin-pub-risk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        // 旧包：checks.json 没有 copy_risk 段，只能靠发布前重扫标题与 caption.txt。
+        let pkg = root.join("old");
+        write_min_package_with_title(&pkg, "none", true, "最佳方案");
+        fs::write(pkg.join("caption.txt"), "行业第一的推荐。\n").unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high,
+            vec![
+                DouyinCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "body:L1".to_owned(),
+                },
+                DouyinCopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "title".to_owned(),
+                },
+            ],
+            "缺 copy_risk 段的旧包也要从标题与 caption.txt 扫出来"
+        );
+        let err = execute_copy_risk_gate(&plan).unwrap_err();
+        assert!(
+            err.contains("第一@body:L1") && err.contains("最佳@title"),
+            "拒绝信息要列出命中：{err}"
+        );
+
+        // 标准包：caption 首行就是标题时只记 body:L1，不再单算一份 title；
+        // 打包记录与重扫同一条去重，notice 级不进硬拒名单。
+        let std_pkg = root.join("std");
+        write_min_package_with_title(&std_pkg, "none", true, "最佳方案");
+        let mut checks: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(std_pkg.join("checks.json")).unwrap())
+                .unwrap();
+        checks["copy_risk"] = serde_json::json!({
+            "blocking": false,
+            "hits": [
+                {"rule_id": "absolute", "level": "high-risk", "word": "最佳", "origin": "body:L1"},
+                {"rule_id": "absolute-soft", "level": "notice", "word": "最好", "origin": "body:L1"},
+            ],
+        });
+        fs::write(std_pkg.join("checks.json"), checks.to_string()).unwrap();
+        let plan = plan_from_package(&std_pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high,
+            vec![DouyinCopyRiskFinding {
+                word: "最佳".to_owned(),
+                origin: "body:L1".to_owned(),
+            }],
+            "首行标题只记 body:L1；打包记录与重扫同一条只算 1 处；notice 级不进硬拒名单：{:?}",
+            plan.copy_risk_high
+        );
+
+        // 改干净标题与正文但没重新打包：旧记录保守保留，仍拒；清掉旧记录后放行。
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(std_pkg.join("manifest.json")).unwrap())
+                .unwrap();
+        manifest["title"] = serde_json::json!("干净标题");
+        fs::write(std_pkg.join("manifest.json"), manifest.to_string()).unwrap();
+        fs::write(std_pkg.join("caption.txt"), "干净标题\n\n干净正文。\n").unwrap();
+        let plan = plan_from_package(&std_pkg).unwrap();
+        assert_eq!(plan.copy_risk_high.len(), 1, "旧记录在重新打包前保守保留");
+        assert!(execute_copy_risk_gate(&plan).is_err());
+        checks["copy_risk"] = serde_json::json!({"blocking": false, "hits": []});
+        fs::write(std_pkg.join("checks.json"), checks.to_string()).unwrap();
+        let plan = plan_from_package(&std_pkg).unwrap();
+        assert!(
+            plan.copy_risk_high.is_empty() && execute_copy_risk_gate(&plan).is_ok(),
+            "清掉旧记录且正文干净后放行：{:?}",
+            plan.copy_risk_high
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
     // ---- 真机链路纯函数守卫 ----
 
     #[test]
@@ -2335,6 +2501,7 @@ mod tests {
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
+            copy_risk_high: vec![],
         };
         for state in ["published", "reviewing", "unverified", "missing"] {
             let report = DouyinReport {
