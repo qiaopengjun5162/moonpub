@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 X（推特）发布侧不读 copy_risk：`twitter-publish --execute` 与 publish-all X 车道对极限词照发
+
+**现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站与公众号都补齐发布侧 `copy_risk` 硬拒后，X（推特）仍是最后一条空白：`twitter-publish --execute` 与 `publish-all --twitter-text / --twitter-text-file --execute` 都走 `src/twitter_publish.rs::run_twitter_publish`，在打开 x.com 发帖框点发布前不扫描文案，`--text` / `--text-file` 带「行业第一」「国家级」照样发出去。
+
+**根因：** `src/twitter_publish.rs` 只做加权字数、媒体数量 / 混放与文件存在校验，从未引用 `src/copy_risk.rs`；预演报告也没有列出命中，用户没有改文案的入口。
+
+**修复：** ① `src/twitter_publish.rs` 新增 `TweetCopyRiskFinding{word,origin}`、`scan_tweet_copy_risk`（解析后的推文文字走 `copy_risk::scan_plain(text, "text")`，只收 `Level::High`、同 `word@origin` 去重）、`tweet_copy_risk_warning` / `tweet_copy_risk_refusal`；`TwitterReport` 增 `#[serde(default)] copy_risk_high` 与文本警告行；`run_twitter_publish` 在预演报告写命中并警告、`--execute` 在 `validate_media_exist` 后、建 tokio runtime / 开浏览器之前硬拒；② `src/app_syndicate.rs` 新增 `twitter_copy_risk_gate`，`run_twitter_publish_command`（过台账前）与 `execute_twitter`（publish-all X 车道）共用，命中以 `AppError::BuildFailed{step:"twitter-publish"}` 返回，浏览器 / 台账拒绝仍按原口径走 `PlatformAutomationFailed`；③ `src/protocol/error.rs::build_failed_next_step` 增 `"twitter-publish" => "moonpub twitter-publish --text <text>"`（不带 `--execute` 的预演重跑零副作用），并在 `a_local_build_failure_never_borrows_the_browser_playbook` 补断言；④ `src/help.rs` 的 twitter-publish notes 加一条纯英文说明；⑤ 同步 COMMANDS*.md / PLATFORM_RULES_ZH.md / README*。
+
+**防复发：** ① 只要平台车道能真实外发（独立命令与 `publish-all` 两处入口），就必须在开浏览器 / 过台账之前重扫将要发出的文字；② `copy_risk` 是只读复用，不复制词表也不改 `src/copy_risk.rs`；③ 新平台接入时按同一 `scan_plain` / `scan_markdown` + 只收 `Level::High` + 预演警告 / 执行硬拒的口径落地。
+
+**证据：** 新增 5 条测试：`twitter_publish::tests::scan_tweet_copy_risk_keeps_only_high_levels_and_dedupes`、`twitter_publish::tests::dry_run_reports_copy_risk_high_and_warns_without_refusing`、`twitter_publish::tests::execute_refuses_high_risk_text_before_opening_browser`、`app_syndicate::tests::execute_twitter_refuses_high_risk_copy_as_build_failed`、`app_syndicate::tests::twitter_publish_command_refuses_high_risk_copy_before_ledger_or_browser`；`protocol::error::tests::a_local_build_failure_never_borrows_the_browser_playbook` 补 `twitter-publish` 下一步断言；全量 `cargo nextest run --all-features` **3372 passed / 2 skipped**。**边界：** 只扫推文文字，图片内文字与 `notice` 级不拦；未真机 `--execute` 复测拒绝路径（拒绝发生在开浏览器前，不触发 x.com 改版风险）；不改 `src/copy_risk.rs`（未跑变异测试）。
+
 ### 2026-12-24 小红书长文发布侧不读 copy_risk：`xhs-longform --execute` 对极限词照发
 
 **现象：** 小红书图文包发布侧（#629 / #631）、视频号（#632）、抖音/快手（#633）、B 站（#634）与公众号（#636）都补齐发布侧 `copy_risk` 硬拒后，小红书「写长文」链路仍是空白：`xhs-longform <article.md> --execute` 与 `publish-all --xhs-longform --execute` 共用 `run_xhs_longform`，在过台账、打开浏览器导入 `.md` 并点发布之前不检查文案，标题 / 描述 / 话题 / 清洗后正文带「行业第一」「最佳」照样发出去；同一篇长文是用户被处罚平台上的另一条独立发布车道。

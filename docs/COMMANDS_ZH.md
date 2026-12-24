@@ -730,8 +730,9 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
   `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`
-  （两个文案参数同时给会报错，至少给一个该平台才会排进计划）走 twitter-publish 车道；
-  `xhs-longform` / `douyin-article` / `twitter-publish` 仍可单独运行。
+  （两个文案参数同时给会报错，至少给一个该平台才会排进计划）走 twitter-publish  车道
+  （共用其文案高危词门禁：`--execute` 对解析后文案的 `high-risk` 命中在开浏览器前以
+  `BuildFailed` 拒绝）；`xhs-longform` / `douyin-article` / `twitter-publish` 仍可单独运行。
 - `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成五个离线包
   （`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`），写 `<目录>/manifest.json`
   （`package-all/v1`），并给出下一步 `moonpub publish-all ... --material <目录>` 预演命令
@@ -843,6 +844,10 @@ twitter-publish 行为说明：
   23 计）；媒体最多 4 张图（jpg/jpeg/png/webp/gif）或恰好 1 个视频（mp4/mov/m4v/webm）；
   图片与视频混放、超过 4 个媒体、未知扩展名直接拒绝。`--text` 与 `--text-file` 同时给会报
   错，不会静默挑一个。
+- **广告法高危词门禁**：解析后的推文文字（`--text` 或 `--text-file`）用与 `xhs-publish`
+  相同的 `copy_risk` 扫描器重扫，只收 `high-risk` 命中并写进报告的 `copy_risk_high[]`；
+  预演照常返回并打印警告，`--execute` 在过台账与开浏览器之前以本地构建失败（`BuildFailed`，
+  step `twitter-publish`）拒绝，`notice` 级只警告。
 - **`--probe` 只读**：把 `probe.png`、`candidates.json`、`dom.json`、`body.txt`、
   `summary.txt` 落到 `MOONPUB_TWITTER_PROBE_DIR`（默认 `/tmp/moonpub-twitter-probe`），不填、
   不注入、不点击；`--probe` 与 `--execute` 不能同时用。

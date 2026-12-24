@@ -1026,6 +1026,8 @@ fn build_failed_next_step(step: &str) -> &'static str {
         "xhs-publish" => "moonpub xhs-publish <package> --all",
         // 不带 --execute 的 xhs-longform 同样是纯本地预演，重跑零副作用。
         "xhs-longform" => "moonpub xhs-longform <article.md>",
+        // 不带 --execute（也不带 --probe）的 twitter-publish 是纯本地预演，重跑零副作用。
+        "twitter-publish" => "moonpub twitter-publish --text <text>",
         // 不带 --execute 的 xhs-skill-upload 同样是纯本地预演，重跑零副作用。
         "xhs-skill-upload" => "moonpub xhs-skill-upload <skill-dir>",
         "douyin-package" => "moonpub help douyin-package",
@@ -1542,6 +1544,10 @@ mod tests {
             "moonpub xhs-publish <package> --all"
         );
         assert_eq!(next_of("xhs-longform"), "moonpub xhs-longform <article.md>");
+        assert_eq!(
+            next_of("twitter-publish"),
+            "moonpub twitter-publish --text <text>"
+        );
         assert_eq!(
             next_of("xhs-skill-upload"),
             "moonpub xhs-skill-upload <skill-dir>"

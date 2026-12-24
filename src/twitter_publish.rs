@@ -328,6 +328,67 @@ pub(crate) fn build_plan(media: &[PathBuf], text: &str) -> Result<TweetPlan, Str
     })
 }
 
+/// 广告法 `high-risk` 命中（与其它平台共用 `src/copy_risk.rs`），同 `word@origin` 只记一次。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct TweetCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
+/// 重扫真正要发出去的文字（`--text` / `--text-file` 解析结果），只收 `Level::High`。
+pub(crate) fn scan_tweet_copy_risk(text: &str) -> Vec<TweetCopyRiskFinding> {
+    let mut findings = Vec::new();
+    for hit in crate::copy_risk::scan_plain(text, "text").hits {
+        if hit.level == crate::copy_risk::Level::High {
+            let finding = TweetCopyRiskFinding {
+                word: hit.word,
+                origin: hit.origin,
+            };
+            if !findings.contains(&finding) {
+                findings.push(finding);
+            }
+        }
+    }
+    findings
+}
+
+/// 最多列 5 条 `word@origin`，超出只报总数。
+fn list_tweet_copy_risk_findings(findings: &[TweetCopyRiskFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 预演警告：不挡预演，但 `--execute` 会凭它硬拒。
+pub(crate) fn tweet_copy_risk_warning(findings: &[TweetCopyRiskFinding]) -> String {
+    format!(
+        "推文文案命中广告法高危词（high-risk）{} 处：{}；`--execute` 会拒绝，请改文案后重试",
+        findings.len(),
+        list_tweet_copy_risk_findings(findings)
+    )
+}
+
+/// `--execute` 前的硬拒理由；干净返回 `None`。
+pub(crate) fn tweet_copy_risk_refusal(findings: &[TweetCopyRiskFinding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "推文文案命中广告法高危词（high-risk）{} 处：{}；X 同样适用广告法绝对化用语限制，\
+         拒绝 --execute；请改 --text / --text-file 后重试，或人工确认后在 x.com 内发布",
+        findings.len(),
+        list_tweet_copy_risk_findings(findings)
+    ))
+}
+
 // ── 入口与回执 ───────────────────────────────────────────────────────────────
 
 /// `twitter-publish` 的输入（CLI 解析后传进来）。
@@ -347,6 +408,9 @@ pub(crate) struct TwitterPublishOptions {
 pub(crate) struct TwitterReport {
     pub mode: &'static str,
     pub plan: TweetPlan,
+    /// 推文文案里的 `high-risk` 命中；预演照常返回并警告，非空时 `--execute` 在开浏览器之前硬拒。
+    #[serde(default)]
+    pub copy_risk_high: Vec<TweetCopyRiskFinding>,
     pub receipt: PublishReceipt,
 }
 
@@ -386,6 +450,12 @@ impl TwitterReport {
         }
         if let Some(skipped) = &self.receipt.skipped {
             lines.push(format!("跳过：{}（{}）", skipped.code, skipped.reason));
+        }
+        if !self.copy_risk_high.is_empty() {
+            lines.push(format!(
+                "⚠ {}",
+                tweet_copy_risk_warning(&self.copy_risk_high)
+            ));
         }
         lines.join("\n")
     }
@@ -454,14 +524,19 @@ pub(crate) fn run_twitter_publish(opts: &TwitterPublishOptions) -> Result<Twitte
         Err(_) if opts.probe => TweetPlan::probe_only(),
         Err(error) => return Err(error),
     };
+    let copy_risk_high = scan_tweet_copy_risk(&plan.text);
     if !opts.probe {
         validate_media_exist(&plan.media)?;
         if !opts.execute {
             return Ok(TwitterReport {
                 mode: "dry-run",
                 plan: plan.clone(),
+                copy_risk_high,
                 receipt: dry_run_receipt(&plan),
             });
+        }
+        if let Some(reason) = tweet_copy_risk_refusal(&copy_risk_high) {
+            return Err(reason);
         }
     }
     let runtime = tokio::runtime::Runtime::new()
@@ -471,11 +546,13 @@ pub(crate) fn run_twitter_publish(opts: &TwitterPublishOptions) -> Result<Twitte
         SessionOutcome::Probed { dir, summary } => Ok(TwitterReport {
             mode: "probe",
             plan,
+            copy_risk_high: copy_risk_high.clone(),
             receipt: probe_receipt(&dir, &summary),
         }),
         SessionOutcome::Uploaded(staged) => Ok(TwitterReport {
             mode: "execute",
             plan: plan.clone(),
+            copy_risk_high: copy_risk_high.clone(),
             receipt: receipt_from(&staged),
         }),
     }
@@ -2246,6 +2323,7 @@ mod tests {
         let report = TwitterReport {
             mode: "execute",
             plan: build_plan(&[], "你好").unwrap(),
+            copy_risk_high: Vec::new(),
             receipt: PublishReceipt {
                 platform: PLATFORM,
                 execution: Execution::Published,
@@ -2259,5 +2337,58 @@ mod tests {
         assert!(text.contains("published"), "{text}");
         assert!(text.contains("https://x.com/example/status/9"), "{text}");
         assert!(text.contains("（无）"), "{text}");
+    }
+
+    #[test]
+    fn scan_tweet_copy_risk_keeps_only_high_levels_and_dedupes() {
+        let findings = scan_tweet_copy_risk("行业第一品牌，最好的季节，行业第一品牌");
+        assert_eq!(
+            findings,
+            vec![TweetCopyRiskFinding {
+                word: "第一".to_owned(),
+                origin: "text".to_owned(),
+            }]
+        );
+        assert!(tweet_copy_risk_refusal(&findings).is_some());
+        assert!(tweet_copy_risk_warning(&findings).contains("第一@text"));
+
+        let notice_only = scan_tweet_copy_risk("最好的季节，最大的收获");
+        assert!(notice_only.is_empty(), "{notice_only:?}");
+        assert!(tweet_copy_risk_refusal(&notice_only).is_none());
+    }
+
+    #[test]
+    fn dry_run_reports_copy_risk_high_and_warns_without_refusing() {
+        let opts = TwitterPublishOptions {
+            text: Some("行业第一的选择".to_owned()),
+            ..TwitterPublishOptions::default()
+        };
+        let report = run_twitter_publish(&opts).unwrap();
+        assert_eq!(report.mode, "dry-run");
+        assert_eq!(
+            report.copy_risk_high,
+            vec![TweetCopyRiskFinding {
+                word: "第一".to_owned(),
+                origin: "text".to_owned(),
+            }]
+        );
+        let text = report.render_text();
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(text.contains("第一@text"), "{text}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["copy_risk_high"][0]["word"], "第一");
+        assert_eq!(json["copy_risk_high"][0]["origin"], "text");
+    }
+
+    #[test]
+    fn execute_refuses_high_risk_text_before_opening_browser() {
+        let opts = TwitterPublishOptions {
+            text: Some("行业第一的选择".to_owned()),
+            execute: true,
+            ..TwitterPublishOptions::default()
+        };
+        let err = run_twitter_publish(&opts).unwrap_err();
+        assert!(err.contains("广告法高危词"), "{err}");
+        assert!(err.contains("第一@text"), "{err}");
     }
 }
