@@ -526,23 +526,57 @@ fn ai_generated_warning(ai_generated: bool) -> Option<String> {
     })
 }
 
-/// 从一篇 `checks.json` 里挑出 `copy_risk.hits` 中 `level == high-risk` 的命中。
+/// 从一篇 `checks.json` 与 `note.md` 里收集 `high-risk` 命中（同 `word@origin` 只记一次）。
+///
+/// 两份来源都要看：`checks.json` 是打包时记下的（包被手动改过也仍算数）；
+/// 发布前再独立扫一遍真正要发出去的 `note.md`——旧包没有 `copy_risk` 段、
+/// 或打包后正文被改过时，只信 `checks.json` 会漏掉广告法极限词。
 /// 判据取 `copy_risk::Level::High.label()` 而不是手写字面量：词表或标签改名时两边不会漂。
-fn copy_risk_high_findings(note: &str, check: &serde_json::Value) -> Vec<CopyRiskFinding> {
+fn copy_risk_high_findings(
+    note: &str,
+    check: &serde_json::Value,
+    note_md: &str,
+) -> Vec<CopyRiskFinding> {
     let high = crate::copy_risk::Level::High.label();
-    check["copy_risk"]["hits"]
+    let mut findings: Vec<CopyRiskFinding> = Vec::new();
+    let recorded = check["copy_risk"]["hits"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|h| h["level"].as_str() == Some(high))
         .filter_map(|h| {
-            Some(CopyRiskFinding {
-                note: note.to_owned(),
-                word: h["word"].as_str()?.to_owned(),
-                origin: h["origin"].as_str().unwrap_or("?").to_owned(),
-            })
-        })
-        .collect()
+            Some((
+                h["word"].as_str()?.to_owned(),
+                h["origin"].as_str().unwrap_or("?").to_owned(),
+            ))
+        });
+    for (word, origin) in recorded {
+        push_copy_risk_finding(&mut findings, note, word, origin);
+    }
+    for hit in crate::copy_risk::scan_markdown(note_md).hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_copy_risk_finding(&mut findings, note, hit.word, hit.origin);
+        }
+    }
+    findings
+}
+
+/// 同一篇里 `word@origin` 相同只记一次：`checks.json` 与重扫 `note.md` 通常给出同一条，
+/// 重复计数会把「1 处」报成「2 处」。
+fn push_copy_risk_finding(
+    findings: &mut Vec<CopyRiskFinding>,
+    note: &str,
+    word: String,
+    origin: String,
+) {
+    let finding = CopyRiskFinding {
+        note: note.to_owned(),
+        word,
+        origin,
+    };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
 }
 
 /// 把高危词命中压成一行可读清单：最多列 5 条 `word@origin（note）`，超出只报总数。
@@ -648,10 +682,10 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         let check: serde_json::Value = serde_json::from_str(&check_raw)
             .map_err(|e| format!("{name} checks.json 解析失败：{e}"))?;
         let check_passed = check["passed"].as_bool() == Some(true);
-        copy_risk_high.extend(copy_risk_high_findings(&name, &check));
 
         let note_md = std::fs::read_to_string(dir.join("note.md"))
             .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
+        copy_risk_high.extend(copy_risk_high_findings(&name, &check, &note_md));
         let (title, body) = parse_note_md(&note_md);
 
         let (images, videos) = load_note_media(&dir, &name)?;
@@ -4560,5 +4594,61 @@ mod tests {
         let notice_only = plan_package(&pkg, Some("note-01"), false).unwrap();
         assert!(notice_only.copy_risk_high.is_empty(), "{notice_only:?}");
         assert!(execute_refusal(&notice_only).is_none(), "notice 级不该硬拒");
+    }
+
+    /// 发布侧不能只信 `checks.json`：旧包没有 `copy_risk` 段、或打包后正文被改过时，
+    /// 预检必须独立重扫真正要发出去的 `note.md`，否则高危词换条路就绕过了门禁。
+    #[test]
+    fn publish_rescans_note_md_and_dedupes_recorded_copy_risk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), "");
+        let pkg = dir.path().join("pkg");
+        let note_md = pkg.join("note-01/note.md");
+        let note_checks = pkg.join("note-01/checks.json");
+
+        // 旧版包：checks.json 没有 copy_risk 段，note.md 里却有「行业第一」。
+        std::fs::write(&note_md, "# 测试\n\n行业第一的方案。\n").unwrap();
+        let report = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert_eq!(
+            report.copy_risk_high,
+            vec![CopyRiskFinding {
+                note: "note-01".to_owned(),
+                word: "第一".to_owned(),
+                origin: "body:L3".to_owned(),
+            }],
+            "缺 copy_risk 段也要从 note.md 重新扫出来"
+        );
+        assert!(execute_refusal(&report).is_some(), "重扫命中也必须硬拒");
+
+        // 正常打包：checks.json 与 note.md 同一条命中只算一次。
+        std::fs::write(
+            &note_checks,
+            r#"{"passed":true,"copy_risk":{"blocking":false,"hits":[
+                {"rule_id":"ranking","level":"high-risk","word":"第一","origin":"body:L3"}
+            ],"summary":"high-risk 第一@body:L3"}}"#,
+        )
+        .unwrap();
+        let report = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert_eq!(
+            report.copy_risk_high.len(),
+            1,
+            "同一条命中不该重复计数：{:?}",
+            report.copy_risk_high
+        );
+
+        // 正文改干净但 checks.json 还留着旧命中：仍按高危拒（宁可多拦一次）。
+        std::fs::write(&note_md, "# 测试\n\n正文。\n").unwrap();
+        let stale = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert_eq!(
+            stale.copy_risk_high.len(),
+            1,
+            "打包时记下的命中不会因为改正文就自动消失"
+        );
+
+        // 重新打包（checks.json 清掉旧命中）后放行。
+        std::fs::write(&note_checks, r#"{"passed":true}"#).unwrap();
+        let clean = plan_package(&pkg, Some("note-01"), false).unwrap();
+        assert!(clean.copy_risk_high.is_empty(), "{clean:?}");
+        assert!(execute_refusal(&clean).is_none());
     }
 }

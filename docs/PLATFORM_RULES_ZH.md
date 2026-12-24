@@ -40,7 +40,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 对 `high-risk` 命中在开浏览器之前硬拒（预检仍可跑并给出 `copy_risk_high` 与警告），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 对 `high-risk` 命中在开浏览器之前硬拒（预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体

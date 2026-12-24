@@ -364,7 +364,8 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   内容自动发布）——这类内容只能人工在小红书 App 内发布并勾选平台 AI 声明。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
-  （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。打包端与 `preflight`
+  （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
+  `note.md` 去重合并，旧包没有 `copy_risk` 段或打包后改过正文也逃不掉。打包端与 `preflight`
   仍不因 copy_risk 翻 `passed`（照片笔记里「第一次去」「最好的季节」是常态）；先改文案再重新打包。
 
 - 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
