@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 发布侧只信 checks.json 的旧 copy_risk 记录：旧包缺段或打包后改正文就能绕过高危词闸门
+
+**现象：** 上一条补的小红书发布侧高危词硬拒只读每篇 `checks.json.copy_risk.hits`。但 `checks.json` 是打包那一刻的快照：2026-12-13 之前打的旧包根本没有 `copy_risk` 段，打包后手改 `note.md` 改出新极限词也不会刷新它——预检收不到 high-risk，`--execute` 照样放行。
+
+**根因：** 把「打包期生成的检查产物」当成了发布期的事实来源；真正会被发出去的是 `note.md`，不是 `checks.json`。另外 `xhs-package` 只在打包结尾写一次 `checks.json`，之后没有任何回写校验。
+
+**修复：** ① `src/xhs.rs`：`copy_risk_high_findings` 增加 `note_md: &str` 参数，先收 `checks.json` 记录、再用 `crate::copy_risk::scan_markdown(note_md)` 独立重扫实际要发的正文；新增 `push_copy_risk_finding` 按 `word@origin` 去重（打包记录与重扫通常给同一条，重复计数会把 1 处报成 2 处）；`plan_package` 把读 `note.md` 提到收集命中之前。② `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md`（§2 / §5 / §6） / README 同步「预检独立重扫 `note.md`」。
+
+**防复发：** ① 发布前的合规判定要尽量从「将被发布的内容」重新推导，不要只信打包期产物——包是文件，能被手改、也会跨版本变旧；② 引入重扫时先设计去重键，否则打包记录 + 重扫会让命中数翻倍、截断「最多列 5 条」提前触发；③ 旧记录保守保留（正文改干净但 `checks.json` 仍留着命中时仍拒），宁可多拦一次。
+
+**证据：** 新增 `xhs::tests::publish_rescans_note_md_and_dedupes_recorded_copy_risk`（缺 `copy_risk` 段的旧包从 `note.md` 重扫命中并可硬拒；同一条命中与 `checks.json` 去重后只算 1 处；旧记录未刷新时保守保留；重打包后放行）。**边界：** 只重扫 `note.md` 的标题/正文/标签，图内文字仍靠人工；未真机复测 `--execute` 路径；其它平台包同样没接。
+
 ### 2026-12-24 小红书广告法高危词只提示不拦：极限词上线即发，发布侧没有最后一道闸
 
 **现象：** 用户反馈小红书账号已经违规；复核 `copy_risk` 链路：`xhs-package` 在 `checks.json` 写了 `copy_risk` 块（`blocking: false`），`plan_package` 根本不读它，`xhs-publish --execute` 对「行业第一」「最佳」这类 `high-risk` 命中照发，预检也一字不提。

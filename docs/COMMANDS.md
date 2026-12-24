@@ -454,7 +454,9 @@ Behavior notes:
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
-  hits ("best season" style context words) only warn. Packaging and `preflight` still never flip
+  hits ("best season" style context words) only warn. Preflight also re-scans each note's
+  `note.md` and merges hits (deduplicated), so legacy packages without a copy_risk block or copy
+  edited after packaging cannot slip through. Packaging and `preflight` still never flip
   `passed` on copy_risk; fix the copy and repack.
 
 - Whether a card fits is decided by the browser: the layout model only picks the font size and

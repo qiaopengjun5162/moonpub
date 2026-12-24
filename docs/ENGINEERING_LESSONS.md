@@ -16,6 +16,18 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-24 The publish side trusted only the old checks.json copy_risk snapshot: legacy packages or post-packaging edits could bypass the high-risk gate
+
+**Symptom:** The previous fix hard-refused Xiaohongshu `--execute` by reading only `checks.json.copy_risk.hits`. But `checks.json` is a snapshot from packaging time: packages built before 2026-12-13 have no `copy_risk` block at all, and editing `note.md` after packaging never refreshes it — preflight saw no high-risk hit and `--execute` went ahead.
+
+**Root cause:** The pack-time check artifact was treated as the publish-time source of truth; what actually gets published is `note.md`, not `checks.json`. `xhs-package` also writes `checks.json` once at the end and never re-validates it later.
+
+**Fix:** ① `src/xhs.rs`: `copy_risk_high_findings` takes `note_md: &str`, collects the `checks.json` records first and then re-scans the text actually being published with `crate::copy_risk::scan_markdown(note_md)`; new `push_copy_risk_finding` dedupes by `word@origin` (the pack record and the rescan usually yield the same hit, and counting it twice would report 1 hit as 2); `plan_package` reads `note.md` before collecting hits. ② Sync `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md` (§2 / §5 / §6) / README with the "preflight re-scans `note.md`" rule.
+
+**Prevention:** ① Derive publish-time compliance decisions from the content to be published whenever possible instead of trusting pack-time artifacts — packages are files, they can be hand-edited and go stale across versions. ② Design the dedupe key before adding a rescan, otherwise pack records plus rescan double the count and trip the "list at most 5" truncation early. ③ Keep old records conservatively (still refuse when the copy was cleaned but `checks.json` still has a hit) — better to block twice than miss once.
+
+**Evidence:** New `xhs::tests::publish_rescans_note_md_and_dedupes_recorded_copy_risk` (a legacy package without a `copy_risk` block is caught by rescanning `note.md` and refused; the same hit is counted once after dedupe with `checks.json`; a stale record is kept conservatively; repackaging clears it). **Boundaries:** only rescans the title/body/tags in `note.md`, text inside images still needs a human; the `--execute` path was not re-run on a real device; the other platform packages still have no such gate.
+
 ### 2026-12-24 Xiaohongshu ad-law high-risk wording only warned: superlatives slip through to auto-publish with no final gate
 
 **Symptom:** The user reported their Xiaohongshu account had already been penalized. Auditing the `copy_risk` chain: `xhs-package` wrote a `copy_risk` block into `checks.json` (`blocking: false`), `plan_package` never read it, and `xhs-publish --execute` would publish copy hitting `high-risk` words like "industry first" / "best" without a word of warning in preflight.
