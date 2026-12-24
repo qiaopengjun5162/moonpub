@@ -789,13 +789,13 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub mark-ready` | 移动文章包到 Articles/ready |
 | `moonpub mark-published` | 在指定平台把文章标记为已发布（默认 `wechat`，同时把文章包移动到 Articles/published）并写入统一发布台账 |
 | `moonpub publish-status` | 跨平台发布矩阵（全部文章或单篇）：哪些已发布、包就绪、仅预演、未发布；台账为空时公众号回退读 Articles/published（`--json` 输出 publish-status/v1） |
-| `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目，其余只出计划或 `--execute` 真发，输出各平台结果与台账状态；`--material <目录>` 从 `package-all` 的 `manifest.json` 自动推导离线包，`--xhs-longform` / `--douyin-article` 直接用文章正文车道，`--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入 X（推特）（共用文案高危词门禁）；`--explain` 只打印逐平台计划（动作 + 规则码 + 原因），即使带 `--execute` 也不执行（`--json` 输出 publish-plan/v1，普通模式仍为 publish-all/v1） |
+| `moonpub publish-all` | 全平台统一发布：跳过已发布与待人工/待核实的条目， 其余只出计划或 `--execute` 真发，输出各平台结果与台账状态；`--material <目录>`  从 `package-all` 的 `manifest.json` 自动推导离线包，`--xhs-longform` / `--douyin-article` 直接用文章正文车道，`--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入 X（推特）（共用文案高危词门禁），`--youtube-video` 配 `--youtube-title` / `--youtube-desc` / `--youtube-privacy` 接入 YouTube 上传车道（共用文案高危词门禁）；`--explain` 只打印逐平台计划（动作 + 规则码 + 原因），即使带 `--execute` 也不执行（`--json` 输出 publish-plan/v1，普通模式仍为 publish-all/v1） |
 | `moonpub feedback` | 发布后闭环：`add` 录入指标，`list` 看每篇每平台的最新快照，`report` 复盘平台均值与文章榜单（`--window 7d\|30d` 追加窗口内首尾快照增长），`brief` 发布前体检，`sync-xhs <report.json>` 按台账 note id 导入 `xhs-analyze --json` 报告（`--match-title` 才启用标题兜底，`--apply` 才写入，同一 UTC 日跳过；不开浏览器、不写平台） |
 | `moonpub archive` | 向 Obsidian vault 衔接归档：`plan` 扫描可追溯条目、校验 frontmatter 与断链，并把封签计划写到 `<articles>/.moonpub/archive-plan-*.json`；`apply --plan <file> --yes` 重新验签，写入带 marker 的归档副本（`lifecycle: 存档` + `archived_from`），并在 `_archive_manifest.json` 记录幂等键，重复 apply 不增条目、不覆盖已存在目标（缺 `--yes` 退出码 2、输出 `action: refused_needs_confirmation` 外信封且零写）；`verify` 只读检查缺字段、断链与重复条目（`--json` 输出 archive-plan/v1、archive-result/v1、archive-verify/v1；所有 knowledge JSON 外信封都带 `schema`/`version`/`action`/`next_command`/`requires_confirmation`/`redacted`）。目标目录取内置类别映射，可用 `MOONPUB_KNOWLEDGE_VAULT` / `MOONPUB_KNOWLEDGE_MAP` 覆盖 |
 | `moonpub retention` | 源资产 / 派生产物分级：`scan` 按一张有序策略表把本地产物归入 git / obsidian / discard / manual（每条保留都挂闭集理由），被 markdown 链接、发布台账或 feedback 记录引用的产物受保护，凭据文件只提示不删，dataless 云占位文件跳过并计数，并把封签报告写到 `<articles>/.moonpub/retention-report-*.json`；发布台账不可信（旧格式 / 链校验失败 / 不可读）时按 fail-closed 降级：报告带 `ledger_warning`、所有丢弃候选改判 `manual`（`basis: manual.ledger-untrusted`）而不是整轮报错；`apply --report <file> --yes` 重新验签、二次复核引用后只删超期且无引用的丢弃档（缺 `--yes` 退出码 2、输出 `action: refused_needs_confirmation` 且零写；`--json` 输出 retention-report/v1、retention-result/v1） |
 | `moonpub loop` | 输入→输出→存档→复盘→优化→重构的闭环：`status` 从本地台账、feedback、归档清单与 vault 教训目录实时算出六环节记录与断点（`published_without_feedback`、`lesson_without_guard`）；`review --window 7d\|30d` 预演反馈复盘（每条带 `observed_at` 与 `missing`，`--write` 才落到 vault 复盘目录）；`advice` 列出分级为建议或待观察的候选（`--json` 输出 loop/v1、loop-review/v1、loop-advice/v1） |
 | `moonpub export` | 通用导出入口 |
-| `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演） |
+| `moonpub youtube` | 发布视频到 YouTube：有 OAuth 凭据就走官方 Data API v3 ，没有就落到独立 Chrome profile 的 Studio 上传页（默认预演；标题 / 描述 / 标签命中广告法 `high-risk` 在预演警告、`--execute` 在读凭据或开浏览器前拒绝） |
 
 `moonpub youtube` 自己选路线：`YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` +
 一个 refresh token 三样齐了就走官方 YouTube Data API v3，缺任何一样就退到 Studio
@@ -806,7 +806,10 @@ moonpub push   Articles/drafts/<slug>.md
 （`--headed` 才打开可见窗口，便于首次登录或人工核对），只填标题与描述——`--tag`
 标签由 API 车道写入，尚未接入 Studio 自动化。自动化车道即使带了
 `--execute`，对 `--privacy public` 也不会按发布按钮——Studio 页面结构未在真实账号上
-度量过，所以它只填好字段、停在按钮之前。
+度量过，所以它只填好字段、停在按钮之前。标题 / 描述 / 标签里的广告法 `high-risk`
+命中（与 `xhs-publish` 共用扫描器）在预演 `warnings:` 段列出；`--execute`（含
+`publish-all --youtube-video ... --execute`）在读凭据或开浏览器之前以本地构建失败
+拒绝，`notice` 级只警告。
 
 `moonpub feedback` 把「发布之后」和「下一篇之前」接成一个闭环。指标由你查看平台
 后台后手工录入：记录以 append-only JSONL 落在

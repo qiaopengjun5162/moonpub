@@ -29,7 +29,7 @@ use super::Risk;
 use super::api::{self, YouTubeApi};
 use super::auth::{self, Credentials, Environment, OAuth};
 use super::browser;
-use super::plan::{CheckedPlan, Lane, Privacy, VideoPlan, parse_tags};
+use super::plan::{CheckedPlan, Lane, Privacy, VideoPlan, parse_tags, video_copy_risk_refusal};
 
 /// 平台标识，进回执。与 `docs/MULTIPLATFORM_PUBLISH_ARCHITECTURE_ZH.md` 的清单一致。
 const PLATFORM: &str = "youtube";
@@ -513,6 +513,15 @@ fn run_upload_capture(
 
     if is_dry_run(risk, plan.execute) {
         return Ok((render_preview(&checked, &chosen, risk), None));
+    }
+
+    // 广告法高危词：预演已把它写进 warnings，执行前在这里硬拒——早于读凭据换 token
+    // 与开浏览器，独立命令与 publish-all 的 YouTube 车道共用这一道闸。
+    if let Some(reason) = video_copy_risk_refusal(&checked.copy_risk_high) {
+        return Err(AppError::BuildFailed {
+            step: "youtube",
+            message: reason,
+        });
     }
 
     let (receipt, credential) = match chosen {
@@ -1224,6 +1233,33 @@ mod tests {
         assert!(!clean.contains("warnings:"), "{clean}");
     }
 
+    /// 广告法高危词：预演只警告不拒（warnings 段带上命中），`--execute` 在开浏览器 /
+    /// 读凭据之前以 BuildFailed(step=youtube) 拒绝。
+    #[test]
+    fn copy_risk_warns_on_dry_run_and_refuses_execute_before_any_upload() {
+        let mut dry = plan(Lane::Browser, false);
+        dry.file = video_fixture();
+        dry.title = "行业第一的教程".to_owned();
+        let (text, receipt) =
+            run_upload_capture(&dry, Risk::Mutating).expect("预演不该被高危词打断");
+        assert!(receipt.is_none(), "预演不产生发布回执");
+        assert!(text.contains("warnings:"), "{text}");
+        assert!(
+            text.contains("广告法高危词") && text.contains("第一@title"),
+            "预演要把命中写进 warnings 段：{text}"
+        );
+
+        let mut run = dry.clone();
+        run.execute = true;
+        run.lane = Lane::Browser;
+        let err =
+            run_upload_capture(&run, Risk::Mutating).expect_err("--execute 必须在高危词上硬拒");
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("第一@title")),
+            "{err:?}"
+        );
+    }
+
     #[test]
     fn explicit_api_without_credentials_fails_before_any_request() {
         let command = YoutubeCommand::Upload(plan(Lane::Api, true));
@@ -1538,6 +1574,7 @@ mod tests {
             format: VideoFormat::Mp4,
             size_bytes: 1024,
             warnings: Vec::new(),
+            copy_risk_high: Vec::new(),
         }
     }
 

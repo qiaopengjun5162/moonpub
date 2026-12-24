@@ -924,8 +924,12 @@ Behavior notes:
   plus `--twitter-text <text>` or `--twitter-text-file <file>` (both text flags together are
   rejected; one is required for twitter to be scheduled) runs the twitter-publish lane
   (shares its copy-risk gate: `--execute` refuses `high-risk` wording in the resolved text as
-  `BuildFailed` before the browser opens);
-  `xhs-longform`, `douyin-article` and `twitter-publish` also work as standalone commands.
+  `BuildFailed` before the browser opens); `--youtube-video <file>` (with `--youtube-title` /
+  `--youtube-desc` / `--youtube-privacy`) runs the youtube upload lane and shares its
+  copy-risk gate (`--execute` refuses `high-risk` wording in title, description or tags as
+  `BuildFailed` before credentials are read or a browser opens);
+  `xhs-longform`, `douyin-article`, `twitter-publish` and `youtube` also work as standalone
+  commands.
 - `package-all <article.md> --out <dir>` builds the five offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`, `bili`) under `<dir>` from one article's `<slug>.cards`
   directory and optional `<slug>.publish-copy.md`, writes `<dir>/manifest.json`
@@ -1004,6 +1008,11 @@ youtube behavior notes:
   magic wins and a warning is printed. Repeated `--tag` values merge in
   first-seen order, deduplicated case-insensitively; a tag total above 500
   characters is a warning only, since that platform number was not re-measured.
+- **Ad-law copy-risk gate.** High-risk wording in the title, non-empty description or
+  each non-empty tag (same `src/copy_risk.rs` scanner as `xhs-publish`; `notice`-level
+  hits only warn) is listed in the `warnings:` section on the dry run; `--execute`
+  refuses with `BuildFailed` (step `youtube`) before credentials are read or the
+  browser opens, and `publish-all --youtube-video ... --execute` inherits the same gate.
 - API lane: `videos.insert` over Google's resumable upload protocol (init → one
   PUT streaming the file into the returned `Location` → `videos.list` readback of
   `status.uploadStatus`). The client does **not** resume an interrupted upload:

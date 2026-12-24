@@ -207,6 +207,13 @@ impl Lane {
     }
 }
 
+/// 广告法 `high-risk` 命中（与其它平台共用 `src/copy_risk.rs`），同 `word@origin` 只记一次。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VideoCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
 /// 已经确认过存在、可以直接进车道的计划。
 pub(crate) struct CheckedPlan {
     pub(crate) plan: VideoPlan,
@@ -214,6 +221,8 @@ pub(crate) struct CheckedPlan {
     pub(crate) size_bytes: u64,
     /// 只提示不拦的问题（例如标签总长度可能超平台口径）。
     pub(crate) warnings: Vec<String>,
+    /// `--execute` 硬拒名单：标题 / 描述 / 标签里命中的 `high-risk` 广告法用语。
+    pub(crate) copy_risk_high: Vec<VideoCopyRiskFinding>,
 }
 
 impl VideoPlan {
@@ -309,13 +318,89 @@ impl VideoPlan {
             }
         }
 
+        let copy_risk_high = scan_video_copy_risk(self);
+        if !copy_risk_high.is_empty() {
+            warnings.push(video_copy_risk_warning(&copy_risk_high));
+        }
+
         Ok(CheckedPlan {
             plan: self.clone(),
             format,
             size_bytes: meta.len(),
             warnings,
+            copy_risk_high,
         })
     }
+}
+
+/// 重扫真正要发出去的文案：标题 / 非空描述 / 每个非空标签走 `scan_plain`，只收
+/// `Level::High`（`notice` 只警告不拒）。浏览器车道目前只填标题与描述，但计划层按
+/// API 车道的全部字段统一扫描——不替某条车道开后门。
+pub(crate) fn scan_video_copy_risk(plan: &VideoPlan) -> Vec<VideoCopyRiskFinding> {
+    let mut findings = Vec::new();
+    collect_video_high_risk(&mut findings, &plan.title, "title");
+    if !plan.description.trim().is_empty() {
+        collect_video_high_risk(&mut findings, &plan.description, "desc");
+    }
+    for tag in &plan.tags {
+        if !tag.trim().is_empty() {
+            collect_video_high_risk(&mut findings, tag, "tags");
+        }
+    }
+    findings
+}
+
+fn collect_video_high_risk(findings: &mut Vec<VideoCopyRiskFinding>, text: &str, origin: &str) {
+    for hit in crate::copy_risk::scan_plain(text, origin).hits {
+        if hit.level != crate::copy_risk::Level::High {
+            continue;
+        }
+        let finding = VideoCopyRiskFinding {
+            word: hit.word,
+            origin: hit.origin,
+        };
+        if !findings.contains(&finding) {
+            findings.push(finding);
+        }
+    }
+}
+
+/// 最多列 5 条 `word@origin`，超出只报总数。
+fn list_video_copy_risk_findings(findings: &[VideoCopyRiskFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 预演警告：不挡预演，但 `--execute` 会凭它硬拒。
+pub(crate) fn video_copy_risk_warning(findings: &[VideoCopyRiskFinding]) -> String {
+    format!(
+        "标题/描述/标签命中广告法高危词（high-risk）{} 处：{}；`--execute` 会在上传之前拒，\
+         请先改文案后重试（notice 级只警告）",
+        findings.len(),
+        list_video_copy_risk_findings(findings)
+    )
+}
+
+/// `--execute` 前的硬拒理由；干净返回 `None`。
+pub(crate) fn video_copy_risk_refusal(findings: &[VideoCopyRiskFinding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "标题/描述/标签命中广告法高危词（high-risk）{} 处：{}；拒绝 --execute；\
+         请改 --title / --desc / --tag 后重试，或人工确认后在 YouTube Studio 内上传",
+        findings.len(),
+        list_video_copy_risk_findings(findings)
+    ))
 }
 
 /// 路径/文件类校验失败的统一造错。
@@ -350,7 +435,9 @@ pub(crate) const VIA_CHOICES: &str = "auto|api|browser";
 mod tests {
     use super::{
         DESCRIPTION_MAX_CHARS, Lane, PRIVACY_CHOICES, Privacy, TAGS_TOTAL_HINT_CHARS,
-        TITLE_MAX_CHARS, VIA_CHOICES, VideoFormat, VideoPlan, detect_format, parse_tags,
+        TITLE_MAX_CHARS, VIA_CHOICES, VideoCopyRiskFinding, VideoFormat, VideoPlan, detect_format,
+        list_video_copy_risk_findings, parse_tags, video_copy_risk_refusal,
+        video_copy_risk_warning,
     };
     use std::path::{Path, PathBuf};
 
@@ -701,5 +788,88 @@ mod tests {
         let checked = original.clone().check().expect("check");
         assert_eq!(checked.plan, original);
         let _ = Path::new(&checked.plan.file);
+    }
+
+    /// 广告法高危词：标题 / 非空描述 / 每个非空标签各自扫描，只收 high-risk，同
+    /// `word@origin` 去重；`check()` 不因高危词报错（硬拒留给 `--execute`），
+    /// notice 级不进硬拒名单。
+    #[test]
+    fn copy_risk_scan_covers_title_description_and_tags_deduped() {
+        let path = file_named("copy-risk.mp4", MP4);
+        let clean = plan(path.clone()).check().expect("干净文案必须过");
+        assert!(clean.copy_risk_high.is_empty());
+        assert!(
+            !clean.warnings.iter().any(|w| w.contains("广告法高危词")),
+            "干净文案不该出现广告法警告：{:?}",
+            clean.warnings
+        );
+
+        let mut p = plan(path.clone());
+        p.title = "行业第一的教程 行业第一".to_owned();
+        p.description = "国家级方案".to_owned();
+        p.tags = vec!["最佳工具".to_owned(), "rust".to_owned()];
+        let checked = p.check().expect("高危词只进硬拒名单，不在 check 里报错");
+        assert_eq!(
+            checked.copy_risk_high,
+            vec![
+                VideoCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "title".to_owned(),
+                },
+                VideoCopyRiskFinding {
+                    word: "国家级".to_owned(),
+                    origin: "desc".to_owned(),
+                },
+                VideoCopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "tags".to_owned(),
+                },
+            ],
+            "同 word@origin 只记一次，且三个字段都扫到"
+        );
+        assert!(
+            checked
+                .warnings
+                .iter()
+                .any(|w| w.contains("广告法高危词") && w.contains("第一@title")),
+            "预演警告要把命中列出来：{:?}",
+            checked.warnings
+        );
+        let refusal = video_copy_risk_refusal(&checked.copy_risk_high).expect("非空必须给拒绝理由");
+        assert!(
+            refusal.contains("第一@title") && refusal.contains("--execute"),
+            "{refusal}"
+        );
+        assert_eq!(video_copy_risk_refusal(&[]), None);
+
+        // notice 级（「最好的季节」）只警告不拒：不进 copy_risk_high，也不给拒绝理由。
+        let mut notice = plan(path);
+        notice.title = "最好的季节".to_owned();
+        let checked = notice.check().expect("notice 级不该拦");
+        assert!(
+            checked.copy_risk_high.is_empty(),
+            "{:?}",
+            checked.copy_risk_high
+        );
+        assert!(video_copy_risk_refusal(&checked.copy_risk_high).is_none());
+    }
+
+    /// 命中清单最多列 5 条，超出只报总数——理由与 twitter / xhs 的同形实现。
+    #[test]
+    fn copy_risk_listing_truncates_after_five_and_reports_total() {
+        let findings: Vec<VideoCopyRiskFinding> = (0..6)
+            .map(|i| VideoCopyRiskFinding {
+                word: format!("词{i}"),
+                origin: "title".to_owned(),
+            })
+            .collect();
+        let listed = list_video_copy_risk_findings(&findings);
+        assert!(
+            listed.contains("词0@title") && listed.contains("词4@title"),
+            "{listed}"
+        );
+        assert!(!listed.contains("词5"), "超过 5 条只报总数：{listed}");
+        assert!(listed.contains("6 处"), "{listed}");
+        assert!(video_copy_risk_warning(&findings).contains("6 处"));
     }
 }

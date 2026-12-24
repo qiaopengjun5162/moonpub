@@ -27,9 +27,10 @@
 | B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核；`copy_risk` 有 `high-risk` 命中拒绝 `--execute` |
 | 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
 | 视频号 | `channels-package`（视频包） | 视频 3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率警告 | — | — | 默认人工上传；自动发布同上（`copy_risk` 有 `high-risk` 命中拒绝 `--execute`） |
-| X（推特） | 浏览器发帖 `twitter-publish` | **≤ 4 张** jpg/jpeg/png/webp/gif，**或**恰好 1 个视频 mp4/mov/m4v/webm，不可混放 | 单条推文，无独立标题 | **≤ 280 加权字符**（CJK 记 2、拉丁记 1、URL 统一记 23） | 默认预演 / `--probe` 只读 / `--execute` 经 x.com 发帖框提交；`copy_risk` 有 `high-risk` 命中拒绝 `--execute` |
+| X（推特） | 浏览器发帖 `twitter-publish` | **≤ 4 张** jpg/jpeg/png/webp/gif，**或**恰好 1 个视频 mp4/mov/m4v/webm，不可混放 | 单条推文，无独立标题 | **≤ 280  加权字符**（CJK 记 2、拉丁记 1、URL 统一记 23） | 默认预演 / `--probe` 只读 / `--execute` 经 x.com 发帖框提交；`copy_risk` 有 `high-risk` 命中拒绝 `--execute` |
+| YouTube | 视频上传 `youtube upload` | — | ≤ 100 字符（平台 `snippet.title`） | ≤ 5000 字符（平台 `snippet.description`） | 默认预演；`--execute` 走官方 Data API v3（OAuth 三样齐）或独立 profile 的 Studio 上传页；`copy_risk` 有 `high-risk` 命中在 读凭据 / 开浏览器前拒绝 `--execute` |
 
-> 不在本表的平台（如 YouTube）尚无离线图文包；X（推特）只有浏览器车道、没有离线包；不要凭印象补规则。
+> 不在本表的平台尚无离线图文包；X（推特）与 YouTube 都没有离线包，不要凭印象补规则。
 
 ---
 
@@ -40,7 +41,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 与 `xhs-longform --execute`（含 `publish-all --xhs-longform --execute`，扫标题 / 非空描述 / 每个话题走 `scan_plain`、清洗后正文走 `scan_markdown`；预演照常返回并警告、命中列表写进报告的 `copy_risk_high[]`）、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）、B 站发布侧（`bili submit` / `bili images` / `bili article --execute` 与 `publish-all --bili-package --execute`）、X（推特）发布侧（`twitter-publish --execute` 与 `publish-all --twitter-text / --twitter-text-file --execute` 重扫解析后的推文文字，预演写 `copy_risk_high[]` 并警告）、公众号发布侧（`push` / `ship` 在 `wechat_auto_publish` 且非 personal 账号时、`wechat-image --publish`、`publish-tupian`）对 `high-risk` 命中在开浏览器/读凭据/传图/换 token/生成封面之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题；B 站三条写命令各自重扫将发出的标题/简介/标签/正文，`bili_package` 的 `checks.json.copy_risk` 与重扫 `text.txt` 合并进 `loaded.copy_risk_high`；公众号 `push`/`ship` 重扫标题/非空摘要/正文，`wechat-image` 重扫 `--title`/`--text`，`publish-tupian` 重扫 `--title` 并合并本地 `.moonpub/wechat-image` 同标题留档正文，草稿路径与 `update-draft` 只警告），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 与 `xhs-longform --execute`（含 `publish-all --xhs-longform --execute`，扫标题 / 非空描述 / 每个话题走 `scan_plain`、清洗后正文走 `scan_markdown`；预演照常返回并警告、命中列表写进报告的 `copy_risk_high[]`）、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）、B 站发布侧（`bili submit` / `bili images` / `bili article --execute` 与 `publish-all --bili-package --execute`）、X（推特）发布侧（`twitter-publish --execute` 与 `publish-all --twitter-text / --twitter-text-file --execute` 重扫解析后的推文文字，预演写 `copy_risk_high[]` 并警告）、YouTube 发布侧（`youtube upload --execute` 与 `publish-all --youtube-video ... --execute` 重扫标题 / 非空描述 / 每个非空标签，预演在 `warnings:` 段警告）、公众号发布侧（`push` / `ship` 在 `wechat_auto_publish` 且非 personal 账号时、`wechat-image --publish`、`publish-tupian`）对 `high-risk` 命中在开浏览器/读凭据/传图/换 token/生成封面之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题；B 站三条写命令各自重扫将发出的标题/简介/标签/正文，`bili_package` 的 `checks.json.copy_risk` 与重扫 `text.txt` 合并进 `loaded.copy_risk_high`；公众号 `push`/`ship` 重扫标题/非空摘要/正文，`wechat-image` 重扫 `--title`/`--text`，`publish-tupian` 重扫 `--title` 并合并本地 `.moonpub/wechat-image` 同标题留档正文，草稿路径与 `update-draft` 只警告），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -158,6 +159,13 @@
 - **台账与总控**：`--article <md>` 写入统一发布台账（平台 id `twitter`）；`publish-all` 通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入同一浏览器车道（`package-all` 仍不产出 X 离线包）。
 - **真发状态**：尚未真机发布；首次运行前先手机端确认文案/媒体，再 `--probe`、再 `--execute`。
 
+### 3.9 YouTube
+
+- **上传车道**：`youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --tag b] [--privacy private|unlisted|public] [--via auto|api|browser] [--kids yes|no] [--headed] [--article <article.md>]`；OAuth 三样齐走官方 Data API v3，缺任何一样退到独立 profile `~/.config/moonpub/youtube-chrome-profile` 的 Studio 上传页；默认 `--privacy private`、默认预演。
+- **安全闸**：默认预演；`--execute` 才真的上传；`--privacy public` 时自动化车道即使带了 `--execute` 也停在发布按钮之前；带 `--article` 走统一发布台账（平台 id `youtube`）。
+- **广告法高危词**：`youtube upload` 与 `publish-all --youtube-video ... --execute` 共用 `copy_risk` 门禁：重扫标题 / 非空描述 / 每个非空标签，只收 `high-risk`；预演在 `warnings:` 段警告，`--execute` 在读凭据或开浏览器之前以 `BuildFailed`（step `youtube`）拒绝，`notice` 只警告。
+- **真发状态**：自动化车道 CDP 选择器按 2026-12 源码快照、未真机复测；首次运行先预演并手机确认文案与视频。
+
 ---
 
 ## 四、发布台账与状态口径（备查）
@@ -204,3 +212,4 @@
 | 2026-12-18 | 新增发布前置硬规则：正式发表前必须先在手机端预览并由用户确认，禁止跳过预览直接真发 | 用户要求「下次要先手机预览」 |
 | 2026-12-22 | 补记 X（推特）浏览器车道：≤ 280 加权字符、≤ 4 图或恰好 1 视频不可混放、独立 profile `twitter-chrome-profile`、默认无头 / `--headed`、无离线包、`publish-all` 暂未接入；选择器为 2026-12 快照待真机 `--execute` 复测 | `moonpub help twitter-publish` 与 PR #513/#520/#535 源码口径对齐 |
 | 2026-12-23 | 修正 X（推特）总控状态：`publish-all` 已通过 `--twitter-media` 配 `--twitter-text` / `--twitter-text-file` 接入同一 `twitter-publish` 浏览器车道（`package-all` 仍不含 X），取代 2026-12-22 行里「`publish-all` 暂未接入」的当前状态判断 | `moonpub help publish-all`、`src/publish_plan.rs`、`src/app_syndicate.rs` 与 README 口径对齐 |
+| 2026-12-24 | 补记 YouTube 发布侧合规：`youtube upload --execute` 与 `publish-all --youtube-video ... --execute` 在读凭据 / 开浏览器之前重扫标题 / 非空描述 / 每个非空标签，命中 `copy_risk` `high-risk` 即拒（预演在 `warnings:` 段警告，`notice` 只警告）；补 §3.9 与总表 YouTube 行 | `src/youtube/plan.rs`、`src/youtube/cli.rs`、`src/app_syndicate.rs` 与新增测试 |
