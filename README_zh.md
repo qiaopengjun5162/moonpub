@@ -750,8 +750,8 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
 | `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、外链/导流守卫含无协议头裸域名、语境类禁词可用 `--allow-terms` 豁免并留痕；`--ai` 标记 AI 生成内容，`xhs-publish --execute` 会拒该包，需人工 App 内发布并勾选 AI 声明；`checks.json.copy_risk` 的 `high-risk` 命中同样让 `xhs-publish --execute` 拒绝（`notice` 只警告）；不登录不上传） |
-| `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视 频号合规包（规格 + 文案导流红线校验，含裸域名），不登录不上传不发布 |
-| `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验，含裸域名），不登录 不上传不发布 |
+| `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视 频号合规包（规格 + 文案导流红线校验，含裸域名；`compliance.json` 另写非阻断 `copy_risk` 段，`channels-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝），不登录不上传不发布 |
+| `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验，含裸域名；`compliance.json` 另写非阻断 `copy_risk` 段（文案 + 短标题），`channels-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝），不登录 不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包： 剥 EXIF/GPS、SHA-256 清单、外链（含裸域名）/联系方式/坐标守卫、AI 声明提醒；全程离线，由人发布 |
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包 ：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器 提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫（外链含裸域名）；全程离线，由人在 creator.douyin.com 发布 |
 | `moonpub package-all` | 一份素材一次出五平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all --material <目录>` 预演命令（xhs/douyin/kuaishou/channels/bili；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布；B 站经 `--bili-package` 发图文动态，回执保持 PackageReady 直到 `mark-published`） |
@@ -771,7 +771,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub login` | 一次性扫码登录微信后台 |
 | `moonpub wechat-health` | 检查浏览器会话是否可复用；默认只读本地会话文件，`--headed` 才走浏览器探测；同时输出本地白名单诊断 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
-| `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸）。传 `--article` 可过统一发布台账闸门并入账 |
+| `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸；`--execute` 遇 `copy_risk` 的 `high-risk` 命中在开浏览器前拒绝，含重扫 `copy.txt`/`title.txt`）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub push` | 推送草稿并移动到 ready/ |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported` |

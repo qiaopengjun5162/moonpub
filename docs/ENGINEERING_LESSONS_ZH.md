@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 视频号发布侧不读 copy_risk：compliance.json 没有这一段，自动发布对极限词照发
+
+**现象：** 小红书两片（#629 / #631）都做了发布侧 `high-risk` 硬拒后，视频号仍是空白：`channels-package` / `channels-image-post` 的 `compliance.json` 只有导流违规与 `overall_passed`，没有 `copy_risk` 段；`channels-publish <pkg> --execute` 直接开浏览器填表、点发表，文案或短标题带「行业第一」「最佳」也会被真正发出去。
+
+**根因：** `copy_risk` 此前只接进小红书打包器与 `preflight`；视频号两条打包链和发布链从未引用它。`channels-publish` 的 `plan_from_package` 只校验 schema / `publish_action == manual` / `overall_passed == true`，与「文案合规」无关；即便只信打包期产物，旧包或手改 `copy.txt` 同样绕得过（与小红书 #631 同一个坑）。
+
+**修复：** ① `src/copy_risk.rs` 新增共享 `json_block(&[Hit])`（`blocking: false` + hits + summary），`xhs_package` 改调它避免两边形状漂移；② `channels_package` / `channels_image_post` 在 `compliance.json` 写非阻断 `copy_risk`（图文包文案 + 短标题一起扫，不翻 `overall_passed`）；③ `channels_publish` 的 `ChannelsPublishPlan` 增 `copy_risk_high: Vec<ChannelsCopyRiskFinding>`，`plan_from_package` 收 `compliance.json.copy_risk.hits` 里 `high-risk` 记录并独立重扫 `copy.txt` / `title.txt`，按 `word@origin` 去重（旧记录未刷新时保守保留）；④ `run_channels_execute` 在 `cdp::run` 之前调 `execute_copy_risk_gate`，非空即拒，`notice` 只警示；⑤ `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / README 同步。
+
+**防复发：** ① 同一张合规门禁表（AI 声明、copy_risk 硬拒）在「能自动点发表」的平台之间要横向补齐——小红书上线的闸门不能只留在小红书；② 打包端与发布端共用 `copy_risk::json_block` 一个序列化器，形状改一处两边同时变；③ 发布前判定继续从「将被发出去的 `copy.txt`/`title.txt`」重算并去重，不把打包期快照当唯一事实。
+
+**证据：** 新增 `copy_risk::tests::json_block_is_non_blocking_and_lists_hits`、`channels_package::tests::copy_risk_block_warns_without_blocking`、`channels_image_post::tests::copy_risk_covers_copy_and_title_without_blocking`（真 PNG 走 `build_package`，断言 `overall_passed` 仍 true 且 hits 含文案与短标题两处）、`channels_publish::tests::plan_rescans_copy_and_title_and_dedupes_recorded_copy_risk`（缺 `copy_risk` 旧包重扫命中并报错、与记录去重只算 1、notice 不进名单、改干净正文未重打包保守保留、清掉旧记录后放行）。**边界：** 只扫 `copy.txt` / `title.txt`，图内与视频画面文字仍靠人工；未真机复测 `--execute` 拒绝路径；抖音 / 快手 / B 站等平台包仍未接发布侧硬拒；公众号 `preflight` 仍只警告不拦。
+
 ### 2026-12-24 发布侧只信 checks.json 的旧 copy_risk 记录：旧包缺段或打包后改正文就能绕过高危词闸门
 
 **现象：** 上一条补的小红书发布侧高危词硬拒只读每篇 `checks.json.copy_risk.hits`。但 `checks.json` 是打包那一刻的快照：2026-12-13 之前打的旧包根本没有 `copy_risk` 段，打包后手改 `note.md` 改出新极限词也不会刷新它——预检收不到 high-risk，`--execute` 照样放行。

@@ -185,14 +185,20 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
 moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
                                       Offline WeChat Channels package: ffprobe checks real specs
                                       (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
-                                      scans copy for steering/contact red lines; never logs in or publishes.
+                                      scans copy for steering/contact red lines; compliance.json carries
+                                      a non-blocking copy_risk block, and channels-publish --execute
+                                      refuses any high-risk copy_risk hit before opening the browser;
+                                      never logs in or publishes.
 
 moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]
                                       Offline WeChat Channels image-post package: takes `cards --png`
                                       output (manifest order) or an image dir; hard checks <=18 images,
                                       aspect 0.33-3.0, no GIF; 20MB/copy/title are warnings only (official
                                       limits unpublished/conflicting). Scans copy+title for red lines;
-                                      never logs in or publishes. Image content needs human review.
+                                      compliance.json carries a non-blocking copy_risk block (copy +
+                                      short title); channels-publish --execute refuses any high-risk
+                                      hit before opening the browser; never logs in or publishes.
+                                      Image content needs human review.
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       Publish a compliance-checked photo note; DEFAULT = dry run
@@ -628,6 +634,7 @@ moonpub channels-publish <package-dir> [--json]
                                       Derive an offline publish plan from a channels-package/channels-image-post bundle (no browser)
 moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
                                       Opt-in auto-publish: probe/calibrate, upload, fill, gate-checked click; refuses if uncalibrated
+                                      --execute refuses before opening the browser on any copy_risk high-risk hit (copy.txt/title.txt rescan)
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
@@ -1591,8 +1598,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`, `session_source` (`file` / `browser` / `none`), `whitelist` (same view as `doctor --json`)
 - `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
-- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
-- `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
+- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `copy_risk_high[]` (`word`, `origin`; recorded copy_risk hits merged with a fresh rescan of copy.txt/title.txt, deduplicated), `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
+- `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, and it refuses before opening the browser when `copy_risk_high` is non-empty (high-risk ad-law wording recorded in compliance.json or found by rescanning copy.txt/title.txt); then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`, `path`, optional `ledger_warning`, `record` (flattened `FeedbackRecord` plus derived `interactions` and `engagement_rate_bp`)
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`

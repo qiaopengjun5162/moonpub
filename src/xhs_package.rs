@@ -1070,17 +1070,7 @@ fn input_formats(sources: &[PathBuf]) -> Vec<String> {
 /// 照片笔记里「第一次去」「最好的季节」是常态，硬拦会让真问题反而被淹掉；
 /// 发布侧 `xhs-publish --execute` 对 `high-risk` 命中硬拒（见 src/xhs.rs::execute_refusal）。
 fn copy_risk_json(copy: &str) -> Value {
-    let risk = crate::copy_risk::scan_markdown(copy);
-    json!({
-        "blocking": false,
-        "hits": risk.hits.iter().map(|h| json!({
-            "rule_id": h.rule_id,
-            "level": h.level.label(),
-            "word": h.word,
-            "origin": h.origin,
-        })).collect::<Vec<_>>(),
-        "summary": risk.summary(),
-    })
+    crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
 }
 
 /// 小红书视频笔记合规包（2026-12-18 新增）：恰好 1 个 mp4/mov + 人工标题/正文。
