@@ -2602,6 +2602,58 @@ mod tests {
         );
     }
 
+    /// 一个最小可被 `VideoPlan::check()` 认出的 mp4 夹具。
+    fn video_fixture(dir: &std::path::Path) -> PathBuf {
+        let path = dir.join("clip.mp4");
+        let mut bytes = vec![0u8; 32];
+        bytes[4..8].copy_from_slice(b"ftyp");
+        bytes[8..12].copy_from_slice(b"isom");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn execute_youtube_refuses_high_risk_copy_as_build_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("demo.md");
+        args.execute = true;
+        args.youtube_video = Some(video_fixture(dir.path()));
+        args.youtube_title = Some("行业第一的教程".to_owned());
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Youtube).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("广告法高危词") && message.contains("第一@title")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn youtube_upload_command_refuses_high_risk_copy_before_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = video_fixture(dir.path()).display().to_string();
+        let argv: Vec<String> = [
+            "upload",
+            video.as_str(),
+            "--title",
+            "国家级的选择",
+            "--execute",
+        ]
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+        let youtube = parse_youtube_command(&argv).unwrap();
+        let err = run_youtube_command(dir.path(), &youtube).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("国家级@title")),
+            "{err:?}"
+        );
+    }
+
     #[test]
     fn next_step_mentions_material_longform_article_and_twitter_lanes() {
         let xhs = Platform::Xhs.next_step();

@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 YouTube 发布侧不读 copy_risk：`youtube upload --execute` 与 publish-all YouTube 车道对极限词照传
+
+**现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站、公众号与 X（推特）都补齐发布侧 `copy_risk` 硬拒后，YouTube 是最后一个空白：`youtube upload --execute`（API 与浏览器两条车道）与 `publish-all --youtube-video ... --execute` 共用 `src/youtube/cli.rs::run_upload_capture`，在换 token 上传 `videos.insert` 或打开 Studio 上传页之前不扫描文案，`--title` / `--desc` / `--tag` 带「行业第一」「国家级」「最佳」照样传上去。
+
+**根因：** `src/youtube/` 只做文件 / 魔数 / 标题与描述长度 / 标签总长校验，从未引用 `src/copy_risk.rs`；预演 `warnings:` 段也不列命中，用户没有改文案的入口。
+
+**修复：** ① `src/youtube/plan.rs` 新增 `VideoCopyRiskFinding{word,origin}`、`CheckedPlan.copy_risk_high`、`scan_video_copy_risk`（标题 / 非空描述 / 每个非空标签走 `copy_risk::scan_plain`，origin 为 `title` / `desc` / `tags`，只收 `Level::High`、同 `word@origin` 去重；浏览器车道虽只填标题与描述，计划层按 API 全部字段统一扫描）、`list_video_copy_risk_findings`（最多 5 条 `word@origin`）、`video_copy_risk_warning` / `video_copy_risk_refusal`；`VideoPlan::check()` 计算命中并把它并入 `warnings`（预演 `render_preview` 自动印出 `warnings:` 段）；② `src/youtube/cli.rs::run_upload_capture` 在 `is_dry_run` 早退之后、`run_api_upload`（读凭据换 token）/ `run_browser_upload`（开浏览器）之前对命中返回 `AppError::BuildFailed{step:"youtube"}`，独立命令与 `publish-all` 的 `execute_youtube` 汇入同一入口自动继承；③ `src/protocol/error.rs::build_failed_next_step` 增 `"youtube" => "moonpub youtube upload <video.mp4> --title <title>"`（不带 `--execute` 的预演重跑零副作用），并在 `a_local_build_failure_never_borrows_the_browser_playbook` 补断言；④ `src/help.rs` 的 youtube notes 加 1 条纯英文说明；⑤ 同步 COMMANDS*.md / PLATFORM_RULES_ZH.md / README*。
+
+**防复发：** ① 有官方 API 与浏览器两条车道的平台，在汇合后的唯一入口（`run_upload_capture`）统一硬拒，不要只在其中一条车道加；② 预演警告由 `check()` 写入同一份 `warnings`，执行前凭 `copy_risk_high` 硬拒，预演说过的和真跑拦的必须是同一份扫描结果；③ 继续只读复用 `copy_risk::Level::High` 与 `scan_plain`，不改 `src/copy_risk.rs` 词表与排除坐标。
+
+**证据：** 新增 5 条测试：`youtube::plan::tests::copy_risk_scan_covers_title_description_and_tags_deduped`、`youtube::plan::tests::copy_risk_listing_truncates_after_five_and_reports_total`、`youtube::cli::tests::copy_risk_warns_on_dry_run_and_refuses_execute_before_any_upload`、`app_syndicate::tests::execute_youtube_refuses_high_risk_copy_as_build_failed`、`app_syndicate::tests::youtube_upload_command_refuses_high_risk_copy_before_upload`（并补 `protocol::error::tests::a_local_build_failure_never_borrows_the_browser_playbook` 的 `youtube` 断言）；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。**边界：** 只扫标题 / 描述 / 标签三处文字，视频画面内文字与 `notice` 级不拦；未真机 `--execute` 复测拒绝路径（拒绝发生在读凭据与开浏览器之前）；不改 `src/copy_risk.rs`（未跑变异测试）。
+
 ### 2026-12-24 X（推特）发布侧不读 copy_risk：`twitter-publish --execute` 与 publish-all X 车道对极限词照发
 
 **现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站与公众号都补齐发布侧 `copy_risk` 硬拒后，X（推特）仍是最后一条空白：`twitter-publish --execute` 与 `publish-all --twitter-text / --twitter-text-file --execute` 都走 `src/twitter_publish.rs::run_twitter_publish`，在打开 x.com 发帖框点发布前不扫描文案，`--text` / `--text-file` 带「行业第一」「国家级」照样发出去。

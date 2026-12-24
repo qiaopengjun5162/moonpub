@@ -731,8 +731,11 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`
   （两个文案参数同时给会报错，至少给一个该平台才会排进计划）走 twitter-publish  车道
-  （共用其文案高危词门禁：`--execute` 对解析后文案的 `high-risk` 命中在开浏览器前以
-  `BuildFailed` 拒绝）；`xhs-longform` / `douyin-article` / `twitter-publish` 仍可单独运行。
+  （共用其文案高危词门禁：`--execute` 对解析后文案的 `high-risk` 命中在开浏览器 前以
+  `BuildFailed` 拒绝）；`--youtube-video <文件>`（配 `--youtube-title` / `--youtube-desc` /
+  `--youtube-privacy`）走 youtube upload 车道（共用其文案高危词门禁：`--execute` 对标题 /
+  非空描述 / 每个非空标签的 `high-risk` 命中在读凭据或开浏览器之前以 `BuildFailed` 拒绝）；
+  `xhs-longform` / `douyin-article` / `twitter-publish` / `youtube` 仍可单独运行。
 - `package-all <article.md> --out <目录>` 从同一份素材在 `<目录>` 下生成五个离线包
   （`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`），写 `<目录>/manifest.json`
   （`package-all/v1`），并给出下一步 `moonpub publish-all ... --material <目录>` 预演命令
@@ -794,6 +797,10 @@ youtube 行为说明：
   认不出按 `application/octet-stream` 上传并提示，不硬拦；扩展名与魔数不一致时以魔数
   为准并提示。重复的 `--tag` 按首次出现顺序合并、忽略大小写去重；标签总长超过 500
   字符只提示不拦——那个平台口径本轮没有真机复核。
+- **广告法高危词门禁。** 标题 / 非空描述 / 每个非空标签（与 `xhs-publish` 共用
+  `src/copy_risk.rs` 扫描器；`notice` 级只警告）命中 `high-risk` 时，预演在 `warnings:`
+  段列出；`--execute` 在读凭据或开浏览器之前以 `BuildFailed`（step `youtube`）拒绝，
+  `publish-all --youtube-video ... --execute` 继承同一道闸。
 - API 车道：`videos.insert` 走 Google 的 resumable 上传协议（init → 一次整体 PUT 流进返回的
   `Location` → `videos.list` 回读 `status.uploadStatus`），但**客户端不做断点续传**：
   不落盘会话、PUT 失败不接着传，重跑就是新开一次上传（「可断点续传」是这个协议名
