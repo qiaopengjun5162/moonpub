@@ -508,6 +508,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "A submitted report never claims the skill was approved or listed: a success toast only means the publish request was accepted by the page. Review status and availability on the note editor are checked manually in the creator centre.",
             "Shares the separate Xiaohongshu Chrome profile/cookie with xhs-publish (~/.config/moonpub/xhs-*); --headed scans the login QR once and --temporary-profile isolates only the Chrome user-data-dir (the session still saves to xhs-session.json). No article slug or unified publish ledger: this command uploads a skill bundle, not an article.",
             "Failures before the browser opens (missing SKILL.md, oversized file, bad field, unknown tag, bad zip) are local build failures (exit 65, --json code build_failed); only failures inside the browser session are automation errors. --json returns the structured xhs-skill-upload/v1 report.",
+            "Skill name, intro and details are rescanned for high-risk advertising-law wording (same scanner as xhs-publish): the dry run warns and reports copy_risk_high in --json, while --execute refuses with a local build failure (step xhs-skill-upload) before opening the browser; notice-level hits only warn.",
         ],
     },
     CommandSpec {

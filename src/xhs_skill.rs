@@ -297,6 +297,13 @@ pub struct SkillBundleReport {
     pub sha256: String,
 }
 
+/// 广告法 `high-risk` 命中（与 `xhs-publish` 共用 `src/copy_risk.rs`），同 `word@origin` 只记一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SkillFormReport {
     pub name: String,
@@ -320,6 +327,10 @@ pub struct SkillUploadReport {
     pub submitted: bool,
     pub outcome: Option<String>,
     pub warnings: Vec<String>,
+    /// Skill 名称 / 简介 / 详细介绍里的 `high-risk` 命中；预演照常返回并警告，
+    /// 非空时 `--execute` 在打开浏览器之前硬拒。
+    #[serde(default)]
+    pub copy_risk_high: Vec<SkillCopyRiskFinding>,
     pub notice: String,
 }
 
@@ -349,6 +360,7 @@ struct PreparedSkill {
     bundle: Bundle,
     form: SkillForm,
     warnings: Vec<String>,
+    copy_risk_high: Vec<SkillCopyRiskFinding>,
     sha256: String,
 }
 
@@ -487,6 +499,82 @@ fn resolve_form(
     ))
 }
 
+fn collect_skill_high_risk(
+    findings: &mut Vec<SkillCopyRiskFinding>,
+    report: crate::copy_risk::CopyRiskReport,
+) {
+    for hit in report.hits {
+        if hit.level != crate::copy_risk::Level::High {
+            continue;
+        }
+        let finding = SkillCopyRiskFinding {
+            word: hit.word,
+            origin: hit.origin,
+        };
+        if !findings.contains(&finding) {
+            findings.push(finding);
+        }
+    }
+}
+
+/// 重扫真正要提交的文案：Skill 名称 / 简介 / 详细介绍走 `scan_plain`，只收
+/// `Level::High`（`notice` 只警告不拒）。场景标签只能从页面 8 个固定值里选，已由
+/// `normalize_tags` 白名单拦住，不另扫。
+fn scan_skill_copy_risk(name: &str, intro: &str, details: &str) -> Vec<SkillCopyRiskFinding> {
+    let mut findings = Vec::new();
+    if !name.trim().is_empty() {
+        collect_skill_high_risk(&mut findings, crate::copy_risk::scan_plain(name, "name"));
+    }
+    if !intro.trim().is_empty() {
+        collect_skill_high_risk(&mut findings, crate::copy_risk::scan_plain(intro, "intro"));
+    }
+    if !details.trim().is_empty() {
+        collect_skill_high_risk(
+            &mut findings,
+            crate::copy_risk::scan_plain(details, "details"),
+        );
+    }
+    findings
+}
+
+/// 最多列 5 条 `word@origin`，超出只报总数。
+fn list_skill_copy_risk_findings(findings: &[SkillCopyRiskFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 预演警告：不挡预演，但 `--execute` 会凭它硬拒。
+fn skill_copy_risk_warning(findings: &[SkillCopyRiskFinding]) -> String {
+    format!(
+        "Skill 名称/简介/介绍命中广告法高危词（high-risk）{} 处：{}；`--execute` 会在打开浏览器之前拒，\
+         请先改文案后重试（notice 级只警告）",
+        findings.len(),
+        list_skill_copy_risk_findings(findings)
+    )
+}
+
+/// `--execute` 前的硬拒理由；干净返回 `None`。在打开浏览器之前判。
+fn skill_copy_risk_refusal(findings: &[SkillCopyRiskFinding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Skill 名称/简介/介绍命中广告法高危词（high-risk）{} 处：{}；小红书对绝对化用语、承诺效果类文案有处罚先例，\
+         拒绝 --execute；请改 --name / --intro / --details 后重试，或人工确认后在创作中心内提交",
+        findings.len(),
+        list_skill_copy_risk_findings(findings)
+    ))
+}
+
 fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
     let source = &opts.source;
     let meta = std::fs::metadata(source)
@@ -499,13 +587,18 @@ fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
         return Err("Skill 来源必须是包含 SKILL.md 的目录，或打包好的 .zip 文件".to_owned());
     };
     let skill_md = parse_skill_md(&bundle.skill_md_raw);
-    let (form, warnings) = resolve_form(opts, source, &skill_md)?;
+    let (form, mut warnings) = resolve_form(opts, source, &skill_md)?;
+    let copy_risk_high = scan_skill_copy_risk(&form.name, &form.intro, &form.details);
+    if !copy_risk_high.is_empty() {
+        warnings.push(skill_copy_risk_warning(&copy_risk_high));
+    }
     let sha256 = format!("{:x}", Sha256::digest(&bundle.zip_bytes));
     Ok(PreparedSkill {
         source: source.clone(),
         bundle,
         form,
         warnings,
+        copy_risk_high,
         sha256,
     })
 }
@@ -945,6 +1038,7 @@ fn report_from(prepared: &PreparedSkill, mode: &'static str) -> SkillUploadRepor
         submitted: false,
         outcome: None,
         warnings: prepared.warnings.clone(),
+        copy_risk_high: prepared.copy_risk_high.clone(),
         notice: NOTICE.to_owned(),
     }
 }
@@ -1020,6 +1114,11 @@ pub fn run_xhs_skill_upload(
     let mut report = report_from(&prepared, mode);
     if !opts.execute {
         return Ok(report);
+    }
+    // 广告法高危词：预演已把它写进 warnings，执行前在这里硬拒——早于打开浏览器，
+    // 独立命令只有这一条入口。
+    if let Some(reason) = skill_copy_risk_refusal(&prepared.copy_risk_high) {
+        return Err(SkillUploadError::Preflight(reason));
     }
     if !opts.quiet {
         eprintln!(
@@ -2362,6 +2461,94 @@ mod tests {
         let mut opts = base_options(&dir);
         opts.tags = vec!["不存在".to_owned()];
         assert!(prepare(&opts).unwrap_err().contains("未知场景标签"));
+    }
+
+    #[test]
+    fn copy_risk_scan_covers_name_intro_and_details_deduped() {
+        let findings = scan_skill_copy_risk(
+            "国家级工具",
+            "行业第一的教程，国家级工具，国家级工具",
+            "最好的选择，国家级工具",
+        );
+        assert_eq!(
+            findings,
+            vec![
+                SkillCopyRiskFinding {
+                    word: "国家级".to_owned(),
+                    origin: "name".to_owned(),
+                },
+                SkillCopyRiskFinding {
+                    word: "国家级".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+                SkillCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+                SkillCopyRiskFinding {
+                    word: "国家级".to_owned(),
+                    origin: "details".to_owned(),
+                },
+            ],
+            "三字段各扫、同字段重词去重、notice 级的「最好」不收"
+        );
+        assert!(scan_skill_copy_risk("效率工具", "整理笔记", "步骤清晰").is_empty());
+        assert!(scan_skill_copy_risk("", "", "").is_empty());
+    }
+
+    #[test]
+    fn copy_risk_listing_truncates_after_five_and_reports_total() {
+        let findings: Vec<SkillCopyRiskFinding> = (0..7)
+            .map(|i| SkillCopyRiskFinding {
+                word: format!("词{i}"),
+                origin: "intro".to_owned(),
+            })
+            .collect();
+        let listed = list_skill_copy_risk_findings(&findings);
+        assert_eq!(
+            listed,
+            "词0@intro、词1@intro、词2@intro、词3@intro、词4@intro 等 7 处"
+        );
+        let warning = skill_copy_risk_warning(&findings);
+        assert!(warning.contains("7 处"), "{warning}");
+        assert!(warning.contains(&listed), "{warning}");
+        let refusal = skill_copy_risk_refusal(&findings).unwrap();
+        assert!(refusal.contains("拒绝 --execute"), "{refusal}");
+        assert!(skill_copy_risk_refusal(&[]).is_none());
+    }
+
+    #[test]
+    fn dry_run_warns_on_copy_risk_and_execute_refuses_before_browser() {
+        let (_temp, dir) = sample_skill_dir("demo-skill");
+        let mut opts = base_options(&dir);
+        opts.tags = vec!["效率工具".to_owned()];
+        opts.intro = Some("行业第一的教程".to_owned());
+        let report = run_xhs_skill_upload(&opts).expect("预演不因文案高危词拒");
+        assert_eq!(
+            report.copy_risk_high,
+            vec![SkillCopyRiskFinding {
+                word: "第一".to_owned(),
+                origin: "intro".to_owned(),
+            }]
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.contains("广告法高危词")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["copy_risk_high"][0]["word"], "第一");
+        assert_eq!(json["copy_risk_high"][0]["origin"], "intro");
+        let text = report_text(&report);
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(text.contains("第一@intro"), "{text}");
+
+        opts.execute = true;
+        let err = run_xhs_skill_upload(&opts).unwrap_err();
+        assert!(matches!(err, SkillUploadError::Preflight(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(text.contains("拒绝 --execute"), "{text}");
+        assert!(text.contains("第一@intro"), "{text}");
     }
 
     #[test]

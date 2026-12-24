@@ -387,7 +387,12 @@ Behavior notes:
   the first load stalls on a blank / `about:` / `chrome://` / `/login` page, tag
   selection polls up to 8s for the tag chips to render, and a platform toast
   about unsupported file formats adds a hint to check for extensions such as
-  `.template`. `--json` returns the `xhs-skill-upload/v1` report. No unified
+  `.template`. Skill name, intro and details are rescanned for high-risk
+  advertising-law wording (same engine as `preflight`): the dry run prints a
+  warning and fills `copy_risk_high[]` in `--json`, while `--execute` refuses
+  with a local build failure (`build_failed`, step `xhs-skill-upload`) before
+  opening the browser; notice-level hits only warn. `--json` returns the
+  `xhs-skill-upload/v1` report. No unified
   publish ledger: this uploads a skill bundle, not an article.
 
 - `xhs-longform` is DRY RUN by default: it reads the article, strips

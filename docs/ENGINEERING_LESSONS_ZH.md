@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-25 小红书 Skill 上传不读 copy_risk：`xhs-skill-upload --execute` 对名称/简介/介绍带极限词照发
+
+**现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站、公众号、X（推特）与 YouTube 都补齐发布侧 `copy_risk` 硬拒后，小红书 RedSkill 上传仍是同平台内最后一个空白：`xhs-skill-upload --execute` 会打开创作中心上传 zip 并点击「发布Skill」，但表单里的 Skill 名称、简介、详细介绍带「国家级」「行业第一」「最佳」时照样提交；预演报告既不警告也不列命中。
+
+**根因：** `src/xhs_skill.rs` 只校验字段长度 / 标签白名单 / 包装大小与 `SKILL.md`，从未引用 `src/copy_risk.rs`；`SkillUploadReport` 也没有 `copy_risk_high` 字段。
+
+**修复：** ① `src/xhs_skill.rs` 新增 `SkillCopyRiskFinding{word,origin}`、`scan_skill_copy_risk`（Skill 名称 / 简介 / 详细介绍走 `copy_risk::scan_plain`，origin 为 `name` / `intro` / `details`，只收 `Level::High`、同 `word@origin` 去重）、`list_skill_copy_risk_findings`（最多列 5 条）、`skill_copy_risk_warning` / `skill_copy_risk_refusal`；`PreparedSkill` 与 `SkillUploadReport` 携带 `copy_risk_high`（JSON 带 `#[serde(default)]`），`prepare` 把警告并入 `warnings` 供预演打印；`run_xhs_skill_upload` 在预演早退之后、`cdp::run` 打开浏览器之前遇命中返回 `SkillUploadError::Preflight(reason)`，经既有 `map_xhs_skill_upload_error` 落成 `AppError::BuildFailed{step:"xhs-skill-upload"}`（`build_failed_next_step` 原本就有该映射）；② `src/help.rs` 的 `xhs-skill-upload` notes 加 1 条纯英文说明；③ 同步 `docs/COMMANDS*.md`、`docs/PLATFORM_RULES_ZH.md`（§2.1 / §3.3 / 变更记录）与 `README*`。场景标签只能从页面 8 个固定值里选，已由 `normalize_tags` 白名单拦住，不另扫。
+
+**防复发：** 同平台的内容上传同样属于发布侧，只要 `--execute` 会把用户写的文字公开提交，就必须与平台发布命令共用同一 `copy_risk::Level::High` 口径；硬拒挂在打开浏览器之前的唯一入口，预演警告与执行硬拒读同一份 `prepare` 结果，避免预演没提、真跑才拦。
+
+**证据：** 新增 4 条测试：`xhs_skill::tests::copy_risk_scan_covers_name_intro_and_details_deduped`、`xhs_skill::tests::copy_risk_listing_truncates_after_five_and_reports_total`、`xhs_skill::tests::dry_run_warns_on_copy_risk_and_execute_refuses_before_browser`、`app_syndicate::tests::xhs_skill_upload_command_warns_on_dry_run_and_refuses_high_risk_before_browser`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。**边界：** 只扫表单可见文案（名称 / 简介 / 详细介绍），zip 内其他文件内容与 `notice` 级不拦；未真机 `--execute` 复测拒绝路径（拒绝发生在打开浏览器之前）；不改 `src/copy_risk.rs`（未跑变异测试）。
+
 ### 2026-12-24 YouTube 发布侧不读 copy_risk：`youtube upload --execute` 与 publish-all YouTube 车道对极限词照传
 
 **现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站、公众号与 X（推特）都补齐发布侧 `copy_risk` 硬拒后，YouTube 是最后一个空白：`youtube upload --execute`（API 与浏览器两条车道）与 `publish-all --youtube-video ... --execute` 共用 `src/youtube/cli.rs::run_upload_capture`，在换 token 上传 `videos.insert` 或打开 Studio 上传页之前不扫描文案，`--title` / `--desc` / `--tag` 带「行业第一」「国家级」「最佳」照样传上去。
