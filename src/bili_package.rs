@@ -315,6 +315,12 @@ fn build_text(body: &str, tags: &[String]) -> String {
     out
 }
 
+/// 广告法高危词段落：扫 `text.txt` 整段文案（正文 + 话题），只提示不翻 `passed`。
+/// 发布侧 `bili images --execute` 对 `high-risk` 命中硬拒（见 `src/bili/image_post.rs`）。
+fn copy_risk_block(copy: &str) -> Value {
+    crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
+}
+
 fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     let mut out = String::from(
         "## 人工终审清单（发布前逐项打勾）\n\n\
@@ -362,6 +368,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     let text_chars = text.chars().count();
     let text_within_local_limit = text_chars <= TEXT_MAX_CHARS;
     let passed = hits.is_empty() && text_within_local_limit;
+    let copy_risk = copy_risk_block(&text);
 
     let out = &opts.out;
     let assets = out.join("assets");
@@ -388,6 +395,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "passed": passed,
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
+        "copy_risk": copy_risk.clone(),
         "text_chars": text_chars,
         "text_within_local_limit": text_within_local_limit,
         "text_limit": TEXT_MAX_CHARS,
@@ -437,6 +445,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
          {}\n\
          ## 程序守的边界\n\n\
          - 禁词（外链 / 联系方式 / 坐标）命中即 `passed=false`，不可豁免；\n\
+         - 广告法高危词（`checks.json.copy_risk`）只提示、不翻 `passed`；`bili images --execute` 会在传图前重扫文案，命中 `high-risk` 就硬拒（`notice` 级只警告不拒）；\n\
          - 图片按 `bili images` 上传前的同一套判据校验（扩展名 / 魔数 / 结构可读）；EXIF/GPS 在上传前由 `bili images` 剥离；\n\
          - 正文 {TEXT_MAX_CHARS} 字是本地保护阈值（B 站文档未写死），图片 {MAX_IMAGES} 张来自接口文档上限；\n\
          - `publish_action` 恒为 `none`，本包不代发。\n",
@@ -455,6 +464,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "forbidden_hits": hits,
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
+        "copy_risk": copy_risk,
         "overall_passed": passed,
         "publish_action": PUBLISH_ACTION,
     }))
@@ -465,6 +475,9 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
 pub(crate) struct LoadedBiliPackage {
     pub(crate) text: String,
     pub(crate) images: Vec<PathBuf>,
+    /// `checks.json.copy_risk` 记录与重扫 `text.txt` 合并后的 `high-risk` 命中；
+    /// 非空时 `--execute` 在传图之前硬拒（见 `src/app_syndicate.rs::bili_argv`）。
+    pub(crate) copy_risk_high: Vec<bili::CopyRiskFinding>,
     assets_root: PathBuf,
 }
 
@@ -519,7 +532,7 @@ fn load_manifest(package: &Path) -> Result<Value, String> {
     Ok(manifest)
 }
 
-fn ensure_checks_passed(package: &Path) -> Result<(), String> {
+fn ensure_checks_passed(package: &Path) -> Result<Value, String> {
     let checks_path = package.join("checks.json");
     let checks_raw = fs::read_to_string(&checks_path)
         .map_err(|e| format!("读取 {} 失败：{e}", checks_path.display()))?;
@@ -531,7 +544,33 @@ fn ensure_checks_passed(package: &Path) -> Result<(), String> {
             checks_path.display()
         ));
     }
-    Ok(())
+    Ok(checks)
+}
+
+/// 收 `checks.json.copy_risk.hits` 的 `high-risk` 记录（旧包可能没有这一段），
+/// 再独立重扫真正要发出的 `text.txt`，按 `word@origin` 去重合并。
+/// 旧记录在重新打包前保守保留：改干净正文但没重打包时仍拦，重新打包才放行。
+fn collect_copy_risk_high(checks: &Value, text: &str) -> Vec<bili::CopyRiskFinding> {
+    let high = crate::copy_risk::Level::High.label();
+    let mut findings: Vec<bili::CopyRiskFinding> = Vec::new();
+    let recorded = checks["copy_risk"]["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["level"].as_str() == Some(high))
+        .filter_map(|h| {
+            Some(bili::CopyRiskFinding {
+                word: h["word"].as_str()?.to_owned(),
+                origin: h["origin"].as_str().unwrap_or("?").to_owned(),
+            })
+        });
+    for finding in recorded {
+        if !findings.contains(&finding) {
+            findings.push(finding);
+        }
+    }
+    bili::collect_high_copy_risk(&mut findings, &crate::copy_risk::scan_markdown(text).hits);
+    findings
 }
 
 fn load_package_text(
@@ -647,15 +686,17 @@ fn resolve_contained_images(
 /// 必须为 true、正文非空、至少 1 张且不超过 9 张图片。任一不成立都拒绝，不猜。
 pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> {
     let manifest = load_manifest(package)?;
-    ensure_checks_passed(package)?;
+    let checks = ensure_checks_passed(package)?;
     let package_root = fs::canonicalize(package)
         .map_err(|e| format!("读取 B 站离线包目录 {} 失败：{e}", package.display()))?;
     let text = load_package_text(package, &manifest, &package_root)?;
+    let copy_risk_high = collect_copy_risk_high(&checks, &text);
     let candidates = collect_image_candidates(package, &manifest)?;
     let (images, assets_root) = resolve_contained_images(package, &package_root, candidates)?;
     Ok(LoadedBiliPackage {
         text,
         images,
+        copy_risk_high,
         assets_root,
     })
 }
@@ -868,6 +909,106 @@ mod tests {
         let err = build_package(&opts(&bad_src, &root.join("bad-out"))).unwrap_err();
         assert!(err.contains("未通过 B 站上传判据"), "{err}");
         assert!(!root.join("bad-out").exists());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_risk_warns_without_blocking_the_package() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bili-risk")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        write_png(&src.join("01.png"));
+        let body = root.join("body.txt");
+        fs::write(&body, "行业第一的方案，最佳推荐")?;
+        let mut o = opts(&src, &out);
+        o.text_file = Some(body.to_string_lossy().into_owned());
+        let report = build_package(&o)?;
+        assert_eq!(report["overall_passed"], true, "copy_risk 命中不能让包变红");
+        assert_eq!(report["copy_risk"]["blocking"], false);
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks["passed"], true, "checks.passed 不因 copy_risk 翻转");
+        let risk = &checks["copy_risk"];
+        assert_eq!(risk["blocking"], false, "{risk}");
+        let hits = risk["hits"].as_array().expect("hits 必须是数组");
+        let words: Vec<&str> = hits.iter().filter_map(|h| h["word"].as_str()).collect();
+        assert!(
+            words.contains(&"第一") && words.contains(&"最佳"),
+            "{words:?}"
+        );
+        assert!(hits.iter().all(|h| h["level"] == "high-risk"), "{risk}");
+        let readme = fs::read_to_string(out.join("README.md"))?;
+        assert!(readme.contains("广告法高危词"), "{readme}");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn load_package_merges_recorded_and_rescanned_copy_risk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bili-load-risk")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        write_png(&src.join("01.png"));
+        let body = root.join("body.txt");
+        fs::write(&body, "正文一段。\n")?;
+        let mut o = opts(&src, &out);
+        o.text_file = Some(body.to_string_lossy().into_owned());
+        build_package(&o)?;
+
+        // 打包后改写 text.txt：重扫当场抓出来。
+        fs::write(out.join("text.txt"), "行业第一的方案。\n")?;
+        let loaded = load_package(&out)?;
+        assert_eq!(
+            loaded.copy_risk_high,
+            vec![bili::CopyRiskFinding {
+                word: "第一".to_owned(),
+                origin: "body:L1".to_owned(),
+            }]
+        );
+
+        // 旧包（checks.json 没有 copy_risk 段）也能靠重扫拦得住。
+        let mut checks: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        checks.as_object_mut().unwrap().remove("copy_risk");
+        fs::write(out.join("checks.json"), checks.to_string())?;
+        let loaded = load_package(&out)?;
+        assert_eq!(
+            loaded.copy_risk_high.len(),
+            1,
+            "缺 copy_risk 段的旧包也要重扫"
+        );
+
+        // 打包记录有 high-risk、正文已改干净：重新打包前保守保留；notice 不进硬拒名单。
+        checks["copy_risk"] = json!({
+            "blocking": false,
+            "hits": [
+                {"rule_id": "ranking", "level": "high-risk", "word": "第一", "origin": "body:L1"},
+                {"rule_id": "absolute-soft", "level": "notice", "word": "最好", "origin": "body:L1"},
+            ],
+        });
+        fs::write(out.join("checks.json"), checks.to_string())?;
+        fs::write(out.join("text.txt"), "干净的正文。\n")?;
+        let loaded = load_package(&out)?;
+        assert_eq!(
+            loaded.copy_risk_high.len(),
+            1,
+            "旧记录在重新打包前保守保留：{:?}",
+            loaded.copy_risk_high
+        );
+        assert!(loaded.copy_risk_high.iter().all(|f| f.word != "最好"));
+
+        // 重新打包清掉旧记录、正文也干净 → 放行。
+        checks["copy_risk"] = json!({"blocking": false, "hits": []});
+        fs::write(out.join("checks.json"), checks.to_string())?;
+        let loaded = load_package(&out)?;
+        assert!(
+            loaded.copy_risk_high.is_empty(),
+            "重新打包后放行：{:?}",
+            loaded.copy_risk_high
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

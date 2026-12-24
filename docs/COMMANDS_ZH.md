@@ -694,7 +694,10 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   或 `--bili-image <文件>... --bili-text <正文>`；同时给出时按 video > package > image/text 取第一个。
   带 `--bili-package` 时，`--execute` 读取包内 `text.txt` 与 `assets/` 并调用
   `bili images --text ... --image ... --execute`，回执只记 `PackageReady`，等待
-  `moonpub mark-published <article.md> --platform bili --url <链接>` 收口。
+  `moonpub mark-published <article.md> --platform bili --url <链接>` 收口。包内
+  `checks.json.copy_risk` 记录与重扫 `text.txt` 发现的 `high-risk` 广告法命中合并进
+  `loaded.copy_risk_high`，仍有命中时 `--execute` 在传图之前拒绝（预演仍可看计划，
+  `notice` 级只警告）。
   `--json` 输出 `publish-all/v1`。`--explain` 只输出逐平台计划（动作 + 稳定规则码 + 人读原因）
   并直接退出，即使同时带 `--execute` 也不执行也不碰平台（`--json` 输出 `publish-plan/v1`）；
   普通运行消费同一份计划，解释与实际执行不会分叉。
@@ -727,7 +730,10 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `moonpub mark-published <article.md> --platform kuaishou --url <url>` 记台账。
   B 站包走 `--bili-package`：只收 jpg/jpeg/png/gif（1..=9 张），禁词（含裸域名）命中或正文超过 2000 字
   会让 `checks.json` 的 `passed` 为 false，日期与 AI 声明只标记人工核实；发布文案缺失时
-  正文用占位符（`text_is_placeholder`），`publish_action` 保持 `none`；
+  正文用占位符（`text_is_placeholder`），`publish_action` 保持 `none`；`checks.json` 另写非阻断
+  `copy_risk` 段（扫 `text.txt` 的广告法词，不翻 `passed`）；
+  `publish-all --bili-package <目录> --execute` 合并记录与重扫 `text.txt` 的 `high-risk` 命中，
+  仍有残留就在传图之前拒绝（旧包没有该段或打包后改写文案同样拦得住，`notice` 级只警告）；
   用 `moonpub publish-all <article.md> --platforms bili --bili-package <pkg>/bili --execute`
   发出的是 B 站图文动态，回执只到 `PackageReady`，核实后用
   `moonpub mark-published <article.md> --platform bili --url <链接>` 记台账。
@@ -1200,6 +1206,12 @@ bili 行为说明：
   上传失败会直接停，不会带着残缺图片去发动态。
 - `images` 成功只代表动态建出来了，不等于已发布。输出里的
   `https://t.bilibili.com/<id>` 是按返回的 id 拼的，**未在真实账号上验证过**。
+- 广告法文案风险（`src/copy_risk.rs`）：`submit` / `images` / `article` 每次运行都重扫真正要发出去的
+  文案——`submit` 扫标题 + 简介 + 标签，`images` 扫动态正文，`article` 扫标题 + 正文 Markdown。
+  预演会多印一行 `warning:` 并照常展示计划；`--execute` 对 `high-risk` 命中（极限词 / 效果承诺）在
+  读凭据、碰网络之前硬拒，`notice` 级只警告。`package-all` 的 B 站离线包在 `checks.json` 写非阻断
+  `copy_risk` 段；包车道（`publish-all --bili-package <目录> --execute`）会合并记录与重扫
+  `text.txt`，旧包没有该段或打包后改过文案一样会在传图前被拒。先改文案再重试/重新打包。
 
 wiki import 行为说明：
 

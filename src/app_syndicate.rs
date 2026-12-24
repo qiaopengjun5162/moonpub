@@ -925,6 +925,16 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
                 package.display()
             ));
         }
+        // 广告法高危词硬闸：只在真跑（`--execute`）时拒，预演仍能看计划；
+        // checks.json 记录与重扫 text.txt 的 high-risk 命中都在 loaded.copy_risk_high 里。
+        if args.execute && !loaded.copy_risk_high.is_empty() {
+            return Err(format!(
+                "B 站离线包命中 {} 处广告法高危词（{}）：`bili images --execute` 在传图之前拒，\
+                 请先改文案再重新打包（`package-all`）后重试。",
+                loaded.copy_risk_high.len(),
+                crate::bili::list_copy_risk_findings(&loaded.copy_risk_high)
+            ));
+        }
         let mut argv = vec!["images".to_owned(), "--text".to_owned(), loaded.text];
         for image in &loaded.images {
             argv.push("--image".to_owned());
@@ -2055,6 +2065,62 @@ mod tests {
         std::fs::write(pkg.join("checks.json"), checks.to_string()).unwrap();
         let err = execute_platform(&ctx, Platform::Bili).unwrap_err();
         assert!(matches!(err, AppError::MissingValueString(_)), "{err:?}");
+    }
+
+    #[test]
+    fn bili_package_refuses_high_risk_copy_only_when_executing() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cards");
+        std::fs::create_dir_all(&src).unwrap();
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([1, 2, 3]),
+        ));
+        img.save(src.join("01.png")).unwrap();
+        let body = dir.path().join("body.txt");
+        std::fs::write(&body, "行业第一的方案。\n").unwrap();
+        let pkg = dir.path().join("bili-pkg");
+        crate::bili_package::build_package(&crate::bili_package::BiliPackageOptions {
+            src,
+            out: pkg.clone(),
+            text_file: Some(body.to_string_lossy().into_owned()),
+            tags: Some("工具".to_owned()),
+            max_images: crate::bili_package::MAX_IMAGES,
+            ai_generated: false,
+        })
+        .unwrap();
+
+        let mut args = publish_args("fresh.md");
+        args.bili_package = Some(pkg);
+        {
+            let ctx = PublishAllCtx {
+                articles_dir: dir.path(),
+                config_path: None,
+                slug: "fresh",
+                args: &args,
+            };
+            let plan_argv = super::bili_argv(&ctx).expect("预演不因文案高危词拒绝");
+            assert!(
+                !plan_argv.iter().any(|arg| arg == "--execute"),
+                "计划模式不能带 --execute：{plan_argv:?}"
+            );
+        }
+        args.execute = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let err = super::bili_argv(&ctx).expect_err("高危词在 --execute 下必须拒");
+        assert!(err.contains("广告法高危词"), "{err}");
+        assert!(err.contains("第一@body:L1"), "{err}");
+        let err = execute_platform(&ctx, Platform::Bili).unwrap_err();
+        assert!(
+            matches!(&err, AppError::MissingValueString(message) if message.contains("广告法高危词")),
+            "{err:?}"
+        );
     }
 
     #[test]
