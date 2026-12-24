@@ -44,7 +44,7 @@ use crate::xhs::{self, Jitter};
 use crate::xhs_ledger::{self, Ledger, LedgerEntry};
 
 pub(crate) const SCHEMA_VERSION: &str = "xhs-longform/v1";
-pub(crate) const XHS_LONGFORM_USAGE: &str = "xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]";
+pub(crate) const XHS_LONGFORM_USAGE: &str = "xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]";
 
 const LONG_FORM_TAB_LABEL: &str = "写长文";
 const NEXT_LABEL: &str = "下一步";
@@ -67,6 +67,8 @@ pub struct XhsLongformOptions {
     pub title: Option<String>,
     pub desc: Option<String>,
     pub tags: Option<String>,
+    /// 声明文章含 AI 生成内容（`--ai`）；frontmatter `ai_generated: true` 也进同一门禁。
+    pub ai_generated: bool,
     pub execute: bool,
     pub headed: bool,
     pub temporary_profile: bool,
@@ -139,6 +141,11 @@ pub struct XhsLongformReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<XhsLongformReceipt>,
     pub warnings: Vec<String>,
+    /// 文章是否声明含 AI 生成内容（`--ai` 或 frontmatter `ai_generated: true`）。
+    /// 为真时预演照常返回并警告；`--execute` 在过台账与打开浏览器之前硬拒：
+    /// 平台治理公告禁止 AI 生成内容自动发布。
+    #[serde(default)]
+    pub ai_generated: bool,
     /// 标题 / 描述 / 话题 / 清洗后正文里的 `high-risk` 命中；预演照常返回并警告，
     /// 非空时 `--execute` 在过台账与打开浏览器之前硬拒。
     #[serde(default)]
@@ -427,6 +434,7 @@ fn resolve_title(
 struct PreparedPlan {
     plan: XhsLongformPlan,
     cleaned: String,
+    ai_generated: bool,
     copy_risk_high: Vec<XhsLongformCopyRiskFinding>,
 }
 
@@ -510,11 +518,30 @@ fn longform_copy_risk_refusal(findings: &[XhsLongformCopyRiskFinding]) -> Option
     ))
 }
 
+/// 声明 AI 生成内容时的预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。
+fn longform_ai_generated_warning(ai_generated: bool) -> Option<String> {
+    ai_generated.then(|| {
+        "文章标记了 AI 生成内容（--ai 或 frontmatter ai_generated: true）：平台治理公告禁止 \
+         AI 生成内容自动发布，`--execute` 会拒绝；请人工在小红书 App 内发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 前的 AI 声明硬拒理由；未声明返回 `None`。在过台账与碰浏览器之前判。
+fn longform_ai_generated_refusal(ai_generated: bool) -> Option<String> {
+    ai_generated.then(|| {
+        "文章标记了 AI 生成内容（--ai 或 frontmatter ai_generated: true）：小红书治理公告禁止 \
+         AI 生成内容自动发布，拒绝 --execute；请人工在小红书 App 内发布并勾选「AI 生成内容」声明"
+            .to_owned()
+    })
+}
+
 fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformError> {
     let raw = std::fs::read_to_string(&opts.article).map_err(|e| {
         XhsLongformError::Preflight(format!("读取文章失败（{}）：{e}", opts.article.display()))
     })?;
     let front = crate::article::parse_frontmatter(&raw);
+    let ai_generated = opts.ai_generated || front.ai_generated;
     let slug = crate::article::article_slug(&opts.article)
         .map_err(|e| XhsLongformError::Preflight(format!("解析文章 slug 失败：{e}")))?;
     let title = resolve_title(opts, &front, &slug)?;
@@ -575,6 +602,7 @@ fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformErro
     Ok(PreparedPlan {
         plan,
         cleaned,
+        ai_generated,
         copy_risk_high,
     })
 }
@@ -651,6 +679,7 @@ fn report_from(
         plan: prepared.plan.clone(),
         receipt,
         warnings,
+        ai_generated: prepared.ai_generated,
         copy_risk_high: prepared.copy_risk_high.clone(),
         risk_notice: xhs::RISK_NOTICE.to_owned(),
         passed,
@@ -730,11 +759,17 @@ pub fn run_xhs_longform(opts: &XhsLongformOptions) -> Result<XhsLongformReport, 
             prepared.plan.removed_images
         ));
     }
+    if let Some(warning) = longform_ai_generated_warning(prepared.ai_generated) {
+        warnings.push(warning);
+    }
     if !prepared.copy_risk_high.is_empty() {
         warnings.push(longform_copy_risk_warning(&prepared.copy_risk_high));
     }
     if !opts.execute {
         return Ok(report_from(opts, &prepared, None, warnings, true));
+    }
+    if let Some(reason) = longform_ai_generated_refusal(prepared.ai_generated) {
+        return Err(XhsLongformError::Preflight(reason));
     }
     if let Some(reason) = longform_copy_risk_refusal(&prepared.copy_risk_high) {
         return Err(XhsLongformError::Preflight(reason));
@@ -1461,6 +1496,7 @@ mod tests {
             title: None,
             desc: None,
             tags: None,
+            ai_generated: false,
             execute: false,
             headed: false,
             temporary_profile: false,
@@ -1740,5 +1776,81 @@ mod tests {
         let findings = scan_longform_copy_risk("最好的季节", "最大的一步", &[], "这是最美的风景。");
         assert!(findings.is_empty(), "{findings:?}");
         assert!(longform_copy_risk_refusal(&findings).is_none());
+    }
+
+    #[test]
+    fn ai_declaration_flag_warns_on_preview_and_refuses_execute_before_ledger_or_browser() {
+        let (dir, path) = temp_article(
+            "ai-flag.md",
+            "---\ntitle: \"一篇普通文章\"\ndigest: \"一份实战清单\"\n---\n\n正文。\n",
+        );
+        let mut preview = opts(path.clone());
+        preview.ai_generated = true;
+        let report = run_xhs_longform(&preview).expect("preview must still succeed");
+        assert!(report.passed);
+        assert!(report.ai_generated);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("AI 生成内容") && w.contains("--execute")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["ai_generated"], true);
+        assert!(report_text(&report).contains("AI 生成内容"));
+
+        let mut run = opts(path);
+        run.ai_generated = true;
+        run.execute = true;
+        let err = run_xhs_longform(&run).expect_err("declared AI content must refuse --execute");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("AI 生成内容") && message.contains("--execute")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn frontmatter_ai_declaration_drives_the_same_gate_for_both_lanes() {
+        let (dir, path) = temp_article(
+            "ai-front.md",
+            "---\ntitle: \"一篇普通文章\"\ndigest: \"一份实战清单\"\nai_generated: true\n---\n\n正文。\n",
+        );
+        let report = run_xhs_longform(&opts(path.clone())).expect("preview must still succeed");
+        assert!(report.passed);
+        assert!(report.ai_generated, "frontmatter 声明应进入报告与门禁");
+
+        let mut run = opts(path);
+        run.execute = true;
+        let err =
+            run_xhs_longform(&run).expect_err("frontmatter declaration must refuse --execute");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("AI 生成内容") && message.contains("--execute")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ai_refusal_takes_precedence_over_copy_risk_refusal() {
+        let (dir, path) = temp_article(
+            "ai-risky.md",
+            "---\ntitle: \"行业第一的写作法\"\ndigest: \"一份实战清单\"\n---\n\n正文。\n",
+        );
+        let mut run = opts(path);
+        run.ai_generated = true;
+        run.execute = true;
+        let err = run_xhs_longform(&run).expect_err("both gates hit");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("AI 生成内容") && !message.contains("广告法高危词")),
+            "{err:?}"
+        );
+        assert!(longform_ai_generated_refusal(false).is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

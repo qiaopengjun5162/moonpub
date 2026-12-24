@@ -780,6 +780,8 @@ fn execute_xhs_longform(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppE
         title: None,
         desc: None,
         tags: None,
+        // publish-all 没有独立的 --ai：AI 声明由文章 frontmatter `ai_generated: true` 提供。
+        ai_generated: false,
         execute: true,
         headed: ctx.args.headed,
         temporary_profile: ctx.args.temporary_profile,
@@ -1541,6 +1543,7 @@ pub(crate) fn run_xhs_longform_command(
         title,
         desc,
         tags,
+        ai_generated,
         execute,
         headed,
         temporary_profile,
@@ -1553,6 +1556,7 @@ pub(crate) fn run_xhs_longform_command(
         title: title.clone(),
         desc: desc.clone(),
         tags: tags.clone(),
+        ai_generated: *ai_generated,
         execute: *execute,
         headed: *headed,
         temporary_profile: *temporary_profile,
@@ -1632,7 +1636,7 @@ mod tests {
     use super::{
         PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
         publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
-        run_publish_all, run_publish_status, run_twitter_publish_command,
+        run_publish_all, run_publish_status, run_twitter_publish_command, run_xhs_longform_command,
         run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article,
         ship_wechat_article_ai,
     };
@@ -2689,6 +2693,73 @@ mod tests {
         let err = run_xhs_skill_upload_command(&command(true), true).unwrap_err();
         assert!(
             matches!(&err, AppError::BuildFailed { step: "xhs-skill-upload", message } if message.contains("广告法高危词") && message.contains("国家级@name") && message.contains("第一@intro")),
+            "{err:?}"
+        );
+    }
+
+    fn write_longform_article(dir: &Path, frontmatter: &str) -> PathBuf {
+        let path = dir.join("longform.md");
+        std::fs::write(
+            &path,
+            format!(
+                "---\ntitle: \"长文标题\"\ndigest: \"长文摘要\"\n{frontmatter}---\n\n正文段落。\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn xhs_longform_command_warns_dry_run_and_refuses_ai_declared_execute_before_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        write_longform_article(dir.path(), "");
+        let command = |execute: bool| Command::XhsLongform {
+            article: PathBuf::from("longform.md"),
+            title: None,
+            desc: None,
+            tags: None,
+            ai_generated: true,
+            execute,
+            headed: false,
+            temporary_profile: false,
+        };
+
+        let json = run_xhs_longform_command(dir.path(), &command(false), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["ai_generated"], true);
+        assert_eq!(value["passed"], true);
+        assert!(
+            value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("AI 生成内容")),
+            "{value}"
+        );
+
+        let err = run_xhs_longform_command(dir.path(), &command(true), true).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "xhs-longform", message } if message.contains("AI 生成内容") && message.contains("--execute")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn publish_all_xhs_longform_refuses_frontmatter_ai_declaration_before_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        write_longform_article(dir.path(), "ai_generated: true\n");
+        let mut args = publish_args("longform.md");
+        args.execute = true;
+        args.xhs_longform = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "longform",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Xhs).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "xhs-longform", message } if message.contains("AI 生成内容") && message.contains("frontmatter")),
             "{err:?}"
         );
     }

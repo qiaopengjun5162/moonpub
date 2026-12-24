@@ -900,6 +900,8 @@ pub enum Command {
         title: Option<String>,
         desc: Option<String>,
         tags: Option<String>,
+        /// 声明文章含 AI 生成内容（`--ai`）；frontmatter `ai_generated: true` 同一门禁。
+        ai_generated: bool,
         execute: bool,
         headed: bool,
         temporary_profile: bool,
@@ -2267,6 +2269,7 @@ fn parse_xhs_longform(rest: &[String]) -> Result<Command, AppError> {
     let mut title = None;
     let mut desc = None;
     let mut tags = None;
+    let mut ai_generated = false;
     let mut execute = false;
     let mut headed = false;
     let mut temporary_profile = false;
@@ -2274,6 +2277,7 @@ fn parse_xhs_longform(rest: &[String]) -> Result<Command, AppError> {
         .text_once("--title", &mut title)
         .text_once("--desc", &mut desc)
         .text_once("--tags", &mut tags)
+        .flag("--ai", &mut ai_generated)
         .flag("--execute", &mut execute)
         .flag("--headed", &mut headed)
         .flag("--temporary-profile", &mut temporary_profile)
@@ -2283,6 +2287,7 @@ fn parse_xhs_longform(rest: &[String]) -> Result<Command, AppError> {
         title,
         desc,
         tags,
+        ai_generated,
         execute,
         headed,
         temporary_profile,
@@ -4240,15 +4245,15 @@ mod tests {
         ),
         (
             "xhs-longform",
-            "Err(MissingValue(\"xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]\"))",
+            "Err(MissingValue(\"xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]\"))",
         ),
         (
             "xhs-longform a.md",
-            "Ok(XhsLongform { article: \"a.md\", title: None, desc: None, tags: None, execute: false, headed: false, temporary_profile: false })",
+            "Ok(XhsLongform { article: \"a.md\", title: None, desc: None, tags: None, ai_generated: false, execute: false, headed: false, temporary_profile: false })",
         ),
         (
-            "xhs-longform a.md --title 标题 --desc 描述 --tags #AI,#Rust --execute --headed --temporary-profile",
-            "Ok(XhsLongform { article: \"a.md\", title: Some(\"标题\"), desc: Some(\"描述\"), tags: Some(\"#AI,#Rust\"), execute: true, headed: true, temporary_profile: true })",
+            "xhs-longform a.md --title 标题 --desc 描述 --tags #AI,#Rust --ai --execute --headed --temporary-profile",
+            "Ok(XhsLongform { article: \"a.md\", title: Some(\"标题\"), desc: Some(\"描述\"), tags: Some(\"#AI,#Rust\"), ai_generated: true, execute: true, headed: true, temporary_profile: true })",
         ),
         (
             "douyin-article",
