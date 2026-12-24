@@ -164,7 +164,9 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
                                       --ai 标记内容含 AI 生成成分：写 compliance.json.ai_generated 与
                                       每篇 checks.json.ai_declaration_required，README 补「已勾选平台 AI 声明」
                                       清单；xhs-publish --execute 会拒绝该包（治理公告禁止 AI 生成内容
-                                      自动发布），请人工在小红书 App 内发布并勾选 AI 声明
+                                      自动发布），请人工在小红书 App 内发布并勾选 AI 声明；
+                                      --article 文件的 frontmatter `ai_generated: true` 不传 --ai
+                                      也写同一份声明（图文 / 卡片 / 视频包都读）
 
 moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
                                       本地视频号合规包：ffprobe 校验真实规格
@@ -400,6 +402,9 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   小红书『AI 生成内容』声明」；`package-all --ai` 也同步传给小红书包。`xhs-publish` 的预检
   会给出警告，`--execute` 在打开浏览器之前就直接拒绝（平台 2026-03 治理公告禁止 AI 生成
   内容自动发布）——这类内容只能人工在小红书 App 内发布并勾选平台 AI 声明。
+  `--article` 文件的 frontmatter 同样会被读取：`ai_generated: true`（AI 写作命令自动写入）
+  不传 `--ai` 也写同一份声明，图文 / 卡片 / 视频包都读；`package-all` 会把它带给全部平台的包
+  并记进 `manifest.json` 的 `inputs.ai_generated`。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -566,7 +571,7 @@ moonpub publish-status [article.md] [--platforms wechat,xhs,...]
 moonpub publish-all <article.md> [--platforms wechat,xhs,...] [--execute] [--explain] [--headed] [--temporary-profile] [--material <dir>] [--xhs-package <dir>] [--xhs-longform] [--channels-package <dir>] [--douyin-package <dir>] [--douyin-article] [--douyin-confirm-publish] [--kuaishou-package <dir>] [--kuaishou-confirm-publish] [--bili-package <dir>] [--bili-video <file>] [--bili-image <file>]... [--bili-text <text>] [--bili-title <title>] [--bili-desc <desc>] [--bili-tag <tag>] [--bili-tid <tid>] [--bili-cover <file>] [--youtube-video <file>] [--youtube-title <title>] [--youtube-desc <desc>] [--youtube-privacy <public|unlisted|private>] [--twitter-media <file>]... [--twitter-text <text> | --twitter-text-file <file>]
                                       全平台统一发布：跳过已发布 / 待人工核实的 平台，其余只出计划或 --execute 真发；--material <dir> 从 package-all 的 manifest.json 自动推导离线包；--xhs-longform / --douyin-article 直走文章车道；--explain 只打印计划不执行（--json 输出 publish-plan/v1）；--json 输出 publish-all/v1
 moonpub package-all <article.md> --out <目录> [--cards <slug>.cards] [--publish-copy <slug>.publish-copy.md] [--title <标题>] [--douyin-title <标题>] [--copy-file <文件>] [--tags a|b] [--platforms xhs,douyin,kuaishou,channels,bili] [--allow-terms a|b] [--ai] [--max-images N] [--music <关键词>]
-                                      一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成五个平台包并写 manifest；--json 输出 package-all/v1
+                                      一份素材（cards --png 卡片目录 + 可选 publish-copy.md）离线生成五个平台包并写 manifest（文章 frontmatter `ai_generated: true` 不传 `--ai` 也触发 AI 声明）；--json 输出 package-all/v1
 moonpub feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>]
                                       追加一条（文章, 平台）发布后指标快照；至少需要一个指标；--json 输出 feedback-add/v1
 moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]

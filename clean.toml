@@ -149,5 +149,5 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/xhs_package.rs::build_package"
-lines = 298
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动；本轮视频笔记分支把 `input_formats` / `copy_risk_json` 拆成独立函数，314 → 298"
+lines = 295
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动；本轮视频笔记分支把 `input_formats` / `copy_risk_json` 拆成独立函数，314 → 298；接入文章 frontmatter AI 声明时把三处 `--article` 读取抽成 `read_article_md`，298 → 295"
