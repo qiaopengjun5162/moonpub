@@ -23,8 +23,8 @@
 | 小红书 | `xhs-package` → `xhs-publish --execute` | **≤ 18 张**（实测），建议 1080×1440 竖图 | ≤ 20 单位（待核实：非 ASCII 2 字节/ASCII 1 字节折算） | ≤ 1000 字（本仓保护阈值，非平台明文）；话题 6 个实测可发 | `--execute`（CDP 自动发布；台账日上限默认 2/24h）；`--ai` 包拒绝自动发布，只能人工 App 内发并勾选 AI 声明；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
 | 抖音 | `douyin-package` → `douyin-publish --execute --confirm-publish` | **≤ 30 张**，单张 ≤ 20MB；转 JPG 并剥 EXIF/GPS | **≤ 20 字**（平台编辑器报错：`title content supports only 20 characters`） | 492 字实测可发；官方上限未查到；话题 5 个实测均成真标签 | `--confirm-publish`（CDP 自动发布）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute`（`douyin-article` 同） |
 | 快手 | `kuaishou-package` → `kuaishou-publish --execute --confirm-publish` | 本仓上限 18（待核实；第三方有 9 张说法）；转 JPG 并剥 EXIF/GPS | 20 字（待核实）；10 字实测可发 | **≤ 500 字符**（含换行/标点/emoji/话题；实测 526 被拒「描述超过字数限制」，488 通过）；话题 3 个实测可发（上限 1–4 待核实） | `--confirm-publish`（CDP 自动发布）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
-| B 站 | 图文动态 `bili images --execute` | **≤ 9 张**（待核实：取自平台文档未压满测过）；jpg/jpeg/png/gif；剥 EXIF/GPS | 动态无独立标题，正文首句当钩子 | ≤ 2000 字（本仓保护阈值；超出平台回 `4100001`） | API 直发，公开页可验证 |
-| B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核 |
+| B 站 | 图文动态 `bili images --execute` | **≤ 9 张**（待核实：取自平台文档未压满测过）；jpg/jpeg/png/gif；剥 EXIF/GPS | 动态无独立标题，正文首句当钩子 | ≤ 2000 字（本仓保护阈值；超出平台回 `4100001`） | API 直发，公开页可验证；`copy_risk` 有 `high-risk` 命中拒绝 `--execute`（`publish-all --bili-package --execute` 同） |
+| B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核；`copy_risk` 有 `high-risk` 命中拒绝 `--execute` |
 | 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
 | 视频号 | `channels-package`（视频包） | 视频 3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率警告 | — | — | 默认人工上传；自动发布同上（`copy_risk` 有 `high-risk` 命中拒绝 `--execute`） |
 | X（推特） | 浏览器发帖 `twitter-publish` | **≤ 4 张** jpg/jpeg/png/webp/gif，**或**恰好 1 个视频 mp4/mov/m4v/webm，不可混放 | 单条推文，无独立标题 | **≤ 280 加权字符**（CJK 记 2、拉丁记 1、URL 统一记 23） | 默认预演 / `--probe` 只读 / `--execute` 经 x.com 发帖框提交 |
@@ -40,7 +40,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute`、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）对 `high-risk` 命中在开浏览器之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute`、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）、B 站发布侧（`bili submit` / `bili images` / `bili article --execute` 与 `publish-all --bili-package --execute`）对 `high-risk` 命中在开浏览器/读凭据/传图之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题；B 站三条写命令各自重扫将发出的标题/简介/标签/正文，`bili_package` 的 `checks.json.copy_risk` 与重扫 `text.txt` 合并进 `loaded.copy_risk_high`），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -123,8 +123,10 @@
 
 ### 3.6 B 站
 
-- **图文动态**：`bili images --text <文案> --image <图>... [--article <md>] [--execute]`。最多 **9 张**（平台文档口径，未压满实测）；jpg/jpeg/png/gif；上传前剥 EXIF/GPS；正文本仓保护 ≤ 2000 字（超出平台回 `4100001`）。默认 DRY RUN，媒体/文案列表会先打印。
-- **专栏长文**：`bili article --title ... --file <md> [--draft-only] [--execute]`。标题 ≤ 40 字、正文可见字符 200–20000；先存草稿再提交审核；**发表后不可编辑**，先看 DRY RUN。
+- **图文动态**：`bili images --text <文案> --image <图>... [--article <md>] [--execute]`。最多 **9 张**（平台文档口径，未压满实测）；jpg/jpeg/png/gif；上传前剥 EXIF/GPS；正文本仓保护 ≤ 2000 字（超出平台回 `4100001`）。默认 DRY RUN，媒体/文案列表会先打印。`copy_risk` 的 `high-risk` 命中在 `--execute` 时于读凭据/传图之前硬拒（`notice` 只警告；预演会先印 `warning:` 仍展示计划）。
+- **专栏长文**：`bili article --title ... --file <md> [--draft-only] [--execute]`。标题 ≤ 40 字、正文可见字符 200–20000；先存草稿再提交审核；**发表后不可编辑**，先看 DRY RUN。标题/正文 `high-risk` 命中同样拒绝 `--execute`。
+- **视频投稿**：`bili submit --title ... --file <video> [--execute]` 重扫标题/简介/标签，`high-risk` 命中拒绝 `--execute`（预演仍可看计划，`notice` 只警告）。
+- **离线包**：`bili_package` 的 `checks.json` 另写非阻断 `copy_risk` 段（扫 `text.txt`，不翻 `passed`）；`publish-all --bili-package <pkg> --execute` 合并记录与重扫 `text.txt` 的 `high-risk` 命中，仍有残留就在传图之前拒绝（旧包无该段或打包后改文案同样拦得住）。
 - **凭据**：`BILI_COOKIE` 或 `~/.config/moonpub/bili-session.json`（`bili login` 扫码，mode 600）。公开读不读 cookie；`whoami` 脱敏显示 mid。
 - **证据**：官方开放平台提交接口要企业资质；本项目走网页端点，账号风险自担。
 - **真发状态（2026-12-17 23:33）**：动态已发并公开可见 `https://t.bilibili.com/1282834623158550528`（公开页 `https://www.bilibili.com/opus/1282834623158550528` 核实文案+6 图+标签），台账 `published`。

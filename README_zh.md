@@ -754,7 +754,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub channels-image-post` | 本地把 `cards --png` 卡片或图片目录打成视频号图文动态合规包（张数/宽高比/禁 GIF + 文案导流红线校验，含裸域名；`compliance.json` 另写非阻断 `copy_risk` 段（文案 + 短标题），`channels-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝），不登录 不上传不发布 |
 | `moonpub kuaishou-package` | 本地把图片/视频打成快手合规包： 剥 EXIF/GPS、SHA-256 清单、外链（含裸域名）/联系方式/坐标守卫、AI 声明提醒；`checks.json` 另写非阻断 `copy_risk` 段，`kuaishou-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝（记录与重扫即将填入的 description 去重合并）；全程离线，由人发布 |
 | `moonpub douyin-package` | 本地把图片/视频打成抖音图文合规包 ：剥 EXIF/GPS、SHA-256 清单、平台一手图片数/大小约束 + 标题 20 字符硬闸（编辑器 提示）+ 按内容指定的 --music 搜索词 + 标注来源的正文/话题守卫（外链含裸域名）；`checks.json` 另写非阻断 `copy_risk` 段，`douyin-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝（记录与重扫标题/caption.txt 去重合并）；全程离线，由人在 creator.douyin.com 发布 |
-| `moonpub package-all` | 一份素材一次出五平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all --material <目录>` 预演命令（xhs/douyin/kuaishou/channels/bili；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布；B 站经 `--bili-package` 发图文动态，回执保持 PackageReady 直到 `mark-published`） |
+| `moonpub package-all` | 一份素材一次出五平台离线包（`xhs` / `douyin` / `kuaishou` / `channels-image-post` / `bili`）：读取文章的 `cards --png` 卡片目录与可选 `publish-copy.md`，显式参数优先且来源如实记账、不代写标题/正文/标签、各平台门禁原样执行（`--allow-terms` 只转发给小红书与视频号）；写 `<out>/manifest.json`（`package-all/v1`）并给出下一步 `publish-all --material <目录>` 预演命令（xhs/douyin/kuaishou/channels/bili；快手走填表车道、默认停在人工点发布前，加 `--kuaishou-confirm-publish` 才点发布；B 站经 `--bili-package` 发图文动态，回执保持 PackageReady 直到 `mark-published`；B 站包另写非阻断 `copy_risk` 段，`--bili-package --execute` 合并记录与重扫 `text.txt` 的 `high-risk` 命中并在传图前拒绝） |
 | `moonpub douyin-publish` | 在独立浏览器 profile 里把抖音合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 填好并设置自主声明/音乐（按包内 manifest.music 搜索，缺省取默认/热门第一首）/热点（从标题、话题、正文派生最多 3 个搜索词，优先匹配当前可见的平台热榜；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词）/合集/话题标签（封面保留默认第一张图）但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、内容管理页核验），但没有平台侧证据时也不宣称已发布（选择器来自真机校准记录，见 `help douyin-publish`）。`--execute` 对 `high-risk` 广告法命中在开浏览器前拒绝（记录与重扫标题/caption.txt 去重合并，`notice` 只警告）。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub kuaishou-publish` | 在独立浏览器 profile 里把快手合规包填进投稿表单：默认只规划，`--probe` 只读 DOM 诊断，`--execute` 上传图片/单条视频并填标题、正文与最多 3 个话题，填完后的设置不传时默认自动启用——`--music <关键词\|auto\|none>`（搜索并添加第一条结果；不传或 `auto`/根据内容最多按内容试 3 个词，都找不到时回退默认热门音乐第一首；`none`/`off` 关闭音乐）、`--hotspot <关键词\|auto\|none>`（关联第一条匹配热点；不传或 `auto`/根据内容按内容最多试 3 次并优先匹配当前热榜，全不匹配就不关联并打印热榜；`none`/`off` 关闭热点）、`--declare <声明>`（如 `个人观点` → `个人观点，仅供参考`）——但**停在发布前**；`--confirm-publish` 才真发（按钮文案硬闸、等短信/设备验证、确认弹窗、视频管理页核验），但没有平台侧证据时也不宣称已发布。浏览器默认无头运行，加 `--headed` 才显示窗口便于首次扫码或观察。图文链路（上传 / 填描述 / 点发布 / 视频管理页核验 / 音乐、热点、作者声明设置）已于 2026-12-16 用真实账号跑通，选择器来自第三方开源实现（dreammis/social-auto-upload、huiguyy/kuaishou-fill）+ 该次真机校准；视频链路尚未真机校准，首次请先 `--probe`；见 `help kuaishou-publish`。`--execute` 对 `high-risk` 广告法命中在开浏览器前拒绝（记录与重扫即将填入的 description 去重合并，`notice` 只警告）。传 `--article` 可过统一发布台账闸门并入账 |
 | `moonpub xhs-publish` | 自动发布合规包里的小红书笔记；`--probe` 为只读 DOM 诊断（有风险，见 `help xhs-publish`；已验证/未验证清单见 `docs/XHS_PUBLISH_ZH.md`）。`--execute` 会拒绝 `--ai` 包与广告法高危词（除 `checks.json` 外还独立重扫每篇 `note.md`）。传 `--article` 可过统一发布台账闸门并入账 |
@@ -826,7 +826,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub fetch` | 抓取微信文章标题 + 正文 |
 | `moonpub intake` | 导入飞书秒记 / 妙记或照片到 Inbox |
 | `moonpub radar` | 存储并分析平台热点样本 |
-| `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频或发图文动态（默认预演） |
+| `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频、发图文动态或专栏长文（默认预演）；`--execute` 对 `high-risk` 广告法命中（极限词 / 效果承诺）在读凭据、碰网络之前硬拒 |
 | `moonpub xhs-keywords` | 读小红书搜索下拉词：从一个种子词出发读联想词；只读、不登录，默认开真实浏览器窗口，跑在一次性 Chrome profile 上；按句式给每个词打本地意图标签，判不出的留在 `unknown` |
 | `moonpub wiki import` | 把 IDE 的 repowiki 导出导入 `docs/wiki/`，变成可提交的 Markdown |
 
@@ -839,7 +839,9 @@ moonpub push   Articles/drafts/<slug>.md
 `moonpub bili` 走的是 B 站 **Web 接口**，不是官方开放平台：官方投稿 API 需要企业资质，
 而第三方 B 站 API 文档项目已在 2026-01 被下架。公开只读不需要任何凭证；
 `whoami` / `stat` / `submit --execute` / `images --execute` 才读 `BILI_COOKIE`。
-`bili submit` 和 `bili images` 不加 `--execute` 一个请求都不发。账号风险自负。
+`bili submit` 和 `bili images` 不加 `--execute` 一个请求都不发。`--execute` 会重扫真正要发出去的
+文案（`submit`：标题/简介/标签；`images`：动态正文；`article`：标题 + 正文 Markdown），对
+`high-risk` 广告法命中在读凭据、碰网络之前硬拒，`notice` 级只警告。账号风险自负。
 
 ### 集成与发布门禁
 

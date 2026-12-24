@@ -51,6 +51,7 @@ use crate::media_meta::{self, ImageFormat};
 use super::Risk;
 use super::auth::BiliAccount;
 use super::client::{BiliClient, unwrap_envelope};
+use super::{CopyRiskFinding, collect_high_copy_risk, list_copy_risk_findings};
 
 /// 一条图文动态最多 9 张图（文档写死）。
 pub(crate) const MAX_IMAGES: usize = 9;
@@ -128,6 +129,35 @@ pub(crate) fn validate(plan: &PostImagesPlan) -> Result<(), AppError> {
         inspect_image(path)?;
     }
     Ok(())
+}
+
+/// 正文里的广告法高危词（`high-risk`）：发布前重扫真正要发出的 `--text`。
+/// `notice` 级不进这里（只警告不拒）。
+pub(crate) fn copy_risk_high(plan: &PostImagesPlan) -> Vec<CopyRiskFinding> {
+    let mut findings = Vec::new();
+    collect_high_copy_risk(
+        &mut findings,
+        &crate::copy_risk::scan_markdown(&plan.text).hits,
+    );
+    findings
+}
+
+/// `--execute` 硬闸：正文有 `high-risk` 命中就在传图之前拒（`notice` 级只警告）。
+pub(crate) fn execute_copy_risk_gate(plan: &PostImagesPlan) -> Result<(), AppError> {
+    let findings = copy_risk_high(plan);
+    if findings.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::BiliApi {
+        code: 0,
+        message: format!(
+            "正文命中 {} 处广告法高危词（{}）：`bili images --execute` 在传图之前拒，\
+             请先改文案再重新执行（`notice` 级只警告不拒）。",
+            findings.len(),
+            list_copy_risk_findings(&findings)
+        ),
+        voucher: false,
+    })
 }
 
 /// 一张图上传前必须成立的事实，以及它带不带拍摄信息。
@@ -224,8 +254,17 @@ pub(crate) fn validate_for_package(path: &Path) -> Result<(), AppError> {
 pub(crate) fn render_plan(plan: &PostImagesPlan) -> String {
     let mut out = format!("risk: {}\n", Risk::Mutating.label());
     out.push_str(
-        "dry run: nothing was uploaded and nothing was posted (add --execute to really send)\n\n",
+        "dry run: nothing was uploaded and nothing was posted (add --execute to really send)\n",
     );
+    let findings = copy_risk_high(plan);
+    if !findings.is_empty() {
+        out.push_str(&format!(
+            "warning: 正文命中 {} 处广告法高危词（{}）；`bili images --execute` 会在传图之前拒（`notice` 级只警告）。\n",
+            findings.len(),
+            list_copy_risk_findings(&findings)
+        ));
+    }
+    out.push('\n');
     out.push_str(&format!("text: {}\n", plan.text));
     out.push_str(&format!(
         "images: {} (max {MAX_IMAGES})\n",
@@ -279,6 +318,8 @@ pub(crate) fn run(
     // 执行入口自带校验：调用方（`cli.rs`）已经校验过一遍，但「谁调用 `run`」不该
     // 决定「有没有校验」。多读一遍小文件，换掉的是一整类「路径绕过了门禁」的可能。
     validate(plan)?;
+    // 广告法高危词硬闸同样放进入口：谁调用 `run` 都绕不过。
+    execute_copy_risk_gate(plan)?;
     let mut pics = Vec::with_capacity(plan.images.len());
     for path in &plan.images {
         pics.push(upload_image(client, account, path, base)?);
@@ -626,6 +667,50 @@ mod tests {
         assert!(text.contains("--execute"), "{text}");
         assert!(text.contains("mutating"), "{text}");
         assert!(text.contains("images: 1"), "{text}");
+        assert!(!text.contains("广告法高危词"), "干净正文不该出警告：{text}");
+    }
+
+    /// 预演要先把广告法高危词摆出来，`notice` 级不硬拒也不进硬拒名单。
+    #[test]
+    fn render_plan_warns_about_high_risk_copy_only() {
+        let image = temp_image("risk.jpg");
+        let high = plan("行业第一的方案", &[image.to_str().unwrap()]);
+        let text = render_plan(&high);
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(text.contains("第一@body:L1"), "{text}");
+        let err = execute_copy_risk_gate(&high).expect_err("高危词必须硬拒");
+        assert!(
+            err.to_string().contains("广告法高危词") && err.to_string().contains("第一@body:L1"),
+            "{err}"
+        );
+
+        // 「最好」是 notice 级（语境词）：只警告不拒。
+        let notice = plan("这是最好的做法", &[image.to_str().unwrap()]);
+        assert!(copy_risk_high(&notice).is_empty(), "notice 不该进硬拒名单");
+        assert!(
+            !render_plan(&notice).contains("广告法高危词"),
+            "notice 不该出硬拒警告"
+        );
+        assert!(execute_copy_risk_gate(&notice).is_ok());
+    }
+
+    /// 执行入口同样硬拒高危词：一个请求都不能发。
+    #[test]
+    fn run_refuses_high_risk_copy_before_uploading_anything() {
+        let image = temp_image("risk-run.jpg");
+        let (base, _handle, log) = mock(vec![UPLOAD_BODY, CREATE_BODY]);
+        let client = BiliClient::with_base(&base, Some(account()));
+
+        let err = run(
+            &client,
+            &account(),
+            &plan("行业第一的方案", &[image.to_str().unwrap()]),
+        )
+        .expect_err("执行入口必须硬拒高危词");
+
+        assert!(err.to_string().contains("广告法高危词"), "{err}");
+        let seen = log.lock().expect("lock").clone();
+        assert!(seen.is_empty(), "硬拒之前一个请求都不能发：{seen:?}");
     }
 
     // ── 端到端（本地 mock）──────────────────────────────────────────────────

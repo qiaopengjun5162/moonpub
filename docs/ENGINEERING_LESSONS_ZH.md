@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 B 站发布侧不读 copy_risk：三条写命令与离线包车道对极限词照发
+
+**现象：** 小红书（#629 / #631）、视频号（#632）、抖音/快手（#633）都做了发布侧 `copy_risk` 硬拒后，B 站仍是空白：`bili_package` 的 `checks.json` 没有 `copy_risk` 段；`bili submit --execute`、`bili images --execute`、`bili article --execute` 与 `publish-all --bili-package <dir> --execute`（取道 `bili images --execute`）在读凭据/上传之前不检查文案，标题、简介、标签、动态正文或专栏正文带「行业第一」「最佳」也会被真正发出去。
+
+**根因：** `copy_risk` 此前只接进四个平台链路；`src/bili/` 三条写命令与 `src/bili_package.rs` 从未引用它，`validate` / `prepare` 只校长度、图与文件存在；即便只看包内 `checks.json`，旧包、手改 `text.txt` 同样逃得过（与小红书 #631 同一个坑）。
+
+**修复：** ① `src/bili/mod.rs` 新增共享 `CopyRiskFinding{word, origin}`、`collect_high_copy_risk`（只收 `Level::High`、按完整结构去重）与 `list_copy_risk_findings`（前 5 条 `word@origin`）；② `src/bili/image_post.rs` / `publish.rs` / `article.rs` 各自重扫将发出的文案（`images` 动态正文 `scan_markdown`；`submit` 标题/非空简介/非空标签 `scan_plain`；`article` 标题 `scan_plain` + 正文 `scan_markdown`），`render_plan` 预演多印 `warning:` 行；`execute_copy_risk_gate` 返回 `AppError::BiliApi{code:0,..}`；`run()` 内也再调一次 gate 防绕过；③ `src/bili/cli.rs` 三条写命令只在 `is_dry_run` 早退后、`account_for`（读凭据/碰网络）之前调 gate，`notice` 级不入硬拒名单；④ `src/bili_package.rs` 写非阻断 `checks.json.copy_risk`（与返回汇总，不翻 `passed`），`load_package` 用 `collect_copy_risk_high(checks, text)` 合并记录与重扫 `text.txt` 的 high hits（旧记录保守保留）；⑤ `src/app_syndicate.rs::bili_argv` 的 package 分支只在 `args.execute` 时对 `loaded.copy_risk_high` 拒（预演仍能看 `--explain`）；⑥ 同步 `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / README。
+
+**防复发：** ① “能自动发布/直发”的平台横向门禁表要逐个收尾——B 站三条互不经过的写车道（视频、图文动态、专栏）和离线包入口都要各挂一次；② 打包记录不能只信 `checks.json`，发布端必须独立重扫真正送出的文案并按 `word+origin` 去重；③ 所有接入方共用 `copy_risk::Level::High.label()` 与 `scan_plain`/`scan_markdown`，阈值与词表改一处不漂。
+
+**证据：** 新增 `bili::image_post::tests::render_plan_warns_about_high_risk_copy_only`、`bili::image_post::tests::run_refuses_high_risk_copy_before_uploading_anything`、`bili::publish::tests::copy_risk_high_is_rescanned_from_title_desc_and_tags`、`bili::article::tests::prepare_rescans_title_and_body_for_high_risk_copy`、`bili::cli::tests::execute_refuses_high_risk_copy_before_credentials_or_network`、`bili_package::tests::copy_risk_warns_without_blocking_the_package`、`bili_package::tests::load_package_merges_recorded_and_rescanned_copy_risk`、`app_syndicate::tests::bili_package_refuses_high_risk_copy_only_when_executing`（共 8 条；全量 `cargo nextest run --all-features` **3350 passed / 2 skipped**）。**边界：** 只扫文字（`submit` 的标题/简介/标签、`images` 动态正文、`article` 的标题/正文、`bili_package` 的 `text.txt`），视频画面、封面图内文字仍靠人工；未真机复测 `--execute` 拒绝路径；公众号 `preflight` 仍未接发布侧硬拒；不改 `src/copy_risk.rs`，词表与扫描规则不变。
+
 ### 2026-12-24 抖音 / 快手发布侧不读 copy_risk：checks.json 无该段，自动发布对极限词照发
 
 **现象：** 小红书（#629 / #631）与视频号（#632）都做了发布侧 `copy_risk` 硬拒后，抖音与快手仍是空白：`douyin-package` / `kuaishou-package` 的 `checks.json` 没有 `copy_risk` 段；`douyin-publish <pkg> --execute`、`kuaishou-publish <pkg> --execute` 直接开浏览器填表，`douyin-article <article.md> --execute` 连打包都不经过，标题 / 摘要 / 正文 / 话题或 caption 带「行业第一」「最佳」也会被真正发出去。

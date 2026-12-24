@@ -582,6 +582,8 @@ fn run_submit(plan: &SubmitPlan) -> Result<String, AppError> {
     if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(publish::render_plan(plan));
     }
+    // 广告法高危词硬闸：只拦执行，不拦上面的预演；放在读凭据/碰网络之前。
+    publish::execute_copy_risk_gate(plan)?;
 
     let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
     let client = BiliClient::new(Some(account));
@@ -620,6 +622,8 @@ fn run_post_images(plan: &PostImagesPlan) -> Result<String, AppError> {
     if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(image_post::render_plan(plan));
     }
+    // 广告法高危词硬闸：只拦执行，不拦上面的预演；放在读凭据/碰网络之前。
+    image_post::execute_copy_risk_gate(plan)?;
 
     let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
     let client = BiliClient::new(Some(account));
@@ -633,6 +637,8 @@ fn run_article(plan: &ArticlePlan) -> Result<String, AppError> {
     if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(article::render_plan(plan, &body));
     }
+    // 广告法高危词硬闸：只拦执行，不拦上面的预演；放在读凭据/碰网络之前。
+    article::execute_copy_risk_gate(&body)?;
     let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
     let client = BiliClient::new(Some(account));
     let data = article::run(&client, client.require_account()?, plan)?;
@@ -1203,6 +1209,79 @@ mod tests {
         assert!(
             parse_bili_command(&args(&["images", "--text", "t", "--image", "--execute"])).is_err()
         );
+    }
+
+    /// 广告法高危词硬闸在 `run_bili` 这一层就拦住执行——在读凭据/碰网络之前，
+    /// 缺 `BILI_COOKIE` 也不该抢在合规拒绝前面；去掉 `--execute` 的预演仍然可跑并警告。
+    #[test]
+    fn execute_refuses_high_risk_copy_before_credentials_or_network() {
+        let dir =
+            std::env::temp_dir().join(format!("moonpub-bili-cli-risk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let video = dir.join("video.mp4");
+        std::fs::write(&video, b"not really a video").expect("写临时视频");
+        let image = dir.join("01.png");
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])))
+            .save(&image)
+            .expect("写临时图片");
+        let article = dir.join("article.md");
+        std::fs::write(
+            &article,
+            format!(
+                "## 第一章\n\n{}行业第一的方案。\n",
+                "这是一段用于凑足可见字数的正文。".repeat(20)
+            ),
+        )
+        .expect("写临时文章");
+
+        let commands = [
+            vec![
+                "submit",
+                "--title",
+                "行业第一的视频",
+                "--file",
+                video.to_str().unwrap(),
+                "--execute",
+            ],
+            vec![
+                "images",
+                "--text",
+                "行业第一的方案",
+                "--image",
+                image.to_str().unwrap(),
+                "--execute",
+            ],
+            vec![
+                "article",
+                "--title",
+                "行业第一的专栏",
+                "--file",
+                article.to_str().unwrap(),
+                "--execute",
+            ],
+        ];
+        for argv in commands {
+            let command = parse_bili_command(&args(&argv)).expect("解析");
+            let err = run_bili(&command).expect_err("高危词必须硬拒");
+            assert!(
+                err.to_string().contains("广告法高危词"),
+                "{argv:?} => {err}"
+            );
+            assert!(err.to_string().contains("第一@"), "{argv:?} => {err}");
+        }
+
+        let dry = parse_bili_command(&args(&[
+            "images",
+            "--text",
+            "行业第一的方案",
+            "--image",
+            image.to_str().unwrap(),
+        ]))
+        .expect("解析");
+        let text = run_bili(&dry).expect("预演不拦");
+        assert!(text.contains("广告法高危词"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 不可重复的开关不受 `repeatable` 影响：给 `--image` 开口子不能顺带

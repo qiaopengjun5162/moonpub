@@ -878,7 +878,10 @@ Behavior notes:
   --bili-text <text>`; the first input present wins (video, then package, then image/text).
   With `--bili-package`, `--execute` reads the package's `text.txt` and `assets/` and runs
   `bili images --text ... --image ... --execute`, recording only `PackageReady` until
-  `mark-published --platform bili`. `--json` emits `publish-all/v1`. `--explain`
+  `mark-published --platform bili`. The package's `checks.json.copy_risk` and a fresh rescan of
+  `text.txt` are merged into `loaded.copy_risk_high`; `--execute` refuses before uploading when
+  any `high-risk` ad-law hit remains (dry-run plans still work, `notice` hits only warn).
+  `--json` emits `publish-all/v1`. `--explain`
   prints the per-platform plan (action, stable rule code, reason) and exits without executing
   anything, even when `--execute` is also present (`publish-plan/v1` with `--json`); normal
   runs consume the same plan step, so explain cannot diverge from what would execute.
@@ -920,7 +923,12 @@ Behavior notes:
   `moonpub mark-published <article.md> --platform bili --url <url>`. The bili package keeps
   only jpg/jpeg/png/gif assets (1..=9), fails `checks.json` on forbidden terms or text over
   2000 chars, flags dates/AI declaration as human-review items, and marks a missing publish
-  copy with a placeholder (`text_is_placeholder`); `publish_action` stays `none`.
+  copy with a placeholder (`text_is_placeholder`); `publish_action` stays `none`. `checks.json`
+  also carries a non-blocking `copy_risk` block (ad-law wording scan of `text.txt`) that never
+  flips `passed`; `publish-all --bili-package <dir> --execute` merges recorded `high-risk` hits
+  with a fresh rescan of `text.txt` and refuses before uploading while any remains (legacy
+  packages without the block or copy edited after packaging cannot slip through, `notice`-level
+  hits only warn).
   `--json` emits `package-all/v1`.
 
 youtube subcommand signatures:
@@ -1534,6 +1542,15 @@ bili behavior notes:
 - A successful `images` run means the dynamic was created, not that it is live.
   The printed `https://t.bilibili.com/<id>` URL is assembled from the returned
   id and has not been verified on a real account.
+- Advertising-law copy risk (`src/copy_risk.rs`): every `submit` / `images` / `article` run
+  rescans what will actually be sent — title + desc + tags for `submit`, the dynamic text for
+  `images`, title + body Markdown for `article`. DRY RUN prints a `warning:` line and still
+  shows the plan; `--execute` hard-refuses any `high-risk` hit (superlatives / effect promises)
+  before reading credentials or touching the network, while `notice`-level hits only warn.
+  `package-all` bili packages record a non-blocking `copy_risk` block in `checks.json`; the
+  package lane (`publish-all --bili-package <dir> --execute`) merges those recorded hits with
+  a fresh rescan of `text.txt`, so legacy packages or text edited after packaging are still
+  refused before any image upload. Fix the copy and retry (or repack for packages).
 
 wiki import behavior notes:
 

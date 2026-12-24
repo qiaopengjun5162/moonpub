@@ -39,6 +39,44 @@ pub(crate) use image_post::{
     validate_for_package,
 };
 
+/// 广告法高危词命中（`high-risk` 级别）：打包记录与发布前重扫合并、
+/// 按 `word@origin` 去重后的结果。`notice` 级不进这里（只警告不拒）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
+/// 把 `copy_risk` 扫描结果里的 `high-risk` 命中并入 `findings`，按 `word@origin` 去重。
+/// 子模块（`bili_package` / `image_post` / `publish` / `article`）共用这一份，别各写各的。
+pub(crate) fn collect_high_copy_risk(
+    findings: &mut Vec<CopyRiskFinding>,
+    hits: &[crate::copy_risk::Hit],
+) {
+    for hit in hits {
+        if hit.level != crate::copy_risk::Level::High {
+            continue;
+        }
+        let finding = CopyRiskFinding {
+            word: hit.word.clone(),
+            origin: hit.origin.clone(),
+        };
+        if !findings.contains(&finding) {
+            findings.push(finding);
+        }
+    }
+}
+
+/// 错误/警告文案里的命中清单：最多列前 5 条 `word@origin`，用顿号连接。
+pub(crate) fn list_copy_risk_findings(findings: &[CopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 /// 单个能力的风险级别。
 ///
 /// 分级不是文档装饰：它决定「默认能不能跑」与「要不要读凭据」。`Mutating`

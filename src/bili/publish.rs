@@ -26,6 +26,7 @@ use super::Risk;
 use super::auth::BiliAccount;
 use super::client::{BiliClient, unwrap_envelope};
 use super::wbi::encode_component;
+use super::{CopyRiskFinding, collect_high_copy_risk, list_copy_risk_findings};
 
 const COVER_UP_URL: &str = "https://member.bilibili.com/x/vu/web/cover/up";
 const SUBMIT_URL: &str = "https://member.bilibili.com/x/vu/web/add/v3";
@@ -132,6 +133,47 @@ fn check_readable(path: &Path, what: &str) -> Result<u64, AppError> {
     Ok(meta.len())
 }
 
+/// 标题 / 简介 / 标签里的广告法高危词（`high-risk`）：发布前重扫真正要上传的文案。
+/// 空字段跳过；`notice` 级不进这里（只警告不拒）。
+pub(crate) fn copy_risk_high(plan: &SubmitPlan) -> Vec<CopyRiskFinding> {
+    let mut findings = Vec::new();
+    collect_high_copy_risk(
+        &mut findings,
+        &crate::copy_risk::scan_plain(plan.title.trim(), "title").hits,
+    );
+    if !plan.desc.trim().is_empty() {
+        collect_high_copy_risk(
+            &mut findings,
+            &crate::copy_risk::scan_plain(plan.desc.trim(), "desc").hits,
+        );
+    }
+    if !plan.tag.trim().is_empty() {
+        collect_high_copy_risk(
+            &mut findings,
+            &crate::copy_risk::scan_plain(plan.tag.trim(), "tag").hits,
+        );
+    }
+    findings
+}
+
+/// `--execute` 硬闸：文案有 `high-risk` 命中就在上传之前拒（`notice` 级只警告）。
+pub(crate) fn execute_copy_risk_gate(plan: &SubmitPlan) -> Result<(), AppError> {
+    let findings = copy_risk_high(plan);
+    if findings.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::BiliApi {
+        code: 0,
+        message: format!(
+            "标题/简介/标签命中 {} 处广告法高危词（{}）：`bili submit --execute` 在上传稿件之前拒，\
+             请先改文案后再重试（`notice` 级只警告不拒）。",
+            findings.len(),
+            list_copy_risk_findings(&findings)
+        ),
+        voucher: false,
+    })
+}
+
 /// Studio 请求体。
 ///
 /// 字段名与默认值抄自 biliup 的 `Studio`：`copyright` / `tid` / `cover` /
@@ -196,6 +238,14 @@ pub(crate) fn render_plan(plan: &SubmitPlan) -> String {
     }
     if !plan.desc.trim().is_empty() {
         out.push_str(&format!("desc: {}\n", plan.desc));
+    }
+    let findings = copy_risk_high(plan);
+    if !findings.is_empty() {
+        out.push_str(&format!(
+            "warning: 标题/简介/标签命中 {} 处广告法高危词（{}）；`bili submit --execute` 会在上传稿件之前拒（`notice` 级只警告）。\n",
+            findings.len(),
+            list_copy_risk_findings(&findings)
+        ));
     }
     out.push_str(&format!(
         "\nto actually upload and submit, rerun with --execute (needs {} set to a logged-in cookie)\n",
@@ -527,5 +577,50 @@ mod tests {
         let full = render_plan(&plan());
         assert!(full.contains("tag: 测试,标签"), "{full}");
         assert!(full.contains("desc: 简介"), "{full}");
+    }
+
+    /// 标题 / 简介 / 标签里的广告法高危词要被预演警告与执行硬闸看到；notice 只警告不拒。
+    #[test]
+    fn copy_risk_high_is_rescanned_from_title_desc_and_tags() {
+        // 干净默认 plan：无警告、硬闸放行。
+        assert!(copy_risk_high(&plan()).is_empty());
+        assert!(execute_copy_risk_gate(&plan()).is_ok());
+        assert!(!render_plan(&plan()).contains("广告法高危词"));
+
+        let mut title = plan();
+        title.title = "行业第一的视频".to_owned();
+        let text = render_plan(&title);
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(text.contains("第一@title"), "{text}");
+        let err = execute_copy_risk_gate(&title).expect_err("标题高危词必须硬拒");
+        assert!(err.to_string().contains("第一@title"), "{err}");
+
+        let mut desc = plan();
+        desc.desc = "这是最佳方案".to_owned();
+        assert!(
+            copy_risk_high(&desc)
+                .iter()
+                .any(|f| f.word == "最佳" && f.origin == "desc"),
+            "简介里的高危词要扫出来"
+        );
+        assert!(execute_copy_risk_gate(&desc).is_err());
+
+        let mut tag = plan();
+        tag.tag = "独家,分享".to_owned();
+        assert!(
+            copy_risk_high(&tag)
+                .iter()
+                .any(|f| f.word == "独家" && f.origin == "tag"),
+            "标签里的高危词要扫出来"
+        );
+        assert!(execute_copy_risk_gate(&tag).is_err());
+
+        // 「最好」是 notice 级：不进硬拒名单，也不硬拒。
+        let mut notice = plan();
+        notice.title = "这是最好的做法".to_owned();
+        notice.desc.clear();
+        notice.tag.clear();
+        assert!(copy_risk_high(&notice).is_empty(), "notice 不该进硬拒名单");
+        assert!(execute_copy_risk_gate(&notice).is_ok());
     }
 }

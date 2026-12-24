@@ -16,6 +16,7 @@ use crate::error::AppError;
 
 use super::auth::BiliAccount;
 use super::client::{BiliClient, unwrap_envelope};
+use super::{CopyRiskFinding, collect_high_copy_risk, list_copy_risk_findings};
 
 /// 草稿保存与发布接口（B 站创作中心网页自己在用的路径）。
 const DRAFT_PATH: &str = "/x/article/creative/draft/addupdate";
@@ -48,6 +49,8 @@ pub struct ArticlePlan {
 pub struct ArticleBody {
     pub html: String,
     pub chars: usize,
+    /// 标题与正文里的广告法高危词（`high-risk`）：`--execute` 据此在存草稿之前硬拒。
+    pub copy_risk_high: Vec<CopyRiskFinding>,
 }
 
 fn api_error(code: i64, message: String) -> AppError {
@@ -81,10 +84,36 @@ pub fn prepare(plan: &ArticlePlan) -> Result<ArticleBody, AppError> {
             ),
         ));
     }
+    let mut copy_risk_high = Vec::new();
+    collect_high_copy_risk(
+        &mut copy_risk_high,
+        &crate::copy_risk::scan_plain(plan.title.trim(), "title").hits,
+    );
+    collect_high_copy_risk(
+        &mut copy_risk_high,
+        &crate::copy_risk::scan_markdown(md).hits,
+    );
     Ok(ArticleBody {
         html: render_html(md),
         chars,
+        copy_risk_high,
     })
+}
+
+/// `--execute` 硬闸：标题/正文有 `high-risk` 命中就在存草稿之前拒（`notice` 级只警告）。
+pub fn execute_copy_risk_gate(body: &ArticleBody) -> Result<(), AppError> {
+    if body.copy_risk_high.is_empty() {
+        return Ok(());
+    }
+    Err(api_error(
+        0,
+        format!(
+            "标题/正文命中 {} 处广告法高危词（{}）：`bili article --execute` 在存草稿之前拒，\
+             请先改文案后再重试（`notice` 级只警告不拒）。",
+            body.copy_risk_high.len(),
+            list_copy_risk_findings(&body.copy_risk_high)
+        ),
+    ))
 }
 
 /// 去掉开头的 `---` frontmatter；正文里若真有分隔线不动它。
@@ -220,6 +249,8 @@ pub fn run(
     plan: &ArticlePlan,
 ) -> Result<Value, AppError> {
     let body = prepare(plan)?;
+    // 广告法高危词硬闸同样放进入口：谁调用 `run` 都绕不过。
+    execute_copy_risk_gate(&body)?;
     let base = client.base();
     let mut common = vec![
         ("title".to_owned(), plan.title.clone()),
@@ -295,18 +326,26 @@ pub fn render_plan(plan: &ArticlePlan, body: &ArticleBody) -> String {
     } else {
         "draft + submit for review"
     };
-    format!(
-        "risk: mutating\ndry run: no request was sent\n\
-         title: {}\nfile: {}\ncategory: {}\nvisible chars: {}\nhtml bytes: {}\nmode: {}\n\
-         would POST {DRAFT_PATH} then {SUBMIT_PATH} with the saved aid\n\
-         rerun with --execute to really write to bilibili\n",
-        plan.title,
-        Path::new(&plan.file).display(),
-        plan.category,
-        body.chars,
-        body.html.len(),
-        mode,
-    )
+    let mut out = String::from("risk: mutating\n");
+    out.push_str("dry run: no request was sent\n");
+    out.push_str(&format!("title: {}\n", plan.title));
+    out.push_str(&format!("file: {}\n", Path::new(&plan.file).display()));
+    out.push_str(&format!("category: {}\n", plan.category));
+    out.push_str(&format!("visible chars: {}\n", body.chars));
+    out.push_str(&format!("html bytes: {}\n", body.html.len()));
+    out.push_str(&format!("mode: {mode}\n"));
+    if !body.copy_risk_high.is_empty() {
+        out.push_str(&format!(
+            "warning: 标题/正文命中 {} 处广告法高危词（{}）；`bili article --execute` 会在存草稿之前拒（`notice` 级只警告）。\n",
+            body.copy_risk_high.len(),
+            list_copy_risk_findings(&body.copy_risk_high)
+        ));
+    }
+    out.push_str(&format!(
+        "would POST {DRAFT_PATH} then {SUBMIT_PATH} with the saved aid\n"
+    ));
+    out.push_str("rerun with --execute to really write to bilibili\n");
+    out
 }
 
 #[cfg(test)]
@@ -349,5 +388,66 @@ mod tests {
         let mut long = base;
         long.title = "字".repeat(MAX_TITLE_CHARS + 1);
         assert!(prepare(&long).is_err());
+    }
+
+    /// 标题与正文里的广告法高危词在预演就扫出并写入 `copy_risk_high`，
+    /// 执行硬闸据此拒绝；`notice` 级只警告不拒。
+    #[test]
+    fn prepare_rescans_title_and_body_for_high_risk_copy() {
+        let path = std::env::temp_dir().join(format!(
+            "moonpub-bili-article-risk-{}.md",
+            std::process::id()
+        ));
+        let body = format!(
+            "## 第一章\n\n{}行业第一的方案。\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, &body).expect("写临时文章");
+        let mut plan = ArticlePlan {
+            title: "最佳方案".to_owned(),
+            file: path.clone(),
+            category: "34".to_owned(),
+            draft_only: true,
+            execute: false,
+            article: None,
+        };
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert_eq!(
+            prepared.copy_risk_high,
+            vec![
+                CopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "title".to_owned(),
+                },
+                CopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "body:L3".to_owned(),
+                },
+            ],
+            "标题与正文里的高危词都要扫出来：{:?}",
+            prepared.copy_risk_high
+        );
+        let text = render_plan(&plan, &prepared);
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(
+            text.contains("最佳@title") && text.contains("第一@body:L3"),
+            "{text}"
+        );
+        let err = execute_copy_risk_gate(&prepared).expect_err("高危词必须硬拒");
+        assert!(err.to_string().contains("广告法高危词"), "{err}");
+
+        // 「最好」是 notice 级：不进硬拒名单，也不硬拒。
+        plan.title = "这是最好的做法".to_owned();
+        let notice_body = format!(
+            "## 第一章\n\n{}\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, notice_body).expect("写临时文章");
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert!(prepared.copy_risk_high.is_empty(), "notice 不该进硬拒名单");
+        assert!(!render_plan(&plan, &prepared).contains("广告法高危词"));
+        assert!(execute_copy_risk_gate(&prepared).is_ok());
+
+        let _ = std::fs::remove_file(&path);
     }
 }
