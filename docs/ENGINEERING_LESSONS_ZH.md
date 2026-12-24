@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 AI 写作管线产物不带 AI 声明：`write` / `polish` / `expand` / `draft-from-inbox` / `ship --ai` 生成的文章可绕过 `xhs-longform` 门禁
+
+**现象：** `xhs-longform` 已按 frontmatter `ai_generated: true`（或 `--ai`）在 `--execute` 前硬拒，但声明全靠人手写：`moonpub write`、`draft-from-inbox`（含 `intake-* --draft`）、`polish`、`expand`、`ship --ai` 落盘的文件没有这个字段；把这篇文章直接交给 `xhs-longform --execute` 或 `publish-all --xhs-longform --execute`，会被当成人工内容照常自动发布。AI 生成声明最不该依赖模型自报或用户记忆。
+
+**根因：** 声明门禁只在「读」的一侧（`Frontmatter.ai_generated`），「写」的一侧（`src/ai_workflow.rs` 的五个落盘点）没有对应约束；`write` / `draft_from_inbox` 走 `src/draft.rs` 写盘，`polish` / `expand` / `ship_ai_article` 走 `write_article_content`，没有统一入口保证每条路径都写声明。
+
+**修复：** ① `src/article.rs` 新增 `mark_ai_generated(md: &str) -> String`：空白内容原样返回（保留 `write_article_content` 的空回复闸门），保留 BOM 与前导空白；无 frontmatter 时前置 `---\nai_generated: true\n---\n\n`；已有 frontmatter 时把已有 `ai_generated:` 行强制改 `true`（`false` 被改回、重复标记幂等），缺则追加；② `src/ai_workflow.rs` 在 `write_article`、`draft_from_inbox`、`polish_article`、`expand_article`、`ship_ai_article` 五处落盘前调用它；`photo-vision`（`add_photo_vision_to_inbox`）只追加核对段、不改文章归属，保持不变；③ `src/help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md` / README* 同步。
+
+**防复发：** ① 合规门禁的「读」与「写」必须成对：有 `ai_generated` 门禁就检查所有 AI 产物落盘点是否都写入声明，不能只在消费端判；② 声明由工具写入而非模型回复自报，且已有 `false` 必须被覆盖，幂等；③ 空内容必须原样穿过标记函数，不能让「补声明」把空回复变非空绕过落盘闸门；④ 新增 AI 写作/润色入口时同步接入 `mark_ai_generated`。
+
+**证据：** 新增 9 条测试：`article::tests::mark_ai_generated_inserts_declaration_into_existing_frontmatter`、`article::tests::mark_ai_generated_overrides_false_and_is_idempotent`、`article::tests::mark_ai_generated_prepends_frontmatter_keeps_bom_and_passes_blanks_through`、`ai_workflow::tests::write_article_marks_generated_article_as_ai_generated`、`ai_workflow::tests::draft_from_inbox_marks_draft_as_ai_generated`、`ai_workflow::tests::polish_article_marks_rewritten_file_as_ai_generated`、`ai_workflow::tests::expand_article_keeps_original_frontmatter_and_marks_ai_generated`、`ai_workflow::tests::ship_ai_article_writes_ai_mark_before_ship_gate`、`ai_workflow::tests::write_article_output_trips_xhs_longform_ai_gate`（端到端断言 `run_xhs_longform` 预演 `ai_generated=true` 并警告、`--execute` 返回 `Preflight`）；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 只覆盖上述五条落盘路径（`humanize` 离线规则、`photo-vision` 不动）；`xhs-package` 仍不读 frontmatter `ai_generated`、`publish-all` 仍无 `--ai` 参数；手改删掉声明或改写 `false` 由作者负责，工具无法证明文章非 AI 生成。
+
 ### 2026-12-25 小红书长文直发没有 AI 声明门禁：`xhs-longform --execute` 对 AI 生成内容照发
 
 **现象：** 小红书图文包（`xhs-package --ai` → `xhs-publish` 硬拒）与 Skill 上传都补齐合规门禁后，长文直发仍是空白：`xhs-longform <article.md> --execute` 与 `publish-all --xhs-longform --execute` 共用 `run_xhs_longform`，既没有 `--ai` 参数也不读 frontmatter；AI 生成的文章在预演不警告，`--execute` 照常导入并点发布。平台 2026-03 治理公告明确禁止 AI 生成内容自动发布。
@@ -26,7 +40,7 @@
 
 **防复发：** ① 同一平台多条发布车道（图文包 / 长文 / Skill 上传）的 AI 声明门禁必须逐条覆盖，不能以为图文包拦了长文就拦了；② 批量车道没有专属 flag 时用文章级 frontmatter 做声明入口，让独立命令与 `publish-all` 共用同一份 `build_plan` 读取逻辑，避免两处各判一套；③ 布尔声明只能接受明确真值，`false` 与拼写错误按未声明处理并保持保守方向；④ 预演必须提示、硬拒只在 `--execute` 且过台账 / 开浏览器之前，AI 拒绝优先于 `copy_risk` 拒绝。
 
-**证据：** 新增 6 条测试：`article::tests::frontmatter_ai_generated_flag_only_accepts_truthy_spellings`、`xhs_longform::tests::ai_declaration_flag_warns_on_preview_and_refuses_execute_before_ledger_or_browser`、`xhs_longform::tests::frontmatter_ai_declaration_drives_the_same_gate_for_both_lanes`、`xhs_longform::tests::ai_refusal_takes_precedence_over_copy_risk_refusal`、`app_syndicate::tests::xhs_longform_command_warns_dry_run_and_refuses_ai_declared_execute_before_browser`、`app_syndicate::tests::publish_all_xhs_longform_refuses_frontmatter_ai_declaration_before_browser`；`cli` golden 补 `--ai`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。**边界：** 只认显式声明（`--ai` 或 frontmatter `ai_generated: true`），不自动给 AI 写作管线产物打标、不让 `xhs-package` 读 frontmatter、也不给 `publish-all` 加 `--ai`；未真机复测拒绝路径（拒绝发生在过台账与开浏览器之前）；不改 `src/copy_risk.rs`。
+**证据：** 新增 6 条测试：`article::tests::frontmatter_ai_generated_flag_only_accepts_truthy_spellings`、`xhs_longform::tests::ai_declaration_flag_warns_on_preview_and_refuses_execute_before_ledger_or_browser`、`xhs_longform::tests::frontmatter_ai_declaration_drives_the_same_gate_for_both_lanes`、`xhs_longform::tests::ai_refusal_takes_precedence_over_copy_risk_refusal`、`app_syndicate::tests::xhs_longform_command_warns_dry_run_and_refuses_ai_declared_execute_before_browser`、`app_syndicate::tests::publish_all_xhs_longform_refuses_frontmatter_ai_declaration_before_browser`；`cli` golden 补 `--ai`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。**边界：** 只认显式声明（`--ai` 或 frontmatter `ai_generated: true`），当时不自动给 AI 写作管线产物打标（随后已补，见本节上一条）、不让 `xhs-package` 读 frontmatter、也不给 `publish-all` 加 `--ai`；未真机复测拒绝路径（拒绝发生在过台账与开浏览器之前）；不改 `src/copy_risk.rs`。
 
 ### 2026-12-25 并行测试临时目录撞名：`temp_root` 只靠时钟纳秒在 macOS 微秒精度下共用目录
 

@@ -785,11 +785,11 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub new` | Scaffold an article with frontmatter and body template |
 | `moonpub quote` | Turn one quote into a short article; add `--photos <dir>` for a facts-only photo collection (verbatim, no invented source) |
 | `moonpub memoir` | Build a photo memoir article from a folder of images (EXIF time, facts-only captions) |
-| `moonpub write` | Generate an article from an idea |
-| `moonpub expand` | Expand reading notes into a full article |
-| `moonpub polish` | AI polish and de-AI-ify an existing article |
+| `moonpub write` | Generate an article from an idea; the saved file always gets `ai_generated: true` in its frontmatter |
+| `moonpub expand` | Expand reading notes into a full article; keeps the original frontmatter and writes `ai_generated: true` |
+| `moonpub polish` | AI polish and de-AI-ify an existing article; the rewritten file gets `ai_generated: true` |
 | `moonpub humanize` | Strip AI writing patterns offline |
-| `moonpub draft-from-inbox` | Turn Inbox source material into an editable draft |
+| `moonpub draft-from-inbox` | Turn Inbox source material into an editable draft; the generated draft always gets `ai_generated: true` |
 
 ### Render & review
 
@@ -817,7 +817,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub xhs-analyze` | Read-only diagnosis of your own Xiaohongshu account: note metrics (views / likes / collects / comments / shares), publish-hour and title-length buckets, top notes; never clicks a publish control |
 | `moonpub xhs-skill-upload` | Upload a local Agent Skill (a directory with `SKILL.md`, or a `.zip`) to Xiaohongshu RedSkill; dry-run by default (local validation + deterministic zip, no browser), `--execute` drives the real two-step upload page and clicks publish; success is only the page toast and never claims review approval; skill name / intro / details are rescanned for high-risk ad-law wording: dry run warns and reports `copy_risk_high`, `--execute` refuses before opening the browser |
 | `moonpub douyin-article` | Fill a Markdown article into the Douyin creator centre Article (long-form) editor: dry-run by default (renders Markdown to tiptap HTML, checks title 30 / summary 30 / body 20000 characters / up to 5 topics and local image + cover files), `--execute` opens the Article page, writes title/summary/body, inserts body card images through the toolbar image picker, uploads the cover and optional head image, confirms each exact `#topic` tag, picks reading-friendly popular music by default (`--music auto`: article-theme queries, high-tempo styles excluded, ranked by calm keywords + Douyin usage count + 1-3 min duration; `--music <keywords>` for custom terms, `--music none` to skip; a failed music step fails the run) and re-reads the form, then STOPS before publish; `--confirm-publish` (only with `--execute`) clicks the real publish button and checks the content-manage page; the receipt never claims Published (unified ledger records at most PackageReady); uses the Douyin profile `~/.config/moonpub/douyin-chrome-profile` (set `MOONPUB_DOUYIN_PROFILE_DIR` for a second Douyin account); every preview rescans the title/summary/body/topics for ad-law wording and lists high-risk hits in `copy_risk_high`, and `--execute` refuses any remaining high-risk hit before opening the browser (notice-level hits only warn) |
-| `moonpub xhs-longform` | Publish a Markdown article to Xiaohongshu as a long-form note through the write-long-form file import editor; dry-run by default (cleans Markdown, checks title/description limits, warns on high-risk ad-law copy and lists it as `copy_risk_high`, warns and reports `ai_generated=true` when `--ai` or frontmatter `ai_generated: true` declares AI-generated content), `--execute` refuses declared AI content and high-risk copy before the ledger or browser, passes the Xiaohongshu ledger, imports the cleaned `.md` via CDP and clicks publish; success is only positive page evidence and the unified ledger keeps an earlier Xiaohongshu URL while putting the long-form URL in detail |
+| `moonpub xhs-longform` | Publish a Markdown article to Xiaohongshu as a long-form note through the write-long-form file import editor; dry-run by default (cleans Markdown, checks title/description limits, warns on high-risk ad-law copy and lists it as `copy_risk_high`, warns and reports `ai_generated=true` when `--ai` or frontmatter `ai_generated: true` declares AI-generated content — the AI writing commands write that flag automatically), `--execute` refuses declared AI content and high-risk copy before the ledger or browser, passes the Xiaohongshu ledger, imports the cleaned `.md` via CDP and clicks publish; success is only positive page evidence and the unified ledger keeps an earlier Xiaohongshu URL while putting the long-form URL in detail |
 
 ### Publish & platform backends
 
@@ -831,7 +831,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub publish` | Generic publish entrypoint |
 | `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call; `--title` and `--text` are rescanned for high-risk ad-law wording before any token call — `--publish` refuses, draft-only warns and `--json` reports `copy_risk_high[]` (notice-level hits only warn) |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft; never refuses on wording, but reports high-risk ad-law hits in title / digest / body as a warning |
-| `moonpub ship` | Cover + render + push + configure + export in one go; auto-publish + high-risk ad-law copy refuses before cover generation or any network call |
+| `moonpub ship` | Cover + render + push + configure + export in one go; `--ai` polishes first and writes the article back with `ai_generated: true` in its frontmatter; auto-publish + high-risk ad-law copy refuses before cover generation or any network call |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |
 | `moonpub step-test` | Interactive browser automation test |
 | `moonpub test-zanshang` | Test the 赞赏 (reward) step only |

@@ -277,6 +277,50 @@ pub(crate) fn strip_frontmatter(md: &str) -> &str {
     }
 }
 
+/// 给 AI 写作命令的产物强制写入 `ai_generated: true`。
+///
+/// `write` / `draft-from-inbox` / `polish` / `expand` / `ship --ai` 都经过这里：正文是模型
+/// 生成的，声明不能靠模型自报——已有 `ai_generated: false` 会被改回 `true`，没有 frontmatter
+/// 就补一段。空白内容原样返回，让调用方的空回复闸门仍然拦得住。
+pub(crate) fn mark_ai_generated(md: &str) -> String {
+    if md.trim().is_empty() {
+        return md.to_owned();
+    }
+    let bom = if md.starts_with('\u{feff}') {
+        "\u{feff}"
+    } else {
+        ""
+    };
+    let body = strip_bom(md);
+    let leading = &body[..body.len() - body.trim_start().len()];
+    let trimmed = body.trim_start();
+    let has_frontmatter = (trimmed.starts_with("---\n") || trimmed.starts_with("---\r\n"))
+        && trimmed[3..].contains("\n---");
+    if !has_frontmatter {
+        return format!("{bom}{leading}---\nai_generated: true\n---\n\n{body}");
+    }
+    let rest = &trimmed[3..];
+    let end = rest.find("\n---").expect("checked has_frontmatter");
+    let inner = rest[..end].trim_start_matches(['\n', '\r']);
+    let mut lines = Vec::new();
+    let mut declared = false;
+    for line in inner.lines() {
+        if line
+            .split_once(':')
+            .is_some_and(|(key, _)| key.trim() == "ai_generated")
+        {
+            lines.push("ai_generated: true".to_owned());
+            declared = true;
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    if !declared {
+        lines.push("ai_generated: true".to_owned());
+    }
+    format!("{bom}{leading}---\n{}{}", lines.join("\n"), &rest[end..])
+}
+
 /// Strip the standard banner+CTA footer that some articles already have in their Markdown.
 pub fn strip_wechat_footer(body: &str) -> &str {
     // Only strip a `---` that DIRECTLY precedes a trailing footer block — i.e. the
@@ -358,8 +402,9 @@ pub fn article_slug(article: &Path) -> Result<String, AppError> {
 #[cfg(test)]
 mod tests {
     use crate::article::{
-        cover_title, extract_title_from_body, first_non_empty_line, parse_frontmatter,
-        parse_yaml_string_array, strip_frontmatter, strip_wechat_footer, wechat_title,
+        cover_title, extract_title_from_body, first_non_empty_line, mark_ai_generated,
+        parse_frontmatter, parse_yaml_string_array, strip_frontmatter, strip_wechat_footer,
+        wechat_title,
     };
     use std::path::Path;
 
@@ -585,6 +630,43 @@ mod tests {
             "---\ntitle: 测试\n---\n\n正文。\n",
         ] {
             assert!(!parse_frontmatter(off).ai_generated, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn mark_ai_generated_inserts_declaration_into_existing_frontmatter() {
+        let marked = mark_ai_generated("---\ntitle: 测试\ndigest: 摘要\n---\n\n正文。\n");
+        assert_eq!(
+            marked,
+            "---\ntitle: 测试\ndigest: 摘要\nai_generated: true\n---\n\n正文。\n"
+        );
+        assert!(parse_frontmatter(&marked).ai_generated);
+    }
+
+    #[test]
+    fn mark_ai_generated_overrides_false_and_is_idempotent() {
+        let forced = mark_ai_generated("---\ntitle: 测试\nai_generated: false\n---\n\n正文。\n");
+        assert!(parse_frontmatter(&forced).ai_generated);
+        assert_eq!(forced.matches("ai_generated:").count(), 1, "{forced}");
+        assert_eq!(mark_ai_generated(&forced), forced, "重复标记必须幂等");
+    }
+
+    #[test]
+    fn mark_ai_generated_prepends_frontmatter_keeps_bom_and_passes_blanks_through() {
+        let marked = mark_ai_generated("# 标题\n\n正文。\n");
+        assert_eq!(marked, "---\nai_generated: true\n---\n\n# 标题\n\n正文。\n");
+        assert!(parse_frontmatter(&marked).ai_generated);
+
+        let with_bom = mark_ai_generated("\u{feff}---\ntitle: 测试\n---\n\n正文。\n");
+        assert!(with_bom.starts_with('\u{feff}'), "BOM 不该被吞掉");
+        assert!(parse_frontmatter(&with_bom).ai_generated);
+
+        for blank in ["", " ", "\n\t "] {
+            assert_eq!(
+                mark_ai_generated(blank),
+                blank,
+                "空白内容不能靠补声明变非空"
+            );
         }
     }
 
