@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "source_hash": "4697019334b8c13cc72132309a76b9f7bf16543a94aa798acc6109cadfeb8926",
-  "tests_passed": 3362,
-  "peak_tests": 3362,
-  "line_coverage": 82.57,
+  "source_hash": "0a0d4462760c8907f2b31b929c7d89e65fdba5416558db6501e4c8d353ad5a4b",
+  "tests_passed": 3363,
+  "peak_tests": 3363,
+  "line_coverage": 82.58,
   "floor": 78,
-  "recorded_at": "2026-12-24T13:53:04Z",
-  "commit": "0bf5b1f",
+  "recorded_at": "2026-12-24T14:10:51Z",
+  "commit": "c3219c8",
   "drop_reason": ""
 }
