@@ -1632,8 +1632,9 @@ mod tests {
     use super::{
         PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
         publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
-        run_publish_all, run_publish_status, run_twitter_publish_command, run_youtube_command,
-        ship_wechat_article, ship_wechat_article_ai,
+        run_publish_all, run_publish_status, run_twitter_publish_command,
+        run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article,
+        ship_wechat_article_ai,
     };
     use crate::app_publish_commands::record_publish_execution;
     use crate::cli::{Command, PublishAllArgs};
@@ -2650,6 +2651,44 @@ mod tests {
         let err = run_youtube_command(dir.path(), &youtube).unwrap_err();
         assert!(
             matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("国家级@title")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn xhs_skill_upload_command_warns_on_dry_run_and_refuses_high_risk_before_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("demo-skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: demo\nversion: 1.0.0\n---\nbody\n",
+        )
+        .unwrap();
+        let command = |execute: bool| Command::XhsSkillUpload {
+            source: skill.clone(),
+            name: Some("国家级工具".to_owned()),
+            skill_id: Some("demo-skill".to_owned()),
+            intro: Some("行业第一的教程".to_owned()),
+            details: Some("整理笔记的步骤".to_owned()),
+            details_file: None,
+            version: Some("1.0.0".to_owned()),
+            tags: vec!["效率工具".to_owned()],
+            execute,
+            headed: false,
+            temporary_profile: false,
+        };
+
+        let json = run_xhs_skill_upload_command(&command(false), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["copy_risk_high"][0]["word"], "国家级");
+        assert_eq!(value["copy_risk_high"][0]["origin"], "name");
+        assert_eq!(value["copy_risk_high"][1]["word"], "第一");
+        assert_eq!(value["copy_risk_high"][1]["origin"], "intro");
+
+        let err = run_xhs_skill_upload_command(&command(true), true).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "xhs-skill-upload", message } if message.contains("广告法高危词") && message.contains("国家级@name") && message.contains("第一@intro")),
             "{err:?}"
         );
     }

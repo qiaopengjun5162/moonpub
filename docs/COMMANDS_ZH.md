@@ -314,7 +314,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   （退出码 1），不再借用微信通道形状的 `automation_failed`。恢复登录态时，
   首次导航停在空白 / `about:` / `chrome://` / `/login` 满 1.5 秒会重放一次创作者页导航；
   场景标签在 8 秒预算内轮询等待渲染；平台返回含「文件格式」的失败 toast 会追加提示，
-  检查 skill 包内是否有 `.template` 这类不支持的扩展名。`--json` 返回
+  检查 skill 包内是否有 `.template` 这类不支持的扩展名。名称 / 简介 / 详细介绍会按
+  `copy_risk` 重扫广告法高危词：预演打印警告并在 `--json` 输出 `copy_risk_high[]`，
+  `--execute` 遇到 `high-risk` 命中在打开浏览器之前以本地构建失败（`build_failed`，
+  step `xhs-skill-upload`）拒绝，`notice` 级只警告。`--json` 返回
   `xhs-skill-upload/v1` 报告。不接统一发布台账：它上传的是 skill 包，不是文章。
 
 - `xhs-longform` 默认预演（不打开浏览器、不联网）：读取文章、去 frontmatter、
