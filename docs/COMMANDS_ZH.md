@@ -508,14 +508,18 @@ moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile
                                       --execute 遇到 copy_risk high-risk 命中（含重扫 copy.txt/title.txt）会在开浏览器前拒绝
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
+                                      自动群发 + 广告法高危词在换 token 前拒绝；只建草稿仅警告
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
 moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
                                       把本地图片发成公众号贴图消息；默认只建草稿并发手机预览，--publish 才群发
+                                      --publish 遇到广告法高危词在换 token 前拒绝；默认草稿路径仅警告并在 --json 写 copy_risk_high
 moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
+                                      不因文案拒绝；标题/摘要/正文的广告法高危词以警告形式报出
 moonpub ship <article.md> [--style <name>] [--ai]
                                       封面 + 渲染 + 推送 + 配置 + 导出一步到位
+                                      自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       自动配置原创 / 赞赏 / 留言 / 创作来源并预览发送
 moonpub step-test [--headed] [--temporary-profile]
@@ -528,6 +532,7 @@ moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [
                                       只测试后台预览发送步骤
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       从后台「贴图」tab 发表一条贴图草稿
+                                      开浏览器前重扫 --title 与本地同标题贴图留档，命中广告法高危词即拒
 moonpub inspect-tupian --title <text> [--temporary-profile]
                                       只读检查一条贴图草稿
 moonpub list-drafts                   列出所有微信草稿及 media_id 和标题
@@ -584,6 +589,15 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   盘上还是旧产物」不再被静默推上去——旧产物推出去，读者看到的就是上一版的排版。
   按报错加 `--render` 即可：它在**任何情况下都会重渲**（`draft.json` 已存在也重渲），
   不存在「加了 `--render` 却还在推旧产物」这条路径。
+- 公众号发布链路共用同一套广告法 `copy_risk` 闸（引擎在 `src/copy_risk.rs`，辅助函数在
+  `src/push.rs`）：`push` 与 `ship` 重扫生效标题、非空摘要与正文 Markdown（跳过 frontmatter、
+  围栏代码块、行内代码与 HTML 注释）。`[wechat] auto_publish` 开启且账号非 `personal` 时，
+  `high-risk` 命中在换 token 前以 `AppError::BuildFailed` 拒绝，`ship` 更早——在生成封面之前
+  就拒；只建草稿的 `push` / `ship` 照常成功并追加警告。`update-draft` 不拒绝只警告；cookie
+  推送（从不自动群发）只警告；`wechat-image` 重扫 `--title` 与 `--text`（`--publish` 在换
+  token 前拒，默认草稿路径继续并警告，`--json` 多一个 `copy_risk_high[]`）；`publish-tupian`
+  开浏览器前重扫 `--title` 并合并本地 `.moonpub/wechat-image/*.draft.json` 同标题留档的标题 +
+  正文。`notice` 级只警告，`preflight` 的 `copy_risk` 仍只提示不拦。
 - `push` / `ship` 在上传正文图之前会先预处理一次：微信的正文图接口只收 **jpg/png、单张 ≤ 1 MB**。
   SVG/SVGZ 会用 `resvg` + 系统字体光栅化成 2x PNG（Mermaid、流程图、矢量图标可以直接发），
   gif/webp 取首帧转 PNG，超过 1 MB 的图按「边长 + 质量」逐级降采样重编码直到放得下；

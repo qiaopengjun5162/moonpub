@@ -1824,6 +1824,31 @@ async fn submit_newspic_publish(page: &Page, title: &str) -> Result<String, Stri
     }
 }
 
+/// `publish-tupian` 的文案硬闸：扫 `--title`，并合并本地 `.moonpub/wechat-image/`
+/// 留档草稿里同标题记录的标题 + 正文重扫结果；有 `high-risk` 命中就在开浏览器
+/// 之前拒（`notice` 级不拦）。`dir` 参数只给单测隔离用，线上固定用 `DRAFT_DIR`。
+pub(crate) fn publish_tupian_copy_risk_gate_in(dir: &Path, title: &str) -> Result<(), String> {
+    let mut findings = crate::push::scan_plain_copy_risk(title, "title");
+    crate::push::merge_copy_risk_findings(
+        &mut findings,
+        crate::wechat_image::local_draft_copy_risk(dir, title),
+    );
+    if findings.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "贴图标题/本地留档文案命中 {} 处广告法高危词（{}）：`publish-tupian` 在打开浏览器之前拒，\
+         请先改文案并重新预览/建草稿后再发表（notice 级不拦）",
+        findings.len(),
+        crate::push::list_copy_risk_findings(&findings)
+    ))
+}
+
+/// 线上入口：重扫目录固定为 `.moonpub/wechat-image`（与 `wechat-image` 留档一致）。
+pub(crate) fn publish_tupian_copy_risk_gate(title: &str) -> Result<(), String> {
+    publish_tupian_copy_risk_gate_in(Path::new(crate::wechat_image::DRAFT_DIR), title)
+}
+
 pub fn publish_tupian(
     temporary_profile: bool,
     draft_title: Option<&str>,
@@ -1833,6 +1858,7 @@ pub fn publish_tupian(
     let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
         return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
     };
+    publish_tupian_copy_risk_gate(title)?;
     let collection = resolve_newspic_collection(collection, None);
     if !force {
         let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
@@ -1894,8 +1920,9 @@ mod tests {
         duplicate_publish_error, fnv1a64_hex, is_valid_configure_step, log_url_preview,
         newspic_label_target_js, newspic_option_click_js, newspic_publish_evidence,
         newspic_snapshot_hash, newspic_tab_click_js, now_unix_secs, parse_preview_qrcode_png,
-        preview_receipt_error, read_receipt, recorded_step, resolve_newspic_collection,
-        step_enabled, token_from_home_url, unconfirmed_next_command, write_receipt, xpath_literal,
+        preview_receipt_error, publish_tupian_copy_risk_gate_in, read_receipt, recorded_step,
+        resolve_newspic_collection, step_enabled, token_from_home_url, unconfirmed_next_command,
+        write_receipt, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -2649,5 +2676,44 @@ mod tests {
         assert!(!line.contains("✓"), "{line}");
         assert!(line.contains("moban-not-found"), "{line}");
         assert!(line.contains("[template].name"), "{line}");
+    }
+
+    /// `publish-tupian` 只拿得到 `--title`：标题里的高危词与本地同标题留档正文的
+    /// 高危词都要在开浏览器之前拒；`notice` 级与正常标题放行。
+    #[test]
+    fn publish_tupian_gate_refuses_high_risk_title_and_local_draft_body()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("publish-tupian-copy-risk")?;
+        let drafts = root.join("wechat-image");
+        let body = crate::wechat_image::build_newspic_draft_json(
+            "周末扫街",
+            "这是全网第一的路线",
+            &["IMG_1".to_owned()],
+        );
+        create_file(&drafts.join("1-weekend.draft.json"), &body)?;
+
+        let title_error = publish_tupian_copy_risk_gate_in(&drafts, "全网第一的贴图")
+            .expect_err("high-risk title must be refused");
+        assert!(title_error.contains("广告法高危词"), "{title_error}");
+        assert!(title_error.contains("第一@title"), "{title_error}");
+
+        let body_error = publish_tupian_copy_risk_gate_in(&drafts, "周末扫街")
+            .expect_err("high-risk body in the local draft record must be refused");
+        assert!(body_error.contains("广告法高危词"), "{body_error}");
+        assert!(body_error.contains("第一@text"), "{body_error}");
+
+        assert!(
+            publish_tupian_copy_risk_gate_in(&drafts, "普通标题").is_ok(),
+            "clean title without a matching local draft must pass"
+        );
+        assert!(
+            publish_tupian_copy_risk_gate_in(&drafts, "最好的周末").is_ok(),
+            "notice-level wording must not block"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

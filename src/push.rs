@@ -120,6 +120,137 @@ pub(crate) fn render_gate(draft_exists: bool, auto_render: bool) -> RenderGate {
     }
 }
 
+/// 公众号发布前的广告法高危词命中（`copy_risk::Level::High`，按 `word@origin` 去重）。
+///
+/// 只收 `high-risk`：`notice` 级（「最好」「最大」「治疗」这类取决于语境的词）
+/// 不进这里，发布侧不因它拒绝。`origin` 沿用 `copy_risk` 的定位口径
+/// （`title` / `digest` / `text` / `body:L{n}`），用户照着能改到具体那一句。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct WechatCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
+fn push_copy_risk_finding(findings: &mut Vec<WechatCopyRiskFinding>, word: String, origin: String) {
+    let finding = WechatCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+/// 把一批 `high-risk` 命中并入已有结果，按 `word@origin` 去重并保留首次出现顺序。
+pub(crate) fn merge_copy_risk_findings(
+    findings: &mut Vec<WechatCopyRiskFinding>,
+    extra: impl IntoIterator<Item = WechatCopyRiskFinding>,
+) {
+    for finding in extra {
+        push_copy_risk_finding(findings, finding.word, finding.origin);
+    }
+}
+
+/// 扫一段纯文本（贴图标题/正文、`publish-tupian --title`）：只收 `high-risk`。
+pub(crate) fn scan_plain_copy_risk(text: &str, origin: &str) -> Vec<WechatCopyRiskFinding> {
+    let mut findings = Vec::new();
+    for hit in crate::copy_risk::scan_plain(text, origin).hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+        }
+    }
+    findings
+}
+
+/// 扫一篇公众号文章真正要发出去的文案：标题、非空摘要与正文（跳过 frontmatter、
+/// 代码块、HTML 注释，口径与 `preflight` 的 `copy_risk` 一致）。只收 `high-risk`。
+pub(crate) fn scan_article_copy_risk(md: &str) -> Vec<WechatCopyRiskFinding> {
+    let front = parse_frontmatter(md);
+    let mut findings = scan_plain_copy_risk(&wechat_title(&front, md), "title");
+    if let Some(digest) = front
+        .digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|digest| !digest.is_empty())
+    {
+        merge_copy_risk_findings(&mut findings, scan_plain_copy_risk(digest, "digest"));
+    }
+    let body: Vec<WechatCopyRiskFinding> = crate::copy_risk::scan_markdown(md)
+        .hits
+        .into_iter()
+        .filter(|hit| hit.level == crate::copy_risk::Level::High)
+        .map(|hit| WechatCopyRiskFinding {
+            word: hit.word,
+            origin: hit.origin,
+        })
+        .collect();
+    merge_copy_risk_findings(&mut findings, body);
+    findings
+}
+
+/// 命中列表的紧凑展示：最多 5 条 `word@origin`，用顿号连起来。
+pub(crate) fn list_copy_risk_findings(findings: &[WechatCopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|finding| format!("{}@{}", finding.word, finding.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `wechat_auto_publish` 会不会真的触发群发：开关打开且账号类型不是 personal。
+pub(crate) fn auto_publish_active(cfg: &Config) -> bool {
+    cfg.wechat_auto_publish
+        && cfg.wechat_account_type.as_deref().unwrap_or("personal") != "personal"
+}
+
+/// 自动群发前的硬闸：真要自动群发（`wechat_auto_publish` + 非 personal 账号）且
+/// 文案命中 `high-risk` 时，在换 token / 碰网络之前拒。只建草稿时不拒，把命中
+/// 原样返回给调用方打印 warning。
+pub(crate) fn auto_publish_copy_risk_gate(
+    cfg: &Config,
+    md: &str,
+    step: &'static str,
+) -> Result<Vec<WechatCopyRiskFinding>, AppError> {
+    let findings = scan_article_copy_risk(md);
+    if auto_publish_active(cfg) && !findings.is_empty() {
+        return Err(AppError::BuildFailed {
+            step,
+            message: format!(
+                "文案命中 {} 处广告法高危词（{}）：wechat_auto_publish 会在建草稿后自动群发，\
+                 在换 token 之前拒；请先改标题/摘要/正文里这些词再重试（notice 级不拦）",
+                findings.len(),
+                list_copy_risk_findings(&findings)
+            ),
+        });
+    }
+    Ok(findings)
+}
+
+/// 草稿/预览路径上的警告行：内容还没有群发出去，但手动发表前必须先改文案。
+pub(crate) fn copy_risk_warning_line(findings: &[WechatCopyRiskFinding]) -> Option<String> {
+    (!findings.is_empty()).then(|| {
+        format!(
+            "\n  ⚠ 文案命中 {} 处广告法高危词（{}）；当前只建草稿/发预览，手动发表前请先改文案（notice 级不拦）",
+            findings.len(),
+            list_copy_risk_findings(findings)
+        )
+    })
+}
+
+/// `auto_publish_copy_risk_gate` + 草稿 warning 后缀（空串表示无命中）；
+/// 推草稿/更新草稿/`ship` 共用，把「硬闸 + 提示」合成一次调用。
+pub(crate) fn copy_risk_gate_suffix(
+    cfg: &Config,
+    md: &str,
+    step: &'static str,
+) -> Result<String, AppError> {
+    let findings = auto_publish_copy_risk_gate(cfg, md, step)?;
+    Ok(copy_risk_warning_line(&findings).unwrap_or_default())
+}
+
+/// cookie 推送等只建草稿、不会自动群发的路径：只要 warning 后缀（空串表示无命中）。
+pub(crate) fn copy_risk_warning_suffix(md: &str) -> String {
+    copy_risk_warning_line(&scan_article_copy_risk(md)).unwrap_or_default()
+}
+
 fn push_wechat_draft(
     articles_dir: &Path,
     article: &Path,
@@ -250,6 +381,7 @@ fn push_wechat_draft_with_client(
     })?;
     let front = parse_frontmatter(&md);
     let draft_title = wechat_title(&front, &md);
+    let copy_risk_note = copy_risk_gate_suffix(cfg, &md, "push")?;
 
     let token = client.access_token()?;
 
@@ -310,7 +442,7 @@ fn push_wechat_draft_with_client(
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}"
+        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{copy_risk_note}"
     );
     if let Some(old_media_id) = old_media_id.filter(|old| old != &media_id) {
         match client.delete_draft(&token, &old_media_id) {
@@ -320,33 +452,31 @@ fn push_wechat_draft_with_client(
     }
 
     // Auto-publish for verified/service accounts
-    if cfg.wechat_auto_publish {
+    if auto_publish_active(cfg) {
         let acct_type = cfg.wechat_account_type.as_deref().unwrap_or("personal");
-        if acct_type != "personal" {
-            match client.free_publish(&token, &media_id) {
-                Ok(publish_id) => {
-                    result.push_str(&add_status_note(
-                        articles_dir,
-                        &slug,
-                        "published",
-                        &publish_id,
-                    ));
-                    if let Some(target) =
-                        move_article_bundle(&bundle_dir, &slug, ArticleStage::Published)?
-                    {
-                        result.push_str(&format!(
-                            "\n  moved to {}",
-                            crate::human_path::display_path(articles_dir, &target)
-                        ));
-                    }
+        match client.free_publish(&token, &media_id) {
+            Ok(publish_id) => {
+                result.push_str(&add_status_note(
+                    articles_dir,
+                    &slug,
+                    "published",
+                    &publish_id,
+                ));
+                if let Some(target) =
+                    move_article_bundle(&bundle_dir, &slug, ArticleStage::Published)?
+                {
                     result.push_str(&format!(
-                        "\n  auto-published ({}): {}",
-                        acct_type, publish_id
+                        "\n  moved to {}",
+                        crate::human_path::display_path(articles_dir, &target)
                     ));
                 }
-                Err(e) => {
-                    result.push_str(&format!("\n  auto-publish failed: {e}"));
-                }
+                result.push_str(&format!(
+                    "\n  auto-published ({}): {}",
+                    acct_type, publish_id
+                ));
+            }
+            Err(e) => {
+                result.push_str(&format!("\n  auto-publish failed: {e}"));
             }
         }
     }
@@ -543,6 +673,7 @@ where
         source,
     })?;
     let front = parse_frontmatter(&md);
+    let copy_risk_high = scan_article_copy_risk(&md);
     let cover_thumb =
         crate::render::resolve_cover_thumb(&front, cfg, &dir, &slug, &client, &token)?;
     let html_path = dir.join(format!("{slug}.html"));
@@ -570,9 +701,13 @@ where
 
     client.update_draft(&token, &media_id, &draft_json)?;
 
-    Ok(format!(
+    let mut out = format!(
         "updated draft\n  media_id: {media_id}\n  next: preview in WeChat backend, then publish"
-    ))
+    );
+    if let Some(warning) = copy_risk_warning_line(&copy_risk_high) {
+        out.push_str(&warning);
+    }
+    Ok(out)
 }
 
 fn draft_json_with_thumb(md: &str, html: &str, cfg: &Config, thumb: &str) -> String {
@@ -951,7 +1086,10 @@ mod tests {
     mod pipeline {
         use super::*;
         use crate::mock_wechat::MockWechat;
-        use crate::push::{push_wechat_draft_with_client, update_draft_with_client};
+        use crate::push::{
+            auto_publish_active, auto_publish_copy_risk_gate, push_wechat_draft_with_client,
+            scan_article_copy_risk, update_draft_with_client,
+        };
         use crate::test_helpers::{create_file, temp_root};
         use crate::wechat::WechatClient;
 
@@ -1251,6 +1389,200 @@ mod tests {
                 !matches!(err, AppError::StaleRender { .. }),
                 "fresh HTML must pass the gate, got: {err}"
             );
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
+        /// 文案扫描口径：标题 + 摘要 + 正文，跳过围栏代码块与行内代码；只收 high-risk，
+        /// `notice` 级（「最好」）不进结果；按 `word@origin` 去重。
+        #[test]
+        fn scan_article_copy_risk_covers_title_digest_and_body_only_high_levels() {
+            let md = "---\ntitle: 全网第一的 Rust 教程\ndigest: 最佳摘要，最好的选择\n---\n\n正文提到顶级方案。\n\n```text\n第一\n```\n\n行内 `最优` 不算。\n";
+
+            let findings = scan_article_copy_risk(md);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.word == "第一" && f.origin == "title"),
+                "{findings:?}"
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.word == "最佳" && f.origin == "digest"),
+                "{findings:?}"
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.word == "顶级" && f.origin.starts_with("body:L")),
+                "{findings:?}"
+            );
+            assert!(
+                !findings.iter().any(|f| f.word == "最优"),
+                "inline code must be skipped: {findings:?}"
+            );
+            assert!(
+                !findings
+                    .iter()
+                    .any(|f| f.word == "第一" && f.origin.starts_with("body:")),
+                "fenced code must be skipped: {findings:?}"
+            );
+            assert!(
+                !findings.iter().any(|f| f.word == "最好"),
+                "notice-level wording must not enter the high-risk list: {findings:?}"
+            );
+        }
+
+        /// 硬闸只对「真会自动群发」的配置生效：开关打开且账号不是 personal。
+        #[test]
+        fn auto_publish_copy_risk_gate_only_fires_for_non_personal_auto_publish() {
+            let risky = "---\ntitle: 全网第一的教程\n---\n\n正文。\n";
+            let verified = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("verified".to_owned()),
+                ..Config::default()
+            };
+            let err = auto_publish_copy_risk_gate(&verified, risky, "push")
+                .expect_err("auto-publish must refuse high-risk copy");
+            assert!(
+                matches!(err, AppError::BuildFailed { step: "push", .. }),
+                "got: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("广告法高危词"), "{message}");
+            assert!(message.contains("第一@title"), "{message}");
+
+            let personal = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("personal".to_owned()),
+                ..Config::default()
+            };
+            let hits = auto_publish_copy_risk_gate(&personal, risky, "push")
+                .expect("personal accounts never auto-publish, so only warn");
+            assert!(!hits.is_empty());
+
+            let draft_only = Config::default();
+            assert!(auto_publish_copy_risk_gate(&draft_only, risky, "push").is_ok());
+
+            let clean = "---\ntitle: 普通标题\n---\n\n正文。\n";
+            let service = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("service".to_owned()),
+                ..Config::default()
+            };
+            assert!(auto_publish_copy_risk_gate(&service, clean, "push").is_ok());
+            assert!(!auto_publish_active(&draft_only));
+        }
+
+        /// 自动群发 + 高危文案：在换 token / 发任何请求之前拒，不写 media_id、不搬 bundle。
+        #[test]
+        fn push_refuses_auto_publish_high_risk_before_any_request()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-pipeline-copy-risk-block")?;
+            let drafts = article_dir(&root);
+            create_file(
+                &drafts.join("demo.md"),
+                "---\ntitle: 全网第一的 Rust 教程\n---\n\n正文。\n",
+            )?;
+            create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
+
+            let mock = MockWechat::start([] as [&str; 0]);
+            let cfg = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("verified".to_owned()),
+                ..Config::default()
+            };
+
+            let err =
+                push_wechat_draft_with_client(&root, &drafts.join("demo.md"), &cfg, &client(&mock))
+                    .expect_err("high-risk copy must block auto-publish");
+            assert!(
+                matches!(&err, AppError::BuildFailed { step: "push", .. }),
+                "got: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("广告法高危词"), "{message}");
+            assert!(message.contains("第一@title"), "{message}");
+            assert_eq!(mock.request_count(), 0, "must refuse before any token call");
+            assert!(!drafts.join("demo.media_id").exists());
+            assert!(!root.join("Articles/ready/demo.md").exists());
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
+        /// 只建草稿（不自动群发）时不拒：照常建草稿，结果里打印 warning 与命中定位。
+        #[test]
+        fn draft_only_push_warns_on_high_risk_without_refusing()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-pipeline-copy-risk-warn")?;
+            let drafts = article_dir(&root);
+            create_file(
+                &drafts.join("demo.md"),
+                "---\ntitle: 全网第一的 Rust 教程\n---\n\n正文。\n",
+            )?;
+            create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
+
+            let mock = MockWechat::start([
+                r#"{"access_token":"TOK","expires_in":7200}"#,
+                r#"{"errcode":0,"media_id":"MEDIA_RISK"}"#,
+            ]);
+            let drafted = push_wechat_draft_with_client(
+                &root,
+                &drafts.join("demo.md"),
+                &Config::default(),
+                &client(&mock),
+            )?;
+
+            assert_eq!(drafted.media_id, "MEDIA_RISK");
+            assert!(
+                drafted.result.contains("广告法高危词"),
+                "{}",
+                drafted.result
+            );
+            assert!(drafted.result.contains("第一@title"), "{}", drafted.result);
+            assert!(drafted.result.contains("MEDIA_RISK"));
+            let requests = mock.wait_for(2);
+            assert_eq!(requests[0].path(), "/cgi-bin/token");
+            assert_eq!(requests[1].path(), "/cgi-bin/draft/add");
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
+        /// `update-draft` 不拒但带出 warning：已有草稿的更新照常成功，手动发表前改文案。
+        #[test]
+        fn update_draft_warns_about_high_risk_copy_without_refusing()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-update-draft-copy-risk")?;
+            let md = root.join("Articles/drafts/demo.md");
+            create_file(&md, "---\ntitle: 全网第一的标题\n---\n\n正文。\n")?;
+            create_file(
+                &root.join("Articles/drafts/demo.html"),
+                "<p style=\"white-space:normal;\">新</p>\n",
+            )?;
+            create_file(
+                &root.join("Articles/drafts/demo.draft.json"),
+                "{\"articles\":[{\"title\":\"全网第一的标题\",\"content\":\"<p>新</p>\"}]}",
+            )?;
+            let mock = MockWechat::start([
+                r#"{"access_token":"TOK","expires_in":7200}"#,
+                r#"{"errcode":0,"errmsg":"ok"}"#,
+            ]);
+
+            let result =
+                update_draft_with_client(&root, &md, Some("MEDIA_1"), &Config::default(), || {
+                    Ok(client(&mock))
+                })?;
+
+            assert!(result.contains("updated draft"), "{result}");
+            assert!(result.contains("广告法高危词"), "{result}");
+            assert!(result.contains("第一@title"), "{result}");
+            let requests = mock.wait_for(2);
+            assert_eq!(requests[0].path(), "/cgi-bin/token");
+            assert_eq!(requests[1].path(), "/cgi-bin/draft/update");
 
             std::fs::remove_dir_all(root)?;
             Ok(())

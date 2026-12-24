@@ -40,7 +40,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute`、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）、B 站发布侧（`bili submit` / `bili images` / `bili article --execute` 与 `publish-all --bili-package --execute`）对 `high-risk` 命中在开浏览器/读凭据/传图之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题；B 站三条写命令各自重扫将发出的标题/简介/标签/正文，`bili_package` 的 `checks.json.copy_risk` 与重扫 `text.txt` 合并进 `loaded.copy_risk_high`），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute`、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）、B 站发布侧（`bili submit` / `bili images` / `bili article --execute` 与 `publish-all --bili-package --execute`）、公众号发布侧（`push` / `ship` 在 `wechat_auto_publish` 且非 personal 账号时、`wechat-image --publish`、`publish-tupian`）对 `high-risk` 命中在开浏览器/读凭据/传图/换 token/生成封面之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题；B 站三条写命令各自重扫将发出的标题/简介/标签/正文，`bili_package` 的 `checks.json.copy_risk` 与重扫 `text.txt` 合并进 `loaded.copy_risk_high`；公众号 `push`/`ship` 重扫标题/非空摘要/正文，`wechat-image` 重扫 `--title`/`--text`，`publish-tupian` 重扫 `--title` 并合并本地 `.moonpub/wechat-image` 同标题留档正文，草稿路径与 `update-draft` 只警告），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -69,11 +69,13 @@
 - **摘要**：≤ 120 UTF-16 单位（emoji 占 2）。
 - **API 门槛**：`WECHAT_APPID` / `WECHAT_SECRET` + 后台 **IP 白名单**；未加白名单报 `40164`，错误信息带真实出口 IP，以微信返回为准（本机 curl 判断不可靠）。
 - **登录态**：`wechat-health --json` 看 `status: ready`；cookie 过期时 `moonpub login`（headed 扫码）；残留 `SingletonLock` 指向已死进程可清锁后重试。
+- **广告法高危词**：`push` / `ship` 扫标题、非空摘要与正文（`src/copy_risk.rs`，跳过 frontmatter、围栏代码块、行内代码与 HTML 注释）。`[wechat] auto_publish` 开启且账号非 `personal` 时，`push` 在换 token 前、`ship` 在生成封面和任何网络请求前以 `AppError::BuildFailed` 硬拒 `high-risk`；只建草稿时照常推送并打印 warning。`update-draft` 不拒但警告；cookie 推送只建草稿并警告，不静默群发；`notice` 级只警告。
 - **真发状态（2026-12-17）**：图文版未发（排版在微信里被剥离样式，已弃用）；改用贴图，见下。
 
 ### 3.2 微信公众号（贴图 `newspic`）
 
 - **规格**：最多 20 张 jpg/jpeg/png，首图=封面；**EXIF 不剥离**（上传时保留，发布前需自行保证隐私）。标题/文字纯文本。
+- **广告法高危词**：`wechat-image` 在换 token 前重扫 `--title` 与 `--text`（截断到 20_000 字符）：`--publish` 遇到 `high-risk` 硬拒，默认草稿路径继续、打印 warning 并在 `--json` 输出 `copy_risk_high[]`。`publish-tupian` 在打开浏览器前重扫 `--title` 并合并本地 `.moonpub/wechat-image/*.draft.json` 同标题留档的标题+正文（去重）；`notice` 级只警告。
 - **真发链路**（2026-12-17 实测两篇）：
   1. `wechat-image <图...> --title <标题> --text <描述> --to <wxid>` 建草稿（默认只建草稿+尝试手机预览）。
   2. 账号无手机预览接口权限时返回 `48001`（**草稿已在预览前落库**，不用重发）。

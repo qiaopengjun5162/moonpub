@@ -15,6 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{Config, resolve_channel};
 use crate::error::AppError;
 use crate::json_util::escape_json;
+use crate::push::{
+    WechatCopyRiskFinding, list_copy_risk_findings, merge_copy_risk_findings, scan_plain_copy_risk,
+};
 use crate::wechat::WechatClient;
 use crate::wechat_whitelist::Channel;
 
@@ -23,7 +26,8 @@ pub const MAX_IMAGES: usize = 20;
 /// 微信文档：贴图正文最多 2 万字。超出按字符边界截断，不让中文/emoji 被切坏。
 pub const MAX_TEXT_CHARS: usize = 20_000;
 
-const DRAFT_DIR: &str = ".moonpub/wechat-image";
+/// `wechat-image` 草稿留档目录（相对当前工作目录）；`publish-tupian` 会重扫同标题的留档。
+pub(crate) const DRAFT_DIR: &str = ".moonpub/wechat-image";
 
 /// cookie 通道在 Phase 3 落地前没有 newspic 实现：替代路径必须指向
 /// 已有命令，且 `next_command` 以 `moonpub ` 开头。
@@ -103,6 +107,67 @@ fn truncate_chars(text: &str, max: usize) -> &str {
     }
 }
 
+/// 贴图文案（标题 + 截断到微信上限后的正文）的广告法高危词命中；只收 `high-risk`。
+fn newspic_copy_risk_high(title: &str, text: &str) -> Vec<WechatCopyRiskFinding> {
+    let mut findings = scan_plain_copy_risk(title, "title");
+    let body = truncate_chars(text, MAX_TEXT_CHARS);
+    merge_copy_risk_findings(&mut findings, scan_plain_copy_risk(body, "text"));
+    findings
+}
+
+/// `--publish` 直发前的硬闸：有 `high-risk` 命中就在换 token 之前拒；
+/// 默认只建草稿/发预览的路径不拒，由报告打印 warning。
+fn image_post_copy_risk_gate(
+    publish: bool,
+    findings: &[WechatCopyRiskFinding],
+) -> Result<(), AppError> {
+    if !publish || findings.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::BuildFailed {
+        step: "wechat-image",
+        message: format!(
+            "贴图文案命中 {} 处广告法高危词（{}）：--publish 会直接群发，在换 token 之前拒；\
+             请先改 --title/--text 里这些词再重试（notice 级不拦）",
+            findings.len(),
+            list_copy_risk_findings(findings)
+        ),
+    })
+}
+
+/// 本地留档的贴图草稿（`.moonpub/wechat-image/*.draft.json`）里标题与 `title`
+/// 完全一致的记录：`publish-tupian` 只拿到 `--title`，正文在后台，这里把本地
+/// 留档的标题 + 正文重扫一遍，避免「标题干净、正文高危」从网页发表溜过去。
+pub(crate) fn local_draft_copy_risk(dir: &Path, title: &str) -> Vec<WechatCopyRiskFinding> {
+    let mut findings = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return findings;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        let Some(article) = value["articles"].get(0) else {
+            continue;
+        };
+        let draft_title = article["title"].as_str().unwrap_or_default();
+        if draft_title != title {
+            continue;
+        }
+        merge_copy_risk_findings(&mut findings, scan_plain_copy_risk(draft_title, "title"));
+        let content = article["content"].as_str().unwrap_or_default();
+        merge_copy_risk_findings(&mut findings, scan_plain_copy_risk(content, "text"));
+    }
+    findings
+}
+
 fn client_from_config(cfg: &Config) -> Result<WechatClient, AppError> {
     let appid = std::env::var("WECHAT_APPID")
         .ok()
@@ -168,12 +233,16 @@ pub(crate) struct ImagePostRequest<'a> {
     pub(crate) publish: bool,
 }
 
+#[derive(Debug)]
 pub(crate) struct ImagePostOutcome {
     pub(crate) draft_media_id: String,
     pub(crate) image_media_ids: Vec<String>,
     pub(crate) preview_to: Option<String>,
     pub(crate) publish_id: Option<String>,
     pub(crate) draft_json: PathBuf,
+    /// 标题/正文命中 `high-risk` 广告法词：草稿路径会继续但报告打印 warning，
+    /// `--publish` 已在换 token 之前被 `image_post_copy_risk_gate` 拒掉。
+    pub(crate) copy_risk_high: Vec<WechatCopyRiskFinding>,
 }
 
 /// 统一通道判定（`config::resolve_channel`）：选到 cookie 且 Phase 3 尚未覆盖
@@ -200,6 +269,8 @@ pub(crate) fn run_image_post(
 ) -> Result<ImagePostOutcome, AppError> {
     let env_auth_method = std::env::var("WECHAT_AUTH_METHOD").ok();
     ensure_image_channel(cfg, env_auth_method.as_deref())?;
+    let findings = newspic_copy_risk_high(request.title, request.text);
+    image_post_copy_risk_gate(request.publish, &findings)?;
     let client = client_from_config(cfg)?;
     let recipient = preview_recipient(request.to);
     run_image_post_with(&client, Path::new(DRAFT_DIR), recipient.as_deref(), request)
@@ -215,6 +286,8 @@ pub(crate) fn run_image_post_with(
     request: ImagePostRequest<'_>,
 ) -> Result<ImagePostOutcome, AppError> {
     check_images(request.images)?;
+    let copy_risk_high = newspic_copy_risk_high(request.title, request.text);
+    image_post_copy_risk_gate(request.publish, &copy_risk_high)?;
 
     let token = client.access_token()?;
 
@@ -255,6 +328,7 @@ pub(crate) fn run_image_post_with(
         preview_to,
         publish_id,
         draft_json,
+        copy_risk_high,
     })
 }
 
@@ -279,6 +353,9 @@ impl ImagePostOutcome {
                 "\n  not published; check the preview then publish manually or use --publish",
             );
         }
+        if let Some(warning) = crate::push::copy_risk_warning_line(&self.copy_risk_high) {
+            out.push_str(&warning);
+        }
         out
     }
 
@@ -290,6 +367,7 @@ impl ImagePostOutcome {
             "preview_to": self.preview_to,
             "publish_id": self.publish_id,
             "draft_json": self.draft_json,
+            "copy_risk_high": self.copy_risk_high,
         })
         .to_string()
     }
@@ -362,6 +440,7 @@ mod tests {
             preview_to: Some("wxid_1".to_owned()),
             publish_id: None,
             draft_json: PathBuf::from("drafts/x.draft.json"),
+            copy_risk_high: Vec::new(),
         };
         let value: serde_json::Value =
             serde_json::from_str(&outcome.json_report()).expect("json_report must be valid JSON");
@@ -372,6 +451,7 @@ mod tests {
         assert_eq!(value["preview_to"], "wxid_1");
         assert!(value["publish_id"].is_null());
         assert_eq!(value["draft_json"], "drafts/x.draft.json");
+        assert_eq!(value["copy_risk_high"], serde_json::json!([]));
     }
 
     #[test]
@@ -656,6 +736,7 @@ mod tests {
             keys,
             vec![
                 "command",
+                "copy_risk_high",
                 "draft_json",
                 "draft_media_id",
                 "image_media_ids",
@@ -692,5 +773,201 @@ mod tests {
         let resolution = resolve_channel(&cfg, Some("cookie"), "wechat-image");
         assert_eq!(resolution.resolved_channel, Channel::Cookie);
         assert!(!resolution.cookie_supported);
+    }
+
+    /// `--publish` 会直接群发：标题命中广告法高危词必须在换 token / 碰网络之前拒。
+    /// mock 一个响应都不给，`request_count() == 0` 同时钉死「拒绝发生在 token 之前」。
+    #[test]
+    fn publish_refuses_high_risk_title_before_any_request() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-copy-risk-publish").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let mock = MockWechat::start([] as [&str; 0]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+
+        let err = run_image_post_with(
+            &client,
+            &root.join("drafts"),
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "全网第一的周末",
+                text: "正文",
+                to: None,
+                publish: true,
+            },
+        )
+        .expect_err("high-risk title must block --publish");
+
+        assert!(
+            matches!(
+                &err,
+                AppError::BuildFailed {
+                    step: "wechat-image",
+                    ..
+                }
+            ),
+            "got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("广告法高危词"), "{message}");
+        assert!(message.contains("第一@title"), "{message}");
+        assert_eq!(mock.request_count(), 0, "must refuse before any token call");
+        assert!(
+            !root.join("drafts").exists(),
+            "no draft json may be written"
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// 草稿 + 预览路径不拒：正文里的高危词写进 warning 与 JSON `copy_risk_high`，
+    /// 让人在手动发表前改掉。
+    #[test]
+    fn draft_only_warns_on_high_risk_body_and_json_lists_it() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-copy-risk-draft").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "周末",
+                text: "这是最佳路线",
+                to: None,
+                publish: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(mock.wait_for(3).len(), 3);
+        assert_eq!(
+            outcome.copy_risk_high,
+            vec![WechatCopyRiskFinding {
+                word: "最佳".to_owned(),
+                origin: "text".to_owned(),
+            }]
+        );
+        let report = outcome.text_report();
+        assert!(report.contains("广告法高危词"), "{report}");
+        assert!(report.contains("最佳@text"), "{report}");
+        let value: serde_json::Value = serde_json::from_str(&outcome.json_report()).unwrap();
+        assert_eq!(value["copy_risk_high"][0]["word"], "最佳");
+        assert_eq!(value["copy_risk_high"][0]["origin"], "text");
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `notice` 级（「最好」）不进硬闸：`--publish` 照常群发。
+    #[test]
+    fn notice_level_words_do_not_block_publish() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-copy-risk-notice").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+            r#"{"errcode":0,"publish_id":"PUB_1"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "最好的周末",
+                text: "正文",
+                to: None,
+                publish: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.publish_id.as_deref(), Some("PUB_1"));
+        assert!(outcome.copy_risk_high.is_empty());
+        assert_eq!(mock.wait_for(4).len(), 4);
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `run_image_post` 的硬闸在 `client_from_config` 之前：没配凭据时高危险文案要报
+    /// 广告法拒绝，而不是 MissingEnvVar。
+    #[test]
+    fn run_image_post_refuses_publish_before_credentials() {
+        let err = run_image_post(
+            &Config::default(),
+            ImagePostRequest {
+                images: &[],
+                title: "全网第一",
+                text: "",
+                to: None,
+                publish: true,
+            },
+        )
+        .expect_err("high-risk publish must fail before credentials");
+        assert!(
+            matches!(
+                &err,
+                AppError::BuildFailed {
+                    step: "wechat-image",
+                    ..
+                }
+            ),
+            "got: {err:?}"
+        );
+        assert!(err.to_string().contains("广告法高危词"), "{err}");
+    }
+
+    /// `publish-tupian` 重扫的本地留档：只有标题完全一致的草稿才并进来，正文高危词
+    /// 以 `text` 记录；标题不匹配的草稿不参与。
+    #[test]
+    fn local_draft_copy_risk_matches_title_and_rescans_content() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-local-draft-risk").unwrap();
+        let body = build_newspic_draft_json("周末", "这是最佳路线", &ids());
+        create_file(&root.join("1--.draft.json"), &body).unwrap();
+        create_file(
+            &root.join("2-other.draft.json"),
+            &build_newspic_draft_json("别的", "全网第一", &ids()),
+        )
+        .unwrap();
+        create_file(&root.join("broken.draft.json"), "not json").unwrap();
+
+        let findings = local_draft_copy_risk(&root, "周末");
+        assert_eq!(
+            findings,
+            vec![WechatCopyRiskFinding {
+                word: "最佳".to_owned(),
+                origin: "text".to_owned(),
+            }]
+        );
+        assert!(local_draft_copy_risk(&root, "不存在").is_empty());
+        assert!(local_draft_copy_risk(&root.join("missing"), "周末").is_empty());
+
+        std::fs::remove_dir_all(root).ok();
     }
 }
