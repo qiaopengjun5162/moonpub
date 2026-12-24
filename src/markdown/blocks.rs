@@ -308,7 +308,7 @@ fn render_intro(body: &str, theme: &theme::Theme) -> String {
     }
 
     format!(
-        "<section style=\"margin: 24px 0; padding: 20px 24px; background: {}; border-left: 4px solid {}; font-size: 16px; color: {}; line-height: 1.9; letter-spacing: 0.5px;\">\n{}\n</section>\n\n",
+        "<section style=\"margin: 20px 0; padding: 18px 20px; background: {}; border-left: 4px solid {}; font-size: 16px; color: {}; line-height: 1.85; letter-spacing: 0.02em;\">\n{}\n</section>\n\n",
         theme.block_bg, theme.accent, theme.text_color, content
     )
 }
@@ -322,7 +322,7 @@ fn render_callout(props: &[(&str, &str)], body: &str, theme: &theme::Theme) -> S
     let label = html_escape(label);
     let (content, _) = body_html(body, theme);
     format!(
-        "<section style=\"margin:24px 0;padding:0;background:{};border:1px solid {};border-radius:10px;overflow:hidden;\">\n<p style=\"margin:0;padding:10px 14px;background:{};color:#fff;font-weight:bold;font-size:13px;line-height:1.5;letter-spacing:0.12em;\">{label}</p>\n<section style=\"padding:14px 16px;font-size:15px;line-height:1.9;color:{};\">{}</section>\n</section>\n\n",
+        "<section style=\"margin:24px 0;padding:0;background:{};border:1px solid {};border-radius:10px;overflow:hidden;\">\n<p style=\"margin:0;padding:10px 14px;background:{};color:#fff;font-weight:bold;font-size:13px;line-height:1.5;letter-spacing:0.12em;\">{label}</p>\n<section style=\"padding:14px 18px;font-size:16px;line-height:1.85;color:{};\">{}</section>\n</section>\n\n",
         theme.block_bg, theme.accent, theme.accent, theme.heading_color, content
     )
 }
@@ -341,7 +341,7 @@ fn render_steps(body: &str, theme: &theme::Theme) -> String {
     html.push_str("<section style=\"margin:24px 0;\">\n");
     for (i, item) in items.iter().enumerate() {
         html.push_str(&format!(
-            "<section style=\"margin:0 0 10px;padding:14px 16px;background:{};border:1px solid {};border-radius:10px;\">\n<section style=\"display:inline-block;width:24px;height:24px;background:{};color:#fff;font-weight:bold;text-align:center;line-height:24px;border-radius:50%;font-size:13px;margin:0 8px 0 0;vertical-align:top;\">{}</section>\n<section style=\"display:inline-block;width:86%;vertical-align:top;\"><p style=\"margin:0;font-size:14px;color:{};line-height:1.8;\">{}</p></section>\n</section>\n",
+            "<section style=\"margin:0 0 10px;padding:14px 16px;background:{};border:1px solid {};border-radius:10px;\">\n<section style=\"display:inline-block;width:24px;height:24px;background:{};color:#fff;font-weight:bold;text-align:center;line-height:24px;border-radius:50%;font-size:13px;margin:0 8px 0 0;vertical-align:top;\">{}</section>\n<section style=\"display:inline-block;width:86%;vertical-align:top;\"><p style=\"margin:0;font-size:15px;color:{};line-height:1.85;\">{}</p></section>\n</section>\n",
             theme.block_bg,
             theme.border,
             theme.accent, i + 1, theme.text_color, inline_md(item, theme),

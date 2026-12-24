@@ -75,7 +75,7 @@ impl Theme {
     pub fn default() -> Self {
         Theme {
             name: "default",
-            section_bg: "#fff",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#333",
             heading_color: "#1a1a1a",
@@ -94,7 +94,7 @@ impl Theme {
     pub fn warm() -> Self {
         Theme {
             name: "warm",
-            section_bg: "#fdf8f4",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#3e2723",
             heading_color: "#4e342e",
@@ -134,7 +134,7 @@ impl Theme {
         // Pure dark section_bg rendered badly in WeChat mobile — light bg is safer.
         Theme {
             name: "geek",
-            section_bg: "#f6f8fa",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#24292f",
             heading_color: "#24292f",
@@ -172,7 +172,7 @@ impl Theme {
     pub fn blueprint() -> Self {
         Theme {
             name: "blueprint",
-            section_bg: "#f5f8ff",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#17324d",
             heading_color: "#0f2742",
@@ -181,8 +181,8 @@ impl Theme {
             text_muted: "#6b829c",
             accent: "#2563eb",
             block_bg: "#eaf2ff",
-            code_bg: "#102a43",
-            code_color: "#bfdbfe",
+            code_bg: "#dbeafe",
+            code_color: "#1e3a8a",
             accent_soft: "#dbeafe",
             border: "#b8cdf8",
             header_bg: "#1e40af",
@@ -210,7 +210,7 @@ impl Theme {
     pub fn paper() -> Self {
         Theme {
             name: "paper",
-            section_bg: "#fffdf8",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif",
             section_color: "#2f2a24",
             heading_color: "#1f1b16",
@@ -248,7 +248,7 @@ impl Theme {
     pub fn notebook() -> Self {
         Theme {
             name: "notebook",
-            section_bg: "#fbfcff",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#1f2937",
             heading_color: "#1e3a8a",
@@ -267,7 +267,7 @@ impl Theme {
     pub fn classic() -> Self {
         Theme {
             name: "classic",
-            section_bg: "#fff",
+            section_bg: "#ffffff",
             section_font: "'Times New Roman', 'Songti SC', 'Noto Serif CJK SC', serif",
             section_color: "#2b2b2b",
             heading_color: "#111111",
@@ -286,7 +286,7 @@ impl Theme {
     pub fn forest() -> Self {
         Theme {
             name: "forest",
-            section_bg: "#fbfcf7",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', -apple-system, 'PingFang SC', serif",
             section_color: "#17251c",
             heading_color: "#274934",
@@ -305,7 +305,7 @@ impl Theme {
     pub fn sunset() -> Self {
         Theme {
             name: "sunset",
-            section_bg: "#fffaf7",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#3d261f",
             heading_color: "#5b2116",
@@ -324,7 +324,7 @@ impl Theme {
     pub fn ocean() -> Self {
         Theme {
             name: "ocean",
-            section_bg: "#f8fcff",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#183342",
             heading_color: "#0f3b57",
@@ -362,7 +362,7 @@ impl Theme {
     pub fn editorial() -> Self {
         Theme {
             name: "editorial",
-            section_bg: "#fffaf2",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif",
             section_color: "#271b15",
             heading_color: "#1f130e",
@@ -381,7 +381,7 @@ impl Theme {
     pub fn zen() -> Self {
         Theme {
             name: "zen",
-            section_bg: "#fbfbf7",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif",
             section_color: "#25251f",
             heading_color: "#1f1f1a",
@@ -419,7 +419,7 @@ impl Theme {
     pub fn academic() -> Self {
         Theme {
             name: "academic",
-            section_bg: "#fbfbff",
+            section_bg: "#ffffff",
             section_font: "'Times New Roman', 'Songti SC', 'Noto Serif CJK SC', serif",
             section_color: "#1f2937",
             heading_color: "#111827",
@@ -457,7 +457,7 @@ impl Theme {
     pub fn letter() -> Self {
         Theme {
             name: "letter",
-            section_bg: "#fffaf0",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', serif",
             section_color: "#2f241d",
             heading_color: "#2a1d16",
@@ -524,7 +524,7 @@ impl Theme {
     pub fn gallery() -> Self {
         Theme {
             name: "gallery",
-            section_bg: "#fffdf9",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#24211d",
             heading_color: "#1f1b16",
@@ -543,7 +543,7 @@ impl Theme {
     pub fn moonlit() -> Self {
         Theme {
             name: "moonlit",
-            section_bg: "#f7f8fb",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', -apple-system, 'PingFang SC', serif",
             section_color: "#202632",
             heading_color: "#182132",
@@ -562,7 +562,7 @@ impl Theme {
     pub fn porcelain() -> Self {
         Theme {
             name: "porcelain",
-            section_bg: "#fbfdff",
+            section_bg: "#ffffff",
             section_font: "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
             section_color: "#1f2a33",
             heading_color: "#142333",
@@ -581,7 +581,7 @@ impl Theme {
     pub fn fieldnote() -> Self {
         Theme {
             name: "fieldnote",
-            section_bg: "#fffdf6",
+            section_bg: "#ffffff",
             section_font: "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', -apple-system, 'PingFang SC', serif",
             section_color: "#2c2920",
             heading_color: "#2f2a1f",
@@ -750,11 +750,13 @@ impl Theme {
     }
 
     pub fn section_style(&self) -> String {
+        // 浅色主题的 section_bg 一律纯白（2026-12-24）：微信里这个 section 底色是满屏
+        // 铺开的，带一点色就会在版心里变成「一层面板」；深色主题保留自己的深底。
         // `text-align: left` 必须显式写：公众号正文容器默认两端对齐（justify），
         // 而这个 section 是正文的根，不写就会让「**仓库**：<长 URL>」这类折行后的
         // 短行被拉满整行（2026-11-30 第 18 篇线上第一屏 `仓  库  ：`）。
         format!(
-            "font-family: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.05em; text-align: left; color: {}; background: {}; padding: 0 4px; overflow-wrap:break-word;",
+            "font-family: {}; font-size: 16px; line-height: 1.85; letter-spacing: 0.02em; text-align: left; color: {}; background: {}; padding: 0 4px; overflow-wrap:break-word;",
             self.section_font, self.section_color, self.section_bg
         )
     }
@@ -940,6 +942,66 @@ mod tests {
         assert!(names.contains(&"paper-red"));
     }
 
+    /// 2026-12-24：用户明确否掉「正文底下垫一层色」。微信里正文底色是满屏铺开的，
+    /// 浅色主题只要带一点灰蓝/米白，就会在版心中央形成一整块色带（比预览卡片里显眼得多）。
+    /// 浅色主题的正文底色必须是纯白；深色主题（白字）才保留自己的深底。
+    #[test]
+    fn light_themes_sit_on_pure_white_and_dark_themes_keep_their_dark_bg() {
+        let names = [
+            "default",
+            "warm",
+            "geek",
+            "blueprint",
+            "paper",
+            "magazine",
+            "notebook",
+            "classic",
+            "forest",
+            "sunset",
+            "ocean",
+            "mono",
+            "editorial",
+            "zen",
+            "newsletter",
+            "academic",
+            "letter",
+            "mist",
+            "gallery",
+            "moonlit",
+            "porcelain",
+            "fieldnote",
+            "paper-red",
+        ];
+        for name in names {
+            let t = Theme::from_name(name);
+            assert!(!t.is_dark(), "{name} 应为浅色主题");
+            assert_eq!(
+                t.section_bg.to_ascii_lowercase(),
+                "#ffffff",
+                "{name} 的正文底色必须是纯白，否则微信里会露出一块色带"
+            );
+        }
+        for name in [
+            "dark",
+            "geek-black",
+            "ai-lab",
+            "cyber",
+            "monokai",
+            "dracula",
+            "nord",
+            "one-dark",
+            "gruvbox",
+        ] {
+            let t = Theme::from_name(name);
+            assert!(t.is_dark(), "{name} 应为深色主题");
+            assert_ne!(
+                t.section_bg.to_ascii_lowercase(),
+                "#ffffff",
+                "{name} 是白字深色主题，正文底色不能变白"
+            );
+        }
+    }
+
     /// 2026-11-26：用户明确否掉「正文底下垫一层白灰」。
     ///
     /// 微信里正文底色是**满屏铺开**的（不像预览页那样被白色卡片框住），任何一点灰都会
@@ -1067,7 +1129,8 @@ mod tests {
         assert_eq!(theme.text_color, "#3f3c35");
         assert_eq!(theme.text_muted, "#7a7469");
         assert_eq!(theme.heading_color, "#274934");
-        assert_eq!(theme.section_bg, "#fbfcf7");
+        // 2026-12-24：浅色主题一律纯白底，微信里不再露一层色带（见 light_themes_* 测试）。
+        assert_eq!(theme.section_bg, "#ffffff");
         assert_eq!(theme.accent, "#5f8f68");
         assert_eq!(theme.block_bg, "#f1f6ef");
         assert_eq!(theme.border, "#d5e1d1");
