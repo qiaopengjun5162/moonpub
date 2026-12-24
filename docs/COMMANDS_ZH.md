@@ -347,6 +347,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   请人工在小红书 App 内发布并勾选「AI 生成内容」声明；AI 拒绝优先于文案高危词拒绝。
   AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）会
   自动把 `ai_generated: true` 写进 frontmatter，产物不手工声明也会进这道门禁。
+  站外导流与联系方式也进同一道门禁：标题 / 非空描述 / 每个话题 / 清洗后正文里的
+  `http://`、`https://`、`www.`、裸域名（如 `github.com`，走共享的
+  `bare_domains` 检测）以及二维码 / 微信 / 私聊 / 私信 / 电话 / 手机号 / `+86`
+  等词，预演照常返回 `passed=true`，多一条警告并把列表写进 `xhs-longform/v1`
+  报告的 `diversion_hits[]`；`--execute` 在过台账与打开浏览器之前硬拒（本地构建
+  失败，step `xhs-longform`），排在 AI 声明拒绝与文案高危词拒绝之后。
   `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
   2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
   「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的

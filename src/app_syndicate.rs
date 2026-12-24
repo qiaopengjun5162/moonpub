@@ -2765,6 +2765,32 @@ mod tests {
     }
 
     #[test]
+    fn publish_all_xhs_longform_refuses_body_diversion_links_before_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("longform.md");
+        std::fs::write(
+            &path,
+            "---\ntitle: \"长文标题\"\ndigest: \"长文摘要\"\n---\n\n正文。\n\n仓库：github.com/qiaopengjun5162/ferry\n",
+        )
+        .unwrap();
+        let mut args = publish_args("longform.md");
+        args.execute = true;
+        args.xhs_longform = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "longform",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Xhs).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "xhs-longform", message }
+                if message.contains("站外导流") && message.contains("站外域名（github.com）")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn next_step_mentions_material_longform_article_and_twitter_lanes() {
         let xhs = Platform::Xhs.next_step();
         assert!(xhs.contains("--material"), "{xhs}");

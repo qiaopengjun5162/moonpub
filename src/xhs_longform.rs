@@ -132,6 +132,13 @@ pub struct XhsLongformCopyRiskFinding {
     pub origin: String,
 }
 
+/// 站外导流 / 联系方式命中，同 `word@origin` 只记一次；预演警告，`--execute` 硬拒。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct XhsLongformDiversionFinding {
+    pub word: String,
+    pub origin: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct XhsLongformReport {
     pub schema_version: &'static str,
@@ -150,6 +157,10 @@ pub struct XhsLongformReport {
     /// 非空时 `--execute` 在过台账与打开浏览器之前硬拒。
     #[serde(default)]
     pub copy_risk_high: Vec<XhsLongformCopyRiskFinding>,
+    /// 标题 / 描述 / 话题 / 清洗后正文里的站外导流与联系方式命中（链接、裸域名、
+    /// 微信/二维码/电话等）；预演照常返回并警告，非空时 `--execute` 在过台账与打开浏览器之前硬拒。
+    #[serde(default)]
+    pub diversion_hits: Vec<XhsLongformDiversionFinding>,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -436,6 +447,7 @@ struct PreparedPlan {
     cleaned: String,
     ai_generated: bool,
     copy_risk_high: Vec<XhsLongformCopyRiskFinding>,
+    diversion_hits: Vec<XhsLongformDiversionFinding>,
 }
 
 /// 同一处 `word@origin` 只记一次；标题 / 描述与正文各自扫描，origin 已能区分。
@@ -518,6 +530,108 @@ fn longform_copy_risk_refusal(findings: &[XhsLongformCopyRiskFinding]) -> Option
     ))
 }
 
+/// 长文的站外导流与联系方式红线词。长文是整篇文章，不能直接套 `xhs_package::FORBIDDEN`
+/// （它还含地域隐私词与「公众号」这类主题词），这里只收在任何语境下都属导流或
+/// 联系方式的词，再加共享的裸域名检测（`crate::bare_domains`）。
+const LONGFORM_DIVERSION_TERMS: &[&str] = &[
+    "扫码",
+    "加我",
+    "加微信",
+    "微信号",
+    "私聊",
+    "私信",
+    "二维码",
+    "vx",
+    "http://",
+    "https://",
+    "www.",
+    "电话",
+    "手机号",
+    "+86",
+];
+
+fn push_longform_diversion_finding(
+    findings: &mut Vec<XhsLongformDiversionFinding>,
+    word: String,
+    origin: String,
+) {
+    let finding = XhsLongformDiversionFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+/// 扫一个字段：导流词大小写不敏感 + 裸域名（`github.com` 也算，与 `xhs-package` 同尺）。
+fn scan_field_diversion(findings: &mut Vec<XhsLongformDiversionFinding>, text: &str, origin: &str) {
+    let lower = text.to_lowercase();
+    for term in LONGFORM_DIVERSION_TERMS {
+        if lower.contains(&term.to_lowercase()) {
+            push_longform_diversion_finding(findings, (*term).to_owned(), origin.to_owned());
+        }
+    }
+    for hit in crate::bare_domains::bare_domain_hits(text) {
+        push_longform_diversion_finding(findings, hit, origin.to_owned());
+    }
+}
+
+/// 重扫真正要发出去的文字（与 `copy_risk` 同一组字段：标题 / 非空描述 / 每个话题 /
+/// 清洗后的正文），origin 分别为 `title` / `desc` / `tags` / `body`。
+fn scan_longform_diversion(
+    title: &str,
+    desc: &str,
+    tags: &[String],
+    cleaned: &str,
+) -> Vec<XhsLongformDiversionFinding> {
+    let mut findings = Vec::new();
+    scan_field_diversion(&mut findings, title, "title");
+    if !desc.is_empty() {
+        scan_field_diversion(&mut findings, desc, "desc");
+    }
+    for tag in tags {
+        scan_field_diversion(&mut findings, tag, "tags");
+    }
+    scan_field_diversion(&mut findings, cleaned, "body");
+    findings
+}
+
+/// 最多列 5 条 `word@origin`，超出只报总数。
+fn list_longform_diversion_findings(findings: &[XhsLongformDiversionFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。
+fn longform_diversion_warning(findings: &[XhsLongformDiversionFinding]) -> String {
+    format!(
+        "文章命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
+         `--execute` 会拒绝，请删除或改用平台内表达后重试",
+        findings.len(),
+        list_longform_diversion_findings(findings)
+    )
+}
+
+/// `--execute` 前的站外导流硬拒理由；干净返回 `None`。在过台账与碰浏览器之前判。
+fn longform_diversion_refusal(findings: &[XhsLongformDiversionFinding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "文章命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
+         拒绝 --execute；请删除外链/裸域名/联系方式后改标题 / 描述 / 话题 / 正文重试，或人工确认后在小红书 App 内发布",
+        findings.len(),
+        list_longform_diversion_findings(findings)
+    ))
+}
+
 /// 声明 AI 生成内容时的预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。
 fn longform_ai_generated_warning(ai_generated: bool) -> Option<String> {
     ai_generated.then(|| {
@@ -585,6 +699,7 @@ fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformErro
         ));
     }
     let copy_risk_high = scan_longform_copy_risk(&title, &desc, &tags, &cleaned);
+    let diversion_hits = scan_longform_diversion(&title, &desc, &tags, &cleaned);
     let stem = sanitize_import_stem(&title);
     let plan = XhsLongformPlan {
         article: opts.article.display().to_string(),
@@ -604,6 +719,7 @@ fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformErro
         cleaned,
         ai_generated,
         copy_risk_high,
+        diversion_hits,
     })
 }
 
@@ -681,6 +797,7 @@ fn report_from(
         warnings,
         ai_generated: prepared.ai_generated,
         copy_risk_high: prepared.copy_risk_high.clone(),
+        diversion_hits: prepared.diversion_hits.clone(),
         risk_notice: xhs::RISK_NOTICE.to_owned(),
         passed,
     }
@@ -765,6 +882,9 @@ pub fn run_xhs_longform(opts: &XhsLongformOptions) -> Result<XhsLongformReport, 
     if !prepared.copy_risk_high.is_empty() {
         warnings.push(longform_copy_risk_warning(&prepared.copy_risk_high));
     }
+    if !prepared.diversion_hits.is_empty() {
+        warnings.push(longform_diversion_warning(&prepared.diversion_hits));
+    }
     if !opts.execute {
         return Ok(report_from(opts, &prepared, None, warnings, true));
     }
@@ -772,6 +892,9 @@ pub fn run_xhs_longform(opts: &XhsLongformOptions) -> Result<XhsLongformReport, 
         return Err(XhsLongformError::Preflight(reason));
     }
     if let Some(reason) = longform_copy_risk_refusal(&prepared.copy_risk_high) {
+        return Err(XhsLongformError::Preflight(reason));
+    }
+    if let Some(reason) = longform_diversion_refusal(&prepared.diversion_hits) {
         return Err(XhsLongformError::Preflight(reason));
     }
     let fingerprint = check_longform_ledger(&prepared.plan, &prepared.cleaned, &mut warnings)?;
@@ -1852,5 +1975,102 @@ mod tests {
         );
         assert!(longform_ai_generated_refusal(false).is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn scan_longform_diversion_covers_every_field_and_bare_domains() {
+        let findings = scan_longform_diversion(
+            "加微信领资料",
+            "仓库 github.com/qiaopengjun5162/ferry",
+            &["扫码".to_owned()],
+            "正文见 https://example.com ，电话联系。\n\nnote.md 与 01.mp4，版本 v1.0。\n",
+        );
+        let words: Vec<&str> = findings.iter().map(|f| f.word.as_str()).collect();
+        assert!(words.contains(&"加微信"), "{findings:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.word == "站外域名（github.com）" && f.origin == "desc"),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.word == "扫码" && f.origin == "tags")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.word == "https://" && f.origin == "body")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.word == "电话" && f.origin == "body")
+        );
+        assert!(
+            !words
+                .iter()
+                .any(|w| w.contains(".md") || w.contains(".mp4")),
+            "文件名与技术写法不该误报：{findings:?}"
+        );
+        assert_eq!(
+            findings.iter().filter(|f| f.word == "加微信").count(),
+            1,
+            "同一处 word@origin 只记一次"
+        );
+    }
+
+    #[test]
+    fn diversion_hits_warn_on_preview_and_refuse_execute_before_ledger_or_browser() {
+        let (dir, path) = temp_article(
+            "diversion.md",
+            "---\ntitle: \"一篇普通文章\"\ndigest: \"一份实战清单\"\n---\n\n正文。\n\n仓库：github.com/qiaopengjun5162/ferry\n",
+        );
+        let report = run_xhs_longform(&opts(path.clone())).expect("preview must still succeed");
+        assert!(report.passed);
+        assert_eq!(
+            report.diversion_hits.len(),
+            1,
+            "{:?}",
+            report.diversion_hits
+        );
+        assert_eq!(report.diversion_hits[0].word, "站外域名（github.com）");
+        assert_eq!(report.diversion_hits[0].origin, "body");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("站外导流") && w.contains("--execute")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["diversion_hits"].as_array().map(Vec::len), Some(1));
+        assert!(report_text(&report).contains("站外导流"));
+
+        let mut run = opts(path);
+        run.execute = true;
+        let err = run_xhs_longform(&run).expect_err("diversion hits must refuse --execute");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("站外导流")
+                    && message.contains("--execute")
+                    && message.contains("站外域名（github.com）@body")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn clean_longform_body_has_no_diversion_hits() {
+        let findings = scan_longform_diversion(
+            "一篇普通文章",
+            "一份实战清单",
+            &["AI编程".to_owned()],
+            "今天记录一个普通想法。\n\n正文。\n",
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(longform_diversion_refusal(&findings).is_none());
     }
 }
