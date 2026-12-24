@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 小红书写长文没有站外导流守卫：正文里的裸域名与联系方式能直接进 `--execute`
+
+**现象：** `xhs-longform`（以及 `publish-all --xhs-longform`）此前只有 AI 声明与 `copy_risk` 两道硬拒，不检查站外导流 / 联系方式：标题、描述、话题或清洗后的正文里写 `github.com/...`、`https://...`、`加微信`、`扫码`、`电话`、`+86` 等，预演照常 `passed=true`、`--execute` 照常过台账并打开浏览器往小红书「写长文」里导入——而 2026-12-22 的发布事故已经证明小红书会把裸域名按站外导流判违规，图文包车道（`xhs_package::forbidden_hits` + `bare_domains`）拦得住的东西在长文车道直接穿过。
+
+**根因：** `xhs-longform` 不走离线合规包，没有 `checks.json.forbidden_hits` 这道预检；`xhs_package::FORBIDDEN` 又是私有词表，且含地域隐私词（陈家坡 / 鄠邑 / 西安 / 陕西省）与「公众号」等主题词，直接套到长文会把正常讲公众号排版的文章误杀，所以长文车道当时两道门禁都没接。
+
+**修复：** ① `src/xhs_longform.rs` 新增 `XhsLongformDiversionFinding { word, origin }`、`LONGFORM_DIVERSION_TERMS`（扫码 / 加我 / 加微信 / 微信号 / 私聊 / 私信 / 二维码 / vx / `http://` / `https://` / `www.` / 电话 / 手机号 / `+86`）与 `scan_longform_diversion`：标题、非空描述、每个话题、清洗后正文四路，大小写不敏感匹配词表，并叠加共享的 `crate::bare_domains::bare_domain_hits`（`站外域名（github.com）`，`.md`/`.mp4`/`Node.js`/`v1.0` 不误报），同 `word@origin` 只记一次；② `XhsLongformReport` 加 `#[serde(default)] diversion_hits`，预演照常 `passed=true`，多一条警告；③ `run_xhs_longform` 在 `--execute` 顺序上排在 `longform_ai_generated_refusal` 与 `longform_copy_risk_refusal` 之后、`check_longform_ledger` 与 `cdp::run` 之前调 `longform_diversion_refusal` → `XhsLongformError::Preflight`（`AppError::BuildFailed { step: "xhs-longform" }`），无 `--allow-terms` 豁免；④ `src/help.rs` 的 `xhs-longform` notes、`docs/COMMANDS*.md`、`docs/PLATFORM_RULES_ZH.md`（§2.1 / §3.3 / 变更记录）、`docs/XHS_PUBLISH_ZH.md`（§2 / §5 / §6）、`README*` 同步。
+
+**防复发：** ① 每个能真发的车道都必须有站外导流守卫；走离线包的车道靠 `checks.json.forbidden_hits`，不走包的车道（长文、推文、视频备注等）要显式调共享的 `bare_domains` 检测加自己的联系方式词表；② 词表不能跨车道直接复粘：面向作者讲运营 / 排版的文章会自然提到「公众号」，拿图文包那套含「公众号」与地域隐私词的 `FORBIDDEN` 套上去就是误杀，长文用独立词表并写注释说明为什么不共用；③ 预演不能因合规命中翻 `passed`（与 `copy_risk` / AI 声明同一取舍），硬拒归 `--execute` 且在过台账 / 读凭据 / 开浏览器之前。
+
+**证据：** 新增 4 条测试：`xhs_longform::tests::scan_longform_diversion_covers_every_field_and_bare_domains`、`xhs_longform::tests::diversion_hits_warn_on_preview_and_refuse_execute_before_ledger_or_browser`、`xhs_longform::tests::clean_longform_body_has_no_diversion_hits`、`app_syndicate::tests::publish_all_xhs_longform_refuses_body_diversion_links_before_browser`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 词表是行为启发式不是平台判据，没做真机复测；无 `--allow-terms` 豁免；不含「公众号」与地域隐私词；不改 `src/copy_risk.rs`。
+
 ### 2026-12-25 图文包不读文章 AI 声明：`xhs-package` / `package-all` 给 AI 写作产物打出的包 `compliance.json.ai_generated` 仍是 `false`
 
 **现象：** AI 写作命令已给产物写 frontmatter `ai_generated: true`，`xhs-longform` 读它并在 `--execute` 前硬拒；但图文包入口只认 `--ai`：`xhs-package <archive> --article index.md` 与 `package-all article.md` 在文章带 `ai_generated: true` 时打出的包 `compliance.json.ai_generated=false`、每篇 `checks.json.ai_declaration_required=false`、README 也没有 AI 声明清单，`xhs-publish --execute` 于是把 AI 生成的图文当人工内容照常自动发布。

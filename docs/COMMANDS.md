@@ -431,7 +431,14 @@ Behavior notes:
   refusal is checked before the copy-risk refusal. The AI writing commands (`write` /
   `expand` / `polish` / `draft-from-inbox` / `ship --ai`) write `ai_generated: true`
   into their frontmatter automatically, so their output trips this gate without a
-  manual declaration.
+  manual declaration. Off-site diversion and contact info in the title, non-empty
+  description, each tag or the cleaned body (`http://`, `https://`, `www.`, bare
+  domains such as `github.com` via the shared `bare_domains` detector, and
+  QR-code / WeChat / private-message / phone / `+86` wording) is reported as a
+  warning by the preview and listed as `diversion_hits[]` in the
+  `xhs-longform/v1` report; `--execute` refuses before the ledger check or opening
+  the browser (local `build_failed`, step `xhs-longform`), checked after the
+  AI-content and copy-risk refusals.
   `--execute` checks the separate Xiaohongshu ledger (same title+body
   fingerprint dedupe and rolling 24h quota, default 2 notes/day;
   `MOONPUB_XHS_IGNORE_LEDGER=1` bypasses), then clicks the long-form tab with
