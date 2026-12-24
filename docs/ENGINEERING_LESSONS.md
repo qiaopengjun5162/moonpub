@@ -16,6 +16,18 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 Parallel tests collided on temp dirs: `temp_root` relied on clock nanoseconds under macOS microsecond resolution
+
+**Symptom:** While running the full `cargo nextest run --all-features` in parallel under coverage instrumentation, two `radar::suggest` tests that both called `temp_root("suggest-history")` occasionally read what the other test had written (the failure output held a truncated `{not json`). Running them alone passed, and `NEXTEST_TEST_THREADS=1` serial runs never reproduced it. Several previous publish-side compliance slices had to record evidence with `NEXTEST_TEST_THREADS=1` as a workaround.
+
+**Root cause:** `src/lib.rs::test_helpers::temp_root` built the directory name from `SystemTime::now().duration_since(UNIX_EPOCH).as_nanos()`. On macOS `SystemTime` only has microsecond resolution, so calls within the same microsecond produced the identical nanosecond value, and `create_dir_all` succeeds on an existing directory — the two tests shared one directory.
+
+**Fix:** `src/lib.rs::test_helpers::temp_root` now adds `std::process::id()` (to separate concurrent processes) and a process-local `static AtomicU64` counter (to separate concurrent threads within one clock tick) on top of the timestamp, yielding `moonpub-{name}-{pid}-{nanos}-{seq}`. A new `tests::temp_root_is_unique_across_parallel_callers` spawns 32 threads asking for the same `temp_root` name, asserts every path is distinct and exists, then cleans up.
+
+**Prevention:** Test temp-dir uniqueness must not rely on clock resolution; when concurrency safety matters use an in-process atomic counter plus the pid, and pin it with a test that actually spawns concurrent threads instead of trusting one green full run.
+
+**Evidence:** `cargo nextest run --all-features -E 'test(temp_root_is_unique_across_parallel_callers) | test(radar::suggest)'` 42 passed; the parallel full `cargo nextest run --all-features` and `./scripts/evidence.sh record` results are in `evidence.json`. **Boundary:** does not handle the negligible corner case of the same pid across a process restart landing on the exact same nanosecond and counter value; does not clean up historical leftover directories.
+
 ### 2026-12-25 Xiaohongshu Skill upload ignored copy_risk: `xhs-skill-upload --execute` submitted superlatives in name / intro / details
 
 **Symptom:** After Xiaohongshu packages / long-form, WeChat Channels, Douyin / Kuaishou, Bilibili, WeChat Official Account, X (Twitter) and YouTube all added the publish-side `copy_risk` hard refuse, the Xiaohongshu RedSkill upload was the last blank spot on the same platform: `xhs-skill-upload --execute` opened the creator centre, uploaded the zip and clicked publish even when the form's skill name, intro or details carried "national-level" / "industry number one" / "best" wording; the dry-run report neither warned nor listed hits.
