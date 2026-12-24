@@ -121,17 +121,25 @@ pub(crate) mod test_helpers {
     use std::io::{self, BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    /// 测试用临时根目录：`pid` 区分并发进程，进程内自增序号区分时钟精度范围内的并发调用。
+    /// 不能只靠时钟：macOS 的 `SystemTime` 实际精度是微秒，并行测试会在同一纳秒值上撞名，
+    /// 共用目录后一个测试会读到另一个测试写入的内容（2026-12-24 `radar::suggest` 实测过）。
     pub fn temp_root(name: &str) -> io::Result<PathBuf> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("moonpub-{name}-{nanos}"));
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "moonpub-{name}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
         fs::create_dir_all(&root)?;
         Ok(root)
     }
@@ -390,6 +398,32 @@ mod tests {
         assert!(output.contains(r#""next_command":"moonpub new \"你的第一篇文章\"""#));
 
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn temp_root_is_unique_across_parallel_callers() -> Result<(), Box<dyn std::error::Error>> {
+        let handles: Vec<_> = (0..32)
+            .map(|_| {
+                std::thread::spawn(|| temp_root("same-name").expect("temp_root should succeed"))
+            })
+            .collect();
+        let mut roots: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread should not panic"))
+            .collect();
+        let total = roots.len();
+        roots.sort();
+        roots.dedup();
+        assert_eq!(
+            roots.len(),
+            total,
+            "parallel temp_root calls must not share a directory"
+        );
+        for root in &roots {
+            assert!(root.is_dir(), "{} should exist", root.display());
+            fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 }

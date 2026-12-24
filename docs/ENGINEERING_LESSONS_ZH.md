@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-25 并行测试临时目录撞名：`temp_root` 只靠时钟纳秒在 macOS 微秒精度下共用目录
+
+**现象：** 覆盖率插桩并行跑全量 `cargo nextest run --all-features` 时，`radar::suggest` 两条同前缀 `temp_root("suggest-history")` 测试偶发读到另一个测试写入的内容（失败输出里是半截 `{not json`）；单独跑通过、`NEXTEST_TEST_THREADS=1` 串行也不复现。前几个发布侧合规切片的 `evidence record` 只能靠 `NEXTEST_TEST_THREADS=1` 绕开。
+
+**根因：** `src/lib.rs::test_helpers::temp_root` 用 `SystemTime::now().duration_since(UNIX_EPOCH).as_nanos()` 拼目录名；macOS 上 `SystemTime` 实际只有微秒精度，同一微秒内并发调用得到同一个纳秒值、`create_dir_all` 又对已存在目录返回成功，两条测试便共用了一个目录。
+
+**修复：** `src/lib.rs::test_helpers::temp_root` 在时间戳之外加 `std::process::id()`（区分并发进程）与进程内 `static AtomicU64` 自增序号（区分同一时钟刻度内的并发线程），目录名变为 `moonpub-{name}-{pid}-{nanos}-{seq}`；新增 `tests::temp_root_is_unique_across_parallel_callers` 起 32 个线程取同名 `temp_root` 并断言路径互不重复、目录存在后清理。
+
+**防复发：** 测试临时目录的唯一性不能依赖时钟精度；需要并发安全时用进程内原子计数器 + pid，并在测试里直接起并发线程把「不会撞名」钉住，而不是只靠一次全量跑通过。
+
+**证据：** `cargo nextest run --all-features -E 'test(temp_root_is_unique_across_parallel_callers) | test(radar::suggest)'` 42 passed；全量并行 `cargo nextest run --all-features` 与 `./scripts/evidence.sh record` 结果见 `evidence.json`。**边界：** 不处理同 pid 跨进程重启且恰好同纳秒同序号的极端巧合（概率可忽略）；不清理历史残留目录。
+
 ### 2026-12-25 小红书 Skill 上传不读 copy_risk：`xhs-skill-upload --execute` 对名称/简介/介绍带极限词照发
 
 **现象：** 小红书图文包 / 长文、视频号、抖音/快手、B 站、公众号、X（推特）与 YouTube 都补齐发布侧 `copy_risk` 硬拒后，小红书 RedSkill 上传仍是同平台内最后一个空白：`xhs-skill-upload --execute` 会打开创作中心上传 zip 并点击「发布Skill」，但表单里的 Skill 名称、简介、详细介绍带「国家级」「行业第一」「最佳」时照样提交；预演报告既不警告也不列命中。
