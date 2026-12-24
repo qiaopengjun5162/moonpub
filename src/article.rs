@@ -47,6 +47,9 @@ pub struct Frontmatter {
     pub header_image: Option<String>,
     /// 装饰小图覆盖；留空用内置墨枝图（渲染时落盘为 `quote-ornament.png`）。
     pub ornament: Option<String>,
+    /// 文章是否声明含 AI 生成内容（frontmatter `ai_generated: true`）。
+    /// `xhs-longform` 读它并在 `--execute` 前硬拒：平台治理公告禁止 AI 生成内容自动发布。
+    pub ai_generated: bool,
 }
 
 impl Frontmatter {
@@ -189,11 +192,21 @@ pub(crate) fn parse_frontmatter(md: &str) -> Frontmatter {
                 "subheading" => fm.subheading = Some(v),
                 "header_image" => fm.header_image = Some(v),
                 "ornament" => fm.ornament = Some(v),
+                "ai_generated" => fm.ai_generated = parse_yaml_bool(&v),
                 _ => {}
             }
         }
     }
     fm
+}
+
+/// frontmatter 布尔声明只认 true / yes / 1（忽略大小写）；`false`、拼错或空值都按未声明。
+/// 方向不能反：`ai_generated: false` 绝不能被当成已声明，拼错的真值宁可漏判也不误拦。
+fn parse_yaml_bool(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "1"
+    )
 }
 
 fn parse_yaml_scalar(value: &str) -> String {
@@ -555,6 +568,24 @@ mod tests {
 
         assert_eq!(front.theme.as_deref(), Some("notebook"));
         assert_eq!(front.cover_style.as_deref(), Some("swiss"));
+    }
+
+    #[test]
+    fn frontmatter_ai_generated_flag_only_accepts_truthy_spellings() {
+        let on = parse_frontmatter("---\ntitle: 测试\nai_generated: true\n---\n\n正文。\n");
+        assert!(on.ai_generated);
+        let quoted_yes =
+            parse_frontmatter("---\ntitle: 测试\nai_generated: \"Yes\"\n---\n\n正文。\n");
+        assert!(quoted_yes.ai_generated);
+        let numeric_one = parse_frontmatter("---\ntitle: 测试\nai_generated: 1\n---\n\n正文。\n");
+        assert!(numeric_one.ai_generated);
+        for off in [
+            "---\ntitle: 测试\nai_generated: false\n---\n\n正文。\n",
+            "---\ntitle: 测试\nai_generated: \n---\n\n正文。\n",
+            "---\ntitle: 测试\n---\n\n正文。\n",
+        ] {
+            assert!(!parse_frontmatter(off).ai_generated, "{off:?}");
+        }
     }
 
     #[test]

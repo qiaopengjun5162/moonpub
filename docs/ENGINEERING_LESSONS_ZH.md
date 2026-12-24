@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-25 小红书长文直发没有 AI 声明门禁：`xhs-longform --execute` 对 AI 生成内容照发
+
+**现象：** 小红书图文包（`xhs-package --ai` → `xhs-publish` 硬拒）与 Skill 上传都补齐合规门禁后，长文直发仍是空白：`xhs-longform <article.md> --execute` 与 `publish-all --xhs-longform --execute` 共用 `run_xhs_longform`，既没有 `--ai` 参数也不读 frontmatter；AI 生成的文章在预演不警告，`--execute` 照常导入并点发布。平台 2026-03 治理公告明确禁止 AI 生成内容自动发布。
+
+**根因：** `XhsLongformOptions` 与 `Frontmatter` 都没有 AI 标记字段；`run_xhs_longform` 在预演早退之后只判 `copy_risk` 高危词；`publish-all --xhs-longform` 没有独立 flag 入口，如果只加 CLI flag，批量车道就无法声明。
+
+**修复：** ① `src/article.rs`：`Frontmatter.ai_generated` 加 `parse_yaml_bool`（只认 `true` / `yes` / `1`，忽略大小写；`false` / 空 / 拼错算未声明，方向不能反）并加解析测试；② `src/xhs_longform.rs`：usage 加 `[--ai]`，`XhsLongformOptions.ai_generated` / `PreparedPlan.ai_generated` / `XhsLongformReport.ai_generated`（`#[serde(default)]`），`build_plan` 取 `opts.ai_generated || front.ai_generated`，新增 `longform_ai_generated_warning` / `longform_ai_generated_refusal`；预演仍 `passed=true` 并多一条警告，`--execute` 在 `!opts.execute` 早退之后、`check_longform_ledger` 与 `cdp::run` 之前返回 `XhsLongformError::Preflight`（落 `build_failed`，step `xhs-longform`），且排在 `copy_risk` 拒绝之前；③ `src/cli.rs`：`Command::XhsLongform.ai_generated` 与 `--ai` flag、golden 更新；④ `src/app_syndicate.rs`：独立命令透传 `--ai`，`publish-all --xhs-longform` 不新增 flag、靠 frontmatter 继承；⑤ `src/help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / `XHS_PUBLISH_ZH.md` / README* 同步。
+
+**防复发：** ① 同一平台多条发布车道（图文包 / 长文 / Skill 上传）的 AI 声明门禁必须逐条覆盖，不能以为图文包拦了长文就拦了；② 批量车道没有专属 flag 时用文章级 frontmatter 做声明入口，让独立命令与 `publish-all` 共用同一份 `build_plan` 读取逻辑，避免两处各判一套；③ 布尔声明只能接受明确真值，`false` 与拼写错误按未声明处理并保持保守方向；④ 预演必须提示、硬拒只在 `--execute` 且过台账 / 开浏览器之前，AI 拒绝优先于 `copy_risk` 拒绝。
+
+**证据：** 新增 6 条测试：`article::tests::frontmatter_ai_generated_flag_only_accepts_truthy_spellings`、`xhs_longform::tests::ai_declaration_flag_warns_on_preview_and_refuses_execute_before_ledger_or_browser`、`xhs_longform::tests::frontmatter_ai_declaration_drives_the_same_gate_for_both_lanes`、`xhs_longform::tests::ai_refusal_takes_precedence_over_copy_risk_refusal`、`app_syndicate::tests::xhs_longform_command_warns_dry_run_and_refuses_ai_declared_execute_before_browser`、`app_syndicate::tests::publish_all_xhs_longform_refuses_frontmatter_ai_declaration_before_browser`；`cli` golden 补 `--ai`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。**边界：** 只认显式声明（`--ai` 或 frontmatter `ai_generated: true`），不自动给 AI 写作管线产物打标、不让 `xhs-package` 读 frontmatter、也不给 `publish-all` 加 `--ai`；未真机复测拒绝路径（拒绝发生在过台账与开浏览器之前）；不改 `src/copy_risk.rs`。
+
 ### 2026-12-25 并行测试临时目录撞名：`temp_root` 只靠时钟纳秒在 macOS 微秒精度下共用目录
 
 **现象：** 覆盖率插桩并行跑全量 `cargo nextest run --all-features` 时，`radar::suggest` 两条同前缀 `temp_root("suggest-history")` 测试偶发读到另一个测试写入的内容（失败输出里是半截 `{not json`）；单独跑通过、`NEXTEST_TEST_THREADS=1` 串行也不复现。前几个发布侧合规切片的 `evidence record` 只能靠 `NEXTEST_TEST_THREADS=1` 绕开。

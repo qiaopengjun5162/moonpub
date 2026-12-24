@@ -210,7 +210,7 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       collects / comments / shares, publish hours, title-length buckets
 
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
-moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]
 moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       Upload a local Agent Skill (directory with SKILL.md or a .zip)
                                       to Xiaohongshu RedSkill; DEFAULT = dry run that validates and
@@ -411,7 +411,14 @@ Behavior notes:
   hits: a preview with hits still returns `passed=true`, adds a warning and lists
   them as `copy_risk_high[]` in the `xhs-longform/v1` report; `--execute` refuses
   before the ledger check or opening the browser (local `build_failed`), while
-  `notice`-level hits only warn.
+  `notice`-level hits only warn. Declaring AI-generated content with `--ai` (or
+  frontmatter `ai_generated: true`, also honored by `publish-all --xhs-longform`) never
+  blocks the preview: it adds a warning and reports `ai_generated=true` in the
+  `xhs-longform/v1` report; `--execute` refuses before the ledger check or opening the
+  browser (local `build_failed`, step `xhs-longform`) because the Xiaohongshu governance
+  notice forbids automated publishing of AI-generated content; publish such notes
+  manually in the Xiaohongshu app and tick its AI-generated content declaration. The AI
+  refusal is checked before the copy-risk refusal.
   `--execute` checks the separate Xiaohongshu ledger (same title+body
   fingerprint dedupe and rolling 24h quota, default 2 notes/day;
   `MOONPUB_XHS_IGNORE_LEDGER=1` bypasses), then clicks the long-form tab with
@@ -922,7 +929,10 @@ Behavior notes:
   `--explain` stays read-only. `--xhs-longform` runs the xhs-longform lane directly from the
   article (shares the same copy-risk gate as `xhs-longform`: the preview warns and lists
   `copy_risk_high[]`, `--execute` refuses before the ledger check or browser opens, and
-  `Published` is recorded only when the browser confirms it). `--douyin-article` runs the
+  `Published` is recorded only when the browser confirms it). The lane has no separate
+  `--ai` flag: declare AI-generated content in the article frontmatter with
+  `ai_generated: true`, and `--execute` refuses with the same AI-declaration gate before
+  the ledger check or browser opens. `--douyin-article` runs the
   douyin-article lane directly from the article (requires a cover, default `<stem>.cover.png`
   in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
   given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`
@@ -1315,7 +1325,7 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       Read bilibili; submit an archive or 专栏 article only with --execute
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
-moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]
 moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       Upload a local Agent Skill to Xiaohongshu RedSkill; dry-run by default, --execute publishes
 moonpub xhs-keywords <seed> [--depth 1|2] [--headless]

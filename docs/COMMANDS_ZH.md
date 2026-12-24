@@ -185,7 +185,7 @@ moonpub xhs-analyze [--limit N] [--headed] [--temporary-profile]
                                       发布时段分布、标题长度分桶
 
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
-moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]
 moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       把本地 Agent Skill（含 SKILL.md 的目录或 .zip）上传到
                                       小红书 RedSkill；默认预演，只做本地校验与打包；
@@ -332,6 +332,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   清洗后正文，只收 `high-risk` 命中：命中的预演照常返回 `passed=true`，多输出一条
   警告并把列表写进 `xhs-longform/v1` 报告的 `copy_risk_high[]`；`--execute` 在过
   台账与打开浏览器之前硬拒（本地构建失败，`build_failed`），`notice` 级只警告。
+  声明 AI 生成内容用 `--ai`（或 frontmatter `ai_generated: true`，`publish-all
+  --xhs-longform` 也读 frontmatter）：预演照常返回 `passed=true`，多一条警告并在
+  `xhs-longform/v1` 报告写 `ai_generated=true`；`--execute` 在过台账与打开浏览器之前
+  硬拒（本地构建失败，step `xhs-longform`）——平台治理公告禁止 AI 生成内容自动发布，
+  请人工在小红书 App 内发布并勾选「AI 生成内容」声明；AI 拒绝优先于文案高危词拒绝。
   `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
   2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
   「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的
@@ -729,7 +734,9 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   在任何副作用前以 `BuildFailed`（step `package-all`）报错；它只读清单并检查目录，
   `--explain` 仍然是零副作用。`--xhs-longform` 直接从小红书「写长文」导入文章正文
   （共用 `xhs-longform` 同一条文案高危词门禁：预演警告并在 `copy_risk_high[]`
-  列出，`--execute` 在台账与浏览器之前拒，只有浏览器确认已发布才记 `Published`）；`--douyin-article` 直接把文章填进抖音「文章」
+  列出，`--execute` 在台账与浏览器之前拒，只有浏览器确认已发布才记 `Published`；
+  该车道没有单独的 `--ai` 参数，AI 声明写在文章 frontmatter `ai_generated: true`，
+  `--execute` 同样在台账与浏览器之前按 AI 声明门禁硬拒）；`--douyin-article` 直接把文章填进抖音「文章」
   编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
   `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`
@@ -1025,7 +1032,7 @@ moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
-moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--execute] [--headed] [--temporary-profile]
+moonpub xhs-longform <article.md> [--title <text>] [--desc <text>] [--tags <a,b>] [--ai] [--execute] [--headed] [--temporary-profile]
 moonpub douyin-article <article.md> [--title <text>] [--summary <text>] [--tags <a,b>] [--cover <img>] [--head-image <img>] [--music <keywords|auto|none>] [--execute] [--confirm-publish] [--headed]
                                       上传本地 Agent Skill 到小红书 RedSkill；默认预演，--execute 才发布
 moonpub xhs-keywords <种子词> [--depth 1|2] [--headless]
