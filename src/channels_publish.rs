@@ -460,6 +460,89 @@ pub struct ChannelsPublishPlan {
     /// 按发布顺序排列的素材绝对路径（视频单元素 / 图片 NN 序列）。
     pub media: Vec<PathBuf>,
     pub source_fingerprint: String,
+    /// 打包记录与发布前重扫（`copy.txt` / `title.txt`）合并后的 `high-risk` 命中；
+    /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
+    pub copy_risk_high: Vec<ChannelsCopyRiskFinding>,
+}
+
+/// 广告法高危词命中（`high-risk` 级别）：打包记录与发布前重扫合并、
+/// 按 `word@origin` 去重后的结果。`notice` 级不进这里（只警告不拒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChannelsCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
+/// 收 `compliance.json.copy_risk.hits` 的 `high-risk` 记录（旧包可能没有这一段），
+/// 再独立重扫真正要发的 `copy.txt` / `title.txt`，按 `word@origin` 去重合并。
+/// 旧记录在重新打包前保守保留：改干净正文但没重打包时仍拦，重新打包才放行。
+fn collect_copy_risk_high(
+    compliance: &serde_json::Value,
+    short_title: &str,
+    description: &str,
+) -> Vec<ChannelsCopyRiskFinding> {
+    let high = crate::copy_risk::Level::High.label();
+    let mut findings: Vec<ChannelsCopyRiskFinding> = Vec::new();
+    let recorded = compliance["copy_risk"]["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["level"].as_str() == Some(high))
+        .filter_map(|h| {
+            Some((
+                h["word"].as_str()?.to_owned(),
+                h["origin"].as_str().unwrap_or("?").to_owned(),
+            ))
+        });
+    for (word, origin) in recorded {
+        push_copy_risk_finding(&mut findings, word, origin);
+    }
+    for hit in crate::copy_risk::scan_markdown(description).hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+        }
+    }
+    if !short_title.is_empty() {
+        for hit in crate::copy_risk::scan_plain(short_title, "title").hits {
+            if hit.level == crate::copy_risk::Level::High {
+                push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+            }
+        }
+    }
+    findings
+}
+
+fn push_copy_risk_finding(
+    findings: &mut Vec<ChannelsCopyRiskFinding>,
+    word: String,
+    origin: String,
+) {
+    let finding = ChannelsCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn list_copy_risk_findings(findings: &[ChannelsCopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
+fn execute_copy_risk_gate(plan: &ChannelsPublishPlan) -> Result<(), String> {
+    if plan.copy_risk_high.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "合规包命中 {} 处广告法高危词（{}）：`channels-publish --execute` 在开浏览器之前拒，\
+         请先改文案再重新打包（`channels-package` / `channels-image-post`），或人工在视频号后台手动发表。",
+        plan.copy_risk_high.len(),
+        list_copy_risk_findings(&plan.copy_risk_high)
+    ))
 }
 
 /// 校验合规包是否可作为发布计划来源：只认本工具产出的两个 schema、
@@ -498,6 +581,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
     let short_title = std::fs::read_to_string(package.join("title.txt"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
+    let copy_risk_high = collect_copy_risk_high(&compliance, &short_title, &description);
 
     let names: Vec<String> = match kind {
         PublishKind::Video => compliance["video"]
@@ -541,6 +625,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
         description,
         media,
         source_fingerprint,
+        copy_risk_high,
     })
 }
 
@@ -989,6 +1074,7 @@ pub fn run_channels_execute(
     headed: bool,
     temporary_profile: bool,
 ) -> Result<ChannelsExecuteReport, String> {
+    execute_copy_risk_gate(&plan)?;
     cdp::run(async move { execute_once(plan, headed, temporary_profile).await })
 }
 
@@ -1607,6 +1693,80 @@ mod tests {
     }
 
     #[test]
+    fn plan_rescans_copy_and_title_and_dedupes_recorded_copy_risk() {
+        let temp = std::env::temp_dir().join(format!("mp-chplan-risk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        // 旧包：compliance.json 没有 copy_risk 段，只能靠发布前重扫。
+        let pkg = make_package(&temp, "channels-image-post/v1", "01.png");
+        std::fs::write(pkg.join("copy.txt"), "行业第一的方案。\n").unwrap();
+        std::fs::write(pkg.join("title.txt"), "最佳方案\n").unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high,
+            vec![
+                ChannelsCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "body:L1".to_owned(),
+                },
+                ChannelsCopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "title".to_owned(),
+                },
+            ],
+            "缺 copy_risk 段的旧包也要从 copy.txt / title.txt 扫出来"
+        );
+        let err = execute_copy_risk_gate(&plan).unwrap_err();
+        assert!(
+            err.contains("第一@body:L1") && err.contains("最佳@title"),
+            "拒绝信息要列出命中：{err}"
+        );
+
+        // 同一条记录也在 compliance.json 里时去重，只算 1 处；notice 级不进硬拒名单。
+        let mut compliance: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pkg.join("compliance.json")).unwrap())
+                .unwrap();
+        compliance["copy_risk"] = serde_json::json!({
+            "blocking": false,
+            "hits": [
+                {"rule_id": "ranking", "level": "high-risk", "word": "第一", "origin": "body:L1"},
+                {"rule_id": "absolute-soft", "level": "notice", "word": "最好", "origin": "body:L1"},
+            ],
+        });
+        std::fs::write(pkg.join("compliance.json"), compliance.to_string()).unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high
+                .iter()
+                .filter(|f| f.word == "第一")
+                .count(),
+            1,
+            "打包记录与重扫同一条只算 1 处：{:?}",
+            plan.copy_risk_high
+        );
+        assert!(
+            plan.copy_risk_high.iter().all(|f| f.word != "最好"),
+            "notice 级只警告不拒：{:?}",
+            plan.copy_risk_high
+        );
+
+        // 改干净正文但没重新打包：旧记录保守保留，仍拒；清掉旧记录后放行。
+        std::fs::write(pkg.join("copy.txt"), "干净的正文。\n").unwrap();
+        std::fs::write(pkg.join("title.txt"), "干净标题\n").unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(plan.copy_risk_high.len(), 1, "旧记录在重新打包前保守保留");
+        compliance["copy_risk"] = serde_json::json!({"blocking": false, "hits": []});
+        std::fs::write(pkg.join("compliance.json"), compliance.to_string()).unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert!(
+            plan.copy_risk_high.is_empty(),
+            "重新打包清掉旧记录、正文也干净后放行：{:?}",
+            plan.copy_risk_high
+        );
+        assert!(execute_copy_risk_gate(&plan).is_ok());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn plan_report_neutral_is_always_previewed_never_published() {
         let plan = ChannelsPublishPlan {
             package: PathBuf::from("/tmp/pkg"),
@@ -1615,6 +1775,7 @@ mod tests {
             description: "正文".to_owned(),
             media: vec![PathBuf::from("/tmp/pkg/a.mp4")],
             source_fingerprint: "fp".to_owned(),
+            copy_risk_high: Vec::new(),
         };
         let report = ChannelsPublishPlanReport::from_plan(plan);
         let receipt = report.neutral();

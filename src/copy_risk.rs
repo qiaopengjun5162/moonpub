@@ -390,6 +390,26 @@ pub fn scan_markdown(md: &str) -> CopyRiskReport {
     CopyRiskReport { hits }
 }
 
+/// 打包产物（`compliance.json` / `checks.json`）里的非阻断 `copy_risk` 段。
+///
+/// 打包端一律 `blocking: false`：只提示不翻 `passed`。发布侧要不要对 `high-risk`
+/// 硬拒由各平台发布命令自己决定（如 `xhs-publish --execute`、`channels-publish --execute`）。
+pub fn json_block(hits: &[Hit]) -> serde_json::Value {
+    let report = CopyRiskReport {
+        hits: hits.to_vec(),
+    };
+    serde_json::json!({
+        "blocking": false,
+        "hits": hits.iter().map(|h| serde_json::json!({
+            "rule_id": h.rule_id,
+            "level": h.level.label(),
+            "word": h.word,
+            "origin": h.origin,
+        })).collect::<Vec<_>>(),
+        "summary": report.summary(),
+    })
+}
+
 /// 围栏标记：```` ``` ```` 或 `~~~`，取前三个字符当状态。
 fn fence_marker(trimmed: &str) -> Option<&'static str> {
     if trimmed.starts_with("```") {
@@ -693,6 +713,33 @@ mod tests {
         assert!(summary.contains("high-risk"), "{summary}");
         assert!(summary.contains("notice"), "{summary}");
         assert!(summary.contains("第一@title"), "{summary}");
+    }
+
+    #[test]
+    fn json_block_is_non_blocking_and_lists_hits() {
+        let hits = scan_plain("行业第一品牌，最好", "title").hits;
+        let block = super::json_block(&hits);
+        assert_eq!(block["blocking"], false, "打包端只提示不拦：{block}");
+        let listed = block["hits"].as_array().expect("hits 必须是数组");
+        assert!(
+            listed
+                .iter()
+                .any(|h| h["word"] == "第一" && h["level"] == "high-risk"),
+            "high-risk 命中要带级别与词：{listed:?}"
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|h| h["word"] == "最好" && h["level"] == "notice"),
+            "notice 命中也要保留：{listed:?}"
+        );
+        assert!(
+            block["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("第一@title"),
+            "summary 沿用报告口径：{block}"
+        );
     }
 
     #[test]

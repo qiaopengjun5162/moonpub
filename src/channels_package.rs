@@ -344,6 +344,13 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     fs::write(path, format!("{text}\n")).map_err(|e| e.to_string())
 }
 
+/// 广告法极限词段落：打包端只提示不拦（与 xhs-package 同形状）。
+/// 发布侧 `channels-publish --execute` 对 `high-risk` 命中硬拒
+/// （见 src/channels_publish.rs::execute_copy_risk_gate）。
+fn copy_risk_block(copy: &str) -> Value {
+    crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
+}
+
 /// 构建合规包。返回 compliance.json 的 Value，便于 `--json` 输出与测试断言。
 pub fn build_package(opts: &ChannelsPackageOptions) -> Result<Value, String> {
     let waived = parse_allow_terms(opts.allow_terms.as_deref())?;
@@ -420,6 +427,7 @@ pub fn build_package(opts: &ChannelsPackageOptions) -> Result<Value, String> {
         "copy_limit": COPY_LIMIT,
         "allowed_terms": waived,
         "forbidden_hits": hits,
+        "copy_risk": copy_risk_block(&copy),
         "blocking_reasons": blocking,
         "warnings": warnings,
         "publish_action": "manual",
@@ -660,5 +668,18 @@ mod tests {
         let text = render_text(&compliance, Path::new("/tmp/pkg"));
         assert!(text.contains("不会自动发布"), "{text}");
         assert!(text.contains("人工上传"), "{text}");
+    }
+
+    #[test]
+    fn copy_risk_block_warns_without_blocking() {
+        // 极限词在打包端是提示不是门禁；硬拒只在 channels-publish --execute。
+        let block = copy_risk_block("行业第一的方案，带你避坑");
+        assert_eq!(block["blocking"], false, "copy_risk 不参与门禁：{block}");
+        let hits = block["hits"].as_array().expect("hits 必须是数组");
+        assert!(
+            hits.iter()
+                .any(|h| h["word"] == "第一" && h["level"] == "high-risk"),
+            "「行业第一」应命中 high-risk：{hits:?}"
+        );
     }
 }

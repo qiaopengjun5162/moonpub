@@ -244,6 +244,16 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     fs::write(path, format!("{text}\n")).map_err(|e| format!("写 {} 失败：{e}", path.display()))
 }
 
+/// 广告法极限词段落：文案与短标题一起扫（标题按 `scan_plain(..., "title")`，
+/// 与 `channels-publish` 发布前重扫同一把尺子），打包端只提示不拦。
+fn copy_risk_block(copy: &str, title: &str) -> Value {
+    let mut hits = crate::copy_risk::scan_markdown(copy).hits;
+    if !title.is_empty() {
+        hits.extend(crate::copy_risk::scan_plain(title, "title").hits);
+    }
+    crate::copy_risk::json_block(&hits)
+}
+
 pub struct ChannelsImagePostOptions {
     pub images_dir: PathBuf,
     pub out: PathBuf,
@@ -337,6 +347,7 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         },
         "allowed_terms": waived,
         "forbidden_hits": hits,
+        "copy_risk": copy_risk_block(&copy, &title),
         "blocking_reasons": blocking,
         "warnings": warnings,
         "manual_review_required": [
@@ -606,5 +617,46 @@ mod tests {
         assert!(text.contains("status: ready"));
         assert!(text.contains("manual upload"));
         assert!(!text.to_lowercase().contains("published"));
+    }
+
+    #[test]
+    fn copy_risk_covers_copy_and_title_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("images");
+        fs::create_dir_all(&src).unwrap();
+        // 1080x1440 竖图，宽高比在 0.33–3.0 内；内容不重要，只走真实打包链路。
+        let img = image::RgbaImage::from_pixel(1080, 1440, image::Rgba([30, 80, 70, 255]));
+        img.save(src.join("01.png")).unwrap();
+        let copy_path = dir.path().join("copy.txt");
+        fs::write(&copy_path, "行业第一的方案，一次讲清。\n").unwrap();
+        let title_path = dir.path().join("title.txt");
+        fs::write(&title_path, "最佳方案\n").unwrap();
+        let comp = build_package(&ChannelsImagePostOptions {
+            images_dir: src,
+            out: dir.path().join("out"),
+            copy_file: Some(copy_path),
+            title_file: Some(title_path),
+            allow_terms: None,
+        })
+        .unwrap();
+        assert_eq!(
+            comp["overall_passed"], true,
+            "copy_risk 命中不能让包变红：{comp}"
+        );
+        let risk = &comp["copy_risk"];
+        assert_eq!(risk["blocking"], false, "copy_risk 不参与门禁：{risk}");
+        let hits = risk["hits"].as_array().expect("hits 必须是数组");
+        assert!(
+            hits.iter().any(|h| h["word"] == "第一"
+                && h["origin"] == "body:L1"
+                && h["level"] == "high-risk"),
+            "文案 high-risk 命中要带行号：{hits:?}"
+        );
+        assert!(
+            hits.iter().any(|h| h["word"] == "最佳"
+                && h["origin"] == "title"
+                && h["level"] == "high-risk"),
+            "短标题也要扫（origin=title）：{hits:?}"
+        );
     }
 }

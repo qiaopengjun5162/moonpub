@@ -25,8 +25,8 @@
 | 快手 | `kuaishou-package` → `kuaishou-publish --execute --confirm-publish` | 本仓上限 18（待核实；第三方有 9 张说法）；转 JPG 并剥 EXIF/GPS | 20 字（待核实）；10 字实测可发 | **≤ 500 字符**（含换行/标点/emoji/话题；实测 526 被拒「描述超过字数限制」，488 通过）；话题 3 个实测可发（上限 1–4 待核实） | `--confirm-publish`（CDP 自动发布） |
 | B 站 | 图文动态 `bili images --execute` | **≤ 9 张**（待核实：取自平台文档未压满测过）；jpg/jpeg/png/gif；剥 EXIF/GPS | 动态无独立标题，正文首句当钩子 | ≤ 2000 字（本仓保护阈值；超出平台回 `4100001`） | API 直发，公开页可验证 |
 | B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核 |
-| 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页） |
-| 视频号 | `channels-package`（视频包） | 视频 3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率警告 | — | — | 默认人工上传；自动发布同上 |
+| 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
+| 视频号 | `channels-package`（视频包） | 视频 3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率警告 | — | — | 默认人工上传；自动发布同上（`copy_risk` 有 `high-risk` 命中拒绝 `--execute`） |
 | X（推特） | 浏览器发帖 `twitter-publish` | **≤ 4 张** jpg/jpeg/png/webp/gif，**或**恰好 1 个视频 mp4/mov/m4v/webm，不可混放 | 单条推文，无独立标题 | **≤ 280 加权字符**（CJK 记 2、拉丁记 1、URL 统一记 23） | 默认预演 / `--probe` 只读 / `--execute` 经 x.com 发帖框提交 |
 
 > 不在本表的平台（如 YouTube）尚无离线图文包；X（推特）只有浏览器车道、没有离线包；不要凭印象补规则。
@@ -40,7 +40,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 对 `high-risk` 命中在开浏览器之前硬拒（预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 与视频号发布侧 `channels-publish --execute` 对 `high-risk` 命中在开浏览器之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -130,9 +130,9 @@
 
 ### 3.7 视频号
 
-- **图文包**：`channels-image-post`；≤ 18 张（PC 助手发表页提示「最多18张图片」，手机端可 20），比例 0.33–3.0，不支持 GIF；单张 ≤ 20MB。发表页实测：标题框 `填写标题, 22个字符内`（≤ 22 字符）、描述框 `添加描述, 1000个字符内`（≤ 1000 字符）。`publish_action: manual`。
-- **视频包**：`channels-package`；ffprobe 真检：3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率 warning。
-- **发布能力**：`channels-doctor` 只读诊断；`channels-package`/`channels-image-post` 离线包；`channels-publish --probe` 只读 DOM 探测；`channels-publish <pkg> --execute` 为显式 opt-in 自动流程（先校准，选择器未校准或未登录拒绝；发表按钮安全闸拒绝草稿/保存类文案）。官方无写 API，走网页自动化风险涉及整个微信号。
+- **图文包**：`channels-image-post`；≤ 18 张（PC 助手发表页提示「最多18张图片」，手机端可 20），比例 0.33–3.0，不支持 GIF；单张 ≤ 20MB。发表页实测：标题框 `填写标题, 22个字符内`（≤ 22 字符）、描述框 `添加描述, 1000个字符内`（≤ 1000 字符）。`publish_action: manual`。`compliance.json` 另写非阻断 `copy_risk` 段（文案 + 短标题，打包端只提示不翻 `overall_passed`）。
+- **视频包**：`channels-package`；ffprobe 真检：3 秒–8 小时、≤ 2GB、比例 0.33–3.0、无 GIF/HDR；H.265/低分辨率 warning。`compliance.json` 另写非阻断 `copy_risk` 段（文案）。
+- **发布能力**：`channels-doctor` 只读诊断；`channels-package`/`channels-image-post` 离线包；`channels-publish --probe` 只读 DOM 探测；`channels-publish <pkg> --execute` 为显式 opt-in 自动流程（先校准，选择器未校准或未登录拒绝；发表按钮安全闸拒绝草稿/保存类文案；`copy_risk` 的 `high-risk` 命中在开浏览器之前硬拒——预检读 `compliance.json.copy_risk` 并重扫 `copy.txt`/`title.txt` 去重合并写入 `copy_risk_high`，`notice` 只警告）。官方无写 API，走网页自动化风险涉及整个微信号。
 - **图文真发链路（2026-12-18 实测）**：
   1. 图文与视频是两套路由：图文入口是 `https://channels.weixin.qq.com/platform/post/finderNewLifeCreate`（也可从「图文管理 → 发表图文」进入）；默认 `/platform/post/create` 是视频表单，图片上传框为 0。
   2. 登录：视频号助手扫码后，必须用与 MoonPub 相同的 Chrome 启动参数（`--password-store=basic --use-mock-keychain`）落盘 cookie，否则 chromiumoxide 起浏览器时解不开 Keychain 加密的 cookie、会话丢失。
