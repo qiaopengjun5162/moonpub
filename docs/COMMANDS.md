@@ -659,14 +659,18 @@ moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile
                                       --execute refuses before opening the browser on any copy_risk high-risk hit (copy.txt/title.txt rescan)
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
+                                      auto-publish + high-risk ad-law copy refuses before any token call; draft-only push only warns
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
 moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
                                       Post local images as a WeChat image message (贴图); draft + phone preview only unless --publish
+                                      --publish refuses high-risk ad-law copy before any token call; draft-only warns and reports copy_risk_high
 moonpub update-draft <article.md> [--media-id <id>]
                                       Re-push updated HTML to an existing WeChat draft
+                                      never refuses on wording; high-risk ad-law copy in title/digest/body is reported as a warning
 moonpub ship <article.md> [--style <name>] [--ai]
                                       Cover + render + push + configure + export in one go
+                                      auto-publish + high-risk ad-law copy refuses before cover generation or any network call
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send
 moonpub step-test [--headed] [--temporary-profile]
@@ -679,6 +683,7 @@ moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [
                                       Test the backend preview-send step only
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       Publish one newspic draft from the backend 贴图 tab
+                                      refuses before opening the browser on high-risk ad-law copy in --title or a local same-title newspic draft
 moonpub inspect-tupian --title <text> [--temporary-profile]
                                       Inspect one newspic draft (read-only)
 moonpub list-drafts                   List all drafts with media_id and title
@@ -741,6 +746,18 @@ Behavior notes:
   silently — readers would see the previous release's layout. Take the hint: `--render`
   re-renders **unconditionally**, including when `draft.json` already exists, so there
   is no path where adding `--render` still pushes the stale artifact.
+- WeChat publish paths share one ad-law `copy_risk` gate (engine in `src/copy_risk.rs`,
+  helpers in `src/push.rs`): `push` and `ship` rescan the effective title, non-empty
+  digest and body Markdown (frontmatter, code fences, inline code and HTML comments are
+  skipped). When `[wechat] auto_publish` is active on a non-personal account a
+  `high-risk` hit refuses with `AppError::BuildFailed` before any token call, and
+  `ship` refuses even earlier — before cover generation; draft-only pushes still
+  succeed and append a warning. `update-draft` never refuses but warns; cookie push
+  (which never auto-publishes) warns; `wechat-image` rescans `--title` and `--text`
+  (`--publish` refuses before any token call, draft-only warns and `--json` adds
+  `copy_risk_high[]`); `publish-tupian` rescans `--title` plus local
+  `.moonpub/wechat-image/*.draft.json` drafts with the same title before opening the
+  browser. `notice`-level hits only warn, and `preflight` keeps its warn-only view.
 - The first backend preview-send needs a recipient: `--to <wxid>`,
   `WECHAT_PREVIEW_TO`, or a saved `<articles>/.moonpub/preview_to`. After the first
   successful send later runs are automatic; without a recipient the step prints a

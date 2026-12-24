@@ -1031,6 +1031,10 @@ fn build_failed_next_step(step: &str) -> &'static str {
         "channels-image-post" => "moonpub help channels-image-post",
         "kuaishou-package" => "moonpub help kuaishou-package",
         "publish-ledger" => "moonpub publish-status",
+        "push" => "moonpub help push",
+        "ship" => "moonpub help ship",
+        "wechat-image" => "moonpub help wechat-image",
+        "publish-tupian" => "moonpub help publish-tupian",
         _ => "moonpub help <command>",
     }
 }
@@ -1547,6 +1551,10 @@ mod tests {
             "moonpub help channels-image-post"
         );
         assert_eq!(next_of("kuaishou-package"), "moonpub help kuaishou-package");
+        assert_eq!(next_of("push"), "moonpub help push");
+        assert_eq!(next_of("ship"), "moonpub help ship");
+        assert_eq!(next_of("wechat-image"), "moonpub help wechat-image");
+        assert_eq!(next_of("publish-tupian"), "moonpub help publish-tupian");
         assert_eq!(next_of("brand-new"), "moonpub help <command>");
     }
 

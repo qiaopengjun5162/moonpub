@@ -183,6 +183,45 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
     })
 }
 
+/// `publish-tupian`：解析配置 / 贴图合集，并在开浏览器前过广告法高危词闸。
+fn run_publish_tupian_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::PublishTupian {
+        title,
+        temporary_profile,
+        collection,
+        force,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("publish-tupian".to_owned()));
+    };
+    let cfg = load_config(options)?;
+    let resolved = crate::publish::resolve_newspic_collection(
+        collection.as_deref(),
+        cfg.wechat_newspic_collection.as_deref(),
+    );
+    if let Some(title) = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        && let Err(message) = crate::publish::publish_tupian_copy_risk_gate(title)
+    {
+        return Err(AppError::BuildFailed {
+            step: "publish-tupian",
+            message,
+        });
+    }
+    crate::publish::publish_tupian(
+        *temporary_profile,
+        title.as_deref(),
+        Some(&resolved),
+        *force,
+    )
+    .map_err(|message| AppError::PushFailed {
+        message,
+        ip_hint: None,
+    })
+}
+
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
         Command::Init { path, yes } => init_config(path, *yes),
@@ -453,28 +492,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             temporary_profile,
         } => run_publish_automation(*headed, *temporary_profile, crate::publish::test_zanshang),
         Command::TestYulan { .. } => run_test_yulan_command(&options.command, options),
-        Command::PublishTupian {
-            title,
-            temporary_profile,
-            collection,
-            force,
-        } => {
-            let cfg = load_config(options)?;
-            let resolved = crate::publish::resolve_newspic_collection(
-                collection.as_deref(),
-                cfg.wechat_newspic_collection.as_deref(),
-            );
-            crate::publish::publish_tupian(
-                *temporary_profile,
-                title.as_deref(),
-                Some(&resolved),
-                *force,
-            )
-            .map_err(|message| AppError::PushFailed {
-                message,
-                ip_hint: None,
-            })
-        }
+        Command::PublishTupian { .. } => run_publish_tupian_command(&options.command, options),
         Command::InspectTupian {
             title,
             temporary_profile,

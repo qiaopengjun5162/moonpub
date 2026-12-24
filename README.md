@@ -827,17 +827,17 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub wechat-health` | Check whether the saved browser session is reusable; read-only local session metadata by default, `--headed` runs the browser probe; also prints the local whitelist diagnosis |
 | `moonpub channels-doctor` | Read-only check of WeChat Channels login state (no auto-publish) |
 | `moonpub channels-publish` | Channels: `--probe` read-only DOM probe; `<package-dir>` offline plan; `<package-dir> --execute` opt-in auto-publish (calibration gate + publish-button safety; `--execute` refuses before opening the browser on any high-risk `copy_risk` hit, from compliance.json or a fresh rescan of copy.txt/title.txt). Pass `--article` to gate on and record the unified publish ledger |
-| `moonpub push` | Push a draft, write .media_id, move the bundle to ready/ |
+| `moonpub push` | Push a draft, write .media_id, move the bundle to ready/; when `[wechat] auto_publish` is active on a non-personal account, high-risk ad-law copy (title / digest / body) refuses before any token call, while draft-only pushes only append a warning |
 | `moonpub publish` | Generic publish entrypoint |
-| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call |
-| `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft |
-| `moonpub ship` | Cover + render + push + configure + export in one go |
+| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call; `--title` and `--text` are rescanned for high-risk ad-law wording before any token call — `--publish` refuses, draft-only warns and `--json` reports `copy_risk_high[]` (notice-level hits only warn) |
+| `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft; never refuses on wording, but reports high-risk ad-law hits in title / digest / body as a warning |
+| `moonpub ship` | Cover + render + push + configure + export in one go; auto-publish + high-risk ad-law copy refuses before cover generation or any network call |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |
 | `moonpub step-test` | Interactive browser automation test |
 | `moonpub test-zanshang` | Test the 赞赏 (reward) step only |
 | `moonpub test-chuangzuo` | Test the 创作来源 (creation source) step only |
 | `moonpub test-yulan` | Test the backend preview-send step only |
-| `moonpub publish-tupian` | Publish one newspic draft from the backend 贴图 tab |
+| `moonpub publish-tupian` | Publish one newspic draft from the backend 贴图 tab; refuses before opening the browser when `--title` or a local same-title `.moonpub/wechat-image` draft has high-risk ad-law wording (notice-level hits only warn) |
 | `moonpub inspect-tupian` | Inspect one newspic draft (read-only: settings, images, preview receipt) |
 | `moonpub list-drafts` | List all drafts with media_id and title |
 | `moonpub delete-draft` | Delete a draft by media_id |
@@ -909,6 +909,16 @@ credentials; `whoami` / `stat` / `submit --execute` / `images --execute` read
 tags; `images`: dynamic text; `article`: title + body Markdown) and hard-refuses any
 `high-risk` advertising-law hit before reading credentials or touching the network, while
 `notice`-level hits only warn. Account risk is yours.
+
+WeChat publish paths share one ad-law `copy_risk` gate (`src/copy_risk.rs`): `push` /
+`ship` rescan the effective title, non-empty digest and body Markdown, and when
+`[wechat] auto_publish` is active on a non-personal account a `high-risk` hit refuses
+with `AppError::BuildFailed` before any token call (`ship` refuses even before cover
+generation); draft-only runs succeed and append a warning, and `update-draft` only
+warns. `wechat-image` rescans `--title` and `--text` (`--publish` refuses, draft-only
+warns and lists `copy_risk_high[]` in `--json`), while `publish-tupian` rescans
+`--title` plus local same-title `.moonpub/wechat-image` drafts before opening the
+browser. `notice`-level hits only warn.
 
 ### Integration & release
 

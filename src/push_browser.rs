@@ -171,6 +171,7 @@ async fn push_wechat_draft_cookie(
     })?;
     let front = parse_frontmatter(&md);
     let title = wechat_title(&front, &md);
+    let copy_risk_note = crate::push::copy_risk_warning_suffix(&md);
     let digest = crate::wechat::bound_digest(&front.digest.clone().unwrap_or_default());
     let author = front
         .wechat_author
@@ -231,7 +232,7 @@ async fn push_wechat_draft_cookie(
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}"
+        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{copy_risk_note}"
     );
     if let Some(old) = old_media_id.filter(|o| o != &media_id) {
         match delete_draft_cookie(&token, &cookie_header, &old) {
@@ -243,13 +244,11 @@ async fn push_wechat_draft_cookie(
     // Auto-publish is only supported on the appsecret path today. Cookie-session
     // mode would need a web-console publish endpoint or browser click-through;
     // make the limitation explicit instead of silently ignoring the flag.
-    if cfg.wechat_auto_publish {
+    if crate::push::auto_publish_active(cfg) {
         let acct_type = cfg.wechat_account_type.as_deref().unwrap_or("personal");
-        if acct_type != "personal" {
-            result.push_str(&format!(
-                "\n  ⚠ auto-publish skipped: not yet supported in cookie mode (account type: {acct_type})"
-            ));
-        }
+        result.push_str(&format!(
+            "\n  ⚠ auto-publish skipped: not yet supported in cookie mode (account type: {acct_type})"
+        ));
     }
 
     Ok((result, media_id, title))

@@ -389,8 +389,7 @@ mod tests {
             crate::wechat_image::run_image_post_with(&client, &drafts, None, image_request(&images))
                 .map_err(anyhow::Error::from)
         })
-        .err()
-        .expect("second 40164 must fail");
+        .expect_err("second 40164 must fail");
 
         assert!(matches!(
             error.downcast_ref::<AppError>(),
@@ -430,8 +429,7 @@ mod tests {
             crate::wechat_image::run_image_post_with(&client, &drafts, None, image_request(&images))
                 .map_err(anyhow::Error::from)
         })
-        .err()
-        .expect("mid-flow 40164 must fail without retry");
+        .expect_err("mid-flow 40164 must fail without retry");
 
         assert!(matches!(
             error.downcast_ref::<AppError>(),

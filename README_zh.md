@@ -772,17 +772,17 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub wechat-health` | 检查浏览器会话是否可复用；默认只读本地会话文件，`--headed` 才走浏览器探测；同时输出本地白名单诊断 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
 | `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸；`--execute` 遇 `copy_risk` 的 `high-risk` 命中在开浏览器前拒绝，含重扫 `copy.txt`/`title.txt`）。传 `--article` 可过统一发布台账闸门并入账 |
-| `moonpub push` | 推送草稿并移动到 ready/ |
+| `moonpub push` | 推送草稿并移动到 ready/；`[wechat] auto_publish` 开启且账号非 personal 时，文案（标题 / 摘要 / 正文）命中广告法高危词会在换 token 前拒绝，只建草稿时仅追加警告 |
 | `moonpub publish` | 通用发布入口 |
-| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported` |
-| `moonpub update-draft` | 更新已有微信草稿 |
-| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出 |
+| `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported`；换 token 前重扫 `--title` 与 `--text`（`--publish` 遇广告法高危词即拒，默认草稿路径仅警告并在 `--json` 输出 `copy_risk_high[]`，`notice` 级只警告） |
+| `moonpub update-draft` | 更新已有微信草稿；不因文案拒绝，但标题 / 摘要 / 正文的广告法高危词以警告形式报出 |
+| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出；自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝 |
 | `moonpub configure` | 自动配置后台设置并预览发送 |
 | `moonpub step-test` | 交互式浏览器自动化测试 |
 | `moonpub test-zanshang` | 只测试赞赏步骤 |
 | `moonpub test-chuangzuo` | 只测试创作来源步骤 |
 | `moonpub test-yulan` | 只测试后台预览发送步骤 |
-| `moonpub publish-tupian` | 从后台「贴图」tab 发表一条贴图草稿 |
+| `moonpub publish-tupian` | 从后台「贴图」tab 发表一条贴图草稿；打开浏览器前重扫 `--title` 并合并本地 `.moonpub/wechat-image` 同标题留档，命中广告法高危词即拒（`notice` 级只警告） |
 | `moonpub inspect-tupian` | 只读检查一条贴图草稿（设置、图片数、预览回执） |
 | `moonpub list-drafts` | 列出所有微信草稿 |
 | `moonpub delete-draft` | 按 media_id 删除草稿 |
@@ -842,6 +842,14 @@ moonpub push   Articles/drafts/<slug>.md
 `bili submit` 和 `bili images` 不加 `--execute` 一个请求都不发。`--execute` 会重扫真正要发出去的
 文案（`submit`：标题/简介/标签；`images`：动态正文；`article`：标题 + 正文 Markdown），对
 `high-risk` 广告法命中在读凭据、碰网络之前硬拒，`notice` 级只警告。账号风险自负。
+
+公众号发布链路共用同一套广告法 `copy_risk` 闸（`src/copy_risk.rs`）：`push` / `ship` 重扫
+生效标题、非空摘要与正文 Markdown，`[wechat] auto_publish` 开启且账号非 personal 时
+`high-risk` 命中在换 token 前以 `AppError::BuildFailed` 拒绝（`ship` 更早，在生成封面之前），
+只建草稿时照常推送并追加警告，`update-draft` 不拒但警告；`wechat-image` 重扫 `--title`
+与 `--text`（`--publish` 即拒，默认草稿路径警告并在 `--json` 写 `copy_risk_high[]`）；
+`publish-tupian` 在打开浏览器前重扫 `--title` 并合并本地同标题 `.moonpub/wechat-image`
+留档正文；`notice` 级只警告。
 
 ### 集成与发布门禁
 

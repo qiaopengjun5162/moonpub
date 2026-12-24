@@ -63,6 +63,9 @@ pub fn ship_article(
         path: art_path.to_path_buf(),
         source: e,
     })?;
+    // 自动群发会真正把文章发出去：广告法高危词必须在生成封面、换 token / 碰网络之前拒。
+    // 只建草稿的路径不拒，交给 push 打印 warning。
+    crate::push::auto_publish_copy_risk_gate(&cfg, &md, "ship")?;
     let front = parse_frontmatter(&md);
     // 封面分支只有「文章自带 cover:」和「现场生成」两类。风格解析只做一次，
     // 结果装进 `CoverInputs` 同时喂给 AI 分支与模板分支——两条分支各自再解析
@@ -413,8 +416,8 @@ fn cover_extension(content_type: &str, bytes: &[u8], url: &str) -> &'static str 
 #[cfg(test)]
 mod tests {
     use super::{
-        cover_extension, export_source_for_ship, should_generate_cover, style_fallback_warning,
-        wechat_credentials, write_cover_bytes,
+        cover_extension, export_source_for_ship, ship_article, should_generate_cover,
+        style_fallback_warning, wechat_credentials, write_cover_bytes,
     };
     use crate::article::Frontmatter;
     use crate::config::Config;
@@ -496,6 +499,39 @@ mod tests {
     #[test]
     fn ship_generates_cover_when_frontmatter_cover_is_missing() {
         assert!(should_generate_cover(&Frontmatter::default()));
+    }
+
+    /// 自动群发开启（非 personal 账号）时，文案高危词必须在生成封面、换 token / 碰网络
+    /// 之前就拒：封面分支的 existing_cover_thumb / upload_cover_thumb 会先发 token 请求。
+    #[test]
+    fn ship_refuses_auto_publish_high_risk_before_cover_or_network()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("copy-risk-auto-publish")?;
+        let articles = root.join("Articles");
+        let md = articles.join("drafts/demo.md");
+        fs::write(&md, "---\ntitle: 全网第一的 Rust 教程\n---\n\n正文。\n")?;
+        let config_path = root.join("moonpub.toml");
+        fs::write(
+            &config_path,
+            "[wechat]\nauto_publish = true\naccount_type = \"verified\"\n",
+        )?;
+
+        let err = ship_article(&articles, Some(&config_path), &md, None)
+            .expect_err("auto-publish must refuse high-risk copy before any cover work");
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "ship", .. }),
+            "got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("广告法高危词"), "{message}");
+        assert!(message.contains("第一@title"), "{message}");
+        assert!(
+            !articles.join("drafts/demo.cover.html").exists(),
+            "cover generation must not start before the copy gate"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     // ── 凭据解析：缺哪个报哪个 ───────────────────────────────────────────────

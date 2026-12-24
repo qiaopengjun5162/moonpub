@@ -954,6 +954,7 @@ fn wechat_image_default_appsecret_flow_stays_unchanged() {
         keys,
         vec![
             "command",
+            "copy_risk_high",
             "draft_json",
             "draft_media_id",
             "image_media_ids",
@@ -962,6 +963,11 @@ fn wechat_image_default_appsecret_flow_stays_unchanged() {
         ]
     );
     assert_eq!(payload["command"], "wechat-image");
+    assert_eq!(
+        payload["copy_risk_high"],
+        serde_json::json!([]),
+        "clean copy must report no high-risk hits"
+    );
     assert_eq!(payload["draft_media_id"], "DRAFT_1");
     assert_eq!(payload["image_media_ids"], serde_json::json!(["IMG_1"]));
     assert_eq!(payload["preview_to"], "wxid_1");
