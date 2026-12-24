@@ -21,8 +21,8 @@
 | 微信公众号 | 图文草稿 `push` | 正文 HTML 内嵌图 | ≤ 64 字（平台；超了编辑器截断） | 摘要 ≤ 120 UTF-16 单位（平台；emoji 算 2） | API 推草稿，后台人工发表 |
 | 微信公众号 | 贴图 `wechat-image` → `test-yulan --tupian` → `publish-tupian` | **≤ 20 张**，jpg/jpeg/png，**首图=封面**，**不剥 EXIF**（实测/帮助） | 未查平台上限（标题用于精确匹配草稿） | 描述纯文本；实测 492 字可发，上限未核实 | `publish-tupian`（需扫码预览回执） |
 | 小红书 | `xhs-package` → `xhs-publish --execute` | **≤ 18 张**（实测），建议 1080×1440 竖图 | ≤ 20 单位（待核实：非 ASCII 2 字节/ASCII 1 字节折算） | ≤ 1000 字（本仓保护阈值，非平台明文）；话题 6 个实测可发 | `--execute`（CDP 自动发布；台账日上限默认 2/24h）；`--ai` 包拒绝自动发布，只能人工 App 内发并勾选 AI 声明；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
-| 抖音 | `douyin-package` → `douyin-publish --execute --confirm-publish` | **≤ 30 张**，单张 ≤ 20MB；转 JPG 并剥 EXIF/GPS | **≤ 20 字**（平台编辑器报错：`title content supports only 20 characters`） | 492 字实测可发；官方上限未查到；话题 5 个实测均成真标签 | `--confirm-publish`（CDP 自动发布） |
-| 快手 | `kuaishou-package` → `kuaishou-publish --execute --confirm-publish` | 本仓上限 18（待核实；第三方有 9 张说法）；转 JPG 并剥 EXIF/GPS | 20 字（待核实）；10 字实测可发 | **≤ 500 字符**（含换行/标点/emoji/话题；实测 526 被拒「描述超过字数限制」，488 通过）；话题 3 个实测可发（上限 1–4 待核实） | `--confirm-publish`（CDP 自动发布） |
+| 抖音 | `douyin-package` → `douyin-publish --execute --confirm-publish` | **≤ 30 张**，单张 ≤ 20MB；转 JPG 并剥 EXIF/GPS | **≤ 20 字**（平台编辑器报错：`title content supports only 20 characters`） | 492 字实测可发；官方上限未查到；话题 5 个实测均成真标签 | `--confirm-publish`（CDP 自动发布）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute`（`douyin-article` 同） |
+| 快手 | `kuaishou-package` → `kuaishou-publish --execute --confirm-publish` | 本仓上限 18（待核实；第三方有 9 张说法）；转 JPG 并剥 EXIF/GPS | 20 字（待核实）；10 字实测可发 | **≤ 500 字符**（含换行/标点/emoji/话题；实测 526 被拒「描述超过字数限制」，488 通过）；话题 3 个实测可发（上限 1–4 待核实） | `--confirm-publish`（CDP 自动发布）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
 | B 站 | 图文动态 `bili images --execute` | **≤ 9 张**（待核实：取自平台文档未压满测过）；jpg/jpeg/png/gif；剥 EXIF/GPS | 动态无独立标题，正文首句当钩子 | ≤ 2000 字（本仓保护阈值；超出平台回 `4100001`） | API 直发，公开页可验证 |
 | B 站 | 专栏长文 `bili article --execute` | 正文配图 | ≤ 40 字（平台） | 正文可见字符 **200–20000**（平台）；发表后不可编辑 | 存草稿→提交审核 |
 | 视频号 | `channels-image-post`（图文包） | **≤ 18 张**（PC 助手发表页提示「最多18张图片」；手机端可 20），比例 0.33–3.0，不支持 GIF | **≤ 22 字符**（实测：发表页标题框 placeholder「填写标题, 22个字符内」） | **≤ 1000 字符**（实测：发表页描述框「添加描述, 1000个字符内」） | 默认人工上传；`channels-publish --execute` 为显式 opt-in 自动流程（需校准，图片走图文发表页）；`copy_risk` 有 `high-risk` 命中同样拒绝 `--execute` |
@@ -40,7 +40,7 @@
 - **站外导流 / 联系方式**：外链、微信号、公众号名、二维码、手机号、邮箱、地址、经纬度/坐标、反查地址等，打在 `checks.json` 的 `forbidden_hits`。
 - **不可豁免项**：隐私/联系方式类词永远不可通过 `--allow-terms` 放行；仅部分平台（如小红书、视频号）对普通外链类词有 `--allow-terms` 通道，最终以各包 `checks.json` 为准。
 - **AI 声明**：`--ai` 会在清单中强制提醒声明（抖音/快手/视频号等按平台要求核对）；小红书 `--ai` 写入 `compliance.json.ai_generated` / `checks.json.ai_declaration_required`，且 `xhs-publish --execute` 在预检阶段硬拒该包（平台治理公告禁止 AI 生成内容自动发布），只能人工 App 内发布并勾选 AI 声明。
-- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute` 与视频号发布侧 `channels-publish --execute` 对 `high-risk` 命中在开浏览器之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`），`notice` 只警告；先改文案再打包。
+- **广告法文案风险**：`src/copy_risk.rs` 把命中分 `high-risk`（极限词/承诺效果等）与 `notice`（语境词）；打包端与 `preflight` 两级都只提示不翻 `passed`，但小红书发布侧 `xhs-publish --execute`、视频号发布侧 `channels-publish --execute` 与抖音/快手发布侧（`douyin-publish --execute`、`kuaishou-publish --execute`、`douyin-article --execute`）对 `high-risk` 命中在开浏览器之前硬拒（小红书预检仍可跑并给出 `copy_risk_high` 与警告，且会独立重扫每篇 `note.md` 与 `checks.json` 记录去重合并，旧包缺 `copy_risk` 段或打包后改过正文同样拦得住；视频号预检读 `compliance.json.copy_risk` 记录并重扫 `copy.txt`/`title.txt` 去重合并，写入 `plan.copy_risk_high`；抖音图文包与快手包同理读 `checks.json.copy_risk` 并重扫将被填进表单的标题/`caption.txt` 或 `description`，`douyin-article` 重扫标题/摘要/正文/话题），`notice` 只警告；先改文案再打包。
 - **日期/事实**：构建器不编造日期、地点、故事；遇日期只标 `dates_need_human_review`，人工核。
 
 ### 2.2 图片与媒体
@@ -99,25 +99,26 @@
 
 ### 3.4 抖音
 
-- **图文包**：`douyin-package <assets-dir> --out <dir> --title ... --caption-file ... --tags ... [--music 关键词]`。≤ 30 张、单张 ≤ 20MB；转 JPG 剥 EXIF/GPS；`publish_action: none`。
+- **图文包**：`douyin-package <assets-dir> --out <dir> --title ... --caption-file ... --tags ... [--music 关键词]`。≤ 30 张、单张 ≤ 20MB；转 JPG 剥 EXIF/GPS；`publish_action: none`。`checks.json` 另写非阻断 `copy_risk` 段（扫 `caption.txt`，打包端只提示不翻 `passed`）。
 - **标题**：≤ 20 字（平台编辑器提示；超限在打包阶段就拒）。
 - **话题**：正文里的 `#tag` 通过输入法逐个重打并由页面建议确认成真标签（本次 5 个全部成功）。
 - **音乐**：取 `MOONPUB_DOUYIN_MUSIC` 或包 `manifest.music`；搜不到时退到默认/热门列表第一首；都没有才留空。本次传 `--music 轻音乐`，选中「轻音乐」。
 - **热点**：不再写死搜索词；`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词，否则从标题/话题/正文派生最多 3 个候选词，优先匹配当前可见的平台热榜（话题 / ASCII 词 / 4 字以上公共子串），全不匹配时清空输入并收起，打印试过的候选。2026-12-16 真机热点库无匹配留空是旧记录；改为自动匹配后尚未真机复测。
 - **合集**：自动选单个；账号无合集保持默认。**声明**：`个人观点或见解` 已选。**封面**：保持默认首图（改封面页会卸载表单）。
-- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
+- **正式发布**：`douyin-publish <pkg> --execute --confirm-publish --article <md>`；`--probe` 只读诊断。登录 profile `~/.config/moonpub/douyin-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。`copy_risk` 的 `high-risk` 命中在开浏览器之前硬拒（预检读 `checks.json.copy_risk` 并重扫标题与 `caption.txt` 去重合并写入 `plan.copy_risk_high`，旧包无该段或打包后改写文案同样拦得住，`notice` 只警告）。
+- **文章直发**：`douyin-article <article.md> --execute [--confirm-publish]`；预演重扫标题/摘要/正文/话题，`copy_risk_high` 非空时 `--execute` 同样在开浏览器之前硬拒并给出警告。
 - **证据**：官方 C 端无发布 API；走网页创作中心自动化，账号风险自担。
 - **真发状态（2026-12-17 23:37）**：已提交，内容管理页可见「零基础真能学会编程吗」**审核中**（截图 `douyin-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
 
 ### 3.5 快手
 
-- **图文包**：`kuaishou-package <assets-dir> --out <dir> --title ... --caption-file ... --tags ...`；本仓上限 18 图（待核实；第三方有 9 张说法）；转 JPG 剥 EXIF/GPS；`publish_action: none`。
+- **图文包**：`kuaishou-package <assets-dir> --out <dir> --title ... --caption-file ... --tags ...`；本仓上限 18 图（待核实；第三方有 9 张说法）；转 JPG 剥 EXIF/GPS；`publish_action: none`。`checks.json` 另写非阻断 `copy_risk` 段（扫 `caption.txt`，打包端只提示不翻 `passed`）。
 - **描述上限**：**≤ 500 字符（含换行、标点、emoji、话题）**。2026-12-17 实测 526 字符点发布被弹「操作提示：描述超过字数限制」；删掉重复话题行后 488 字符提交成功。
   - **重要坑**：`kuaishou-package` 会把「标题行 + caption + `--tags` 追加话题」拼进 `caption.txt`。若 `--caption-file` 源文本自带 `#话题` 行，会和 `--tags` 重复追加导致超 500。**源 caption 不要自带话题行**。
   - 代码门禁已同步：`kuaishou-publish` 描述上限常量 1000 → 500，`kuaishou-package` 文案检查阈值 2000 → 500，帮助文案与单测一并更新（2026-12-17，2464 lib tests 全绿）。
 - **话题**：最多 4 个（本次 3 个）。**标题**：20 字（待核实；本次 10 字通过）。
 - **设置（实测 2026-12-17；2026-12-20 起不传时默认启用）**：音乐按 `auto` 处理（不传 `--music` 也会按内容取词），第 1 个词「AI编程」搜到并添加；热点按 `auto` 处理（不传 `--hotspot` 也会按内容最多试 3 个词并优先匹配当前热榜），搜「AI编程」命中「老铁最AI」关联；`none` / `off` 显式关闭对应设置；声明 `--declare "个人观点"` → 页面选中「个人观点，仅供参考」。
-- **正式发布**：`kuaishou-publish <pkg> --execute --confirm-publish --article <md>`；登录 profile `~/.config/moonpub/kuaishou-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。
+- **正式发布**：`kuaishou-publish <pkg> --execute --confirm-publish --article <md>`；登录 profile `~/.config/moonpub/kuaishou-chrome-profile`；浏览器默认无头运行，首次扫码或观察加 `--headed`，无头缺登录态会快速失败并提示加 `--headed`。`copy_risk` 的 `high-risk` 命中在开浏览器之前硬拒（预检读 `checks.json.copy_risk` 并重扫将要填进表单的 `description` 去重合并写入 `plan.copy_risk_high`，旧包无该段或打包后改写文案同样拦得住，`notice` 只警告）。
 - **真发状态（2026-12-17 23:45）**：作品管理共 1 个作品「零基础真能学会编程吗」**审核中**（截图 `kuaishou-package/publish-log/05_verify_content.png`）；台账 `package_ready`，待过审后复核再 `mark-published`。
 
 ### 3.6 B 站

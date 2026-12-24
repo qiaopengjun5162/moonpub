@@ -202,7 +202,10 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       不登录、不上传、不发布；图片转 jpg 并剥掉 EXIF/GPS，
                                       视频只复制并记 SHA-256、绝不转码。--ai 追加 AI 声明提醒。
                                       外链（含裸域名）/联系方式/坐标（含裸经纬度数值对）命中即检查不通过；
-                                      日期只标注需人工核实。
+                                      日期只标注需人工核实。checks.json 另写非阻断 `copy_risk` 段
+                                      （扫 caption.txt）；`kuaishou-publish --execute` 对 high-risk 命中在
+                                      开浏览器前拒绝（记录与重扫即将填入的 description 去重合并），
+                                      notice 级只警告。
 ```
 
 ### 抖音合规包（离线）
@@ -218,6 +221,9 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
                                      manifest.music（缺省时发布侧从默认/热门列表选第一首）；
                                      正文/话题数仍取第三方口径交集并标注来源。
                                      外链（含裸域名）/联系方式命中即检查不通过；日期只标注需人工核实。
+                                     checks.json 另写非阻断 `copy_risk` 段（扫 caption.txt）；
+                                     `douyin-publish --execute` 对 high-risk 命中在开浏览器前拒绝
+                                     （记录与重扫标题/caption.txt 去重合并），notice 级只警告。
 ```
 
 ### 抖音浏览器填表（停在发布前）
@@ -225,6 +231,9 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
 ```
 moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
+                                     --execute 遇到 `checks.json.copy_risk` 记录或重扫标题/caption.txt 发现的
+                                     high-risk 广告法命中，在开浏览器之前直接拒绝（记录与重扫去重合并）；
+                                     notice 级只警告。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile 打开
                                      creator.douyin.com，切图文 tab、上传图片（页面内失败重试）、
@@ -248,6 +257,9 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
 moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <关键词|auto|none>] [--hotspot <关键词|auto|none>] [--declare <声明>]
                                      只接受 checks 通过的 kuaishou-package/v1 包
                                      （publish_action=none、passed=true、forbidden_is_hard_gate）。
+                                     --execute 遇到 `checks.json.copy_risk` 记录或重扫即将填入的
+                                     description 发现的 high-risk 广告法命中，在开浏览器之前直接拒绝
+                                     （记录与重扫去重合并）；notice 级只警告。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile
                                      （kuaishou-chrome-profile）打开 cp.kuaishou.com，切图文 tab
@@ -348,7 +360,9 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `rejected` 都只是页面现场观察。截图与状态文件落
   `<文章目录>/publish-log/douyin-article/`。打开浏览器之前的失败归本地构建失败
   （退出码 65，`--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。
-  `--json` 返回 `douyin-article/v1` 报告。RISK：抖音平台规则不鼓励用自动化脚本
+  `--json` 返回 `douyin-article/v1` 报告。每次预演都重扫标题 / 摘要 / 正文 / 话题里的
+  广告法词，把 high-risk 命中写进 `copy_risk_high` 并给出警告；`--execute` 在仍有
+  high-risk 命中时会在开浏览器之前硬拒，notice 级只警告。RISK：抖音平台规则不鼓励用自动化脚本
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了

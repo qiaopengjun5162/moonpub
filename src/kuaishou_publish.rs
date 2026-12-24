@@ -144,6 +144,17 @@ pub struct KuaishouPlan {
     pub media_mode: String,
     /// 填表末尾的可选设置项；归一化后默认打开音乐与关联热点（都按内容自动匹配）。
     pub settings: KuaishouSettings,
+    /// 打包记录与发布前重扫（`description`）合并后的 `high-risk` 命中；
+    /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
+    pub copy_risk_high: Vec<KuaishouCopyRiskFinding>,
+}
+
+/// 广告法高危词命中（`high-risk` 级别）：打包记录与发布前重扫合并、
+/// 按 `word@origin` 去重后的结果。`notice` 级不进这里（只警告不拒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KuaishouCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
 }
 
 /// 填表末尾的可选设置项：音乐、关联热点、作者声明。
@@ -485,10 +496,72 @@ impl KuaishouReport {
     }
 }
 
+/// 收 `checks.json.copy_risk.hits` 的 `high-risk` 记录（旧包可能没有这一段），
+/// 再独立重扫真正要填的 `description`（标题 + 正文 + 话题），按 `word@origin`
+/// 去重合并。旧记录在重新打包前保守保留：改干净正文但没重打包时仍拦，重新打包才放行。
+fn collect_copy_risk_high(checks: &Value, description: &str) -> Vec<KuaishouCopyRiskFinding> {
+    let high = crate::copy_risk::Level::High.label();
+    let mut findings: Vec<KuaishouCopyRiskFinding> = Vec::new();
+    let recorded = checks["copy_risk"]["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["level"].as_str() == Some(high))
+        .filter_map(|h| {
+            Some((
+                h["word"].as_str()?.to_owned(),
+                h["origin"].as_str().unwrap_or("?").to_owned(),
+            ))
+        });
+    for (word, origin) in recorded {
+        push_copy_risk_finding(&mut findings, word, origin);
+    }
+    for hit in crate::copy_risk::scan_markdown(description).hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_copy_risk_finding(&mut findings, hit.word, hit.origin);
+        }
+    }
+    findings
+}
+
+fn push_copy_risk_finding(
+    findings: &mut Vec<KuaishouCopyRiskFinding>,
+    word: String,
+    origin: String,
+) {
+    let finding = KuaishouCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn list_copy_risk_findings(findings: &[KuaishouCopyRiskFinding]) -> String {
+    findings
+        .iter()
+        .take(5)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
+fn execute_copy_risk_gate(plan: &KuaishouPlan) -> Result<(), String> {
+    if plan.copy_risk_high.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "合规包命中 {} 处广告法高危词（{}）：`kuaishou-publish --execute` 在开浏览器之前拒，\
+         请先改文案再重新打包（`kuaishou-package`），或人工在快手创作者后台手动发表。",
+        plan.copy_risk_high.len(),
+        list_copy_risk_findings(&plan.copy_risk_high)
+    ))
+}
+
 /// 只从 `kuaishou-package` 的产物派生填表计划；读文件、做硬门禁，不联网、不登录。
 pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
-    let manifest = validate_package(package)?;
+    let (manifest, checks) = validate_package(package)?;
     let (title, description, tags, tags_skipped) = copy_from_package(package, &manifest)?;
+    let copy_risk_high = collect_copy_risk_high(&checks, &description);
     let (images, videos) = collect_media(package, &manifest)?;
     let media_mode = if images.is_empty() {
         "video"
@@ -506,11 +579,12 @@ pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
         videos,
         media_mode,
         settings: KuaishouSettings::default(),
+        copy_risk_high,
     })
 }
 
 /// 读 manifest/checks 并做硬门禁：只接受本工具产出的、通过检查的 `kuaishou-package/v1`。
-fn validate_package(package: &Path) -> Result<Value, String> {
+fn validate_package(package: &Path) -> Result<(Value, Value), String> {
     let manifest_path = package.join("manifest.json");
     let manifest_raw = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("找不到合规包 {}：{e}", manifest_path.display()))?;
@@ -533,7 +607,7 @@ fn validate_package(package: &Path) -> Result<Value, String> {
     if checks["forbidden_is_hard_gate"].as_bool() != Some(true) {
         return Err("checks.json 缺少 forbidden_is_hard_gate=true，拒绝填表".to_owned());
     }
-    Ok(manifest)
+    Ok((manifest, checks))
 }
 
 /// 从 manifest + caption 派生标题、描述与话题（话题超出前 3 个只记录不填）。
@@ -719,6 +793,9 @@ pub fn run_kuaishou_publish(
             logged_in: false,
             verified_state: None,
         });
+    }
+    if execute {
+        execute_copy_risk_gate(&plan)?;
     }
 
     // 截图存证目录：跟合规包同级的 publish-log/，与抖音/小红书证据链同纪律。
@@ -2242,7 +2319,95 @@ mod tests {
             videos: vec![],
             media_mode: "image-text".to_owned(),
             settings: KuaishouSettings::default(),
+            copy_risk_high: vec![],
         }
+    }
+
+    #[test]
+    fn plan_rescans_description_and_dedupes_recorded_copy_risk() {
+        let root = temp_dir("risk");
+        // 旧包：checks.json 没有 copy_risk 段，只能靠发布前重扫 description。
+        let pkg = root.join("old");
+        write_package(
+            &pkg,
+            "最佳方案",
+            "行业第一的推荐",
+            &[],
+            &[("01.jpg", "image")],
+        );
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high,
+            vec![
+                KuaishouCopyRiskFinding {
+                    word: "最佳".to_owned(),
+                    origin: "body:L1".to_owned(),
+                },
+                KuaishouCopyRiskFinding {
+                    word: "第一".to_owned(),
+                    origin: "body:L3".to_owned(),
+                },
+            ],
+            "缺 copy_risk 段的旧包也要从 description 扫出来"
+        );
+        let err = execute_copy_risk_gate(&plan).unwrap_err();
+        assert!(
+            err.contains("最佳@body:L1") && err.contains("第一@body:L3"),
+            "拒绝信息要列出命中：{err}"
+        );
+
+        // 打包记录与重扫同一条去重，notice 级不进硬拒名单。
+        let checks_path = pkg.join("checks.json");
+        let mut checks = read_json(&checks_path);
+        checks["copy_risk"] = serde_json::json!({
+            "blocking": false,
+            "hits": [
+                {"rule_id": "absolute", "level": "high-risk", "word": "最佳", "origin": "body:L1"},
+                {"rule_id": "absolute-soft", "level": "notice", "word": "最好", "origin": "body:L1"},
+            ],
+        });
+        write_json(&checks_path, &checks);
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high
+                .iter()
+                .filter(|f| f.word == "最佳")
+                .count(),
+            1,
+            "打包记录与重扫同一条只算 1 处：{:?}",
+            plan.copy_risk_high
+        );
+        assert!(
+            plan.copy_risk_high.iter().all(|f| f.word != "最好"),
+            "notice 级只警告不拒：{:?}",
+            plan.copy_risk_high
+        );
+
+        // 改干净正文但没重新打包：旧记录保守保留，仍拒；清掉旧记录后放行。
+        fs::write(pkg.join("caption.txt"), "干净标题\n\n干净正文\n").unwrap();
+        let manifest_path = pkg.join("manifest.json");
+        let mut manifest = read_json(&manifest_path);
+        manifest["title"] = serde_json::json!("干净标题");
+        write_json(&manifest_path, &manifest);
+        let plan = plan_from_package(&pkg).unwrap();
+        assert_eq!(
+            plan.copy_risk_high,
+            vec![KuaishouCopyRiskFinding {
+                word: "最佳".to_owned(),
+                origin: "body:L1".to_owned(),
+            }],
+            "旧记录在重新打包前保守保留"
+        );
+        checks["copy_risk"] = serde_json::json!({"blocking": false, "hits": []});
+        write_json(&checks_path, &checks);
+        let plan = plan_from_package(&pkg).unwrap();
+        assert!(
+            plan.copy_risk_high.is_empty() && execute_copy_risk_gate(&plan).is_ok(),
+            "清掉旧记录且正文干净后放行：{:?}",
+            plan.copy_risk_high
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

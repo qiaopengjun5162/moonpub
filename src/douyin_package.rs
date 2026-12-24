@@ -260,6 +260,12 @@ fn build_caption(title: &str, body: &str, tags: &[String]) -> String {
     lines.join("\n")
 }
 
+/// 广告法极限词段落：扫 `caption.txt` 整段文案（标题 + 正文 + 话题），只提示不翻 `passed`。
+/// 发布侧 `douyin-publish --execute` 对 `high-risk` 命中硬拒（见 `src/douyin_publish.rs`）。
+fn copy_risk_block(copy: &str) -> Value {
+    crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
+}
+
 fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     let mut out = String::from(
         "## 人工终审清单（发布前逐项打勾）\n\n\
@@ -340,6 +346,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
     let passed = hits.is_empty() && title_chars <= TITLE_PLATFORM_LIMIT;
+    let copy_risk = copy_risk_block(&copy);
 
     let out = &opts.out;
     let assets = out.join("assets");
@@ -388,6 +395,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "passed": passed,
         "forbidden_hits": hits,
         "forbidden_is_hard_gate": true,
+        "copy_risk": copy_risk.clone(),
         "title_chars": title_chars,
         "title_within_local_limit": title_chars <= TITLE_PLATFORM_LIMIT,
         "title_limit": TITLE_PLATFORM_LIMIT,
@@ -453,6 +461,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "oversized_images": oversized_images,
         "ai_declaration_required": opts.ai_generated,
+        "copy_risk": copy_risk,
         "overall_passed": passed,
         "publish_action": "none",
     }))
@@ -591,6 +600,48 @@ mod tests {
         assert_eq!(checks["passed"], false);
         assert_eq!(checks["title_within_local_limit"], false);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_risk_warns_without_blocking_the_package() {
+        let root = std::env::temp_dir().join(format!("douyin-pkg-risk-{}", std::process::id()));
+        let src = root.join("src");
+        let out = root.join("out");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src).unwrap();
+        write_tiny_png(&src.join("01.png"));
+        let copy = root.join("copy.txt");
+        fs::write(&copy, "行业第一的方案，最佳推荐").unwrap();
+
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(copy.to_string_lossy().into_owned());
+        let report = build_package(&o).unwrap();
+        assert_eq!(report["overall_passed"], true, "copy_risk 命中不能让包变红");
+        assert_eq!(report["copy_risk"]["blocking"], false);
+        let checks: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("checks.json")).unwrap()).unwrap();
+        assert_eq!(checks["passed"], true, "checks.passed 不因 copy_risk 翻转");
+        let risk = &checks["copy_risk"];
+        assert_eq!(risk["blocking"], false, "{risk}");
+        let words: Vec<&str> = risk["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["word"].as_str())
+            .collect();
+        assert!(
+            words.contains(&"第一") && words.contains(&"最佳"),
+            "{words:?}"
+        );
+        assert!(
+            risk["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|h| h["level"] == "high-risk"),
+            "{risk}"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
