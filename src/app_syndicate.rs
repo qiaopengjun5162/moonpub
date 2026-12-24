@@ -12,7 +12,7 @@
 //! 已发布拦截的唯一判据是统一台账里的 `Execution::Published`；`PackageReady`
 //! 不算已发布，但批量重跑会跳过它以避免重复副作用（草稿推两遍、表单填两遍）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::app_publish_commands::{
     load_publish_ledger, package_article_slug, publish_ledger_gate, record_publish_execution,
@@ -36,6 +36,22 @@ use crate::youtube::{YoutubeCommand, parse_youtube_command, run_youtube_capture}
 
 fn platform_automation_failed(message: String) -> AppError {
     AppError::PlatformAutomationFailed { message }
+}
+
+/// 独立 `twitter-publish` 与 `publish-all` 的 X 车道共用：`--execute` 前重扫将要发出的文字，
+/// `high-risk` 命中归本地构建失败（未开浏览器），与其它平台同一口径。
+fn twitter_copy_risk_gate(
+    text: &Option<String>,
+    text_file: &Option<PathBuf>,
+) -> Result<(), AppError> {
+    let Ok(resolved) = crate::twitter_publish::resolve_text(text, text_file) else {
+        return Ok(());
+    };
+    let findings = crate::twitter_publish::scan_tweet_copy_risk(&resolved);
+    match crate::twitter_publish::tweet_copy_risk_refusal(&findings) {
+        Some(reason) => Err(crate::app::build_failed("twitter-publish", reason)),
+        None => Ok(()),
+    }
 }
 
 fn push_failed(message: String) -> AppError {
@@ -151,6 +167,9 @@ pub(crate) fn run_twitter_publish_command(
         return Err(AppError::UnknownCommand("twitter-publish".to_owned()));
     };
     let slug = article.as_deref().map(article_slug).transpose()?;
+    if *execute {
+        twitter_copy_risk_gate(text, text_file)?;
+    }
     if *execute && let Some(slug) = &slug {
         publish_ledger_gate(articles_dir, slug, Platform::Twitter)?;
     }
@@ -859,6 +878,7 @@ fn execute_twitter(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError>
             "--twitter-text / --twitter-text-file",
         ));
     }
+    twitter_copy_risk_gate(&ctx.args.twitter_text, &ctx.args.twitter_text_file)?;
     let opts = crate::twitter_publish::TwitterPublishOptions {
         media: ctx.args.twitter_media.clone(),
         text: ctx.args.twitter_text.clone(),
@@ -1612,11 +1632,11 @@ mod tests {
     use super::{
         PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
         publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
-        run_publish_all, run_publish_status, run_youtube_command, ship_wechat_article,
-        ship_wechat_article_ai,
+        run_publish_all, run_publish_status, run_twitter_publish_command, run_youtube_command,
+        ship_wechat_article, ship_wechat_article_ai,
     };
     use crate::app_publish_commands::record_publish_execution;
-    use crate::cli::PublishAllArgs;
+    use crate::cli::{Command, PublishAllArgs};
     use crate::error::AppError;
     use crate::publish_ledger::{Ledger, Platform, ledger_path};
     use crate::receipt::Execution;
@@ -2540,6 +2560,44 @@ mod tests {
         let err = execute_platform(&ctx, Platform::Twitter).unwrap_err();
         assert!(
             matches!(&err, AppError::PlatformAutomationFailed { message } if message.contains("媒体文件不存在")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn execute_twitter_refuses_high_risk_copy_as_build_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = publish_args("demo.md");
+        args.execute = true;
+        args.twitter_text = Some("行业第一的选择".to_owned());
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Twitter).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "twitter-publish", message } if message.contains("广告法高危词")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn twitter_publish_command_refuses_high_risk_copy_before_ledger_or_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = Command::TwitterPublish {
+            media: Vec::new(),
+            text: Some("国家级的选择".to_owned()),
+            text_file: None,
+            execute: true,
+            probe: false,
+            headed: false,
+            article: None,
+        };
+        let err = run_twitter_publish_command(dir.path(), &command, false).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "twitter-publish", message } if message.contains("国家级@text")),
             "{err:?}"
         );
     }

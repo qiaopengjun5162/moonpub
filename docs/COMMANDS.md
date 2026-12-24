@@ -922,7 +922,9 @@ Behavior notes:
   in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
   given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`
   plus `--twitter-text <text>` or `--twitter-text-file <file>` (both text flags together are
-  rejected; one is required for twitter to be scheduled) runs the twitter-publish lane;
+  rejected; one is required for twitter to be scheduled) runs the twitter-publish lane
+  (shares its copy-risk gate: `--execute` refuses `high-risk` wording in the resolved text as
+  `BuildFailed` before the browser opens);
   `xhs-longform`, `douyin-article` and `twitter-publish` also work as standalone commands.
 - `package-all <article.md> --out <dir>` builds the five offline packages (`xhs`, `douyin`,
   `kuaishou`, `channels-image-post`, `bili`) under `<dir>` from one article's `<slug>.cards`
@@ -1073,6 +1075,12 @@ twitter-publish behavior notes:
   (mp4/mov/m4v/webm); mixing images and a video, more than 4 media, or an unknown
   extension is rejected up front. A `--text` / `--text-file` pair that names both
   sources is rejected rather than silently picking one.
+- **Ad-law copy-risk gate.** The resolved text (`--text` or `--text-file`) is
+  rescanned with the same `copy_risk` scanner as `xhs-publish`. `high-risk`
+  hits are listed in the report as `copy_risk_high[]` and printed as a warning
+  on the dry-run; `--execute` refuses with a local build failure (`build_failed`,
+  step `twitter-publish`) before the ledger check or the browser opens, while
+  `notice`-level hits only warn.
 - **`--probe` is read-only.** It dumps `probe.png`, `candidates.json`,
   `dom.json`, `body.txt` and `summary.txt` under `MOONPUB_TWITTER_PROBE_DIR`
   (default `/tmp/moonpub-twitter-probe`), fills nothing, injects nothing and
