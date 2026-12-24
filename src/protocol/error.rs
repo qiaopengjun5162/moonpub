@@ -1024,6 +1024,8 @@ fn build_failed_next_step(step: &str) -> &'static str {
         // 不带 --execute 的 xhs-publish 是纯本地预检，重跑它零副作用，
         // 能把「合规门禁 / 台账」两条拒绝理由再打印一遍。
         "xhs-publish" => "moonpub xhs-publish <package> --all",
+        // 不带 --execute 的 xhs-longform 同样是纯本地预演，重跑零副作用。
+        "xhs-longform" => "moonpub xhs-longform <article.md>",
         // 不带 --execute 的 xhs-skill-upload 同样是纯本地预演，重跑零副作用。
         "xhs-skill-upload" => "moonpub xhs-skill-upload <skill-dir>",
         "douyin-package" => "moonpub help douyin-package",
@@ -1539,6 +1541,7 @@ mod tests {
             next_of("xhs-publish"),
             "moonpub xhs-publish <package> --all"
         );
+        assert_eq!(next_of("xhs-longform"), "moonpub xhs-longform <article.md>");
         assert_eq!(
             next_of("xhs-skill-upload"),
             "moonpub xhs-skill-upload <skill-dir>"

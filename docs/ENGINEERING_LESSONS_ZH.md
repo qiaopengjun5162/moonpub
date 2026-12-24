@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 小红书长文发布侧不读 copy_risk：`xhs-longform --execute` 对极限词照发
+
+**现象：** 小红书图文包发布侧（#629 / #631）、视频号（#632）、抖音/快手（#633）、B 站（#634）与公众号（#636）都补齐发布侧 `copy_risk` 硬拒后，小红书「写长文」链路仍是空白：`xhs-longform <article.md> --execute` 与 `publish-all --xhs-longform --execute` 共用 `run_xhs_longform`，在过台账、打开浏览器导入 `.md` 并点发布之前不检查文案，标题 / 描述 / 话题 / 清洗后正文带「行业第一」「最佳」照样发出去；同一篇长文是用户被处罚平台上的另一条独立发布车道。
+
+**根因：** `src/xhs_longform.rs` 从未引用 `copy_risk`；`build_plan` 只校验标题计长、描述+话题 ≤ 1000 字符、清洗后正文不残留 `:::`；`run_xhs_longform` 在预演早退后就检查台账并启动 CDP，与文案合规无关。`xhs-publish` 的门禁只挂在图文包 `note.md` 上，长文直发根本不经过 `xhs-package`。
+
+**修复：** ① `src/xhs_longform.rs` 新增 `XhsLongformCopyRiskFinding{word,origin}`、`XhsLongformReport.copy_risk_high`（`#[serde(default)]`）、`PreparedPlan.copy_risk_high`，以及 `push_longform_copy_risk_finding` / `collect_longform_high_risk` / `scan_longform_copy_risk`（标题、非空描述、每个话题走 `scan_plain`，origin 分别为 `title` / `desc` / `tags`；清洗后正文——也就是要导入编辑器的同一份 Markdown——走 `scan_markdown`；只收 `Level::High`，同 `word@origin` 只记一次）、`list_longform_copy_risk_findings`（最多 5 条 `word@origin`）、`longform_copy_risk_warning` / `longform_copy_risk_refusal`；② `build_plan` 构造 plan 前计算命中，`report_from` 改收 `&PreparedPlan`；③ `run_xhs_longform` 预演仍返回 `passed=true` 但多一条警告并在 JSON `copy_risk_high[]` 列出；`--execute` 在 `!opts.execute` 早退之后、`check_longform_ledger` 与 `cdp::run` 之前遇非空命中即返回 `XhsLongformError::Preflight`（`map_xhs_longform_error` 映射为 `build_failed`，step `xhs-longform`），`notice` 级只警告；`publish-all --xhs-longform` 走同一入口自动继承；④ `src/protocol/error.rs::build_failed_next_step` 增 `xhs-longform` → `moonpub xhs-longform <article.md>` 并在 `a_local_build_failure_never_borrows_the_browser_playbook` 补断言；⑤ 同步 `help.rs` / `COMMANDS*.md` / `PLATFORM_RULES_ZH.md` / README。
+
+**防复发：** ① 同一平台可能有多条互不经过的发布车道（图文包 vs 解长文导入），门禁要挂在“真正把文字送出去的入口”上，而不是只挂在打包器或图文包发布器上；② 直发链没有 `checks.json` 可抄，必须在 `build_plan` 当场重扫将发出的每个字段，且正文要扫清洗后的同一份文本（与 `xhs-publish` 共用 `copy_risk::Level::High` 与 `scan_plain` / `scan_markdown`），词表和阈值改一处不漂；③ 预演必须能看到命中（警告 + `copy_risk_high[]`），硬拒只发生在 `--execute` 且台账 / 浏览器之前，`notice` 级永不拦。
+
+**证据：** 新增 4 条测试：`xhs_longform::tests::scan_longform_copy_risk_covers_title_desc_tags_and_cleaned_body_only_high_levels`（断言恰好 3 条：`第一@title`、`最佳@tags`、`最佳@body:L3`；desc 的「最好」与围栏内「行业第一」不入名单）、`xhs_longform::tests::build_plan_collects_high_risk_and_preview_warns_without_refusing`、`xhs_longform::tests::execute_refuses_high_risk_before_ledger_or_browser`、`xhs_longform::tests::notice_level_words_do_not_enter_longform_copy_risk`；全量 `cargo nextest run --all-features` 见 `evidence.json`。**边界：** 只扫文字（标题 / 描述 / 话题 / 清洗后正文），正文里被移除的图片内文字、封面与导入后渲染的文字仍靠人工；`notice` 级不拦；未真机复测 `--execute` 拒绝路径（拒绝发生在过台账与开浏览器之前，单测覆盖到 `Preflight` 错误为止）；不改 `src/copy_risk.rs`，词表与扫描规则不变。
+
 ### 2026-12-24 公众号发布侧不读 copy_risk：自动群发、贴图 --publish 与 publish-tupian 对极限词照发
 
 **现象：** 小红书（#629 / #631）、视频号（#632）、抖音/快手（#633）、B 站（#634）都补齐发布侧 `copy_risk` 硬拒后，公众号链路仍是空白：`push` / `ship` 只在 `preflight` 里看过 `copy_risk`（且只警告）；`wechat_auto_publish` + verified/service 账号建完草稿就自动 `free_publish`；`wechat-image --publish` 直接群发贴图；`publish-tupian` 只核验预览回执，标题带「全网第一」「最佳」也能走上后台点发表。

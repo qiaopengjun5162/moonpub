@@ -761,7 +761,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 | `moonpub xhs-skill-upload` | 把本地 Agent Skill（含 `SKILL.md` 的目录或 `.zip`）上传到小红书 RedSkill；默认预演（只做本地校验与确定性打包，不开浏览器），`--execute` 驱动真实两步上传页并点发布；成功只认页面 toast，不声称审核通过 |
 | `moonpub douyin-article` | 把一篇 Markdown 文章填进抖音创作中心「文章」（长图文）编辑器：默认预演（只离线把 Markdown 渲染成 tiptap 子集 HTML，校验标题 30 / 摘要 30 / 正文 20000 字符 / 最多 5 个话题与本地图片、封面文件）；`--execute` 打开文章页填标题/摘要/正文、经工具栏图片选择器逐张插入正文卡片图、上传封面与可选头图、逐个确认精确匹配的平台真实 `#话题`、默认按阅读友好热门挑配乐（`--music auto`：按文章主题搜索候选，排除动感/卡点/DJ 等高节奏曲风，按安静/钢琴曲/纯音乐等关键词 + 抖音使用人数 + 1–3 分钟时长打分；`--music <关键词>` 自定义搜索词，`--music none` 跳过；配乐步骤失败会直接报错，不会静默无音乐），回读表单后**停在发布前**；`--confirm-publish`（必须同时给 `--execute`）才点真正的发布按钮并到内容管理页做现场判定；回执永不宣称 Published（统一台账最高只记 PackageReady，请本人核对后用 `mark-published` 落账）；抖音 profile 默认 `~/.config/moonpub/douyin-chrome-profile`（第二个抖音号用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录，支持 `~/` 前缀）；每次预演都重扫标题/摘要/正文/话题的广告法词并把 `high-risk` 命中写入 `copy_risk_high` 与警告，`--execute` 对残留 `high-risk` 命中在开浏览器前拒绝（`notice` 只警告） |
-| `moonpub xhs-longform` | 把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文笔记；默认预演（清洗 Markdown、校验标题/描述限制），`--execute` 过小红书发布台账、导入清洗后的 `.md` 并点发布；成功只认页面正向证据，统一台账保留此前的小红书链接、把长文链接写进 detail |
+| `moonpub xhs-longform` | 把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文笔记；默认预演（清洗 Markdown、校验标题/描述限制、广告法高危词只警告并写入 `copy_risk_high`），`--execute` 在过台账与开浏览器之前对高危词硬拒、过小红书发布台账、导入清洗后的 `.md` 并点发布；成功只认页面正向证据，统一台账保留此前的小红书链接、把长文链接写进 detail |
 | `moonpub twitter-publish` | 在独立 Chrome profile 里通过 x.com/compose/post 发文字 + 最多 4 张图或 1 个视频：默认预演，`--probe` 只读 DOM 快照，`--execute` 真发；浏览器默认无头运行，加 `--headed` 才显示窗口便于首次登录、观察或人工核对；文字上限 280 加权字符（中文按 2、链接按 23），图片与视频不能混放；只有 `CreateTweet` 响应带回推文 id 且回读一致才记 Published。传 `--article` 可过统一发布台账闸门并入账 |
 
 ### 发布与平台后台

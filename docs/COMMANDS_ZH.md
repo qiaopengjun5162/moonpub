@@ -324,7 +324,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   描述/话题，全程不碰平台。标题取 `--title` > frontmatter `title` > 文件名（与
   `xhs-publish` 同一套计长规则，上限 20 单位）；描述取 `--desc` > frontmatter
   `digest`；话题取 `--tags`（`,` / `，` / `;` / `；` / 空白分隔，去 `#`）>
-  frontmatter `tags`；描述 + 话题合计不超过 1000 字符且至少一项非空。
+  frontmatter `tags`；描述 + 话题合计不超过 1000 字符且至少一项非空。预演同时用
+  与 `xhs-publish` 相同的 `copy_risk` 扫描器重扫标题 / 非空描述 / 每个话题 /
+  清洗后正文，只收 `high-risk` 命中：命中的预演照常返回 `passed=true`，多输出一条
+  警告并把列表写进 `xhs-longform/v1` 报告的 `copy_risk_high[]`；`--execute` 在过
+  台账与打开浏览器之前硬拒（本地构建失败，`build_failed`），`notice` 级只警告。
   `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
   2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
   「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的
@@ -721,7 +725,8 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--xhs-longform` / `--douyin-article` 车道永远优先，清单 `inputs.slug` 与当前文章不一致时
   在任何副作用前以 `BuildFailed`（step `package-all`）报错；它只读清单并检查目录，
   `--explain` 仍然是零副作用。`--xhs-longform` 直接从小红书「写长文」导入文章正文
-  （只有浏览器确认已发布才记 `Published`）；`--douyin-article` 直接把文章填进抖音「文章」
+  （共用 `xhs-longform` 同一条文案高危词门禁：预演警告并在 `copy_risk_high[]`
+  列出，`--execute` 在台账与浏览器之前拒，只有浏览器确认已发布才记 `Published`）；`--douyin-article` 直接把文章填进抖音「文章」
   编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
   `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`

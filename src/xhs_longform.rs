@@ -123,6 +123,13 @@ impl XhsLongformReceipt {
     }
 }
 
+/// 广告法 `high-risk` 命中（与 `xhs-publish` 共用 `src/copy_risk.rs`），同 `word@origin` 只记一次。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct XhsLongformCopyRiskFinding {
+    pub word: String,
+    pub origin: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct XhsLongformReport {
     pub schema_version: &'static str,
@@ -132,6 +139,10 @@ pub struct XhsLongformReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<XhsLongformReceipt>,
     pub warnings: Vec<String>,
+    /// 标题 / 描述 / 话题 / 清洗后正文里的 `high-risk` 命中；预演照常返回并警告，
+    /// 非空时 `--execute` 在过台账与打开浏览器之前硬拒。
+    #[serde(default)]
+    pub copy_risk_high: Vec<XhsLongformCopyRiskFinding>,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -416,6 +427,87 @@ fn resolve_title(
 struct PreparedPlan {
     plan: XhsLongformPlan,
     cleaned: String,
+    copy_risk_high: Vec<XhsLongformCopyRiskFinding>,
+}
+
+/// 同一处 `word@origin` 只记一次；标题 / 描述与正文各自扫描，origin 已能区分。
+fn push_longform_copy_risk_finding(
+    findings: &mut Vec<XhsLongformCopyRiskFinding>,
+    word: String,
+    origin: String,
+) {
+    let finding = XhsLongformCopyRiskFinding { word, origin };
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn collect_longform_high_risk(
+    findings: &mut Vec<XhsLongformCopyRiskFinding>,
+    report: crate::copy_risk::CopyRiskReport,
+) {
+    for hit in report.hits {
+        if hit.level == crate::copy_risk::Level::High {
+            push_longform_copy_risk_finding(findings, hit.word, hit.origin);
+        }
+    }
+}
+
+/// 重扫真正要发出去的文字：标题 / 非空描述 / 每个话题走 `scan_plain`，清洗后的正文
+/// （也就是导入编辑器的同一份 Markdown）走 `scan_markdown`；只收 `Level::High`。
+fn scan_longform_copy_risk(
+    title: &str,
+    desc: &str,
+    tags: &[String],
+    cleaned: &str,
+) -> Vec<XhsLongformCopyRiskFinding> {
+    let mut findings = Vec::new();
+    collect_longform_high_risk(&mut findings, crate::copy_risk::scan_plain(title, "title"));
+    if !desc.is_empty() {
+        collect_longform_high_risk(&mut findings, crate::copy_risk::scan_plain(desc, "desc"));
+    }
+    for tag in tags {
+        collect_longform_high_risk(&mut findings, crate::copy_risk::scan_plain(tag, "tags"));
+    }
+    collect_longform_high_risk(&mut findings, crate::copy_risk::scan_markdown(cleaned));
+    findings
+}
+
+/// 最多列 5 条 `word@origin`，超出只报总数。
+fn list_longform_copy_risk_findings(findings: &[XhsLongformCopyRiskFinding]) -> String {
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("{}@{}", f.word, f.origin))
+        .collect();
+    if findings.len() > MAX_LISTED {
+        format!("{} 等 {} 处", listed.join("、"), findings.len())
+    } else {
+        listed.join("、")
+    }
+}
+
+/// 预演警告：不翻 `passed`（预演是改文案前的唯一参照），但 `--execute` 会凭它硬拒。
+fn longform_copy_risk_warning(findings: &[XhsLongformCopyRiskFinding]) -> String {
+    format!(
+        "文章命中广告法高危词（high-risk）{} 处：{}；`--execute` 会拒绝，请改文案后重试",
+        findings.len(),
+        list_longform_copy_risk_findings(findings)
+    )
+}
+
+/// `--execute` 前的硬拒理由；干净返回 `None`。在过台账与碰浏览器之前判。
+fn longform_copy_risk_refusal(findings: &[XhsLongformCopyRiskFinding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "文章命中广告法高危词（high-risk）{} 处：{}；小红书对绝对化用语、承诺效果类文案有处罚先例，\
+         拒绝 --execute；请改标题 / 描述 / 话题 / 正文后重试，或人工确认后在小红书 App 内发布",
+        findings.len(),
+        list_longform_copy_risk_findings(findings)
+    ))
 }
 
 fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformError> {
@@ -465,6 +557,7 @@ fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformErro
             "清洗后正文仍残留 ::: 指令行，拒绝导入".to_owned(),
         ));
     }
+    let copy_risk_high = scan_longform_copy_risk(&title, &desc, &tags, &cleaned);
     let stem = sanitize_import_stem(&title);
     let plan = XhsLongformPlan {
         article: opts.article.display().to_string(),
@@ -479,7 +572,11 @@ fn build_plan(opts: &XhsLongformOptions) -> Result<PreparedPlan, XhsLongformErro
         cleaned_chars: cleaned.chars().count(),
         removed_images,
     };
-    Ok(PreparedPlan { plan, cleaned })
+    Ok(PreparedPlan {
+        plan,
+        cleaned,
+        copy_risk_high,
+    })
 }
 
 // ── 小红书发布台账（同标题+正文指纹去重 + 滚动 24h 配额） ─────────────────────
@@ -543,7 +640,7 @@ fn record_longform_ledger(
 
 fn report_from(
     opts: &XhsLongformOptions,
-    plan: &XhsLongformPlan,
+    prepared: &PreparedPlan,
     receipt: Option<XhsLongformReceipt>,
     warnings: Vec<String>,
     passed: bool,
@@ -551,9 +648,10 @@ fn report_from(
     XhsLongformReport {
         schema_version: SCHEMA_VERSION,
         mode: if opts.execute { "execute" } else { "plan" },
-        plan: plan.clone(),
+        plan: prepared.plan.clone(),
         receipt,
         warnings,
+        copy_risk_high: prepared.copy_risk_high.clone(),
         risk_notice: xhs::RISK_NOTICE.to_owned(),
         passed,
     }
@@ -622,18 +720,24 @@ pub(crate) fn report_text(report: &XhsLongformReport) -> String {
     out.trim_end().to_owned()
 }
 
-/// 入口：预演只做本地校验与清洗；`--execute` 才过台账、打开浏览器导入并发布。
+/// 入口：预演只做本地校验与清洗；`--execute` 先过广告法高危词闸与台账，再打开浏览器导入并发布。
 pub fn run_xhs_longform(opts: &XhsLongformOptions) -> Result<XhsLongformReport, XhsLongformError> {
     let prepared = build_plan(opts)?;
     let mut warnings = Vec::new();
     if prepared.plan.removed_images > 0 {
         warnings.push(format!(
-            "正文里的 {} 张图片没有导入：本命令只导入清洗后的 Markdown 文本，请到编辑器里手动补图",
+            "正文里的 {} 张图片没有导入：本命令只导入清洗后的 Markdown 文本，请 到编辑器里手动补图",
             prepared.plan.removed_images
         ));
     }
+    if !prepared.copy_risk_high.is_empty() {
+        warnings.push(longform_copy_risk_warning(&prepared.copy_risk_high));
+    }
     if !opts.execute {
-        return Ok(report_from(opts, &prepared.plan, None, warnings, true));
+        return Ok(report_from(opts, &prepared, None, warnings, true));
+    }
+    if let Some(reason) = longform_copy_risk_refusal(&prepared.copy_risk_high) {
+        return Err(XhsLongformError::Preflight(reason));
     }
     let fingerprint = check_longform_ledger(&prepared.plan, &prepared.cleaned, &mut warnings)?;
     eprintln!("▶ 打开小红书「写长文」并导入：{}", prepared.plan.title);
@@ -654,7 +758,7 @@ pub fn run_xhs_longform(opts: &XhsLongformOptions) -> Result<XhsLongformReport, 
     let passed = receipt.published;
     Ok(report_from(
         opts,
-        &prepared.plan,
+        &prepared,
         Some(receipt),
         warnings,
         passed,
@@ -1537,5 +1641,104 @@ mod tests {
         assert!(report.passed);
         assert_eq!(report.schema_version, SCHEMA_VERSION);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn scan_longform_copy_risk_covers_title_desc_tags_and_cleaned_body_only_high_levels() {
+        let findings = scan_longform_copy_risk(
+            "行业第一的写作法",
+            "这是最好的季节",
+            &["最佳工具".to_owned()],
+            "正文开头。\n\n这里写了最佳实践。\n\n```\n行业第一\n```\n",
+        );
+        assert_eq!(
+            findings,
+            vec![
+                XhsLongformCopyRiskFinding {
+                    word: "第一".into(),
+                    origin: "title".into(),
+                },
+                XhsLongformCopyRiskFinding {
+                    word: "最佳".into(),
+                    origin: "tags".into(),
+                },
+                XhsLongformCopyRiskFinding {
+                    word: "最佳".into(),
+                    origin: "body:L3".into(),
+                },
+            ],
+            "标题 / 话题 / 正文各扫一遍，notice 级（最好）与围栏代码块不算"
+        );
+    }
+
+    #[test]
+    fn build_plan_collects_high_risk_and_preview_warns_without_refusing() {
+        let (dir, path) = temp_article(
+            "risky.md",
+            "---\ntitle: \"行业第一的写作法\"\ndigest: \"一份实战清单\"\n---\n\n正文里的最佳实践。\n",
+        );
+        let prepared = build_plan(&opts(path.clone())).expect("plan should succeed");
+        assert!(
+            prepared
+                .copy_risk_high
+                .iter()
+                .any(|f| f.word == "第一" && f.origin == "title"),
+            "{:?}",
+            prepared.copy_risk_high
+        );
+        assert!(
+            prepared
+                .copy_risk_high
+                .iter()
+                .any(|f| f.word == "最佳" && f.origin.starts_with("body:")),
+            "{:?}",
+            prepared.copy_risk_high
+        );
+
+        let report = run_xhs_longform(&opts(path)).expect("preview must still succeed");
+        assert!(report.passed);
+        assert_eq!(report.copy_risk_high, prepared.copy_risk_high);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("广告法高危词") && w.contains("--execute")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(
+            json["copy_risk_high"].as_array().map(Vec::len),
+            Some(prepared.copy_risk_high.len())
+        );
+        let text = report_text(&report);
+        assert!(text.contains("广告法高危词"), "{text}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn execute_refuses_high_risk_before_ledger_or_browser() {
+        let (dir, path) = temp_article(
+            "risky-exec.md",
+            "---\ntitle: \"行业第一的写作法\"\ndigest: \"一份实战清单\"\n---\n\n正文。\n",
+        );
+        let mut run = opts(path);
+        run.execute = true;
+        let err = run_xhs_longform(&run).expect_err("high-risk copy must refuse --execute");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("广告法高危词")
+                    && message.contains("--execute")
+                    && message.contains("第一@title")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn notice_level_words_do_not_enter_longform_copy_risk() {
+        let findings = scan_longform_copy_risk("最好的季节", "最大的一步", &[], "这是最美的风景。");
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(longform_copy_risk_refusal(&findings).is_none());
     }
 }
