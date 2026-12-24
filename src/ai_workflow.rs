@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::article::{parse_frontmatter, resolve_article_path};
+use crate::article::{mark_ai_generated, parse_frontmatter, resolve_article_path};
 use crate::config::Config;
 use crate::draft::{DraftWriteAction, write_article_file, write_or_update_article_file};
 use crate::error::AppError;
@@ -41,7 +41,7 @@ pub fn write_article(articles_dir: &Path, cfg: &Config, idea: &str) -> Result<St
         &user_prompt,
         &api_key,
     )?;
-    let path = write_article_file(articles_dir, idea, &article)?;
+    let path = write_article_file(articles_dir, idea, &mark_ai_generated(&article))?;
     Ok(format!("generated\n  {}", path.display()))
 }
 
@@ -73,7 +73,7 @@ pub fn draft_from_inbox(
         &user_prompt,
         &api_key,
     )?;
-    let output = write_or_update_article_file(articles_dir, title, &article)?;
+    let output = write_or_update_article_file(articles_dir, title, &mark_ai_generated(&article))?;
     Ok(DraftOutput {
         message: draft_from_inbox_message(&output.path, output.action),
         path: output.path,
@@ -133,7 +133,7 @@ pub fn polish_article(
         &user_prompt,
         &api_key,
     )?;
-    write_article_content(&art_path, &polished)?;
+    write_article_content(&art_path, &mark_ai_generated(&polished))?;
     Ok(format!("polished\n  {}", art_path.display()))
 }
 
@@ -155,7 +155,7 @@ pub fn expand_article(
         &api_key,
     )?;
     let output = expanded_article_output(&content, &expanded);
-    write_article_content(&art_path, &output)?;
+    write_article_content(&art_path, &mark_ai_generated(&output))?;
     Ok(format!("expanded\n  {}", art_path.display()))
 }
 
@@ -177,7 +177,7 @@ pub fn ship_ai_article(
         &user_prompt,
         &api_key,
     )?;
-    write_article_content(&art_path, &polished)?;
+    write_article_content(&art_path, &mark_ai_generated(&polished))?;
     ship_article(articles_dir, config_path, &art_path, style)
 }
 
@@ -273,12 +273,14 @@ mod tests {
 
     use crate::config::Config;
     use crate::draft::{DraftWriteAction, write_or_update_article_file};
+    use crate::error::AppError;
     use crate::test_helpers::temp_root;
+    use crate::xhs_longform::{XhsLongformError, XhsLongformOptions, run_xhs_longform};
 
     use super::{
         add_photo_vision_to_inbox, draft_from_inbox, draft_from_inbox_message,
-        draft_from_inbox_prompt, expanded_article_output, polish_article, write_article,
-        write_article_content, write_article_prompt,
+        draft_from_inbox_prompt, expand_article, expanded_article_output, polish_article,
+        ship_ai_article, write_article, write_article_content, write_article_prompt,
     };
 
     #[test]
@@ -579,6 +581,193 @@ mod tests {
         assert!(content.contains("一条步道"));
         assert!(!content.contains("一棵树"));
         assert_eq!(content.matches("moonpub-photo-vision:start").count(), 1);
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// AI 写作管线的落盘点必须自己写 `ai_generated: true`：声明不能靠模型在回复里自报，
+    /// 这些产物随后会被 `xhs-longform` / `publish-all --xhs-longform` 的 AI 门禁读取。
+    #[test]
+    fn write_article_marks_generated_article_as_ai_generated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("write-ai-mark")?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: 草稿\n---\n\n正文"));
+        write_article(&root, &brief_test_config(), "ai-mark-test")?;
+        crate::ai::set_test_ai_response(None);
+
+        let saved = fs::read_to_string(root.join("Articles/drafts/ai-mark-test.md"))?;
+        assert!(
+            crate::article::parse_frontmatter(&saved).ai_generated,
+            "write 产物必须有 ai_generated: true: {saved}"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn draft_from_inbox_marks_draft_as_ai_generated() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("draft-ai-mark")?;
+        let inbox = root.join("Inbox/Feishu/demo.md");
+        fs::create_dir_all(inbox.parent().expect("inbox parent"))?;
+        fs::write(
+            &inbox,
+            "---\nsource: feishu-minutes\n---\n\n# 晚间散步\n\n今天边走边想了一件事。",
+        )?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: 草稿\n---\n\n正文"));
+        let output = draft_from_inbox(&root, &brief_test_config(), &inbox)?;
+        crate::ai::set_test_ai_response(None);
+
+        let saved = fs::read_to_string(&output.path)?;
+        assert!(
+            crate::article::parse_frontmatter(&saved).ai_generated,
+            "draft-from-inbox 产物必须有 ai_generated: true: {saved}"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn polish_article_marks_rewritten_file_as_ai_generated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("polish-ai-mark")?;
+        let article = Path::new("note.md");
+        fs::write(
+            root.join(article),
+            "---\ntitle: Note\ndigest: 摘要\n---\n\n原文",
+        )?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: Note\ndigest: 摘要\n---\n\n润色后"));
+        polish_article(&root, &brief_test_config(), article)?;
+        crate::ai::set_test_ai_response(None);
+
+        let saved = fs::read_to_string(root.join(article))?;
+        let front = crate::article::parse_frontmatter(&saved);
+        assert!(
+            front.ai_generated,
+            "polish 产物必须有 ai_generated: true: {saved}"
+        );
+        assert_eq!(front.digest.as_deref(), Some("摘要"));
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn expand_article_keeps_original_frontmatter_and_marks_ai_generated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("expand-ai-mark")?;
+        let article = Path::new("note.md");
+        fs::write(
+            root.join(article),
+            "---\ntitle: 书名\ndigest: 摘要\ntags: [读书]\n---\n\n读书笔记",
+        )?;
+
+        crate::ai::set_test_ai_response(Some("展开后的正文"));
+        expand_article(&root, &brief_test_config(), article)?;
+        crate::ai::set_test_ai_response(None);
+
+        let saved = fs::read_to_string(root.join(article))?;
+        let front = crate::article::parse_frontmatter(&saved);
+        assert_eq!(front.title.as_deref(), Some("书名"));
+        assert_eq!(front.digest.as_deref(), Some("摘要"));
+        assert_eq!(front.tags, vec!["读书"]);
+        assert!(
+            front.ai_generated,
+            "expand 产物必须有 ai_generated: true: {saved}"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// `ship --ai` 先润色写回再交给 `ship_article`。用 auto-publish 高危词门禁在第一道
+    /// 闸拦住后续封面/网络，只断言写回文件已经打好 AI 声明——不触网。
+    #[test]
+    fn ship_ai_article_writes_ai_mark_before_ship_gate() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("ship-ai-mark")?;
+        let articles = root.join("Articles");
+        let article = articles.join("drafts/demo.md");
+        fs::create_dir_all(article.parent().expect("drafts parent"))?;
+        fs::write(&article, "---\ntitle: 原文\n---\n\n原文正文")?;
+        let config_path = root.join("moonpub.toml");
+        fs::write(
+            &config_path,
+            "[wechat]\nauto_publish = true\naccount_type = \"verified\"\n",
+        )?;
+
+        crate::ai::set_test_ai_response(Some("---\ntitle: 全网第一的 Rust 教程\n---\n\n润色后"));
+        let result = ship_ai_article(
+            &articles,
+            Some(&config_path),
+            &brief_test_config(),
+            Path::new("drafts/demo.md"),
+            None,
+        );
+        crate::ai::set_test_ai_response(None);
+
+        let err = result.expect_err("auto-publish 高危词门禁必须拦下");
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "ship", .. }),
+            "got: {err:?}"
+        );
+        let saved = fs::read_to_string(&article)?;
+        assert!(
+            crate::article::parse_frontmatter(&saved).ai_generated,
+            "ship --ai 写回文件必须有 ai_generated: true: {saved}"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 端到端联动：`write` 生成的文章不做任何手工声明，直接喂给 `xhs-longform`：
+    /// 预演报告必须读到 `ai_generated: true` 并给出警告，`--execute` 必须被硬拒。
+    #[test]
+    fn write_article_output_trips_xhs_longform_ai_gate() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("write-ai-xhs-gate")?;
+        let reply = "---\ntitle: 写作复盘\ndigest: 一份可复用的清单\ntags: [AI, 写作]\n---\n\n:::intro\n第一段正文。\n:::\n\n更多正文。";
+
+        crate::ai::set_test_ai_response(Some(reply));
+        write_article(&root, &brief_test_config(), "xhs-gate-test")?;
+        crate::ai::set_test_ai_response(None);
+
+        let article = root.join("Articles/drafts/xhs-gate-test.md");
+        let mut opts = XhsLongformOptions {
+            article,
+            title: None,
+            desc: None,
+            tags: None,
+            ai_generated: false,
+            execute: false,
+            headed: false,
+            temporary_profile: false,
+        };
+        let report = run_xhs_longform(&opts).expect("preview report");
+        assert!(
+            report.ai_generated,
+            "frontmatter 声明必须进入 xhs-longform 报告"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("AI 生成内容") && w.contains("--execute")),
+            "预演必须给出 AI 警告: {:?}",
+            report.warnings
+        );
+
+        opts.execute = true;
+        let err = run_xhs_longform(&opts).expect_err("AI 声明必须拒绝 --execute");
+        assert!(
+            matches!(&err, XhsLongformError::Preflight(message)
+                if message.contains("AI 生成内容") && message.contains("--execute")),
+            "{err:?}"
+        );
 
         fs::remove_dir_all(root)?;
         Ok(())

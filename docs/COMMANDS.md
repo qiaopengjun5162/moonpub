@@ -103,6 +103,14 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 For `draft-from-inbox`, `--preview` is the recommended conservative path;
 `--push` is the explicit fast-forward into WeChat draft push.
 
+Every AI writing command (`write`, `expand`, `polish`, `draft-from-inbox`,
+`ship --ai`) writes `ai_generated: true` into the frontmatter of the file it
+saves: an existing declaration is forced back to `true`, and a file without
+frontmatter gets one prepended. The declaration is written by the command,
+never taken from the model reply, so downstream gates such as
+`xhs-longform --execute` see it without a manual flag (`photo-vision` only
+appends a review section to the Inbox file and does not mark it).
+
 An AI failure is reported as the AI channel's own, never as a push failure: an
 unsupported `[ai] provider` is `ai_config_invalid` (exit 78 — `moonpub doctor`
 already names it on its `ai_status:` line), a key that is unset is
@@ -418,7 +426,10 @@ Behavior notes:
   browser (local `build_failed`, step `xhs-longform`) because the Xiaohongshu governance
   notice forbids automated publishing of AI-generated content; publish such notes
   manually in the Xiaohongshu app and tick its AI-generated content declaration. The AI
-  refusal is checked before the copy-risk refusal.
+  refusal is checked before the copy-risk refusal. The AI writing commands (`write` /
+  `expand` / `polish` / `draft-from-inbox` / `ship --ai`) write `ai_generated: true`
+  into their frontmatter automatically, so their output trips this gate without a
+  manual declaration.
   `--execute` checks the separate Xiaohongshu ledger (same title+body
   fingerprint dedupe and rolling 24h quota, default 2 notes/day;
   `MOONPUB_XHS_IGNORE_LEDGER=1` bypasses), then clicks the long-form tab with
@@ -689,6 +700,7 @@ moonpub update-draft <article.md> [--media-id <id>]
 moonpub ship <article.md> [--style <name>] [--ai]
                                       Cover + render + push + configure + export in one go
                                       auto-publish + high-risk ad-law copy refuses before cover generation or any network call
+                                      --ai polishes the article first and writes it back with ai_generated: true in its frontmatter
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send
 moonpub step-test [--headed] [--temporary-profile]
@@ -932,7 +944,8 @@ Behavior notes:
   `Published` is recorded only when the browser confirms it). The lane has no separate
   `--ai` flag: declare AI-generated content in the article frontmatter with
   `ai_generated: true`, and `--execute` refuses with the same AI-declaration gate before
-  the ledger check or browser opens. `--douyin-article` runs the
+  the ledger check or browser opens (the AI writing commands `write` / `expand` /
+  `polish` / `draft-from-inbox` / `ship --ai` write that flag automatically). `--douyin-article` runs the
   douyin-article lane directly from the article (requires a cover, default `<stem>.cover.png`
   in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
   given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`

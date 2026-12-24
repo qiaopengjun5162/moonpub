@@ -93,6 +93,12 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 `draft-from-inbox` 默认推荐 `--preview` 保守路径；只有显式 `--push`
 才快进到微信草稿推送。
 
+每条 AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` /
+`ship --ai`）都会在落盘文件的 frontmatter 里强制写入 `ai_generated: true`：已有声明
+会被改回 `true`，没有 frontmatter 就补一段。声明由命令自己写，不靠模型在回复里
+自报，所以产物不需要手工加 `--ai` 就会触发下游门禁（例如 `xhs-longform --execute`）；
+`photo-vision` 只向 Inbox 文件追加核对段，不打这个标。
+
 AI 调用失败报的是 AI 通道自己的错，不再是「推送失败」：`[ai] provider` 写了不
 支持的名字是 `ai_config_invalid`（退出码 78，`moonpub doctor` 的 `ai_status:`
 一行会提前说破），key 没设是 `missing_env_var`（退出码 78，直接点明变量名），
@@ -337,6 +343,8 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `xhs-longform/v1` 报告写 `ai_generated=true`；`--execute` 在过台账与打开浏览器之前
   硬拒（本地构建失败，step `xhs-longform`）——平台治理公告禁止 AI 生成内容自动发布，
   请人工在小红书 App 内发布并勾选「AI 生成内容」声明；AI 拒绝优先于文案高危词拒绝。
+  AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）会
+  自动把 `ai_generated: true` 写进 frontmatter，产物不手工声明也会进这道门禁。
   `--execute` 先过小红书发布台账（同标题+正文指纹去重、滚动 24h 配额，默认
   2 篇/天；`MOONPUB_XHS_IGNORE_LEDGER=1` 可显式绕过），再用 CDP 可信鼠标事件点
   「写长文」tab（页面忽略 JS 合成点击）、用 `DOM.setFileInputFiles` 把清洗后的
@@ -532,6 +540,7 @@ moonpub update-draft <article.md> [--media-id <id>]
 moonpub ship <article.md> [--style <name>] [--ai]
                                       封面 + 渲染 + 推送 + 配置 + 导出一步到位
                                       自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝
+                                      --ai 先润色文章再写回，并在 frontmatter 写入 ai_generated: true
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       自动配置原创 / 赞赏 / 留言 / 创作来源并预览发送
 moonpub step-test [--headed] [--temporary-profile]
@@ -736,7 +745,8 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   （共用 `xhs-longform` 同一条文案高危词门禁：预演警告并在 `copy_risk_high[]`
   列出，`--execute` 在台账与浏览器之前拒，只有浏览器确认已发布才记 `Published`；
   该车道没有单独的 `--ai` 参数，AI 声明写在文章 frontmatter `ai_generated: true`，
-  `--execute` 同样在台账与浏览器之前按 AI 声明门禁硬拒）；`--douyin-article` 直接把文章填进抖音「文章」
+  `--execute` 同样在台账与浏览器之前按 AI 声明门禁硬拒（AI 写作命令 `write` /
+  `expand` / `polish` / `draft-from-inbox` / `ship --ai` 会自动写这个标记））；`--douyin-article` 直接把文章填进抖音「文章」
   编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
   `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`

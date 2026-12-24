@@ -729,11 +729,11 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub new` | 创建带 frontmatter 模板的新文章 |
 | `moonpub quote` | 把一句话做成短文；加 `--photos <文件夹>` 附照片合集（逐字保留，不编造出处） |
 | `moonpub memoir` | 把一个文件夹的照片做成回忆录文章（读拍摄时间，只写可确认的事实） |
-| `moonpub write` | 从想法生成文章（AI） |
-| `moonpub expand` | 读书笔记展开成完整文章（AI） |
-| `moonpub polish` | AI 润色 + 去 AI 味 |
+| `moonpub write` | 从想法生成文章（AI）；落盘时 frontmatter 强制写入 `ai_generated: true` |
+| `moonpub expand` | 读书笔记展开成完整文章（AI）；保留原 frontmatter 并写入 `ai_generated: true` |
+| `moonpub polish` | AI 润色 + 去 AI 味；重写后的文件写入 `ai_generated: true` |
 | `moonpub humanize` | 离线去除 AI 写作痕迹 |
-| `moonpub draft-from-inbox` | 从 Inbox 素材生成可编辑草稿 |
+| `moonpub draft-from-inbox` | 从 Inbox 素材生成可编辑草稿；生成的草稿强制带 `ai_generated: true` |
 
 ### 渲染与审阅
 
@@ -761,7 +761,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub xhs-analyze` | 只读诊断自己小红书账号：笔记指标（观看 / 点赞 / 收藏 / 评论 / 分享）、发布时段与标题长度分桶、Top 笔记；不点任何发布控件 |
 | `moonpub xhs-skill-upload` | 把本地 Agent Skill（含 `SKILL.md` 的目录或 `.zip`）上传到小红书 RedSkill；默认预演（只做本地校验与确定性打包，不开浏览器），`--execute` 驱动真实两步上传页并点发布；成功只认页面 toast，不声称审核通过；名称 / 简介 / 详细介绍会重扫广告法高危词：预演警告并报 `copy_risk_high`，`--execute` 在开浏览器前拒绝 |
 | `moonpub douyin-article` | 把一篇 Markdown 文章填进抖音创作中心「文章」（长图文）编辑器：默认预演（只离线把 Markdown 渲染成 tiptap 子集 HTML，校验标题 30 / 摘要 30 / 正文 20000 字符 / 最多 5 个话题与本地图片、封面文件）；`--execute` 打开文章页填标题/摘要/正文、经工具栏图片选择器逐张插入正文卡片图、上传封面与可选头图、逐个确认精确匹配的平台真实 `#话题`、默认按阅读友好热门挑配乐（`--music auto`：按文章主题搜索候选，排除动感/卡点/DJ 等高节奏曲风，按安静/钢琴曲/纯音乐等关键词 + 抖音使用人数 + 1–3 分钟时长打分；`--music <关键词>` 自定义搜索词，`--music none` 跳过；配乐步骤失败会直接报错，不会静默无音乐），回读表单后**停在发布前**；`--confirm-publish`（必须同时给 `--execute`）才点真正的发布按钮并到内容管理页做现场判定；回执永不宣称 Published（统一台账最高只记 PackageReady，请本人核对后用 `mark-published` 落账）；抖音 profile 默认 `~/.config/moonpub/douyin-chrome-profile`（第二个抖音号用 `MOONPUB_DOUYIN_PROFILE_DIR` 指向独立目录，支持 `~/` 前缀）；每次预演都重扫标题/摘要/正文/话题的广告法词并把 `high-risk` 命中写入 `copy_risk_high` 与警告，`--execute` 对残留 `high-risk` 命中在开浏览器前拒绝（`notice` 只警告） |
-| `moonpub xhs-longform` | 把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文笔记；默认预演（清洗 Markdown、校验标题/描述限制、广告法高危词只警告并写入 `copy_risk_high`，`--ai` 或 frontmatter `ai_generated: true` 声明 AI 生成内容时警告并写 `ai_generated=true`），`--execute` 在过台账与开浏览器之前对 AI 声明与高危词硬拒、过小红书发布台账、导入清洗后的 `.md` 并点发布；成功只认页面正向证据，统一台账保留此前的小红书链接、把长文链接写进 detail |
+| `moonpub xhs-longform` | 把 Markdown 文章通过小红书「写长文 → 从文件导入」发成长文笔记；默认预演（清洗 Markdown、校验标题/描述限制、广告法高危词只警告并写入 `copy_risk_high`，`--ai` 或 frontmatter `ai_generated: true` 声明 AI 生成内容时警告并写 `ai_generated=true`，AI 写作命令会自动写这个标记），`--execute` 在过台账与开浏览器之前对 AI 声明与高危词硬拒、过小红书发布台账、导入清洗后的 `.md` 并点发布；成功只认页面正向证据，统一台账保留此前的小红书链接、把长文链接写进 detail |
 | `moonpub twitter-publish` | 在独立 Chrome profile 里通过 x.com/compose/post 发文字 + 最多 4 张图或 1 个视频：默认预演，`--probe` 只读 DOM 快照，`--execute` 真发；浏览器默认无头运行，加 `--headed` 才显示窗口便于首次登录、观察或人工核对；文字上限 280 加权字符（中文按 2、链接按 23），图片与视频不能混放；只有 `CreateTweet` 响应带回推文 id 且回读一致才记 Published。传 `--article` 可过统一发布台账闸门并入账；文案里的广告法 `high-risk` 命中在预演写入 `copy_risk_high` 并警告，`--execute` 在开浏览器前拒绝 |
 
 ### 发布与平台后台
@@ -776,7 +776,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported`；换 token 前重扫 `--title` 与 `--text`（`--publish` 遇广告法高危词即拒，默认草稿路径仅警告并在 `--json` 输出 `copy_risk_high[]`，`notice` 级只警告） |
 | `moonpub update-draft` | 更新已有微信草稿；不因文案拒绝，但标题 / 摘要 / 正文的广告法高危词以警告形式报出 |
-| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出；自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝 |
+| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出；`--ai` 先润色并写回，frontmatter 写入 `ai_generated: true`；自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝 |
 | `moonpub configure` | 自动配置后台设置并预览发送 |
 | `moonpub step-test` | 交互式浏览器自动化测试 |
 | `moonpub test-zanshang` | 只测试赞赏步骤 |
