@@ -400,7 +400,13 @@ Behavior notes:
   name (same title units as `xhs-publish`, limit 20); description comes from
   `--desc` then frontmatter `digest`; tags come from `--tags` (comma / semicolon
   / space separated, `#` stripped) then frontmatter `tags`; description plus
-  tags must fit 1000 characters and at least one must be non-empty.
+  tags must fit 1000 characters and at least one must be non-empty. The dry run
+  also rescans the title, non-empty description, each tag and the cleaned body
+  with the same `copy_risk` scanner as `xhs-publish` and keeps only `high-risk`
+  hits: a preview with hits still returns `passed=true`, adds a warning and lists
+  them as `copy_risk_high[]` in the `xhs-longform/v1` report; `--execute` refuses
+  before the ledger check or opening the browser (local `build_failed`), while
+  `notice`-level hits only warn.
   `--execute` checks the separate Xiaohongshu ledger (same title+body
   fingerprint dedupe and rolling 24h quota, default 2 notes/day;
   `MOONPUB_XHS_IGNORE_LEDGER=1` bypasses), then clicks the long-form tab with
@@ -909,7 +915,9 @@ Behavior notes:
   manifest whose `inputs.slug` differs from the article fails with `BuildFailed` (`package-all`)
   before any side effect. `--material` only reads the manifest and checks directories, so
   `--explain` stays read-only. `--xhs-longform` runs the xhs-longform lane directly from the
-  article (records `Published` only when the browser confirms it). `--douyin-article` runs the
+  article (shares the same copy-risk gate as `xhs-longform`: the preview warns and lists
+  `copy_risk_high[]`, `--execute` refuses before the ledger check or browser opens, and
+  `Published` is recorded only when the browser confirms it). `--douyin-article` runs the
   douyin-article lane directly from the article (requires a cover, default `<stem>.cover.png`
   in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
   given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`
