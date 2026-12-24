@@ -71,7 +71,7 @@ fn render_concept_card(number: u32, title: &str, desc: &str, theme: &Theme) -> S
     let colors = [theme.accent, "#e65100", "#1565c0", "#2e7d32", "#6a1b9a"];
     let accent = colors[(number as usize).saturating_sub(1).min(colors.len() - 1)];
     format!(
-        "<section style=\"margin:18px 0;background:{};border:1px solid #e8e8e8;border-left:4px solid {accent};padding:16px 18px;border-radius:8px;\">\n<span style=\"display:inline-block;width:28px;height:28px;background:{accent};color:#fff;font-weight:bold;text-align:center;line-height:28px;border-radius:50%;font-size:13px;margin:0 8px 8px 0;\">{number}</span>\n<p style=\"margin:0 0 4px;font-size:15px;font-weight:bold;color:{};\">{title}</p>\n<p style=\"margin:0;font-size:13px;color:{};line-height:1.75;\">{desc}</p>\n</section>\n\n",
+        "<section style=\"margin:18px 0;background:{};border:1px solid #e8e8e8;border-left:4px solid {accent};padding:16px 18px;border-radius:8px;\">\n<span style=\"display:inline-block;width:28px;height:28px;background:{accent};color:#fff;font-weight:bold;text-align:center;line-height:28px;border-radius:50%;font-size:13px;margin:0 8px 8px 0;\">{number}</span>\n<p style=\"margin:0 0 4px;font-size:16px;font-weight:bold;color:{};\">{title}</p>\n<p style=\"margin:0;font-size:15px;color:{};line-height:1.85;\">{desc}</p>\n</section>\n\n",
         theme.block_bg, theme.heading_color, theme.text_muted
     )
 }

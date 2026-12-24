@@ -784,7 +784,7 @@ fn render_checklist(items: &[ChecklistItem], theme: &theme::Theme, refs: &LinkRe
         };
         let pad = CHECKLIST_PADDING[depth];
         html.push_str(&format!(
-            "<p style=\"margin:0 0 10px;padding-left:{pad};text-indent:-1.3em;font-size:15px;line-height:1.85;color:{};letter-spacing:0.02em;\"><span style=\"color:{color};font-weight:700;margin-right:8px;\">{mark}</span>{}</p>\n",
+            "<p style=\"margin:0 0 10px;padding-left:{pad};text-indent:-1.3em;font-size:16px;line-height:1.85;color:{};letter-spacing:0.02em;\"><span style=\"color:{color};font-weight:700;margin-right:8px;\">{mark}</span>{}</p>\n",
             theme.text_color,
             inline_md_with_refs(&item.text, theme, refs)
         ));
@@ -801,7 +801,7 @@ fn render_list(items: &[ListItem], theme: &theme::Theme, refs: &LinkRefs) -> Str
         let marker = list_marker(&item.marker, theme);
         let pad = LIST_PADDING[depth];
         html.push_str(&format!(
-            "<p style=\"margin:0 0 10px;padding-left:{pad};text-indent:-1.2em;font-size:15px;line-height:1.85;color:{};letter-spacing:0.02em;\">{marker}{}</p>\n",
+            "<p style=\"margin:0 0 10px;padding-left:{pad};text-indent:-1.2em;font-size:16px;line-height:1.85;color:{};letter-spacing:0.02em;\">{marker}{}</p>\n",
             theme.text_color,
             inline_md_with_refs(&item.text, theme, refs)
         ));
@@ -971,7 +971,7 @@ fn render_blockquote(text: &str, theme: &theme::Theme, refs: &LinkRefs) -> Strin
     // 「**仓库**：<一长串 URL>」这种行会被折成「仓库：」+ URL 两行，短的那行不是
     // 末行，于是三个字被拉满整行——2026-11-30 在第 18 篇线上正文第一屏就是这么裂开的。
     format!(
-        "<section style=\"margin: 2em 0; padding: 18px 20px; background: {}; border: 1px solid {}; border-left: 4px solid {}; border-radius: 0 8px 8px 0; color: {}; font-size: 15px; line-height: 1.9; letter-spacing: 0.02em; text-align: left; overflow-wrap:break-word; word-break:break-word;\">{}</section>\n\n",
+        "<section style=\"margin: 2em 0; padding: 18px 20px; background: {}; border: 1px solid {}; border-left: 4px solid {}; border-radius: 0 8px 8px 0; color: {}; font-size: 16px; line-height: 1.85; letter-spacing: 0.02em; text-align: left; overflow-wrap:break-word; word-break:break-word;\">{}</section>\n\n",
         theme.block_bg, theme.border, theme.accent, theme.text_color, body
     )
 }

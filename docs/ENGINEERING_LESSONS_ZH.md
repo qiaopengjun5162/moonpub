@@ -4123,6 +4123,18 @@ OK   I8 calls_selftest 行内注释判据失效: rc=100 红在=['the_call_site_r
 
 **证据：** 探针实测 macOS 上 nonblocking listener accept 出的 stream 立刻 `read` 返回 `Err(WouldBlock)`；新用例在旧实现上 `left: "" / right: "GET /?code=CODE123&state=XYZ HTTP/1.1"` 失败（0.31s），加 `set_nonblocking(false)` 后 0.317s 通过；`tests/wechat_whitelist_contract.rs` 13 passed；修复后全量 `cargo nextest run --all-features` 通过。
 
+## 2026-12-24 公众号正文「背景像铺了一层」且字号断层：浅色主题底色必须纯白 + 正文字阶统一 16px
+
+**现象：** factseal 文章（`theme: blueprint`）推到公众号草稿后，用户反馈「排版不好」「背景很突兀，感觉有一层」。核对渲染 HTML：① 根 `<section>` 带 `background:#f5f8ff`，在微信里满屏铺开后是版心中央一整块浅蓝色带；② 同一屏四种字号——根容器 15px + `letter-spacing:0.05em`、段落 16px、列表/引用/callout 15px、concept-card 13–14px；③ blueprint 行内代码是深藏青底（`#102a43`），在浅蓝底上像一个个补丁，整篇近十处命令全成块；④ 文末 `<sub>…</sub>` 原生 HTML 被安全转义，页面上直接印出 `&lt;sub&gt;` 字面量。
+
+**根因：** `src/theme.rs` 此前只给 mist / paper-red 两个主题按「微信满屏铺开不能垫色」修过纯白底，其余 21 个浅色主题仍带米白/浅蓝/浅绿底；正文字号硬编码散在 `theme.rs::section_style`、`markdown/plain.rs`（列表/引用）、`markdown/blocks.rs`（intro/callout/steps）、`illustrate.rs`（concept-card）四处，没有单一基准；渲染层为防注入一律转义原生 HTML，但写稿时不知道这条约束。
+
+**修复：** ① 浅色主题 `section_bg` 一律 `#ffffff`（22 个；9 个白字深色主题保留深底），补 `light_themes_sit_on_pure_white_and_dark_themes_keep_their_dark_bg` 双向钉住两部分名单；② 正文字阶统一 16px / 行高 1.85 / 字距 0.02em：根 section、列表、checklist、引用、callout 正文、intro 框、steps、concept-card 全部对齐，intro 内边距 24→20px；③ blueprint 行内代码改浅蓝底深蓝字（`#dbeafe` / `#1e3a8a`）；④ 文章里 `<sub>` 改 Markdown 斜体。
+
+**防复发：** ① 正文底色只允许「纯白」或「深色」两档，不留中间调——微信里 section 底色满屏铺开，任何浅灰/浅蓝/米白都会变成色带（与 2026-11-26 mist、2026-12-21 paper-red 同一条）；② 新增正文块一律沿用 16px 基准，不要另起 13/14/15px；③ 文内不写原生 HTML 标签，渲染层按约定转义。
+
+**证据：** 重渲染 `ready/factseal-intro.html`：根 section `background:#ffffff`；字号只剩 16px（正文/列表/callout/intro）、21px（h2）、14px（行内代码）、13px（标签）；`letter-spacing` 只剩 `0.02em` 与两个标签的 `0.12em`；`&lt;sub&gt;` 0 处；375px CDP 模拟截图白底、无横向溢出、无 14/15px 碎字号。`cargo nextest run --all-features` 3351 passed / 2 skipped；fmt、clippy `-D warnings`、check-clean、check-invariants(89)、check-gates(14) 全绿。
+
 ## 相关记录
 
 - `AGENTS.md`：开发时必须遵守的当前约束和模块边界。
