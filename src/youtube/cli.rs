@@ -515,6 +515,15 @@ fn run_upload_capture(
         return Ok((render_preview(&checked, &chosen, risk), None));
     }
 
+    // AI 声明硬拒排在广告法高危词之前：文章 frontmatter `ai_generated: true` 时，
+    // 预演已在 warnings 里给出提示，--execute 在换凭据 / 开浏览器之前拒。
+    if checked.ai_declaration_required {
+        return Err(AppError::BuildFailed {
+            step: "youtube",
+            message: crate::article::ai_declaration_refusal("YouTube"),
+        });
+    }
+
     // 广告法高危词：预演已把它写进 warnings，执行前在这里硬拒——早于读凭据换 token
     // 与开浏览器，独立命令与 publish-all 的 YouTube 车道共用这一道闸。
     if let Some(reason) = video_copy_risk_refusal(&checked.copy_risk_high) {
@@ -1593,6 +1602,7 @@ mod tests {
             size_bytes: 1024,
             warnings: Vec::new(),
             copy_risk_high: Vec::new(),
+            ai_declaration_required: false,
         }
     }
 

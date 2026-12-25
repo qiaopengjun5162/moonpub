@@ -223,6 +223,8 @@ pub(crate) struct CheckedPlan {
     pub(crate) warnings: Vec<String>,
     /// `--execute` 硬拒名单：标题 / 描述 / 标签里命中的 `high-risk` 广告法用语。
     pub(crate) copy_risk_high: Vec<VideoCopyRiskFinding>,
+    /// `--article` 指向的文章 frontmatter 声明 `ai_generated: true`；预演警告、`--execute` 硬拒。
+    pub(crate) ai_declaration_required: bool,
 }
 
 impl VideoPlan {
@@ -323,12 +325,21 @@ impl VideoPlan {
             warnings.push(video_copy_risk_warning(&copy_risk_high));
         }
 
+        let ai_declaration_required = self
+            .article
+            .as_deref()
+            .is_some_and(crate::article::article_ai_generated);
+        if ai_declaration_required {
+            warnings.push(crate::article::ai_declaration_warning("YouTube"));
+        }
+
         Ok(CheckedPlan {
             plan: self.clone(),
             format,
             size_bytes: meta.len(),
             warnings,
             copy_risk_high,
+            ai_declaration_required,
         })
     }
 }

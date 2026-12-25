@@ -38,6 +38,27 @@ fn platform_automation_failed(message: String) -> AppError {
     AppError::PlatformAutomationFailed { message }
 }
 
+/// 独立 `twitter-publish` 与 `publish-all` 的 X 车道共用：`--execute` 前读 `--article`
+/// 的 frontmatter `ai_generated: true`，在文案高危词门禁与浏览器之前硬拒。
+fn twitter_ai_declaration_gate(
+    articles_dir: &Path,
+    article: Option<&Path>,
+) -> Result<(), AppError> {
+    let Some(path) = article else {
+        return Ok(());
+    };
+    if crate::article::article_ai_generated(&crate::article::resolve_article_path(
+        articles_dir,
+        path,
+    )) {
+        return Err(crate::app::build_failed(
+            "twitter-publish",
+            crate::article::ai_declaration_refusal("X（推特）"),
+        ));
+    }
+    Ok(())
+}
+
 /// 独立 `twitter-publish` 与 `publish-all` 的 X 车道共用：`--execute` 前重扫将要发出的文字，
 /// `high-risk` 命中归本地构建失败（未开浏览器），与其它平台同一口径。
 fn twitter_copy_risk_gate(
@@ -167,7 +188,14 @@ pub(crate) fn run_twitter_publish_command(
         return Err(AppError::UnknownCommand("twitter-publish".to_owned()));
     };
     let slug = article.as_deref().map(article_slug).transpose()?;
+    let ai_generated = article.as_deref().is_some_and(|path| {
+        crate::article::article_ai_generated(&crate::article::resolve_article_path(
+            articles_dir,
+            path,
+        ))
+    });
     if *execute {
+        twitter_ai_declaration_gate(articles_dir, article.as_deref())?;
         twitter_copy_risk_gate(text, text_file)?;
     }
     if *execute && let Some(slug) = &slug {
@@ -180,6 +208,7 @@ pub(crate) fn run_twitter_publish_command(
         execute: *execute,
         probe: *probe,
         headed: *headed,
+        ai_generated,
     };
     let report =
         crate::twitter_publish::run_twitter_publish(&opts).map_err(platform_automation_failed)?;
@@ -880,7 +909,12 @@ fn execute_twitter(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError>
             "--twitter-text / --twitter-text-file",
         ));
     }
+    twitter_ai_declaration_gate(ctx.articles_dir, Some(&ctx.args.article))?;
     twitter_copy_risk_gate(&ctx.args.twitter_text, &ctx.args.twitter_text_file)?;
+    let ai_generated = crate::article::article_ai_generated(&crate::article::resolve_article_path(
+        ctx.articles_dir,
+        &ctx.args.article,
+    ));
     let opts = crate::twitter_publish::TwitterPublishOptions {
         media: ctx.args.twitter_media.clone(),
         text: ctx.args.twitter_text.clone(),
@@ -888,6 +922,7 @@ fn execute_twitter(ctx: &PublishAllCtx) -> Result<Vec<PublishReceipt>, AppError>
         execute: true,
         probe: false,
         headed: ctx.args.headed,
+        ai_generated,
     };
     let report =
         crate::twitter_publish::run_twitter_publish(&opts).map_err(platform_automation_failed)?;
@@ -1035,6 +1070,8 @@ fn youtube_argv(ctx: &PublishAllCtx) -> Vec<String> {
     push_opt(&mut argv, "--title", args.youtube_title.as_deref());
     push_opt(&mut argv, "--desc", args.youtube_desc.as_deref());
     push_opt(&mut argv, "--privacy", args.youtube_privacy.as_deref());
+    let article = crate::article::resolve_article_path(ctx.articles_dir, &ctx.args.article);
+    push_opt(&mut argv, "--article", Some(&article.display().to_string()));
     if args.execute {
         argv.push("--execute".to_owned());
     }
@@ -2865,6 +2902,134 @@ mod tests {
         let err = run_youtube_command(dir.path(), &youtube).unwrap_err();
         assert!(
             matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("国家级@title")),
+            "{err:?}"
+        );
+    }
+
+    fn write_ai_article(dir: &std::path::Path) -> PathBuf {
+        let path = dir.join("demo.md");
+        std::fs::write(
+            &path,
+            "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn twitter_publish_command_refuses_frontmatter_ai_declaration_before_copy_risk() {
+        let dir = tempfile::tempdir().unwrap();
+        write_ai_article(dir.path());
+        let command = Command::TwitterPublish {
+            media: Vec::new(),
+            text: Some("行业第一的选择".to_owned()),
+            text_file: None,
+            execute: true,
+            probe: false,
+            headed: false,
+            article: Some(PathBuf::from("demo.md")),
+        };
+        let err = run_twitter_publish_command(dir.path(), &command, false).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "twitter-publish", message } if message.contains("ai_generated: true") && message.contains("AI 生成")),
+            "{err:?}"
+        );
+        assert!(
+            !err.to_string().contains("广告法高危词"),
+            "AI refusal must precede the copy-risk refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn publish_all_twitter_refuses_frontmatter_ai_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        write_ai_article(dir.path());
+        let mut args = publish_args("demo.md");
+        args.execute = true;
+        args.twitter_text = Some("行业第一的选择".to_owned());
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Twitter).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "twitter-publish", message } if message.contains("ai_generated: true") && !message.contains("广告法高危词")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn youtube_upload_dry_run_warns_on_frontmatter_ai_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        write_ai_article(dir.path());
+        let video = video_fixture(dir.path()).display().to_string();
+        let article = dir.path().join("demo.md").display().to_string();
+        let argv: Vec<String> = [
+            "upload",
+            video.as_str(),
+            "--title",
+            "普通标题",
+            "--article",
+            article.as_str(),
+        ]
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+        let youtube = parse_youtube_command(&argv).unwrap();
+        let text = run_youtube_command(dir.path(), &youtube).unwrap();
+        assert!(text.contains("ai_generated: true"), "{text}");
+        assert!(text.contains("AI 生成"), "{text}");
+    }
+
+    #[test]
+    fn youtube_upload_command_refuses_frontmatter_ai_declaration_before_copy_risk() {
+        let dir = tempfile::tempdir().unwrap();
+        write_ai_article(dir.path());
+        let video = video_fixture(dir.path()).display().to_string();
+        let article = dir.path().join("demo.md").display().to_string();
+        let argv: Vec<String> = [
+            "upload",
+            video.as_str(),
+            "--title",
+            "行业第一的教程",
+            "--article",
+            article.as_str(),
+            "--execute",
+        ]
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+        let youtube = parse_youtube_command(&argv).unwrap();
+        let err = run_youtube_command(dir.path(), &youtube).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("ai_generated: true") && message.contains("AI 生成")),
+            "{err:?}"
+        );
+        assert!(
+            !err.to_string().contains("广告法高危词"),
+            "AI refusal must precede the copy-risk refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn publish_all_youtube_refuses_frontmatter_ai_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        write_ai_article(dir.path());
+        let mut args = publish_args("demo.md");
+        args.execute = true;
+        args.youtube_video = Some(video_fixture(dir.path()));
+        args.youtube_title = Some("行业第一的教程".to_owned());
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Youtube).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "youtube", message } if message.contains("ai_generated: true") && !message.contains("广告法高危词")),
             "{err:?}"
         );
     }

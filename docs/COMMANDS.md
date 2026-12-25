@@ -567,8 +567,12 @@ Behavior notes:
   token call or cover generation (ordered before the copy-risk refusal, so `ship --ai` cannot
   auto-publish); draft-only pushes, cookie-session pushes and `update-draft` still succeed and
   append an AI declaration warning. The newspic lanes (`wechat-image` / `publish-tupian`) take no
-  article and still have no AI declaration flag. Publish such content manually and tick the platform
-  AI declaration.
+  article and still have no AI declaration flag. The `youtube upload` and `twitter-publish` lanes
+  (including `publish-all --youtube-video ...` and `publish-all --twitter-text / --twitter-text-file`)
+  read the article frontmatter from `--article` (for `publish-all`, from the command's `<article.md>`):
+  the preview warns in `warnings:` (and X's report also sets `ai_generated=true`), and `--execute`
+  hard-refuses before reading credentials or opening the browser (ordered before the copy-risk refusal).
+  Publish such content manually and tick the platform AI declaration (or disclose it yourself on X).
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -811,10 +815,12 @@ moonpub youtube upload <video.mp4> [--title <text>] [--desc <text>] [--tag a --t
                                     [--kids yes|no] [--execute] [--headed]
                                       Dry run by default; --execute really uploads; the browser lane runs
                                       headless unless --headed opens a visible window
+                                      --article frontmatter ai_generated: true warns on the dry run and refuses --execute before credentials or browser
 moonpub twitter-publish [<media>...] [--text <text> | --text-file <file>] [--execute] [--probe] [--headed] [--article <article.md>]
                                       Post one tweet to X (Twitter) through the web composer in a dedicated Chrome profile;
                                       dry run by default, --probe read-only DOM snapshot, --execute posts for real;
                                       runs headless unless --headed opens a visible window
+                                      --article frontmatter ai_generated: true warns on the dry run and refuses --execute before ledger or browser
 ```
 
 Behavior notes:
