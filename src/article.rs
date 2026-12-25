@@ -321,6 +321,31 @@ pub(crate) fn mark_ai_generated(md: &str) -> String {
     format!("{bom}{leading}---\n{}{}", lines.join("\n"), &rest[end..])
 }
 
+/// 文章 frontmatter 是否声明 `ai_generated: true`（AI 写作命令自动写入）。
+/// 读不到文件或解析失败一律按未声明处理，避免给不读文章的车道增加失败模式。
+pub fn article_ai_generated(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|md| parse_frontmatter(&md).ai_generated)
+        .unwrap_or(false)
+}
+
+/// 预演警告：文章声明含 AI 生成成分时，发布车道打印的提示（不挡预演）。
+pub fn ai_declaration_warning(platform: &str) -> String {
+    format!(
+        "文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：{platform} 预演照常出计划，\
+         --execute 会在打开浏览器 / 读凭据之前拒绝；请人工发布并勾选平台 AI 声明（若平台提供）"
+    )
+}
+
+/// `--execute` 硬拒理由：AI 声明文章不允许程序自动发布。
+pub fn ai_declaration_refusal(platform: &str) -> String {
+    format!(
+        "文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：{platform} 自动发布在\
+         打开浏览器 / 读凭据之前拒绝；请人工发布并勾选平台 AI 声明（若平台提供），\
+         或确认内容并非 AI 生成后去掉 frontmatter 声明再重试"
+    )
+}
+
 /// Strip the standard banner+CTA footer that some articles already have in their Markdown.
 pub fn strip_wechat_footer(body: &str) -> &str {
     // Only strip a `---` that DIRECTLY precedes a trailing footer block — i.e. the
@@ -402,9 +427,9 @@ pub fn article_slug(article: &Path) -> Result<String, AppError> {
 #[cfg(test)]
 mod tests {
     use crate::article::{
-        cover_title, extract_title_from_body, first_non_empty_line, mark_ai_generated,
-        parse_frontmatter, parse_yaml_string_array, strip_frontmatter, strip_wechat_footer,
-        wechat_title,
+        ai_declaration_refusal, ai_declaration_warning, article_ai_generated, cover_title,
+        extract_title_from_body, first_non_empty_line, mark_ai_generated, parse_frontmatter,
+        parse_yaml_string_array, strip_frontmatter, strip_wechat_footer, wechat_title,
     };
     use std::path::Path;
 
@@ -631,6 +656,26 @@ mod tests {
         ] {
             assert!(!parse_frontmatter(off).ai_generated, "{off:?}");
         }
+    }
+
+    #[test]
+    fn article_ai_generated_reads_frontmatter_and_defaults_false_for_missing_or_unflagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let declared = dir.path().join("declared.md");
+        std::fs::write(
+            &declared,
+            "---\ntitle: 测试\nai_generated: true\n---\n\n正文。\n",
+        )
+        .unwrap();
+        assert!(article_ai_generated(&declared));
+
+        let plain = dir.path().join("plain.md");
+        std::fs::write(&plain, "---\ntitle: 测试\n---\n\n正文。\n").unwrap();
+        assert!(!article_ai_generated(&plain));
+        assert!(!article_ai_generated(&dir.path().join("missing.md")));
+
+        assert!(ai_declaration_warning("X").contains("ai_generated: true"));
+        assert!(ai_declaration_refusal("X").contains("AI 生成"));
     }
 
     #[test]

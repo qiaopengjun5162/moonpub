@@ -448,6 +448,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   或生成封面之前硬拒（AI 拒绝排在文案高危词拒绝之前，所以 `ship --ai` 不能自动群发）；只建草稿、
   cookie 会话推送与 `update-draft` 照常成功并追加 AI 声明提醒。贴图车道（`wechat-image` /
   `publish-tupian`）没有文章输入，仍无 AI 声明参数。
+  `youtube upload` 与 `twitter-publish`（含 `publish-all --youtube-video ...` 与
+  `publish-all --twitter-text / --twitter-text-file`）从 `--article` 读文章 frontmatter
+  （`publish-all` 取命令的 `<article.md>`）：预演在 `warnings:` 里警告（X 报告另写 `ai_generated=true`），
+  `--execute` 在读凭据或开浏览器之前硬拒（AI 拒绝排在文案高危词拒绝之前），请人工发布并勾选平台
+  AI 声明（X 无勾选框时自行标注 AI 生成内容）。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -638,10 +643,12 @@ moonpub youtube upload <video.mp4> [--title <文本>] [--desc <文本>] [--tag a
                                     [--kids yes|no] [--execute] [--headed]
                                       默认预演；--execute 才真的上传；浏览器车道默认无头，
                                       --headed 才打开可见窗口
+                                      `--article` frontmatter `ai_generated: true` 预演警告、`--execute` 在读凭据或开浏览器前拒绝
 moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [--execute] [--probe] [--headed] [--article <article.md>]
                                       在独立 Chrome profile 里通过 x.com 发帖框发一条推文；
                                       默认预演，--probe 只读 DOM 快照，--execute 才真发；
                                       默认无头运行，--headed 才打开可见窗口
+                                      `--article` frontmatter `ai_generated: true` 预演警告、`--execute` 在过台账或开浏览器前拒绝
 ```
 
 行为说明：

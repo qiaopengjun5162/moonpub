@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 X（推特）与 YouTube 车道不读 frontmatter `ai_generated`：`--execute` 照样过台账 / 读凭据 / 开浏览器
+
+**现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；公众号、小红书、抖音、快手、B 站、视频号的文章车道都已消费，但 `twitter-publish --article <md>` 与 `youtube upload --article <md>`（含 `publish-all --twitter-text / --twitter-text-file` 与 `publish-all --youtube-video`）只读 `copy_risk`：预演无 AI 警告、报告无 `ai_generated`，`--execute` 照常过台账 / 读 OAuth 凭据 / 打开浏览器填表提交。更隐蔽的是 `publish-all` 的 YouTube 车道此前根本没把 `<article.md>` 透传给 `youtube upload`，所以即便 YouTube 车道以后加了 frontmatter 判定，总控仍会漏掉。
+
+**根因：** `twitter_publish.rs` 的 `TwitterPublishOptions` / `TwitterReport` 没有 `ai_generated` 字段；`youtube/plan.rs` 的 `CheckedPlan` 没有 AI 声明字段、`VideoPlan::check()` 只读 `article` 路径却从未读取文件内容；`app_syndicate.rs` 的 `twitter_ai_declaration_gate` 与 `youtube_argv` 的 `--article` 转发均缺失；两个车道的 `--execute` 路径都只有 `copy_risk` 一道闸。
+
+**修复：** ① `src/article.rs` 新增共用 `article_ai_generated(path)`（读文件并解析 frontmatter，读不到 / 解析失败按 false）、`ai_declaration_warning(platform)` 与 `ai_declaration_refusal(platform)`，统一预演警告与硬拒口径。② `src/twitter_publish.rs`：`TwitterPublishOptions` / `TwitterReport` 新增 `#[serde(default)] ai_generated`，`render_text` 追加警告，`run_twitter_publish` 在 `validate_media_exist` 与浏览器之前硬拒（AI 拒绝排在文案高危词之前，`--probe` 只读放行）。③ `src/youtube/plan.rs`：`CheckedPlan` 新增 `ai_declaration_required`，`VideoPlan::check()` 由 `self.article` 读 frontmatter 并在 `warnings` 追加警告；`src/youtube/cli.rs::run_upload_capture` 在 `video_copy_risk_refusal` 之前硬拒（早于读凭据 / 开浏览器）。④ `src/app_syndicate.rs`：新增 `twitter_ai_declaration_gate`，在 `run_twitter_publish_command` 与 `execute_twitter` 里先于 `twitter_copy_risk_gate` 调用并透传 `ai_generated`；`youtube_argv` 用 `resolve_article_path` 把解析后的 `--article` 透传给 YouTube 车道。⑤ `src/help.rs`、`docs/COMMANDS*.md`、`README*.md`、`docs/PLATFORM_RULES_ZH.md` 同步说明。
+
+**防复发：** ① 拒绝顺序固定为「AI 声明 → 文案高危词 → 台账 / 凭据 → 浏览器」，每条车道都用一条同时带高危词与 `ai_generated: true` 的测试锁住「错误信息不含广告法高危词」；② `publish-all` 不仅是入口转发，还要核对每个子命令的参数透传清单（本次 `youtube_argv` 漏了 `--article`）；③ 共用 frontmatter 读取与警告 / 拒绝文案，避免各平台文案漂移；④ `--probe` 只读探测不拒，避免挡住诊断路径。
+
+**证据：** 新增 8 条测试：`article::tests::article_ai_generated_reads_frontmatter_and_defaults_false_for_missing_or_unflagged`、`twitter_publish::tests::dry_run_ai_declaration_warns_and_carries_field`、`twitter_publish::tests::execute_refuses_ai_declaration_before_high_risk_copy_risk`、`app_syndicate::tests::twitter_publish_command_refuses_frontmatter_ai_declaration_before_copy_risk`、`publish_all_twitter_refuses_frontmatter_ai_declaration`、`youtube_upload_dry_run_warns_on_frontmatter_ai_declaration`、`youtube_upload_command_refuses_frontmatter_ai_declaration_before_copy_risk`、`publish_all_youtube_refuses_frontmatter_ai_declaration`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 只认 frontmatter `ai_generated: true`（`twitter-publish` / `youtube upload` 都没有 `--ai` 参数），文件缺失按 false；未真机复测拒绝路径（门禁在过台账 / 读凭据 / 开浏览器之前，纯本地判定）；YouTube 预演只在 `warnings:` 段警告、不往 JSON 加 `ai_generated` 字段，X 报告带 `ai_generated=true`；X 无官方 AI 声明勾选框，需人工自行标注；`src/copy_risk.rs` 未改，未跑变异测试。
+
 ### 2026-12-25 抖音文章直发车道不读 frontmatter `ai_generated`：`douyin-article --execute` 照常开浏览器填表
 
 **现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；小红书长文与各离线包都已消费这个声明，但抖音「文章」直发车道 `douyin-article <article.md> --execute` 与 `publish-all --douyin-article --execute` 只重扫文案高危词、不读 `ai_generated`：AI 写的文章预演无 AI 警告、报告无 `ai_generated`，`--execute` 照常打开浏览器填表（加 `--confirm-publish` 还会点发布），`publish-all` 同样放行。

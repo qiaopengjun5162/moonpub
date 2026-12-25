@@ -401,6 +401,8 @@ pub(crate) struct TwitterPublishOptions {
     pub probe: bool,
     /// `--headed`：显式要可见浏览器（首次登录/人工核对）；默认无头后台运行。
     pub headed: bool,
+    /// `--article` 指向的文章 frontmatter 声明 `ai_generated: true`；预演警告、`--execute` 硬拒。
+    pub ai_generated: bool,
 }
 
 /// 一次运行的报告（`--json` 直接序列化它）。
@@ -411,6 +413,9 @@ pub(crate) struct TwitterReport {
     /// 推文文案里的 `high-risk` 命中；预演照常返回并警告，非空时 `--execute` 在开浏览器之前硬拒。
     #[serde(default)]
     pub copy_risk_high: Vec<TweetCopyRiskFinding>,
+    /// 文章 frontmatter 的 AI 声明；预演警告，`--execute` 在开浏览器之前硬拒。
+    #[serde(default)]
+    pub ai_generated: bool,
     pub receipt: PublishReceipt,
 }
 
@@ -455,6 +460,12 @@ impl TwitterReport {
             lines.push(format!(
                 "⚠ {}",
                 tweet_copy_risk_warning(&self.copy_risk_high)
+            ));
+        }
+        if self.ai_generated {
+            lines.push(format!(
+                "⚠ {}",
+                crate::article::ai_declaration_warning("X（推特）")
             ));
         }
         lines.join("\n")
@@ -525,6 +536,11 @@ pub(crate) fn run_twitter_publish(opts: &TwitterPublishOptions) -> Result<Twitte
         Err(error) => return Err(error),
     };
     let copy_risk_high = scan_tweet_copy_risk(&plan.text);
+    // AI 声明硬拒排在文案高危词之前；app_syndicate 的入口也有一道同口径闸，
+    // 这里兜住直接调用 `run_twitter_publish` 的路径。
+    if opts.ai_generated && opts.execute && !opts.probe {
+        return Err(crate::article::ai_declaration_refusal("X（推特）"));
+    }
     if !opts.probe {
         validate_media_exist(&plan.media)?;
         if !opts.execute {
@@ -532,6 +548,7 @@ pub(crate) fn run_twitter_publish(opts: &TwitterPublishOptions) -> Result<Twitte
                 mode: "dry-run",
                 plan: plan.clone(),
                 copy_risk_high,
+                ai_generated: opts.ai_generated,
                 receipt: dry_run_receipt(&plan),
             });
         }
@@ -547,12 +564,14 @@ pub(crate) fn run_twitter_publish(opts: &TwitterPublishOptions) -> Result<Twitte
             mode: "probe",
             plan,
             copy_risk_high: copy_risk_high.clone(),
+            ai_generated: opts.ai_generated,
             receipt: probe_receipt(&dir, &summary),
         }),
         SessionOutcome::Uploaded(staged) => Ok(TwitterReport {
             mode: "execute",
             plan: plan.clone(),
             copy_risk_high: copy_risk_high.clone(),
+            ai_generated: opts.ai_generated,
             receipt: receipt_from(&staged),
         }),
     }
@@ -2274,6 +2293,7 @@ mod tests {
             execute: false,
             probe: false,
             headed: false,
+            ai_generated: false,
         };
         let report = run_twitter_publish(&opts).unwrap();
         assert_eq!(report.mode, "dry-run");
@@ -2297,6 +2317,7 @@ mod tests {
             execute: false,
             probe: false,
             headed: false,
+            ai_generated: false,
         };
         let err = run_twitter_publish(&opts).unwrap_err();
         assert!(err.contains("媒体文件不存在"), "{err}");
@@ -2324,6 +2345,7 @@ mod tests {
             mode: "execute",
             plan: build_plan(&[], "你好").unwrap(),
             copy_risk_high: Vec::new(),
+            ai_generated: false,
             receipt: PublishReceipt {
                 platform: PLATFORM,
                 execution: Execution::Published,
@@ -2390,5 +2412,39 @@ mod tests {
         let err = run_twitter_publish(&opts).unwrap_err();
         assert!(err.contains("广告法高危词"), "{err}");
         assert!(err.contains("第一@text"), "{err}");
+    }
+
+    #[test]
+    fn dry_run_ai_declaration_warns_and_carries_field() {
+        let opts = TwitterPublishOptions {
+            text: Some("简短文案".to_owned()),
+            ai_generated: true,
+            ..TwitterPublishOptions::default()
+        };
+        let report = run_twitter_publish(&opts).unwrap();
+        assert_eq!(report.mode, "dry-run");
+        assert!(report.ai_generated);
+        let text = report.render_text();
+        assert!(text.contains("ai_generated: true"), "{text}");
+        assert!(text.contains("AI 生成"), "{text}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["ai_generated"], true);
+    }
+
+    #[test]
+    fn execute_refuses_ai_declaration_before_high_risk_copy_risk() {
+        let opts = TwitterPublishOptions {
+            text: Some("行业第一的选择".to_owned()),
+            execute: true,
+            ai_generated: true,
+            ..TwitterPublishOptions::default()
+        };
+        let err = run_twitter_publish(&opts).unwrap_err();
+        assert!(err.contains("ai_generated: true"), "{err}");
+        assert!(err.contains("AI 生成"), "{err}");
+        assert!(
+            !err.contains("广告法高危词"),
+            "AI refusal must precede the copy-risk refusal: {err}"
+        );
     }
 }
