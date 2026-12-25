@@ -13,6 +13,7 @@ mod bare_domains;
 pub mod bundle;
 pub mod cli;
 pub mod config;
+mod diversion;
 mod douyin_article;
 mod douyin_package;
 mod douyin_publish;

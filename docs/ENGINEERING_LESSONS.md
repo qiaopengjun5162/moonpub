@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 Xiaohongshu RedSkill upload blocked ad-law wording but not off-platform diversion: name, intro and details could carry WeChat handles or bare domains
+
+**Symptom:** `xhs-longform` already rescanned title, description, tags and cleaned body for off-platform diversion and contact details (QR codes, WeChat, private-message lures, external links, bare domains, phone numbers), but the other direct Xiaohongshu lane `xhs-skill-upload` only checked `copy_risk` `high-risk`. A skill name, intro or details containing "add WeChat", "DM me" or `github.com` could still run `--execute`, open the browser and click publish — conflicting with the user's compliance-first requirement after a Xiaohongshu account violation.
+
+**Root cause:** The diversion term list and `word@origin` finding format lived as private constants and helpers inside `src/xhs_longform.rs`; `xhs_skill.rs` had no reusable entry point, and `SkillUploadReport` had no `diversion_hits` field.
+
+**Fix:** ① Added `src/diversion.rs` (`DIVERSION_TERMS`, `DiversionFinding`, `scan_field`, `list_findings`, `warning`, `refusal`) and migrated the private `xhs_longform` implementation onto it while keeping `XhsLongformDiversionFinding` as a type alias and preserving exact wording and tests. ② `src/xhs_skill.rs` adds `SkillDiversionFinding`, a `diversion_hits` report field and `scan_skill_diversion(name, intro, details, tags)`; the dry run warns and writes `diversion_hits[]` in `--json`, while `--execute` refuses before opening the browser after the copy-risk gate. ③ Synced `src/help.rs`, `docs/COMMANDS*.md`, `README*.md` and `docs/PLATFORM_RULES_ZH.md`.
+
+**Prevention:** ① Direct publish lanes on the same platform share one diversion term list and one warning/refusal wording via `src/diversion.rs` instead of copying term tables; ② refusal order is fixed as "copy-risk → diversion → browser", locked by a test that triggers both at once; ③ the diversion list deliberately omits topic words such as "公众号" and region-privacy terms that belong to `xhs_package::FORBIDDEN`, avoiding false positives on full articles or skill descriptions.
+
+**Evidence:** 5 new tests (2 in `diversion::tests`, 3 in `xhs_skill::tests`); targeted `xhs_skill` 35 passed, `xhs_longform` 29 passed; full-suite counts in `evidence.json`.
+
+**Boundary:** The term list is a behavioral heuristic, not a platform adjudication rule; the `--execute` refusal path was not retested on a live account (pure local decision before the browser opens); no `--allow-terms` bypass; `src/copy_risk.rs` untouched and mutation testing not run.
+
 ### 2026-12-25 The Bilibili long-form article lane ignored frontmatter `ai_generated`: `bili article --execute` (including `--draft-only`) still saved a draft and submitted for review
 
 **Symptom:** The AI writing commands (`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`) force `ai_generated: true` into the saved frontmatter; WeChat, Xiaohongshu, long-form, Douyin, Kuaishou, Bilibili offline packages, WeChat Channels, X and YouTube all consumed it, but `bili article --title ... --file <md> [--draft-only] [--execute]` only checked `copy_risk`: the preview had no AI warning and `--execute` read `BILI_COOKIE` and POSTed `/x/article/creative/draft/addupdate` (and without `--draft-only` also POSTed `/x/article/creative/article/submit`). This was the last gap in the article-lane AI declaration gate.

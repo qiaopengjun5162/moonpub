@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 小红书 Skill 上传只拦广告法高危词、不拦站外导流：名称 / 简介 / 介绍可带微信与裸域名直接上传
+
+**现象：** `xhs-longform` 已在预演与 `--execute` 重扫站外导流与联系方式（二维码 / 微信 / 私聊 / 私信 / 外链 / 裸域名 / 电话），但同一平台另一条直发车道 `xhs-skill-upload` 只重扫 `copy_risk` 的 `high-risk`；Skill 名称、简介、详细介绍里写「加微信 / 私聊 / github.com」仍能一路 `--execute` 打开浏览器并点「发布Skill」，与用户「小红书账号已违规、合规优先」的要求相左。
+
+**根因：** 导流词表与 `word@origin` 命中格式只写在 `src/xhs_longform.rs` 的私有常量与辅助函数里，`xhs_skill.rs` 没有可复用的入口；`SkillUploadReport` 也没有 `diversion_hits` 字段。
+
+**修复：** ① 新增 `src/diversion.rs`（`DIVERSION_TERMS`、`DiversionFinding`、`scan_field`、`list_findings`、`warning`、`refusal`），把 `xhs_longform` 的私有实现迁到共享模块并保留 `XhsLongformDiversionFinding` 类型别名，保留原有措辞与测试；② `src/xhs_skill.rs` 新增 `SkillDiversionFinding` 别名、`diversion_hits` 报告字段与 `scan_skill_diversion(name, intro, details, tags)`，预演警告并写进 `--json`，`--execute` 在文案高危词闸之后、打开浏览器之前硬拒；③ 同步 `src/help.rs`、`docs/COMMANDS*.md`、`README*.md`、`docs/PLATFORM_RULES_ZH.md`。
+
+**防复发：** ① 同一平台的直发车道共享同一份导流词表与警告/拒绝措辞，新增车道直接调 `src/diversion.rs`，不再复制词表；② 拒绝顺序固定「文案高危词 → 站外导流 → 浏览器」，并用一条同时命中两类的测试锁住优先级；③ 导流词表刻意不含「公众号」等主题词与地域隐私词，与 `xhs_package::FORBIDDEN` 分开维护，避免整篇文章或 Skill 介绍误伤。
+
+**证据：** 新增 5 条测试（`diversion::tests` 2 条、`xhs_skill::tests` 3 条）；定向 `xhs_skill` 35 passed、`xhs_longform` 29 passed；全量计数见 `evidence.json`。
+
+**边界：** 词表是行为启发式、不是平台判据；未真机复测 `--execute` 拒绝路径（纯本地判定，拒在打开浏览器之前）；无 `--allow-terms` 豁免；不改 `src/copy_risk.rs`，未跑变异测试。
+
 ### 2026-12-25 B 站专栏长文不读 frontmatter `ai_generated`：`bili article --execute`（含 `--draft-only`）仍会存草稿 / 提交审核
 
 **现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；公众号、小红书、长文、抖音、快手、B 站离线包、视频号、X、YouTube 都已消费，但 B 站专栏直发 `bili article --title ... --file <md> [--draft-only] [--execute]` 只读 `copy_risk`：预演无 AI 警告、报告无声明字段，`--execute` 照常读 `BILI_COOKIE` 并 POST `/x/article/creative/draft/addupdate`（非 `--draft-only` 还会 POST `/x/article/creative/article/submit`）。这是 AI 声明门禁在文章车道里的最后一个缺口。
