@@ -619,9 +619,10 @@ fn run_browser_upload(checked: &CheckedPlan) -> ReceiptResult {
 
 /// 自动化车道的终态映射。
 ///
-/// `Published` 的门槛比 API 车道更高：不只要点了发布，还要能从页面 URL 读回 id、且
-/// 填写的字段回读一致（见 [`browser::Staged::confirmed`]）。达不到就报 `PackageReady`
-/// ——「视频已经在你的浏览器里传好了，最后一步请人来做」，这是事实而不是委婉。
+/// `Published` 的门槛比 API 车道更高：不只要点了发布，还要能从页面 URL 读回 id、
+/// 填写的字段回读一致、且向导内回读到目标可见性单选选中（见
+/// [`browser::Staged::confirmed`]）。达不到就报 `PackageReady` ——「视频已经在你的
+/// 浏览器里传好了，最后一步请人来做」，这是事实而不是委婉。
 fn browser_receipt(staged: &browser::Staged, checked: &CheckedPlan) -> PublishReceipt {
     let held = browser::publish_gate(checked.plan.execute, checked.plan.privacy).hold_reason();
     if staged.confirmed() {
@@ -631,7 +632,7 @@ fn browser_receipt(staged: &browser::Staged, checked: &CheckedPlan) -> PublishRe
             execution: Execution::Published,
             url: Some(api::watch_url(&id)),
             skipped: None,
-            detail: format!("已通过页面发布，视频 id {id}（字段回读一致）"),
+            detail: format!("已通过页面发布，视频 id {id}（字段与可见性回读一致）"),
         };
     }
     let mut detail = match staged.notes.last() {
@@ -640,6 +641,9 @@ fn browser_receipt(staged: &browser::Staged, checked: &CheckedPlan) -> PublishRe
     };
     if !staged.problem.is_empty() {
         detail.push_str(&format!("；字段未确认：{}", staged.problem.join(", ")));
+    }
+    if staged.video_id.is_some() && !staged.visibility_confirmed {
+        detail.push_str("；可见性未确认（可能是私享草稿）");
     }
     PublishReceipt {
         platform: PLATFORM,
@@ -1504,6 +1508,7 @@ mod tests {
             verified: Vec::new(),
             problem: problem.to_vec(),
             publish_clicked: clicked,
+            visibility_confirmed: true,
             notes: Vec::new(),
         };
         let checked = checked_plan(Lane::Browser, true);
@@ -1522,6 +1527,18 @@ mod tests {
         let bad_field = browser_receipt(&staged(Some("abc123DEF-_"), &["title"], true), &checked);
         assert!(!bad_field.published());
         assert!(bad_field.detail.contains("title"), "{}", bad_field.detail);
+
+        // 没回读到目标可见性选中：可能只是私享草稿，不能记成已发布。
+        let mut unverified = staged(Some("abc123DEF-_"), &[], true);
+        unverified.visibility_confirmed = false;
+        let not_public = browser_receipt(&unverified, &checked);
+        assert!(!not_public.published());
+        assert_eq!(not_public.execution, Execution::PackageReady);
+        assert!(
+            not_public.detail.contains("可见性未确认"),
+            "{}",
+            not_public.detail
+        );
 
         // 停在发布前：`skipped.code` 要能被人拿去分支。
         let mut held = staged(None, &[], false);
@@ -1548,6 +1565,7 @@ mod tests {
             verified: Vec::new(),
             problem: Vec::new(),
             publish_clicked: false,
+            visibility_confirmed: false,
             notes: vec!["public 需要人点最后一步".to_owned()],
         };
         let receipt = browser_receipt(&staged, &checked_plan(Lane::Browser, true));

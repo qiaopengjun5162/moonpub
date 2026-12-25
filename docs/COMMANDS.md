@@ -1073,7 +1073,16 @@ youtube behavior notes:
   a hint to add `--headed`. The API lane writes `--tag` values; the browser lane
   fills title and description only (tags are not wired into the Studio
   automation yet). It never presses Publish
-  for `--privacy public` even with `--execute`, and with `--headed` it keeps the
+  for `--privacy public` even with `--execute` unless `MOONPUB_YOUTUBE_ALLOW_PUBLIC=1`
+  explicitly opts in. Before injecting the file it canonicalizes the video path;
+  wizard lookups and clicks are scoped to `ytcp-uploads-dialog` (the background
+  editor has same-named radios that look visible), click coordinates are checked
+  with `document.elementFromPoint`, and radio clicks are read back via
+  `aria-checked` / `checked`. `Published` requires all four: `#done-button`
+  clicked, a video id read, title/description readback matching, and the target
+  visibility radio confirmed selected in the wizard — otherwise the receipt
+  stays `package_ready` with the reason (e.g. visibility unconfirmed / possibly
+  a private draft). With `--headed` it keeps the
   window open whenever publication cannot be confirmed (including on error):
   dropping the browser would abort an in-flight upload, and a re-run would then
   create a duplicate video; in headless mode it prints that note and closes the
