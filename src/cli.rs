@@ -803,6 +803,9 @@ pub enum Command {
         out: PathBuf,
         copy_file: Option<PathBuf>,
         allow_terms: Option<String>,
+        /// 内容含 AI 生成成分：写进 `compliance.json.ai_declaration_required`；
+        /// 发布侧 `channels-publish --execute` 据此硬拒。
+        ai_generated: bool,
     },
     /// 视频号图文动态离线合规包：复用 cards --png 卡片，只出不上传不发布。
     ChannelsImagePost {
@@ -811,6 +814,9 @@ pub enum Command {
         copy_file: Option<PathBuf>,
         title_file: Option<PathBuf>,
         allow_terms: Option<String>,
+        /// 内容含 AI 生成成分：写进 `compliance.json.ai_declaration_required`；
+        /// 发布侧 `channels-publish --execute` 据此硬拒。
+        ai_generated: bool,
     },
     /// 快手合规包打包：纯本地，不登录不上传不发布，只出素材+文案+终审清单。
     KuaishouPackage {
@@ -2515,18 +2521,20 @@ fn parse_channels_publish(rest: &[String]) -> Result<Command, AppError> {
 fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
     let (video, tokens) = path_and_flags_with_values(
         rest,
-        "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]",
+        "channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b] [--ai]",
         &["--out", "--copy-file", "--allow-terms"],
     )?;
     let mut out = None;
     let mut copy_file = None;
     let mut allow_terms = None;
+    let mut ai_generated = false;
     // 只有 `--out` 只许给一次，`--allow-terms` 重复是后值覆盖 —— 这个不对称是上游原样，
     // 基准表里 `--allow-terms a --allow-terms b` 那条钉的就是它，别顺手改成 `_once`。
     Tokens::from_tokens(&tokens)
         .path_once("--out", &mut out)
         .path("--copy-file", &mut copy_file)
         .text("--allow-terms", &mut allow_terms)
+        .flag("--ai", &mut ai_generated)
         .run()?;
     let out = out.ok_or(AppError::MissingValue("channels-package 需要 --out <dir>"))?;
     Ok(Command::ChannelsPackage {
@@ -2534,6 +2542,7 @@ fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
         out,
         copy_file,
         allow_terms,
+        ai_generated,
     })
 }
 
@@ -2541,13 +2550,14 @@ fn parse_channels_package(rest: &[String]) -> Result<Command, AppError> {
 fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
     let (images_dir, tokens) = path_and_flags_with_values(
         rest,
-        "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]",
+        "channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--ai]",
         &["--out", "--copy-file", "--title-file", "--allow-terms"],
     )?;
     let mut out = None;
     let mut copy_file = None;
     let mut title_file = None;
     let mut allow_terms = None;
+    let mut ai_generated = false;
     // 与 `channels-package` 同一条不对称：只有 `--out` 只许给一次，`--title-file` 和
     // `--allow-terms` 重复都是后值覆盖。这是上游原样，基准表里那两条 `--title-file a --title-file b`
     // / `--allow-terms a --allow-terms b` 钉的就是它，别顺手改成 `_once`。
@@ -2556,6 +2566,7 @@ fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
         .path("--copy-file", &mut copy_file)
         .path("--title-file", &mut title_file)
         .text("--allow-terms", &mut allow_terms)
+        .flag("--ai", &mut ai_generated)
         .run()?;
     let out = out.ok_or(AppError::MissingValue(
         "channels-image-post 需要 --out <dir>",
@@ -2566,6 +2577,7 @@ fn parse_channels_image_post(rest: &[String]) -> Result<Command, AppError> {
         copy_file,
         title_file,
         allow_terms,
+        ai_generated,
     })
 }
 
@@ -4558,7 +4570,7 @@ mod tests {
         ("bogus", "Err(UnknownCommand(\"bogus\"))"),
         (
             "channels-package",
-            "Err(MissingValue(\"channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]\"))",
+            "Err(MissingValue(\"channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b] [--ai]\"))",
         ),
         (
             "channels-package v.mp4",
@@ -4566,11 +4578,15 @@ mod tests {
         ),
         (
             "channels-package v.mp4 --out d",
-            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None })",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None, ai_generated: false })",
         ),
         (
             "channels-package v.mp4 --out d --copy-file c.txt --allow-terms a|b",
-            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: Some(\"c.txt\"), allow_terms: Some(\"a|b\") })",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: Some(\"c.txt\"), allow_terms: Some(\"a|b\"), ai_generated: false })",
+        ),
+        (
+            "channels-package v.mp4 --out d --ai",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None, ai_generated: true })",
         ),
         (
             "channels-package v.mp4 --out d1 --out d2",
@@ -4590,7 +4606,7 @@ mod tests {
         ),
         (
             "channels-package --out d v.mp4",
-            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None })",
+            "Ok(ChannelsPackage { video: \"v.mp4\", out: \"d\", copy_file: None, allow_terms: None, ai_generated: false })",
         ),
         (
             "channels-package v.mp4 --allow-terms a --allow-terms b",
@@ -4602,15 +4618,19 @@ mod tests {
         ),
         (
             "channels-image-post",
-            "Err(MissingValue(\"channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]\"))",
+            "Err(MissingValue(\"channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--ai]\"))",
         ),
         (
             "channels-image-post imgs --out d",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None })",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None, ai_generated: false })",
         ),
         (
             "channels-image-post imgs --out d --copy-file c.txt --title-file t.txt --allow-terms a|b",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: Some(\"c.txt\"), title_file: Some(\"t.txt\"), allow_terms: Some(\"a|b\") })",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: Some(\"c.txt\"), title_file: Some(\"t.txt\"), allow_terms: Some(\"a|b\"), ai_generated: false })",
+        ),
+        (
+            "channels-image-post imgs --out d --ai",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None, ai_generated: true })",
         ),
         (
             "channels-image-post imgs --out d1 --out d2",
@@ -4638,7 +4658,7 @@ mod tests {
         ),
         (
             "channels-image-post --out d imgs",
-            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None })",
+            "Ok(ChannelsImagePost { images_dir: \"imgs\", out: \"d\", copy_file: None, title_file: None, allow_terms: None, ai_generated: false })",
         ),
         (
             "channels-image-post imgs --out",
@@ -5856,6 +5876,7 @@ mod tests {
             "note.txt".to_owned(),
             "--allow-terms".to_owned(),
             "微信|抖音".to_owned(),
+            "--ai".to_owned(),
         ])?;
         assert_eq!(
             opts.command,
@@ -5864,6 +5885,7 @@ mod tests {
                 out: PathBuf::from("pkg"),
                 copy_file: Some(PathBuf::from("note.txt")),
                 allow_terms: Some("微信|抖音".to_owned()),
+                ai_generated: true,
             }
         );
         Ok(())
@@ -5889,6 +5911,7 @@ mod tests {
             "title.txt".to_owned(),
             "--allow-terms".to_owned(),
             "微信".to_owned(),
+            "--ai".to_owned(),
         ])?;
         assert_eq!(
             opts.command,
@@ -5898,6 +5921,7 @@ mod tests {
                 copy_file: Some(PathBuf::from("note.txt")),
                 title_file: Some(PathBuf::from("title.txt")),
                 allow_terms: Some("微信".to_owned()),
+                ai_generated: true,
             }
         );
         Ok(())

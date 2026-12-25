@@ -5,9 +5,9 @@ use crate::app_article_commands::{
     run_humanize_command, run_preview_command, run_render_command,
 };
 use crate::app_content_commands::{
-    run_channels_package_command, run_intake_feishu_command, run_intake_photos_command,
-    run_intake_video_command, run_kuaishou_package_command, run_memoir_command,
-    run_photo_article_command, run_quote_command, run_xhs_package_command,
+    run_channels_image_post_command, run_channels_package_command, run_intake_feishu_command,
+    run_intake_photos_command, run_intake_video_command, run_kuaishou_package_command,
+    run_memoir_command, run_photo_article_command, run_quote_command, run_xhs_package_command,
 };
 use crate::app_draft_follow_up::{DraftFollowUp, DraftJsonKind, finalize_draft_follow_up};
 use crate::app_publish_commands::{
@@ -690,32 +690,8 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::ChannelsPackage { .. } => {
             run_channels_package_command(&options.command, options.json)
         }
-        Command::ChannelsImagePost {
-            images_dir,
-            out,
-            copy_file,
-            title_file,
-            allow_terms,
-        } => {
-            let opts = crate::channels_image_post::ChannelsImagePostOptions {
-                images_dir: images_dir.clone(),
-                out: out.clone(),
-                copy_file: copy_file.clone(),
-                title_file: title_file.clone(),
-                allow_terms: allow_terms.clone(),
-            };
-            let compliance = crate::channels_image_post::build_package(&opts)
-                .map_err(|m| build_failed("channels-image-post", m))?;
-            if options.json {
-                Ok(
-                    serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
-                        path: out.clone(),
-                        source: std::io::Error::other(e),
-                    })?,
-                )
-            } else {
-                Ok(crate::channels_image_post::render_text(&compliance, out))
-            }
+        Command::ChannelsImagePost { .. } => {
+            run_channels_image_post_command(&options.command, options.json)
         }
         Command::KuaishouPackage { .. } => {
             run_kuaishou_package_command(&options.command, options.json)
@@ -2514,6 +2490,7 @@ mod tests {
                     out: out.clone(),
                     copy_file: None,
                     allow_terms: None,
+                    ai_generated: false,
                 },
             ),
             (
@@ -2524,6 +2501,7 @@ mod tests {
                     copy_file: None,
                     title_file: None,
                     allow_terms: None,
+                    ai_generated: false,
                 },
             ),
             (

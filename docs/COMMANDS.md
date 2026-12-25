@@ -192,22 +192,29 @@ moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b
                                       frontmatter `ai_generated: true` in the --article file sets the same
                                       declaration without --ai (photo, card and video packages alike)
 
-moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b]
+moonpub channels-package <video.mp4> --out <dir> [--copy-file note.txt] [--allow-terms a|b] [--ai]
                                       Offline WeChat Channels package: ffprobe checks real specs
                                       (3s-8h, <=2GB, aspect 0.33-3.0, no GIF/HDR; H.265/low-res warn),
                                       scans copy for steering/contact red lines; compliance.json carries
                                       a non-blocking copy_risk block, and channels-publish --execute
                                       refuses any high-risk copy_risk hit before opening the browser;
-                                      never logs in or publishes.
+                                      --ai writes compliance.json.ai_declaration_required=true and adds
+                                      an AI-declaration step to the README SOP; channels-publish
+                                      --execute also refuses an AI-declared package before opening
+                                      the browser; never logs in or publishes.
 
-moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b]
+moonpub channels-image-post <images-dir> --out <dir> [--copy-file note.txt] [--title-file title.txt] [--allow-terms a|b] [--ai]
                                       Offline WeChat Channels image-post package: takes `cards --png`
                                       output (manifest order) or an image dir; hard checks <=18 images,
                                       aspect 0.33-3.0, no GIF; 20MB/copy/title are warnings only (official
                                       limits unpublished/conflicting). Scans copy+title for red lines;
                                       compliance.json carries a non-blocking copy_risk block (copy +
                                       short title); channels-publish --execute refuses any high-risk
-                                      hit before opening the browser; never logs in or publishes.
+                                      hit before opening the browser; --ai writes
+                                      compliance.json.ai_declaration_required=true and adds an
+                                      AI-declaration item to the manual review checklist;
+                                      channels-publish --execute also refuses an AI-declared package
+                                      before opening the browser; never logs in or publishes.
                                       Image content needs human review.
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
@@ -542,8 +549,11 @@ Behavior notes:
   `publish-all --bili-package --execute` (`bili images --execute`) hard-refuse it before opening
   the browser or uploading (preview and `--probe` still run and print an extra warning; the AI
   refusal precedes the copy-risk refusal; Kuaishou `--declare` does not waive it; legacy packages
-  without the field default to false). Publish such content manually and tick the platform AI
-  declaration; the Channels package still only carries the checklist reminder.
+  without the field default to false). Channels packages (`channels-package` / `channels-image-post`)
+  carry `compliance.json.ai_declaration_required=true` from `--ai`; `channels-publish --execute`
+  hard-refuses it before opening the browser (the preview plan shows a warning and the field;
+  legacy packages without it default to false). Publish such content manually and tick the platform
+  AI declaration.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -721,7 +731,7 @@ moonpub channels-publish <package-dir> [--json]
                                       Derive an offline publish plan from a channels-package/channels-image-post bundle (no browser)
 moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
                                       Opt-in auto-publish: probe/calibrate, upload, fill, gate-checked click; refuses if uncalibrated
-                                      --execute refuses before opening the browser on any copy_risk high-risk hit (copy.txt/title.txt rescan)
+                                      --execute refuses before opening the browser on ai_declaration_required=true (--ai package; ordered before copy_risk) or any copy_risk high-risk hit (copy.txt/title.txt rescan)
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
                                       auto-publish + high-risk ad-law copy refuses before any token call; draft-only push only warns
@@ -1008,8 +1018,9 @@ Behavior notes:
   `inputs.*.source`; missing inputs are not fabricated. Each platform's own gates still
   apply (no automatic waivers; `--allow-terms` is only forwarded to xhs / channels).
   `--max-images` (1..=30, default 18) is clamped to each platform's cap (xhs and kuaishou 18,
-  douyin 30, bili 9); `--ai` (or the article frontmatter `ai_generated: true`) is forwarded to douyin, kuaishou and
-  bili; each package records `checks.json.ai_declaration_required=true` and its publish lane
+  douyin 30, bili 9); `--ai` (or the article frontmatter `ai_generated: true`) is forwarded to xhs, douyin, kuaishou, channels and
+  bili; each package records `ai_declaration_required=true` (`checks.json` for xhs / douyin / kuaishou / bili,
+  `compliance.json` for channels-image-post) and its publish lane
   hard-refuses `--execute` before opening the browser or uploading (previews still plan and
   print a warning). A platform
   error still writes the manifest, then exits with `BuildFailed`; a built package whose
@@ -1758,8 +1769,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub wechat-health --json` → `command`, `schema_version: "wechat-health/v1"`, `status`, `profile_mode`, `session_file`, `session_file_exists`, sanitized `current_url`, `next_command`, `next_step`, `session_source` (`file` / `browser` / `none`), `whitelist` (same view as `doctor --json`)
 - `moonpub channels-doctor --json` → `command`, `schema_version: "channels-doctor/v1"`, `status` (`ready` / `needs_login`), `profile_mode`, sanitized `current_url` (query stripped), `menus_seen[]`, `next_command`, `next_step`. Read-only: never carries cookies, tokens, or QR data; uploading and publishing stay manual.
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
-- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `copy_risk_high[]` (`word`, `origin`; recorded copy_risk hits merged with a fresh rescan of copy.txt/title.txt, deduplicated), `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
-- `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, and it refuses before opening the browser when `copy_risk_high` is non-empty (high-risk ad-law wording recorded in compliance.json or found by rescanning copy.txt/title.txt); then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
+- `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `ai_declaration_required` (from `compliance.json.ai_declaration_required`; legacy packages default to false), `copy_risk_high[]` (`word`, `origin`; recorded copy_risk hits merged with a fresh rescan of copy.txt/title.txt, deduplicated), `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
+- `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, and it refuses before opening the browser when `ai_declaration_required` is true (packed with `--ai`; the refusal precedes the copy_risk refusal) or when `copy_risk_high` is non-empty (high-risk ad-law wording recorded in compliance.json or found by rescanning copy.txt/title.txt); then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`, `path`, optional `ledger_warning`, `record` (flattened `FeedbackRecord` plus derived `interactions` and `engagement_rate_bp`)
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`

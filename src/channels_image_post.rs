@@ -260,6 +260,23 @@ pub struct ChannelsImagePostOptions {
     pub copy_file: Option<PathBuf>,
     pub title_file: Option<PathBuf>,
     pub allow_terms: Option<String>,
+    /// 内容含 AI 生成成分：写进 `compliance.json.ai_declaration_required`，
+    /// 人工复核清单补「已勾选平台 AI 声明」；发布侧据此拒 `--execute`。
+    pub ai_generated: bool,
+}
+
+/// 人工复核清单（机器不假装能判定图片内容）；AI 声明包补一条平台 AI 声明项。
+fn manual_review_items(ai_generated: bool) -> Vec<&'static str> {
+    let mut items = vec![
+        "图片内容不得出现二维码/手机号/微信号/其他平台账号（机器不假装 OCR 能判定）",
+        "不得是轮播大字/简单拼凑的低质图卡（运营规范 5.14.1）",
+        "描述里的 #话题# 与短标题在后台实测后再定稿",
+        "发布前确认当日助手端图文张数提示（平台会调整）",
+    ];
+    if ai_generated {
+        items.push("内容含 AI 生成成分，发布时已勾选视频号平台的 AI 声明");
+    }
+    items
 }
 
 /// 构建图文动态合规包。退出码 0 只代表"包已就绪"，绝不宣称已发布。
@@ -348,14 +365,10 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         "allowed_terms": waived,
         "forbidden_hits": hits,
         "copy_risk": copy_risk_block(&copy, &title),
+        "ai_declaration_required": opts.ai_generated,
         "blocking_reasons": blocking,
         "warnings": warnings,
-        "manual_review_required": [
-            "图片内容不得出现二维码/手机号/微信号/其他平台账号（机器不假装 OCR 能判定）",
-            "不得是轮播大字/简单拼凑的低质图卡（运营规范 5.14.1）",
-            "描述里的 #话题# 与短标题在后台实测后再定稿",
-            "发布前确认当日助手端图文张数提示（平台会调整）",
-        ],
+        "manual_review_required": manual_review_items(opts.ai_generated),
         "publish_action": "manual",
         "overall_passed": passed,
         "failure_hint": if passed { String::new() } else { blocking.join("；") },
@@ -451,8 +464,16 @@ fn render_readme(compliance: &Value, copy: &str, title: &str) -> String {
 
 pub fn render_text(compliance: &Value, out: &Path) -> String {
     let passed = compliance["overall_passed"].as_bool().unwrap_or(false);
+    let ai_note = if compliance["ai_declaration_required"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        "\n  ai_declaration: required (tick the platform AI declaration when publishing manually; channels-publish --execute refuses this package)"
+    } else {
+        ""
+    };
     format!(
-        "channels image-post package (read-only, manual upload)\n  status: {}\n  images: {}\n  blocking: {}\n  warnings: {}\n  package: {}\n  next: review README.md checklist, then upload manually on channels.weixin.qq.com",
+        "channels image-post package (read-only, manual upload)\n  status: {}\n  images: {}\n  blocking: {}\n  warnings: {}\n  package: {}\n  next: review README.md checklist, then upload manually on channels.weixin.qq.com{}",
         if passed { "ready" } else { "blocked" },
         compliance["image_count"].as_u64().unwrap_or(0),
         compliance["blocking_reasons"]
@@ -460,6 +481,7 @@ pub fn render_text(compliance: &Value, out: &Path) -> String {
             .map_or(0, Vec::len),
         compliance["warnings"].as_array().map_or(0, Vec::len),
         out.display(),
+        ai_note,
     )
 }
 
@@ -637,6 +659,7 @@ mod tests {
             copy_file: Some(copy_path),
             title_file: Some(title_path),
             allow_terms: None,
+            ai_generated: false,
         })
         .unwrap();
         assert_eq!(
@@ -658,5 +681,53 @@ mod tests {
                 && h["level"] == "high-risk"),
             "短标题也要扫（origin=title）：{hits:?}"
         );
+    }
+
+    #[test]
+    fn ai_declaration_is_recorded_and_listed_in_readme() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("images");
+        fs::create_dir_all(&src).unwrap();
+        let img = image::RgbaImage::from_pixel(1080, 1440, image::Rgba([30, 80, 70, 255]));
+        img.save(src.join("01.png")).unwrap();
+
+        let flagged = build_package(&ChannelsImagePostOptions {
+            images_dir: src.clone(),
+            out: dir.path().join("out-ai"),
+            copy_file: None,
+            title_file: None,
+            allow_terms: None,
+            ai_generated: true,
+        })
+        .unwrap();
+        assert_eq!(flagged["ai_declaration_required"], true);
+        let review = flagged["manual_review_required"]
+            .as_array()
+            .expect("manual_review_required 必须是数组");
+        assert!(
+            review
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains("AI 声明"))),
+            "AI 复核项缺失：{review:?}"
+        );
+        let readme = fs::read_to_string(dir.path().join("out-ai/README.md")).unwrap();
+        assert!(readme.contains("- [ ] 内容含 AI 生成成分"), "{readme}");
+        let text = render_text(&flagged, Path::new("/tmp/pkg"));
+        assert!(text.contains("ai_declaration: required"), "{text}");
+
+        let plain = build_package(&ChannelsImagePostOptions {
+            images_dir: src,
+            out: dir.path().join("out-plain"),
+            copy_file: None,
+            title_file: None,
+            allow_terms: None,
+            ai_generated: false,
+        })
+        .unwrap();
+        assert_eq!(plain["ai_declaration_required"], false);
+        let readme = fs::read_to_string(dir.path().join("out-plain/README.md")).unwrap();
+        assert!(!readme.contains("AI 声明"), "{readme}");
+        let text = render_text(&plain, Path::new("/tmp/pkg"));
+        assert!(!text.contains("ai_declaration"), "{text}");
     }
 }

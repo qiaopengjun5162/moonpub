@@ -280,6 +280,7 @@ pub(crate) fn run_channels_package_command(
         out,
         copy_file,
         allow_terms,
+        ai_generated,
     } = command
     else {
         return Err(AppError::UnknownCommand("channels-package".to_owned()));
@@ -289,6 +290,7 @@ pub(crate) fn run_channels_package_command(
         out: out.clone(),
         copy_file: copy_file.clone(),
         allow_terms: allow_terms.clone(),
+        ai_generated: *ai_generated,
     };
     let compliance = crate::channels_package::build_package(&opts)
         .map_err(|m| build_failed("channels-package", m))?;
@@ -301,6 +303,44 @@ pub(crate) fn run_channels_package_command(
         )
     } else {
         Ok(crate::channels_package::render_text(&compliance, out))
+    }
+}
+
+/// `channels-image-post`：视频号图文动态离线合规包，复用 cards 卡片，只出不上传不发布。
+pub(crate) fn run_channels_image_post_command(
+    command: &Command,
+    json: bool,
+) -> Result<String, AppError> {
+    let Command::ChannelsImagePost {
+        images_dir,
+        out,
+        copy_file,
+        title_file,
+        allow_terms,
+        ai_generated,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("channels-image-post".to_owned()));
+    };
+    let opts = crate::channels_image_post::ChannelsImagePostOptions {
+        images_dir: images_dir.clone(),
+        out: out.clone(),
+        copy_file: copy_file.clone(),
+        title_file: title_file.clone(),
+        allow_terms: allow_terms.clone(),
+        ai_generated: *ai_generated,
+    };
+    let compliance = crate::channels_image_post::build_package(&opts)
+        .map_err(|m| build_failed("channels-image-post", m))?;
+    if json {
+        Ok(
+            serde_json::to_string_pretty(&compliance).map_err(|e| AppError::Io {
+                path: out.clone(),
+                source: std::io::Error::other(e),
+            })?,
+        )
+    } else {
+        Ok(crate::channels_image_post::render_text(&compliance, out))
     }
 }
 
