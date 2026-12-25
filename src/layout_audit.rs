@@ -66,7 +66,12 @@ fn blank_between_inline_tags(html: &str) -> Vec<String> {
                     )
             });
             if opens_inline {
-                let start = idx.saturating_sub(24);
+                // 正文是中文（3 字节/字），向回数 24 字节很容易落进某个字中间；
+                // 直接切就是 panic，把「要报的错」变成「报错前先崩」。
+                let mut start = idx.saturating_sub(24);
+                while start < idx && !html.is_char_boundary(start) {
+                    start += 1;
+                }
                 let snippet: String = html[start..].chars().take(80).collect();
                 hits.push(format!("`{snippet}`"));
             }
@@ -430,6 +435,28 @@ mod tests {
         let report = audit_html(
             Path::new("glued.html"),
             r#"<section style="text-align:left;"><p><strong>npx</strong> <code>tsx</code></p></section>"#,
+        );
+
+        assert!(!report.passed);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("whitespace-only text node")),
+            "errors: {:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn layout_audit_catches_blank_text_node_with_cjk_before_it() {
+        // 2026-12-24 实测：`moonpub health` 扫到旧文章 gzh-tools-roundup-2026.html
+        // 时在 `blank_between_inline_tags` 里 panic——向回 24 字节取摘要落进
+        // 中文字符中间。中文 3 字节/字、`</strong>` 恰好 9 字节，(L - 15) 总在
+        // 边界上，所以混一个 2 字节字符（α）才复现得出来。
+        let report = audit_html(
+            Path::new("cjk.html"),
+            r#"<section style="text-align:left;"><p><strong>中文α中中中中</strong> <code>tsx</code></p></section>"#,
         );
 
         assert!(!report.passed);
