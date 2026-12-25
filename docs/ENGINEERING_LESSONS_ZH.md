@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 覆盖率阶段偶发失败：`temp_dir` 用 `pid + seq` 却不先清理目录，pid 复用时吃到旧测试残留的封面文件
+
+**现象：** `./scripts/evidence.sh record` 在 llvm-cov 插桩阶段红了一条 `douyin_article::tests::build_plan_uses_frontmatter_and_warns_when_cover_missing`（`prepared.plan.cover.is_none()` 断言失败），而同一份代码普通 `cargo nextest run` 全绿；失败依赖进程号是否恰好复用了历史测试留下的 `/tmp` 目录。
+
+**根因：** `douyin_article.rs` 测试模块的 `temp_dir(tag)` 用 `std::process::id()` + 进程内原子 `TEMP_SEQ` 拼目录名并只做 `create_dir_all`。不少旧测试结束时没有 `remove_dir_all`，一旦操作系统复用 pid，上一次运行同 tag 同 seq 写下的 `demo.cover.png` 会原样留在目录里，后续 `build_plan` 自动找到默认封面 `<stem>.cover.png`。
+
+**修复：** `temp_dir` 改调新辅助函数 `fresh_temp_dir`：先 `remove_dir_all`（忽略不存在错误）再 `create_dir_all`，保证每次拿到的都是干净空目录；补回归测试 `temp_dir_removes_stale_files_from_reused_pid_and_seq`，直接向预填了残留封面的目录调用 `fresh_temp_dir` 并断言残留已消失。
+
+**防复发：** 临时目录名只要含 pid（无随机熵），创建前就必须先清空同名目录或改用 `tempfile::TempDir` 自动唯一命名与 Drop 清理；测试断言「文件不存在」前必须确认目录本身不是继承来的旧目录。
+
+**证据：** 本轮 `evidence.sh record` 覆盖率阶段的真实失败栈（`prepared.plan.cover.is_none()` at `src/douyin_article.rs:3016`）；修复后重跑 `./scripts/evidence.sh record` 与新增回归测试。
+
+**边界：** 本仓其它测试模块若仍用 `pid + 固定 tag` + `create_dir_all` 且不清理，理论上有同类隐患，本轮只修实际踩到的 `douyin_article` 一处，不全局扫描改写。
+
 ### 2026-12-25 抖音文章直发与 B 站专栏只拦广告法高危词、不拦站外导流：`--execute` 照样开浏览器填表 / 存草稿
 
 **现象：** 共享导流词表抽出来后只接了 `xhs-longform` 与 `xhs-skill-upload`；`douyin-article`（含 `publish-all --douyin-article`）和 `bili article --execute`（含 `--draft-only`）仍只扫 `copy_risk` 与 `ai_generated`，正文里写「加微信 / 私聊 / github.com」时预演无提示、执行照常开浏览器填表或存草稿提交审核。

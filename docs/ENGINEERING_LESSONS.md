@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 Flaky failure during coverage run: `temp_dir` used `pid + seq` with `create_dir_all` without cleanup, inheriting leftover files from reused PIDs
+
+**Symptom:** `./scripts/evidence.sh record` failed in the llvm-cov pass on `douyin_article::tests::build_plan_uses_frontmatter_and_warns_when_cover_missing` (`assertion failed: prepared.plan.cover.is_none()`), while a plain `cargo nextest run` on the same code was green. Whether it failed depended on whether the OS reused a process ID that earlier test runs had already used in `/tmp`.
+
+**Root cause:** `douyin_article.rs`'s test `temp_dir(tag)` built directory names from `std::process::id()` plus an in-process atomic `TEMP_SEQ` and only called `create_dir_all`. Many older tests never remove their temp dirs at the end, so after PID reuse a `demo.cover.png` written by a prior test with the same tag and sequence remained on disk and `build_plan` picked it up as the default `<stem>.cover.png` cover.
+
+**Fix:** `temp_dir` now delegates to a new `fresh_temp_dir` helper that runs `remove_dir_all` (ignoring not-found errors) before `create_dir_all`, guaranteeing a clean empty directory each time; regression test `temp_dir_removes_stale_files_from_reused_pid_and_seq` pre-populates a directory with a stale cover, calls `fresh_temp_dir` and asserts the leftover is gone.
+
+**Prevention:** Any temp directory name containing a PID (no random entropy) must clear a pre-existing directory before creating it, or use `tempfile::TempDir` for collision-free naming with Drop cleanup; before asserting a file is absent, ensure the directory itself is not an inherited leftover.
+
+**Evidence:** The real failure stack from `evidence.sh record` during the coverage pass (`prepared.plan.cover.is_none()` at `src/douyin_article.rs:3016`), plus the passing re-run of `evidence.sh record` and the new regression test after the fix.
+
+**Boundary:** Other test modules that still build `pid + fixed tag` directories with bare `create_dir_all` and never clean up could theoretically hit the same class of issue; this slice fixes only the `douyin_article` helper that actually failed rather than rewriting unrelated tests.
+
 ### 2026-12-25 Douyin article direct lane and Bilibili long-form articles blocked ad-law wording but not diversion: `--execute` still opened the browser or saved a draft
 
 **Symptom:** After the shared diversion list was extracted, only `xhs-longform` and `xhs-skill-upload` used it. `douyin-article` (including `publish-all --douyin-article`) and `bili article --execute` (including `--draft-only`) still checked only `copy_risk` and `ai_generated`: body text containing "add WeChat", "DM me" or `github.com` produced no preview warning and proceeded to open the browser or save a draft for review.

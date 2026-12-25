@@ -2860,8 +2860,15 @@ mod tests {
             "moonpub-douyin-article-test-{tag}-{}-{seq}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        fresh_temp_dir(&dir)
+    }
+
+    /// pid 会被操作系统复用，而不少旧测试不清理临时目录：只 `create_dir_all` 会把
+    /// 上一轮同 pid+seq 写下的 `<stem>.cover.png` 留进来，让 `cover.is_none()` 偶发失败。
+    fn fresh_temp_dir(dir: &Path) -> PathBuf {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("create temp dir");
+        dir.to_path_buf()
     }
 
     fn temp_article(tag: &str, name: &str, content: &str) -> (PathBuf, PathBuf) {
@@ -2869,6 +2876,23 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, content).expect("write temp article");
         (dir, path)
+    }
+
+    #[test]
+    fn temp_dir_removes_stale_files_from_reused_pid_and_seq() {
+        let root = std::env::temp_dir().join(format!(
+            "moonpub-douyin-article-test-stale-unit-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("demo.cover.png"), b"stale-cover").unwrap();
+        let dir = fresh_temp_dir(&root);
+        assert_eq!(dir, root);
+        assert!(
+            !dir.join("demo.cover.png").exists(),
+            "复用 pid+seq 的旧目录里的封面残留必须先清掉"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn opts(article: PathBuf) -> DouyinArticleOptions {
