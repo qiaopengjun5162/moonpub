@@ -40,7 +40,7 @@
 
 **防复发：** ① 每个读 Markdown 正文、会写平台状态的直发车道都要在预演 `prepare` 阶段消费 `src/diversion.rs`，执行闸固定顺序「AI 声明 → 文案高危词 → 站外导流 → 凭据 / 网络」；② 用一条同时含两类命中与一条只含导流的测试分别锁住「优先级」和「入口不旁路」（`bili/cli.rs` 单独测 `run_bili`）；③ 不臆造未核实的平台判例措辞，跨平台共用保守风控理由。
 
-**证据：** 新增 5 条测试（`douyin_article` 2 条、`bili::article` 2 条、`bili::cli` 1 条）；定向相关车道 333 passed；全量 3451 passed / 2 skipped（基线 3446，+5）；`check-clean` 3783 生产函数 / 28 笔在册债。
+**证据：** 本门禁新增 5 条测试（`douyin_article` 2 条、`bili::article` 2 条、`bili::cli` 1 条），另加 `temp_dir` 残留清理回归测试 1 条；定向相关车道 333 passed；全量 3452 passed / 2 skipped（基线 3446，+6）；`check-clean` 3783 生产函数 / 28 笔在册债。
 
 **边界：** 词表是行为启发式、不是平台判据；未真机复测拒绝路径（纯本地判定，拒在浏览器 / 凭据之前）；无 `--allow-terms` 豁免；`bili submit` / `bili images` 等非文章直发仍只有 `copy_risk` 门禁；未改 `src/copy_risk.rs`，未跑变异测试。
 

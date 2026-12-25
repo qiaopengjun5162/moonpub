@@ -40,7 +40,7 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 **Prevention:** ① Every direct lane reading a Markdown body and mutating platform state consumes `src/diversion.rs` in `prepare`, with execute gates ordered "AI → copy-risk → diversion → credentials/network"; ② lock precedence with a test hitting both gates and non-bypass with a separate entry-point test (`run_bili` covered in `bili/cli.rs`); ③ never invent unverified platform precedent wording — share a conservative risk rationale across non-Xiaohongshu lanes.
 
-**Evidence:** 5 new tests (2 `douyin_article`, 2 `bili::article`, 1 `bili::cli`); targeted related lanes 333 passed; full suite 3451 passed / 2 skipped (+5 over baseline 3446); `check-clean` 3783 production functions / 28 tracked debts.
+**Evidence:** 5 new gate tests (2 `douyin_article`, 2 `bili::article`, 1 `bili::cli`) plus 1 regression test for `temp_dir` leftover cleanup; targeted related lanes 333 passed; full suite 3452 passed / 2 skipped (+6 over baseline 3446); `check-clean` 3783 production functions / 28 tracked debts.
 
 **Boundary:** The word list is a behavioral heuristic, not a platform adjudication rule; refusal paths were not retested on live accounts (pure local decisions before browser/credentials); no `--allow-terms` bypass; non-article lanes such as `bili submit` / `bili images` still have only `copy_risk`; `src/copy_risk.rs` untouched and mutation testing not run.
 
