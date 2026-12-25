@@ -332,7 +332,7 @@ const RULES: &[Rule] = &[
             "xhs_ledger",
             "xhs_package",
         ],
-        why: "B 站是独立平台适配层：登录态、wbi 签名和端点只该认识 http_client / error / media_meta / 自己的子模块；一旦它看见微信或小红书的发布链，两条互不相干的链路就会一起漂",
+        why: "B 站是独立平台适配层：登录态、wbi 签名和端点只该认识 http_client / error / media_meta / article（只读 frontmatter 的 ai_generated 声明，不引入发布链） / 自己的子模块；一旦它看见微信或小红书的发布链，两条互不相干的链路就会一起漂",
     },
     // 2026-12-14 新增：youtube 的模块头（`src/youtube/browser.rs`）公开承诺「与微信/小红书/B 站
     // 的浏览器通道隔离」，那句承诺只有挂在这里才是约束，写在注释里只是意图。两条车道各自
@@ -860,6 +860,7 @@ fn the_scanner_actually_sees_dependencies() {
         "protocol->theme",
         "bili->http_client",
         "bili->media_meta",
+        "bili->article",
         "youtube->http_client",
         "youtube->receipt",
         "xhs_package->image_frame",

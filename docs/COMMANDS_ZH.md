@@ -453,6 +453,9 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   （`publish-all` 取命令的 `<article.md>`）：预演在 `warnings:` 里警告（X 报告另写 `ai_generated=true`），
   `--execute` 在读凭据或开浏览器之前硬拒（AI 拒绝排在文案高危词拒绝之前），请人工发布并勾选平台
   AI 声明（X 无勾选框时自行标注 AI 生成内容）。
+  `bili article` 读投稿源文件 frontmatter `ai_generated: true`（给了 `--article` 时同时读原文章）：
+  预演照常出计划并打印 AI 警告，`--execute`（含 `--draft-only`）在读凭据 / 存草稿之前硬拒（AI 拒绝
+  排在文案高危词拒绝之前），请人工在 B 站创作中心发布并勾选平台 AI 声明。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -1294,6 +1297,7 @@ moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
 moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] [--execute]
 moonpub bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] [--execute]
+moonpub bili article --title <text> --file <article.md> [--category <name-or-id>] [--draft-only] [--article <article.md>] [--execute]
 ```
 
 bili 行为说明：

@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 B 站专栏长文不读 frontmatter `ai_generated`：`bili article --execute`（含 `--draft-only`）仍会存草稿 / 提交审核
+
+**现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；公众号、小红书、长文、抖音、快手、B 站离线包、视频号、X、YouTube 都已消费，但 B 站专栏直发 `bili article --title ... --file <md> [--draft-only] [--execute]` 只读 `copy_risk`：预演无 AI 警告、报告无声明字段，`--execute` 照常读 `BILI_COOKIE` 并 POST `/x/article/creative/draft/addupdate`（非 `--draft-only` 还会 POST `/x/article/creative/article/submit`）。这是 AI 声明门禁在文章车道里的最后一个缺口。
+
+**根因：** `ArticleBody` 没有 `ai_generated` 字段；`prepare` 把 frontmatter 直接 `strip_frontmatter` 丢掉、只读正文可见字数与广告法高危词；`run_article` 与 `article::run` 都只有 `execute_copy_risk_gate` 一道闸。
+
+**修复：** ① `src/bili/article.rs`：`ArticleBody` 新增 `ai_generated: bool`；`prepare` 用 `crate::article::parse_frontmatter(&raw).ai_generated` 或 `plan.article` 指向的原文章 frontmatter（任一为真即生效）；新增 `ai_declaration_warning(bool)` 与 `execute_ai_declaration_gate(&ArticleBody)`；`render_plan` 在 AI 声明时追加 `warning:` 行；`run` 入口在 `execute_copy_risk_gate` 之前调 AI 闸。② `src/bili/cli.rs::run_article`：预演早退之后、`execute_copy_risk_gate` 与读凭据之前调 `article::execute_ai_declaration_gate`。③ `tests/module_boundaries.rs`：`bili->article` 依赖边加入扫描器自检已知清单并更新 `bili` 规则说明（只读 frontmatter 声明，不引入发布链）。④ `src/help.rs`、`docs/COMMANDS*.md`、`README*.md`、`docs/PLATFORM_RULES_ZH.md` 同步。
+
+**防复发：** ① 每条读 Markdown 文章、会写平台状态的车道都要在 `prepare` 阶段消费 `ai_generated`，拒绝顺序固定「AI 声明 → 文案高危词 → 凭据 / 网络」；② `--draft-only` 也是写平台，不能因「只存草稿」放行；③ 新增跨模块只读依赖时同步 `tests/module_boundaries.rs` 的已知依赖边，锁住扫描器还能看见它；④ 投稿正文与台账文章分离时，任一声明即生效，避免把干净正文副本当绕过口。
+
+**证据：** 新增 3 条测试：`bili::article::tests::frontmatter_ai_declaration_warns_on_preview_and_refuses_execute_before_copy_risk`、`bili::article::tests::linked_article_frontmatter_also_triggers_ai_declaration`、`bili::cli::tests::article_execute_refuses_ai_declaration_before_copy_risk_and_credentials`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 只认 frontmatter `ai_generated: true`（`bili article` 没有 `--ai` 参数），`false` 不误判；未真机复测拒绝路径（门禁在存草稿 / 读凭据之前，纯本地判定）；`bili submit` / `bili images` 的视频 / 动态车道没有文章正文输入，仍只有 `copy_risk` 门禁；不改 `src/copy_risk.rs`，未跑变异测试。
+
 ### 2026-12-25 X（推特）与 YouTube 车道不读 frontmatter `ai_generated`：`--execute` 照样过台账 / 读凭据 / 开浏览器
 
 **现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；公众号、小红书、抖音、快手、B 站、视频号的文章车道都已消费，但 `twitter-publish --article <md>` 与 `youtube upload --article <md>`（含 `publish-all --twitter-text / --twitter-text-file` 与 `publish-all --youtube-video`）只读 `copy_risk`：预演无 AI 警告、报告无 `ai_generated`，`--execute` 照常过台账 / 读 OAuth 凭据 / 打开浏览器填表提交。更隐蔽的是 `publish-all` 的 YouTube 车道此前根本没把 `<article.md>` 透传给 `youtube upload`，所以即便 YouTube 车道以后加了 frontmatter 判定，总控仍会漏掉。
