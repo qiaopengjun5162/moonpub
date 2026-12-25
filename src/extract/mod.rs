@@ -1,0 +1,1139 @@
+//! `moonpub extract`：把公开链接或本地文件拆成可读的素材包。
+//!
+//! 借鉴 DouSnap 的「一条链接 → 元数据 / 文稿 / 媒体 / AI 拆解」工作流，但按 MoonPub
+//! 的本地优先边界重写：默认不联网、不调用 AI；远端元数据/媒体只通过本机 `yt-dlp`
+//! 取平台公开内容，本地 ASR 只在用户显式提供 whisper 模型时启动，AI 分析只在
+//! `--ai` / `--summary` / `--hooks` / `--script` / `--translate` / `--ocr` 时调用已配置
+//! 的 AI 通道。产物写到 `--out` 或 `output/extract/<slug>/`（默认被 `.gitignore` 忽略）。
+
+mod ai;
+mod cli;
+mod media;
+mod pack;
+mod tools;
+mod transcript;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::ai::AiProvider;
+use crate::config::Config;
+use crate::error::AppError;
+
+use ai::AiSettings;
+use media::{RemoteMeta, SubtitleLangs};
+use pack::{AiSummary, Assets, CopyRiskBlock, Manifest, MetadataFile};
+use transcript::Transcript;
+
+pub(crate) use cli::parse_extract_command;
+
+const DEFAULT_HOOKS: usize = 5;
+const DEFAULT_OPENING_HOOKS: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMode {
+    None,
+    Cover,
+    Audio,
+    Video,
+    All,
+}
+
+impl MediaMode {
+    pub(crate) fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "cover" => Ok(Self::Cover),
+            "audio" => Ok(Self::Audio),
+            "video" => Ok(Self::Video),
+            "all" => Ok(Self::All),
+            _ => Err(extract_error(
+                &format!("未知的 --media 取值：{raw}"),
+                "可选值：none | cover | audio | video | all",
+            )),
+        }
+    }
+
+    fn wants_cover(self) -> bool {
+        matches!(self, Self::Cover | Self::All)
+    }
+
+    fn wants_audio(self) -> bool {
+        matches!(self, Self::Audio | Self::All)
+    }
+
+    fn wants_video(self) -> bool {
+        matches!(self, Self::Video | Self::All)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractCommand {
+    pub input: String,
+    pub out: Option<PathBuf>,
+    pub platform: Option<String>,
+    pub lang: Option<String>,
+    pub media: MediaMode,
+    pub ai: bool,
+    pub summary: bool,
+    pub hooks: Option<usize>,
+    pub script: bool,
+    pub translate: Option<String>,
+    pub ocr: bool,
+    pub whisper_model: Option<PathBuf>,
+    pub whisper_bin: Option<PathBuf>,
+}
+
+impl ExtractCommand {
+    fn wants_summary(&self) -> bool {
+        self.summary || self.ai
+    }
+
+    fn wants_script(&self) -> bool {
+        self.script || self.ai
+    }
+
+    fn hook_count(&self) -> Option<usize> {
+        if self.ai {
+            Some(self.hooks.unwrap_or(DEFAULT_HOOKS))
+        } else {
+            self.hooks
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SourceBrief {
+    pub title: String,
+    pub platform: String,
+    pub author: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub source_url: Option<String>,
+    pub description: Option<String>,
+}
+
+struct ExtractState {
+    out_dir: PathBuf,
+    metadata: MetadataFile,
+    transcript: Option<Transcript>,
+    assets: Assets,
+    ocr_images: Vec<PathBuf>,
+    warnings: Vec<String>,
+}
+
+#[derive(Default)]
+struct RemoteDownloads {
+    cover: Option<PathBuf>,
+    video: Option<PathBuf>,
+    audio: Option<PathBuf>,
+}
+
+pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    let needs_ai = command.wants_summary()
+        || command.wants_script()
+        || command.hook_count().is_some()
+        || command.translate.is_some()
+        || command.ocr;
+    let settings = if needs_ai {
+        Some(AiSettings::resolve(cfg)?)
+    } else {
+        None
+    };
+    if command.ocr
+        && settings
+            .as_ref()
+            .is_some_and(|settings| settings.provider != AiProvider::OpenAi)
+    {
+        return Err(AppError::PhotoVisionProviderUnsupported);
+    }
+    let mut state = if is_url(&command.input) {
+        prepare_remote(command)?
+    } else {
+        prepare_local(command)?
+    };
+    let (ai_summary, risk) = generate_ai(settings.as_ref(), command, &mut state)?;
+    let manifest = write_outputs(state, ai_summary, risk)?;
+    if json {
+        serde_json::to_string(&manifest).map_err(|error| AppError::ExtractFailed {
+            message: format!("序列化 extract 结果失败：{error}"),
+            hint: "这是内部错误；请保留输入与报错信息".to_owned(),
+        })
+    } else {
+        Ok(pack::render_report(&manifest))
+    }
+}
+
+fn is_url(input: &str) -> bool {
+    let trimmed = input.trim();
+    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+}
+
+fn prepare_remote(command: &ExtractCommand) -> Result<ExtractState, AppError> {
+    let meta = media::fetch_remote_metadata(command.input.trim())?;
+    let platform = command
+        .platform
+        .clone()
+        .unwrap_or_else(|| media::platform_for(meta.extractor.as_deref(), &meta.source_url));
+    let out_dir = resolve_out_dir(command, &meta.title)?;
+    let tmp = make_tempdir()?;
+    let mut warnings = Vec::new();
+    let downloads = download_remote_assets(command, &meta, &out_dir, tmp.path(), &mut warnings)?;
+    let mut ocr_images = Vec::new();
+    if command.ocr
+        && let Some(cover) = &downloads.cover
+    {
+        ocr_images.push(cover.clone());
+    }
+    let transcript =
+        acquire_remote_transcript(command, &meta, &downloads, tmp.path(), &mut warnings)?;
+    let metadata = MetadataFile {
+        input: command.input.trim().to_owned(),
+        kind: "url".to_owned(),
+        platform,
+        title: meta.title.clone(),
+        author: meta.author.clone(),
+        description: meta.description.clone(),
+        duration_secs: meta.duration_secs,
+        source_url: Some(meta.source_url.clone()),
+        extractor: meta.extractor.clone(),
+        video_id: meta.video_id.clone(),
+        tags: meta.tags.clone(),
+        upload_date: meta.upload_date.clone(),
+        thumbnail: meta.thumbnail.clone(),
+        subtitle_langs: meta.subtitle_langs.clone(),
+        extracted_at: String::new(),
+    };
+    let assets = assets_from_downloads(&out_dir, &downloads);
+    Ok(ExtractState {
+        out_dir,
+        metadata,
+        transcript,
+        assets,
+        ocr_images,
+        warnings,
+    })
+}
+
+fn assets_from_downloads(out_dir: &Path, downloads: &RemoteDownloads) -> Assets {
+    Assets {
+        cover: downloads
+            .cover
+            .as_deref()
+            .map(|path| pack::asset_ref(out_dir, path)),
+        video: downloads
+            .video
+            .as_deref()
+            .map(|path| pack::asset_ref(out_dir, path)),
+        audio: downloads
+            .audio
+            .as_deref()
+            .map(|path| pack::asset_ref(out_dir, path)),
+        images: Vec::new(),
+    }
+}
+
+fn download_remote_assets(
+    command: &ExtractCommand,
+    meta: &RemoteMeta,
+    out_dir: &Path,
+    tmp: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<RemoteDownloads, AppError> {
+    let mut downloads = RemoteDownloads::default();
+    if command.media.wants_cover() || command.ocr {
+        downloads.cover = media::download_cover(&meta.source_url, meta, tmp, out_dir, warnings);
+    }
+    if command.media.wants_video() {
+        let video = media::download_video(&meta.source_url, tmp, out_dir)?;
+        downloads.video = Some(video);
+    }
+    if command.media.wants_audio() {
+        let audio = match &downloads.video {
+            Some(video) => match media::extract_audio_from(video, out_dir) {
+                Ok(path) => path,
+                Err(error) => {
+                    warnings.push(format!("从视频抽取音频失败，改用 yt-dlp 单独下载：{error}"));
+                    media::download_audio(&meta.source_url, tmp, out_dir)?
+                }
+            },
+            None => media::download_audio(&meta.source_url, tmp, out_dir)?,
+        };
+        downloads.audio = Some(audio);
+    }
+    Ok(downloads)
+}
+
+fn acquire_remote_transcript(
+    command: &ExtractCommand,
+    meta: &RemoteMeta,
+    downloads: &RemoteDownloads,
+    tmp: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Transcript>, AppError> {
+    if let Some(pick) = media::choose_subtitle(
+        &meta.subtitle_langs.manual,
+        &meta.subtitle_langs.automatic,
+        command.lang.as_deref(),
+    ) && let Some(transcript) = media::fetch_subtitle(&meta.source_url, &pick, tmp, warnings)
+    {
+        return Ok(Some(transcript));
+    }
+    if let Some(model) = resolve_whisper_model(command) {
+        let source = match (&downloads.audio, &downloads.video) {
+            (Some(audio), _) => audio.clone(),
+            (None, Some(video)) => video.clone(),
+            (None, None) => media::download_audio(&meta.source_url, tmp, tmp)?,
+        };
+        let transcript = media::transcribe_with_whisper(
+            &source,
+            &model,
+            command.lang.as_deref(),
+            command.whisper_bin.as_deref(),
+            tmp,
+        )?;
+        return Ok(Some(transcript));
+    }
+    warnings.push(
+        "未取得可用文稿：平台没有匹配字幕，且未提供 whisper 模型；可用 --whisper-model <path> 启用本地转写"
+            .to_owned(),
+    );
+    Ok(None)
+}
+
+fn resolve_whisper_model(command: &ExtractCommand) -> Option<PathBuf> {
+    command.whisper_model.clone().or_else(|| {
+        std::env::var("WHISPER_MODEL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn prepare_local(command: &ExtractCommand) -> Result<ExtractState, AppError> {
+    let path = PathBuf::from(&command.input);
+    let metadata = fs::metadata(&path).map_err(|source| AppError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    if metadata.is_dir() {
+        let images = collect_dir_images(&path)?;
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "images".to_owned());
+        return prepare_local_images(command, &title, images);
+    }
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_image_ext(&ext) {
+        let title = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image".to_owned());
+        return prepare_local_images(command, &title, vec![path]);
+    }
+    if is_video_ext(&ext) || is_audio_ext(&ext) {
+        return prepare_local_media(command, &path, &ext);
+    }
+    if is_transcript_ext(&ext) {
+        return prepare_local_transcript(command, &path, &ext);
+    }
+    Err(extract_error(
+        &format!("不支持的本地输入类型：{}", path.display()),
+        "支持公开链接、图片（jpg/jpeg/png/webp）、视频/音频文件、.srt/.vtt/.md/.txt 文稿或图片目录",
+    ))
+}
+
+fn collect_dir_images(dir: &Path) -> Result<Vec<PathBuf>, AppError> {
+    let entries = fs::read_dir(dir).map_err(|source| AppError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut images: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| is_image_ext(&ext.to_ascii_lowercase()))
+        })
+        .collect();
+    images.sort();
+    if images.is_empty() {
+        return Err(extract_error(
+            &format!("目录中没有可识别的图片：{}", dir.display()),
+            "支持的图片格式：jpg/jpeg/png/webp",
+        ));
+    }
+    Ok(images)
+}
+
+fn prepare_local_images(
+    command: &ExtractCommand,
+    title: &str,
+    images: Vec<PathBuf>,
+) -> Result<ExtractState, AppError> {
+    let out_dir = resolve_out_dir(command, title)?;
+    let platform = command
+        .platform
+        .clone()
+        .unwrap_or_else(|| "local".to_owned());
+    let metadata = local_metadata(command, "local-images", &platform, title, None);
+    let assets = Assets {
+        images: images
+            .iter()
+            .map(|path| pack::asset_ref(&out_dir, path))
+            .collect(),
+        ..Assets::default()
+    };
+    Ok(ExtractState {
+        out_dir,
+        metadata,
+        transcript: None,
+        assets,
+        ocr_images: images,
+        warnings: Vec::new(),
+    })
+}
+
+fn prepare_local_transcript(
+    command: &ExtractCommand,
+    path: &Path,
+    ext: &str,
+) -> Result<ExtractState, AppError> {
+    let text = transcript::read_text_lossy(path)?;
+    let fallback = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "transcript".to_owned());
+    let title = transcript_title(&text, &fallback);
+    let transcript = if matches!(ext, "srt" | "vtt") {
+        transcript::parse_subtitle(&text, "local-subtitle", command.lang.clone())
+    } else {
+        let mut parsed = transcript::parse_plain_transcript(&text, "local-transcript");
+        parsed.lang = command.lang.clone();
+        parsed
+    };
+    if transcript.cues.is_empty() {
+        return Err(extract_error(
+            &format!("本地文稿为空：{}", path.display()),
+            "确认文件包含可读文本或合法的字幕时间轴",
+        ));
+    }
+    let out_dir = resolve_out_dir(command, &title)?;
+    let platform = command
+        .platform
+        .clone()
+        .unwrap_or_else(|| "local".to_owned());
+    let metadata = local_metadata(command, "local-transcript", &platform, &title, None);
+    Ok(ExtractState {
+        out_dir,
+        metadata,
+        transcript: Some(transcript),
+        assets: Assets::default(),
+        ocr_images: Vec::new(),
+        warnings: Vec::new(),
+    })
+}
+
+fn prepare_local_media(
+    command: &ExtractCommand,
+    path: &Path,
+    ext: &str,
+) -> Result<ExtractState, AppError> {
+    let title = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "media".to_owned());
+    let out_dir = resolve_out_dir(command, &title)?;
+    let platform = command
+        .platform
+        .clone()
+        .unwrap_or_else(|| "local".to_owned());
+    let duration = media::probe_duration(path);
+    let metadata = local_metadata(command, "local-media", &platform, &title, duration);
+    let mut warnings = Vec::new();
+    let mut assets = Assets::default();
+    let mut ocr_images = Vec::new();
+    if is_video_ext(ext) {
+        prepare_local_video(
+            command,
+            path,
+            &out_dir,
+            &mut assets,
+            &mut ocr_images,
+            &mut warnings,
+        )?;
+    } else {
+        prepare_local_audio(command, path, &out_dir, &mut assets, &mut warnings);
+    }
+    let transcript = acquire_local_media_transcript(command, path, &mut warnings)?;
+    Ok(ExtractState {
+        out_dir,
+        metadata,
+        transcript,
+        assets,
+        ocr_images,
+        warnings,
+    })
+}
+
+fn prepare_local_video(
+    command: &ExtractCommand,
+    path: &Path,
+    out_dir: &Path,
+    assets: &mut Assets,
+    ocr_images: &mut Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Result<(), AppError> {
+    if command.media.wants_video() {
+        assets.video = Some(pack::asset_ref(out_dir, path));
+    }
+    if command.media.wants_audio() {
+        let audio = media::extract_audio_from(path, out_dir)?;
+        assets.audio = Some(pack::asset_ref(out_dir, &audio));
+    }
+    if command.media.wants_cover() || command.ocr {
+        match media::extract_cover_frame(path, out_dir) {
+            Ok(cover) => {
+                if command.ocr {
+                    ocr_images.push(cover.clone());
+                }
+                assets.cover = Some(pack::asset_ref(out_dir, &cover));
+            }
+            Err(reason) => warnings.push(format!("本地视频抽封面失败：{reason}")),
+        }
+    }
+    Ok(())
+}
+
+fn prepare_local_audio(
+    command: &ExtractCommand,
+    path: &Path,
+    out_dir: &Path,
+    assets: &mut Assets,
+    warnings: &mut Vec<String>,
+) {
+    if command.media == MediaMode::Video {
+        warnings.push("输入是音频文件，没有视频可导出".to_owned());
+    }
+    if command.media.wants_audio() {
+        assets.audio = Some(pack::asset_ref(out_dir, path));
+    }
+    if command.media == MediaMode::Cover || command.media == MediaMode::All || command.ocr {
+        warnings.push("输入是音频文件，没有封面画面可抽".to_owned());
+    }
+}
+
+fn acquire_local_media_transcript(
+    command: &ExtractCommand,
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Transcript>, AppError> {
+    if let Some((sidecar, text)) = find_sidecar_transcript(path) {
+        let transcript = transcript::parse_subtitle(&text, "local-subtitle", command.lang.clone());
+        if !transcript.cues.is_empty() {
+            return Ok(Some(transcript));
+        }
+        warnings.push(format!("同名字幕内容为空，已忽略：{}", sidecar.display()));
+    }
+    if let Some(model) = resolve_whisper_model(command) {
+        let tmp = make_tempdir()?;
+        let transcript = media::transcribe_with_whisper(
+            path,
+            &model,
+            command.lang.as_deref(),
+            command.whisper_bin.as_deref(),
+            tmp.path(),
+        )?;
+        return Ok(Some(transcript));
+    }
+    warnings.push(
+        "未找到同名字幕（.srt/.vtt），且未提供 whisper 模型；可用 --whisper-model <path> 本地转写"
+            .to_owned(),
+    );
+    Ok(None)
+}
+
+fn find_sidecar_transcript(path: &Path) -> Option<(PathBuf, String)> {
+    for ext in ["srt", "vtt"] {
+        let candidate = path.with_extension(ext);
+        if candidate.is_file()
+            && let Ok(text) = transcript::read_text_lossy(&candidate)
+        {
+            return Some((candidate, text));
+        }
+    }
+    None
+}
+
+fn local_metadata(
+    command: &ExtractCommand,
+    kind: &str,
+    platform: &str,
+    title: &str,
+    duration_secs: Option<f64>,
+) -> MetadataFile {
+    MetadataFile {
+        input: command.input.clone(),
+        kind: kind.to_owned(),
+        platform: platform.to_owned(),
+        title: title.to_owned(),
+        author: None,
+        description: None,
+        duration_secs,
+        source_url: None,
+        extractor: None,
+        video_id: None,
+        tags: Vec::new(),
+        upload_date: None,
+        thumbnail: None,
+        subtitle_langs: SubtitleLangs::default(),
+        extracted_at: String::new(),
+    }
+}
+
+fn transcript_title(text: &str, fallback: &str) -> String {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let title = rest.trim().trim_end_matches('#').trim();
+            if !title.is_empty() {
+                return title.to_owned();
+            }
+        }
+    }
+    fallback.to_owned()
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "jpg" | "jpeg" | "png" | "webp")
+}
+
+fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "flv" | "ts" | "mpg" | "mpeg" | "wmv"
+    )
+}
+
+fn is_audio_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp3" | "m4a" | "wav" | "aac" | "flac" | "ogg" | "opus" | "wma" | "amr"
+    )
+}
+
+fn is_transcript_ext(ext: &str) -> bool {
+    matches!(ext, "srt" | "vtt" | "md" | "markdown" | "txt")
+}
+
+fn resolve_out_dir(command: &ExtractCommand, title: &str) -> Result<PathBuf, AppError> {
+    let out = command
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("output").join("extract").join(slug(title)));
+    if out.exists() && !out.is_dir() {
+        return Err(AppError::Io {
+            path: out,
+            source: io::Error::new(io::ErrorKind::AlreadyExists, "输出路径已存在且不是目录"),
+        });
+    }
+    fs::create_dir_all(&out).map_err(|source| AppError::Io {
+        path: out.clone(),
+        source,
+    })?;
+    Ok(out)
+}
+
+pub(crate) fn slug(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in title.trim().chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let limited: String = out
+        .trim_matches('-')
+        .chars()
+        .take(60)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    if limited.is_empty() {
+        "extract".to_owned()
+    } else {
+        limited
+    }
+}
+
+fn make_tempdir() -> Result<tempfile::TempDir, AppError> {
+    tempfile::Builder::new()
+        .prefix("moonpub-extract-")
+        .tempdir()
+        .map_err(|source| AppError::Io {
+            path: std::env::temp_dir(),
+            source,
+        })
+}
+
+fn source_brief(metadata: &MetadataFile) -> SourceBrief {
+    SourceBrief {
+        title: metadata.title.clone(),
+        platform: metadata.platform.clone(),
+        author: metadata.author.clone(),
+        duration_secs: metadata.duration_secs,
+        source_url: metadata.source_url.clone(),
+        description: metadata.description.clone(),
+    }
+}
+
+fn generate_ai(
+    settings: Option<&AiSettings>,
+    command: &ExtractCommand,
+    state: &mut ExtractState,
+) -> Result<(AiSummary, CopyRiskBlock), AppError> {
+    let wants_summary = command.wants_summary();
+    let wants_script = command.wants_script();
+    let hooks_requested = command.hook_count().unwrap_or(0);
+    let wants_translate = command.translate.is_some();
+    let needs_text_ai = wants_summary || wants_script || hooks_requested > 0 || wants_translate;
+    if !needs_text_ai && !command.ocr {
+        return Ok((AiSummary::default(), CopyRiskBlock::default()));
+    }
+    let settings = settings.ok_or_else(|| {
+        extract_error(
+            "AI 配置缺失，无法生成 AI 产物",
+            "检查 moonpub.toml [ai] 配置",
+        )
+    })?;
+    let mut summary = AiSummary {
+        enabled: true,
+        provider: Some(provider_label(settings.provider).to_owned()),
+        model: Some(settings.model.clone()),
+        summary: wants_summary,
+        hooks_requested,
+        script: wants_script,
+        translate: command.translate.clone(),
+        ocr: command.ocr,
+        files: Vec::new(),
+    };
+    let brief = source_brief(&state.metadata);
+    let mut draft = AiDraft::default();
+    if needs_text_ai {
+        let transcript = state.transcript.as_ref().ok_or_else(|| {
+            extract_error(
+                "没有可用文稿，无法生成摘要 / 钩子 / 脚本 / 翻译",
+                "提供平台字幕、同名字幕文件，或用 --whisper-model <path> 启用本地 whisper 转写",
+            )
+        })?;
+        append_text_ai(
+            settings,
+            command,
+            transcript,
+            &brief,
+            &mut draft,
+            &mut state.warnings,
+        )?;
+    }
+    if command.ocr {
+        let text = ai::ocr_images(settings, &state.ocr_images, &mut state.warnings)?;
+        draft
+            .generated
+            .push(("ocr.md".to_owned(), ensure_newline(text)));
+    }
+    let pairs: Vec<(&str, &str)> = draft
+        .generated
+        .iter()
+        .map(|(name, content)| (name.as_str(), content.as_str()))
+        .collect();
+    let risk = pack::scan_generated(&pairs);
+    for (name, content) in draft.generated {
+        pack::write_text(&state.out_dir.join(&name), &content)?;
+        summary.files.push(name);
+    }
+    Ok((summary, risk))
+}
+
+#[derive(Default)]
+struct AiDraft {
+    generated: Vec<(String, String)>,
+    truncation_noted: bool,
+}
+
+fn append_text_ai(
+    settings: &AiSettings,
+    command: &ExtractCommand,
+    transcript: &Transcript,
+    brief: &SourceBrief,
+    draft: &mut AiDraft,
+    warnings: &mut Vec<String>,
+) -> Result<(), AppError> {
+    if command.wants_summary() {
+        let result = ai::summarize(settings, brief, transcript)?;
+        note_truncation(
+            warnings,
+            &mut draft.truncation_noted,
+            result.input_truncated,
+        );
+        draft
+            .generated
+            .push(("summary.md".to_owned(), ensure_newline(result.text)));
+    }
+    if let Some(count) = command.hook_count()
+        && count > 0
+    {
+        let result = ai::hooks(settings, brief, transcript, count)?;
+        note_truncation(
+            warnings,
+            &mut draft.truncation_noted,
+            result.input_truncated,
+        );
+        draft.generated.push((
+            "hooks.md".to_owned(),
+            render_hooks_doc(transcript, &result.text),
+        ));
+    }
+    if command.wants_script() {
+        let result = ai::rewrite_script(settings, brief, transcript)?;
+        note_truncation(
+            warnings,
+            &mut draft.truncation_noted,
+            result.input_truncated,
+        );
+        draft
+            .generated
+            .push(("script.md".to_owned(), ensure_newline(result.text)));
+    }
+    if let Some(target) = &command.translate {
+        let result = ai::translate(settings, brief, transcript, target)?;
+        let file = format!("translation.{}.md", slug(target));
+        draft.generated.push((file, ensure_newline(result.text)));
+    }
+    Ok(())
+}
+
+fn note_truncation(warnings: &mut Vec<String>, noted: &mut bool, truncated: bool) {
+    if truncated && !*noted {
+        *noted = true;
+        warnings.push(format!(
+            "文稿超过 {} 字：摘要 / 钩子 / 脚本只分析了前 {} 字，完整文稿见 transcript.md",
+            ai::MAX_AI_TRANSCRIPT_CHARS,
+            ai::MAX_AI_TRANSCRIPT_CHARS
+        ));
+    }
+}
+
+fn render_hooks_doc(transcript: &Transcript, ai_text: &str) -> String {
+    let mut out = String::from("# 黄金 3 秒钩子\n\n");
+    out.push_str(&local_hooks_section(transcript));
+    out.push_str("## AI 改写钩子\n\n");
+    out.push_str(ai_text.trim());
+    out.push('\n');
+    out
+}
+
+fn local_hooks_section(transcript: &Transcript) -> String {
+    let markdown = transcript.timestamped_markdown();
+    if markdown.trim().is_empty() {
+        return String::new();
+    }
+    let receipt = crate::radar::opening_hooks(
+        &markdown,
+        crate::radar::OPENING_WINDOW_SECS,
+        DEFAULT_OPENING_HOOKS,
+    );
+    if receipt.candidates.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("## 原片开场（本地规则，带时间戳）\n\n");
+    for candidate in &receipt.candidates {
+        let evidence = candidate
+            .evidence
+            .first()
+            .map(|evidence| format!("，依据 {} @ {}", evidence.source, evidence.ref_id))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "- {}：{}（规则分 {:.2}{evidence}）\n",
+            candidate.angle,
+            candidate.hook,
+            candidate.confidence.value()
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+fn provider_label(provider: AiProvider) -> &'static str {
+    match provider {
+        AiProvider::DeepSeek => "deepseek",
+        AiProvider::OpenAi => "openai",
+    }
+}
+
+fn ensure_newline(text: String) -> String {
+    let trimmed = text.trim_end();
+    format!("{trimmed}\n")
+}
+
+fn write_outputs(
+    mut state: ExtractState,
+    ai_summary: AiSummary,
+    risk: CopyRiskBlock,
+) -> Result<Manifest, AppError> {
+    let extracted_at = crate::timefmt::today_utc();
+    state.metadata.extracted_at = extracted_at.clone();
+    pack::write_json(&state.out_dir.join("metadata.json"), &state.metadata)?;
+    if let Some(transcript) = &state.transcript {
+        let body = render_transcript_file(transcript);
+        pack::write_text(&state.out_dir.join("transcript.md"), &body)?;
+    }
+    let manifest = Manifest {
+        command: "extract",
+        schema_version: pack::SCHEMA_VERSION,
+        input: state.metadata.input.clone(),
+        kind: state.metadata.kind.clone(),
+        platform: state.metadata.platform.clone(),
+        title: state.metadata.title.clone(),
+        author: state.metadata.author.clone(),
+        source_url: state.metadata.source_url.clone(),
+        duration_secs: state.metadata.duration_secs,
+        out_dir: state.out_dir.display().to_string(),
+        metadata_path: "metadata.json",
+        transcript: state.transcript.as_ref().map(pack::transcript_summary),
+        assets: state.assets,
+        ai: ai_summary,
+        copy_risk: risk,
+        warnings: state.warnings,
+        extracted_at,
+        boundaries: pack::BOUNDARIES.to_vec(),
+    };
+    pack::write_json(&state.out_dir.join("manifest.json"), &manifest)?;
+    pack::write_text(
+        &state.out_dir.join("README.md"),
+        &pack::render_readme(&manifest),
+    )?;
+    Ok(manifest)
+}
+
+fn render_transcript_file(transcript: &Transcript) -> String {
+    let mut out = String::from("# 文稿\n\n");
+    out.push_str(&format!("> 来源：{}", transcript.source));
+    if let Some(lang) = &transcript.lang {
+        out.push_str(&format!(" · 语言：{lang}"));
+    }
+    out.push_str(&format!(
+        " · 行数：{} · 字数：{}\n",
+        transcript.cues.len(),
+        transcript.char_count()
+    ));
+    if transcript.source == "whisper" {
+        out.push_str("> 说明：本机 whisper 转写可能有错别字或断句偏差，请核对。\n");
+    }
+    out.push('\n');
+    out.push_str(&transcript.timestamped_markdown());
+    out.push('\n');
+    out
+}
+
+fn extract_error(message: &str, hint: &str) -> AppError {
+    AppError::ExtractFailed {
+        message: message.to_owned(),
+        hint: hint.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::{last_test_ai_prompt, set_test_ai_response};
+    use crate::test_helpers::{create_file, temp_root};
+    use serde_json::Value;
+
+    fn base_command(input: &str, out: PathBuf) -> ExtractCommand {
+        ExtractCommand {
+            input: input.to_owned(),
+            out: Some(out),
+            platform: None,
+            lang: None,
+            media: MediaMode::None,
+            ai: false,
+            summary: false,
+            hooks: None,
+            script: false,
+            translate: None,
+            ocr: false,
+            whisper_model: None,
+            whisper_bin: None,
+        }
+    }
+
+    fn ai_config(provider: &str) -> Config {
+        Config {
+            ai_provider: Some(provider.to_owned()),
+            ai_model: Some("test-model".to_owned()),
+            ai_api_key: Some("test-key".to_owned()),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn slug_keeps_unicode_and_trims_separators() {
+        assert_eq!(slug("Hello, 世界！ Test"), "hello-世界-test");
+        assert_eq!(slug("  !!!  "), "extract");
+        let long: String = "a".repeat(100);
+        assert_eq!(slug(&long).chars().count(), 60);
+    }
+
+    #[test]
+    fn ai_flag_enables_summary_script_and_default_hooks() {
+        let mut command = base_command("note.txt", PathBuf::from("out"));
+        command.ai = true;
+        assert!(command.wants_summary());
+        assert!(command.wants_script());
+        assert_eq!(command.hook_count(), Some(5));
+    }
+
+    #[test]
+    fn local_transcript_runs_summary_and_writes_manifest() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("extract-local-transcript")?;
+        let input = root.join("note.md");
+        create_file(
+            &input,
+            "# 开场标题\n\n[00:00] 你知道吗\n[00:02] 这是最好的方法\n",
+        )?;
+        let out = root.join("out");
+        let mut command = base_command(input.to_str().unwrap_or(""), out.clone());
+        command.summary = true;
+        set_test_ai_response(Some("## 一句话概括\n这是最好的方法"));
+        let result = run_extract(&ai_config("deepseek"), &command, true);
+        set_test_ai_response(None);
+        let json = result?;
+        let manifest: Value = serde_json::from_str(&json)?;
+        assert_eq!(manifest["schema_version"], "extract/v1");
+        assert_eq!(manifest["kind"], "local-transcript");
+        assert_eq!(manifest["title"], "开场标题");
+        assert_eq!(manifest["transcript"]["lines"], 2);
+        assert_eq!(manifest["ai"]["files"][0], "summary.md");
+        assert!(out.join("transcript.md").is_file());
+        assert!(out.join("summary.md").is_file());
+        assert!(out.join("manifest.json").is_file());
+        assert!(out.join("README.md").is_file());
+        assert!(
+            manifest["copy_risk"]["hits"]
+                .as_array()
+                .is_some_and(|hits| !hits.is_empty())
+        );
+        let prompt = last_test_ai_prompt().expect("prompt");
+        assert!(prompt.contains("[00:02] 这是最好的方法"));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn local_video_uses_sidecar_subtitle_without_ffmpeg() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("extract-sidecar")?;
+        let video = root.join("clip.mp4");
+        create_file(&video, "not a real video")?;
+        create_file(
+            &root.join("clip.srt"),
+            "1\n00:00:01,000 --> 00:00:02,000\n同名字幕第一句\n",
+        )?;
+        let out = root.join("out");
+        let command = base_command(video.to_str().unwrap_or(""), out.clone());
+        let json = run_extract(&Config::default(), &command, true)?;
+        let manifest: Value = serde_json::from_str(&json)?;
+        assert_eq!(manifest["transcript"]["source"], "local-subtitle");
+        assert_eq!(manifest["transcript"]["lines"], 1);
+        assert!(out.join("transcript.md").is_file());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn local_images_ocr_requires_openai_and_writes_ocr() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-images")?;
+        let image = root.join("note.png");
+        create_file(&image, "fake png")?;
+        let out = root.join("out");
+        let mut command = base_command(image.to_str().unwrap_or(""), out.clone());
+        command.ocr = true;
+        let error = run_extract(&ai_config("deepseek"), &command, true)
+            .expect_err("deepseek must reject ocr");
+        assert!(matches!(error, AppError::PhotoVisionProviderUnsupported));
+        set_test_ai_response(Some("图片里的标题"));
+        let json = run_extract(&ai_config("openai"), &command, true);
+        set_test_ai_response(None);
+        let manifest: Value = serde_json::from_str(&json?)?;
+        assert_eq!(manifest["ai"]["ocr"], true);
+        assert_eq!(manifest["ai"]["files"][0], "ocr.md");
+        assert_eq!(
+            manifest["assets"]["images"][0],
+            image.to_string_lossy().as_ref()
+        );
+        assert!(out.join("ocr.md").is_file());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn local_image_dir_requires_supported_images() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-empty-dir")?;
+        create_file(&root.join("readme.txt"), "no images")?;
+        let command = base_command(root.to_str().unwrap_or(""), root.join("out"));
+        let error = run_extract(&Config::default(), &command, false)
+            .expect_err("empty image dir must fail");
+        assert!(matches!(error, AppError::ExtractFailed { .. }));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn ai_request_without_transcript_fails_with_actionable_hint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-no-transcript")?;
+        let video = root.join("clip.mp4");
+        create_file(&video, "not a real video")?;
+        let out = root.join("out");
+        let mut command = base_command(video.to_str().unwrap_or(""), out.clone());
+        command.summary = true;
+        set_test_ai_response(Some("unused"));
+        let error = run_extract(&ai_config("deepseek"), &command, true)
+            .expect_err("no transcript must fail");
+        set_test_ai_response(None);
+        assert!(matches!(error, AppError::ExtractFailed { .. }));
+        assert!(error.to_string().contains("whisper-model"));
+        assert!(!out.join("transcript.md").exists());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_local_input_is_io_error() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-missing")?;
+        let command = base_command(
+            root.join("missing.txt").to_str().unwrap_or(""),
+            root.join("out"),
+        );
+        let error = run_extract(&Config::default(), &command, false).expect_err("missing");
+        assert!(matches!(error, AppError::Io { .. }));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+}

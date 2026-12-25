@@ -222,6 +222,14 @@ fn run_publish_tupian_command(command: &Command, options: &Options) -> Result<St
     })
 }
 
+fn run_extract_command(
+    command: &crate::extract::ExtractCommand,
+    options: &Options,
+) -> Result<String, AppError> {
+    let cfg = load_config(options)?;
+    crate::extract::run_extract(&cfg, command, options.json)
+}
+
 pub fn run(options: &Options) -> Result<String, AppError> {
     let raw = match &options.command {
         Command::Init { path, yes } => init_config(path, *yes),
@@ -675,6 +683,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             run_ship_ai_command(options, article, style.as_deref())
         }
         Command::Radar(command) => run_radar(&options.articles, command),
+        Command::Extract(command) => run_extract_command(command, options),
         Command::Feedback(command) => run_feedback(&options.articles, command, options.json),
         Command::Archive(command) => run_archive(&options.articles, command, options.json),
         Command::Retention(command) => run_retention(&options.articles, command, options.json),

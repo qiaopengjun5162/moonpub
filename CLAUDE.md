@@ -58,6 +58,7 @@ moonpub configure [--headed]
 - `src/illustrate.rs` — fenced block rendering
 - `src/fetch.rs` — fetch WeChat article content via Chrome
 - `src/radar.rs` — trend sample store and analysis
+- `src/extract/` — public link / local media / transcript extraction (`moonpub extract`): yt-dlp metadata & subtitles, optional local whisper ASR, OCR, and AI summary/hooks/script/translation
 
 ## Config (`moonpub.toml` in articles root)
 

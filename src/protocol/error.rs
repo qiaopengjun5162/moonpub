@@ -94,6 +94,9 @@ pub enum ErrorCode {
     WechatIpWhitelistBlocked,
     /// 本地配置值非法（`whitelist_policy` / `expected_egress_ip`）。
     InvalidConfig,
+    /// `moonpub extract` 的输入、素材内容或本机外部工具失败。与 `InternalError`
+    /// 分开：后者带 CI 编译环境的课例，会把排障引向无关方向。
+    ExtractFailed,
     InternalError,
 }
 
@@ -110,7 +113,7 @@ pub struct LessonRef {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::MissingCommand,
         Self::MissingValue,
         Self::UnknownOption,
@@ -152,6 +155,7 @@ impl ErrorCode {
         Self::XhsSkillUploadFailed,
         Self::WechatIpWhitelistBlocked,
         Self::InvalidConfig,
+        Self::ExtractFailed,
         Self::InternalError,
     ];
 
@@ -198,6 +202,7 @@ impl ErrorCode {
             Self::XhsSkillUploadFailed => "xhs_skill_upload_failed",
             Self::WechatIpWhitelistBlocked => "wechat_ip_whitelist_blocked",
             Self::InvalidConfig => "invalid_config",
+            Self::ExtractFailed => "extract_failed",
             Self::InternalError => "internal_error",
         }
     }
@@ -265,6 +270,7 @@ impl ErrorCode {
                 "WeChat rejected the call: the egress IP is not in the account IP allowlist (errcode 40164)."
             }
             Self::InvalidConfig => "A config file or environment variable holds an invalid value.",
+            Self::ExtractFailed => "Content extraction failed before any publishing action.",
             Self::InternalError => "An unclassified internal failure.",
         }
     }
@@ -287,6 +293,7 @@ impl ErrorCode {
             | Self::CoverGalleryFailed
             | Self::BiliApi
             | Self::PlatformAutomationFailed
+            | Self::ExtractFailed
             | Self::AiOutputTruncated => "moonpub help <command>",
             // 授权回路失败时下一步是重跑它本身（换端口 / 完成浏览器里那一步），不是去读 help；
             // API 失败时先跑 status 看清「凭据到不到位」，再决定重试还是重新授权。
@@ -407,6 +414,9 @@ impl ErrorCode {
             Self::InvalidConfig => {
                 "按报错指出的 key 与合法取值修正 moonpub.toml 或对应环境变量：whitelist_policy 只认 guide | browser_assist，expected_egress_ip 必须是 IP 字面量。"
             }
+            Self::ExtractFailed => {
+                "先核对输入是否为公开可访问的视频/音频链接或本地支持的素材（纯文字/图片推文不是 yt-dlp 视频源），再确认本机 yt-dlp / ffmpeg 可用与字幕、whisper 模型配置。"
+            }
             Self::InternalError => "先确认评估方法本身没测错东西，再归因到环境，最后才动代码。",
         }
     }
@@ -526,6 +536,7 @@ impl ErrorCode {
             | Self::YoutubeApi
             | Self::YoutubeAuth
             | Self::AiRequestFailed
+            | Self::ExtractFailed
             | Self::InternalError => 1,
         }
     }
@@ -867,6 +878,7 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
         // 调用方拿到 internal_error 就知道「不是 moonpub 的用法问题」，
         // 具体下一步在 message 里。
         AppError::VideoSource { .. } => (ErrorCode::InternalError, help_step()),
+        AppError::ExtractFailed { .. } => (ErrorCode::ExtractFailed, help_step()),
         // AI 通道自己一组码：`push_failed` 的 first_check / next_step / lesson 全是
         // 微信通道形状，拿它报 AI 失败等于让用户去查一个没问题的东西
         // （见 docs/ENGINEERING_LESSONS_ZH.md 同名条目）。
@@ -1411,6 +1423,12 @@ mod tests {
             .into(),
             AppError::YoutubeAuth {
                 message: "no callback arrived on localhost:8765 within 120s".into(),
+            }
+            .into(),
+            AppError::ExtractFailed {
+                message: "yt-dlp 读取链接元数据失败：No video could be found in this tweet"
+                    .into(),
+                hint: "该链接没有可提取的公开视频".into(),
             }
             .into(),
             io::Error::other("raw io").into(),

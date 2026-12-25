@@ -1124,6 +1124,8 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
+moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--whisper-model <path>] [--whisper-bin <path>]
+                                      拆解公开链接或本地素材：元数据、文稿、媒体与可选 AI 摘要 / 钩子 / 脚本 / 翻译 / OCR
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
 moonpub xhs-skill-upload <skill-dir-or-zip> [--name <name>] [--skill-id <id>] [--intro <text>] [--details <text>|--details-file <file>] [--version <ver>] [--tag <tag> ...] [--execute] [--headed] [--temporary-profile]
@@ -1350,6 +1352,37 @@ bili 行为说明：
   `copy_risk` 段；包车道（`publish-all --bili-package <目录> --execute`）会合并记录与重扫
   `text.txt`，旧包没有该段或打包后改过文案一样会在传图前被拒。先改文案再重试/重新打包。
 
+extract 行为说明：
+
+- 输入是 `http(s)` 链接或本地文件/目录。远端走本机已安装的 `yt-dlp` 取平台公开元数据
+  （`-J --skip-download`）、字幕（`--write-subs` / `--write-auto-subs`，WebVTT/SRT）、封面、
+  视频与音频；本地支持图片（jpg/jpeg/png/webp）、图片目录、视频/音频文件，以及
+  `.srt` / `.vtt` / `.md` / `.txt` 文稿。
+- 边界：只处理公开或有权使用的内容；不做去水印，不绕过访问控制。平台支持与媒体质量以
+  `yt-dlp` 和平台实际提供为准。
+- 文稿来源按顺序：所选平台字幕（手选优先于自动字幕；`--lang` 严格匹配，否则中文优先于
+  英文）、本地媒体同名 `.srt` / `.vtt` 旁挂字幕、本地 ASR。本地 ASR 只在提供
+  `--whisper-model <path>`（或 `WHISPER_MODEL`）且 `whisper-cli` 可用时启动：用 ffmpeg 抽
+  16 kHz 单声道 WAV，转写可能有错别字或断句偏差。拿不到文稿时命令仍成功，但会给出警告且
+  transcript 为 `null`，不会编造文稿。
+- `--media` 默认 `all`；`none` 不下载媒体，`cover` / `audio` / `video` / `all` 选择产物。
+  同时要视频与音频时优先用 ffmpeg 从视频抽音，失败才回退 `yt-dlp` 单独下音频。本地视频
+  封面默认抽第 1 秒（失败回退第 0 秒）；纯音频输入请求封面/视频时只给警告。
+- AI 产物默认关闭。`--ai` 开启摘要 + 脚本 + 5 条钩子；`--summary`、`--hooks <n>`
+  （1..=20）、`--script`、`--translate <lang>`、`--ocr` 分别选择单项，需已配置 `[ai]`
+  凭据与模型。提示词把模型约束在给定文稿/元数据内（不编造事实、数字与案例，不使用绝对化
+  广告法表述）。摘要 / 钩子 / 脚本超过 60,000 字会截断并给出可见警告；翻译按 12,000 字
+  分块并保留时间戳。
+- OCR 仅支持 OpenAI 视觉（jpg/jpeg/png/webp；单次最多 5 张、单张 8 MiB、合计 20 MiB）。远端
+  输入用封面做 OCR，本地输入用提供的图片或抽出的视频封面。
+- 产物写到 `--out <目录>` 或 `output/extract/<slug>/`：`metadata.json`、`manifest.json`
+  （`extract/v1`）、`README.md`、有文稿时的 `transcript.md`、请求的媒体文件和 AI 文件
+  （`summary.md`、`hooks.md`、`script.md`、`translation.<lang>.md`、`ocr.md`）。
+  `hooks.md` 先给本地 `radar` 开场钩子规则结果（不依赖 AI），再给 AI 改写钩子。AI 文案会经
+  `copy_risk` 扫描以 `copy_risk` 警告呈现，只提示，不改写也不拦截。
+- flag 与位置参数顺序无关；重复、未知、缺值的 flag 一律报错，不静默丢弃。`--json` 把紧凑的
+  `extract/v1` manifest 打到 stdout。
+
 wiki import 行为说明：
 
 - 读 IDE 仓库 wiki 的 Markdown 那半（`<from>/zh/content`，默认 `.qoder/repowiki`），
@@ -1422,6 +1455,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
 - `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`ai_declaration_required`（来自 `compliance.json.ai_declaration_required`；旧包缺字段按 false）、`copy_risk_high[]`（`word`、`origin`；`compliance.json` 记录与重扫 `copy.txt`/`title.txt` 去重合并），以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
 - `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，且 `ai_declaration_required=true`（`--ai` 打包；AI 拒绝排在文案高危词拒绝之前）或 `copy_risk_high` 非空（`compliance.json` 记录了 high-risk 广告法词或重扫 `copy.txt`/`title.txt` 发现）时在开浏览器之前拒绝；再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
+- `moonpub extract <url|file|dir> --json` → `command: "extract"`、`schema_version: "extract/v1"`、`input`、`kind`（`url` / `local-images` / `local-media` / `local-transcript`）、`platform`、`title`、可选 `author` / `source_url` / `duration_secs`、`out_dir`、`metadata_path`（`metadata.json`）、`transcript`（`path`、`source`、`lang`、`lines`、`chars`、`timestamped`；拿不到文稿时为 `null`）、`assets`（`cover`、`video`、`audio`、`images[]`，在 `out_dir` 内时用相对路径）、`ai`（`enabled`、`provider`、`model`、`summary`、`hooks_requested`、`script`、`translate`、`ocr`、`files[]`）、`copy_risk`（`hits[]` 含 `rule_id` / `level` / `word` / `origin`，以及 `summary`）、`warnings[]`、`extracted_at`、`boundaries[]`
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`

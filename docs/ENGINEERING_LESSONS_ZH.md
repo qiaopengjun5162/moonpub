@@ -16,6 +16,22 @@
 
 ## 高优先级经验
 
+### 2026-12-25 移植公开视频拆解能力为 `moonpub extract`：文稿 H1 重复入正文、小时时间戳与 `bili` 口径不一致、无视频链接误报 `internal_error`
+
+**现象：** 按 DouSnap 类公开内容拆解工作流新增 `moonpub extract <url|file|dir>` 时，本地 Markdown 文稿把首行 H1 也当口播正文，导致 `transcript.md` 与 `metadata.title` 重复、行数偏大；超过一小时的 VTT 时间戳测试按 `[01:02:03]` 断言，但实际沿用 `bili subtitle` 口径输出 `[1:02:03]`；补完四份命令文档与帮助说明后，`help::tests::overview_fits_on_one_screen` 因总览涨到 110 行变红，README 新增的示例命令又必须能被 `Options::parse` 真实解析；拿用户分享的公开推文实跑时，`yt-dlp` 明确返回 `No video could be found in this tweet`，却被归成 `internal_error` 并附上无关的 CI 编译课例，提示还叫用户去安装/升级 `yt-dlp`。
+
+**根因：** 新链路直接复用纯文本解析器，却没把「文章标题已进入 metadata」作为约束写进 `parse_plain_transcript`；VTT 格式化复用了既有 `format_stamp`，测试却按另一个约定期待补零；MoonPub 的命令合同把帮助总览行数与 README 行首 `moonpub ...` 示例都锁成了测试，新命令必须同时满足注册表、文档与可解析性。
+
+**修复：** ① `src/extract/transcript.rs` 在 `cues` 为空时跳过正文首行 H1，并更新对应单测；保留 `[h:mm:ss]` 与 `bili` 一致，修正测试期望；② 新增 `src/extract/{mod,cli,media,tools,ai,pack,transcript}.rs`，链接走本机 `yt-dlp`、可选 `whisper-cli`（须显式模型）、本地图片 OCR（仅 OpenAI 视觉）、AI 默认关闭，产物统一写 `metadata.json` / `manifest.json`（`extract/v1`）/`transcript.md` / `README.md`，AI 文案用 `copy_risk` 提示；③ `src/help.rs`、`src/cli.rs`、`src/app.rs`、`src/error.rs` 与 `README*.md` / `docs/COMMANDS*.md` 同步接入，帮助总览上限随新命令从 109 调到 110 并注明日期；④ 边界写进帮助与文档：只处理公开或有权内容、不去水印、不绕过访问控制，拿不到文稿只警告不编造；⑤ 新增 `ErrorCode::ExtractFailed`（`extract_failed`，错误码 42→43）与 `metadata_failure_hint`：`yt-dlp` 报 no-video / unsupported URL / 缺工具 / 超时分别给出对应提示，不再借 `internal_error` 的无关课例。
+
+**防复发：** ① 从字幕/文稿转写正文时，标题与正文归属只能有一个来源，纯文本解析器要显式跳过已成为 metadata 的 H1；② 时间格式一旦复用已有模块就以既有模块口径为准，测试不能另造约定；③ 新增 CLI 命令必须同步四份面向用户的命令清单并运行 `help`、`readme_commands`、`doc_version_contract` 契约测试，README 示例必须能过 `Options::parse`，帮助总览行数变化要在测试里写明日期与原因。
+
+**证据：** `moonpub extract /tmp/moonpub-extract-smoke/note.txt --media none --out /tmp/moonpub-extract-smoke/out --json` 实跑输出 `extract/v1` 紧凑 JSON（`kind: local-transcript`、`lines: 2`、`chars: 20`、`timestamped: true`），落盘 `README.md` / `manifest.json` / `metadata.json` / `transcript.md`；未配置 AI 时 `--summary` 如实报 `missing env var: DEEPSEEK_API_KEY`；对用户分享的公开推文实跑 `extract ... --media none --json` 得到 `yt-dlp` 的 `No video could be found in this tweet`，修复后 `error/v1` 返回 `code: extract_failed`、说明纯文字/图片推文不在视频提取范围且不再携带无关 lesson；`extract` 模块 43 条测试、全量 3499 passed / 2 skipped；`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features --tests --benches -- -D warnings`、`./scripts/check-clean.sh --selftest` 与当前树 `./scripts/check-clean.sh`（3909 个生产函数、28 笔历史债，预算内）、`./scripts/lint-docs.sh --changed`、`./scripts/check-invariants.sh`、`./scripts/check-gates.sh` 均通过。
+
+**边界：** 本轮实跑本地文稿的无 AI 路径与一条公开无视频推文的失败路径；真实视频链接抓取、字幕可用性与 `whisper-cli` 转写质量未在离线环境实测，以本机 `yt-dlp` / 平台实际提供为准；不做去水印与访问控制绕过，OCR 仅 OpenAI 且受 5 张 / 8 MiB / 20 MiB 限制。
+
+---
+
 ### 2026-12-25 `humanize` 去 AI 味留下「总的来说，！」：只删词不收句末标点、套话换皮、最终缺一道全局清理
 
 **现象：** 拿典型 AI 套话样文（`在这个时代，我们不难发现，……赋能创作者。总而言之，未来可期！`）实跑 `moonpub humanize <file>`，输出末尾变成 `总的来说，！`——`未来可期` 被删了，感叹号 `！` 却悬空粘在逗号后；`总而言之` 只是被换成 `总的来说`，另一个套话还在。

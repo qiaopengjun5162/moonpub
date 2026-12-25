@@ -72,7 +72,7 @@ stdout 有没有内容，取决于调用方式：
   `preflight_gate_failed`、`push_failed`、`io_error`、`internal_error` 等），
   重命名必须升 schema 版本。**不要在代码里硬抄一份清单**：完整词表在运行时由
   `moonpub --json help errors` 发布（第 0 层 `help --json` 里也有 `error_codes[]`），
-  新增错误码不需要猜、也不需要重读文档。当前共 42 码，含 40164 专属的
+  新增错误码不需要猜、也不需要重读文档。当前共 43 码，含 40164 专属的
   `wechat_ip_whitelist_blocked` 与配置校验用的 `invalid_config`（两者退出码均为 78）。
 - `error.message` 与 stderr 的人类文本一致。
 - `error.exit_code` 是进程实际退出的那个数，与 `$?` 同源（`ErrorCode::exit_code()`），

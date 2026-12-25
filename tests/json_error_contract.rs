@@ -366,20 +366,20 @@ fn error_v1_envelope_shape_is_unchanged_and_non_40164_omits_whitelist_fields() {
     fs::remove_dir_all(cwd).ok();
 }
 
-/// `help --json errors` 是与 `ErrorCode::ALL` 同源的门面：42 码齐全、两枚
+/// `help --json errors` 是与 `ErrorCode::ALL` 同源的门面：43 码齐全、两枚
 /// 新码带正确退出码与可执行 `next_step`，40164 的 `next_step` 不得只把人送回
 /// `wechat-health`，`lesson` 引用的标题必须真实存在。
 #[test]
-fn help_errors_registry_has_42_codes_and_the_new_whitelist_codes() {
-    let cwd = workspace("registry-42");
+fn help_errors_registry_has_43_codes_and_the_new_whitelist_codes() {
+    let cwd = workspace("registry-43");
     let page = run(&cwd, &["--json", "help", "errors"]);
     assert!(page.status.success());
     let value = stdout_json(&page);
     let codes = value["error_codes"].as_array().expect("error_codes");
     assert_eq!(
         codes.len(),
-        42,
-        "help --json errors must expose the full 42-code registry"
+        43,
+        "help --json errors must expose the full 43-code registry"
     );
     assert_eq!(codes.len(), ErrorCode::ALL.len());
 
