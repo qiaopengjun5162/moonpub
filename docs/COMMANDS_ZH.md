@@ -168,20 +168,25 @@ moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles
                                       --article 文件的 frontmatter `ai_generated: true` 不传 --ai
                                       也写同一份声明（图文 / 卡片 / 视频包都读）
 
-moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b]
+moonpub channels-package <video.mp4> --out <目录> [--copy-file 文案.txt] [--allow-terms a|b] [--ai]
                                       本地视频号合规包：ffprobe 校验真实规格
                                       （3s–8h、≤2GB、宽高比 0.33–3.0、禁 GIF/HDR；H.265/低分辨率为提醒），
                                       文案扫导流/联系方式红线（含裸域名）；compliance.json 另写非阻断
                                       `copy_risk` 段，`channels-publish --execute` 对 high-risk 命中在开浏览器前
-                                      拒绝；不登录不上传不发布。
+                                      拒绝；--ai 写 compliance.json.ai_declaration_required=true 并在
+                                      README 的 SOP 补「已勾选平台 AI 声明」步骤，channels-publish
+                                      --execute 对 AI 声明包同样在开浏览器前拒绝；不登录不上传不发布。
 
-moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b]
+moonpub channels-image-post <图片目录> --out <目录> [--copy-file 文案.txt] [--title-file 短标题.txt] [--allow-terms a|b] [--ai]
                                       本地视频号图文动态合规包：吃 `cards --png` 产物（按 manifest 顺序）
                                       或普通图片目录；硬校验 ≤18 张、宽高比 0.33–3.0、禁 GIF；
                                       20MB/文案/短标题只提醒（官方未公布或数值冲突）。
                                       文案与短标题扫导流红线（含裸域名）；compliance.json 另写非阻断
                                       `copy_risk` 段（文案 + 短标题），`channels-publish --execute` 对
-                                      high-risk 命中在开浏览器前拒绝；图片内容需人工复核；不登录不上传不发布。
+                                      high-risk 命中在开浏览器前拒绝；--ai 写
+                                      compliance.json.ai_declaration_required=true 并在人工复核
+                                      清单补「已勾选平台 AI 声明」项，channels-publish --execute 对
+                                      AI 声明包同样在开浏览器前拒绝；图片内容需人工复核；不登录不上传不发布。
 
 moonpub xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]
                                       发布合规包里的图文笔记；默认只预检不发布
@@ -427,8 +432,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `ai_generated: true`）；`douyin-publish --execute`、`kuaishou-publish --execute` 与
   `publish-all --bili-package --execute`（`bili images --execute`）在该标记为真时于开浏览器 /
   传图之前硬拒（预演与 `--probe` 仍可跑并多打印一行警告；AI 拒绝排在文案高危词拒绝之前；
-  快手 `--declare` 不豁免；旧包缺字段按 false），请人工发布并勾选平台 AI 声明。视频号包目前
-  仍只有清单提醒。
+  快手 `--declare` 不豁免；旧包缺字段按 false），请人工发布并勾选平台 AI 声明。
+  视频号包（`channels-package` / `channels-image-post`）同样由 `--ai` 写
+  `compliance.json.ai_declaration_required=true`；`channels-publish --execute` 在该字段为真时
+  于开浏览器之前硬拒（预演计划给出警告并带 `ai_declaration_required`；AI 拒绝排在文案
+  高危词拒绝之前；旧包缺字段按 false），请人工在视频号助手发布并勾选平台 AI 声明。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -554,7 +562,7 @@ moonpub channels-publish <package-dir> [--json]
                                       从 channels-package/channels-image-post 合规包派生离线发布计划（不打开浏览器）
 moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile] [--article <article.md>] [--json]
                                       显式 opt-in 自动发布：先探测校准，再上传/填表/安全闸点击；未校准则拒绝
-                                      --execute 遇到 copy_risk high-risk 命中（含重扫 copy.txt/title.txt）会在开浏览器前拒绝
+                                      --execute 遇到 ai_declaration_required=true（--ai 包）或 copy_risk high-risk 命中（含重扫 copy.txt/title.txt）会在开浏览器前拒绝（AI 拒绝排在文案高危词拒绝之前）
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
                                       自动群发 + 广告法高危词在换 token 前拒绝；只建草稿仅警告
@@ -794,8 +802,9 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--copy-file` > 正文），每个值的来源记在 `inputs.*.source`，缺失的输入不代写。
   各平台自己的门禁原样执行、不自动豁免（`--allow-terms` 只转发给小红书和视频号）；
   `--max-images`（1..=30，默认 18）按各平台上限钳制（小红书 / 快手 18、抖音 30、B 站 9）；
-  `--ai` 转发给抖音、快手与 B 站（文章 frontmatter `ai_generated: true` 同源），
-  这些包的 `checks.json.ai_declaration_required=true` 会被各自发布车道消费：`--execute`
+  `--ai` 转发给小红书、抖音、快手、视频号与 B 站（文章 frontmatter `ai_generated: true` 同源），
+  这些包的 `ai_declaration_required=true`（小红书 / 抖音 / 快手 / B 站写 `checks.json`，视频号写
+  `compliance.json`）会被各自发布车道消费：`--execute`
   在开浏览器 / 传图之前硬拒，预演照常出计划并打印警告。
   某平台构建报错时仍写出 manifest
   再以 `BuildFailed` 退出；包已生成但 `overall_passed` 为 false 时命令成功退出，并在
@@ -1374,8 +1383,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub wechat-health --json` → `command`、`schema_version: "wechat-health/v1"`、`status`、`profile_mode`、`session_file`、`session_file_exists`、脱敏后的 `current_url`、`next_command`、`next_step`、`session_source`（`file` / `browser` / `none`）、`whitelist`（与 `doctor --json` 同源视图）
 - `moonpub channels-doctor --json` → `command`、`schema_version: "channels-doctor/v1"`、`status`（`ready` / `needs_login`）、`profile_mode`、脱敏后的 `current_url`（去掉 query）、`menus_seen[]`、`next_command`、`next_step`。只读：绝不携带 cookie、token 或二维码数据；上传与发布始终留给人工。
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
-- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`copy_risk_high[]`（`word`、`origin`；`compliance.json` 记录与重扫 `copy.txt`/`title.txt` 去重合并），以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
-- `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，且 `copy_risk_high` 非空（`compliance.json` 记录了 high-risk 广告法词或重扫 `copy.txt`/`title.txt` 发现）时在开浏览器之前拒绝；再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
+- `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`ai_declaration_required`（来自 `compliance.json.ai_declaration_required`；旧包缺字段按 false）、`copy_risk_high[]`（`word`、`origin`；`compliance.json` 记录与重扫 `copy.txt`/`title.txt` 去重合并），以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
+- `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，且 `ai_declaration_required=true`（`--ai` 打包；AI 拒绝排在文案高危词拒绝之前）或 `copy_risk_high` 非空（`compliance.json` 记录了 high-risk 广告法词或重扫 `copy.txt`/`title.txt` 发现）时在开浏览器之前拒绝；再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`

@@ -265,6 +265,20 @@ pub struct ChannelsImagePostOptions {
     pub ai_generated: bool,
 }
 
+/// 人工复核清单（机器不假装能判定图片内容）；AI 声明包补一条平台 AI 声明项。
+fn manual_review_items(ai_generated: bool) -> Vec<&'static str> {
+    let mut items = vec![
+        "图片内容不得出现二维码/手机号/微信号/其他平台账号（机器不假装 OCR 能判定）",
+        "不得是轮播大字/简单拼凑的低质图卡（运营规范 5.14.1）",
+        "描述里的 #话题# 与短标题在后台实测后再定稿",
+        "发布前确认当日助手端图文张数提示（平台会调整）",
+    ];
+    if ai_generated {
+        items.push("内容含 AI 生成成分，发布时已勾选视频号平台的 AI 声明");
+    }
+    items
+}
+
 /// 构建图文动态合规包。退出码 0 只代表"包已就绪"，绝不宣称已发布。
 pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
     let waived = parse_allow_terms(opts.allow_terms.as_deref())?;
@@ -323,16 +337,6 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         fs::write(out.join("title.txt"), &title).map_err(|e| format!("写短标题失败：{e}"))?;
     }
 
-    let mut manual_review = vec![
-        "图片内容不得出现二维码/手机号/微信号/其他平台账号（机器不假装 OCR 能判定）",
-        "不得是轮播大字/简单拼凑的低质图卡（运营规范 5.14.1）",
-        "描述里的 #话题# 与短标题在后台实测后再定稿",
-        "发布前确认当日助手端图文张数提示（平台会调整）",
-    ];
-    if opts.ai_generated {
-        manual_review.push("内容含 AI 生成成分，发布时已勾选视频号平台的 AI 声明");
-    }
-
     let compliance = json!({
         "command": "channels-image-post",
         "schema_version": "channels-image-post/v1",
@@ -364,7 +368,7 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         "ai_declaration_required": opts.ai_generated,
         "blocking_reasons": blocking,
         "warnings": warnings,
-        "manual_review_required": manual_review,
+        "manual_review_required": manual_review_items(opts.ai_generated),
         "publish_action": "manual",
         "overall_passed": passed,
         "failure_hint": if passed { String::new() } else { blocking.join("；") },

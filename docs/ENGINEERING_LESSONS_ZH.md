@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 视频号包没有 `ai_declaration_required` 字段：`channels-publish --execute` 仍会自动填表发布 AI 声明内容
+
+**现象：** `channels-package` / `channels-image-post` 此前没有 `--ai`，`compliance.json` 不记录 AI 声明；`channels-publish --execute` 只读 `copy_risk`，AI 生成内容打出的视频号包预演无警告、`--execute` 照常开浏览器上传 / 填表 / 点发表。抖音 / 快手 / B 站 / 小红书 / 长文车道都已有硬拒，视频号是 AI 声明门禁的最后一个缺口；`package-all --ai` 也只把 `shared.ai_generated` 传给其它四个平台，视频号包拿不到。
+
+**根因：** `ChannelsPackageOptions` / `ChannelsImagePostOptions` 没有 `ai_generated` 字段；`ChannelsPublishPlan` 只映射 `copy_risk_high`；`run_channels_execute` 只有 `execute_copy_risk_gate` 一道闸；`package_all::build_one` 的 `PackagePlatform::Channels` 分支未传 `shared.ai_generated`。
+
+**修复：** ① 打包侧：`ChannelsPackageOptions` / `ChannelsImagePostOptions` 新增 `ai_generated: bool`，`build_package` 写 `compliance.json.ai_declaration_required`；视频包 README SOP 在 AI 声明时补第 7 步，图文包在 `manual_review_required` 补「内容含 AI 生成成分，发布时已勾选视频号平台的 AI 声明」；`render_text` 在 AI 声明包多一行提示（非 AI 包输出逐字节不变）。② CLI：`Command::ChannelsPackage` / `Command::ChannelsImagePost` 加 `--ai`（`.flag("--ai", …)`），usage / help notes 同步；`app_content_commands::run_channels_package_command`、`app::run` 的 `ChannelsImagePost` 分支与 `package_all::build_one` 透传 `ai_generated`（`package-all --ai` 与文章 frontmatter `ai_generated: true` 同源进视频号包）。③ 发布侧：`ChannelsPublishPlan` 新增 `ai_declaration_required: bool`，`plan_from_package` 读 `compliance["ai_declaration_required"].as_bool().unwrap_or(false)`（旧包缺字段按 false），新增 `pub fn ai_declaration_warning` 与 `fn execute_ai_declaration_gate`；`run_channels_execute` 先调 AI 闸再调 `execute_copy_risk_gate`（AI 拒绝排在文案高危词之前）；`channels_publish_plan_text` 在 AI 声明包多打印 `warning:` 一行，`--json` 的 `plan` 自动带该字段；`publish-all` 视频号路径经 `plan_from_package` + `run_channels_execute` 走同一道闸。④ 测试：新增 3 条并扩展 `package_all` 断言，同步 `cli` 基准表（`--ai` 行、Debug 形状）。
+
+**防复发：** ① 打包端写进包的任何合规标记都必须在所有消费它的发布车道有读取点，并配「预演警告 + `--execute` 硬拒 + 旧包缺字段按 false」三类断言；② 拒绝顺序固定为「AI 声明 → 文案高危词 → 台账 → 浏览器」，与小红书 / 长文 / 抖音 / 快手 / B 站一致；③ 新增平台打包选项时，`package-all` 的转发清单与测试枚举要一起改，不能只改单平台命令；④ `--ai` 与文章 frontmatter `ai_generated: true` 在 `package-all` 同源，视频号包不能单独漏掉。
+
+**证据：** 新增 3 条测试：`channels_package::tests::ai_declaration_is_written_into_readme_and_text`、`channels_image_post::tests::ai_declaration_is_recorded_and_listed_in_readme`、`channels_publish::tests::ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk`（含旧包缺字段默认 false、AI 拒绝优先于 `copy_risk`）；`package_all::tests::article_frontmatter_ai_declaration_flows_into_every_package` 与 `explicit_flags_override_publish_copy_and_forward_ai_music` 补 `channels-image-post/compliance.json` 断言；`cli` 基准表同步，全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** `channels-package` / `channels-image-post` 的 `--ai` 只接受显式 flag，没有 `--article` 入口、不从文章 frontmatter 继承（`package-all` 读文章 frontmatter 并转发）；未真机复测（门禁在开浏览器之前，纯本地判定）；旧包无字段按 false 不误拒；`--json` 输出形状只在 `plan` 多一个字段、文本输出在非 AI 包保持原格式；`src/copy_risk.rs` 未改，未跑变异测试。
+
 ### 2026-12-24 已推草稿从待发清单里消失，且 `moonpub health` 在旧文章 HTML 上 panic
 
 **现象：** 用户问「factseal 相关那篇是不是没发布」。统一台账（`moonpub publish-status factseal-intro`）只记到微信 `package_ready`（media_id 100020904，无 url），其余七个平台 `not_published`——确实没发。但两个本该提醒人的入口同时失效：① `moonpub health` 扫到旧文章 `ready/gzh-tools-roundup-2026.html`（2026-09 遗留）时在 `blank_between_inline_tags` 里 panic（`byte index 12071 is not a char boundary … inside '材'`），整次巡检中断；② 修掉 panic 后 `moonpub status` 已显示 factseal-intro `[ready] 100020904`，`health` 的「已推送、未发表」清单仍是空的——这篇文章推送成功（`ready`）后又被重新渲染，`status.jsonl` 最后一行变成 `rendered`，`health` 拿日志最后一行直接比 `"ready"`，把待发稿抹掉了；③ 该文章包连同图片落在仓库根 `ready/`（历史阶段目录，已被 `.gitignore` 忽略），而 `status` / `health` 只扫 `Articles/`，它从待发布矩阵里「看不见」。
