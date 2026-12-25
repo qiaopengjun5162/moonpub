@@ -696,6 +696,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             copy_file,
             title_file,
             allow_terms,
+            ai_generated,
         } => {
             let opts = crate::channels_image_post::ChannelsImagePostOptions {
                 images_dir: images_dir.clone(),
@@ -703,6 +704,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 copy_file: copy_file.clone(),
                 title_file: title_file.clone(),
                 allow_terms: allow_terms.clone(),
+                ai_generated: *ai_generated,
             };
             let compliance = crate::channels_image_post::build_package(&opts)
                 .map_err(|m| build_failed("channels-image-post", m))?;
@@ -2514,6 +2516,7 @@ mod tests {
                     out: out.clone(),
                     copy_file: None,
                     allow_terms: None,
+                    ai_generated: false,
                 },
             ),
             (
@@ -2524,6 +2527,7 @@ mod tests {
                     copy_file: None,
                     title_file: None,
                     allow_terms: None,
+                    ai_generated: false,
                 },
             ),
             (

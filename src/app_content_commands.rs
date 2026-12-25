@@ -280,6 +280,7 @@ pub(crate) fn run_channels_package_command(
         out,
         copy_file,
         allow_terms,
+        ai_generated,
     } = command
     else {
         return Err(AppError::UnknownCommand("channels-package".to_owned()));
@@ -289,6 +290,7 @@ pub(crate) fn run_channels_package_command(
         out: out.clone(),
         copy_file: copy_file.clone(),
         allow_terms: allow_terms.clone(),
+        ai_generated: *ai_generated,
     };
     let compliance = crate::channels_package::build_package(&opts)
         .map_err(|m| build_failed("channels-package", m))?;

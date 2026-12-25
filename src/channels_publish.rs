@@ -460,6 +460,9 @@ pub struct ChannelsPublishPlan {
     /// 按发布顺序排列的素材绝对路径（视频单元素 / 图片 NN 序列）。
     pub media: Vec<PathBuf>,
     pub source_fingerprint: String,
+    /// 合规包是否标记了 AI 生成内容（`compliance.json.ai_declaration_required`）。
+    /// 为真时 `--execute` 在开浏览器之前硬拒（见 `execute_ai_declaration_gate`）。
+    pub ai_declaration_required: bool,
     /// 打包记录与发布前重扫（`copy.txt` / `title.txt`）合并后的 `high-risk` 命中；
     /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
     pub copy_risk_high: Vec<ChannelsCopyRiskFinding>,
@@ -532,6 +535,29 @@ fn list_copy_risk_findings(findings: &[ChannelsCopyRiskFinding]) -> String {
         .join("、")
 }
 
+/// 合规包标记 AI 生成内容时的预演警告；未标记返回 `None`（不制造噪音）。
+/// 打包端写 `compliance.json.ai_declaration_required`，发布侧 `--execute` 凭它硬拒。
+pub fn ai_declaration_warning(required: bool) -> Option<String> {
+    required.then(|| {
+        "合规包标记了 AI 生成内容（ai_declaration_required=true）：`--execute` 会拒绝；\
+         请人工在视频号助手发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 硬闸：AI 声明排在广告法高危词之前，在开浏览器之前拒。
+fn execute_ai_declaration_gate(plan: &ChannelsPublishPlan) -> Result<(), String> {
+    if !plan.ai_declaration_required {
+        return Ok(());
+    }
+    Err(
+        "合规包标记了 AI 生成内容（ai_declaration_required=true）：`channels-publish --execute` \
+         在开浏览器之前拒，本工具不替 AI 生成内容自动填表发布；\
+         请人工在视频号助手发布并勾选平台 AI 声明，或确认素材并非 AI 生成后重新打包（不要带 --ai）"
+            .to_owned(),
+    )
+}
+
 /// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
 fn execute_copy_risk_gate(plan: &ChannelsPublishPlan) -> Result<(), String> {
     if plan.copy_risk_high.is_empty() {
@@ -581,6 +607,9 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
     let short_title = std::fs::read_to_string(package.join("title.txt"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
+    let ai_declaration_required = compliance["ai_declaration_required"]
+        .as_bool()
+        .unwrap_or(false);
     let copy_risk_high = collect_copy_risk_high(&compliance, &short_title, &description);
 
     let names: Vec<String> = match kind {
@@ -625,6 +654,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
         description,
         media,
         source_fingerprint,
+        ai_declaration_required,
         copy_risk_high,
     })
 }
@@ -678,8 +708,11 @@ pub fn channels_publish_plan_text(report: &ChannelsPublishPlanReport) -> String 
     } else {
         &report.plan.short_title
     };
+    let ai_line = ai_declaration_warning(report.plan.ai_declaration_required)
+        .map(|w| format!("\n  warning: {w}"))
+        .unwrap_or_default();
     format!(
-        "channels-publish (离线发布计划)\n  mode: {}\n  kind: {}\n  package: {}\n  short_title: {}\n  description: {} 字\n  media ({}): {}\n  source_fingerprint: {}\n  notice: {}\n  next: {}\n  risk: {}\n  receipt: {}\n  published: {}",
+        "channels-publish (离线发布计划)\n  mode: {}\n  kind: {}\n  package: {}\n  short_title: {}\n  description: {} 字\n  media ({}): {}\n  source_fingerprint: {}\n  notice: {}\n  next: {}\n  risk: {}{}\n  receipt: {}\n  published: {}",
         report.mode,
         report.plan.kind.as_str(),
         report.plan.package.display(),
@@ -701,6 +734,7 @@ pub fn channels_publish_plan_text(report: &ChannelsPublishPlanReport) -> String 
         report.notice,
         report.next_command,
         report.risk_notice,
+        ai_line,
         report.neutral().detail,
         report.neutral().published(),
     )
@@ -1074,6 +1108,7 @@ pub fn run_channels_execute(
     headed: bool,
     temporary_profile: bool,
 ) -> Result<ChannelsExecuteReport, String> {
+    execute_ai_declaration_gate(&plan)?;
     execute_copy_risk_gate(&plan)?;
     cdp::run(async move { execute_once(plan, headed, temporary_profile).await })
 }
@@ -1775,6 +1810,7 @@ mod tests {
             description: "正文".to_owned(),
             media: vec![PathBuf::from("/tmp/pkg/a.mp4")],
             source_fingerprint: "fp".to_owned(),
+            ai_declaration_required: false,
             copy_risk_high: Vec::new(),
         };
         let report = ChannelsPublishPlanReport::from_plan(plan);
@@ -1786,6 +1822,66 @@ mod tests {
         for forbidden in ["cookie", "token", "qrcode"] {
             assert!(!json.contains(forbidden), "报告不得含 {forbidden}");
         }
+    }
+
+    #[test]
+    fn ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk() {
+        let temp = std::env::temp_dir().join(format!("mp-chplan-ai-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+
+        // 旧包（没有 ai_declaration_required 字段）默认 false：不制造噪音，不误拦。
+        let legacy = make_package(&temp, "channels-package/v1", "demo.mp4");
+        let plan = plan_from_package(&legacy).unwrap();
+        assert!(!plan.ai_declaration_required);
+        assert_eq!(ai_declaration_warning(plan.ai_declaration_required), None);
+        assert!(execute_ai_declaration_gate(&plan).is_ok());
+        let _ = std::fs::remove_dir_all(&temp);
+
+        // 打包标记 AI 生成 + 文案命中广告法高危词：预演带 ai_declaration_required=true 并警告。
+        let flagged = make_package(&temp, "channels-package/v1", "demo.mp4");
+        std::fs::write(flagged.join("copy.txt"), "行业第一的方案。\n").unwrap();
+        let mut compliance: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(flagged.join("compliance.json")).unwrap(),
+        )
+        .unwrap();
+        compliance["ai_declaration_required"] = serde_json::json!(true);
+        std::fs::write(flagged.join("compliance.json"), compliance.to_string()).unwrap();
+        let plan = plan_from_package(&flagged).unwrap();
+        assert!(plan.ai_declaration_required);
+        let warning = ai_declaration_warning(plan.ai_declaration_required).unwrap();
+        assert!(warning.contains("AI 生成"), "{warning}");
+        let report = ChannelsPublishPlanReport::from_plan(plan);
+        let text = channels_publish_plan_text(&report);
+        assert!(
+            text.contains("warning:") && text.contains("AI 生成"),
+            "{text}"
+        );
+        let json = channels_publish_plan_json(&report).to_ascii_lowercase();
+        assert!(json.contains("\"ai_declaration_required\":true"), "{json}");
+
+        // --execute 在开浏览器之前拒，且 AI 声明拒绝排在广告法高危词之前。
+        let plan = plan_from_package(&flagged).unwrap();
+        let err = execute_ai_declaration_gate(&plan).unwrap_err();
+        assert!(
+            err.contains("AI 生成") && err.contains("在开浏览器之前拒"),
+            "{err}"
+        );
+        assert!(!err.contains("广告法"), "AI 拒绝要优先于高危词拒绝：{err}");
+        assert!(
+            execute_copy_risk_gate(&plan).is_err(),
+            "高危词闸门本身仍生效"
+        );
+
+        // 把 AI 标记改回 false 后回到高危词拒绝，两道闸门各自生效。
+        compliance["ai_declaration_required"] = serde_json::json!(false);
+        std::fs::write(flagged.join("compliance.json"), compliance.to_string()).unwrap();
+        let plan = plan_from_package(&flagged).unwrap();
+        assert!(!plan.ai_declaration_required);
+        assert!(execute_ai_declaration_gate(&plan).is_ok());
+        let err = execute_copy_risk_gate(&plan).unwrap_err();
+        assert!(err.contains("广告法高危词"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     // ── 第三步：自动发布内核单测 ────────────────────────────────────────────

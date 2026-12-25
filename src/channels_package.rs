@@ -328,6 +328,9 @@ pub struct ChannelsPackageOptions {
     /// 文案文件（可选）。没有就只生成一份空 copy.txt 让人工填。
     pub copy_file: Option<PathBuf>,
     pub allow_terms: Option<String>,
+    /// 内容含 AI 生成成分：写进 `compliance.json.ai_declaration_required`，
+    /// README 人工清单补「已勾选平台 AI 声明」；发布侧据此拒 `--execute`。
+    pub ai_generated: bool,
 }
 
 /// 视频内容指纹（字节数 + 内容 blake3），返工后旧包作废用同一把尺子。
@@ -428,6 +431,7 @@ pub fn build_package(opts: &ChannelsPackageOptions) -> Result<Value, String> {
         "allowed_terms": waived,
         "forbidden_hits": hits,
         "copy_risk": copy_risk_block(&copy),
+        "ai_declaration_required": opts.ai_generated,
         "blocking_reasons": blocking,
         "warnings": warnings,
         "publish_action": "manual",
@@ -468,12 +472,24 @@ fn render_readme(compliance: &Value, video_name: &str, copy: &str) -> String {
     } else {
         "机器校验未通过——先解决下面的 blocking 项再上传"
     };
+    let ai_generated = compliance["ai_declaration_required"]
+        .as_bool()
+        .unwrap_or(false);
+    let (ai_note, ai_step) = if ai_generated {
+        (
+            "- 内容含 AI 生成成分（`--ai`）：平台要求发布时声明 AI 生成内容，`channels-publish --execute` 会拒绝本包；请在视频号助手人工发布并勾选平台 AI 声明。\n",
+            "7. 发布时已勾选视频号平台的 AI 生成内容声明（内容含 AI 生成成分）。\n",
+        )
+    } else {
+        ("", "")
+    };
     format!(
         "# 视频号发布包\n\n\
          结论：**{verdict}**\n\n\
          本包由 `moonpub channels-package` 离线生成，**不登录、不上传、不发布**。\n\
          视频号没有对外发布 API，只能人工在视频号助手（channels.weixin.qq.com）上传。\n\
-         退出码 0 只代表「包已就绪」，不代表已发布。\n\n\
+         退出码 0 只代表「包已就绪」，不代表已发布。\n\
+         {ai_note}\n\
          ## 包内容\n\n\
          - `{video_name}` —— 原样视频副本（未转码、未改名）\n\
          - `copy.txt` —— 配文草稿（需要人确认后才能用）\n\
@@ -492,7 +508,8 @@ fn render_readme(compliance: &Value, video_name: &str, copy: &str) -> String {
          4. 封面按视频同比例制作，主体放中间安全区（竖版中间 1080×1260 / 横版中间 1440×1080）；\
          上传选框选 3:4 / 4:3 / 16:9 并拖动确认。封面发布后 180 天内只能改一次。\n\
          5. 配文逐字复核：无手机号 / 微信号 / 二维码 / 外链 / 其他平台名 / 私信诱导话术。\n\
-         6. 手机端主页 + 测试分享卡片各看一眼再定稿。\n\n\
+         6. 手机端主页 + 测试分享卡片各看一眼再定稿。\n\
+         {ai_step}\n\
          ## 规格依据（2026-12-14 复核）\n\n\
          - 时长：手机端 3s–60min、电脑端 3s–8h；文件 ≤2GB；宽高比 0.33–3.0。\n\
          - 不支持 GIF 图片、HDR 视频；H.265 在 Chrome 发不出去（用 H.264 或 Safari / iPhone）。\n\
@@ -510,8 +527,16 @@ pub fn render_text(compliance: &Value, out: &Path) -> String {
         .map(|s| format!("\n原因：{s}"))
         .unwrap_or_default();
     let warn_count = compliance["warnings"].as_array().map_or(0, Vec::len);
+    let ai_note = if compliance["ai_declaration_required"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        "\nAI 声明：内容标记为含 AI 生成成分，发布时请勾选平台 AI 声明（channels-publish --execute 会拒绝本包）。"
+    } else {
+        ""
+    };
     format!(
-        "视频号合规包已生成：{}\n机器校验：{}{}\n提醒 {} 条（见 README.md / compliance.json）\n\n本包不会自动发布。请在电脑端视频号助手人工上传，逐字复核配文、确认封面后再发。",
+        "视频号合规包已生成：{}\n机器校验：{}{}\n提醒 {} 条（见 README.md / compliance.json）\n\n本包不会自动发布。请在电脑端视频号助手人工上传，逐字复核配文、确认封面后再发。{ai_note}",
         out.display(),
         if passed { "通过" } else { "未通过" },
         why,
@@ -668,6 +693,41 @@ mod tests {
         let text = render_text(&compliance, Path::new("/tmp/pkg"));
         assert!(text.contains("不会自动发布"), "{text}");
         assert!(text.contains("人工上传"), "{text}");
+    }
+
+    #[test]
+    fn ai_declaration_is_written_into_readme_and_text() {
+        let flagged = json!({
+            "overall_passed": true,
+            "failure_hint": "",
+            "warnings": [],
+            "blocking_reasons": [],
+            "ai_declaration_required": true,
+        });
+        let readme = render_readme(&flagged, "v.mp4", "正文");
+        assert!(
+            readme.contains("AI 生成") && readme.contains("7. 发布时已勾选"),
+            "{readme}"
+        );
+        let text = render_text(&flagged, Path::new("/tmp/pkg"));
+        assert!(text.contains("AI 声明"), "{text}");
+
+        // 未标记 AI 的包不制造噪音：README 与 text 都不出现 AI 提示。
+        let plain = json!({
+            "overall_passed": true,
+            "failure_hint": "",
+            "warnings": [],
+            "blocking_reasons": [],
+            "ai_declaration_required": false,
+        });
+        let readme = render_readme(&plain, "v.mp4", "正文");
+        assert!(!readme.contains("AI 生成"), "{readme}");
+        assert!(
+            !readme.contains("已勾选视频号平台的 AI 生成内容声明"),
+            "{readme}"
+        );
+        let text = render_text(&plain, Path::new("/tmp/pkg"));
+        assert!(!text.contains("AI 声明"), "{text}");
     }
 
     #[test]

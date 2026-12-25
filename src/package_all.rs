@@ -590,6 +590,7 @@ fn build_one(
                 copy_file: shared.copy_path.clone(),
                 title_file: shared.title_file.clone(),
                 allow_terms: shared.allow_terms.clone(),
+                ai_generated: shared.ai_generated,
             })
         }
         PackagePlatform::Bili => bili_package::build_package(&BiliPackageOptions {
@@ -1346,6 +1347,8 @@ mod tests {
         );
         let bili_checks = read_json(&out.join("bili/checks.json"));
         assert_eq!(bili_checks["ai_declaration_required"], true);
+        let channels_compliance = read_json(&out.join("channels-image-post/compliance.json"));
+        assert_eq!(channels_compliance["ai_declaration_required"], true);
         let bili_text = fs::read_to_string(out.join("bili/text.txt")).unwrap();
         assert!(bili_text.contains("自定义正文，不含日期。"));
         assert!(bili_text.contains("#工具# #效率#"), "{bili_text}");
@@ -1375,6 +1378,7 @@ mod tests {
             "xhs/note-01/checks.json",
             "douyin/checks.json",
             "kuaishou/checks.json",
+            "channels-image-post/compliance.json",
             "bili/checks.json",
         ] {
             assert_eq!(
