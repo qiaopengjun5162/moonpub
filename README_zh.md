@@ -772,11 +772,11 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub wechat-health` | 检查浏览器会话是否可复用；默认只读本地会话文件，`--headed` 才走浏览器探测；同时输出本地白名单诊断 |
 | `moonpub channels-doctor` | 只读检查视频号登录态（不自动发布） |
 | `moonpub channels-publish` | 视频号：`--probe` 只读 DOM 探测；`<package-dir>` 离线发布计划（带 `ai_declaration_required`，AI 声明包给出警告）；`<package-dir> --execute` 显式 opt-in 自动发布（校准门禁 + 发表按 钮安全闸；`--execute` 遇 `ai_declaration_required=true`（排在文案高危词拒绝之前）或 `copy_risk` 的 `high-risk` 命中在开浏览器前拒绝，含重扫 `copy.txt`/`title.txt`）。传 `--article` 可过统一发布台账闸门并入账 |
-| `moonpub push` | 推送草稿并移动到 ready/；`[wechat] auto_publish` 开启且账号非 personal 时，文案（标题 / 摘要 / 正文）命中广告法高危词会在换 token 前拒绝，只建草稿时仅追加警告 |
+| `moonpub push` | 推送草稿并移动到 ready/；`[wechat] auto_publish` 开启且账号非 personal 时，文案（标题 / 摘要 / 正文）命中广告法高危词或 frontmatter `ai_generated: true` 会在换 token 前拒绝（AI 拒绝排在文案高危词拒绝之前），只建草稿与 cookie 会话推送仅追加警告（AI 声明会提醒手动发表时勾选平台 AI 声明） |
 | `moonpub publish` | 通用发布入口 |
 | `moonpub wechat-image` | 把本地图片发成公众号「贴图」消息，默认只建草稿并发手机预览；cookie 模式目前会在 token 前明确报 `cookie_auth_unsupported`；换 token 前重扫 `--title` 与 `--text`（`--publish` 遇广告法高危词即拒，默认草稿路径仅警告并在 `--json` 输出 `copy_risk_high[]`，`notice` 级只警告） |
-| `moonpub update-draft` | 更新已有微信草稿；不因文案拒绝，但标题 / 摘要 / 正文的广告法高危词以警告形式报出 |
-| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出；`--ai` 先润色并写回，frontmatter 写入 `ai_generated: true`；自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝 |
+| `moonpub update-draft` | 更新已有微信草稿；不因文案拒绝，但标题 / 摘要 / 正文的广告法高危词与 frontmatter `ai_generated: true` 以警告形式报出（本命令不群发） |
+| `moonpub ship` | 封面 + 渲染 + 推送 + 配置 + 导出；`--ai` 先润色并写回，frontmatter 写入 `ai_generated: true`；自动群发 + 广告法高危词或 frontmatter `ai_generated: true` 在生成封面和任何网络请求之前拒绝（AI 拒绝排在文案高危词拒绝之前） |
 | `moonpub configure` | 自动配置后台设置并预览发送 |
 | `moonpub step-test` | 交互式浏览器自动化测试 |
 | `moonpub test-zanshang` | 只测试赞赏步骤 |

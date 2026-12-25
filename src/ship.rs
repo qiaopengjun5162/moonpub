@@ -63,8 +63,10 @@ pub fn ship_article(
         path: art_path.to_path_buf(),
         source: e,
     })?;
-    // 自动群发会真正把文章发出去：广告法高危词必须在生成封面、换 token / 碰网络之前拒。
+    // 自动群发会真正把文章发出去：AI 声明（frontmatter `ai_generated: true`）与
+    // 广告法高危词都必须在生成封面、换 token / 碰网络之前拒，AI 拒绝排在文案拒绝之前。
     // 只建草稿的路径不拒，交给 push 打印 warning。
+    crate::push::auto_publish_ai_declaration_gate(&cfg, &md, "ship")?;
     crate::push::auto_publish_copy_risk_gate(&cfg, &md, "ship")?;
     let front = parse_frontmatter(&md);
     // 封面分支只有「文章自带 cover:」和「现场生成」两类。风格解析只做一次，
@@ -528,6 +530,45 @@ mod tests {
         assert!(
             !articles.join("drafts/demo.cover.html").exists(),
             "cover generation must not start before the copy gate"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 自动群发开启（非 personal 账号）时，frontmatter `ai_generated: true` 的 AI 声明
+    /// 文章必须在生成封面、换 token / 碰网络之前拒，且排在广告法高危词拒绝之前。
+    #[test]
+    fn ship_refuses_ai_declaration_before_cover_or_network()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("ai-declaration-auto-publish")?;
+        let articles = root.join("Articles");
+        let md = articles.join("drafts/demo.md");
+        fs::write(
+            &md,
+            "---\ntitle: 全网第一的 Rust 教程\nai_generated: true\n---\n\n正文。\n",
+        )?;
+        let config_path = root.join("moonpub.toml");
+        fs::write(
+            &config_path,
+            "[wechat]\nauto_publish = true\naccount_type = \"verified\"\n",
+        )?;
+
+        let err = ship_article(&articles, Some(&config_path), &md, None)
+            .expect_err("auto-publish must refuse AI-declared articles before any cover work");
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "ship", .. }),
+            "got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("ai_generated: true"), "{message}");
+        assert!(
+            !message.contains("广告法高危词"),
+            "AI refusal must precede the copy-risk refusal: {message}"
+        );
+        assert!(
+            !articles.join("drafts/demo.cover.html").exists(),
+            "cover generation must not start before the AI declaration gate"
         );
 
         fs::remove_dir_all(root)?;

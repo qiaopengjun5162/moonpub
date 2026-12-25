@@ -30,6 +30,18 @@
 
 **边界：** 只认 frontmatter `ai_generated: true`（`douyin-article` 没有 `--ai` 参数）；未真机复测拒绝路径（门禁在开浏览器之前，纯本地判定）；未覆盖正文里手写的「本文由 AI 生成」文字；`src/copy_risk.rs` 未改，未跑变异测试。
 
+### 2026-12-25 公众号文章车道不读 frontmatter `ai_generated`：`ship --ai` + `auto_publish` 会直接群发 AI 声明内容
+
+**现象：** `push` / `publish --target wechat-draft` / `ship` 此前只消费广告法高危词，不看文章 frontmatter `ai_generated: true`；`ship --ai` 润色后写回 `ai_generated: true` 再推送，`[wechat] auto_publish` 开启且账号非 personal 时建完草稿就 `free_publish` 自动群发，没有任何警告或拒绝；草稿路径也不会提醒人工在后台勾选平台「AI 生成」内容声明。公众号是 AI 声明门禁里唯一没有消费 frontmatter 的文章车道。
+
+**根因：** `push_wechat_draft_with_client` / `update_draft_with_client` / `ship_article` 只调用 `auto_publish_copy_risk_gate` 或 `copy_risk_gate_suffix`；`push_browser::push_article_cookie` 只拼 `copy_risk_warning_suffix`；没有任何函数读 `Frontmatter.ai_generated`。草稿 API 写不进 AI 声明字段，所以门禁只能落在「自动群发」这一下：草稿路径只能提醒人工发表时勾选。
+
+**修复：** `src/push.rs` 新增 `auto_publish_ai_declaration_gate`（frontmatter `ai_generated: true` 且 `auto_publish_active(cfg)` 时返回 `AppError::BuildFailed`）、`ai_declaration_warning_line`（声明 AI 时返回提醒行，否则空串）与 `ai_declaration_gate_suffix`；`push_wechat_draft_with_client` 先调 AI 闸再调 `copy_risk_gate_suffix` 并把提醒拼进输出；`update_draft_with_client` 与 `push_browser::push_article_cookie` 追加提醒行；`ship_article` 在 `auto_publish_copy_risk_gate` 之前调用 AI 闸（生成封面 / 换 token 之前）。`publish --target wechat-draft` 与 `publish-all` 公众号路径复用 `push` / `ship`，自动覆盖。
+
+**防复发：** ① 任何「AI 写作命令会写进 frontmatter 的字段」都必须在每条文章发布车道有消费点；② 拒绝顺序固定为「AI 声明 → 文案高危词 → 台账 → 网络/浏览器」，`ship --ai` 的既有测试要断言错误信息提到 AI 声明，锁住顺序；③ 没有文章输入的贴图车道（`wechat-image` / `publish-tupian`）明确写进文档边界，别假装覆盖。
+
+**证据：** 新增 5 条测试：`push::tests::pipeline::auto_publish_ai_declaration_gate_only_fires_for_non_personal_auto_publish`、`push::tests::pipeline::push_refuses_auto_publish_ai_declaration_before_any_request`、`push::tests::pipeline::draft_only_push_warns_on_ai_declaration_without_refusing`、`push::tests::pipeline::update_draft_warns_about_ai_declaration_without_refusing`、`ship::tests::ship_refuses_ai_declaration_before_cover_or_network`；`ai_workflow::tests::ship_ai_article_writes_ai_mark_before_ship_gate` 加强断言。全量 `cargo nextest run --all-features` 数字见 `PROGRESS.md` 本轮条目。边界：未真机复测拒绝路径（纯本地判定，拒绝发生在换 token / 生成封面之前）；`wechat-image` / `publish-tupian` 贴图车道没有文章输入，未加 `--ai`。
+
 ### 2026-12-25 视频号包没有 `ai_declaration_required` 字段：`channels-publish --execute` 仍会自动填表发布 AI 声明内容
 
 **现象：** `channels-package` / `channels-image-post` 此前没有 `--ai`，`compliance.json` 不记录 AI 声明；`channels-publish --execute` 只读 `copy_risk`，AI 生成内容打出的视频号包预演无警告、`--execute` 照常开浏览器上传 / 填表 / 点发表。抖音 / 快手 / B 站 / 小红书 / 长文车道都已有硬拒，视频号是 AI 声明门禁的最后一个缺口；`package-all --ai` 也只把 `shared.ai_generated` 传给其它四个平台，视频号包拿不到。

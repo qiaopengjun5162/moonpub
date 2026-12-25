@@ -443,6 +443,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   文章直发 `douyin-article`（含 `publish-all --douyin-article`）读文章 frontmatter
   `ai_generated: true`：预演警告并在报告顶层写 `ai_generated=true`，`--execute` 在开浏览器
   之前硬拒（AI 拒绝优先于文案高危词拒绝），请人工在抖音创作中心发布并勾选平台 AI 声明。
+  公众号文章车道直接读文章 frontmatter：`ai_generated: true` 且 `[wechat] auto_publish` 生效
+  （开关打开且账号非 personal）时，`push` / `publish --target wechat-draft` / `ship` 在换 token
+  或生成封面之前硬拒（AI 拒绝排在文案高危词拒绝之前，所以 `ship --ai` 不能自动群发）；只建草稿、
+  cookie 会话推送与 `update-draft` 照常成功并追加 AI 声明提醒。贴图车道（`wechat-image` /
+  `publish-tupian`）没有文章输入，仍无 AI 声明参数。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -572,6 +577,8 @@ moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile
 moonpub push <article.md> [--render] [--temporary-profile]
                                       推送草稿、写 .media_id、移动到 ready/
                                       自动群发 + 广告法高危词在换 token 前拒绝；只建草稿仅警告
+                                      自动群发 + frontmatter ai_generated: true 同样在换 token 前拒绝（排在文案高危词之前）；
+                                      只建草稿与 cookie 会话推送追加 AI 声明提醒
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
 moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
@@ -580,9 +587,11 @@ moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [-
 moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
                                       不因文案拒绝；标题/摘要/正文的广告法高危词以警告形式报出
+                                      frontmatter ai_generated: true 也追加 AI 声明提醒（本命令不群发）
 moonpub ship <article.md> [--style <name>] [--ai]
                                       封面 + 渲染 + 推送 + 配置 + 导出一步到位
-                                      自动群发 + 广告法高危词在生成封面和任何网络请求之前拒绝
+                                      自动群发 + 广告法高危词或 frontmatter ai_generated: true 在生成封面和任何网络请求之前拒绝
+                                      （AI 拒绝排在文案高危词拒绝之前）
                                       --ai 先润色文章再写回，并在 frontmatter 写入 ai_generated: true
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       自动配置原创 / 赞赏 / 留言 / 创作来源并预览发送
