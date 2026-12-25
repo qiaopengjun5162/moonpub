@@ -2719,6 +2719,31 @@ mod tests {
     }
 
     #[test]
+    fn publish_all_douyin_article_refuses_frontmatter_ai_declaration_before_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("demo.md"),
+            "---\ntitle: \"短标题\"\ndigest: \"二十字以内摘要\"\ntags: [AI, Rust]\nai_generated: true\n---\n正文一段。\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("demo.cover.png"), b"png").unwrap();
+        let mut args = publish_args("demo.md");
+        args.douyin_article = true;
+        args.execute = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "demo",
+            args: &args,
+        };
+        let err = execute_platform(&ctx, Platform::Douyin).unwrap_err();
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "douyin-article", message } if message.contains("AI 生成内容") && message.contains("frontmatter")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn execute_twitter_requires_copy_and_existing_media() {
         let dir = tempfile::tempdir().unwrap();
         let mut args = publish_args("demo.md");

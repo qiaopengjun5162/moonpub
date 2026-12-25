@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 抖音文章直发车道不读 frontmatter `ai_generated`：`douyin-article --execute` 照常开浏览器填表
+
+**现象：** AI 写作命令（`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`）落盘时强制写 frontmatter `ai_generated: true`；小红书长文与各离线包都已消费这个声明，但抖音「文章」直发车道 `douyin-article <article.md> --execute` 与 `publish-all --douyin-article --execute` 只重扫文案高危词、不读 `ai_generated`：AI 写的文章预演无 AI 警告、报告无 `ai_generated`，`--execute` 照常打开浏览器填表（加 `--confirm-publish` 还会点发布），`publish-all` 同样放行。
+
+**根因：** `build_plan` 只从 `front` 取 title / digest / tags，从未读 `front.ai_generated`；`DouyinArticleReport` 没有 `ai_generated` 字段；`run_douyin_article` 的 `--execute` 路径只有 `execute_copy_risk_gate` 一道闸。
+
+**修复：** ① `src/douyin_article.rs`：`DouyinArticleReport` 新增 `#[serde(default)] pub ai_generated: bool`，`PreparedPlan` 新增 `ai_generated: bool`；新增 `article_ai_generated_warning` / `execute_ai_declaration_gate`；`build_plan` 读 `front.ai_generated`，为真时往 `warnings` 追加一条警告；`report_from` 改收 `&PreparedPlan` 并把 `ai_generated` 写进报告；`run_douyin_article` 在 `if !opts.execute` 之后、`execute_copy_risk_gate` 之前调 `execute_ai_declaration_gate`（`Preflight`），预演照常返回 `passed=true`。② `src/help.rs`：`douyin-article` 新增 AI 声明 note，`publish-all` 的直发车道 note 补 `--douyin-article` 同门禁。③ 测试：`douyin_article::tests::frontmatter_ai_declaration_warns_on_preview_and_refuses_execute_before_browser`、`ai_refusal_takes_precedence_over_copy_risk_refusal`、`app_syndicate::tests::publish_all_douyin_article_refuses_frontmatter_ai_declaration_before_browser`。
+
+**防复发：** ① 每个读 Markdown 文章、会打开浏览器发布的直发车道都要在 `build_plan` 读 `front.ai_generated`，并钉住「预演警告 + JSON 顶层 `ai_generated` + `--execute` 硬拒 + AI 拒绝优先于文案高危词拒绝」四条断言；② 拒绝顺序与小红书长文一致：AI 声明 → 文案高危词 → 浏览器；③ `publish-all` 直发车道复用同一个 `run_douyin_article`，测总控入口保证不旁路。
+
+**证据：** 上述 3 条新增测试；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 只认 frontmatter `ai_generated: true`（`douyin-article` 没有 `--ai` 参数）；未真机复测拒绝路径（门禁在开浏览器之前，纯本地判定）；未覆盖正文里手写的「本文由 AI 生成」文字；`src/copy_risk.rs` 未改，未跑变异测试。
+
 ### 2026-12-25 视频号包没有 `ai_declaration_required` 字段：`channels-publish --execute` 仍会自动填表发布 AI 声明内容
 
 **现象：** `channels-package` / `channels-image-post` 此前没有 `--ai`，`compliance.json` 不记录 AI 声明；`channels-publish --execute` 只读 `copy_risk`，AI 生成内容打出的视频号包预演无警告、`--execute` 照常开浏览器上传 / 填表 / 点发表。抖音 / 快手 / B 站 / 小红书 / 长文车道都已有硬拒，视频号是 AI 声明门禁的最后一个缺口；`package-all --ai` 也只把 `shared.ai_generated` 传给其它四个平台，视频号包拿不到。

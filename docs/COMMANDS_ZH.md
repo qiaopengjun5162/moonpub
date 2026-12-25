@@ -407,7 +407,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   （退出码 65，`--json` 代码 `build_failed`）；进入浏览器会话后的失败为自动化错误。
   `--json` 返回 `douyin-article/v1` 报告。每次预演都重扫标题 / 摘要 / 正文 / 话题里的
   广告法词，把 high-risk 命中写进 `copy_risk_high` 并给出警告；`--execute` 在仍有
-  high-risk 命中时会在开浏览器之前硬拒，notice 级只警告。RISK：抖音平台规则不鼓励用自动化脚本
+  high-risk 命中时会在开浏览器之前硬拒，notice 级只警告。文章 frontmatter
+  `ai_generated: true`（AI 写作命令自动写入）时预演照常返回，报告顶层写 `ai_generated=true`
+  并多一条警告；`--execute` 在开浏览器之前硬拒（AI 拒绝优先于文案高危词拒绝），请人工在
+  抖音创作中心发布并勾选平台 AI 声明。RISK：抖音平台规则不鼓励用自动化脚本
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
@@ -437,6 +440,9 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `compliance.json.ai_declaration_required=true`；`channels-publish --execute` 在该字段为真时
   于开浏览器之前硬拒（预演计划给出警告并带 `ai_declaration_required`；AI 拒绝排在文案
   高危词拒绝之前；旧包缺字段按 false），请人工在视频号助手发布并勾选平台 AI 声明。
+  文章直发 `douyin-article`（含 `publish-all --douyin-article`）读文章 frontmatter
+  `ai_generated: true`：预演警告并在报告顶层写 `ai_generated=true`，`--execute` 在开浏览器
+  之前硬拒（AI 拒绝优先于文案高危词拒绝），请人工在抖音创作中心发布并勾选平台 AI 声明。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -785,7 +791,9 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--execute` 同样在台账与浏览器之前按 AI 声明门禁硬拒（AI 写作命令 `write` /
   `expand` / `polish` / `draft-from-inbox` / `ship --ai` 会自动写这个标记））；`--douyin-article` 直接把文章填进抖音「文章」
   编辑器（需要封面，默认文章目录或 `ready/` 下的 `<stem>.cover.png`，未带
-  `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`）。
+  `--douyin-confirm-publish` 停在发布前，回执最高 `PackageReady`，核实后 `mark-published`；
+  文章 frontmatter `ai_generated: true` 时同样在开浏览器之前按 AI 声明门禁硬拒，AI 拒绝优先于
+  文案高危词拒绝）。
   `--twitter-media <文件>...` 配 `--twitter-text <文案>` 或 `--twitter-text-file <文件>`
   （两个文案参数同时给会报错，至少给一个该平台才会排进计划）走 twitter-publish  车道
   （共用其文案高危词门禁：`--execute` 对解析后文案的 `high-risk` 命中在开浏览器 前以

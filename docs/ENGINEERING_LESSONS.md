@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 The Douyin article direct lane ignored frontmatter `ai_generated`: `douyin-article --execute` still opened the browser and filled the form
+
+**Symptom:** The AI writing commands (`write` / `expand` / `polish` / `draft-from-inbox` / `ship --ai`) force `ai_generated: true` into the saved frontmatter; the Xiaohongshu long-form lane and every offline package already consumed that declaration, but the Douyin Article direct lane `douyin-article <article.md> --execute` and `publish-all --douyin-article --execute` only rescanned ad-law wording and never read `ai_generated`: an AI-written article previewed without an AI warning and without `ai_generated` in the report, and `--execute` opened the browser to fill the form (with `--confirm-publish` it even clicked publish); `publish-all` let it through as well.
+
+**Root cause:** `build_plan` read title / digest / tags from `front` but never `front.ai_generated`; `DouyinArticleReport` had no `ai_generated` field; the `--execute` path of `run_douyin_article` had only the `execute_copy_risk_gate`.
+
+**Fix:** ① `src/douyin_article.rs`: `DouyinArticleReport` gains `#[serde(default)] pub ai_generated: bool`, `PreparedPlan` gains `ai_generated: bool`; new `article_ai_generated_warning` / `execute_ai_declaration_gate`; `build_plan` reads `front.ai_generated` and pushes a warning when true; `report_from` now takes `&PreparedPlan` and writes `ai_generated` into the report; `run_douyin_article` calls `execute_ai_declaration_gate` after the `if !opts.execute` early return and before `execute_copy_risk_gate` (`Preflight`), while preview still returns `passed=true`. ② `src/help.rs`: a new AI-declaration note on `douyin-article` and the `--douyin-article` gate added to the `publish-all` direct-lane note. ③ Tests: `douyin_article::tests::frontmatter_ai_declaration_warns_on_preview_and_refuses_execute_before_browser`, `ai_refusal_takes_precedence_over_copy_risk_refusal`, `app_syndicate::tests::publish_all_douyin_article_refuses_frontmatter_ai_declaration_before_browser`.
+
+**Prevention:** ① every direct lane that reads a Markdown article and opens a browser to publish must read `front.ai_generated` in `build_plan` and pin four assertions: preview warning, top-level JSON `ai_generated`, `--execute` refusal, AI refusal before the copy-risk refusal; ② keep the refusal order identical to the Xiaohongshu long-form lane: AI declaration -> ad-law copy -> browser; ③ the `publish-all` direct lane reuses the same `run_douyin_article`, and a test on the orchestrator entry proves it cannot be bypassed.
+
+**Evidence:** the 3 new tests above; the full `cargo nextest run --all-features` count is in `evidence.json`.
+
+**Boundary:** only the frontmatter `ai_generated: true` flag is read (`douyin-article` has no `--ai` flag); no real-device re-verification (the gate is local and fires before the browser opens); prose that merely mentions AI generation in the body is not scanned; `src/copy_risk.rs` untouched; mutation tests were not run.
+
 ### 2026-12-25 Channels packages had no `ai_declaration_required` field: `channels-publish --execute` still filled the form and published AI-declared content
 
 **Symptom:** `channels-package` / `channels-image-post` had no `--ai` flag and `compliance.json` recorded no AI declaration; `channels-publish --execute` read only `copy_risk`, so a Channels package built from AI-generated content previewed without any warning and `--execute` opened the browser to upload / fill the form / click publish. Douyin / Kuaishou / Bilibili / Xiaohongshu / long-form already hard-refused it, leaving WeChat Channels as the last gap in the AI-declaration gate; `package-all --ai` also forwarded `shared.ai_generated` only to the other four platforms, never to the Channels package.

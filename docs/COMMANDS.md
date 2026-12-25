@@ -511,7 +511,12 @@ Behavior notes:
   state JSON go to `<article dir>/publish-log/douyin-article/`. Failures before
   the browser opens are local build failures (exit 65, `--json` code
   `build_failed`); failures inside the browser session are automation errors.
-  `--json` returns the `douyin-article/v1` report. RISK: Douyin's rules
+  `--json` returns the `douyin-article/v1` report. Article frontmatter
+  `ai_generated: true` (written automatically by the AI writing commands) marks
+  AI-generated content: the preview still runs, reports `ai_generated=true` at the
+  top level and adds a warning; `--execute` hard-refuses before opening the browser
+  (checked before the copy-risk refusal) — publish manually in the Douyin creator
+  centre and tick the platform AI declaration. RISK: Douyin's rules
   discourage scripts acting for a human; only publish your own real content,
   keep it low-frequency and do no interaction. Every preview rescans the title,
   summary, body Markdown and topics for advertising-law wording (`src/copy_risk.rs`)
@@ -553,7 +558,10 @@ Behavior notes:
   carry `compliance.json.ai_declaration_required=true` from `--ai`; `channels-publish --execute`
   hard-refuses it before opening the browser (the preview plan shows a warning and the field;
   legacy packages without it default to false). Publish such content manually and tick the platform
-  AI declaration.
+  AI declaration. The `douyin-article` direct lane (also `publish-all --douyin-article`) reads the
+  article frontmatter `ai_generated: true`: the preview warns and reports `ai_generated=true` at the
+  top level, and `--execute` hard-refuses before opening the browser (checked before the copy-risk
+  refusal); publish manually in the Douyin creator centre and tick the platform AI declaration.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -996,8 +1004,10 @@ Behavior notes:
   the ledger check or browser opens (the AI writing commands `write` / `expand` /
   `polish` / `draft-from-inbox` / `ship --ai` write that flag automatically). `--douyin-article` runs the
   douyin-article lane directly from the article (requires a cover, default `<stem>.cover.png`
-  in the article dir or `ready/`; stops before publish unless `--douyin-confirm-publish` is
-  given, and its receipt stays `PackageReady` until `mark-published`). `--twitter-media <file>...`
+  in the article dir or `ready/`; refuses `--execute` before opening the browser when the article
+  frontmatter declares `ai_generated: true`, checked before the copy-risk refusal; stops before
+  publish unless `--douyin-confirm-publish` is given, and its receipt stays `PackageReady` until
+  `mark-published`). `--twitter-media <file>...`
   plus `--twitter-text <text>` or `--twitter-text-file <file>` (both text flags together are
   rejected; one is required for twitter to be scheduled) runs the twitter-publish lane
   (shares its copy-risk gate: `--execute` refuses `high-risk` wording in the resolved text as
