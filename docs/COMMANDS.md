@@ -526,7 +526,11 @@ Behavior notes:
   summary, body Markdown and topics for advertising-law wording (`src/copy_risk.rs`)
   and lists high-risk hits (superlatives / effect promises) in `copy_risk_high`
   plus a warning; `--execute` hard-refuses before opening the browser while any
-  high-risk hit remains, notice-level hits only warn.
+  high-risk hit remains, notice-level hits only warn. The same fields are also
+  rescanned for off-platform diversion and contact details (shared
+  `src/diversion.rs` word list plus bare domains): the preview warns and fills
+  `plan.diversion_hits` in `--json`, and `--execute` refuses after the copy-risk
+  check and before opening the browser (order: AI declaration, copy-risk, diversion).
 
 - Two roads lead from one article to Xiaohongshu: shots go `photo-article` ->
   `xhs-package`, prose goes `cards --png` -> `xhs-package --cards`. Card mode differs
@@ -581,6 +585,10 @@ Behavior notes:
   `--draft-only`) hard-refuses before reading credentials or saving the draft, ordered before the
   copy-risk refusal. Publish such content manually and tick the platform AI declaration (or disclose
   it yourself on X).
+  `bili article` also rescans the title and body for off-platform diversion and contact details
+  (shared `src/diversion.rs` word list plus bare domains): the dry run prints a diversion warning,
+  and `--execute` (including `--draft-only`) hard-refuses before reading credentials or saving the
+  draft, after the AI and copy-risk refusals.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level

@@ -641,6 +641,8 @@ fn run_article(plan: &ArticlePlan) -> Result<String, AppError> {
     article::execute_ai_declaration_gate(&body)?;
     // 广告法高危词硬闸：只拦执行，不拦上面的预演；放在读凭据/碰网络之前。
     article::execute_copy_risk_gate(&body)?;
+    // 站外导流与联系方式硬闸：排在文案高危词闸之后、读凭据 / 碰网络之前。
+    article::execute_diversion_gate(&body)?;
     let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
     let client = BiliClient::new(Some(account));
     let data = article::run(&client, client.require_account()?, plan)?;
@@ -1257,6 +1259,70 @@ mod tests {
         .expect("解析");
         let text = run_bili(&dry).expect("预演照常出计划");
         assert!(text.contains("AI 生成内容"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn article_execute_refuses_diversion_before_credentials_and_after_copy_risk() {
+        let dir =
+            std::env::temp_dir().join(format!("moonpub-bili-cli-diversion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let article = dir.join("diversion.md");
+        std::fs::write(
+            &article,
+            format!(
+                "## 第一章\n\n想拿模板请加微信，见 github.com/demo。{}\n",
+                "这是一段用于凑足可见字数的正文。".repeat(20)
+            ),
+        )
+        .expect("写临时文章");
+
+        let dry = parse_bili_command(&args(&[
+            "article",
+            "--title",
+            "资料汇总",
+            "--file",
+            article.to_str().unwrap(),
+        ]))
+        .expect("解析");
+        let text = run_bili(&dry).expect("预演照常出计划");
+        assert!(text.contains("站外导流"), "{text}");
+
+        for extra in [vec!["--execute"], vec!["--execute", "--draft-only"]] {
+            let mut argv = vec![
+                "article",
+                "--title",
+                "资料汇总",
+                "--file",
+                article.to_str().unwrap(),
+            ];
+            argv.extend(extra);
+            let command = parse_bili_command(&args(&argv)).expect("解析");
+            let err = run_bili(&command).expect_err("站外导流必须硬拒");
+            assert!(err.to_string().contains("站外导流"), "{argv:?} => {err}");
+        }
+
+        std::fs::write(
+            &article,
+            format!(
+                "## 第一章\n\n全网第一的教程，请加微信。{}\n",
+                "这是一段用于凑足可见字数的正文。".repeat(20)
+            ),
+        )
+        .expect("改写高危文案");
+        let command = parse_bili_command(&args(&[
+            "article",
+            "--title",
+            "最佳方案",
+            "--file",
+            article.to_str().unwrap(),
+            "--execute",
+        ]))
+        .expect("解析");
+        let err = run_bili(&command).expect_err("高危词先拒");
+        assert!(err.to_string().contains("广告法"), "{err}");
+        assert!(!err.to_string().contains("站外导流"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

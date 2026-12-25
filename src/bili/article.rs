@@ -51,6 +51,9 @@ pub struct ArticleBody {
     pub chars: usize,
     /// 标题与正文里的广告法高危词（`high-risk`）：`--execute` 据此在存草稿之前硬拒。
     pub copy_risk_high: Vec<CopyRiskFinding>,
+    /// 标题与正文里的站外导流与联系方式命中（与 `xhs-longform` 共用 `src/diversion.rs`）：
+    /// `--execute` 在文案高危词闸之后、存草稿之前硬拒。
+    pub diversion_hits: Vec<crate::diversion::DiversionFinding>,
     /// 源文件是否声明含 AI 生成内容（frontmatter `ai_generated: true`，AI 写作命令会自动写入）。
     /// 为真时预演照常出计划并打印警告；`--execute` 在存草稿之前硬拒。
     pub ai_generated: bool,
@@ -102,10 +105,14 @@ pub fn prepare(plan: &ArticlePlan) -> Result<ArticleBody, AppError> {
         &mut copy_risk_high,
         &crate::copy_risk::scan_markdown(md).hits,
     );
+    let mut diversion_hits = Vec::new();
+    crate::diversion::scan_field(&mut diversion_hits, plan.title.trim(), "title");
+    crate::diversion::scan_field(&mut diversion_hits, md, "body");
     Ok(ArticleBody {
         html: render_html(md),
         chars,
         copy_risk_high,
+        diversion_hits,
         ai_generated,
     })
 }
@@ -149,6 +156,24 @@ pub fn execute_copy_risk_gate(body: &ArticleBody) -> Result<(), AppError> {
             list_copy_risk_findings(&body.copy_risk_high)
         ),
     ))
+}
+
+const BILI_ARTICLE_DIVERSION_SUBJECT: &str = "标题/正文";
+const BILI_ARTICLE_DIVERSION_FIX: &str =
+    "请改标题 / 正文，删除外链 / 裸域名 / 联系方式后重试，或人工确认后在 B 站创作中心发布";
+
+/// `--execute` 硬闸：标题/正文有站外导流或联系方式命中就在存草稿之前拒
+/// （排在文案高危词拒绝之后；`--draft-only` 同样拒，存草稿也是写平台）。
+pub fn execute_diversion_gate(body: &ArticleBody) -> Result<(), AppError> {
+    if let Some(reason) = crate::diversion::refusal(
+        crate::diversion::DIRECT_LANE_PLATFORM_REASON,
+        BILI_ARTICLE_DIVERSION_SUBJECT,
+        &body.diversion_hits,
+        BILI_ARTICLE_DIVERSION_FIX,
+    ) {
+        return Err(api_error(0, reason));
+    }
+    Ok(())
 }
 
 /// 去掉开头的 `---` frontmatter；正文里若真有分隔线不动它。
@@ -288,6 +313,7 @@ pub fn run(
     // AI 拒绝排在文案高危词拒绝之前（与小红书长文 / 抖音文章一致）。
     execute_ai_declaration_gate(&body)?;
     execute_copy_risk_gate(&body)?;
+    execute_diversion_gate(&body)?;
     let base = client.base();
     let mut common = vec![
         ("title".to_owned(), plan.title.clone()),
@@ -379,6 +405,17 @@ pub fn render_plan(plan: &ArticlePlan, body: &ArticleBody) -> String {
             "warning: 标题/正文命中 {} 处广告法高危词（{}）；`bili article --execute` 会在存草稿之前拒（`notice` 级只警告）。\n",
             body.copy_risk_high.len(),
             list_copy_risk_findings(&body.copy_risk_high)
+        ));
+    }
+    if !body.diversion_hits.is_empty() {
+        out.push_str(&format!(
+            "warning: {}\n",
+            crate::diversion::warning(
+                crate::diversion::DIRECT_LANE_PLATFORM_REASON,
+                BILI_ARTICLE_DIVERSION_SUBJECT,
+                &body.diversion_hits,
+                "请改标题 / 正文后重试",
+            )
         ));
     }
     out.push_str(&format!(
@@ -488,6 +525,90 @@ mod tests {
         assert!(!render_plan(&plan, &prepared).contains("广告法高危词"));
         assert!(execute_copy_risk_gate(&prepared).is_ok());
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn diversion_hits_warn_on_preview_and_refuse_execute_before_save() {
+        let path = std::env::temp_dir().join(format!(
+            "moonpub-bili-article-diversion-{}.md",
+            std::process::id()
+        ));
+        let body = format!(
+            "## 第一章\n\n想拿模板请加微信或私聊，网址 github.com/demo。{}\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, body).expect("写临时文章");
+        let plan = ArticlePlan {
+            title: "加群资料".to_owned(),
+            file: path.clone(),
+            category: "34".to_owned(),
+            draft_only: true,
+            execute: false,
+            article: None,
+        };
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert_eq!(
+            prepared.diversion_hits,
+            vec![
+                crate::diversion::DiversionFinding {
+                    word: "加微信".to_owned(),
+                    origin: "body".to_owned(),
+                },
+                crate::diversion::DiversionFinding {
+                    word: "私聊".to_owned(),
+                    origin: "body".to_owned(),
+                },
+                crate::diversion::DiversionFinding {
+                    word: "站外域名（github.com）".to_owned(),
+                    origin: "body".to_owned(),
+                },
+            ]
+        );
+        let text = render_plan(&plan, &prepared);
+        assert!(
+            text.contains("站外导流") && text.contains("加微信@body"),
+            "{text}"
+        );
+        let err = execute_diversion_gate(&prepared).expect_err("导流命中必须硬拒");
+        assert!(err.to_string().contains("站外导流"), "{err}");
+
+        // 干净正文放行。
+        let clean = format!(
+            "## 第一章\n\n{}\n",
+            "这是一段干净且用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, clean).expect("重写干净正文");
+        let clean_prepared = prepare(&plan).expect("干净正文合格");
+        assert!(clean_prepared.diversion_hits.is_empty());
+        assert!(execute_diversion_gate(&clean_prepared).is_ok());
+        assert!(!render_plan(&plan, &clean_prepared).contains("站外导流"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn copy_risk_refusal_takes_precedence_over_diversion_refusal() {
+        let path = std::env::temp_dir().join(format!(
+            "moonpub-bili-article-diversion-risk-{}.md",
+            std::process::id()
+        ));
+        let body = format!(
+            "## 第一章\n\n全网第一的教程，加微信领取。{}\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, body).expect("写临时文章");
+        let plan = ArticlePlan {
+            title: "最佳方案".to_owned(),
+            file: path.clone(),
+            category: "34".to_owned(),
+            draft_only: true,
+            execute: true,
+            article: None,
+        };
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert!(execute_copy_risk_gate(&prepared).is_err());
+        assert!(execute_diversion_gate(&prepared).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

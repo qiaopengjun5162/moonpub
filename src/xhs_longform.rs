@@ -550,11 +550,21 @@ const LONGFORM_DIVERSION_FIX: &str =
     "请删除外链/裸域名/联系方式后改标题 / 描述 / 话题 / 正文重试，或人工确认后在小红书 App 内发布";
 
 fn longform_diversion_warning(findings: &[XhsLongformDiversionFinding]) -> String {
-    crate::diversion::warning("文章", findings, "请删除或改用平台内表达后重试")
+    crate::diversion::warning(
+        crate::diversion::XHS_PLATFORM_REASON,
+        "文章",
+        findings,
+        "请删除或改用平台内表达后重试",
+    )
 }
 
 fn longform_diversion_refusal(findings: &[XhsLongformDiversionFinding]) -> Option<String> {
-    crate::diversion::refusal("文章", findings, LONGFORM_DIVERSION_FIX)
+    crate::diversion::refusal(
+        crate::diversion::XHS_PLATFORM_REASON,
+        "文章",
+        findings,
+        LONGFORM_DIVERSION_FIX,
+    )
 }
 
 /// 声明 AI 生成内容时的预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。

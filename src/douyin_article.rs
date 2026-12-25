@@ -105,6 +105,10 @@ pub struct DouyinArticlePlan {
     /// 发布前重扫标题 / 摘要 / 正文 / 话题得到的 `high-risk` 命中；
     /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
     pub copy_risk_high: Vec<DouyinArticleCopyRiskFinding>,
+    /// 同组字段的站外导流与联系方式命中（与 `xhs-longform` 共用 `src/diversion.rs`）；
+    /// 非空时 `--execute` 在文案高危词闸之后、开浏览器之前硬拒。
+    #[serde(default)]
+    pub diversion_hits: Vec<DouyinArticleDiversionFinding>,
 }
 
 /// 广告法高危词命中（`high-risk` 级别）：从标题、摘要、正文与话题重扫合并、
@@ -114,6 +118,9 @@ pub struct DouyinArticleCopyRiskFinding {
     pub word: String,
     pub origin: String,
 }
+
+/// 站外导流 / 联系方式命中，与 `xhs-longform` / `xhs-skill-upload` 共用词表。
+pub type DouyinArticleDiversionFinding = crate::diversion::DiversionFinding;
 
 /// 实际选中的配乐（浏览器阶段写入回执与 state.json）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1177,6 +1184,72 @@ fn execute_copy_risk_gate(plan: &DouyinArticlePlan) -> Result<(), String> {
     ))
 }
 
+const DOUYIN_ARTICLE_DIVERSION_SUBJECT: &str = "标题/摘要/正文/话题";
+const DOUYIN_ARTICLE_DIVERSION_FIX: &str = "请改标题 / 摘要 / 正文 / 话题，删除外链 / 裸域名 / 联系方式后重试，或人工确认后在抖音创作中心发布";
+
+/// 重扫真正要填的标题 / 摘要 / 正文 / 话题里的站外导流与联系方式。
+fn collect_diversion_hits(
+    title: &str,
+    summary: &str,
+    body: &str,
+    tags: &[String],
+) -> Vec<DouyinArticleDiversionFinding> {
+    let mut findings = Vec::new();
+    crate::diversion::scan_field(&mut findings, title, "title");
+    if !summary.trim().is_empty() {
+        crate::diversion::scan_field(&mut findings, summary, "summary");
+    }
+    crate::diversion::scan_field(&mut findings, body, "body");
+    for tag in tags {
+        crate::diversion::scan_field(&mut findings, tag, "tags");
+    }
+    findings
+}
+
+/// 一次扫齐文案高危词与站外导流，并把各自的预演警告推进 `warnings`。
+fn scan_text_compliance(
+    title: &str,
+    summary: &str,
+    stripped: &str,
+    tags: &[String],
+    warnings: &mut Vec<String>,
+) -> (
+    Vec<DouyinArticleCopyRiskFinding>,
+    Vec<DouyinArticleDiversionFinding>,
+) {
+    let copy_risk_high = collect_copy_risk_high(title, summary, stripped, tags);
+    if !copy_risk_high.is_empty() {
+        warnings.push(format!(
+            "广告法高危词命中 {} 处（{}）：--execute 会在开浏览器之前硬拒，请先改标题 / 摘要 / 正文 / 话题",
+            copy_risk_high.len(),
+            list_copy_risk_findings(&copy_risk_high)
+        ));
+    }
+    let diversion_hits = collect_diversion_hits(title, summary, stripped, tags);
+    if !diversion_hits.is_empty() {
+        warnings.push(crate::diversion::warning(
+            crate::diversion::DIRECT_LANE_PLATFORM_REASON,
+            DOUYIN_ARTICLE_DIVERSION_SUBJECT,
+            &diversion_hits,
+            "请改标题 / 摘要 / 正文 / 话题后重试",
+        ));
+    }
+    (copy_risk_high, diversion_hits)
+}
+
+/// `--execute` 前的站外导流硬闸（排在文案高危词闸之后、打开浏览器之前）。
+fn execute_diversion_gate(plan: &DouyinArticlePlan) -> Result<(), String> {
+    if let Some(reason) = crate::diversion::refusal(
+        crate::diversion::DIRECT_LANE_PLATFORM_REASON,
+        DOUYIN_ARTICLE_DIVERSION_SUBJECT,
+        &plan.diversion_hits,
+        DOUYIN_ARTICLE_DIVERSION_FIX,
+    ) {
+        return Err(reason);
+    }
+    Ok(())
+}
+
 /// 文章声明 AI 生成内容（frontmatter `ai_generated: true`）时的预演警告：
 /// 不翻 `passed`，`--execute` 会凭它硬拒。
 fn article_ai_generated_warning(ai_generated: bool) -> Option<String> {
@@ -1255,14 +1328,8 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
             "未找到封面图（{stem}.cover.png|jpg）：--execute 前需用 --cover 指定或先生成封面"
         ));
     }
-    let copy_risk_high = collect_copy_risk_high(&title, &summary, stripped, &tags);
-    if !copy_risk_high.is_empty() {
-        warnings.push(format!(
-            "广告法高危词命中 {} 处（{}）：--execute 会在开浏览器之前硬拒，请先改标题 / 摘要 / 正文 / 话题",
-            copy_risk_high.len(),
-            list_copy_risk_findings(&copy_risk_high)
-        ));
-    }
+    let (copy_risk_high, diversion_hits) =
+        scan_text_compliance(&title, &summary, stripped, &tags, &mut warnings);
     if let Some(warning) = article_ai_generated_warning(ai_generated) {
         warnings.push(warning);
     }
@@ -1280,6 +1347,7 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
         head_image: head_path.as_ref().map(|p| p.display().to_string()),
         music: music_label(&music.mode),
         copy_risk_high,
+        diversion_hits,
     };
     Ok(PreparedPlan {
         plan,
@@ -1448,6 +1516,7 @@ pub fn run_douyin_article(
     }
     execute_ai_declaration_gate(prepared.ai_generated).map_err(DouyinArticleError::Preflight)?;
     execute_copy_risk_gate(&prepared.plan).map_err(DouyinArticleError::Preflight)?;
+    execute_diversion_gate(&prepared.plan).map_err(DouyinArticleError::Preflight)?;
     if opts.confirm_publish {
         eprintln!(
             "▶ 打开抖音文章发布页并填表，确认后点「发布」：{}",
@@ -2791,8 +2860,15 @@ mod tests {
             "moonpub-douyin-article-test-{tag}-{}-{seq}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        fresh_temp_dir(&dir)
+    }
+
+    /// pid 会被操作系统复用，而不少旧测试不清理临时目录：只 `create_dir_all` 会把
+    /// 上一轮同 pid+seq 写下的 `<stem>.cover.png` 留进来，让 `cover.is_none()` 偶发失败。
+    fn fresh_temp_dir(dir: &Path) -> PathBuf {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("create temp dir");
+        dir.to_path_buf()
     }
 
     fn temp_article(tag: &str, name: &str, content: &str) -> (PathBuf, PathBuf) {
@@ -2800,6 +2876,23 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, content).expect("write temp article");
         (dir, path)
+    }
+
+    #[test]
+    fn temp_dir_removes_stale_files_from_reused_pid_and_seq() {
+        let root = std::env::temp_dir().join(format!(
+            "moonpub-douyin-article-test-stale-unit-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("demo.cover.png"), b"stale-cover").unwrap();
+        let dir = fresh_temp_dir(&root);
+        assert_eq!(dir, root);
+        assert!(
+            !dir.join("demo.cover.png").exists(),
+            "复用 pid+seq 的旧目录里的封面残留必须先清掉"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn opts(article: PathBuf) -> DouyinArticleOptions {
@@ -3076,6 +3169,77 @@ mod tests {
         assert!(
             matches!(&err, DouyinArticleError::Preflight(message)
                 if message.contains("AI 生成内容") && !message.contains("广告法")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn diversion_hits_warn_on_preview_and_refuse_execute_before_browser() {
+        let (dir, article) = temp_article(
+            "diversion",
+            "demo.md",
+            "---\ntitle: \"资料包\"\ndigest: \"想要私聊我\"\ntags: [工具, 加微信]\n---\n见 github.com/demo 与正文详情。\n",
+        );
+        std::fs::write(dir.join("demo.cover.png"), b"png").unwrap();
+        let report = run_douyin_article(&opts(article.clone())).expect("preview must not refuse");
+        assert!(report.passed);
+        assert_eq!(
+            report.plan.diversion_hits,
+            vec![
+                DouyinArticleDiversionFinding {
+                    word: "私聊".to_owned(),
+                    origin: "summary".to_owned(),
+                },
+                DouyinArticleDiversionFinding {
+                    word: "站外域名（github.com）".to_owned(),
+                    origin: "body".to_owned(),
+                },
+                DouyinArticleDiversionFinding {
+                    word: "加微信".to_owned(),
+                    origin: "tags".to_owned(),
+                },
+            ]
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("站外导流") && w.contains("--execute")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(
+            json["plan"]["diversion_hits"].as_array().map(Vec::len),
+            Some(3)
+        );
+
+        let mut run = opts(article);
+        run.execute = true;
+        let err = run_douyin_article(&run).expect_err("diversion hits must refuse --execute");
+        assert!(
+            matches!(&err, DouyinArticleError::Preflight(message)
+                if message.contains("站外导流") && message.contains("拒绝 --execute") && message.contains("私聊@summary")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn copy_risk_refusal_takes_precedence_over_diversion_refusal() {
+        let (dir, article) = temp_article(
+            "diversion-risk",
+            "demo.md",
+            "---\ntitle: \"最佳方案\"\n---\n全网第一的教程，想拿请私聊我。\n",
+        );
+        let mut run = opts(article);
+        run.execute = true;
+        std::fs::write(dir.join("demo.cover.png"), b"png").unwrap();
+        let err = run_douyin_article(&run).expect_err("both gates hit");
+        assert!(
+            matches!(&err, DouyinArticleError::Preflight(message)
+                if message.contains("广告法") && !message.contains("站外导流")),
             "{err:?}"
         );
         std::fs::remove_dir_all(dir).ok();
