@@ -26,7 +26,7 @@
 
 **防复发：** 凡「打包端写 passed 快照、发布端按当前文件填表」的架构，发布端必须把**所有**硬门禁函数（不只是 `copy_risk`）按同一口径对实际填表文本重跑一遍；新增一条打包硬门禁时同步检查它的发布侧重扫点。把 `NOT_WAIVABLE` 这类只写在 CLI 解析层的约束，下沉成发布侧读 JSON 时的过滤函数并配「篡改 JSON 也不能豁免」的负向测试。
 
-**证据：** 4 条发布侧回归测试（`plan_rescans_live_caption_for_forbidden_words_after_packaging`、`plan_rescans_live_copy_for_forbidden_and_respects_waivers`、`plan_rescans_live_description_for_forbidden_words_after_packaging`、`plan_package_rescans_note_md_and_ignores_tampered_not_waivable_terms`）覆盖干净包放行、改字后拦截、改回干净后恢复、`allowed_terms` 篡改仍拦 `NOT_WAIVABLE`；另有 `filter_waivable_terms` 单测与 `copy_risk` 2 条分层测试。全量 3463 passed / 2 skipped。操作记录 `writing/operations/2026-12-25-抖音小站参考与包发布硬禁词重扫.md`。
+**证据：** 4 条发布侧回归测试（`plan_rescans_live_caption_for_forbidden_words_after_packaging`、`plan_rescans_live_copy_for_forbidden_and_respects_waivers`、`plan_rescans_live_description_for_forbidden_words_after_packaging`、`plan_package_rescans_note_md_and_ignores_tampered_not_waivable_terms`）覆盖干净包放行、改字后拦截、改回干净后恢复、`allowed_terms` 篡改仍拦 `NOT_WAIVABLE`；另有 `filter_waivable_terms` 单测与 `copy_risk` 2 条分层测试。rebase 到最新 main 后全量 3511 passed / 2 skipped。操作记录 `writing/operations/2026-12-25-抖音小站参考与包发布硬禁词重扫.md`。
 
 ### 2026-12-25 移植公开视频拆解能力为 `moonpub extract`：文稿 H1 重复入正文、小时时间戳与 `bili` 口径不一致、无视频链接误报 `internal_error`
 
