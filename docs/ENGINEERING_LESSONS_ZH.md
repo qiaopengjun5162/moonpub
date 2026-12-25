@@ -27,6 +27,7 @@
 **防复发：** ① 诊断/报错摘要的切片一律走字符边界；② 「某篇现在停在哪一步」只留一份判定（`effective_status_for_article`），展示与巡检都调用它，别一处读原始日志、一处读目录 + media_id；③ 待发判据仍是「日志有记录且生效状态为 ready」，不放开成「有 media_id 就算」；④ 文章工作目录统一走 `Articles/`，`status` / `health` 不跨根扫描是既有设计。
 
 **证据：** `layout_audit::tests::layout_audit_catches_blank_text_node_with_cjk_before_it`、`health::tests::a_ready_draft_rerendered_is_still_waiting`、`health::tests::a_ready_dir_file_without_a_status_record_is_not_guessed_as_waiting`；既有 `health::tests::a_draft_recorded_as_ready_and_never_published_is_waiting` / `a_media_id_alone_does_not_make_a_draft_waiting` / `a_published_article_is_not_waiting` 保持通过；`moonpub health` 在仓库真实数据上不再 panic，输出「已推送、未发表 1 篇 factseal-intro media_id=100020904」；全量 `cargo nextest run --all-features` **3407 passed / 2 skipped**。**边界：** 只证明本地状态矩阵恢复（谁推过、谁没发），不证明微信后台草稿箱内容是最新的——factseal 的 md 在推送（21:54）后 22:12 又渲染过一次，发表前需先 `moonpub update-draft Articles/ready/factseal-intro.md` 同步草稿；未真机复测草稿箱与后台发表；未跑变异测试。
+
 ### 2026-12-22 YouTube 上传车道报「已发布」实为私享草稿：背景页同名单选吃掉点击，相对路径文件不可读
 
 **现象：** 发布《AI 写代码太快之后，数学证明突然值钱了》30s 竖屏 Shorts 时，`moonpub youtube upload --headed --execute` 首轮在 Studio 报「Studio 报错：文件不可读 / 找不到或无法读取你的文件」；改传绝对路径重跑后日志显示视频 id `Mx00u8g_2kQ`、「已通过页面发布，字段回读一致」，统一台账写入 `YouTube 已发布 · 2026-12-22 11:47 UTC · https://youtu.be/Mx00u8g_2kQ`。但匿名访问 `https://www.youtube.com/watch?v=Mx00u8g_2kQ` 返回 `"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Private video"}`，Studio 编辑页显示「此视频处于草稿状态 / 编辑草稿」「已保存为私享视频」，标题仍是文件名派生的「AI写代码太快之后数学证明突然值钱了 竖屏30s」、说明为空、受众「此视频是面向儿童的内容吗？」未回答（与 2026-12-21 复盘第 9 条 20 号视频私享草稿同型）。
