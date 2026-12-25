@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-24 已推草稿从待发清单里消失，且 `moonpub health` 在旧文章 HTML 上 panic
+
+**现象：** 用户问「factseal 相关那篇是不是没发布」。统一台账（`moonpub publish-status factseal-intro`）只记到微信 `package_ready`（media_id 100020904，无 url），其余七个平台 `not_published`——确实没发。但两个本该提醒人的入口同时失效：① `moonpub health` 扫到旧文章 `ready/gzh-tools-roundup-2026.html`（2026-09 遗留）时在 `blank_between_inline_tags` 里 panic（`byte index 12071 is not a char boundary … inside '材'`），整次巡检中断；② 修掉 panic 后 `moonpub status` 已显示 factseal-intro `[ready] 100020904`，`health` 的「已推送、未发表」清单仍是空的——这篇文章推送成功（`ready`）后又被重新渲染，`status.jsonl` 最后一行变成 `rendered`，`health` 拿日志最后一行直接比 `"ready"`，把待发稿抹掉了；③ 该文章包连同图片落在仓库根 `ready/`（历史阶段目录，已被 `.gitignore` 忽略），而 `status` / `health` 只扫 `Articles/`，它从待发布矩阵里「看不见」。
+
+**根因：** ① `src/layout_audit.rs` 取报错摘要用固定字节回退 `idx.saturating_sub(24)` 直接切片，正文是中文（3 字节/字）时落进字符中间就 panic——MSRV 1.88 没有 `floor_char_boundary`，全仓其它诊断切片刻意用 `char_indices()` / `is_char_boundary` 绕开，这一处漏了；② `src/health.rs` 判「待发」用 `status::last_status_by_slug`（日志最后一条）直接比 `"ready"`，而 `moonpub status` 的展示走 `effective_status_for_stage`（日志叠加所在目录与 `media_id` 的文件事实），两处口径不一致：推送后再渲染一次（`render` 追加 `rendered`）就让待发稿从 health 消失；③ 文章包落在 `Articles/` 之外时 `status` / `health` 本就不扫描，属操作归位问题，不是代码缺陷，但同样是「矩阵失真」的来源。
+
+**修复：** ① `src/layout_audit.rs::blank_between_inline_tags` 把 24 字节回退改成沿 `is_char_boundary` 向前收边界；新增回归 `layout_audit_catches_blank_text_node_with_cjk_before_it`（先确认无修复时 panic、修复后转绿）；② `src/status.rs` 提出 `pub fn effective_status_for_article(article, latest, media_id) -> Option<String>`，复用 `effective_status_for_stage` 的同一份判据；`src/health.rs` 待发判定改用它，并保留 `statuses.contains_key(slug)` 这道闸——目录是 ready、有 `media_id` 但日志里压根没这个 slug 的老稿（`gzh-tools-roundup-2026`）不猜为待发；③ 新增 `health::tests::a_ready_draft_rerendered_is_still_waiting` 与 `health::tests::a_ready_dir_file_without_a_status_record_is_not_guessed_as_waiting`；④ 把 factseal 包（22 个文件）从根 `ready/` 归位到 `Articles/ready/`，`moonpub status` 显示 `[ready] 100020904`、`moonpub health` 的待发清单恢复为 1 篇（factseal-intro）。
+
+**防复发：** ① 诊断/报错摘要的切片一律走字符边界；② 「某篇现在停在哪一步」只留一份判定（`effective_status_for_article`），展示与巡检都调用它，别一处读原始日志、一处读目录 + media_id；③ 待发判据仍是「日志有记录且生效状态为 ready」，不放开成「有 media_id 就算」；④ 文章工作目录统一走 `Articles/`，`status` / `health` 不跨根扫描是既有设计。
+
+**证据：** `layout_audit::tests::layout_audit_catches_blank_text_node_with_cjk_before_it`、`health::tests::a_ready_draft_rerendered_is_still_waiting`、`health::tests::a_ready_dir_file_without_a_status_record_is_not_guessed_as_waiting`；既有 `health::tests::a_draft_recorded_as_ready_and_never_published_is_waiting` / `a_media_id_alone_does_not_make_a_draft_waiting` / `a_published_article_is_not_waiting` 保持通过；`moonpub health` 在仓库真实数据上不再 panic，输出「已推送、未发表 1 篇 factseal-intro media_id=100020904」；全量 `cargo nextest run --all-features` **3407 passed / 2 skipped**。**边界：** 只证明本地状态矩阵恢复（谁推过、谁没发），不证明微信后台草稿箱内容是最新的——factseal 的 md 在推送（21:54）后 22:12 又渲染过一次，发表前需先 `moonpub update-draft Articles/ready/factseal-intro.md` 同步草稿；未真机复测草稿箱与后台发表；未跑变异测试。
+
 ### 2026-12-25 小红书写长文没有站外导流守卫：正文里的裸域名与联系方式能直接进 `--execute`
 
 **现象：** `xhs-longform`（以及 `publish-all --xhs-longform`）此前只有 AI 声明与 `copy_risk` 两道硬拒，不检查站外导流 / 联系方式：标题、描述、话题或清洗后的正文里写 `github.com/...`、`https://...`、`加微信`、`扫码`、`电话`、`+86` 等，预演照常 `passed=true`、`--execute` 照常过台账并打开浏览器往小红书「写长文」里导入——而 2026-12-22 的发布事故已经证明小红书会把裸域名按站外导流判违规，图文包车道（`xhs_package::forbidden_hits` + `bare_domains`）拦得住的东西在长文车道直接穿过。

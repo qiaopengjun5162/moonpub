@@ -287,6 +287,21 @@ fn list_markdown_files_skipping(
     Ok((files, skipped_dataless))
 }
 
+/// 单篇文章的生效状态：日志最后一条，叠加所在目录与 `media_id` 的文件事实。
+///
+/// 供巡检（`health`）判「草稿箱待发」复用，口径与 `moonpub status` 展示一致：
+/// 推送成功（`ready`）之后重新渲染会往日志追加 `rendered`，只看日志最后一行，
+/// 这篇躺在 ready 目录、has media_id 的待发稿就会从待发清单里消失。
+pub fn effective_status_for_article(
+    article: &Path,
+    latest_status: Option<&str>,
+    media_id: Option<&str>,
+) -> Option<String> {
+    let dir = article.parent().unwrap_or_else(|| Path::new(""));
+    let latest = latest_status.map(|status| (String::new(), status.to_owned(), String::new()));
+    effective_status_for_stage(dir, latest, media_id).0
+}
+
 /// ready / published 阶段的真实状态，比状态日志更可信。
 ///
 /// 状态日志只是「最近一次命令写了什么」，而一个包在不在 ready / published 目录、

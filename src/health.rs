@@ -226,19 +226,34 @@ pub fn run_health(root: &Path, articles_dir: &Path) -> Result<HealthReport, AppE
 
         if let Some(slug) = article.file_stem().and_then(|stem| stem.to_str()) {
             let media_path = article.with_extension("media_id");
+            let media_id = if has_media_id {
+                // 复用 `read_media_id_file`：dataless 占位符不读内容，按无 id 处理。
+                crate::bundle::read_media_id_file(&media_path)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             // 判据只能是「本地记录了推送成功（`ready`），且之后再没有 `published`」。
             // 更宽松的「有 media_id 就算待发」会产生大量假报：作者通常在微信后台
             // 手动点发表，本地不会有 `published` 记录，于是每篇历史文章都会被列为
             // 「待发」。`status.jsonl` 里根本没有这个 slug 时也一样——无从判断，
             // 就不猜。
-            if has_media_id && statuses.get(slug).map(String::as_str) == Some("ready") {
+            // 状态取生效状态而非日志最后一行：推送成功后再渲染一次会追加
+            // `rendered`，直接读最后一行会把 ready 目录里的待发稿抹掉。
+            let effective = crate::status::effective_status_for_article(
+                article,
+                statuses.get(slug).map(String::as_str),
+                media_id.as_deref(),
+            );
+            // `statuses.contains_key` 不能省：目录是 ready、有 media_id 但日志里
+            // 压根没有这个 slug 的旧稿（2026-09 的 gzh-tools-roundup-2026）就是
+            // 那类「无从判断」，不能靠目录名把它猜成待发。
+            if has_media_id && statuses.contains_key(slug) && effective.as_deref() == Some("ready")
+            {
                 waiting.push(WaitingDraft {
                     slug: slug.to_owned(),
-                    // 复用 `read_media_id_file`：dataless 占位符不读内容，按无 id 处理。
-                    media_id: crate::bundle::read_media_id_file(&media_path)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
+                    media_id: media_id.unwrap_or_default(),
                 });
             }
         }
@@ -542,6 +557,32 @@ mod tests {
     }
 
     #[test]
+    fn a_ready_draft_rerendered_is_still_waiting() {
+        // 2026-12-24 factseal-intro：推送成功（ready）后又渲染一次，日志追加
+        // `rendered`。最后一行不是 ready，但包还在 ready 目录、有 media_id——
+        // 它仍是待发稿，不能从清单里消失。
+        let root = temp_root("rerendered");
+        write(&root.join("Articles/ready/demo.md"), &article("Demo"));
+        write(&root.join("Articles/ready/demo.media_id"), "100020904\n");
+        let store = root.join(".moonpub");
+        fs::create_dir_all(&store).unwrap();
+        fs::write(
+            store.join("status.jsonl"),
+            "{\"slug\":\"demo\",\"status\":\"ready\",\"detail\":\"100020904\"}\n\
+             {\"slug\":\"demo\",\"status\":\"rendered\",\"detail\":\"\"}\n",
+        )
+        .unwrap();
+
+        let report = run_health(&root, &root).unwrap();
+
+        assert_eq!(report.waiting.len(), 1, "waiting: {:?}", report.waiting);
+        assert_eq!(report.waiting[0].slug, "demo");
+        assert_eq!(report.waiting[0].media_id, "100020904");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_media_id_alone_does_not_make_a_draft_waiting() {
         // 曾经的假报：作者在微信后台手动点发表，本地永远没有 `published` 记录，
         // 于是 18 篇文章里 12 篇被列成「待发」。没有 `ready` 记录就是无从判断。
@@ -554,6 +595,25 @@ mod tests {
         assert!(
             report.waiting.is_empty(),
             "没有 ready 记录就不该猜「待发」：{:?}",
+            report.waiting
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_ready_dir_file_without_a_status_record_is_not_guessed_as_waiting() {
+        // 目录名是 ready、media_id 也在，但 status.jsonl 里没这个 slug：
+        // 历史遗留稿无从判断，不能靠目录名猜「待发」。
+        let root = temp_root("ready-no-record");
+        write(&root.join("Articles/ready/demo.md"), &article("Demo"));
+        write(&root.join("Articles/ready/demo.media_id"), "100019525\n");
+
+        let report = run_health(&root, &root).unwrap();
+
+        assert!(
+            report.waiting.is_empty(),
+            "没有日志记录就不该猜「待发」：{:?}",
             report.waiting
         );
 
