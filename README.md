@@ -758,7 +758,7 @@ moonpub humanize article.md
 moonpub render --humanize article.md   # Combined
 ```
 
-6-stage rule pipeline: filler phrases → AI vocabulary → parallelism breaking → modifier simplification → generic conclusions → em-dash cleanup
+7-stage rule pipeline: filler phrases → AI vocabulary (cliché transitions deleted, not swapped) → parallelism breaking → modifier simplification → generic conclusions (removed with their punctuation) → em-dash cleanup → per-line punctuation cleanup
 
 ## All Commands
 

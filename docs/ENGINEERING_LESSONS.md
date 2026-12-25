@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 `humanize` produced `总的来说，！`: phrase deletion ignored sentence terminators, swapped one cliché for another, and lacked a final cleanup pass
+
+**Symptom:** Running `moonpub humanize <file>` on a typical AI-cliché sample (`在这个时代，我们不难发现，……赋能创作者。总而言之，未来可期！`) produced an ending of `总的来说，！` — `未来可期` was deleted but its exclamation mark stayed behind glued to a comma, and `总而言之` was merely swapped for another stock phrase `总的来说`.
+
+**Root cause:** (1) Phase 2 `replace_ai_words` mapped `总而言之→总的来说` and `综上所述→总结一下` (synonym swapping clichés); (2) Phase 5 `replace_bland_conclusions` did bare `out.replace(p, "")` without touching the adjacent comma or trailing `！/。/？`; (3) `collapse_punctuation` only ran inside phases 1 and 5, never after phase 6 `reduce_em_dashes` turned excess dashes into `，`, and it only checked whole-string `starts_with('，')` rather than per-line starts or punctuation-only leftover lines; (4) its global `replace("  ", " ")` collapsed leading indentation of lists/code lines.
+
+**Fix:** In `src/humanize.rs`, delete `总而言之` / `综上所述` (plus an immediately following comma) outright and add `在这个时代，` / `我们不难发现，` fillers; remove bland conclusions together with their leading `，` + clause terminator or their own trailing terminator; append a Phase 7 `collapse_punctuation` after `reduce_em_dashes` that cleans each line (collapsing `，，`/`。。`, fixing `，！`/`，？`/`。，`, trimming leading/trailing dangling commas while keeping `indent` intact, blanking lines left with only Chinese punctuation, preserving newlines and `---` rules). Space collapsing now runs on the unindented core only.
+
+**Prevention:** Every deletion rule in a string-rewriting pipeline must specify ownership of adjacent punctuation, and a single final cleanup pass must run after all rewriting phases; whitespace collapsing must never eat leading indentation; test deletion rules by asserting exact full-sentence output, not only `!output.contains(word)` (which `总的来说，！` passes).
+
+**Evidence:** Real before/after runs on the same sample file (`…总的来说，！` before; `AI 工具无疑是一把双刃剑。它不仅能够提升效率，更重要的是帮助创作者。` after); 4 new exact-output regression tests in `src/humanize.rs` (indentation and `---` preserved, punctuation-only line blanked, post-dash cleanup); all 13 `humanize` tests pass. Operation record: `writing/operations/2026-12-25-自媒体Skill参考与humanize标点修复.md`.
+
+---
+
 ### 2026-12-25 Flaky failure during coverage run: `temp_dir` used `pid + seq` with `create_dir_all` without cleanup, inheriting leftover files from reused PIDs
 
 **Symptom:** `./scripts/evidence.sh record` failed in the llvm-cov pass on `douyin_article::tests::build_plan_uses_frontmatter_and_warns_when_cover_missing` (`assertion failed: prepared.plan.cover.is_none()`), while a plain `cargo nextest run` on the same code was green. Whether it failed depended on whether the OS reused a process ID that earlier test runs had already used in `/tmp`.

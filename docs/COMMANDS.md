@@ -99,7 +99,7 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 ```
 
 `write` / `expand` / `polish` / `draft-from-inbox` need an AI API key
-(`DEEPSEEK_API_KEY` or `OPENAI_API_KEY`). `humanize` is fully offline.
+(`DEEPSEEK_API_KEY` or `OPENAI_API_KEY`). `humanize` is fully offline: it deletes cliché transitions (`总而言之` / `综上所述`) instead of synonym-swapping them, removes bland conclusions with their trailing punctuation, and runs a final per-line punctuation cleanup (preserving indentation and Markdown `---` rules).
 For `draft-from-inbox`, `--preview` is the recommended conservative path;
 `--push` is the explicit fast-forward into WeChat draft push.
 

@@ -363,6 +363,8 @@
   - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（排版数值清单）
 - Serena 木瓜转 Yooee 小红书起号完全指南: <https://x.com/369Serena/status/2136285455784227300>
   - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（7 层钩子漏斗、爆款钩子生成器提示词）
+- 陈发财「实测 18 个自媒体 Skill，能打的 6 个」: <https://x.com/Chenfacai0/status/2136227928425861453>
+  - 吸收记录: `docs/MEDIA_SKILLS_REFERENCE_ZH.md`（6 个仓库星标与许可证实测核对、合规取舍、humanize 标点残留修复）
 
 ### 用户实际文章
 
