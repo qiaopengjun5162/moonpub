@@ -845,7 +845,13 @@ youtube 行为说明：
   不走原生对话框。默认无头运行（不开可见窗口）；`--headed` 才打开窗口，便于首次
   登录或人工核对；无头模式命中登录页会按登录超时报错并提示加 `--headed`。API 车道
   会写 `--tag` 标签；浏览器车道目前只填标题与描述（标签尚未接入 Studio 自动化）。
-  它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮；带 `--headed` 时只要
+  它对 `--privacy public` 即使带了 `--execute` 也不按发布按钮，除非显式设
+  `MOONPUB_YOUTUBE_ALLOW_PUBLIC=1` 放行。注入文件前先 `canonicalize` 视频路径；
+  向导内的查找与点击都限定在 `ytcp-uploads-dialog` 作用域（背景编辑页有看起来可见的
+  同名单选），点击坐标先经 `document.elementFromPoint` 校验命中，单选点击回读
+  `aria-checked` / `checked`。记 `published` 必须四证齐全：点了 `#done-button`、
+  读到视频 id、标题/描述回读一致、且向导内回读到目标可见性单选选中——缺任何一条
+  都停在 `package_ready` 并写明原因（如可见性未确认 / 可能是私享草稿）。带 `--headed` 时只要
   发布无法确认（包括报错时）就保留浏览器窗口——关掉浏览器会打断正在上传的任务，
   重跑就会多出一条重复视频；无头模式则打印该提示并关闭浏览器。
   `MOONPUB_YOUTUBE_WAIT_SECS`（默认 180）拉长等文件输入
