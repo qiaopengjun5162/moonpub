@@ -74,6 +74,20 @@
 
 **边界：** 词表是行为启发式、不是平台判据；未真机复测拒绝路径（纯本地判定，拒在浏览器 / 凭据之前）；无 `--allow-terms` 豁免；`bili submit` / `bili images` 等非文章直发仍只有 `copy_risk` 门禁；未改 `src/copy_risk.rs`，未跑变异测试。
 
+### 2026-12-25 公众号贴图车道没有 AI 声明参数：`wechat-image --publish` 与 `publish-tupian` 仍会直接群发 / 点发表
+
+**现象：** 公众号文章车道（`push` / `publish --target wechat-draft` / `ship`）、小红书、抖音、快手、B 站、视频号、X、YouTube 都已消费 AI 声明门禁，但贴图车道是最后一个缺口：`wechat-image` 没有 `--ai` 参数，`publish-tupian` 也不消费贴图留档里的 AI 声明，AI 生成的贴图仍能 `--publish` 直接群发或在后台自动点「发表」（草稿 API 写不进平台「AI 生成」内容声明，只能人工在后台勾选）。
+
+**根因：** `wechat_image::ImagePostRequest` 没有 AI 声明字段；`.moonpub/wechat-image/<stem>.draft.json` 是 `draft/add` API 请求体，不能塞自定义字段；`publish-tupian` 只有文案 `copy_risk` 闸，不读贴图留档的声明。
+
+**修复：** ① `src/wechat_image.rs`：`ImagePostRequest` 新增 `ai_generated`，`ImagePostOutcome` 新增 `ai_declaration_required`；`run_image_post` / `run_image_post_with` 最前调 `image_post_ai_declaration_gate`（`--ai` + `--publish` 在换 token 之前返回 `AppError::BuildFailed { step: "wechat-image" }`，排在文案 `copy_risk` 之前）；草稿路径建完草稿后写 `.moonpub/wechat-image/<stem>.draft.meta.json` 侧车（`write_ai_declaration_meta`），文本报告追加 AI 声明警告，`--json` 加 `ai_declaration_required`；`local_draft_ai_declaration(dir, title)` 扫描 `*.draft.meta.json` 精确匹配标题与 `ai_declaration_required: true`。② `src/publish.rs`：新增 `publish_tupian_ai_declaration_gate_in` 与合成闸 `publish_tupian_compliance_gate_in`（AI → copy_risk），`publish_tupian` / `run_publish_tupian_command` 改调合成闸，且在 `--force` 分支之前调用（`--force` 不豁免）。③ `src/cli.rs` / `src/app.rs` 接线 `--ai`；`src/help.rs` 加 notes；`src/whitelist_runtime.rs` 测试构造补字段。
+
+**防复发：** ① 拒绝顺序固定「AI 声明 → 文案高危词 → 换 token / 开浏览器」，`wechat-image` 与 `publish-tupian` 各用一条同时命中两类问题的测试锁住优先级；② 不改 `draft/add` API 请求体，声明走独立 `.draft.meta.json` 侧车，既有 `local_draft_copy_risk` 会跳过无 `articles` 的侧车 JSON；③ 侧车匹配必须同时看标题与 `ai_declaration_required`，避免别的贴图被误拦；④ 草稿路径只警告，真群发与自动点发表都硬拒。
+
+**证据：** 新增 5 条测试（`wechat_image::tests` 4 条、`publish::tests` 1 条）并更新 whitelist contract 的 JSON keys 断言；定向 34 passed，全量计数见 `evidence.json`。
+
+**边界：** 只认显式 `--ai`，不猜图片是否 AI 生成；侧车只按标题匹配（同名草稿本就靠标题区分）；未真机复测拒绝路径（纯本地判定，拒在换 token / 开浏览器之前）；未跑变异测试；不改 `src/copy_risk.rs`。
+
 ### 2026-12-25 小红书 Skill 上传只拦广告法高危词、不拦站外导流：名称 / 简介 / 介绍可带微信与裸域名直接上传
 
 **现象：** `xhs-longform` 已在预演与 `--execute` 重扫站外导流与联系方式（二维码 / 微信 / 私聊 / 私信 / 外链 / 裸域名 / 电话），但同一平台另一条直发车道 `xhs-skill-upload` 只重扫 `copy_risk` 的 `high-risk`；Skill 名称、简介、详细介绍里写「加微信 / 私聊 / github.com」仍能一路 `--execute` 打开浏览器并点「发布Skill」，与用户「小红书账号已违规、合规优先」的要求相左。

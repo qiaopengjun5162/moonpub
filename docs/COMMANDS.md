@@ -575,7 +575,15 @@ Behavior notes:
   token call or cover generation (ordered before the copy-risk refusal, so `ship --ai` cannot
   auto-publish); draft-only pushes, cookie-session pushes and `update-draft` still succeed and
   append an AI declaration warning. The newspic lanes (`wechat-image` / `publish-tupian`) take no
-  article and still have no AI declaration flag. The `youtube upload` and `twitter-publish` lanes
+  article, but `wechat-image --ai` declares the image message contains AI-generated content: the
+  default draft path still succeeds, prints a warning, adds `ai_declaration_required` to `--json`
+  and writes a `.moonpub/wechat-image/<stem>.draft.meta.json` sidecar (`.draft.json` is the
+  `draft/add` request body and cannot carry custom fields); `--ai` combined with `--publish`
+  hard-refuses before any token call (ordered before the copy-risk refusal), and `publish-tupian`
+  hard-refuses before opening the browser when a same-title sidecar declares
+  `ai_declaration_required: true` (`--force` does not bypass it, ordered before the copy-risk
+  refusal); publish manually in the WeChat backend and tick the platform AI declaration.
+  The `youtube upload` and `twitter-publish` lanes
   (including `publish-all --youtube-video ...` and `publish-all --twitter-text / --twitter-text-file`)
   read the article frontmatter from `--article` (for `publish-all`, from the command's `<article.md>`):
   the preview warns in `warnings:` (and X's report also sets `ai_generated=true`), and `--execute`
@@ -774,9 +782,10 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       copy_risk); draft-only and cookie-session pushes append an AI declaration warning
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
-moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]
                                       Post local images as a WeChat image message (贴图); draft + phone preview only unless --publish
                                       --publish refuses high-risk ad-law copy before any token call; draft-only warns and reports copy_risk_high
+                                      --ai declares AI-generated content: --publish refuses before any token call (ordered before copy_risk); draft-only warns and writes a .draft.meta.json sidecar
 moonpub update-draft <article.md> [--media-id <id>]
                                       Re-push updated HTML to an existing WeChat draft
                                       never refuses on wording; high-risk ad-law copy in title/digest/body is reported as a warning
@@ -799,6 +808,7 @@ moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       Publish one newspic draft from the backend 贴图 tab
                                       refuses before opening the browser on high-risk ad-law copy in --title or a local same-title newspic draft
+                                      also refuses (and --force does not bypass it) on a same-title .draft.meta.json sidecar declaring ai_declaration_required, ordered before copy_risk
 moonpub inspect-tupian --title <text> [--temporary-profile]
                                       Inspect one newspic draft (read-only)
 moonpub list-drafts                   List all drafts with media_id and title
@@ -875,6 +885,15 @@ Behavior notes:
   `copy_risk_high[]`); `publish-tupian` rescans `--title` plus local
   `.moonpub/wechat-image/*.draft.json` drafts with the same title before opening the
   browser. `notice`-level hits only warn, and `preflight` keeps its warn-only view.
+- `wechat-image --ai` declares the image message contains AI-generated content: the default
+  draft path still succeeds, prints a warning, adds `ai_declaration_required` to `--json` and
+  writes a `.moonpub/wechat-image/<stem>.draft.meta.json` sidecar; `--ai` combined with
+  `--publish` hard-refuses with `AppError::BuildFailed` before any token call (ordered before the
+  copy-risk refusal). `publish-tupian` rescans same-title `.draft.meta.json` sidecars before
+  opening the browser and hard-refuses when one declares `ai_declaration_required: true`
+  (`--force` does not bypass it, ordered before the copy-risk refusal); publish manually in the
+  WeChat backend and tick the platform AI declaration, or delete the stale sidecar after
+  confirming the content is not AI-generated.
 - The first backend preview-send needs a recipient: `--to <wxid>`,
   `WECHAT_PREVIEW_TO`, or a saved `<articles>/.moonpub/preview_to`. After the first
   successful send later runs are automatic; without a recipient the step prints a

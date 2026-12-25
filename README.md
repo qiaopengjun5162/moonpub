@@ -829,7 +829,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub channels-publish` | Channels: `--probe` read-only DOM probe; `<package-dir>` offline plan (carries `ai_declaration_required` and warns when the package is AI-declared); `<package-dir> --execute` opt-in auto-publish (calibration gate + publish-button safety; `--execute` refuses before opening the browser on `ai_declaration_required=true` — ordered before the copy-risk refusal — or on any high-risk `copy_risk` hit, from compliance.json or a fresh rescan of copy.txt/title.txt). Pass `--article` to gate on and record the unified publish ledger |
 | `moonpub push` | Push a draft, write .media_id, move the bundle to ready/; when `[wechat] auto_publish` is active on a non-personal account, high-risk ad-law copy (title / digest / body) or frontmatter `ai_generated: true` refuses before any token call (AI refusal ordered before copy-risk), while draft-only and cookie-session pushes only append a warning (the AI one reminds you to tick the platform AI declaration) |
 | `moonpub publish` | Generic publish entrypoint |
-| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call; `--title` and `--text` are rescanned for high-risk ad-law wording before any token call — `--publish` refuses, draft-only warns and `--json` reports `copy_risk_high[]` (notice-level hits only warn) |
+| `moonpub wechat-image` | Post local images as a WeChat image message (贴图), draft + phone preview by default; cookie mode currently fails clearly with `cookie_auth_unsupported` before any token call; `--title` and `--text` are rescanned for high-risk ad-law wording before any token call — `--publish` refuses, draft-only warns and `--json` reports `copy_risk_high[]` (notice-level hits only warn); `--ai` declares AI-generated content: `--publish` refuses before any token call (ordered before copy_risk), while draft-only runs succeed, print a warning, report `ai_declaration_required` in `--json` and write a `.draft.meta.json` sidecar |
 | `moonpub update-draft` | Re-push updated HTML to an existing WeChat draft; never refuses on wording, but reports high-risk ad-law hits in title / digest / body and frontmatter `ai_generated: true` as a warning (never mass-publishes) |
 | `moonpub ship` | Cover + render + push + configure + export in one go; `--ai` polishes first and writes the article back with `ai_generated: true` in its frontmatter; auto-publish + high-risk ad-law copy or frontmatter `ai_generated: true` refuses before cover generation or any network call (AI refusal ordered before copy-risk) |
 | `moonpub configure` | Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send |
@@ -837,7 +837,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub test-zanshang` | Test the 赞赏 (reward) step only |
 | `moonpub test-chuangzuo` | Test the 创作来源 (creation source) step only |
 | `moonpub test-yulan` | Test the backend preview-send step only |
-| `moonpub publish-tupian` | Publish one newspic draft from the backend 贴图 tab; refuses before opening the browser when `--title` or a local same-title `.moonpub/wechat-image` draft has high-risk ad-law wording (notice-level hits only warn) |
+| `moonpub publish-tupian` | Publish one newspic draft from the backend 贴图 tab; refuses before opening the browser when `--title` or a local same-title `.moonpub/wechat-image` draft has high-risk ad-law wording (notice-level hits only warn), or when a same-title `.draft.meta.json` sidecar declares `ai_declaration_required` (`wechat-image --ai`; `--force` does not bypass it, ordered before copy_risk) |
 | `moonpub inspect-tupian` | Inspect one newspic draft (read-only: settings, images, preview receipt) |
 | `moonpub list-drafts` | List all drafts with media_id and title |
 | `moonpub delete-draft` | Delete a draft by media_id |
@@ -938,7 +938,12 @@ generation); draft-only runs succeed and append a warning, and `update-draft` on
 warns. `wechat-image` rescans `--title` and `--text` (`--publish` refuses, draft-only
 warns and lists `copy_risk_high[]` in `--json`), while `publish-tupian` rescans
 `--title` plus local same-title `.moonpub/wechat-image` drafts before opening the
-browser. `notice`-level hits only warn.
+browser. `notice`-level hits only warn. When `wechat-image --ai` declares the image message
+contains AI-generated content, `--publish` refuses before any token call (ordered before
+copy_risk), while draft-only runs succeed, print a warning and write a
+`.moonpub/wechat-image/<stem>.draft.meta.json` sidecar; `publish-tupian` refuses before opening
+the browser on a same-title AI sidecar (`--force` does not bypass it), so publish manually in the
+WeChat backend and tick the platform AI declaration.
 
 ### Integration & release
 

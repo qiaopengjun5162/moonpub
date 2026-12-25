@@ -633,7 +633,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "wechat-image",
         group: Group::Publish,
-        usage: "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]",
+        usage: "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]",
         summary: "Post local images as a WeChat image message (贴图)",
         notes: &[
             "Builds a newspic draft (plain-text body, up to 20 images, first is the cover).",
@@ -642,6 +642,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Preview recipient: --to, WECHAT_PREVIEW_TO, or <articles>/.moonpub/preview_to.",
             "Uses appsecret by default; with WECHAT_AUTH_METHOD=cookie it fails clearly before any token call until cookie newspic support lands (use `test-yulan --tupian` or `publish-tupian` meanwhile).",
             "--title and --text are rescanned for high-risk advertising-law wording before any token call: --publish refuses on high-risk hits, while draft-only runs succeed, print a warning and report copy_risk_high in --json (notice-level hits only warn).",
+            "--ai declares the image message contains AI-generated content: --publish refuses before any token call (the draft API cannot write the platform AI declaration; the AI refusal is ordered before the copy-risk refusal), while draft-only runs succeed, print a warning, report ai_declaration_required in --json and write a .draft.meta.json sidecar for the same title.",
         ],
     },
     CommandSpec {
@@ -729,6 +730,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "The command clicks the publish button once after the confirmation dialog is verified.",
             "Scan the QR from test-yulan --tupian on your phone before running this.",
             "Refuses before opening the browser when --title or a local .moonpub/wechat-image draft with the same title contains high-risk advertising-law wording (notice-level hits only warn); fix the copy and re-draft first.",
+            "Refuses before opening the browser (and --force does not bypass it) when a local .moonpub/wechat-image .draft.meta.json sidecar with the same title declares ai_declaration_required (written by wechat-image --ai): clicking publish cannot tick the platform AI declaration, ordered before the copy-risk refusal; publish manually in the WeChat backend and tick the AI declaration, or delete the stale sidecar after confirming the content is not AI-generated.",
         ],
     },
     CommandSpec {

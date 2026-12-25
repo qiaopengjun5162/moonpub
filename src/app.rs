@@ -183,7 +183,7 @@ fn run_test_yulan_command(command: &Command, options: &Options) -> Result<String
     })
 }
 
-/// `publish-tupian`：解析配置 / 贴图合集，并在开浏览器前过广告法高危词闸。
+/// `publish-tupian`：解析配置 / 贴图合集，并在开浏览器前过 AI 声明与广告法高危词闸。
 fn run_publish_tupian_command(command: &Command, options: &Options) -> Result<String, AppError> {
     let Command::PublishTupian {
         title,
@@ -203,7 +203,7 @@ fn run_publish_tupian_command(command: &Command, options: &Options) -> Result<St
         .as_deref()
         .map(str::trim)
         .filter(|title| !title.is_empty())
-        && let Err(message) = crate::publish::publish_tupian_copy_risk_gate(title)
+        && let Err(message) = crate::publish::publish_tupian_compliance_gate(title)
     {
         return Err(AppError::BuildFailed {
             step: "publish-tupian",
@@ -228,6 +228,38 @@ fn run_extract_command(
 ) -> Result<String, AppError> {
     let cfg = load_config(options)?;
     crate::extract::run_extract(&cfg, command, options.json)
+}
+
+/// `wechat-image`：建贴图草稿 + 可选手机预览；`--ai` 与 `copy_risk` 闸都在 `wechat_image` 内。
+fn run_wechat_image_command(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::WechatImage {
+        images,
+        title,
+        text,
+        to,
+        publish,
+        ai_generated,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("wechat-image".to_owned()));
+    };
+    let cfg = load_config(options)?;
+    let outcome = run_image_post(
+        &cfg,
+        ImagePostRequest {
+            images,
+            title,
+            text,
+            to: to.as_deref(),
+            publish: *publish,
+            ai_generated: *ai_generated,
+        },
+    )?;
+    if options.json {
+        Ok(outcome.json_report())
+    } else {
+        Ok(outcome.text_report())
+    }
 }
 
 pub fn run(options: &Options) -> Result<String, AppError> {
@@ -574,30 +606,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 },
             )
         }
-        Command::WechatImage {
-            images,
-            title,
-            text,
-            to,
-            publish,
-        } => {
-            let cfg = load_config(options)?;
-            let outcome = run_image_post(
-                &cfg,
-                ImagePostRequest {
-                    images,
-                    title,
-                    text,
-                    to: to.as_deref(),
-                    publish: *publish,
-                },
-            )?;
-            if options.json {
-                Ok(outcome.json_report())
-            } else {
-                Ok(outcome.text_report())
-            }
-        }
+        Command::WechatImage { .. } => run_wechat_image_command(&options.command, options),
         Command::UpdateDraft { article, media_id } => {
             let cfg = load_config(options)?;
             update_draft(&options.articles, article, media_id.as_deref(), &cfg)

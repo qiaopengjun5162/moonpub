@@ -953,6 +953,7 @@ fn wechat_image_default_appsecret_flow_stays_unchanged() {
     assert_eq!(
         keys,
         vec![
+            "ai_declaration_required",
             "command",
             "copy_risk_high",
             "draft_json",
@@ -963,6 +964,10 @@ fn wechat_image_default_appsecret_flow_stays_unchanged() {
         ]
     );
     assert_eq!(payload["command"], "wechat-image");
+    assert_eq!(
+        payload["ai_declaration_required"], false,
+        "默认不带 --ai 时不得声明 AI 生成"
+    );
     assert_eq!(
         payload["copy_risk_high"],
         serde_json::json!([]),

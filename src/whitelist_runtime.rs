@@ -265,6 +265,7 @@ mod tests {
             text: "正文",
             to: None,
             publish: false,
+            ai_generated: false,
         }
     }
 
@@ -327,6 +328,7 @@ mod tests {
                 text: "正文",
                 to: Some("wxid_1"),
                 publish: true,
+                ai_generated: false,
             };
             crate::wechat_image::run_image_post_with(
                 &client,

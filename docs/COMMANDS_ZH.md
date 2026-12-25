@@ -452,8 +452,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   公众号文章车道直接读文章 frontmatter：`ai_generated: true` 且 `[wechat] auto_publish` 生效
   （开关打开且账号非 personal）时，`push` / `publish --target wechat-draft` / `ship` 在换 token
   或生成封面之前硬拒（AI 拒绝排在文案高危词拒绝之前，所以 `ship --ai` 不能自动群发）；只建草稿、
-  cookie 会话推送与 `update-draft` 照常成功并追加 AI 声明提醒。贴图车道（`wechat-image` /
-  `publish-tupian`）没有文章输入，仍无 AI 声明参数。
+  cookie 会话推送与 `update-draft` 照常成功并追加 AI 声明提醒。贴图车道没有文章输入，但
+  `wechat-image --ai` 声明贴图含 AI 生成成分：默认草稿路径照常成功、打印警告、`--json` 写
+  `ai_declaration_required` 并落 `.moonpub/wechat-image/<stem>.draft.meta.json` 侧车；
+  `--ai` 与 `--publish` 同用时在换 token 前硬拒（AI 拒绝排在文案高危词拒绝之前），
+  `publish-tupian` 对同标题侧车在开浏览器前硬拒（`--force` 不豁免，AI 拒绝排在文案高危词拒绝
+  之前），请人工在公众号后台发表并勾选平台「AI 生成」内容声明。
   `youtube upload` 与 `twitter-publish`（含 `publish-all --youtube-video ...` 与
   `publish-all --twitter-text / --twitter-text-file`）从 `--article` 读文章 frontmatter
   （`publish-all` 取命令的 `<article.md>`）：预演在 `warnings:` 里警告（X 报告另写 `ai_generated=true`），
@@ -598,9 +602,10 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       只建草稿与 cookie 会话推送追加 AI 声明提醒
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
-moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]
                                       把本地图片发成公众号贴图消息；默认只建草稿并发手机预览，--publish 才群发
                                       --publish 遇到广告法高危词在换 token 前拒绝；默认草稿路径仅警告并在 --json 写 copy_risk_high
+                                      --ai 声明含 AI 生成成分：--publish 在换 token 前拒绝（排在文案高危词之前），草稿路径警告并落 .draft.meta.json 侧车
 moonpub update-draft <article.md> [--media-id <id>]
                                       把更新后的 HTML 重推到已有微信草稿
                                       不因文案拒绝；标题/摘要/正文的广告法高危词以警告形式报出
@@ -623,6 +628,7 @@ moonpub test-yulan [--tupian] [--to <wxid>] [--title <text>] [--appmsgid <id>] [
 moonpub publish-tupian --title <text> [--collection <name>] [--force] [--temporary-profile]
                                       从后台「贴图」tab 发表一条贴图草稿
                                       开浏览器前重扫 --title 与本地同标题贴图留档，命中广告法高危词即拒
+                                      同标题 .draft.meta.json 侧车声明 ai_declaration_required（wechat-image --ai 写入）时同样硬拒，--force 不豁免，排在文案高危词之前
 moonpub inspect-tupian --title <text> [--temporary-profile]
                                       只读检查一条贴图草稿
 moonpub list-drafts                   列出所有微信草稿及 media_id 和标题
@@ -690,6 +696,12 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   token 前拒，默认草稿路径继续并警告，`--json` 多一个 `copy_risk_high[]`）；`publish-tupian`
   开浏览器前重扫 `--title` 并合并本地 `.moonpub/wechat-image/*.draft.json` 同标题留档的标题 +
   正文。`notice` 级只警告，`preflight` 的 `copy_risk` 仍只提示不拦。
+- `wechat-image --ai` 声明贴图含 AI 生成成分：默认草稿路径照常成功、打印警告、`--json` 写
+  `ai_declaration_required` 并落 `.moonpub/wechat-image/<stem>.draft.meta.json` 侧车；
+  `--ai` 与 `--publish` 同用时在换 token 前以 `AppError::BuildFailed` 硬拒（AI 拒绝排在文案
+  高危词拒绝之前）。`publish-tupian` 在打开浏览器前重扫同标题 `.draft.meta.json` 侧车，声明
+  `ai_declaration_required: true` 即硬拒（`--force` 不豁免，AI 拒绝排在文案高危词拒绝之前）；
+  改人工在公众号后台发表并勾选平台「AI 生成」内容声明，或确认内容并非 AI 生成后删掉该侧车再重试。
 - `push` / `ship` 在上传正文图之前会先预处理一次：微信的正文图接口只收 **jpg/png、单张 ≤ 1 MB**。
   SVG/SVGZ 会用 `resvg` + 系统字体光栅化成 2x PNG（Mermaid、流程图、矢量图标可以直接发），
   gif/webp 取首帧转 PNG，超过 1 MB 的图按「边长 + 质量」逐级降采样重编码直到放得下；

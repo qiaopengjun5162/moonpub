@@ -135,6 +135,90 @@ fn image_post_copy_risk_gate(
     })
 }
 
+/// 贴图 `--ai`（内容含 AI 生成成分）与 `--publish`（直接群发）组合：草稿 API
+/// 写不进平台「AI 生成」内容声明，自动群发会把未声明的 AI 内容发出去，所以在换
+/// token 之前拒。只建草稿/发预览不拒，由报告打印 warning 并写侧车留档。
+fn image_post_ai_declaration_gate(ai_generated: bool, publish: bool) -> Result<(), AppError> {
+    if !ai_generated || !publish {
+        return Ok(());
+    }
+    Err(AppError::BuildFailed {
+        step: "wechat-image",
+        message: "贴图 --ai 声明内容含 AI 生成成分：--publish 会直接群发，\
+            而草稿 API 写不进平台「AI 生成」内容声明，在换 token 之前拒；\
+            请改人工在公众号后台发表并勾选平台「AI 生成」内容声明，\
+            或确认内容并非 AI 生成后去掉 --ai 再重试"
+            .to_owned(),
+    })
+}
+
+/// 草稿路径上的 AI 声明警告行（空串表示未声明 AI）：当前只建草稿，手动发表时
+/// 必须在公众号后台勾选平台「AI 生成」内容声明。
+fn image_post_ai_declaration_warning_line(ai_generated: bool) -> String {
+    if !ai_generated {
+        return String::new();
+    }
+    "\n  ⚠ 贴图 --ai 声明内容含 AI 生成成分：当前只建草稿，\
+     请在公众号后台发表时勾选平台「AI 生成」内容声明（--publish 自动群发会拒绝 AI 声明贴图）"
+        .to_owned()
+}
+
+/// 草稿留档的 AI 声明侧车路径：`draft/add` 的请求体不能塞自定义字段，所以
+/// 声明单独落盘为 `<stem>.draft.meta.json`，由 `publish-tupian` 按标题消费。
+fn draft_meta_path(draft_json: &Path) -> PathBuf {
+    let name = draft_json
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(".draft.json").unwrap_or(name);
+    draft_json.with_file_name(format!("{stem}.draft.meta.json"))
+}
+
+/// 落盘 AI 声明侧车：`draft/add` 的请求体不能塞自定义字段，
+/// `publish-tupian` 按标题扫这份侧车。
+fn write_ai_declaration_meta(draft_json: &Path, title: &str) -> Result<(), AppError> {
+    let meta_json = draft_meta_path(draft_json);
+    let meta_body = serde_json::json!({
+        "title": title,
+        "ai_declaration_required": true,
+    })
+    .to_string();
+    std::fs::write(&meta_json, meta_body).map_err(|source| AppError::Io {
+        path: meta_json,
+        source,
+    })
+}
+
+/// 本地留档里同标题、声明了 AI 生成的侧车记录（`wechat-image --ai` 写入）：
+/// `publish-tupian` 自动点「发表」不会替用户勾选平台声明，所以在开浏览器之前拒。
+pub(crate) fn local_draft_ai_declaration(dir: &Path, title: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if !name.ends_with(".draft.meta.json") {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        if value["ai_declaration_required"].as_bool() == Some(true)
+            && value["title"].as_str() == Some(title)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 本地留档的贴图草稿（`.moonpub/wechat-image/*.draft.json`）里标题与 `title`
 /// 完全一致的记录：`publish-tupian` 只拿到 `--title`，正文在后台，这里把本地
 /// 留档的标题 + 正文重扫一遍，避免「标题干净、正文高危」从网页发表溜过去。
@@ -231,6 +315,8 @@ pub(crate) struct ImagePostRequest<'a> {
     pub(crate) to: Option<&'a str>,
     /// 显式群发。默认只建草稿并发预览，绝不擅自群发。
     pub(crate) publish: bool,
+    /// `--ai`：声明贴图内容含 AI 生成成分。
+    pub(crate) ai_generated: bool,
 }
 
 #[derive(Debug)]
@@ -243,6 +329,9 @@ pub(crate) struct ImagePostOutcome {
     /// 标题/正文命中 `high-risk` 广告法词：草稿路径会继续但报告打印 warning，
     /// `--publish` 已在换 token 之前被 `image_post_copy_risk_gate` 拒掉。
     pub(crate) copy_risk_high: Vec<WechatCopyRiskFinding>,
+    /// `--ai` 声明：草稿路径会继续但报告打印 warning 并写侧车，
+    /// `--publish` 已在换 token 之前被 `image_post_ai_declaration_gate` 拒掉。
+    pub(crate) ai_declaration_required: bool,
 }
 
 /// 统一通道判定（`config::resolve_channel`）：选到 cookie 且 Phase 3 尚未覆盖
@@ -267,6 +356,7 @@ pub(crate) fn run_image_post(
     cfg: &Config,
     request: ImagePostRequest<'_>,
 ) -> Result<ImagePostOutcome, AppError> {
+    image_post_ai_declaration_gate(request.ai_generated, request.publish)?;
     let env_auth_method = std::env::var("WECHAT_AUTH_METHOD").ok();
     ensure_image_channel(cfg, env_auth_method.as_deref())?;
     let findings = newspic_copy_risk_high(request.title, request.text);
@@ -285,6 +375,7 @@ pub(crate) fn run_image_post_with(
     recipient: Option<&str>,
     request: ImagePostRequest<'_>,
 ) -> Result<ImagePostOutcome, AppError> {
+    image_post_ai_declaration_gate(request.ai_generated, request.publish)?;
     check_images(request.images)?;
     let copy_risk_high = newspic_copy_risk_high(request.title, request.text);
     image_post_copy_risk_gate(request.publish, &copy_risk_high)?;
@@ -308,6 +399,9 @@ pub(crate) fn run_image_post_with(
         path: draft_json.clone(),
         source,
     })?;
+    if request.ai_generated {
+        write_ai_declaration_meta(&draft_json, request.title)?;
+    }
 
     let draft_media_id = client.create_draft(&token, &draft_json)?;
 
@@ -329,6 +423,7 @@ pub(crate) fn run_image_post_with(
         publish_id,
         draft_json,
         copy_risk_high,
+        ai_declaration_required: request.ai_generated,
     })
 }
 
@@ -353,6 +448,9 @@ impl ImagePostOutcome {
                 "\n  not published; check the preview then publish manually or use --publish",
             );
         }
+        out.push_str(&image_post_ai_declaration_warning_line(
+            self.ai_declaration_required,
+        ));
         if let Some(warning) = crate::push::copy_risk_warning_line(&self.copy_risk_high) {
             out.push_str(&warning);
         }
@@ -368,6 +466,7 @@ impl ImagePostOutcome {
             "publish_id": self.publish_id,
             "draft_json": self.draft_json,
             "copy_risk_high": self.copy_risk_high,
+            "ai_declaration_required": self.ai_declaration_required,
         })
         .to_string()
     }
@@ -441,6 +540,7 @@ mod tests {
             publish_id: None,
             draft_json: PathBuf::from("drafts/x.draft.json"),
             copy_risk_high: Vec::new(),
+            ai_declaration_required: false,
         };
         let value: serde_json::Value =
             serde_json::from_str(&outcome.json_report()).expect("json_report must be valid JSON");
@@ -452,6 +552,7 @@ mod tests {
         assert!(value["publish_id"].is_null());
         assert_eq!(value["draft_json"], "drafts/x.draft.json");
         assert_eq!(value["copy_risk_high"], serde_json::json!([]));
+        assert_eq!(value["ai_declaration_required"], false);
     }
 
     #[test]
@@ -491,6 +592,7 @@ mod tests {
                 text: "正文",
                 to: None,
                 publish: true,
+                ai_generated: false,
             },
         )
         .unwrap();
@@ -550,6 +652,7 @@ mod tests {
                 text: "",
                 to: None,
                 publish: false,
+                ai_generated: false,
             },
         )
         .unwrap();
@@ -708,6 +811,7 @@ mod tests {
                 text: "正文",
                 to: None,
                 publish: false,
+                ai_generated: false,
             },
         )
         .unwrap();
@@ -735,6 +839,7 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "ai_declaration_required",
                 "command",
                 "copy_risk_high",
                 "draft_json",
@@ -798,6 +903,7 @@ mod tests {
                 text: "正文",
                 to: None,
                 publish: true,
+                ai_generated: false,
             },
         )
         .expect_err("high-risk title must block --publish");
@@ -852,6 +958,7 @@ mod tests {
                 text: "这是最佳路线",
                 to: None,
                 publish: false,
+                ai_generated: false,
             },
         )
         .unwrap();
@@ -902,6 +1009,7 @@ mod tests {
                 text: "正文",
                 to: None,
                 publish: true,
+                ai_generated: false,
             },
         )
         .unwrap();
@@ -925,6 +1033,7 @@ mod tests {
                 text: "",
                 to: None,
                 publish: true,
+                ai_generated: false,
             },
         )
         .expect_err("high-risk publish must fail before credentials");
@@ -967,6 +1076,182 @@ mod tests {
         );
         assert!(local_draft_copy_risk(&root, "不存在").is_empty());
         assert!(local_draft_copy_risk(&root.join("missing"), "周末").is_empty());
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `--publish` + `--ai`：草稿 API 写不进平台 AI 声明，必须在换 token / 碰网络
+    /// 之前拒；同时命中广告法高危词时先报 AI 声明（AI 拒绝排在文案高危词之前）。
+    #[test]
+    fn publish_refuses_ai_declaration_before_any_request_and_before_copy_risk() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-ai-publish").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let mock = MockWechat::start([] as [&str; 0]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+
+        let err = run_image_post_with(
+            &client,
+            &root.join("drafts"),
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "全网第一的周末",
+                text: "这是最佳路线",
+                to: None,
+                publish: true,
+                ai_generated: true,
+            },
+        )
+        .expect_err("--ai must block --publish");
+
+        assert!(
+            matches!(
+                &err,
+                AppError::BuildFailed {
+                    step: "wechat-image",
+                    ..
+                }
+            ),
+            "got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("AI 生成"), "{message}");
+        assert!(message.contains("--ai"), "{message}");
+        assert!(!message.contains("广告法高危词"), "{message}");
+        assert_eq!(mock.request_count(), 0, "must refuse before any token call");
+        assert!(
+            !root.join("drafts").exists(),
+            "no draft or sidecar may be written"
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `run_image_post` 的 AI 闸在 `client_from_config` 之前：没配凭据时
+    /// `--publish --ai` 要报 AI 拒绝，而不是 MissingEnvVar。
+    #[test]
+    fn run_image_post_refuses_publish_ai_before_credentials() {
+        let err = run_image_post(
+            &Config::default(),
+            ImagePostRequest {
+                images: &[],
+                title: "周末",
+                text: "",
+                to: None,
+                publish: true,
+                ai_generated: true,
+            },
+        )
+        .expect_err("--ai publish must fail before credentials");
+        assert!(
+            matches!(
+                &err,
+                AppError::BuildFailed {
+                    step: "wechat-image",
+                    ..
+                }
+            ),
+            "got: {err:?}"
+        );
+        assert!(err.to_string().contains("AI 生成"), "{err}");
+    }
+
+    /// 草稿路径不拒 `--ai`：照常建草稿，打印 warning、JSON 标
+    /// `ai_declaration_required`，并写同标题侧车供 `publish-tupian` 消费；
+    /// `draft/add` 的请求体本身不能加自定义字段。
+    #[test]
+    fn draft_only_warns_on_ai_declaration_and_writes_sidecar() {
+        use crate::mock_wechat::MockWechat;
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-ai-draft").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+        let mock = MockWechat::start([
+            r#"{"access_token":"TOK","expires_in":7200}"#,
+            r#"{"errcode":0,"media_id":"IMG_1"}"#,
+            r#"{"errcode":0,"media_id":"DRAFT_1"}"#,
+        ]);
+        let client = WechatClient::with_base_url("app", "secret", mock.base_url());
+
+        let outcome = run_image_post_with(
+            &client,
+            &drafts,
+            None,
+            ImagePostRequest {
+                images: std::slice::from_ref(&img),
+                title: "周末",
+                text: "走走",
+                to: None,
+                publish: false,
+                ai_generated: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(mock.wait_for(3).len(), 3);
+        assert!(outcome.ai_declaration_required);
+        let report = outcome.text_report();
+        assert!(report.contains("AI 生成"), "{report}");
+        assert!(report.contains("--ai"), "{report}");
+        let value: serde_json::Value = serde_json::from_str(&outcome.json_report()).unwrap();
+        assert_eq!(value["ai_declaration_required"], true);
+
+        let meta = draft_meta_path(&outcome.draft_json);
+        assert!(
+            meta.exists(),
+            "ai sidecar must be written: {}",
+            meta.display()
+        );
+        let meta_body = std::fs::read_to_string(&meta).unwrap();
+        let meta_value: serde_json::Value = serde_json::from_str(&meta_body).unwrap();
+        assert_eq!(meta_value["title"], "周末");
+        assert_eq!(meta_value["ai_declaration_required"], true);
+        assert!(local_draft_ai_declaration(&drafts, "周末"));
+        assert!(!local_draft_ai_declaration(&drafts, "别的"));
+
+        let draft_body = std::fs::read_to_string(&outcome.draft_json).unwrap();
+        assert!(
+            !draft_body.contains("ai_declaration_required"),
+            "draft/add body must stay API-shaped: {draft_body}"
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// 本地 AI 侧车只认同标题且 `ai_declaration_required == true` 的
+    /// `*.draft.meta.json`；普通草稿 JSON、别的标题、坏文件、缺目录都不算。
+    #[test]
+    fn local_draft_ai_declaration_only_matches_same_title_meta_records() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-ai-sidecar").unwrap();
+        create_file(
+            &root.join("1-weekend.draft.meta.json"),
+            r#"{"title":"周末","ai_declaration_required":true}"#,
+        )
+        .unwrap();
+        create_file(
+            &root.join("2-draft.draft.json"),
+            &build_newspic_draft_json("周末", "正文", &ids()),
+        )
+        .unwrap();
+        create_file(
+            &root.join("3-false.draft.meta.json"),
+            r#"{"title":"别的","ai_declaration_required":false}"#,
+        )
+        .unwrap();
+        create_file(&root.join("4-broken.draft.meta.json"), "not json").unwrap();
+
+        assert!(local_draft_ai_declaration(&root, "周末"));
+        assert!(!local_draft_ai_declaration(&root, "别的"));
+        assert!(!local_draft_ai_declaration(&root, "不存在"));
+        assert!(!local_draft_ai_declaration(&root.join("missing"), "周末"));
 
         std::fs::remove_dir_all(root).ok();
     }
