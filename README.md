@@ -891,7 +891,7 @@ after publishing, `moonpub feedback report` when planning the next round, and
 | `moonpub fetch` | Fetch a WeChat article and extract title + body |
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
-| `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video, post an image dynamic or a long-form article (dry-run by default); `--execute` hard-refuses high-risk ad-law copy hits (superlatives / effect promises) before reading credentials or touching the network |
+| `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video, post an image dynamic or a long-form article (dry-run by default); `--execute` hard-refuses high-risk ad-law copy hits (superlatives / effect promises) and frontmatter `ai_generated: true` on `bili article` (including `--draft-only`) before reading credentials or touching the network |
 | `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
 | `moonpub wiki import` | Import the IDE repowiki export into `docs/wiki/` as committable Markdown |
 

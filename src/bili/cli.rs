@@ -637,6 +637,8 @@ fn run_article(plan: &ArticlePlan) -> Result<String, AppError> {
     if is_dry_run(Risk::Mutating, plan.execute) {
         return Ok(article::render_plan(plan, &body));
     }
+    // AI 声明硬闸：只拦执行，不拦上面的预演；排在文案高危词拒绝之前，都在读凭据 / 碰网络之前。
+    article::execute_ai_declaration_gate(&body)?;
     // 广告法高危词硬闸：只拦执行，不拦上面的预演；放在读凭据/碰网络之前。
     article::execute_copy_risk_gate(&body)?;
     let account = account_for(Risk::Mutating)?.ok_or(AppError::MissingEnvVar(COOKIE_ENV))?;
@@ -1209,6 +1211,54 @@ mod tests {
         assert!(
             parse_bili_command(&args(&["images", "--text", "t", "--image", "--execute"])).is_err()
         );
+    }
+
+    /// `bili article` 的源文件 frontmatter `ai_generated: true`：预演照常出计划并打印 AI 警告，
+    /// `--execute`（含 `--draft-only`）在读凭据/碰网络之前硬拒，且 AI 拒绝优先于文案高危词拒绝。
+    #[test]
+    fn article_execute_refuses_ai_declaration_before_copy_risk_and_credentials() {
+        let dir = std::env::temp_dir().join(format!("moonpub-bili-cli-ai-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let article = dir.join("ai.md");
+        std::fs::write(
+            &article,
+            format!(
+                "---\ntitle: 最佳方案\nai_generated: true\n---\n\n## 第一章\n\n{}行业第一的方案。\n",
+                "这是一段用于凑足可见字数的正文。".repeat(20)
+            ),
+        )
+        .expect("写临时文章");
+
+        for extra in [vec!["--execute"], vec!["--execute", "--draft-only"]] {
+            let mut argv = vec![
+                "article",
+                "--title",
+                "最佳方案",
+                "--file",
+                article.to_str().unwrap(),
+            ];
+            argv.extend(extra);
+            let command = parse_bili_command(&args(&argv)).expect("解析");
+            let err = run_bili(&command).expect_err("AI 声明必须硬拒");
+            assert!(err.to_string().contains("AI 生成内容"), "{argv:?} => {err}");
+            assert!(
+                !err.to_string().contains("广告法"),
+                "{argv:?} AI 拒绝排在文案高危词拒绝之前 => {err}"
+            );
+        }
+
+        let dry = parse_bili_command(&args(&[
+            "article",
+            "--title",
+            "最佳方案",
+            "--file",
+            article.to_str().unwrap(),
+        ]))
+        .expect("解析");
+        let text = run_bili(&dry).expect("预演照常出计划");
+        assert!(text.contains("AI 生成内容"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 广告法高危词硬闸在 `run_bili` 这一层就拦住执行——在读凭据/碰网络之前，

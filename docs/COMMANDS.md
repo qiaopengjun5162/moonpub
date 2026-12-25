@@ -572,7 +572,11 @@ Behavior notes:
   read the article frontmatter from `--article` (for `publish-all`, from the command's `<article.md>`):
   the preview warns in `warnings:` (and X's report also sets `ai_generated=true`), and `--execute`
   hard-refuses before reading credentials or opening the browser (ordered before the copy-risk refusal).
-  Publish such content manually and tick the platform AI declaration (or disclose it yourself on X).
+  `bili article` reads the source Markdown frontmatter `ai_generated: true` (and the linked `--article`
+  when given): the dry run still prints the plan plus an AI warning, and `--execute` (including
+  `--draft-only`) hard-refuses before reading credentials or saving the draft, ordered before the
+  copy-risk refusal. Publish such content manually and tick the platform AI declaration (or disclose
+  it yourself on X).
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -1650,6 +1654,7 @@ moonpub bili whoami
 moonpub bili stat [--what up|trend|source|article]
 moonpub bili submit --title <text> --file <video> [--cover <image>] [--tid <n>] [--copyright 1|2] [--tag a,b] [--desc <text>] [--article <article.md>] [--execute]
 moonpub bili images --text <text> --image <file> [--image <file> ...] [--article <article.md>] [--execute]
+moonpub bili article --title <text> --file <article.md> [--category <name-or-id>] [--draft-only] [--article <article.md>] [--execute]
 ```
 
 bili behavior notes:

@@ -51,6 +51,9 @@ pub struct ArticleBody {
     pub chars: usize,
     /// 标题与正文里的广告法高危词（`high-risk`）：`--execute` 据此在存草稿之前硬拒。
     pub copy_risk_high: Vec<CopyRiskFinding>,
+    /// 源文件是否声明含 AI 生成内容（frontmatter `ai_generated: true`，AI 写作命令会自动写入）。
+    /// 为真时预演照常出计划并打印警告；`--execute` 在存草稿之前硬拒。
+    pub ai_generated: bool,
 }
 
 fn api_error(code: i64, message: String) -> AppError {
@@ -74,6 +77,12 @@ pub fn prepare(plan: &ArticlePlan) -> Result<ArticleBody, AppError> {
     }
     let raw = std::fs::read_to_string(&plan.file)
         .map_err(|source| api_error(0, format!("cannot read {}: {source}", plan.file.display())))?;
+    // `--file` 是投稿正文；`--article` 是可选的统一台账文章，两者任一声明 AI 生成都进同一道闸。
+    let ai_generated = crate::article::parse_frontmatter(&raw).ai_generated
+        || plan
+            .article
+            .as_deref()
+            .is_some_and(crate::article::article_ai_generated);
     let md = strip_frontmatter(&raw);
     let chars = visible_chars(md);
     if !(MIN_BODY_CHARS..=MAX_BODY_CHARS).contains(&chars) {
@@ -97,7 +106,33 @@ pub fn prepare(plan: &ArticlePlan) -> Result<ArticleBody, AppError> {
         html: render_html(md),
         chars,
         copy_risk_high,
+        ai_generated,
     })
+}
+
+/// 源文件声明 AI 生成内容（frontmatter `ai_generated: true`）时的预演警告：
+/// 预演照常出计划，`--execute` 会在存草稿之前拒。
+pub fn ai_declaration_warning(ai_generated: bool) -> Option<String> {
+    ai_generated.then(|| {
+        "源文件标记了 AI 生成内容（frontmatter ai_generated: true）：`bili article --execute` 会在存草稿之前拒；\
+         请人工在 B 站创作中心发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 硬闸：源文件 frontmatter 声明 `ai_generated: true` 就在存草稿之前拒
+/// （排在文案高危词拒绝之前；`--draft-only` 同样拒，存草稿也是写平台）。
+pub fn execute_ai_declaration_gate(body: &ArticleBody) -> Result<(), AppError> {
+    if !body.ai_generated {
+        return Ok(());
+    }
+    Err(api_error(
+        0,
+        "源文件标记了 AI 生成内容（frontmatter ai_generated: true）：`bili article --execute` \
+         在存草稿之前拒；请人工在 B 站创作中心发布并勾选平台 AI 声明（若非 AI 生成，\
+         请删掉 frontmatter 的 ai_generated: true 后重试）"
+            .to_owned(),
+    ))
 }
 
 /// `--execute` 硬闸：标题/正文有 `high-risk` 命中就在存草稿之前拒（`notice` 级只警告）。
@@ -249,7 +284,9 @@ pub fn run(
     plan: &ArticlePlan,
 ) -> Result<Value, AppError> {
     let body = prepare(plan)?;
-    // 广告法高危词硬闸同样放进入口：谁调用 `run` 都绕不过。
+    // AI 声明硬闸与广告法高危词硬闸同样放进入口：谁调用 `run` 都绕不过；
+    // AI 拒绝排在文案高危词拒绝之前（与小红书长文 / 抖音文章一致）。
+    execute_ai_declaration_gate(&body)?;
     execute_copy_risk_gate(&body)?;
     let base = client.base();
     let mut common = vec![
@@ -334,6 +371,9 @@ pub fn render_plan(plan: &ArticlePlan, body: &ArticleBody) -> String {
     out.push_str(&format!("visible chars: {}\n", body.chars));
     out.push_str(&format!("html bytes: {}\n", body.html.len()));
     out.push_str(&format!("mode: {mode}\n"));
+    if let Some(warning) = ai_declaration_warning(body.ai_generated) {
+        out.push_str(&format!("warning: {warning}\n"));
+    }
     if !body.copy_risk_high.is_empty() {
         out.push_str(&format!(
             "warning: 标题/正文命中 {} 处广告法高危词（{}）；`bili article --execute` 会在存草稿之前拒（`notice` 级只警告）。\n",
@@ -449,5 +489,88 @@ mod tests {
         assert!(execute_copy_risk_gate(&prepared).is_ok());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 源文件 frontmatter `ai_generated: true`（AI 写作命令自动写入）预演照常出计划并警告，
+    /// `--execute` 在存草稿之前硬拒，且 AI 拒绝排在文案高危词拒绝之前；`false` 不误判。
+    #[test]
+    fn frontmatter_ai_declaration_warns_on_preview_and_refuses_execute_before_copy_risk() {
+        let path =
+            std::env::temp_dir().join(format!("moonpub-bili-article-ai-{}.md", std::process::id()));
+        let body = format!(
+            "---\ntitle: 最佳方案\nai_generated: true\n---\n\n## 第一章\n\n{}行业第一的方案。\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, &body).expect("写临时文章");
+        let plan = ArticlePlan {
+            title: "最佳方案".to_owned(),
+            file: path.clone(),
+            category: "34".to_owned(),
+            draft_only: false,
+            execute: false,
+            article: None,
+        };
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert!(prepared.ai_generated, "frontmatter 声明应进入门禁");
+        assert!(
+            !prepared.copy_risk_high.is_empty(),
+            "同一篇文的高危词仍要扫出来"
+        );
+        let text = render_plan(&plan, &prepared);
+        assert!(text.contains("AI 生成内容"), "{text}");
+        assert!(text.contains("广告法高危词"), "{text}");
+        let err = execute_ai_declaration_gate(&prepared).expect_err("AI 声明必须硬拒");
+        assert!(err.to_string().contains("AI 生成内容"), "{err}");
+        assert!(
+            !err.to_string().contains("广告法"),
+            "AI 拒绝必须排在文案高危词拒绝之前：{err}"
+        );
+        assert!(ai_declaration_warning(false).is_none());
+
+        // `ai_generated: false` 不误判：AI 闸放行，同一篇文随后仍被文案高危词闸拦住。
+        let plain = format!(
+            "---\ntitle: 最佳方案\nai_generated: false\n---\n\n## 第一章\n\n{}行业第一的方案。\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&path, &plain).expect("写临时文章");
+        let prepared = prepare(&plan).expect("正文长度合格");
+        assert!(!prepared.ai_generated, "false 不能当成已声明");
+        assert!(!render_plan(&plan, &prepared).contains("AI 生成内容"));
+        assert!(execute_ai_declaration_gate(&prepared).is_ok());
+        let copy_err = execute_copy_risk_gate(&prepared).expect_err("高危词仍须硬拒");
+        assert!(copy_err.to_string().contains("广告法高危词"), "{copy_err}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `--file` 是无 frontmatter 的干净正文时，`--article` 指向的原文章 frontmatter
+    /// 同样能触发 AI 声明门禁（台账文章与投稿正文任一声明即生效）。
+    #[test]
+    fn linked_article_frontmatter_also_triggers_ai_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let body_path = dir.path().join("clean-body.md");
+        let article_path = dir.path().join("source.md");
+        let body = format!(
+            "## 第一章\n\n{}\n",
+            "这是一段用于凑足可见字数的正文。".repeat(20)
+        );
+        std::fs::write(&body_path, &body).unwrap();
+        std::fs::write(
+            &article_path,
+            "---\ntitle: 原文章\nai_generated: true\n---\n\n正文。\n",
+        )
+        .unwrap();
+        let plan = ArticlePlan {
+            title: "普通标题".to_owned(),
+            file: body_path,
+            category: "34".to_owned(),
+            draft_only: false,
+            execute: true,
+            article: Some(article_path),
+        };
+        let prepared = prepare(&plan).unwrap();
+        assert!(prepared.ai_generated);
+        let err = execute_ai_declaration_gate(&prepared).unwrap_err();
+        assert!(err.to_string().contains("AI 生成内容"), "{err}");
     }
 }
