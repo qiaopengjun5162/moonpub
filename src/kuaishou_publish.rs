@@ -144,6 +144,9 @@ pub struct KuaishouPlan {
     pub media_mode: String,
     /// 填表末尾的可选设置项；归一化后默认打开音乐与关联热点（都按内容自动匹配）。
     pub settings: KuaishouSettings,
+    /// 合规包是否标记了 AI 生成内容（`checks.json.ai_declaration_required`）。
+    /// 为真时 `--execute` 在开浏览器之前硬拒（见 `execute_ai_declaration_gate`）。
+    pub ai_declaration_required: bool,
     /// 打包记录与发布前重扫（`description`）合并后的 `high-risk` 命中；
     /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
     pub copy_risk_high: Vec<KuaishouCopyRiskFinding>,
@@ -544,6 +547,27 @@ fn list_copy_risk_findings(findings: &[KuaishouCopyRiskFinding]) -> String {
         .join("、")
 }
 
+/// 合规包标记 AI 生成内容时的预演警告；未标记返回 `None`（不制造噪音）。
+/// 打包端写 `checks.json.ai_declaration_required`，发布侧 `--execute` 凭它硬拒。
+pub fn ai_declaration_warning(required: bool) -> Option<String> {
+    required.then(|| {
+        "合规包标记了 AI 生成内容（ai_declaration_required=true）：`--execute` 会拒绝；\
+         请人工在快手创作者中心发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 硬闸：AI 声明排在广告法高危词之前，在开浏览器之前拒。
+fn execute_ai_declaration_gate(plan: &KuaishouPlan) -> Result<(), String> {
+    if !plan.ai_declaration_required {
+        return Ok(());
+    }
+    Err("合规包标记了 AI 生成内容（ai_declaration_required=true）：`kuaishou-publish --execute` \
+         在开浏览器之前拒，本工具不替 AI 生成内容自动填表发布；\
+         请人工在快手创作者中心发布并勾选平台 AI 声明，或确认素材并非 AI 生成后重新打包（不要带 --ai）"
+        .to_owned())
+}
+
 /// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
 fn execute_copy_risk_gate(plan: &KuaishouPlan) -> Result<(), String> {
     if plan.copy_risk_high.is_empty() {
@@ -561,6 +585,7 @@ fn execute_copy_risk_gate(plan: &KuaishouPlan) -> Result<(), String> {
 pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
     let (manifest, checks) = validate_package(package)?;
     let (title, description, tags, tags_skipped) = copy_from_package(package, &manifest)?;
+    let ai_declaration_required = checks["ai_declaration_required"].as_bool().unwrap_or(false);
     let copy_risk_high = collect_copy_risk_high(&checks, &description);
     let (images, videos) = collect_media(package, &manifest)?;
     let media_mode = if images.is_empty() {
@@ -579,6 +604,7 @@ pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
         videos,
         media_mode,
         settings: KuaishouSettings::default(),
+        ai_declaration_required,
         copy_risk_high,
     })
 }
@@ -795,6 +821,7 @@ pub fn run_kuaishou_publish(
         });
     }
     if execute {
+        execute_ai_declaration_gate(&plan)?;
         execute_copy_risk_gate(&plan)?;
     }
 
@@ -2319,6 +2346,7 @@ mod tests {
             videos: vec![],
             media_mode: "image-text".to_owned(),
             settings: KuaishouSettings::default(),
+            ai_declaration_required: false,
             copy_risk_high: vec![],
         }
     }
@@ -2406,6 +2434,67 @@ mod tests {
             "清掉旧记录且正文干净后放行：{:?}",
             plan.copy_risk_high
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk() {
+        let root = crate::test_helpers::temp_root("kuaishou-pub-ai").unwrap();
+
+        // 未标 AI 的包不制造噪音：plan=false、无警告。
+        let plain = root.join("plain");
+        write_package(&plain, "测试标题", "正文", &[], &[("01.jpg", "image")]);
+        let plan = plan_from_package(&plain).unwrap();
+        assert!(!plan.ai_declaration_required);
+        assert_eq!(ai_declaration_warning(plan.ai_declaration_required), None);
+
+        // 打包标记 AI 生成：预演照常派生计划并带 ai_declaration_required=true。
+        let pkg = root.join("ai");
+        write_package(
+            &pkg,
+            "最佳方案",
+            "行业第一的推荐",
+            &[],
+            &[("01.jpg", "image")],
+        );
+        let checks_path = pkg.join("checks.json");
+        let mut checks = read_json(&checks_path);
+        checks["ai_declaration_required"] = serde_json::json!(true);
+        write_json(&checks_path, &checks);
+        let plan = plan_from_package(&pkg).unwrap();
+        assert!(plan.ai_declaration_required);
+        let warning = ai_declaration_warning(true).unwrap();
+        assert!(warning.contains("AI 生成"), "{warning}");
+        let preview = run_kuaishou_publish(
+            &pkg,
+            false,
+            false,
+            false,
+            false,
+            KuaishouSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(preview.mode, "preview");
+        assert!(preview.plan.ai_declaration_required);
+
+        // --execute 在开浏览器之前拒，且 AI 声明拒绝排在广告法高危词之前。
+        let err =
+            run_kuaishou_publish(&pkg, true, false, false, false, KuaishouSettings::default())
+                .unwrap_err();
+        assert!(
+            err.contains("AI 生成") && err.contains("在开浏览器之前拒"),
+            "{err}"
+        );
+        assert!(!err.contains("广告法"), "AI 拒绝要优先于高危词拒绝：{err}");
+
+        // 把 AI 标记改回 false 后回到高危词拒绝，两道闸门各自生效。
+        checks["ai_declaration_required"] = serde_json::json!(false);
+        write_json(&checks_path, &checks);
+        let err =
+            run_kuaishou_publish(&pkg, true, false, false, false, KuaishouSettings::default())
+                .unwrap_err();
+        assert!(err.contains("广告法高危词"), "{err}");
 
         let _ = fs::remove_dir_all(&root);
     }

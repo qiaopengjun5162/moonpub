@@ -237,8 +237,11 @@ moonpub kuaishou-package <assets-dir> --out <dir> [--title 标题] [--caption-fi
                                       publish_action=none, caption.txt, checks.json, README.md
                                       and cleaned assets/. No login, no upload, no publish.
                                       Images -> jpg with EXIF/GPS stripped; videos copied with
-                                      SHA-256, never transcoded. --ai adds an AI-declaration
-                                      reminder. Off-platform links / contacts / coordinates
+                                      SHA-256, never transcoded. --ai writes checks.json
+                                      ai_declaration_required=true and adds an AI-declaration
+                                      item to the README checklist; kuaishou-publish --execute
+                                      hard-refuses such a package before opening the browser
+                                      (preview still plans and prints a warning). Off-platform links / contacts / coordinates
                                       (including numeric lat/long pairs) fail checks; dates
                                       are flagged for human review only. checks.json also carries
                                       a non-blocking copy_risk block (ad-law wording scan of
@@ -270,6 +273,11 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
                                      --execute hard-refuses any high-risk hit before opening the
                                      browser (recorded hits merged with a fresh rescan of the
                                      title and caption.txt), notice-level hits only warn.
+                                     --ai (or --article frontmatter ai_generated: true) writes
+                                     checks.json ai_declaration_required=true; douyin-publish
+                                     --execute hard-refuses it before opening the browser (the AI
+                                     refusal precedes the copy-risk refusal; preview and --probe
+                                     still run and print an extra warning line).
 ```
 
 ### Douyin browser fill (stops before publish)
@@ -282,6 +290,10 @@ moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [
                                      checks.json.copy_risk or a fresh rescan of the title/caption.txt
                                      finds any high-risk ad-law hit (recorded hits merged with the
                                      rescan, deduplicated); notice-level hits only warn.
+                                     checks.json.ai_declaration_required=true is also refused
+                                     before the browser opens (the AI refusal precedes the
+                                     copy-risk refusal); preview and --probe still run and
+                                     print an extra warning line.
                                      Default: plan only, no browser. --probe: read-only login/layout
                                      diagnostic, fills and clicks nothing; screenshots go to
                                      <package>/publish-log/. --execute: independent Chrome profile,
@@ -319,6 +331,10 @@ moonpub kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe]
                                      checks.json.copy_risk or a fresh rescan of the filled description
                                      finds any high-risk ad-law hit (recorded hits merged with the
                                      rescan, deduplicated); notice-level hits only warn.
+                                     checks.json.ai_declaration_required=true is also refused
+                                     before the browser opens (AI refusal precedes copy-risk;
+                                     --declare 内容为AI生成 does not waive this gate); preview and
+                                     --probe still run and print an extra warning line.
                                      Default: plan only, no browser. --probe: read-only login/layout
                                      diagnostic, fills and clicks nothing; screenshots go to
                                      <package>/publish-log/. --execute: independent Chrome profile
@@ -520,7 +536,14 @@ Behavior notes:
   The `--article` file's frontmatter is read as well: `ai_generated: true` (written automatically
   by the AI writing commands) sets the same declaration without `--ai`, in photo, card and video
   packages; `package-all` forwards that flag to every platform package and records it in
-  `manifest.json` `inputs.ai_generated`.
+  `manifest.json` `inputs.ai_generated`. Douyin / Kuaishou / Bilibili packages likewise carry
+  `checks.json.ai_declaration_required` from `--ai` or frontmatter `ai_generated: true`;
+  `douyin-publish --execute`, `kuaishou-publish --execute` and
+  `publish-all --bili-package --execute` (`bili images --execute`) hard-refuse it before opening
+  the browser or uploading (preview and `--probe` still run and print an extra warning; the AI
+  refusal precedes the copy-risk refusal; Kuaishou `--declare` does not waive it; legacy packages
+  without the field default to false). Publish such content manually and tick the platform AI
+  declaration; the Channels package still only carries the checklist reminder.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -941,6 +964,9 @@ Behavior notes:
   `mark-published --platform bili`. The package's `checks.json.copy_risk` and a fresh rescan of
   `text.txt` are merged into `loaded.copy_risk_high`; `--execute` refuses before uploading when
   any `high-risk` ad-law hit remains (dry-run plans still work, `notice` hits only warn).
+  Packages carrying `checks.json.ai_declaration_required=true` are likewise refused before
+  uploading (the AI refusal precedes the copy-risk refusal, previews still plan and print a
+  warning, legacy packages without the field default to false).
   `--json` emits `publish-all/v1`. `--explain`
   prints the per-platform plan (action, stable rule code, reason) and exits without executing
   anything, even when `--execute` is also present (`publish-plan/v1` with `--json`); normal
@@ -982,7 +1008,10 @@ Behavior notes:
   `inputs.*.source`; missing inputs are not fabricated. Each platform's own gates still
   apply (no automatic waivers; `--allow-terms` is only forwarded to xhs / channels).
   `--max-images` (1..=30, default 18) is clamped to each platform's cap (xhs and kuaishou 18,
-  douyin 30, bili 9); `--ai` is forwarded to douyin, kuaishou and bili. A platform
+  douyin 30, bili 9); `--ai` (or the article frontmatter `ai_generated: true`) is forwarded to douyin, kuaishou and
+  bili; each package records `checks.json.ai_declaration_required=true` and its publish lane
+  hard-refuses `--execute` before opening the browser or uploading (previews still plan and
+  print a warning). A platform
   error still writes the manifest, then exits with `BuildFailed`; a built package whose
   `overall_passed` is false keeps exit 0 and is listed in `not_passed_platforms`.
   `next_step` selects every built and passing package via `--platforms` and points

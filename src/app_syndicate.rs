@@ -947,6 +947,15 @@ fn bili_argv(ctx: &PublishAllCtx) -> Result<Vec<String>, String> {
                 package.display()
             ));
         }
+        // AI 声明硬闸：只在真跑（`--execute`）时拒，排在广告法高危词之前。
+        if args.execute && loaded.ai_declaration_required {
+            return Err(
+                "B 站离线包标记了 AI 生成内容（ai_declaration_required=true）：`bili images --execute` \
+                 在传图之前拒，本工具不替 AI 生成内容自动传图发布；请人工在 B 站发布并勾选平台 AI 声明，\
+                 或确认素材并非 AI 生成后重新打包（不要带 --ai）"
+                    .to_owned(),
+            );
+        }
         // 广告法高危词硬闸：只在真跑（`--execute`）时拒，预演仍能看计划；
         // checks.json 记录与重扫 text.txt 的 high-risk 命中都在 loaded.copy_risk_high 里。
         if args.execute && !loaded.copy_risk_high.is_empty() {
@@ -1291,10 +1300,19 @@ pub(crate) fn run_douyin_publish_command(
             source: std::io::Error::other(e),
         })
     } else {
-        Ok(format!(
-            "抖音填表：{}\n模式：{}\n{}\n\n提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断；最后一下「发布」由你本人点。",
+        let mut out = format!(
+            "抖音填表：{}\n模式：{}\n{}\n",
             report.plan.title, report.mode, neutral.detail,
-        ))
+        );
+        if let Some(warning) =
+            crate::douyin_publish::ai_declaration_warning(report.plan.ai_declaration_required)
+        {
+            out.push_str(&format!("警告：{warning}\n"));
+        }
+        out.push_str(
+            "\n提示：本命令默认停在发布前。真机首次使用先加 --probe 做只读诊断；最后一下「发布」由你本人点。",
+        );
+        Ok(out)
     }
 }
 
@@ -1355,6 +1373,11 @@ pub(crate) fn run_kuaishou_publish_command(
             "快手填表：{}\n模式：{}\n{}\n",
             report.plan.title, report.mode, neutral.detail,
         );
+        if let Some(warning) =
+            crate::kuaishou_publish::ai_declaration_warning(report.plan.ai_declaration_required)
+        {
+            out.push_str(&format!("警告：{warning}\n"));
+        }
         if let Some(summary) = report.plan.settings.summary() {
             out.push_str(&format!("设置：{summary}\n"));
         }
@@ -1635,7 +1658,8 @@ mod tests {
 
     use super::{
         PublishAllCtx, execute_platform, parse_bili_command, parse_youtube_command,
-        publish_ledger_gate, record_wechat_package_ready, run_bili_command, run_mark_published,
+        publish_ledger_gate, record_wechat_package_ready, run_bili_command,
+        run_douyin_publish_command, run_kuaishou_publish_command, run_mark_published,
         run_publish_all, run_publish_status, run_twitter_publish_command, run_xhs_longform_command,
         run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article,
         ship_wechat_article_ai,
@@ -2011,6 +2035,95 @@ mod tests {
         assert!(step.contains("PackageReady"), "{step}");
     }
 
+    fn write_ai_douyin_package(dir: &Path) -> PathBuf {
+        let pkg = dir.join("douyin-pkg");
+        std::fs::create_dir_all(pkg.join("assets")).unwrap();
+        std::fs::write(pkg.join("assets/01.jpg"), b"fake-jpeg").unwrap();
+        std::fs::write(pkg.join("caption.txt"), "测试标题\n\n正文\n").unwrap();
+        std::fs::write(
+            pkg.join("manifest.json"),
+            r#"{"schema":"douyin-package/v1","platform":"douyin","publish_action":"none","title":"测试标题","tags":[],"assets":[{"path":"assets/01.jpg","kind":"image"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("checks.json"),
+            r#"{"passed":true,"forbidden_is_hard_gate":true,"ai_declaration_required":true}"#,
+        )
+        .unwrap();
+        pkg
+    }
+
+    fn write_ai_kuaishou_package(dir: &Path) -> PathBuf {
+        let pkg = dir.join("kuaishou-pkg");
+        std::fs::create_dir_all(pkg.join("assets")).unwrap();
+        std::fs::write(pkg.join("assets/01.jpg"), b"fake-jpeg").unwrap();
+        std::fs::write(pkg.join("caption.txt"), "测试标题\n\n正文\n").unwrap();
+        std::fs::write(
+            pkg.join("manifest.json"),
+            r#"{"schema":"kuaishou-package/v1","platform":"kuaishou","publish_action":"none","title":"测试标题","tags":[],"assets":[{"path":"assets/01.jpg","kind":"image"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("checks.json"),
+            r#"{"passed":true,"forbidden_is_hard_gate":true,"ai_declaration_required":true}"#,
+        )
+        .unwrap();
+        pkg
+    }
+
+    #[test]
+    fn douyin_and_kuaishou_publish_commands_warn_ai_preview_and_refuse_execute() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let douyin_pkg = write_ai_douyin_package(dir.path());
+        let douyin_command = |execute: bool| Command::DouyinPublish {
+            package: douyin_pkg.clone(),
+            article: None,
+            execute,
+            confirm_publish: false,
+            probe: false,
+            headed: false,
+        };
+        let text = run_douyin_publish_command(dir.path(), &douyin_command(false), false).unwrap();
+        assert!(
+            text.contains("模式：preview") && text.contains("警告：") && text.contains("AI 生成"),
+            "{text}"
+        );
+        let err = run_douyin_publish_command(dir.path(), &douyin_command(true), false)
+            .expect_err("AI 声明在 --execute 下必须拒");
+        assert!(
+            matches!(&err, AppError::PlatformAutomationFailed { message }
+                if message.contains("AI 生成") && message.contains("--execute")),
+            "{err:?}"
+        );
+
+        let kuaishou_pkg = write_ai_kuaishou_package(dir.path());
+        let kuaishou_command = |execute: bool| Command::KuaishouPublish {
+            package: kuaishou_pkg.clone(),
+            article: None,
+            execute,
+            confirm_publish: false,
+            probe: false,
+            headed: false,
+            music: None,
+            hotspot: None,
+            declare: None,
+        };
+        let text =
+            run_kuaishou_publish_command(dir.path(), &kuaishou_command(false), false).unwrap();
+        assert!(
+            text.contains("模式：preview") && text.contains("警告：") && text.contains("AI 生成"),
+            "{text}"
+        );
+        let err = run_kuaishou_publish_command(dir.path(), &kuaishou_command(true), false)
+            .expect_err("AI 声明在 --execute 下必须拒");
+        assert!(
+            matches!(&err, AppError::PlatformAutomationFailed { message }
+                if message.contains("AI 生成") && message.contains("--execute")),
+            "{err:?}"
+        );
+    }
+
     #[test]
     fn bili_next_step_mentions_package_ready_and_mark_published() {
         let step = Platform::Bili.next_step();
@@ -2145,6 +2258,78 @@ mod tests {
         assert!(
             matches!(&err, AppError::MissingValueString(message) if message.contains("广告法高危词")),
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn bili_package_refuses_ai_declaration_only_when_executing() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("cards");
+        std::fs::create_dir_all(&src).unwrap();
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([1, 2, 3]),
+        ));
+        img.save(src.join("01.png")).unwrap();
+        let body = dir.path().join("body.txt");
+        // 同时命中广告法高危词：AI 拒绝必须排在它之前。
+        std::fs::write(&body, "行业第一的方案。\n").unwrap();
+        let pkg = dir.path().join("bili-pkg");
+        crate::bili_package::build_package(&crate::bili_package::BiliPackageOptions {
+            src,
+            out: pkg.clone(),
+            text_file: Some(body.to_string_lossy().into_owned()),
+            tags: Some("工具".to_owned()),
+            max_images: crate::bili_package::MAX_IMAGES,
+            ai_generated: true,
+        })
+        .unwrap();
+
+        let mut args = publish_args("fresh.md");
+        args.bili_package = Some(pkg.clone());
+        {
+            let ctx = PublishAllCtx {
+                articles_dir: dir.path(),
+                config_path: None,
+                slug: "fresh",
+                args: &args,
+            };
+            let plan_argv = super::bili_argv(&ctx).expect("预演不因 AI 声明拒绝");
+            assert!(
+                !plan_argv.iter().any(|arg| arg == "--execute"),
+                "计划模式不能带 --execute：{plan_argv:?}"
+            );
+        }
+        args.execute = true;
+        let ctx = PublishAllCtx {
+            articles_dir: dir.path(),
+            config_path: None,
+            slug: "fresh",
+            args: &args,
+        };
+        let err = super::bili_argv(&ctx).expect_err("AI 声明在 --execute 下必须拒");
+        assert!(
+            err.contains("AI 生成") && err.contains("bili images --execute"),
+            "{err}"
+        );
+        assert!(!err.contains("广告法"), "AI 拒绝要优先于高危词拒绝：{err}");
+        let err = execute_platform(&ctx, Platform::Bili).unwrap_err();
+        assert!(
+            matches!(&err, AppError::MissingValueString(message) if message.contains("AI 生成")),
+            "{err:?}"
+        );
+
+        // 把 AI 标记改回 false 后回到高危词拒绝，两道闸门各自生效。
+        let checks_path = pkg.join("checks.json");
+        let mut checks: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&checks_path).unwrap()).unwrap();
+        checks["ai_declaration_required"] = serde_json::json!(false);
+        std::fs::write(&checks_path, checks.to_string()).unwrap();
+        let err = super::bili_argv(&ctx).expect_err("高危词在 --execute 下必须拒");
+        assert!(
+            err.contains("广告法高危词") && err.contains("第一@body:L1"),
+            "{err}"
         );
     }
 
