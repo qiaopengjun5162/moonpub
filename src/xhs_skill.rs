@@ -304,6 +304,9 @@ pub struct SkillCopyRiskFinding {
     pub origin: String,
 }
 
+/// 站外导流 / 联系方式命中，与 `xhs-longform` 共用 `src/diversion.rs`。
+pub type SkillDiversionFinding = crate::diversion::DiversionFinding;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SkillFormReport {
     pub name: String,
@@ -331,6 +334,10 @@ pub struct SkillUploadReport {
     /// 非空时 `--execute` 在打开浏览器之前硬拒。
     #[serde(default)]
     pub copy_risk_high: Vec<SkillCopyRiskFinding>,
+    /// Skill 名称 / 简介 / 详细介绍 / 场景标签里的站外导流与联系方式命中；
+    /// 预演警告并写进 `--json` 报告，非空时 `--execute` 在打开浏览器之前硬拒。
+    #[serde(default)]
+    pub diversion_hits: Vec<SkillDiversionFinding>,
     pub notice: String,
 }
 
@@ -361,6 +368,7 @@ struct PreparedSkill {
     form: SkillForm,
     warnings: Vec<String>,
     copy_risk_high: Vec<SkillCopyRiskFinding>,
+    diversion_hits: Vec<SkillDiversionFinding>,
     sha256: String,
 }
 
@@ -575,6 +583,46 @@ fn skill_copy_risk_refusal(findings: &[SkillCopyRiskFinding]) -> Option<String> 
     ))
 }
 
+/// 重扫真正要提交的文字：Skill 名称 / 简介 / 详细介绍 / 场景标签，与长文共用
+/// `src/diversion.rs` 的导流词表与裸域名检测，origin 分别为 `name` / `intro` /
+/// `details` / `tags`。
+fn scan_skill_diversion(
+    name: &str,
+    intro: &str,
+    details: &str,
+    tags: &[String],
+) -> Vec<SkillDiversionFinding> {
+    let mut findings = Vec::new();
+    if !name.trim().is_empty() {
+        crate::diversion::scan_field(&mut findings, name, "name");
+    }
+    if !intro.trim().is_empty() {
+        crate::diversion::scan_field(&mut findings, intro, "intro");
+    }
+    if !details.trim().is_empty() {
+        crate::diversion::scan_field(&mut findings, details, "details");
+    }
+    for tag in tags {
+        crate::diversion::scan_field(&mut findings, tag, "tags");
+    }
+    findings
+}
+
+const SKILL_DIVERSION_SUBJECT: &str = "Skill 名称/简介/介绍";
+const SKILL_DIVERSION_FIX: &str = "请改 --name / --intro / --details 删除外链 / 裸域名 / 联系方式后重试，或人工确认后在创作中心内提交";
+
+fn skill_diversion_warning(findings: &[SkillDiversionFinding]) -> String {
+    crate::diversion::warning(
+        SKILL_DIVERSION_SUBJECT,
+        findings,
+        "请改 --name / --intro / --details 后重试",
+    )
+}
+
+fn skill_diversion_refusal(findings: &[SkillDiversionFinding]) -> Option<String> {
+    crate::diversion::refusal(SKILL_DIVERSION_SUBJECT, findings, SKILL_DIVERSION_FIX)
+}
+
 fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
     let source = &opts.source;
     let meta = std::fs::metadata(source)
@@ -592,6 +640,10 @@ fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
     if !copy_risk_high.is_empty() {
         warnings.push(skill_copy_risk_warning(&copy_risk_high));
     }
+    let diversion_hits = scan_skill_diversion(&form.name, &form.intro, &form.details, &form.tags);
+    if !diversion_hits.is_empty() {
+        warnings.push(skill_diversion_warning(&diversion_hits));
+    }
     let sha256 = format!("{:x}", Sha256::digest(&bundle.zip_bytes));
     Ok(PreparedSkill {
         source: source.clone(),
@@ -599,6 +651,7 @@ fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {
         form,
         warnings,
         copy_risk_high,
+        diversion_hits,
         sha256,
     })
 }
@@ -1039,6 +1092,7 @@ fn report_from(prepared: &PreparedSkill, mode: &'static str) -> SkillUploadRepor
         outcome: None,
         warnings: prepared.warnings.clone(),
         copy_risk_high: prepared.copy_risk_high.clone(),
+        diversion_hits: prepared.diversion_hits.clone(),
         notice: NOTICE.to_owned(),
     }
 }
@@ -1115,9 +1169,12 @@ pub fn run_xhs_skill_upload(
     if !opts.execute {
         return Ok(report);
     }
-    // 广告法高危词：预演已把它写进 warnings，执行前在这里硬拒——早于打开浏览器，
-    // 独立命令只有这一条入口。
+    // 广告法高危词与站外导流：预演已把它们写进 warnings，执行前在这里硬拒——
+    // 早于打开浏览器，独立命令只有这一条入口；与长文同序（文案高危词 → 导流）。
     if let Some(reason) = skill_copy_risk_refusal(&prepared.copy_risk_high) {
+        return Err(SkillUploadError::Preflight(reason));
+    }
+    if let Some(reason) = skill_diversion_refusal(&prepared.diversion_hits) {
         return Err(SkillUploadError::Preflight(reason));
     }
     if !opts.quiet {
@@ -2549,6 +2606,95 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("拒绝 --execute"), "{text}");
         assert!(text.contains("第一@intro"), "{text}");
+    }
+
+    #[test]
+    fn diversion_scan_covers_name_intro_details_and_tags_deduped() {
+        let tags = vec!["效率工具".to_owned()];
+        let findings = scan_skill_diversion(
+            "加微信助手",
+            "私聊我，看 github.com，私聊我",
+            "VX: demo，扫码领取",
+            &tags,
+        );
+        assert_eq!(
+            findings,
+            vec![
+                SkillDiversionFinding {
+                    word: "加微信".to_owned(),
+                    origin: "name".to_owned(),
+                },
+                SkillDiversionFinding {
+                    word: "私聊".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+                SkillDiversionFinding {
+                    word: "站外域名（github.com）".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+                SkillDiversionFinding {
+                    word: "扫码".to_owned(),
+                    origin: "details".to_owned(),
+                },
+                SkillDiversionFinding {
+                    word: "vx".to_owned(),
+                    origin: "details".to_owned(),
+                },
+            ],
+            "四字段各扫、同字段重词去重"
+        );
+        let clean = scan_skill_diversion("效率工具", "整理笔记", "步骤清晰", &tags);
+        assert!(clean.is_empty());
+    }
+
+    #[test]
+    fn dry_run_warns_on_diversion_and_execute_refuses_before_browser() {
+        let (_temp, dir) = sample_skill_dir("demo-skill");
+        let mut opts = base_options(&dir);
+        opts.intro = Some("想拿模板请私聊，或访问 github.com/demo".to_owned());
+        let report = run_xhs_skill_upload(&opts).expect("预演不因站外导流拒");
+        assert_eq!(
+            report.diversion_hits,
+            vec![
+                SkillDiversionFinding {
+                    word: "私聊".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+                SkillDiversionFinding {
+                    word: "站外域名（github.com）".to_owned(),
+                    origin: "intro".to_owned(),
+                },
+            ]
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.contains("站外导流")),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["diversion_hits"][0]["word"], "私聊");
+        assert_eq!(json["diversion_hits"][0]["origin"], "intro");
+        assert!(report_text(&report).contains("站外导流"));
+
+        opts.execute = true;
+        let err = run_xhs_skill_upload(&opts).unwrap_err();
+        assert!(matches!(err, SkillUploadError::Preflight(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(text.contains("拒绝 --execute"), "{text}");
+        assert!(text.contains("站外导流"), "{text}");
+        assert!(text.contains("私聊@intro"), "{text}");
+    }
+
+    #[test]
+    fn copy_risk_refusal_takes_precedence_over_diversion_refusal() {
+        let (_temp, dir) = sample_skill_dir("demo-skill");
+        let mut opts = base_options(&dir);
+        opts.intro = Some("全网第一的教程，私聊我".to_owned());
+        opts.execute = true;
+        let err = run_xhs_skill_upload(&opts).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("广告法高危词"), "{text}");
+        assert!(!text.contains("站外导流"), "{text}");
     }
 
     #[test]

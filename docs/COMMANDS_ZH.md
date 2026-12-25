@@ -342,8 +342,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   检查 skill 包内是否有 `.template` 这类不支持的扩展名。名称 / 简介 / 详细介绍会按
   `copy_risk` 重扫广告法高危词：预演打印警告并在 `--json` 输出 `copy_risk_high[]`，
   `--execute` 遇到 `high-risk` 命中在打开浏览器之前以本地构建失败（`build_failed`，
-  step `xhs-skill-upload`）拒绝，`notice` 级只警告。`--json` 返回
-  `xhs-skill-upload/v1` 报告。不接统一发布台账：它上传的是 skill 包，不是文章。
+  step `xhs-skill-upload`）拒绝，`notice` 级只警告。名称 / 简介 / 详细介绍 / 场景标签
+  还会按与 `xhs-longform` 共用的导流词表（含裸域名）重扫站外导流与联系方式：
+  预演打印警告并在 `--json` 输出 `diversion_hits[]`，`--execute` 在文案高危词闸之后、
+  打开浏览器之前硬拒。`--json` 返回 `xhs-skill-upload/v1` 报告。不接统一发布台账：
+  它上传的是 skill 包，不是文章。
 
 - `xhs-longform` 默认预演（不打开浏览器、不联网）：读取文章、去 frontmatter、
   清洗 Markdown（`:::intro` / `:::callout` / `:::pull-quote` 转成 `>` 引用，

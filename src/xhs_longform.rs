@@ -132,12 +132,8 @@ pub struct XhsLongformCopyRiskFinding {
     pub origin: String,
 }
 
-/// 站外导流 / 联系方式命中，同 `word@origin` 只记一次；预演警告，`--execute` 硬拒。
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct XhsLongformDiversionFinding {
-    pub word: String,
-    pub origin: String,
-}
+/// 站外导流 / 联系方式命中，与 RedSkill 上传共用 `src/diversion.rs` 的词表与口径。
+pub type XhsLongformDiversionFinding = crate::diversion::DiversionFinding;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct XhsLongformReport {
@@ -530,50 +526,6 @@ fn longform_copy_risk_refusal(findings: &[XhsLongformCopyRiskFinding]) -> Option
     ))
 }
 
-/// 长文的站外导流与联系方式红线词。长文是整篇文章，不能直接套 `xhs_package::FORBIDDEN`
-/// （它还含地域隐私词与「公众号」这类主题词），这里只收在任何语境下都属导流或
-/// 联系方式的词，再加共享的裸域名检测（`crate::bare_domains`）。
-const LONGFORM_DIVERSION_TERMS: &[&str] = &[
-    "扫码",
-    "加我",
-    "加微信",
-    "微信号",
-    "私聊",
-    "私信",
-    "二维码",
-    "vx",
-    "http://",
-    "https://",
-    "www.",
-    "电话",
-    "手机号",
-    "+86",
-];
-
-fn push_longform_diversion_finding(
-    findings: &mut Vec<XhsLongformDiversionFinding>,
-    word: String,
-    origin: String,
-) {
-    let finding = XhsLongformDiversionFinding { word, origin };
-    if !findings.contains(&finding) {
-        findings.push(finding);
-    }
-}
-
-/// 扫一个字段：导流词大小写不敏感 + 裸域名（`github.com` 也算，与 `xhs-package` 同尺）。
-fn scan_field_diversion(findings: &mut Vec<XhsLongformDiversionFinding>, text: &str, origin: &str) {
-    let lower = text.to_lowercase();
-    for term in LONGFORM_DIVERSION_TERMS {
-        if lower.contains(&term.to_lowercase()) {
-            push_longform_diversion_finding(findings, (*term).to_owned(), origin.to_owned());
-        }
-    }
-    for hit in crate::bare_domains::bare_domain_hits(text) {
-        push_longform_diversion_finding(findings, hit, origin.to_owned());
-    }
-}
-
 /// 重扫真正要发出去的文字（与 `copy_risk` 同一组字段：标题 / 非空描述 / 每个话题 /
 /// 清洗后的正文），origin 分别为 `title` / `desc` / `tags` / `body`。
 fn scan_longform_diversion(
@@ -583,53 +535,26 @@ fn scan_longform_diversion(
     cleaned: &str,
 ) -> Vec<XhsLongformDiversionFinding> {
     let mut findings = Vec::new();
-    scan_field_diversion(&mut findings, title, "title");
+    crate::diversion::scan_field(&mut findings, title, "title");
     if !desc.is_empty() {
-        scan_field_diversion(&mut findings, desc, "desc");
+        crate::diversion::scan_field(&mut findings, desc, "desc");
     }
     for tag in tags {
-        scan_field_diversion(&mut findings, tag, "tags");
+        crate::diversion::scan_field(&mut findings, tag, "tags");
     }
-    scan_field_diversion(&mut findings, cleaned, "body");
+    crate::diversion::scan_field(&mut findings, cleaned, "body");
     findings
 }
 
-/// 最多列 5 条 `word@origin`，超出只报总数。
-fn list_longform_diversion_findings(findings: &[XhsLongformDiversionFinding]) -> String {
-    const MAX_LISTED: usize = 5;
-    let listed: Vec<String> = findings
-        .iter()
-        .take(MAX_LISTED)
-        .map(|f| format!("{}@{}", f.word, f.origin))
-        .collect();
-    if findings.len() > MAX_LISTED {
-        format!("{} 等 {} 处", listed.join("、"), findings.len())
-    } else {
-        listed.join("、")
-    }
-}
+const LONGFORM_DIVERSION_FIX: &str =
+    "请删除外链/裸域名/联系方式后改标题 / 描述 / 话题 / 正文重试，或人工确认后在小红书 App 内发布";
 
-/// 预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。
 fn longform_diversion_warning(findings: &[XhsLongformDiversionFinding]) -> String {
-    format!(
-        "文章命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
-         `--execute` 会拒绝，请删除或改用平台内表达后重试",
-        findings.len(),
-        list_longform_diversion_findings(findings)
-    )
+    crate::diversion::warning("文章", findings, "请删除或改用平台内表达后重试")
 }
 
-/// `--execute` 前的站外导流硬拒理由；干净返回 `None`。在过台账与碰浏览器之前判。
 fn longform_diversion_refusal(findings: &[XhsLongformDiversionFinding]) -> Option<String> {
-    if findings.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "文章命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
-         拒绝 --execute；请删除外链/裸域名/联系方式后改标题 / 描述 / 话题 / 正文重试，或人工确认后在小红书 App 内发布",
-        findings.len(),
-        list_longform_diversion_findings(findings)
-    ))
+    crate::diversion::refusal("文章", findings, LONGFORM_DIVERSION_FIX)
 }
 
 /// 声明 AI 生成内容时的预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。

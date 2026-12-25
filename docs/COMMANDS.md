@@ -424,7 +424,11 @@ Behavior notes:
   advertising-law wording (same engine as `preflight`): the dry run prints a
   warning and fills `copy_risk_high[]` in `--json`, while `--execute` refuses
   with a local build failure (`build_failed`, step `xhs-skill-upload`) before
-  opening the browser; notice-level hits only warn. `--json` returns the
+  opening the browser; notice-level hits only warn. Skill name, intro, details
+  and tags are also rescanned for off-platform diversion and contact details
+  (same shared scanner as `xhs-longform`, including bare domains): the dry run
+  warns and fills `diversion_hits[]` in `--json`, while `--execute` refuses
+  before opening the browser after the copy-risk check. `--json` returns the
   `xhs-skill-upload/v1` report. No unified
   publish ledger: this uploads a skill bundle, not an article.
 
