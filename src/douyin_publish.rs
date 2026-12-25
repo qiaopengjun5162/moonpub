@@ -154,6 +154,9 @@ pub struct DouyinPlan {
     pub videos: Vec<PathBuf>,
     /// 默认建议「仅自己可见」——由人决定要不要改，程序不擅自设公开。
     pub visibility_suggestion: &'static str,
+    /// 合规包是否标记了 AI 生成内容（`checks.json.ai_declaration_required`）。
+    /// 为真时 `--execute` 在开浏览器之前硬拒（见 `execute_ai_declaration_gate`）。
+    pub ai_declaration_required: bool,
     /// 打包记录与发布前重扫（标题 / `caption.txt`）合并后的 `high-risk` 命中；
     /// 非空时 `--execute` 在开浏览器之前硬拒（见 `execute_copy_risk_gate`）。
     pub copy_risk_high: Vec<DouyinCopyRiskFinding>,
@@ -304,6 +307,27 @@ fn list_copy_risk_findings(findings: &[DouyinCopyRiskFinding]) -> String {
         .join("、")
 }
 
+/// 合规包标记 AI 生成内容时的预演警告；未标记返回 `None`（不制造噪音）。
+/// 打包端写 `checks.json.ai_declaration_required`，发布侧 `--execute` 凭它硬拒。
+pub fn ai_declaration_warning(required: bool) -> Option<String> {
+    required.then(|| {
+        "合规包标记了 AI 生成内容（ai_declaration_required=true）：`--execute` 会拒绝；\
+         请人工在抖音创作者中心发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 硬闸：AI 声明排在广告法高危词之前，在开浏览器之前拒。
+fn execute_ai_declaration_gate(plan: &DouyinPlan) -> Result<(), String> {
+    if !plan.ai_declaration_required {
+        return Ok(());
+    }
+    Err("合规包标记了 AI 生成内容（ai_declaration_required=true）：`douyin-publish --execute` \
+         在开浏览器之前拒，本工具不替 AI 生成内容自动填表发布；\
+         请人工在抖音创作者中心发布并勾选平台 AI 声明，或确认素材并非 AI 生成后重新打包（不要带 --ai）"
+        .to_owned())
+}
+
 /// `--execute` 硬闸：有 `high-risk` 命中就在开浏览器之前拒（`notice` 级只警告）。
 fn execute_copy_risk_gate(plan: &DouyinPlan) -> Result<(), String> {
     if plan.copy_risk_high.is_empty() {
@@ -373,6 +397,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_owned);
+    let ai_declaration_required = checks["ai_declaration_required"].as_bool().unwrap_or(false);
     let copy_risk_high = collect_copy_risk_high(&checks, &title, &caption);
 
     let mut images = Vec::new();
@@ -409,6 +434,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         images,
         videos,
         visibility_suggestion: "self",
+        ai_declaration_required,
         copy_risk_high,
     })
 }
@@ -529,6 +555,7 @@ pub fn run_douyin_publish(
         });
     }
     if execute {
+        execute_ai_declaration_gate(&plan)?;
         execute_copy_risk_gate(&plan)?;
     }
 
@@ -2223,6 +2250,7 @@ mod tests {
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
+            ai_declaration_required: false,
             copy_risk_high: vec![],
         };
         for mode in ["preview", "filled", "published-pending-review"] {
@@ -2406,6 +2434,50 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk() {
+        let root = crate::test_helpers::temp_root("douyin-pub-ai").unwrap();
+
+        // 未标 AI 的包不制造噪音：plan=false、无警告。
+        let plain = root.join("plain");
+        write_min_package(&plain, "none", true);
+        let plan = plan_from_package(&plain).unwrap();
+        assert!(!plan.ai_declaration_required);
+        assert_eq!(ai_declaration_warning(plan.ai_declaration_required), None);
+
+        // 打包标记 AI 生成：预演照常派生计划并带 ai_declaration_required=true。
+        let pkg = root.join("ai");
+        write_min_package_with_title(&pkg, "none", true, "最佳方案");
+        fs::write(pkg.join("caption.txt"), "行业第一的推荐。\n").unwrap();
+        let mut checks: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(pkg.join("checks.json")).unwrap()).unwrap();
+        checks["ai_declaration_required"] = serde_json::json!(true);
+        fs::write(pkg.join("checks.json"), checks.to_string()).unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert!(plan.ai_declaration_required);
+        let warning = ai_declaration_warning(true).unwrap();
+        assert!(warning.contains("AI 生成"), "{warning}");
+        let preview = run_douyin_publish(&pkg, false, false, false, false).unwrap();
+        assert_eq!(preview.mode, "preview");
+        assert!(preview.plan.ai_declaration_required);
+
+        // --execute 在开浏览器之前拒，且 AI 声明拒绝排在广告法高危词之前。
+        let err = run_douyin_publish(&pkg, true, false, false, false).unwrap_err();
+        assert!(
+            err.contains("AI 生成") && err.contains("在开浏览器之前拒"),
+            "{err}"
+        );
+        assert!(!err.contains("广告法"), "AI 拒绝要优先于高危词拒绝：{err}");
+
+        // 把 AI 标记改回 false 后回到高危词拒绝，两道闸门各自生效。
+        checks["ai_declaration_required"] = serde_json::json!(false);
+        fs::write(pkg.join("checks.json"), checks.to_string()).unwrap();
+        let err = run_douyin_publish(&pkg, true, false, false, false).unwrap_err();
+        assert!(err.contains("广告法高危词"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
     // ---- 真机链路纯函数守卫 ----
 
     #[test]
@@ -2501,6 +2573,7 @@ mod tests {
             images: vec![PathBuf::from("/tmp/pkg/assets/01.jpg")],
             videos: vec![],
             visibility_suggestion: "self",
+            ai_declaration_required: false,
             copy_risk_high: vec![],
         };
         for state in ["published", "reviewing", "unverified", "missing"] {

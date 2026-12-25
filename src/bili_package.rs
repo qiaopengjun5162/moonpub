@@ -475,6 +475,9 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
 pub(crate) struct LoadedBiliPackage {
     pub(crate) text: String,
     pub(crate) images: Vec<PathBuf>,
+    /// 合规包是否标记了 AI 生成内容（`checks.json.ai_declaration_required`）。
+    /// 为真时 `--execute` 在传图之前硬拒（见 `src/app_syndicate.rs::bili_argv`）。
+    pub(crate) ai_declaration_required: bool,
     /// `checks.json.copy_risk` 记录与重扫 `text.txt` 合并后的 `high-risk` 命中；
     /// 非空时 `--execute` 在传图之前硬拒（见 `src/app_syndicate.rs::bili_argv`）。
     pub(crate) copy_risk_high: Vec<bili::CopyRiskFinding>,
@@ -690,12 +693,14 @@ pub(crate) fn load_package(package: &Path) -> Result<LoadedBiliPackage, String> 
     let package_root = fs::canonicalize(package)
         .map_err(|e| format!("读取 B 站离线包目录 {} 失败：{e}", package.display()))?;
     let text = load_package_text(package, &manifest, &package_root)?;
+    let ai_declaration_required = checks["ai_declaration_required"].as_bool().unwrap_or(false);
     let copy_risk_high = collect_copy_risk_high(&checks, &text);
     let candidates = collect_image_candidates(package, &manifest)?;
     let (images, assets_root) = resolve_contained_images(package, &package_root, candidates)?;
     Ok(LoadedBiliPackage {
         text,
         images,
+        ai_declaration_required,
         copy_risk_high,
         assets_root,
     })
@@ -1009,6 +1014,38 @@ mod tests {
             "重新打包后放行：{:?}",
             loaded.copy_risk_high
         );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn load_package_reads_ai_declaration_required_from_checks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bili-load-ai")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        write_png(&src.join("01.png"));
+        let body = root.join("body.txt");
+        fs::write(&body, "正文一段。\n")?;
+        let mut o = opts(&src, &out);
+        o.text_file = Some(body.to_string_lossy().into_owned());
+        o.ai_generated = true;
+        build_package(&o)?;
+        let checks_value: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks_value["ai_declaration_required"], true);
+        assert!(load_package(&out)?.ai_declaration_required);
+
+        // 旧包（checks.json 没有该字段）按未声明处理，不误拒。
+        let mut checks = checks_value;
+        checks
+            .as_object_mut()
+            .unwrap()
+            .remove("ai_declaration_required");
+        fs::write(out.join("checks.json"), checks.to_string())?;
+        assert!(!load_package(&out)?.ai_declaration_required);
+
         fs::remove_dir_all(root)?;
         Ok(())
     }

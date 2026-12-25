@@ -208,7 +208,9 @@ moonpub kuaishou-package <素材目录> --out <目录> [--title 标题] [--capti
                                       本地打包：manifest.json 的 publish_action 恒为 none，
                                       另出 caption.txt / checks.json / README.md 与清洗后的 assets/
                                       不登录、不上传、不发布；图片转 jpg 并剥掉 EXIF/GPS，
-                                      视频只复制并记 SHA-256、绝不转码。--ai 追加 AI 声明提醒。
+                                      视频只复制并记 SHA-256、绝不转码。--ai 写 checks.json
+                                      ai_declaration_required=true 并在 README 加 AI 声明条目；
+                                      kuaishou-publish --execute 对该包在开浏览器前硬拒（预演照常规划）。
                                       外链（含裸域名）/联系方式/坐标（含裸经纬度数值对）命中即检查不通过；
                                       日期只标注需人工核实。checks.json 另写非阻断 `copy_risk` 段
                                       （扫 caption.txt）；`kuaishou-publish --execute` 对 high-risk 命中在
@@ -232,6 +234,9 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
                                      checks.json 另写非阻断 `copy_risk` 段（扫 caption.txt）；
                                      `douyin-publish --execute` 对 high-risk 命中在开浏览器前拒绝
                                      （记录与重扫标题/caption.txt 去重合并），notice 级只警告。
+                                     --ai（或 --article frontmatter ai_generated: true）写 checks.json
+                                     ai_declaration_required=true，douyin-publish --execute 在开浏览器前硬拒
+                                                                          （AI 拒绝优先于文案高危词拒绝；预演与 --probe 仍可跑并多打印一行警告）。
 ```
 
 ### 抖音浏览器填表（停在发布前）
@@ -241,7 +246,10 @@ moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publis
                                      只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
                                      --execute 遇到 `checks.json.copy_risk` 记录或重扫标题/caption.txt 发现的
                                      high-risk 广告法命中，在开浏览器之前直接拒绝（记录与重扫去重合并）；
-                                     notice 级只警告。
+                                     notice 级只警告。checks.json.ai_declaration_required=true（AI 声明包）同样在
+                                     开浏览器之前直接拒绝（AI 拒绝优先于文案高危词拒绝）；预演与 --probe 仍可跑，
+                                     文本多打印一行「警告：…」；请人工在抖音创作者中心发布并勾选平台 AI 声明，
+                                     或确认素材并非 AI 生成后重新打包（不要带 --ai）。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile 打开
                                      creator.douyin.com，切图文 tab、上传图片（页面内失败重试）、
@@ -268,6 +276,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
                                      --execute 遇到 `checks.json.copy_risk` 记录或重扫即将填入的
                                      description 发现的 high-risk 广告法命中，在开浏览器之前直接拒绝
                                      （记录与重扫去重合并）；notice 级只警告。
+                                     checks.json.ai_declaration_required=true（AI 声明包）同样在开浏览器之前直接拒绝
+                                     （AI 拒绝优先于文案高危词拒绝；--declare 内容为AI生成 不豁免这道闸）；
+                                     预演与 --probe 仍可跑并多打印一行「警告：…」；请人工在快手创作者中心发布并勾选
+                                     平台 AI 声明，或确认素材并非 AI 生成后重新打包（不要带 --ai）。
                                      默认只规划、不开浏览器；--probe 只读诊断登录态/版式，不填不点，
                                      截图落 <包>/publish-log/；--execute 用独立 Chrome profile
                                      （kuaishou-chrome-profile）打开 cp.kuaishou.com，切图文 tab
@@ -411,6 +423,12 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `--article` 文件的 frontmatter 同样会被读取：`ai_generated: true`（AI 写作命令自动写入）
   不传 `--ai` 也写同一份声明，图文 / 卡片 / 视频包都读；`package-all` 会把它带给全部平台的包
   并记进 `manifest.json` 的 `inputs.ai_generated`。
+  抖音 / 快手 / B 站包同样写 `checks.json.ai_declaration_required`（`--ai` 或 frontmatter
+  `ai_generated: true`）；`douyin-publish --execute`、`kuaishou-publish --execute` 与
+  `publish-all --bili-package --execute`（`bili images --execute`）在该标记为真时于开浏览器 /
+  传图之前硬拒（预演与 `--probe` 仍可跑并多打印一行警告；AI 拒绝排在文案高危词拒绝之前；
+  快手 `--declare` 不豁免；旧包缺字段按 false），请人工发布并勾选平台 AI 声明。视频号包目前
+  仍只有清单提醒。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇
@@ -776,7 +794,10 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `--copy-file` > 正文），每个值的来源记在 `inputs.*.source`，缺失的输入不代写。
   各平台自己的门禁原样执行、不自动豁免（`--allow-terms` 只转发给小红书和视频号）；
   `--max-images`（1..=30，默认 18）按各平台上限钳制（小红书 / 快手 18、抖音 30、B 站 9）；
-  `--ai` 转发给抖音、快手与 B 站。某平台构建报错时仍写出 manifest
+  `--ai` 转发给抖音、快手与 B 站（文章 frontmatter `ai_generated: true` 同源），
+  这些包的 `checks.json.ai_declaration_required=true` 会被各自发布车道消费：`--execute`
+  在开浏览器 / 传图之前硬拒，预演照常出计划并打印警告。
+  某平台构建报错时仍写出 manifest
   再以 `BuildFailed` 退出；包已生成但 `overall_passed` 为 false 时命令成功退出，并在
   `not_passed_platforms` 列出。`next_step` 用 `--platforms` 选中所有已生成且通过的平台，
   并用 `--material <目录>` 指向本次清单（小红书 / 抖音 / 快手 / 视频号 / B 站）；
@@ -788,6 +809,8 @@ moonpub twitter-publish [<媒体>...] [--text <文本> | --text-file <文件>] [
   `copy_risk` 段（扫 `text.txt` 的广告法词，不翻 `passed`）；
   `publish-all --bili-package <目录> --execute` 合并记录与重扫 `text.txt` 的 `high-risk` 命中，
   仍有残留就在传图之前拒绝（旧包没有该段或打包后改写文案同样拦得住，`notice` 级只警告）；
+  `checks.json.ai_declaration_required=true` 的 AI 声明包同理在传图之前硬拒（AI 拒绝排在
+  文案高危词拒绝之前，预演照常出计划并打印警告，旧包无该字段按 false）；
   用 `moonpub publish-all <article.md> --platforms bili --bili-package <pkg>/bili --execute`
   发出的是 B 站图文动态，回执只到 `PackageReady`，核实后用
   `moonpub mark-published <article.md> --platform bili --url <链接>` 记台账。

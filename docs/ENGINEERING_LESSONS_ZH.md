@@ -44,6 +44,20 @@
 
 **补记二（2026-12-25 收编主线）：** 原 PR #579 为 67 文件混合大 PR，与主线多处冲突；本轮仅把尚未进主线的 YouTube 浏览器车道修复（`src/youtube/browser.rs`、`src/youtube/cli.rs`、`help.rs` 与 COMMANDS 口径）单独抽出成独立分支合入，`MOONPUB_YOUTUBE_ALLOW_PUBLIC` 沿用主线既有闸门未改语义。原补记一里的测试数/门禁条数是 12-22 当时的实测值，非本分支实测。
 
+### 2026-12-25 抖音 / 快手 / B 站包写了 `ai_declaration_required` 却没人消费：发布侧照常开浏览器填表与传图
+
+**现象：** `douyin-package --ai`、`kuaishou-package --ai` 与 `bili_package`（含 `package-all --ai` 与文章 frontmatter `ai_generated: true`）早已在 `checks.json` 写入 `ai_declaration_required=true`，但 `douyin-publish --execute`、`kuaishou-publish --execute` 与 `publish-all --bili-package --execute` 从不读这个字段：AI 生成的图文包预演没有警告，`--execute` 照常开浏览器填表 / 传图，只受文案高危词与台账闸门约束；小红书侧已有硬拒，抖音 / 快手 / B 站成了缺口。
+
+**根因：** `ai_declaration_required` 当时只在 `src/xhs.rs` 被消费；`DouyinPlan` / `KuaishouPlan` / `LoadedBiliPackage` 只从 checks 读了 `copy_risk` 与 `passed`，没有映射 AI 字段；`--execute` 闸门里也只有一个 `execute_copy_risk_gate`。
+
+**修复：** ① `src/douyin_publish.rs` 与 `src/kuaishou_publish.rs`：`DouyinPlan` / `KuaishouPlan` 新增 `ai_declaration_required: bool`，`plan_from_package` 读 `checks["ai_declaration_required"].as_bool().unwrap_or(false)`（旧包缺字段按 false），新增 `pub fn ai_declaration_warning(required) -> Option<String>` 与 `fn execute_ai_declaration_gate(plan) -> Result<(), String>`；`run_douyin_publish` / `run_kuaishou_publish` 在 `if execute` 内先调 AI 闸再调 `execute_copy_risk_gate`（AI 拒绝优先于文案高危词拒绝），预演与 `--probe` 仍照常返回计划、不翻 `passed`。② `src/bili_package.rs`：`LoadedBiliPackage` 新增 `pub(crate) ai_declaration_required: bool`，`load_package` 同源读取；`src/app_syndicate.rs::bili_argv` 在 copy_risk 闸之前加 `if args.execute && loaded.ai_declaration_required` 硬拒（在 `bili images --execute` 传图之前）。③ `run_douyin_publish_command` / `run_kuaishou_publish_command` 文本输出在该字段为真时多打印一行 `警告：…`（无警告时与原格式逐字节一致）；`--json` 输出形状不变。④ `src/help.rs` notes 与 `docs/COMMANDS*.md`、`docs/PLATFORM_RULES_ZH.md`（§2.1 / §3.4 / §3.5 / §3.6 / 变更记录）、`README*` 同步。
+
+**防复发：** ① 打包端写进 `checks.json` 的每个合规标记都必须在所有消费它的发布车道有对应读取点：`xhs` 已有先例，新增标记时逐车道登记消费方并配测试（预演警告 + `--execute` 硬拒 + 旧包缺字段按 false）；② 拒绝顺序固定为「AI 声明 → 文案高危词 → 台账 → 浏览器 / 传图」，与小红书 / 长文车道一致；③ `--declare 内容为AI生成` 这类平台表单选项不豁免硬拒（自动化不能替 AI 内容勾声明并自动发布），只能人工发布。
+
+**证据：** 新增 5 条测试：`douyin_publish::tests::ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk`、`kuaishou_publish::tests::ai_declaration_required_warns_on_preview_and_refuses_execute_before_copy_risk`、`bili_package::tests::load_package_reads_ai_declaration_required_from_checks`、`app_syndicate::tests::bili_package_refuses_ai_declaration_only_when_executing`、`app_syndicate::tests::douyin_and_kuaishou_publish_commands_warn_ai_preview_and_refuse_execute`；全量 `cargo nextest run --all-features` 计数见 `evidence.json`。
+
+**边界：** 视频号包目前仍无 `ai_declaration_required` 字段（`channels-package` / `channels-image-post` 只有清单提醒），本片不改；未做真机复测（门禁在开浏览器 / 传图之前，纯本地判定）；旧包无该字段按 false 不误拒；`--declare 内容为AI生成` 不豁免；`src/copy_risk.rs` 未改。
+
 ### 2026-12-25 小红书写长文没有站外导流守卫：正文里的裸域名与联系方式能直接进 `--execute`
 
 **现象：** `xhs-longform`（以及 `publish-all --xhs-longform`）此前只有 AI 声明与 `copy_risk` 两道硬拒，不检查站外导流 / 联系方式：标题、描述、话题或清洗后的正文里写 `github.com/...`、`https://...`、`加微信`、`扫码`、`电话`、`+86` 等，预演照常 `passed=true`、`--execute` 照常过台账并打开浏览器往小红书「写长文」里导入——而 2026-12-22 的发布事故已经证明小红书会把裸域名按站外导流判违规，图文包车道（`xhs_package::forbidden_hits` + `bare_domains`）拦得住的东西在长文车道直接穿过。
