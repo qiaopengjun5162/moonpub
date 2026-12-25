@@ -186,6 +186,11 @@ pub struct DouyinArticleReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<DouyinArticleReceipt>,
     pub warnings: Vec<String>,
+    /// 文章是否声明含 AI 生成内容（frontmatter `ai_generated: true`，AI 写作命令会自 动写入）。
+    /// 为真时预演照常返回并警告；`--execute` 在打开浏览器之前硬拒：
+    /// 抖音平台规则与治理公告不鼓励自动化替代人工发布 AI 生成内容。
+    #[serde(default)]
+    pub ai_generated: bool,
     pub risk_notice: String,
     pub passed: bool,
 }
@@ -1110,6 +1115,7 @@ struct PreparedPlan {
     music_queries: Vec<String>,
     music_bonus_terms: Vec<String>,
     warnings: Vec<String>,
+    ai_generated: bool,
 }
 
 /// 重扫真正要填的标题、摘要、正文（Markdown）与话题，按 `word@origin` 去重合并。
@@ -1171,6 +1177,29 @@ fn execute_copy_risk_gate(plan: &DouyinArticlePlan) -> Result<(), String> {
     ))
 }
 
+/// 文章声明 AI 生成内容（frontmatter `ai_generated: true`）时的预演警告：
+/// 不翻 `passed`，`--execute` 会凭它硬拒。
+fn article_ai_generated_warning(ai_generated: bool) -> Option<String> {
+    ai_generated.then(|| {
+        "文章标记了 AI 生成内容（frontmatter ai_generated: true）：`--execute` 会拒绝；\
+         请人工在抖音创作中心发布并勾选平台 AI 声明"
+            .to_owned()
+    })
+}
+
+/// `--execute` 前的 AI 声明硬拒理由；未声明返回 `None`。在打开浏览器之前判。
+fn execute_ai_declaration_gate(ai_generated: bool) -> Result<(), String> {
+    if !ai_generated {
+        return Ok(());
+    }
+    Err(
+        "文章标记了 AI 生成内容（frontmatter ai_generated: true）：`douyin-article --execute` \
+         在打开浏览器之前拒；请人工在抖音创作中心发布并勾选平台 AI 声明（若非 AI 生成，\
+         请删掉 frontmatter 的 ai_generated: true 后重试）"
+            .to_owned(),
+    )
+}
+
 fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticleError> {
     if opts.confirm_publish && !opts.execute {
         return Err(DouyinArticleError::Preflight(
@@ -1181,6 +1210,7 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
         DouyinArticleError::Preflight(format!("读取文章失败（{}）：{e}", opts.article.display()))
     })?;
     let front = crate::article::parse_frontmatter(&raw);
+    let ai_generated = front.ai_generated;
     let slug = crate::article::article_slug(&opts.article)
         .map_err(|e| DouyinArticleError::Preflight(format!("解析文章 slug 失败：{e}")))?;
     let title = resolve_title(opts, &front, &slug)?;
@@ -1233,6 +1263,9 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
             list_copy_risk_findings(&copy_risk_high)
         ));
     }
+    if let Some(warning) = article_ai_generated_warning(ai_generated) {
+        warnings.push(warning);
+    }
     let plan = DouyinArticlePlan {
         article: opts.article.display().to_string(),
         slug,
@@ -1258,6 +1291,7 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
         music_queries: music.queries,
         music_bonus_terms: music.bonus_terms,
         warnings,
+        ai_generated,
     })
 }
 
@@ -1265,7 +1299,7 @@ fn build_plan(opts: &DouyinArticleOptions) -> Result<PreparedPlan, DouyinArticle
 
 fn report_from(
     opts: &DouyinArticleOptions,
-    plan: &DouyinArticlePlan,
+    prepared: &PreparedPlan,
     receipt: Option<DouyinArticleReceipt>,
     warnings: Vec<String>,
     passed: bool,
@@ -1273,9 +1307,10 @@ fn report_from(
     DouyinArticleReport {
         schema_version: SCHEMA_VERSION,
         mode: if opts.execute { "execute" } else { "plan" },
-        plan: plan.clone(),
+        plan: prepared.plan.clone(),
         receipt,
         warnings,
+        ai_generated: prepared.ai_generated,
         risk_notice: RISK_NOTICE.to_owned(),
         passed,
     }
@@ -1405,12 +1440,13 @@ pub fn run_douyin_article(
     if !opts.execute {
         return Ok(report_from(
             opts,
-            &prepared.plan,
+            &prepared,
             None,
             prepared.warnings.clone(),
             true,
         ));
     }
+    execute_ai_declaration_gate(prepared.ai_generated).map_err(DouyinArticleError::Preflight)?;
     execute_copy_risk_gate(&prepared.plan).map_err(DouyinArticleError::Preflight)?;
     if opts.confirm_publish {
         eprintln!(
@@ -1442,7 +1478,7 @@ pub fn run_douyin_article(
     }
     Ok(report_from(
         opts,
-        &prepared.plan,
+        &prepared,
         Some(receipt),
         warnings,
         passed,
@@ -2989,6 +3025,63 @@ mod tests {
     }
 
     #[test]
+    fn frontmatter_ai_declaration_warns_on_preview_and_refuses_execute_before_browser() {
+        let (dir, article) = temp_article(
+            "ai",
+            "demo.md",
+            "---\ntitle: \"短标题\"\ndigest: \"二十字以内摘要\"\nai_generated: true\n---\n正文一段。\n",
+        );
+        let prepared = build_plan(&opts(article.clone())).expect("plan");
+        assert!(prepared.ai_generated, "frontmatter 声明应进入门禁");
+        assert!(
+            prepared
+                .warnings
+                .iter()
+                .any(|w| w.contains("AI 生成内容") && w.contains("--execute")),
+            "预演要提示 AI 声明：{:?}",
+            prepared.warnings
+        );
+        let report =
+            run_douyin_article(&opts(article.clone())).expect("preview must still succeed");
+        assert!(report.passed);
+        assert!(report.ai_generated);
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["ai_generated"], true);
+
+        let mut run = opts(article);
+        run.execute = true;
+        std::fs::write(dir.join("demo.cover.png"), b"png").unwrap();
+        let err = run_douyin_article(&run).expect_err("declared AI content must refuse --execute");
+        assert!(
+            matches!(&err, DouyinArticleError::Preflight(message)
+                if message.contains("AI 生成内容") && message.contains("--execute")),
+            "{err:?}"
+        );
+        assert!(execute_ai_declaration_gate(false).is_ok());
+        assert!(article_ai_generated_warning(false).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ai_refusal_takes_precedence_over_copy_risk_refusal() {
+        let (dir, article) = temp_article(
+            "ai-risky",
+            "demo.md",
+            "---\ntitle: \"最佳方案\"\nai_generated: true\n---\n正文一段。\n",
+        );
+        let mut run = opts(article);
+        run.execute = true;
+        std::fs::write(dir.join("demo.cover.png"), b"png").unwrap();
+        let err = run_douyin_article(&run).expect_err("both gates hit");
+        assert!(
+            matches!(&err, DouyinArticleError::Preflight(message)
+                if message.contains("AI 生成内容") && !message.contains("广告法")),
+            "{err:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn build_plan_enforces_platform_limits() {
         let (_dir, article) =
             temp_article("limits", "demo.md", "---\ntitle: \"短标题\"\n---\n正文。\n");
@@ -3075,7 +3168,7 @@ mod tests {
         let prepared = build_plan(&opts(article)).expect("plan");
         let preview = report_from(
             &opts(PathBuf::from("demo.md")),
-            &prepared.plan,
+            &prepared,
             None,
             prepared.warnings.clone(),
             true,
@@ -3092,7 +3185,7 @@ mod tests {
                 execute: true,
                 ..opts(PathBuf::from("demo.md"))
             },
-            &prepared.plan,
+            &prepared,
             Some(DouyinArticleReceipt {
                 title: "短标题".to_owned(),
                 url_before: String::new(),
