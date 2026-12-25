@@ -357,6 +357,12 @@
   - 已保存到: `docs/TWITTER-CONTENT-SYSTEM.md`
 - Smartpigai 工具推荐: <https://x.com/Smartpigai/status/2063095358075597009>
   - 内容: 高效获取热点的 13 个工具推荐（NewsNow、今日热榜等）
+- Stanley 10 个自媒体与内容爆款法则: <https://x.com/Stanleysobest/status/2135727372863508648>
+  - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（选题与标题、一鱼多吃）
+- 小墨同学转 Cuvii 中文交互式排版笔记: <https://x.com/xiaomovps/status/2136442527364665383> · <https://cuvii.dev/notes/zh/typography/>
+  - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（排版数值清单）
+- Serena 木瓜转 Yooee 小红书起号完全指南: <https://x.com/369Serena/status/2136285455784227300>
+  - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（7 层钩子漏斗、爆款钩子生成器提示词）
 
 ### 用户实际文章
 
@@ -371,4 +377,4 @@
 
 ---
 
-> 最后更新: 2026-12-22
+> 最后更新: 2026-12-25
