@@ -558,6 +558,8 @@ pub enum Command {
         text: String,
         to: Option<String>,
         publish: bool,
+        /// 声明贴图内容含 AI 生成成分（`--ai`）：`--publish` 在换 token 前硬拒。
+        ai_generated: bool,
     },
     UpdateDraft {
         article: PathBuf,
@@ -1063,22 +1065,36 @@ pub(crate) struct WechatImageArgs {
     pub(crate) text: String,
     pub(crate) to: Option<String>,
     pub(crate) publish: bool,
+    pub(crate) ai_generated: bool,
 }
 
-/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish]`.
+/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish] [--ai]`.
 ///
 /// Images are all positionals before the first flag; a value flag without a
 /// value is rejected instead of swallowing the next image. Flags may not be
 /// repeated — a second --title is almost always a typo, and silently taking
 /// the last one would post the wrong caption.
+fn parse_wechat_image(rest: &[String]) -> Result<Command, AppError> {
+    let args = parse_wechat_image_args(rest)?;
+    Ok(Command::WechatImage {
+        images: args.images,
+        title: args.title,
+        text: args.text,
+        to: args.to,
+        publish: args.publish,
+        ai_generated: args.ai_generated,
+    })
+}
+
 fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError> {
     const USAGE: &str =
-        "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]";
+        "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]";
     let mut images = Vec::new();
     let mut title: Option<String> = None;
     let mut text = String::new();
     let mut to: Option<String> = None;
     let mut publish = false;
+    let mut ai_generated = false;
     let mut index = 1;
     while index < rest.len() {
         let arg = &rest[index];
@@ -1116,6 +1132,10 @@ fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError>
                 publish = true;
                 index += 1;
             }
+            "--ai" => {
+                ai_generated = true;
+                index += 1;
+            }
             v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
             v => {
                 images.push(PathBuf::from(v));
@@ -1133,6 +1153,7 @@ fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError>
         text,
         to,
         publish,
+        ai_generated,
     })
 }
 
@@ -1568,16 +1589,7 @@ fn parse_command(
             }
         }
         "publish" => parse_publish(rest)?,
-        "wechat-image" => {
-            let args = parse_wechat_image_args(rest)?;
-            Command::WechatImage {
-                images: args.images,
-                title: args.title,
-                text: args.text,
-                to: args.to,
-                publish: args.publish,
-            }
-        }
+        "wechat-image" => parse_wechat_image(rest)?,
         "update-draft" => parse_update_draft(rest)?,
         "ship" => {
             let (article, tokens) =
@@ -6996,6 +7008,7 @@ mod tests {
                 "--to",
                 "wxid_1",
                 "--publish",
+                "--ai",
             ],
         ))
         .unwrap();
@@ -7005,6 +7018,7 @@ mod tests {
             text,
             to,
             publish,
+            ai_generated,
         } = options.command
         else {
             panic!("expected WechatImage");
@@ -7014,13 +7028,18 @@ mod tests {
         assert_eq!(text, "正文");
         assert_eq!(to.as_deref(), Some("wxid_1"));
         assert!(publish);
+        assert!(ai_generated);
     }
 
     #[test]
     fn wechat_image_defaults_to_draft_and_preview_only() {
         let options = Options::parse(argv("wechat-image", &["a.jpg", "--title", "T"])).unwrap();
         let Command::WechatImage {
-            text, to, publish, ..
+            text,
+            to,
+            publish,
+            ai_generated,
+            ..
         } = options.command
         else {
             panic!("expected WechatImage");
@@ -7028,6 +7047,7 @@ mod tests {
         assert_eq!(text, "");
         assert_eq!(to, None);
         assert!(!publish);
+        assert!(!ai_generated);
     }
 
     #[test]

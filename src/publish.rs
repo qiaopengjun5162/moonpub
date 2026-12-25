@@ -1844,9 +1844,31 @@ pub(crate) fn publish_tupian_copy_risk_gate_in(dir: &Path, title: &str) -> Resul
     ))
 }
 
+/// `publish-tupian` 的 AI 声明硬闸：本地 `.moonpub/wechat-image/` 留档里同标题的
+/// `*.draft.meta.json` 声明 `ai_declaration_required: true`（`wechat-image --ai`
+/// 写入）时，在开浏览器之前拒。自动点后台「发表」不会替用户勾选平台「AI 生成」
+/// 内容声明，`--force` 也不豁免。`dir` 参数只给单测隔离用，线上固定用 `DRAFT_DIR`。
+pub(crate) fn publish_tupian_ai_declaration_gate_in(dir: &Path, title: &str) -> Result<(), String> {
+    if !crate::wechat_image::local_draft_ai_declaration(dir, title) {
+        return Ok(());
+    }
+    Err("贴图本地留档声明含 AI 生成成分（`wechat-image --ai`）：`publish-tupian` 自动点「发表」\
+         不会勾选平台「AI 生成」内容声明，在打开浏览器之前拒（--force 不豁免）；\
+         请人工在公众号后台发表并勾选平台「AI 生成」内容声明，\
+         或确认内容并非 AI 生成后删除 `.moonpub/wechat-image/` 下同标题的 `.draft.meta.json` 留档再重试"
+        .to_owned())
+}
+
+/// `publish-tupian` 发表前的合成硬闸：AI 声明 → 广告法高危词（两条都命中时先报
+/// AI 声明），都在开浏览器之前拒；`--force` 不豁免。
+pub(crate) fn publish_tupian_compliance_gate_in(dir: &Path, title: &str) -> Result<(), String> {
+    publish_tupian_ai_declaration_gate_in(dir, title)?;
+    publish_tupian_copy_risk_gate_in(dir, title)
+}
+
 /// 线上入口：重扫目录固定为 `.moonpub/wechat-image`（与 `wechat-image` 留档一致）。
-pub(crate) fn publish_tupian_copy_risk_gate(title: &str) -> Result<(), String> {
-    publish_tupian_copy_risk_gate_in(Path::new(crate::wechat_image::DRAFT_DIR), title)
+pub(crate) fn publish_tupian_compliance_gate(title: &str) -> Result<(), String> {
+    publish_tupian_compliance_gate_in(Path::new(crate::wechat_image::DRAFT_DIR), title)
 }
 
 pub fn publish_tupian(
@@ -1858,7 +1880,7 @@ pub fn publish_tupian(
     let Some(title) = draft_title.filter(|t| !t.trim().is_empty()) else {
         return Err("publish-tupian 需要 --title <贴图草稿标题>".to_owned());
     };
-    publish_tupian_copy_risk_gate(title)?;
+    publish_tupian_compliance_gate(title)?;
     let collection = resolve_newspic_collection(collection, None);
     if !force {
         let preview = read_receipt(Path::new(NEWSPIC_PREVIEW_RECEIPT));
@@ -1920,9 +1942,10 @@ mod tests {
         duplicate_publish_error, fnv1a64_hex, is_valid_configure_step, log_url_preview,
         newspic_label_target_js, newspic_option_click_js, newspic_publish_evidence,
         newspic_snapshot_hash, newspic_tab_click_js, now_unix_secs, parse_preview_qrcode_png,
-        preview_receipt_error, publish_tupian_copy_risk_gate_in, read_receipt, recorded_step,
-        resolve_newspic_collection, step_enabled, token_from_home_url, unconfirmed_next_command,
-        write_receipt, xpath_literal,
+        preview_receipt_error, publish_tupian_ai_declaration_gate_in,
+        publish_tupian_compliance_gate_in, publish_tupian_copy_risk_gate_in, read_receipt,
+        recorded_step, resolve_newspic_collection, step_enabled, token_from_home_url,
+        unconfirmed_next_command, write_receipt, xpath_literal,
     };
 
     fn steps(names: &[&str]) -> Vec<String> {
@@ -2712,6 +2735,54 @@ mod tests {
             publish_tupian_copy_risk_gate_in(&drafts, "最好的周末").is_ok(),
             "notice-level wording must not block"
         );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_tupian_ai_declaration_gate_refuses_same_title_sidecar_first()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("publish-tupian-ai-declaration")?;
+        let drafts = root.join("wechat-image");
+        create_file(
+            &drafts.join("1-weekend.draft.meta.json"),
+            r#"{"title":"周末扫街","ai_declaration_required":true}"#,
+        )?;
+        create_file(
+            &drafts.join("2-weekend.draft.json"),
+            &crate::wechat_image::build_newspic_draft_json(
+                "周末扫街",
+                "这是全网第一的路线",
+                &["IMG_1".to_owned()],
+            ),
+        )?;
+
+        let error = publish_tupian_ai_declaration_gate_in(&drafts, "周末扫街")
+            .expect_err("AI sidecar must be refused");
+        assert!(error.contains("AI 生成"), "{error}");
+        assert!(error.contains("--force"), "{error}");
+        assert!(
+            publish_tupian_ai_declaration_gate_in(&drafts, "别的标题").is_ok(),
+            "another title must not be blocked"
+        );
+        assert!(
+            publish_tupian_ai_declaration_gate_in(&root.join("missing"), "周末扫街").is_ok(),
+            "missing draft dir must pass"
+        );
+
+        // 两条都命中（AI 留档 + 广告法高危正文）时先报 AI 声明：AI 拒绝排在文案之前。
+        let combined = publish_tupian_compliance_gate_in(&drafts, "周末扫街")
+            .expect_err("AI declaration must be refused first");
+        assert!(combined.contains("AI 生成"), "{combined}");
+        assert!(!combined.contains("广告法高危词"), "{combined}");
+
+        // 没有 AI 侧车时文案硬闸照旧生效。
+        let copy_error = publish_tupian_compliance_gate_in(&root.join("missing"), "全网第一的贴图")
+            .expect_err("copy-risk gate still runs without an AI sidecar");
+        assert!(copy_error.contains("广告法高危词"), "{copy_error}");
 
         std::fs::remove_dir_all(root)?;
         Ok(())
