@@ -3,7 +3,8 @@
 //! 覆盖：未给 articles 时使用内置默认策略；articles 根目录缺 `.moonpub/policy.toml` 时回落默认；
 //! `cmd_extra_deny` 附加拒绝项阻断、`cmd_enabled = false` 显式跳过内置护栏但附加拒绝仍生效；
 //! 坏策略（负上限、未知字段）对任何子命令都 fail-closed 退出 3；`MOONPUB_ARTICLES` 回落与
-//! `--articles` 显式覆盖（优先级）；`op` 子命令按 `allowed_ops` / `amount_cap` 与私密内容外发约束判定。
+//! `--articles` 显式覆盖（优先级）；`op` 子命令按 `allowed_ops` / `amount_cap` 与私密内容外发约束判定；
+//! `policy tighten` 校验只能收紧、`policy status` 按三层门禁判定是否生效。
 //!
 //! 边界：只证明策略文件经真实 CLI 被读取并影响 `command` 判定，不证明规则覆盖率，也不构成
 //! 形式化验证；`Policy` 的库层严格解析由 `tests/fail_direction_contract.rs` 与 `src/policy.rs`
@@ -253,4 +254,143 @@ fn op_subcommand_wires_allowed_ops_amount_cap_and_private_content() {
     assert_eq!(exit_of(&bad), 3, "{}", stdout_of(&bad));
     assert!(!stdout_of(&bad).contains("ALLOW"));
     assert!(stderr_of(&bad).contains("FAIL-CLOSED"));
+}
+
+#[test]
+fn policy_subcommand_wires_tighten_and_effective_status() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_str().expect("utf8 path");
+    write_policy(
+        dir.path(),
+        "allowed_ops = [\"preview\"]\namount_cap = 2\ncmd_extra_deny = [\"production-db\"]\n",
+    );
+    let write_fixture = |name: &str, content: &str| -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).expect("write fixture");
+        path.to_str().expect("utf8 path").to_owned()
+    };
+
+    let tighter = write_fixture(
+        "tighter.toml",
+        "allowed_ops = [\"preview\"]\namount_cap = 1\ncmd_extra_deny = [\"production-db\"]\n",
+    );
+    let allow = run_guard(&["--articles", root, "policy", "tighten", &tighter], None);
+    assert_eq!(exit_of(&allow), 0, "{}", stderr_of(&allow));
+    assert!(stdout_of(&allow).contains("ALLOW"), "{}", stdout_of(&allow));
+
+    let looser = write_fixture(
+        "looser.toml",
+        "allowed_ops = [\"preview\", \"delete_draft\"]\namount_cap = 5\ncmd_enabled = false\n",
+    );
+    let block = run_guard(&["--articles", root, "policy", "tighten", &looser], None);
+    assert_eq!(exit_of(&block), 1, "{}", stderr_of(&block));
+    for needle in [
+        "BLOCK",
+        "放宽 4 项",
+        "amount_cap 由 2 升高为 5",
+        "allowed_ops 新增允许项：delete_draft",
+        "cmd_enabled 由开改为关",
+        "cmd_extra_deny 移除拒绝项：production-db",
+    ] {
+        assert!(
+            stdout_of(&block).contains(needle),
+            "缺 {needle}：{}",
+            stdout_of(&block)
+        );
+    }
+
+    let bad_proposed = write_fixture("bad.toml", "amount_cap = -1\n");
+    let bad = run_guard(
+        &["--articles", root, "policy", "tighten", &bad_proposed],
+        None,
+    );
+    assert_eq!(exit_of(&bad), 3, "{}", stdout_of(&bad));
+    assert!(!stdout_of(&bad).contains("ALLOW"));
+    assert!(stderr_of(&bad).contains("FAIL-CLOSED"));
+
+    let missing_proposed = dir.path().join("missing.toml");
+    let missing = run_guard(
+        &[
+            "--articles",
+            root,
+            "policy",
+            "tighten",
+            missing_proposed.to_str().expect("utf8 path"),
+        ],
+        None,
+    );
+    assert_eq!(exit_of(&missing), 3, "{}", stdout_of(&missing));
+    assert!(stderr_of(&missing).contains("FAIL-CLOSED"));
+
+    let effective = write_fixture(
+        "effective.json",
+        r#"{"status":"active","proof_ref":"gate:policy","receipt_bound":true}"#,
+    );
+    let ok = run_guard(&["policy", "status", &effective], None);
+    assert_eq!(exit_of(&ok), 0, "{}", stderr_of(&ok));
+    assert!(stdout_of(&ok).contains("ALLOW"), "{}", stdout_of(&ok));
+
+    let missing_proof = write_fixture(
+        "missing-proof.json",
+        r#"{"status":"active","receipt_bound":true}"#,
+    );
+    let blocked = run_guard(&["policy", "status", &missing_proof], None);
+    assert_eq!(exit_of(&blocked), 1, "{}", stdout_of(&blocked));
+    assert!(
+        stdout_of(&blocked).contains("缺少证明引用"),
+        "{}",
+        stdout_of(&blocked)
+    );
+
+    let stale = write_fixture(
+        "stale.json",
+        r#"{"status":"active","proof_ref":"gate:policy","receipt_bound":false}"#,
+    );
+    let stale_out = run_guard(&["policy", "status", &stale], None);
+    assert_eq!(exit_of(&stale_out), 1, "{}", stdout_of(&stale_out));
+    assert!(
+        stdout_of(&stale_out).contains("回执未绑定当前版本"),
+        "{}",
+        stdout_of(&stale_out)
+    );
+
+    let draft = write_fixture("draft.json", r#"{"status":"draft"}"#);
+    let draft_out = run_guard(&["policy", "status", &draft], None);
+    assert_eq!(exit_of(&draft_out), 1, "{}", stdout_of(&draft_out));
+    assert!(
+        stdout_of(&draft_out).contains("状态为 draft 而非 active"),
+        "{}",
+        stdout_of(&draft_out)
+    );
+
+    let bad_json = write_fixture("bad.json", "{not json");
+    let bad_record = run_guard(&["policy", "status", &bad_json], None);
+    assert_eq!(exit_of(&bad_record), 3, "{}", stdout_of(&bad_record));
+    assert!(stderr_of(&bad_record).contains("FAIL-CLOSED"));
+
+    let bad_dir = tempfile::tempdir().expect("tempdir");
+    write_policy(bad_dir.path(), "amount_cap = -5\n");
+    let bad_policy = run_guard(
+        &[
+            "--articles",
+            bad_dir.path().to_str().expect("utf8 path"),
+            "policy",
+            "status",
+            &effective,
+        ],
+        None,
+    );
+    assert_eq!(exit_of(&bad_policy), 3, "{}", stdout_of(&bad_policy));
+    assert!(stderr_of(&bad_policy).contains("FAIL-CLOSED"));
+
+    for args in [
+        vec!["policy"],
+        vec!["policy", "tighten"],
+        vec!["policy", "tighten", "a", "b"],
+        vec!["policy", "mystery", "a"],
+    ] {
+        let usage = run_guard(&args, None);
+        assert_eq!(exit_of(&usage), 3, "{args:?} -> {}", stdout_of(&usage));
+        assert!(stderr_of(&usage).contains("FAIL-CLOSED"));
+    }
 }
