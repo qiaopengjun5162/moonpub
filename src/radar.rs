@@ -24,6 +24,7 @@ pub(crate) use scrape::{extract_from_snapshot, extract_samples, is_good_title, u
 pub use store::{TrendSample, add_trend_sample, list_trend_samples};
 pub(crate) use store::{load_all_samples, load_all_samples_raw, trend_store_path};
 pub use suggest::suggest_titles;
+pub(crate) use transcript::{OPENING_WINDOW_SECS, opening_hooks};
 pub use velocity::velocity_report;
 
 // ── radar ─────────────────────────────────────────────────────────────────────

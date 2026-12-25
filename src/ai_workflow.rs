@@ -7,7 +7,9 @@ use crate::draft::{DraftWriteAction, write_article_file, write_or_update_article
 use crate::error::AppError;
 use crate::ship::ship_article;
 
-fn resolve_ai_config(cfg: &Config) -> Result<(crate::ai::AiProvider, String, String), AppError> {
+pub(crate) fn resolve_ai_config(
+    cfg: &Config,
+) -> Result<(crate::ai::AiProvider, String, String), AppError> {
     let provider = cfg
         .ai_provider
         .as_deref()

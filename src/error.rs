@@ -183,6 +183,13 @@ pub enum AppError {
     #[error("video source: {message}\n  {hint}")]
     VideoSource { message: String, hint: String },
 
+    /// 链接拆解（`extract`）失败：缺外部工具、元数据解析失败、没有文稿却要求 AI 分析等。
+    ///
+    /// 不并进 `PushFailed`（下一步会指向微信通道）也不并进 `InvalidArticlePath`
+    /// （拆的可以是一条链接或一段音频）。具体原因与可执行的下一步都写在 message 里。
+    #[error("extract failed: {message}\n  {hint}")]
+    ExtractFailed { message: String, hint: String },
+
     #[error("push failed: {message}{hint}", hint = ip_hint.as_ref().map(|ip| format!("\n  current IP: {ip} — add it to WeChat IP allowlist\n  if this IP keeps changing, disable rotating proxies or use a stable egress IP before allowlisting")).unwrap_or_default())]
     PushFailed {
         message: String,

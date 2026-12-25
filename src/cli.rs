@@ -4,6 +4,7 @@ use crate::bili::{BiliCommand, parse_bili_command};
 use crate::config::Config;
 use crate::draft::NewTemplate;
 use crate::error::AppError;
+use crate::extract::{ExtractCommand, parse_extract_command};
 use crate::feedback::{FeedbackCommand, parse_feedback_command};
 use crate::knowledge::{
     ArchiveCommand, LoopCommand, RetentionCommand, parse_archive_command, parse_loop_command,
@@ -939,6 +940,8 @@ pub enum Command {
         html: PathBuf,
     },
     Radar(RadarCommand),
+    /// 拆解公开链接或本地素材：元数据、文稿、媒体与可选 AI 摘要 / 钩子 / 脚本 / 翻译 / OCR。
+    Extract(ExtractCommand),
     /// 发布后反馈回收与复盘：录入各平台指标、复盘报告、发布前数据体检。
     Feedback(FeedbackCommand),
     /// B 站对接：只读能力直接跑，投稿默认预演，`--execute` 才真发。
@@ -1033,6 +1036,7 @@ impl Command {
                 | Self::PackageAll(..)
                 | Self::PhotoArticle { .. }
                 | Self::TwitterPublish { .. }
+                | Self::Extract(..)
         )
     }
 }
@@ -1697,6 +1701,7 @@ fn parse_command(
         "xhs-keywords" => parse_xhs_keywords(rest)?,
         "xhs-skill-upload" => parse_xhs_skill_upload(rest)?,
         "radar" => Command::Radar(parse_radar_command(&rest[1..])?),
+        "extract" => Command::Extract(parse_extract_command(&rest[1..])?),
         "feedback" => Command::Feedback(parse_feedback_command(&rest[1..])?),
         "archive" => Command::Archive(parse_archive_command(&rest[1..])?),
         "retention" => Command::Retention(parse_retention_command(&rest[1..])?),
@@ -3279,6 +3284,7 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "publish-status",
     "publish-all",
     "package-all",
+    "extract",
     "feedback",
     "archive",
     "retention",

@@ -894,6 +894,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "extract",
+        group: Group::Import,
+        usage: "extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--whisper-model <path>] [--whisper-bin <path>]",
+        summary: "Unpack a public link or local media into metadata, transcript, media and optional AI notes",
+        notes: &[
+            "Remote input uses a locally installed yt-dlp for public metadata, subtitles, cover, video and audio; local input accepts images, image folders, video/audio files and .srt/.vtt/.md/.txt transcripts",
+            "No watermark removal or access-control bypass is performed; only process public content or content you are authorized to use",
+            "Local ASR only runs when --whisper-model <path> (or WHISPER_MODEL) is provided and whisper-cli is installed; otherwise media without subtitles returns a warning and no transcript",
+            "AI analysis is off by default; --ai enables summary + script + 5 hooks, while --summary / --hooks <n> / --script / --translate <lang> / --ocr select individual outputs and require configured [ai] credentials",
+            "OCR supports OpenAI vision only and accepts jpg/jpeg/png/webp images (at most 5 per request, 8 MiB each, 20 MiB total)",
+            "Writes metadata.json, manifest.json (extract/v1), README.md, transcript.md when available, requested assets and AI files under --out or output/extract/<slug>/; AI copy is scanned for high-risk ad-law words as warnings only",
+            "--json prints the extract/v1 manifest to stdout; progress stays on stderr",
+        ],
+    },
+    CommandSpec {
         name: "wiki",
         group: Group::Import,
         usage: "wiki import [--from <dir>] [--out <dir>] [--dry-run]",
@@ -1531,8 +1546,9 @@ mod tests {
         // twenty-four lines past a strict 80-row terminal. This guard catches
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
+        // `extract` (2026-12-25) pushed it to 110.
         let lines = overview().lines().count();
-        assert!(lines <= 109, "overview grew to {lines} lines");
+        assert!(lines <= 110, "overview grew to {lines} lines");
     }
 
     #[test]
