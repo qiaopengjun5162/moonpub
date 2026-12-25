@@ -73,7 +73,8 @@ AI 工具无疑是一把双刃剑。它不仅能够提升效率，更重要的�
 
 ## 证据
 
-- 分支：`fix/humanize-punctuation-residue`（提交与 CI run 待 PR 后补记于 `PROGRESS.md`）
+- 实现提交：`950c616`（分支 `fix/humanize-punctuation-residue`，PR 号与 CI run 结果见合并后的 PR 记录）
+- `evidence.sh record`：3456 passed / 2 skipped，行覆盖 83.25%，源码哈希 `718ca923…`，录制于 `2026-12-25T15:16:24Z`
 - 实测命令：`gh api repos/<owner>/<repo>`（星标与 license）、`cargo run --quiet --bin moonpub -- humanize ...`（原地改写样文）
 - 参考文档：`docs/MEDIA_SKILLS_REFERENCE_ZH.md`
 - 复算命令：`cargo nextest run --all-features humanize`、`./scripts/lint-docs.sh --changed`
