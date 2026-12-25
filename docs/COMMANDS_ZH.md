@@ -413,7 +413,10 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   high-risk 命中时会在开浏览器之前硬拒，notice 级只警告。文章 frontmatter
   `ai_generated: true`（AI 写作命令自动写入）时预演照常返回，报告顶层写 `ai_generated=true`
   并多一条警告；`--execute` 在开浏览器之前硬拒（AI 拒绝优先于文案高危词拒绝），请人工在
-  抖音创作中心发布并勾选平台 AI 声明。RISK：抖音平台规则不鼓励用自动化脚本
+  抖音创作中心发布并勾选平台 AI 声明。同一组标题 / 摘要 / 正文 / 话题还会按共享
+  `src/diversion.rs` 词表（含裸域名）重扫站外导流与联系方式：预演警告并在 `--json` 写
+  `plan.diversion_hits`，`--execute` 在文案高危词闸之后、开浏览器之前硬拒（顺序：
+  AI 声明 → 文案高危词 → 站外导流）。RISK：抖音平台规则不鼓励用自动化脚本
 
 - 一篇文章到小红书有两条路：拍过的走 `photo-article` → `xhs-package`，写出来的走
   `cards --png` → `xhs-package --cards`。卡片模式有三处口径和照片模式不同，都是为了
@@ -459,6 +462,9 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `bili article` 读投稿源文件 frontmatter `ai_generated: true`（给了 `--article` 时同时读原文章）：
   预演照常出计划并打印 AI 警告，`--execute`（含 `--draft-only`）在读凭据 / 存草稿之前硬拒（AI 拒绝
   排在文案高危词拒绝之前），请人工在 B 站创作中心发布并勾选平台 AI 声明。
+  `bili article` 还会在标题与正文里按共享 `src/diversion.rs` 词表（含裸域名）重扫站外导流与
+  联系方式：预演打印导流警告，`--execute`（含 `--draft-only`）在 AI 与文案高危词拒绝之后、
+  读凭据 / 存草稿之前硬拒。
 - 广告法高危词：`checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（最佳/第一/包过/根治等）
   由 `xhs-publish` 预检收进 `copy_risk_high` 并给警告，`--execute` 在开浏览器之前拒绝
   （`Preflight`）；`notice` 级（最好/最强/最大等语境词）只警告不拒。预检还会独立重扫每篇

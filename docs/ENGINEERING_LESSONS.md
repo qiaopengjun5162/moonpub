@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 Douyin article direct lane and Bilibili long-form articles blocked ad-law wording but not diversion: `--execute` still opened the browser or saved a draft
+
+**Symptom:** After the shared diversion list was extracted, only `xhs-longform` and `xhs-skill-upload` used it. `douyin-article` (including `publish-all --douyin-article`) and `bili article --execute` (including `--draft-only`) still checked only `copy_risk` and `ai_generated`: body text containing "add WeChat", "DM me" or `github.com` produced no preview warning and proceeded to open the browser or save a draft for review.
+
+**Root cause:** Neither lane's `build_plan` / `prepare` ran a diversion scan; `DouyinArticlePlan` and `ArticleBody` lacked a `diversion_hits` field, and `src/diversion.rs` hardcoded a Xiaohongshu-specific precedent sentence in its warning/refusal text, which other platforms could not reuse verbatim.
+
+**Fix:** ① `src/diversion.rs` `warning` / `refusal` now take a `platform_reason` parameter, exporting `XHS_PLATFORM_REASON` (original wording) and `DIRECT_LANE_PLATFORM_REASON` ("站外导流与联系方式属平台违规风险", without inventing platform precedents). ② `douyin_article.rs` adds `diversion_hits`, `collect_diversion_hits` and `execute_diversion_gate`, merges copy/diversion warning collection into `scan_text_compliance` (keeping `build_plan` under the 100-line shape ratchet), and enforces "AI declaration → copy-risk → diversion → browser" in `run_douyin_article`. ③ `bili/article.rs` adds `diversion_hits` and `execute_diversion_gate` across `prepare`, `render_plan` and `run`; `bili/cli.rs::run_article` calls the same gate after copy-risk and before reading credentials. Help and command/platform docs synced.
+
+**Prevention:** ① Every direct lane reading a Markdown body and mutating platform state consumes `src/diversion.rs` in `prepare`, with execute gates ordered "AI → copy-risk → diversion → credentials/network"; ② lock precedence with a test hitting both gates and non-bypass with a separate entry-point test (`run_bili` covered in `bili/cli.rs`); ③ never invent unverified platform precedent wording — share a conservative risk rationale across non-Xiaohongshu lanes.
+
+**Evidence:** 5 new tests (2 `douyin_article`, 2 `bili::article`, 1 `bili::cli`); targeted related lanes 333 passed; full suite 3451 passed / 2 skipped (+5 over baseline 3446); `check-clean` 3783 production functions / 28 tracked debts.
+
+**Boundary:** The word list is a behavioral heuristic, not a platform adjudication rule; refusal paths were not retested on live accounts (pure local decisions before browser/credentials); no `--allow-terms` bypass; non-article lanes such as `bili submit` / `bili images` still have only `copy_risk`; `src/copy_risk.rs` untouched and mutation testing not run.
+
 ### 2026-12-25 Xiaohongshu RedSkill upload blocked ad-law wording but not off-platform diversion: name, intro and details could carry WeChat handles or bare domains
 
 **Symptom:** `xhs-longform` already rescanned title, description, tags and cleaned body for off-platform diversion and contact details (QR codes, WeChat, private-message lures, external links, bare domains, phone numbers), but the other direct Xiaohongshu lane `xhs-skill-upload` only checked `copy_risk` `high-risk`. A skill name, intro or details containing "add WeChat", "DM me" or `github.com` could still run `--execute`, open the browser and click publish — conflicting with the user's compliance-first requirement after a Xiaohongshu account violation.

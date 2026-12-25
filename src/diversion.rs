@@ -1,8 +1,9 @@
-//! 小红书直发车道的站外导流 / 联系方式共享红线。
+//! 直发车道的站外导流 / 联系方式共享红线。
 //!
 //! 背景（2026-12-25）：`xhs-longform` 先落地了导流词表 + 裸域名检测，
-//! `xhs-skill-upload` 随后也要重扫 Skill 名称 / 简介 / 详细介绍。把词表与
-//! `word@origin` 命中口径收在一处，避免两条车道各自加词、改文案时漂移。
+//! 随后 `xhs-skill-upload`、`douyin-article`、`bili article` 也要重扫真正
+//! 要发出的文字。把词表与 `word@origin` 命中口径收在一处，避免各车道各自
+//! 加词、改文案时漂移；平台理由与修改提示由调用方按场景传入。
 //! 与 `xhs_package::FORBIDDEN` 刻意不共用：包级词表还含地域隐私词与
 //! 「公众号」这类主题词，整篇文章或 Skill 介绍里容易误伤。
 
@@ -69,10 +70,21 @@ pub fn list_findings(findings: &[DiversionFinding]) -> String {
     }
 }
 
+/// 小红书的平台理由（沿用已落地的措辞）。
+pub const XHS_PLATFORM_REASON: &str = "小红书对站外导流（微信/二维码/外链/电话）有违规判定先例";
+/// 其它直发车道的保守理由：不臆造具体平台判例，只声明风控风险。
+pub const DIRECT_LANE_PLATFORM_REASON: &str =
+    "站外导流与联系方式属平台违规风险，自动发布前须人工确认";
+
 /// 预演警告：不翻 `passed`，但 `--execute` 会凭它硬拒。
-pub fn warning(subject: &str, findings: &[DiversionFinding], fix_hint: &str) -> String {
+pub fn warning(
+    platform_reason: &str,
+    subject: &str,
+    findings: &[DiversionFinding],
+    fix_hint: &str,
+) -> String {
     format!(
-        "{subject}命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
+        "{subject}命中站外导流或联系方式 {} 处：{}；{platform_reason}，\
          `--execute` 会拒绝，{fix_hint}",
         findings.len(),
         list_findings(findings)
@@ -80,12 +92,17 @@ pub fn warning(subject: &str, findings: &[DiversionFinding], fix_hint: &str) -> 
 }
 
 /// `--execute` 前的硬拒理由；干净返回 `None`。在过台账与碰浏览器之前判。
-pub fn refusal(subject: &str, findings: &[DiversionFinding], fix_hint: &str) -> Option<String> {
+pub fn refusal(
+    platform_reason: &str,
+    subject: &str,
+    findings: &[DiversionFinding],
+    fix_hint: &str,
+) -> Option<String> {
     if findings.is_empty() {
         return None;
     }
     Some(format!(
-        "{subject}命中站外导流或联系方式 {} 处：{}；小红书对站外导流（微信/二维码/外链/电话）有违规判定先例，\
+        "{subject}命中站外导流或联系方式 {} 处：{}；{platform_reason}，\
          拒绝 --execute；{fix_hint}",
         findings.len(),
         list_findings(findings)
@@ -132,10 +149,21 @@ mod tests {
             listed,
             "词0@details、词1@details、词2@details、词3@details、词4@details 等 7 处"
         );
-        let warn = warning("Skill 名称/简介/介绍", &findings, "请改文案");
+        let warn = warning(
+            XHS_PLATFORM_REASON,
+            "Skill 名称/简介/介绍",
+            &findings,
+            "请改文案",
+        );
         assert!(warn.contains("7 处") && warn.contains(&listed) && warn.contains("请改文案"));
-        let err = refusal("Skill 名称/简介/介绍", &findings, "请改文案").unwrap();
+        let err = refusal(
+            DIRECT_LANE_PLATFORM_REASON,
+            "Skill 名称/简介/介绍",
+            &findings,
+            "请改文案",
+        )
+        .unwrap();
         assert!(err.contains("拒绝 --execute") && err.contains("请改文案"));
-        assert!(refusal("文章", &[], "请改文案").is_none());
+        assert!(refusal(XHS_PLATFORM_REASON, "文章", &[], "请改文案").is_none());
     }
 }

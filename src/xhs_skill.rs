@@ -613,6 +613,7 @@ const SKILL_DIVERSION_FIX: &str = "请改 --name / --intro / --details 删除外
 
 fn skill_diversion_warning(findings: &[SkillDiversionFinding]) -> String {
     crate::diversion::warning(
+        crate::diversion::XHS_PLATFORM_REASON,
         SKILL_DIVERSION_SUBJECT,
         findings,
         "请改 --name / --intro / --details 后重试",
@@ -620,7 +621,12 @@ fn skill_diversion_warning(findings: &[SkillDiversionFinding]) -> String {
 }
 
 fn skill_diversion_refusal(findings: &[SkillDiversionFinding]) -> Option<String> {
-    crate::diversion::refusal(SKILL_DIVERSION_SUBJECT, findings, SKILL_DIVERSION_FIX)
+    crate::diversion::refusal(
+        crate::diversion::XHS_PLATFORM_REASON,
+        SKILL_DIVERSION_SUBJECT,
+        findings,
+        SKILL_DIVERSION_FIX,
+    )
 }
 
 fn prepare(opts: &SkillUploadOptions) -> Result<PreparedSkill, String> {

@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-25 抖音文章直发与 B 站专栏只拦广告法高危词、不拦站外导流：`--execute` 照样开浏览器填表 / 存草稿
+
+**现象：** 共享导流词表抽出来后只接了 `xhs-longform` 与 `xhs-skill-upload`；`douyin-article`（含 `publish-all --douyin-article`）和 `bili article --execute`（含 `--draft-only`）仍只扫 `copy_risk` 与 `ai_generated`，正文里写「加微信 / 私聊 / github.com」时预演无提示、执行照常开浏览器填表或存草稿提交审核。
+
+**根因：** 两条车道的 `prepare` / `build_plan` 从未调用导流扫描；`DouyinArticlePlan` 与 `ArticleBody` 没有 `diversion_hits` 字段，`src/diversion.rs` 的警告/拒绝文案又写死了小红书判例措辞，其它平台不能直接套用。
+
+**修复：** ① `src/diversion.rs` 的 `warning` / `refusal` 增加 `platform_reason` 参数，导出 `XHS_PLATFORM_REASON`（沿用原措辞）与 `DIRECT_LANE_PLATFORM_REASON`（「站外导流与联系方式属平台违规风险」，不臆造判例）；② `douyin_article.rs` 新增 `diversion_hits` 字段、`collect_diversion_hits` 与 `execute_diversion_gate`，文案扫描与警告合并进新辅助函数 `scan_text_compliance`（避免 `build_plan` 超 100 行触发形态棘轮），`run_douyin_article` 按「AI → 文案高危词 → 站外导流 → 浏览器」硬拒；③ `bili/article.rs` 新增 `diversion_hits` 与 `execute_diversion_gate` 并接入 `prepare`、`render_plan`、`run`，`bili/cli.rs::run_article` 在文案高危词闸之后、读凭据前调同一道闸。同步 `src/help.rs`、文档与平台规则索引。
+
+**防复发：** ① 每个读 Markdown 正文、会写平台状态的直发车道都要在预演 `prepare` 阶段消费 `src/diversion.rs`，执行闸固定顺序「AI 声明 → 文案高危词 → 站外导流 → 凭据 / 网络」；② 用一条同时含两类命中与一条只含导流的测试分别锁住「优先级」和「入口不旁路」（`bili/cli.rs` 单独测 `run_bili`）；③ 不臆造未核实的平台判例措辞，跨平台共用保守风控理由。
+
+**证据：** 新增 5 条测试（`douyin_article` 2 条、`bili::article` 2 条、`bili::cli` 1 条）；定向相关车道 333 passed；全量 3451 passed / 2 skipped（基线 3446，+5）；`check-clean` 3783 生产函数 / 28 笔在册债。
+
+**边界：** 词表是行为启发式、不是平台判据；未真机复测拒绝路径（纯本地判定，拒在浏览器 / 凭据之前）；无 `--allow-terms` 豁免；`bili submit` / `bili images` 等非文章直发仍只有 `copy_risk` 门禁；未改 `src/copy_risk.rs`，未跑变异测试。
+
 ### 2026-12-25 小红书 Skill 上传只拦广告法高危词、不拦站外导流：名称 / 简介 / 介绍可带微信与裸域名直接上传
 
 **现象：** `xhs-longform` 已在预演与 `--execute` 重扫站外导流与联系方式（二维码 / 微信 / 私聊 / 私信 / 外链 / 裸域名 / 电话），但同一平台另一条直发车道 `xhs-skill-upload` 只重扫 `copy_risk` 的 `high-risk`；Skill 名称、简介、详细介绍里写「加微信 / 私聊 / github.com」仍能一路 `--execute` 打开浏览器并点「发布Skill」，与用户「小红书账号已违规、合规优先」的要求相左。
