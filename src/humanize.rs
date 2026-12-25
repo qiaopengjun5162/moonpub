@@ -24,7 +24,8 @@ pub fn humanize(text: &str) -> String {
     // Phase 6: 清理破折号过度使用
     out = reduce_em_dashes(&out);
 
-    out
+    // Phase 7: 最终标点清理（前序删词与破折号替换都可能留下悬空标点）
+    collapse_punctuation(&out)
 }
 
 // ── Phase 1: 填充短语 ────────────────────────────────────────────────────────
@@ -35,6 +36,9 @@ fn remove_fillers(text: &str) -> String {
         ("在当今这个快节奏的社会中", ""),
         ("在当今社会", ""),
         ("在当下这个时代", ""),
+        ("在这个时代，", ""),
+        ("在这个时代", ""),
+        ("我们不难发现，", ""),
         ("众所周知，", ""),
         ("众所周知", ""),
         ("值得注意的是，", ""),
@@ -70,9 +74,11 @@ fn remove_fillers(text: &str) -> String {
 
 fn replace_ai_words(text: &str) -> String {
     let replacements = [
-        // 单个词替换
-        ("总而言之", "总的来说"),
-        ("综上所述", "总结一下"),
+        // 单个词替换（套话过渡词直接删除，不换成另一个套话）
+        ("总而言之，", ""),
+        ("总而言之", ""),
+        ("综上所述，", ""),
+        ("综上所述", ""),
         ("此外，", ""),
         ("深入探讨", "讨论"),
         ("起到了至关重要的作用", "很关键"),
@@ -185,12 +191,21 @@ fn replace_bland_conclusions(text: &str) -> String {
 
     let mut out = text.to_owned();
     for p in &patterns {
-        if out.contains(p) {
-            // 替换为更实在的结尾，如果能找到上下文的话，否则直接删
-            out = out.replace(p, "");
+        if !out.contains(p) {
+            continue;
         }
+        // 连同所属分句的逗号与句末标点一起删，避免留下「，！」或把逗号粘在句号后
+        out = out
+            .replace(&format!("，{p}！"), "！")
+            .replace(&format!("，{p}。"), "。")
+            .replace(&format!("，{p}？"), "？");
+        out = out
+            .replace(&format!("{p}！"), "")
+            .replace(&format!("{p}。"), "")
+            .replace(&format!("{p}？"), "");
+        out = out.replace(p, "");
     }
-    collapse_punctuation(&out)
+    out
 }
 
 // ── Phase 6: 破折号 ───────────────────────────────────────────────────────────
@@ -222,26 +237,46 @@ fn reduce_em_dashes(text: &str) -> String {
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 fn collapse_punctuation(text: &str) -> String {
-    let mut out = text.to_owned();
-    // 连续逗号
-    while out.contains("，，") {
-        out = out.replace("，，", "，");
+    text.split('\n')
+        .map(clean_line_punctuation)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn clean_line_punctuation(line: &str) -> String {
+    let mut cleaned = line.to_owned();
+    while cleaned.contains("，，") {
+        cleaned = cleaned.replace("，，", "，");
     }
-    // 连续句号
-    while out.contains("。。") {
-        out = out.replace("。。", "。");
+    while cleaned.contains("。。") {
+        cleaned = cleaned.replace("。。", "。");
     }
-    // 逗号后跟句号
-    out = out.replace("，。", "。");
-    // 句首逗号
-    if out.starts_with('，') {
-        out.remove(0);
+    for (from, to) in [
+        ("，。", "。"),
+        ("。，", "。"),
+        ("，！", "！"),
+        ("，？", "？"),
+        ("，；", "；"),
+    ] {
+        cleaned = cleaned.replace(from, to);
     }
-    // 多余空格
-    while out.contains("  ") {
-        out = out.replace("  ", " ");
+
+    // 按行清理行首/行尾悬空逗号，保留缩进与换行结构
+    let rest = cleaned.trim_start_matches(char::is_whitespace);
+    let indent = &cleaned[..cleaned.len() - rest.len()];
+    let mut core = rest.trim_end_matches(char::is_whitespace).to_owned();
+    while core.contains("  ") {
+        core = core.replace("  ", " ");
     }
-    out
+    let tail_ws = &rest[core.len()..];
+    let core = core
+        .trim_start_matches(['，', '、'])
+        .trim_end_matches(['，', '、']);
+    // 整行只剩删除残留的标点时清空该行，不输出「，！」这类孤行
+    if !core.is_empty() && core.chars().all(|c| "，。！？；：、".contains(c)) {
+        return String::new();
+    }
+    format!("{indent}{core}{tail_ws}")
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
@@ -324,5 +359,51 @@ mod tests {
         let output = humanize(input);
         assert!(!output.contains("，，"));
         assert!(!output.contains("。。"));
+    }
+
+    #[test]
+    fn deletes_cliche_transitions_and_bland_conclusion_without_orphan_punctuation() {
+        let input = "在这个时代，我们不难发现，AI 工具无疑是一把双刃剑。它不仅能够提升效率，更重要的是赋能创作者。总而言之，未来可期！";
+        let output = humanize(input);
+        assert_eq!(
+            output,
+            "AI 工具无疑是一把双刃剑。它不仅能够提升效率，更重要的是帮助创作者。"
+        );
+        assert!(!output.contains("总的来说"));
+        assert!(!output.contains("总结一下"));
+
+        let zhongshang = humanize("综上所述，这个方案值得考虑。未来值得期待！");
+        assert_eq!(zhongshang, "这个方案值得考虑。");
+    }
+
+    #[test]
+    fn bland_conclusion_keeps_preceding_clause_terminator() {
+        let input = "这是一个值得投入的方向，未来充满希望与机遇。";
+        let output = humanize(input);
+        assert_eq!(output, "这是一个值得投入的方向。");
+
+        let midline = humanize("工具能省时间，让我们拭目以待。\n下一段保持原样。");
+        assert_eq!(midline, "工具能省时间。\n下一段保持原样。");
+    }
+
+    #[test]
+    fn final_cleanup_runs_after_dash_reduction_and_per_line() {
+        // 4 个双破折号超出每行 1 对的上限，转成逗号后相邻逗号须合并
+        let dashes = humanize("甲——乙——丙——丁——戊——己。");
+        assert!(!dashes.contains("，，"), "unexpected output: {dashes}");
+        assert!(dashes.ends_with('。'));
+
+        // 非全文首行留下的句首逗号也要清掉，Markdown 分隔线与代码符号不动
+        let md = humanize("第一段。\n，第二段开头残留逗号\n---\n`a，b` 与代码缩进\n  - 列表项，\n");
+        assert_eq!(
+            md,
+            "第一段。\n第二段开头残留逗号\n---\n`a，b` 与代码缩进\n  - 列表项\n"
+        );
+    }
+
+    #[test]
+    fn line_left_with_only_punctuation_becomes_blank_line() {
+        let output = humanize("开头一句。\n总而言之，未来可期！\n结尾一句。\n");
+        assert_eq!(output, "开头一句。\n\n结尾一句。\n");
     }
 }

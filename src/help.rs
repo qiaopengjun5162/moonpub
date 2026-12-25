@@ -201,7 +201,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Write,
         usage: "humanize <article.md>",
         summary: "Strip AI writing patterns offline",
-        notes: &["No API key needed."],
+        notes: &[
+            "No API key needed. Deletes filler openings and stock AI transition phrases outright rather than swapping them for synonyms, removes bland-conclusion phrases together with their trailing punctuation, and runs a final per-line punctuation cleanup after em-dash reduction (preserving indentation, list markers and Markdown --- rules).",
+        ],
     },
     CommandSpec {
         name: "draft-from-inbox",

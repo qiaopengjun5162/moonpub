@@ -89,7 +89,7 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 ```
 
 `write` / `expand` / `polish` / `draft-from-inbox` 需要 AI API key
-（`DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；`humanize` 完全离线。
+（`DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；`humanize` 完全离线，会直接删掉套话过渡词（`总而言之` / `综上所述`，不换皮成另一个套话），通用结论连同句末标点一起删，并在破折号收敛后做最终逐行标点清理（保留缩进、列表与 `---` 分隔线）。
 `draft-from-inbox` 默认推荐 `--preview` 保守路径；只有显式 `--push`
 才快进到微信草稿推送。
 
