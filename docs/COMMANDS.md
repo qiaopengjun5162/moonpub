@@ -273,8 +273,8 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
                                      limits remain third-party publisher intersections, labelled as
                                      such. --music stores a content-chosen music search term
                                      in manifest.music; omitting it lets douyin-publish use the
-                                     default/popular music list. Off-platform links/contacts fail
-                                     checks; dates are flagged for human review only.
+                                     default/popular music list. Off-platform links/contacts/payment
+                                     codes (收款码) fail checks; dates are flagged for human review only.
                                      checks.json also carries a non-blocking copy_risk block
                                      (ad-law wording scan of caption.txt); douyin-publish
                                      --execute hard-refuses any high-risk hit before opening the
@@ -293,6 +293,8 @@ moonpub douyin-package <assets-dir> --out <dir> [--title 标题] [--caption-file
 moonpub douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      Only accepts a douyin-package/v1 package whose checks passed;
                                      a title over 20 characters is rejected before any browser work.
+                                     Hard forbidden terms are re-scanned on the live caption/title
+                                     before planning, so post-packaging edits fail closed too.
                                      --execute hard-refuses before opening the browser when
                                      checks.json.copy_risk or a fresh rescan of the title/caption.txt
                                      finds any high-risk ad-law hit (recorded hits merged with the

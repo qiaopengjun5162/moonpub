@@ -592,6 +592,39 @@ fn validate_compliance(compliance: &serde_json::Value) -> Result<PublishKind, St
     Ok(kind)
 }
 
+/// 发布前重扫真正要填进表单的字：打包记录里的 `overall_passed` 只证明打包那一刻干净，
+/// 打包后往 `copy.txt` / `title.txt` 里补「加微信 / 收款码 / 外链」必须在这里拦下。
+fn ensure_live_copy_has_no_forbidden(
+    compliance: &serde_json::Value,
+    description: &str,
+    short_title: &str,
+) -> Result<(), String> {
+    let allowed_terms: Vec<String> = compliance["allowed_terms"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let allowed_terms = crate::channels_package::filter_waivable_terms(allowed_terms);
+    let mut hits = crate::channels_package::forbidden_hits(description, &allowed_terms);
+    for hit in crate::channels_package::forbidden_hits(short_title, &allowed_terms) {
+        if !hits.contains(&hit) {
+            hits.push(hit);
+        }
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "发布前重扫实际文案命中 {} 处硬禁词（{}）：文案与打包时检查不一致，\
+         请修改后重新运行 channels-package，不要打包后手改包内文件",
+        hits.len(),
+        hits.iter().take(5).cloned().collect::<Vec<_>>().join("、")
+    ))
+}
+
 /// 只从合规包目录派生发布计划：读 compliance.json + 文案 + 素材，做硬门禁，
 /// 不联网、不登录、不打开浏览器。素材缺失/越界一律报错，不生成半成品计划。
 pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> {
@@ -607,6 +640,7 @@ pub fn plan_from_package(package: &Path) -> Result<ChannelsPublishPlan, String> 
     let short_title = std::fs::read_to_string(package.join("title.txt"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
+    ensure_live_copy_has_no_forbidden(&compliance, &description, &short_title)?;
     let ai_declaration_required = compliance["ai_declaration_required"]
         .as_bool()
         .unwrap_or(false);
@@ -1701,6 +1735,39 @@ mod tests {
         assert_eq!(plan.media[0], pkg.join("demo.mp4"));
         assert_eq!(plan.description, "描述正文");
         assert_eq!(plan.source_fingerprint, "abc123");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn plan_rescans_live_copy_for_forbidden_and_respects_waivers() {
+        let temp = std::env::temp_dir().join(format!("mp-chplan-forbidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let pkg = make_package(&temp, "channels-package/v1", "demo.mp4");
+
+        // 打包后往 copy.txt 塞收款码/外链，overall_passed=true 快照不能放行
+        std::fs::write(
+            pkg.join("copy.txt"),
+            "描述正文\n个人收款码收款，详情 https://example.com",
+        )
+        .unwrap();
+        let err = plan_from_package(&pkg).unwrap_err();
+        assert!(err.contains("发布前重扫"), "err: {err}");
+
+        // 语境词「微信」未记录豁免时拦，记录 allowed_terms 后放行；不可豁免词篡改豁免也拦
+        std::fs::write(pkg.join("copy.txt"), "聊聊微信编辑器").unwrap();
+        assert!(plan_from_package(&pkg).is_err());
+        let mut comp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pkg.join("compliance.json")).unwrap())
+                .unwrap();
+        comp["allowed_terms"] = serde_json::json!(["微信", "扫码"]);
+        std::fs::write(pkg.join("compliance.json"), comp.to_string()).unwrap();
+        assert!(plan_from_package(&pkg).is_ok());
+
+        std::fs::write(pkg.join("title.txt"), "扫码领资料").unwrap();
+        assert!(
+            plan_from_package(&pkg).is_err(),
+            "title.txt 里的不可豁免词也要拦"
+        );
         let _ = std::fs::remove_dir_all(&temp);
     }
 

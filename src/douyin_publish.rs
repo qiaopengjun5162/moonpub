@@ -341,6 +341,26 @@ fn execute_copy_risk_gate(plan: &DouyinPlan) -> Result<(), String> {
     ))
 }
 
+/// 发布前重扫真正要填进表单的字：`checks.json.passed` 只证明打包那一刻干净，
+/// 打包后往 `caption.txt` 或标题里补「加微信 / 收款码 / 裸域名」不能靠旧快照放行。
+fn ensure_live_copy_has_no_forbidden(title: &str, caption: &str) -> Result<(), String> {
+    let mut hits = crate::douyin_package::forbidden_hits(caption);
+    for hit in crate::douyin_package::forbidden_hits(title) {
+        if !hits.contains(&hit) {
+            hits.push(hit);
+        }
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "发布前重扫实际文案命中 {} 处硬禁词（{}）：文案与打包时检查不一致，\
+         请修改后重新运行 douyin-package，不要打包后手改包内文件",
+        hits.len(),
+        hits.iter().take(5).cloned().collect::<Vec<_>>().join("、")
+    ))
+}
+
 /// 只从 `douyin-package` 的产物派生填表计划；读文件、做硬门禁，不联网、不登录。
 pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
     let manifest_path = package.join("manifest.json");
@@ -384,6 +404,7 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         .map_err(|e| format!("读取 caption.txt 失败：{e}"))?
         .trim()
         .to_owned();
+    ensure_live_copy_has_no_forbidden(&title, &caption)?;
     let tags: Vec<String> = manifest["tags"]
         .as_array()
         .map(|arr| {
@@ -2750,5 +2771,43 @@ mod tests {
             ]
         );
         assert!(body_paragraphs("\n \n").is_empty());
+    }
+
+    #[test]
+    fn plan_rescans_live_caption_for_forbidden_words_after_packaging() {
+        let root = std::env::temp_dir().join(format!("douyin-pub-forbid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let pkg = root.join("pkg");
+        write_min_package(&pkg, "none", true);
+        assert!(plan_from_package(&pkg).is_ok());
+
+        // checks.json 仍是 passed=true，但打包后往 caption.txt 加了禁词
+        for bad in ["加微信咨询", "详情见 github.com/foo/bar", "贴收款码领券"] {
+            fs::write(
+                pkg.join("caption.txt"),
+                format!("测试标题\n\n正文\n{bad}\n"),
+            )
+            .unwrap();
+            let err = plan_from_package(&pkg).unwrap_err();
+            assert!(
+                err.contains("发布前重扫"),
+                "{bad} 应被重扫拦，实际 err: {err}"
+            );
+        }
+
+        // 强制诱导分享新规则走 copy_risk High 闸（plan_from_package 重扫进 copy_risk_high）
+        fs::write(
+            pkg.join("caption.txt"),
+            "测试标题\n\n正文\n转发 3 个群解锁答案\n",
+        )
+        .unwrap();
+        let plan = plan_from_package(&pkg).unwrap();
+        assert!(!plan.copy_risk_high.is_empty());
+        assert!(execute_copy_risk_gate(&plan).is_err());
+
+        // 改回干净文案重新写 caption 后可恢复
+        fs::write(pkg.join("caption.txt"), "测试标题\n\n正文\n").unwrap();
+        assert!(plan_from_package(&pkg).is_ok());
+        let _ = fs::remove_dir_all(&root);
     }
 }

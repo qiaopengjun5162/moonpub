@@ -625,6 +625,78 @@ fn execute_refusal(report: &XhsReport) -> Option<String> {
     None
 }
 
+/// 发布前重扫实际要发的 `note.md`：打包时 `checks.json.passed` 只是当时快照，
+/// 打包后往 `note.md` 里加「加微信 / 外链」不能靠快照放行。
+/// 豁免只认包里记录的 `allowed_terms`，且 `xhs_package::forbidden_hits` 内部仍强制 NOT_WAIVABLE 不可豁免。
+fn live_forbidden_in_note(note_md: &str, check: &serde_json::Value) -> Vec<String> {
+    let allowed_terms: Vec<String> = check["allowed_terms"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let allowed_terms = crate::xhs_package::filter_waivable_terms(allowed_terms);
+    crate::xhs_package::forbidden_hits(note_md, &allowed_terms)
+}
+
+fn load_selected_note_plan(
+    dir: &Path,
+    copy_risk_high: &mut Vec<CopyRiskFinding>,
+    warnings: &mut Vec<String>,
+) -> Result<NotePlan, String> {
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("note")
+        .to_owned();
+    let check_raw = std::fs::read_to_string(dir.join("checks.json"))
+        .map_err(|e| format!("{name} 缺少 checks.json：{e}"))?;
+    let check: serde_json::Value = serde_json::from_str(&check_raw)
+        .map_err(|e| format!("{name} checks.json 解析失败：{e}"))?;
+    let check_passed = check["passed"].as_bool() == Some(true);
+
+    let note_md = std::fs::read_to_string(dir.join("note.md"))
+        .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
+    copy_risk_high.extend(copy_risk_high_findings(&name, &check, &note_md));
+    let live_forbidden = live_forbidden_in_note(&note_md, &check);
+    if !live_forbidden.is_empty() {
+        warnings.push(format!(
+            "{name} 发布前重扫 note.md 命中硬禁词 {} 处（{}），passed 判为 false：\
+             请修改文案后重新运行 xhs-package，不要打包后手改包内文件",
+            live_forbidden.len(),
+            live_forbidden
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    let (title, body) = parse_note_md(&note_md);
+
+    let (images, videos) = load_note_media(dir, &name)?;
+    let video = videos.first().cloned();
+    let passed = note_media_passed(
+        check_passed && live_forbidden.is_empty(),
+        &title,
+        &body,
+        &images,
+        &videos,
+    );
+
+    Ok(NotePlan {
+        name,
+        title,
+        body,
+        image_count: images.len(),
+        images,
+        video,
+        passed,
+    })
+}
+
 /// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
 pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
     let compliance_path = package.join("compliance.json");
@@ -672,35 +744,11 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
 
     let mut plans = Vec::new();
     for dir in selected {
-        let name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("note")
-            .to_owned();
-        let check_raw = std::fs::read_to_string(dir.join("checks.json"))
-            .map_err(|e| format!("{name} 缺少 checks.json：{e}"))?;
-        let check: serde_json::Value = serde_json::from_str(&check_raw)
-            .map_err(|e| format!("{name} checks.json 解析失败：{e}"))?;
-        let check_passed = check["passed"].as_bool() == Some(true);
-
-        let note_md = std::fs::read_to_string(dir.join("note.md"))
-            .map_err(|e| format!("{name} 缺少 note.md：{e}"))?;
-        copy_risk_high.extend(copy_risk_high_findings(&name, &check, &note_md));
-        let (title, body) = parse_note_md(&note_md);
-
-        let (images, videos) = load_note_media(&dir, &name)?;
-        let video = videos.first().cloned();
-        let passed = note_media_passed(check_passed, &title, &body, &images, &videos);
-
-        plans.push(NotePlan {
-            name,
-            title,
-            body,
-            image_count: images.len(),
-            images,
-            video,
-            passed,
-        });
+        plans.push(load_selected_note_plan(
+            &dir,
+            &mut copy_risk_high,
+            &mut warnings,
+        )?);
     }
 
     if !copy_risk_high.is_empty() {

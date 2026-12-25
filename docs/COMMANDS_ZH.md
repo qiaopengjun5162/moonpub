@@ -249,6 +249,8 @@ moonpub douyin-package <素材目录> --out <目录> [--title 标题] [--caption
 ```
 moonpub douyin-publish <合规包目录> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]
                                      只接受 checks 通过的 douyin-package/v1 包；标题超过 20 个字符在开浏览器前拒绝。
+                                     生成计划前对实际要填的 caption.txt 与标题重扫硬禁词（二维码/收款码/外链/裸域名等），
+                                     打包后手改包内文案也拦得住；xhs-publish / channels-publish / kuaishou-publish 同理。
                                      --execute 遇到 `checks.json.copy_risk` 记录或重扫标题/caption.txt 发现的
                                      high-risk 广告法命中，在开浏览器之前直接拒绝（记录与重扫去重合并）；
                                      notice 级只警告。checks.json.ai_declaration_required=true（AI 声明包）同样在

@@ -581,10 +581,26 @@ fn execute_copy_risk_gate(plan: &KuaishouPlan) -> Result<(), String> {
     ))
 }
 
+/// 发布前重扫最终拼出的 `description`（将填进浏览器的那串字）：`checks.json.passed`
+/// 只是打包快照，打包后改 `caption.txt` 或 `tags` 加入禁词/裸域名必须在这里拦下。
+fn ensure_live_copy_has_no_forbidden(description: &str) -> Result<(), String> {
+    let hits = crate::kuaishou_package::forbidden_hits(description);
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "发布前重扫实际文案命中 {} 处硬禁词（{}）：文案与打包时检查不一致，\
+         请修改后重新运行 kuaishou-package，不要打包后手改包内文件",
+        hits.len(),
+        hits.iter().take(5).cloned().collect::<Vec<_>>().join("、")
+    ))
+}
+
 /// 只从 `kuaishou-package` 的产物派生填表计划；读文件、做硬门禁，不联网、不登录。
 pub fn plan_from_package(package: &Path) -> Result<KuaishouPlan, String> {
     let (manifest, checks) = validate_package(package)?;
     let (title, description, tags, tags_skipped) = copy_from_package(package, &manifest)?;
+    ensure_live_copy_has_no_forbidden(&description)?;
     let ai_declaration_required = checks["ai_declaration_required"].as_bool().unwrap_or(false);
     let copy_risk_high = collect_copy_risk_high(&checks, &description);
     let (images, videos) = collect_media(package, &manifest)?;
@@ -3313,5 +3329,40 @@ mod tests {
             3,
         );
         assert_eq!(ascii_vs_tag[..2], ["工具", "AA"]);
+    }
+
+    #[test]
+    fn plan_rescans_live_description_for_forbidden_words_after_packaging() {
+        let root = temp_dir("forbidden-rescan");
+        let pkg = root.join("pkg");
+        write_package(
+            &pkg,
+            "测试标题",
+            "正常正文",
+            &["工具"],
+            &[("01.jpg", "image")],
+        );
+        assert!(plan_from_package(&pkg).is_ok());
+
+        // 打包后往正文或话题里塞禁词/收款码，checks.passed=true 快照不得放行
+        write_package(
+            &pkg,
+            "测试标题",
+            "扫码进群领资料",
+            &["工具"],
+            &[("01.jpg", "image")],
+        );
+        let err = plan_from_package(&pkg).unwrap_err();
+        assert!(err.contains("发布前重扫"), "err: {err}");
+
+        write_package(
+            &pkg,
+            "测试标题",
+            "正常正文",
+            &["收款码"],
+            &[("01.jpg", "image")],
+        );
+        assert!(plan_from_package(&pkg).is_err(), "话题里的收款码也要拦");
+        let _ = fs::remove_dir_all(&root);
     }
 }
