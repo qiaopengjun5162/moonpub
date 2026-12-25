@@ -710,10 +710,14 @@ mod tests {
         );
         crate::ai::set_test_ai_response(None);
 
-        let err = result.expect_err("auto-publish 高危词门禁必须拦下");
+        let err = result.expect_err("auto-publish AI 声明门禁必须拦下");
         assert!(
             matches!(&err, AppError::BuildFailed { step: "ship", .. }),
             "got: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("ai_generated: true"),
+            "ship --ai 写回的 AI 声明必须由公众号 AI 门禁消费（且排在文案高危词拒绝之前）: {err}"
         );
         let saved = fs::read_to_string(&article)?;
         assert!(

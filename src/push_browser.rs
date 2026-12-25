@@ -171,7 +171,7 @@ async fn push_wechat_draft_cookie(
     })?;
     let front = parse_frontmatter(&md);
     let title = wechat_title(&front, &md);
-    let copy_risk_note = crate::push::copy_risk_warning_suffix(&md);
+    let notes = crate::push::draft_notes_suffix(&md);
     let digest = crate::wechat::bound_digest(&front.digest.clone().unwrap_or_default());
     let author = front
         .wechat_author
@@ -232,7 +232,7 @@ async fn push_wechat_draft_cookie(
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{copy_risk_note}"
+        "pushed to WeChat draft (cookie session, no IP whitelist)\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{notes}"
     );
     if let Some(old) = old_media_id.filter(|o| o != &media_id) {
         match delete_draft_cookie(&token, &cookie_header, &old) {

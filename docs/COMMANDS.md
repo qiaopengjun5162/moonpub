@@ -557,11 +557,18 @@ Behavior notes:
   without the field default to false). Channels packages (`channels-package` / `channels-image-post`)
   carry `compliance.json.ai_declaration_required=true` from `--ai`; `channels-publish --execute`
   hard-refuses it before opening the browser (the preview plan shows a warning and the field;
-  legacy packages without it default to false). Publish such content manually and tick the platform
-  AI declaration. The `douyin-article` direct lane (also `publish-all --douyin-article`) reads the
-  article frontmatter `ai_generated: true`: the preview warns and reports `ai_generated=true` at the
-  top level, and `--execute` hard-refuses before opening the browser (checked before the copy-risk
-  refusal); publish manually in the Douyin creator centre and tick the platform AI declaration.
+  legacy packages without it default to false). The `douyin-article` direct lane (also
+  `publish-all --douyin-article`) reads the article frontmatter `ai_generated: true`: the preview
+  warns and reports `ai_generated=true` at the top level, and `--execute` hard-refuses before
+  opening the browser (checked before the copy-risk refusal); publish manually in the Douyin
+  creator centre and tick the platform AI declaration. WeChat Official Account article lanes read
+  the article frontmatter directly: when `ai_generated: true` and `[wechat] auto_publish` is active
+  on a non-personal account, `push` / `publish --target wechat-draft` / `ship` refuse before any
+  token call or cover generation (ordered before the copy-risk refusal, so `ship --ai` cannot
+  auto-publish); draft-only pushes, cookie-session pushes and `update-draft` still succeed and
+  append an AI declaration warning. The newspic lanes (`wechat-image` / `publish-tupian`) take no
+  article and still have no AI declaration flag. Publish such content manually and tick the platform
+  AI declaration.
 - Ad-law high-risk wording: `high-risk` hits in `checks.json.copy_risk.hits` (superlatives like
   "best"/"first", effect promises) are collected into `copy_risk_high` with a preflight warning,
   and `xhs-publish --execute` hard-refuses before the browser opens (`Preflight`); `notice`-level
@@ -743,6 +750,8 @@ moonpub channels-publish <package-dir> --execute [--headed] [--temporary-profile
 moonpub push <article.md> [--render] [--temporary-profile]
                                       Push a draft, write .media_id, move the bundle to ready/
                                       auto-publish + high-risk ad-law copy refuses before any token call; draft-only push only warns
+                                      auto-publish + frontmatter ai_generated: true refuses before any token call (ordered before
+                                      copy_risk); draft-only and cookie-session pushes append an AI declaration warning
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
 moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish]
@@ -751,9 +760,11 @@ moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [-
 moonpub update-draft <article.md> [--media-id <id>]
                                       Re-push updated HTML to an existing WeChat draft
                                       never refuses on wording; high-risk ad-law copy in title/digest/body is reported as a warning
+                                      frontmatter ai_generated: true also appends an AI declaration warning (never mass-publishes)
 moonpub ship <article.md> [--style <name>] [--ai]
                                       Cover + render + push + configure + export in one go
-                                      auto-publish + high-risk ad-law copy refuses before cover generation or any network call
+                                      auto-publish + high-risk ad-law copy or frontmatter ai_generated: true refuses before cover
+                                      generation or any network call (AI refusal ordered before copy_risk)
                                       --ai polishes the article first and writes it back with ai_generated: true in its frontmatter
 moonpub configure [<step>..] [--headed] [--temporary-profile] [--evidence-dir <dir>]
                                       Configure 原创 / 赞赏 / 留言 / 创作来源 and preview-send

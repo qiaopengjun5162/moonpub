@@ -251,6 +251,71 @@ pub(crate) fn copy_risk_warning_suffix(md: &str) -> String {
     copy_risk_warning_line(&scan_article_copy_risk(md)).unwrap_or_default()
 }
 
+/// 自动群发前的 AI 声明硬闸：文章 frontmatter 声明 `ai_generated: true`（AI 写作命令
+/// 自动写入）且 `wechat_auto_publish` 生效（开关打开且账号非 personal）时，在生成封面 /
+/// 换 token / 碰网络之前拒。只建草稿时不拒，由调用方打印警告。
+///
+/// 公众号要求 AI 生成内容发表时勾选平台「AI 生成」声明；草稿 API 写不进这项声明，
+/// 自动群发会把未声明的 AI 内容直接发出去，所以只能人工在后台发表并勾选。
+pub(crate) fn auto_publish_ai_declaration_gate(
+    cfg: &Config,
+    md: &str,
+    step: &'static str,
+) -> Result<(), AppError> {
+    if !parse_frontmatter(md).ai_generated || !auto_publish_active(cfg) {
+        return Ok(());
+    }
+    Err(AppError::BuildFailed {
+        step,
+        message: "文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：\
+            wechat_auto_publish 会在建草稿后自动群发，在生成封面 / 换 token 之前拒；\
+            请人工在公众号后台发表并勾选平台「AI 生成」内容声明，\
+            或确认内容并非 AI 生成后去掉 frontmatter 声明再重试"
+            .to_owned(),
+    })
+}
+
+/// 草稿路径上的 AI 声明警告行（空串表示文章未声明 AI）：当前只建草稿 / 更新草稿，
+/// 手动发表时必须在公众号后台勾选平台「AI 生成」内容声明。
+pub(crate) fn ai_declaration_warning_line(md: &str) -> String {
+    if !parse_frontmatter(md).ai_generated {
+        return String::new();
+    }
+    "\n  ⚠ 文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：当前只建草稿，\
+     请在公众号后台发表时勾选平台「AI 生成」内容声明（wechat_auto_publish 自动群发会拒绝 AI 声明文章）"
+        .to_owned()
+}
+
+/// `auto_publish_ai_declaration_gate` + 草稿警告后缀（空串表示未声明 AI）；
+/// `ai_declaration_gate_suffix` 与 `publish_notes_suffix` 共用。
+fn ai_declaration_gate_suffix(
+    cfg: &Config,
+    md: &str,
+    step: &'static str,
+) -> Result<String, AppError> {
+    auto_publish_ai_declaration_gate(cfg, md, step)?;
+    Ok(ai_declaration_warning_line(md))
+}
+
+/// 推草稿路径的合成提醒：AI 声明硬拒 + 文案高危词硬拒，按「AI → 文案」顺序，
+/// 把两条警告拼成一个后缀，避免调用方每加一道门禁就多占一行。
+pub(crate) fn publish_notes_suffix(
+    cfg: &Config,
+    md: &str,
+    step: &'static str,
+) -> Result<String, AppError> {
+    let mut notes = ai_declaration_gate_suffix(cfg, md, step)?;
+    notes.push_str(&copy_risk_gate_suffix(cfg, md, step)?);
+    Ok(notes)
+}
+
+/// cookie 推送等只建草稿、不会自动群发的路径：文案与 AI 声明两条提醒的合成后缀。
+pub(crate) fn draft_notes_suffix(md: &str) -> String {
+    let mut notes = ai_declaration_warning_line(md);
+    notes.push_str(&copy_risk_warning_suffix(md));
+    notes
+}
+
 fn push_wechat_draft(
     articles_dir: &Path,
     article: &Path,
@@ -381,7 +446,8 @@ fn push_wechat_draft_with_client(
     })?;
     let front = parse_frontmatter(&md);
     let draft_title = wechat_title(&front, &md);
-    let copy_risk_note = copy_risk_gate_suffix(cfg, &md, "push")?;
+    // AI 声明硬拒排在文案高危词硬拒之前：两条都命中时先报 AI 声明。
+    let notes = publish_notes_suffix(cfg, &md, "push")?;
 
     let token = client.access_token()?;
 
@@ -442,7 +508,7 @@ fn push_wechat_draft_with_client(
         String::new()
     };
     let mut result = format!(
-        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{copy_risk_note}"
+        "pushed to WeChat draft\n  media_id: {media_id}{moved}{img_note}\n  next: check in WeChat backend, then publish manually{status_note}{notes}"
     );
     if let Some(old_media_id) = old_media_id.filter(|old| old != &media_id) {
         match client.delete_draft(&token, &old_media_id) {
@@ -707,6 +773,7 @@ where
     if let Some(warning) = copy_risk_warning_line(&copy_risk_high) {
         out.push_str(&warning);
     }
+    out.push_str(&ai_declaration_warning_line(&md));
     Ok(out)
 }
 
@@ -1087,8 +1154,9 @@ mod tests {
         use super::*;
         use crate::mock_wechat::MockWechat;
         use crate::push::{
-            auto_publish_active, auto_publish_copy_risk_gate, push_wechat_draft_with_client,
-            scan_article_copy_risk, update_draft_with_client,
+            ai_declaration_warning_line, auto_publish_active, auto_publish_ai_declaration_gate,
+            auto_publish_copy_risk_gate, push_wechat_draft_with_client, scan_article_copy_risk,
+            update_draft_with_client,
         };
         use crate::test_helpers::{create_file, temp_root};
         use crate::wechat::WechatClient;
@@ -1476,6 +1544,91 @@ mod tests {
             assert!(!auto_publish_active(&draft_only));
         }
 
+        /// AI 声明硬闸只对「真会自动群发」的配置生效：frontmatter `ai_generated: true`
+        /// 且开关打开、账号非 personal 才拒；只建草稿 / personal / 未声明 AI 都放行，
+        /// 警告行只给声明了 AI 的文章。
+        #[test]
+        fn auto_publish_ai_declaration_gate_only_fires_for_non_personal_auto_publish() {
+            let ai_md = "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n";
+            let verified = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("verified".to_owned()),
+                ..Config::default()
+            };
+            let err = auto_publish_ai_declaration_gate(&verified, ai_md, "push")
+                .expect_err("auto-publish must refuse AI-declared articles");
+            assert!(
+                matches!(err, AppError::BuildFailed { step: "push", .. }),
+                "got: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("ai_generated: true"), "{message}");
+            assert!(message.contains("AI 生成"), "{message}");
+
+            let personal = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("personal".to_owned()),
+                ..Config::default()
+            };
+            assert!(auto_publish_ai_declaration_gate(&personal, ai_md, "push").is_ok());
+
+            let draft_only = Config::default();
+            assert!(auto_publish_ai_declaration_gate(&draft_only, ai_md, "push").is_ok());
+
+            let clean = "---\ntitle: 普通标题\n---\n\n正文。\n";
+            let service = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("service".to_owned()),
+                ..Config::default()
+            };
+            assert!(auto_publish_ai_declaration_gate(&service, clean, "push").is_ok());
+
+            assert!(ai_declaration_warning_line(ai_md).contains("AI 生成"));
+            assert_eq!(ai_declaration_warning_line(clean), "");
+        }
+
+        /// 自动群发 + AI 声明：在换 token / 发任何请求之前拒，不写 media_id、不搬 bundle；
+        /// 同时命中广告法高危词时先报 AI 声明（AI 拒绝排在文案高危词拒绝之前）。
+        #[test]
+        fn push_refuses_auto_publish_ai_declaration_before_any_request()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-pipeline-ai-declaration-block")?;
+            let drafts = article_dir(&root);
+            create_file(
+                &drafts.join("demo.md"),
+                "---\ntitle: 全网第一的 Rust 教程\nai_generated: true\n---\n\n正文。\n",
+            )?;
+            create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
+
+            let mock = MockWechat::start([] as [&str; 0]);
+            let cfg = Config {
+                wechat_auto_publish: true,
+                wechat_account_type: Some("verified".to_owned()),
+                ..Config::default()
+            };
+
+            let err =
+                push_wechat_draft_with_client(&root, &drafts.join("demo.md"), &cfg, &client(&mock))
+                    .expect_err("AI-declared article must block auto-publish");
+            assert!(
+                matches!(&err, AppError::BuildFailed { step: "push", .. }),
+                "got: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("ai_generated: true"), "{message}");
+            assert!(message.contains("AI 生成"), "{message}");
+            assert!(
+                !message.contains("广告法高危词"),
+                "AI refusal must precede the copy-risk refusal: {message}"
+            );
+            assert_eq!(mock.request_count(), 0, "must refuse before any token call");
+            assert!(!drafts.join("demo.media_id").exists());
+            assert!(!root.join("Articles/ready/demo.md").exists());
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
         /// 自动群发 + 高危文案：在换 token / 发任何请求之前拒，不写 media_id、不搬 bundle。
         #[test]
         fn push_refuses_auto_publish_high_risk_before_any_request()
@@ -1552,6 +1705,44 @@ mod tests {
             Ok(())
         }
 
+        /// 只建草稿时不拒 AI 声明文章：照常建草稿，结果里提醒人工发表时勾选平台 AI 声明。
+        #[test]
+        fn draft_only_push_warns_on_ai_declaration_without_refusing()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-pipeline-ai-declaration-warn")?;
+            let drafts = article_dir(&root);
+            create_file(
+                &drafts.join("demo.md"),
+                "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n",
+            )?;
+            create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
+
+            let mock = MockWechat::start([
+                r#"{"access_token":"TOK","expires_in":7200}"#,
+                r#"{"errcode":0,"media_id":"MEDIA_AI"}"#,
+            ]);
+            let drafted = push_wechat_draft_with_client(
+                &root,
+                &drafts.join("demo.md"),
+                &Config::default(),
+                &client(&mock),
+            )?;
+
+            assert_eq!(drafted.media_id, "MEDIA_AI");
+            assert!(
+                drafted.result.contains("ai_generated: true"),
+                "{}",
+                drafted.result
+            );
+            assert!(drafted.result.contains("AI 生成"), "{}", drafted.result);
+            let requests = mock.wait_for(2);
+            assert_eq!(requests[0].path(), "/cgi-bin/token");
+            assert_eq!(requests[1].path(), "/cgi-bin/draft/add");
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
         /// `update-draft` 不拒但带出 warning：已有草稿的更新照常成功，手动发表前改文案。
         #[test]
         fn update_draft_warns_about_high_risk_copy_without_refusing()
@@ -1580,6 +1771,45 @@ mod tests {
             assert!(result.contains("updated draft"), "{result}");
             assert!(result.contains("广告法高危词"), "{result}");
             assert!(result.contains("第一@title"), "{result}");
+            let requests = mock.wait_for(2);
+            assert_eq!(requests[0].path(), "/cgi-bin/token");
+            assert_eq!(requests[1].path(), "/cgi-bin/draft/update");
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
+        /// `update-draft` 不拒 AI 声明文章，但结果里带 AI 声明提醒（只更新草稿、不群发）。
+        #[test]
+        fn update_draft_warns_about_ai_declaration_without_refusing()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-update-draft-ai-declaration")?;
+            let md = root.join("Articles/drafts/demo.md");
+            create_file(
+                &md,
+                "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n",
+            )?;
+            create_file(
+                &root.join("Articles/drafts/demo.html"),
+                "<p style=\"white-space:normal;\">新</p>\n",
+            )?;
+            create_file(
+                &root.join("Articles/drafts/demo.draft.json"),
+                "{\"articles\":[{\"title\":\"普通标题\",\"content\":\"<p>新</p>\"}]}",
+            )?;
+            let mock = MockWechat::start([
+                r#"{"access_token":"TOK","expires_in":7200}"#,
+                r#"{"errcode":0,"errmsg":"ok"}"#,
+            ]);
+
+            let result =
+                update_draft_with_client(&root, &md, Some("MEDIA_1"), &Config::default(), || {
+                    Ok(client(&mock))
+                })?;
+
+            assert!(result.contains("updated draft"), "{result}");
+            assert!(result.contains("ai_generated: true"), "{result}");
+            assert!(result.contains("AI 生成"), "{result}");
             let requests = mock.wait_for(2);
             assert_eq!(requests[0].path(), "/cgi-bin/token");
             assert_eq!(requests[1].path(), "/cgi-bin/draft/update");
