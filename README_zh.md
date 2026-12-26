@@ -829,7 +829,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub fetch` | 抓取微信文章标题 + 正文 |
 | `moonpub intake` | 导入飞书秒记 / 妙记或照片到 Inbox |
 | `moonpub radar` | 存储并分析平台热点样本 |
-| `moonpub extract` | 拆解公开链接或本地素材：元数据、文稿、封面/视频/音频、可选 AI 摘要 / 黄金 3 秒钩子 / 脚本改写 / 翻译 / OCR，以及可选离线 `--blueprint` 做同款节拍槽位蓝图（不去水印、不绕过访问控制） |
+| `moonpub extract` | 拆解公开链接或本地素材：元数据、文稿、封面/视频/音频、可选 AI 摘要 / 黄金 3 秒钩子 / 脚本改写 / 翻译 / OCR，以及可选离线 `--blueprint` 做同款节拍槽位蓝图与 `--check-blueprint` 回填文案校验（不去水印、不绕过访问控制） |
 | `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频、发图文动态或专栏长文（默认预演）；`--execute` 对 `high-risk` 广告法命中（极限词 / 效果承诺）、`bili article` 源文件 frontmatter `ai_generated: true`（含 `--draft-only`）与 `bili article` 站外导流 / 联系方式命中（含 `--draft-only`）在读凭据、碰网络之前硬拒（顺序：AI 声明 → 文案高危词 → 站外导流） |
 | `moonpub xhs-keywords` | 读小红书搜索下拉词：从一个种子词出发读联想词；只读、不登录，默认开真实浏览器窗口，跑在一次性 Chrome profile 上；按句式给每个词打本地意图标签，判不出的留在 `unknown` |
 | `moonpub wiki import` | 把 IDE 的 repowiki 导出导入 `docs/wiki/`，变成可提交的 Markdown |
@@ -844,7 +844,10 @@ moonpub push   Articles/drafts/<slug>.md
 做广告法高危词提示（只警告），命令不去水印、不绕过访问控制。加 `--blueprint`
 走纯离线规则（不调用 AI）额外产出 `blueprint.json` / `blueprint.md`
 （`extract-blueprint/v1`）：一条 cue 一个节拍槽位，含估算结束时间与建议字数上限、
-恒留空的 `new_text`（不自动抄参考原文）、显式 `not_recovered` 缺口与三段审核清单。例如：
+恒留空的 `new_text`（不自动抄参考原文）、显式 `not_recovered` 缺口与三段审核清单。
+`--check-blueprint <blueprint.json>` 离线校验已填 `new_text`：漏填槽位、广告法高危词、
+站外导流/联系方式为阻断错误；超字数、语境词、与参考句连续重合 ≥12 字为提示；
+`--strict` 仅对阻断错误非零退出。例如：
 
 ```bash
 moonpub extract https://v.douyin.com/abc --media cover --ai --out output/extract/demo
