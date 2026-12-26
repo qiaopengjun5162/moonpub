@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-26 `taplo-check` swept TOMLs from reference clones under `target/`: 148 false failures turned the local gate red
+
+**Symptom:** Running `just fast` / `just taplo-check` (`taplo fmt --option reorder_keys=true --check`) locally reported 148 `the file is not properly formatted` errors, all under `target/fast-anything-ref`, `target/craft-anything-ref`, `target/ref-sail` and similar reference-clone/probe directories; all 13 tracked repository TOMLs were clean. The same command is unpublished in CI (the test job has no TOML formatting step), so the result was a misleading local-red / CI-green mismatch.
+
+**Root cause:** `taplo fmt` defaults to the `**/*.toml` glob and does not honor `.gitignore`, so it swept 273 TOMLs under `target/`, the ignored local `moonpub.toml`, and other cache directories; the repository had no taplo configuration. Only the scan scope was wrong, not the repository files.
+
+**Fix:** Added `.taplo.toml` with `exclude` entries for build/download/cache/generated directories (`target/**`, `**/node_modules/**`, `.moonpub/**`, `.workbuddy/**`, `.workbuddy-ai/**`, `.qoder/**`, `.agents/**`, `.codegraph/**`, `.playwright-cli/**`, `mutants.out*/**`, `dist/**`, `verification/lean/.lake/**`) plus the gitignored local `moonpub.toml`; default globs stay enabled so new repository TOMLs are still checked. The comment records that this exclusion list follows the same directories as `.gitignore` and must be updated when a new cache directory is generated.
+
+**Prevention:** Before adding a whole-repo scanning gate, verify whether the tool honors `.gitignore`; when it does not, scope it through its own config file and document the `.gitignore` correspondence. When a gate is red, check whether the reported paths are tracked repository files before assuming content drift — here all 148 errors were under untracked `target/`.
+
+**Evidence:** Before the fix `taplo fmt --option reorder_keys=true --check` exited 1 with `found files total=273 excluded=0` and 148 ERROR lines all under `target/`; after adding `.taplo.toml` it exits 0 with `found files total=274 excluded=260`, checking only the 13 tracked TOMLs and `.taplo.toml` itself; `just taplo-check` passes; explicit `taplo fmt ... --check Cargo.toml` still exits 0.
+
+**Boundary:** Coverage remains local + pre-commit; the CI test job still does not install taplo. The exclusion list is an explicit list, not a replacement for `.gitignore`, so a new gitignored cache directory containing TOML still needs a matching entry here.
+
 ### 2026-12-26 Filled-blueprint gate reused `ExtractFailed` instead of `PreflightGateFailed`: no unrelated preflight lesson, and full report persisted before strict failure
 
 **Symptom:** When adding the second half of `moonpub extract --blueprint` — `--check-blueprint [--strict]` to validate user-filled `new_text` slots (unfilled, over budget, copied from `ref_text`, high-risk ad-law words, off-platform diversion) — `AppError::PreflightGateFailed` looked like the closest match to `preflight --strict` / `health --strict`. Reading `src/protocol/error.rs` showed its static summary is hardcoded to `"preflight --strict found failing checks."` and its lesson is about a WeChat 120-char-vs-byte bug; reusing it would attach a completely unrelated WeChat post-mortem to the blueprint gate's `error/v1`, the same failure class as #665's "no-video tweet reported as `internal_error` with a CI build lesson". When `Err` is returned, `main.rs` prints `error/v1` in `--json` mode instead of the `Ok` report, swallowing detailed per-beat findings.

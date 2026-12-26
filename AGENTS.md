@@ -18,6 +18,7 @@ MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台
 
 - `.pr_agent.toml`：PR-Agent 中文审查指令
 - `.markdownlint-cli2.yaml`：Markdown 文档 lint 规则
+- `.taplo.toml`：TOML 格式检查范围；排除 `target/`、`moonpub.toml` 与各类缓存目录，避免本地参考克隆/generated TOML 污染 `just taplo-check`
 - `.github/PULL_REQUEST_TEMPLATE.md`：PR 模板
 - `.github/CODEOWNERS`：代码 owner 规则
 - `.release-please-config.json` / `.release-please-manifest.json`：Release Please 配置
