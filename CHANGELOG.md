@@ -2,6 +2,81 @@
 
 All notable changes to MoonPub.
 
+## [0.4.78](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.77...v0.4.78) (2026-12-26)
+
+
+### Features
+
+* **ai:** AI 写作管线产物强制写入 ai_generated 声明 ([#645](https://github.com/qiaopengjun5162/moonpub/issues/645)) ([1c55580](https://github.com/qiaopengjun5162/moonpub/commit/1c55580dcb2df700887bd91dc345f46bfa615f94))
+* **bili:** 专栏长文消费 frontmatter AI 声明，存草稿前硬拒 ([#659](https://github.com/qiaopengjun5162/moonpub/issues/659)) ([b317f7d](https://github.com/qiaopengjun5162/moonpub/commit/b317f7de704282a959fa98e3d956f5ef447cd968))
+* **bili:** 广告法高危词在 B 站发布前硬拒并重扫将发出的文案 ([#634](https://github.com/qiaopengjun5162/moonpub/issues/634)) ([60ba0c1](https://github.com/qiaopengjun5162/moonpub/commit/60ba0c1bc4037ad99c5617a01f9777b3c03e0980))
+* **channels:** 广告法高危词在 channels-publish --execute 前硬拒并同步重扫文案 ([#632](https://github.com/qiaopengjun5162/moonpub/issues/632)) ([53f35f1](https://github.com/qiaopengjun5162/moonpub/commit/53f35f15767270cd5e2862f2d537c44d86b598f3))
+* **channels:** 视频号包写入并消费 AI 声明标记，--execute 在开浏览器前硬拒 ([#654](https://github.com/qiaopengjun5162/moonpub/issues/654)) ([3de6ac0](https://github.com/qiaopengjun5162/moonpub/commit/3de6ac0fb5be9d7ab0d52c436de958320be47507))
+* **douyin-article:** 文章直发消费 frontmatter AI 声明，--execute 在开浏览器前硬拒 ([#656](https://github.com/qiaopengjun5162/moonpub/issues/656)) ([6063610](https://github.com/qiaopengjun5162/moonpub/commit/606361043307eadabe9e05cd6a3541df81f960c5))
+* **douyin,bili:** 文章直发接入共享站外导流守卫，统一拒绝顺序 ([#662](https://github.com/qiaopengjun5162/moonpub/issues/662)) ([06ada88](https://github.com/qiaopengjun5162/moonpub/commit/06ada882f1da031b35d4c5b3e5a2d5d64373059a))
+* **douyin,kuaishou,bili:** 发布侧消费 AI 声明标记，--execute 在开浏览器/传图前硬拒 ([#651](https://github.com/qiaopengjun5162/moonpub/issues/651)) ([0e1f781](https://github.com/qiaopengjun5162/moonpub/commit/0e1f78187d2285e4d1dc43cdd4c880ae35207024))
+* **douyin:** 广告法高危词在抖音/快手发布前硬拒并同步重扫文案 ([#633](https://github.com/qiaopengjun5162/moonpub/issues/633)) ([1fce53a](https://github.com/qiaopengjun5162/moonpub/commit/1fce53a752bbf77154cf004d1858cb44fcd705c2))
+* **extract:** 新增公开链接与本地素材拆解命令 ([#665](https://github.com/qiaopengjun5162/moonpub/issues/665)) ([4738107](https://github.com/qiaopengjun5162/moonpub/commit/4738107f728638079765c110e2eeebaaf5ba7909))
+* **extract:** 新增离线 --blueprint 做同款节拍槽位蓝图并保留字幕结束时间 ([#667](https://github.com/qiaopengjun5162/moonpub/issues/667)) ([3d2025e](https://github.com/qiaopengjun5162/moonpub/commit/3d2025e3e8bd02c18a95ee0c20093d23482fd0d5))
+* **extract:** 新增离线 --check-blueprint 回填校验与 --strict 门禁 ([#668](https://github.com/qiaopengjun5162/moonpub/issues/668)) ([60e8b2d](https://github.com/qiaopengjun5162/moonpub/commit/60e8b2d6822dde09c17a90b0ec84eccadee16222))
+* **extract:** 新增离线 --contact-sheet ffmpeg 关键帧拼图预览 ([#675](https://github.com/qiaopengjun5162/moonpub/issues/675)) ([e2ca6b1](https://github.com/qiaopengjun5162/moonpub/commit/e2ca6b14be642c04494dfed5b446ca459be6b3d6))
+* **extract:** 新增离线 --export-brief 导出写作简报 ([#676](https://github.com/qiaopengjun5162/moonpub/issues/676)) ([cc4c2c4](https://github.com/qiaopengjun5162/moonpub/commit/cc4c2c46388345a7a402627ea1745687e4910b86))
+* **extract:** 新增离线 --export-cards 将校验通过的蓝图槽位导出为 cards 输入稿 ([#670](https://github.com/qiaopengjun5162/moonpub/issues/670)) ([7954abc](https://github.com/qiaopengjun5162/moonpub/commit/7954abcde805f5fefb59555043e807e356300b27))
+* **guard:** MCP guard 工具支持 op 发布操作判定 ([#630](https://github.com/qiaopengjun5162/moonpub/issues/630)) ([1b9c75e](https://github.com/qiaopengjun5162/moonpub/commit/1b9c75eef6854cf19734462f48b33b1081af1854))
+* **guard:** moonpub-guard op 子命令接入 allowed_ops 与 amount_cap ([#626](https://github.com/qiaopengjun5162/moonpub/issues/626)) ([e03bc19](https://github.com/qiaopengjun5162/moonpub/commit/e03bc199d819bfcbc3fba51ad9b133738d37d608))
+* **guard:** moonpub-guard 接入 policy tighten 与 policy status ([#649](https://github.com/qiaopengjun5162/moonpub/issues/649)) ([e96e1f0](https://github.com/qiaopengjun5162/moonpub/commit/e96e1f02d463d1b21d2f1c9ea44bcb3fb0f95ed0))
+* **guard:** 不变量检查显式诊断重复 id 并补 manual 剩余额度 ([#674](https://github.com/qiaopengjun5162/moonpub/issues/674)) ([66ed0b9](https://github.com/qiaopengjun5162/moonpub/commit/66ed0b926f5cc9e419fc4e6e37de48b69d2c3685))
+* **guard:** 声明式策略接入 moonpub-guard 与 MCP guard ([#624](https://github.com/qiaopengjun5162/moonpub/issues/624)) ([a51e547](https://github.com/qiaopengjun5162/moonpub/commit/a51e5477b9eee5181672b349b2e353b2dfb6410c))
+* **hygiene:** repo-hygiene --apply 幂等补全 ignore 与 check-ignore 正反样例（obsidian 规格 M3） ([#618](https://github.com/qiaopengjun5162/moonpub/issues/618)) ([144a6b7](https://github.com/qiaopengjun5162/moonpub/commit/144a6b7d1e190177e0a217b76100341d4aed3009))
+* **hygiene:** repo-hygiene 整合检查 plugin/snapshot/duplicates/branch 与 --check/--vault（obsidian 规格 M4） ([#620](https://github.com/qiaopengjun5162/moonpub/issues/620)) ([570a7b3](https://github.com/qiaopengjun5162/moonpub/commit/570a7b331ce6126163ecb6bda07646cb41c37a90))
+* **hygiene:** 体检快照预演与 --apply-snapshot 显式写入（obsidian 规格 M5） ([#623](https://github.com/qiaopengjun5162/moonpub/issues/623)) ([1e22f5f](https://github.com/qiaopengjun5162/moonpub/commit/1e22f5f21b947c49de585bc6d405868c36c2cc8c))
+* **hygiene:** 新增未提交项分类库与只读 repo-hygiene CLI（obsidian 规格 M2） ([#617](https://github.com/qiaopengjun5162/moonpub/issues/617)) ([cb870e3](https://github.com/qiaopengjun5162/moonpub/commit/cb870e37943276283c3e67681543ed79f38ce817))
+* **knowledge:** M0 骨架——archive/retention/loop 三命令注册与空报告 ([#607](https://github.com/qiaopengjun5162/moonpub/issues/607)) ([8270661](https://github.com/qiaopengjun5162/moonpub/commit/82706615973db963e13b395e0f940b6f28750198))
+* **knowledge:** M1 归档衔接——archive plan/apply/verify ([#608](https://github.com/qiaopengjun5162/moonpub/issues/608)) ([becc0ec](https://github.com/qiaopengjun5162/moonpub/commit/becc0ec88979c71a0d25661eb1462344564f7ad6))
+* **knowledge:** M2 存档分级——retention scan/apply ([#609](https://github.com/qiaopengjun5162/moonpub/issues/609)) ([9e57be1](https://github.com/qiaopengjun5162/moonpub/commit/9e57be10e4da4afd07f2670dcfcd3b44890d097b))
+* **knowledge:** M3 闭环——loop status/review/advice ([#610](https://github.com/qiaopengjun5162/moonpub/issues/610)) ([7c7b6b2](https://github.com/qiaopengjun5162/moonpub/commit/7c7b6b23ae69b745ee5e4dac8c62e6e98224051b))
+* **knowledge:** M4 三方契约与插件只读入口 ([#611](https://github.com/qiaopengjun5162/moonpub/issues/611)) ([53e90ce](https://github.com/qiaopengjun5162/moonpub/commit/53e90cedf5147c2894b190700b40664ed2866695))
+* **mcp:** 知识闭环只读入口 loop_status 与 loop_review ([#622](https://github.com/qiaopengjun5162/moonpub/issues/622)) ([5d9a82a](https://github.com/qiaopengjun5162/moonpub/commit/5d9a82a475d0621fe21450f76c4d2891fe451c34))
+* **radar:** radar suggest 引用历史反馈与复盘作为选题依据 ([#615](https://github.com/qiaopengjun5162/moonpub/issues/615)) ([2ff0694](https://github.com/qiaopengjun5162/moonpub/commit/2ff0694467395b8aa46f6679888a000d2935b7b0))
+* **twitter:** 广告法高危词在 X（推特）发布前硬拒并重扫文案 ([#640](https://github.com/qiaopengjun5162/moonpub/issues/640)) ([6290e30](https://github.com/qiaopengjun5162/moonpub/commit/6290e30ebad07ae39a58bcce1d8d07da42f1b79f))
+* **wechat-image:** 贴图车道 --ai 声明门禁与 publish-tupian AI 侧车硬拒 ([#664](https://github.com/qiaopengjun5162/moonpub/issues/664)) ([dfd3329](https://github.com/qiaopengjun5162/moonpub/commit/dfd33298740d03ad3da441cb3194af31076a3d0f))
+* **wechat:** 公众号文章车道消费 frontmatter AI 声明，自动群发前硬拒 ([#657](https://github.com/qiaopengjun5162/moonpub/issues/657)) ([f93e890](https://github.com/qiaopengjun5162/moonpub/commit/f93e890f065d0849f99ac7f3f15aa76832812893))
+* **wechat:** 广告法高危词在公众号群发/贴图发表前硬拒并重扫文案 ([#636](https://github.com/qiaopengjun5162/moonpub/issues/636)) ([c3219c8](https://github.com/qiaopengjun5162/moonpub/commit/c3219c8d2ff0c2a88e019aae5fb37d007cc23c8d))
+* **x,youtube:** 文章车道消费 frontmatter AI 声明，自动发布前硬拒 ([#658](https://github.com/qiaopengjun5162/moonpub/issues/658)) ([5b16442](https://github.com/qiaopengjun5162/moonpub/commit/5b164428fa2eca2940f39621ae4f80453a757919))
+* **xhs-longform:** 长文直发补齐 AI 生成内容声明门禁 ([#644](https://github.com/qiaopengjun5162/moonpub/issues/644)) ([67876cb](https://github.com/qiaopengjun5162/moonpub/commit/67876cb3a956496a3cc08c162f395a10517862f2))
+* **xhs-skill:** 小红书 Skill 上传前重扫广告法高危词并在 --execute 硬拒 ([#642](https://github.com/qiaopengjun5162/moonpub/issues/642)) ([b0f43bb](https://github.com/qiaopengjun5162/moonpub/commit/b0f43bb84eeb64fd03e0e520a3952e9c9ae9bfb4))
+* **xhs:** 发布前独立重扫 note.md 并去重合并高危词命中 ([#631](https://github.com/qiaopengjun5162/moonpub/issues/631)) ([d94d4e3](https://github.com/qiaopengjun5162/moonpub/commit/d94d4e340fcec3981443f74a20dd843a00b90bd3))
+* **xhs:** 图文包与 package-all 继承文章 frontmatter 的 ai_generated 声明 ([#646](https://github.com/qiaopengjun5162/moonpub/issues/646)) ([b17a7f5](https://github.com/qiaopengjun5162/moonpub/commit/b17a7f5c1249e59ca3a07317fa79d9dab2bbdd97))
+* **xhs:** 小红书写长文补齐站外导流与联系方式硬拒 ([#647](https://github.com/qiaopengjun5162/moonpub/issues/647)) ([6341c73](https://github.com/qiaopengjun5162/moonpub/commit/6341c7328861ea20e01b3e3763b046038a6cead7))
+* **xhs:** 广告法高危词命中在 xhs-publish --execute 前硬拒 ([#629](https://github.com/qiaopengjun5162/moonpub/issues/629)) ([a5224b8](https://github.com/qiaopengjun5162/moonpub/commit/a5224b8b86bb93c1140f3f4275d08ef9a9050c8c))
+* **xhs:** 广告法高危词在小红书长文发布前硬拒并重扫文案 ([#639](https://github.com/qiaopengjun5162/moonpub/issues/639)) ([a8f2ee3](https://github.com/qiaopengjun5162/moonpub/commit/a8f2ee328cd96638cb03a331009f205b7f362dcd))
+* **xhs:** 抽共享导流红线模块，RedSkill 上传补站外导流与联系方式硬拒 ([#661](https://github.com/qiaopengjun5162/moonpub/issues/661)) ([cbe8081](https://github.com/qiaopengjun5162/moonpub/commit/cbe8081c4ff7b43123943484296d558466c75512))
+* **xhs:** 标记 AI 生成内容包并拒绝 xhs-publish --execute ([#628](https://github.com/qiaopengjun5162/moonpub/issues/628)) ([404682e](https://github.com/qiaopengjun5162/moonpub/commit/404682ec29010c600a98ca6467be816c5be921c6))
+* **youtube:** 广告法高危词在 YouTube 上传前硬拒并重扫文案 ([#641](https://github.com/qiaopengjun5162/moonpub/issues/641)) ([19b600b](https://github.com/qiaopengjun5162/moonpub/commit/19b600bceb711478afe660ca6444917c0c3f73e3))
+
+
+### Bug Fixes
+
+* **health:** 待发判定复用生效状态并修 layout-audit 中文切片 panic ([#648](https://github.com/qiaopengjun5162/moonpub/issues/648)) ([33f18c2](https://github.com/qiaopengjun5162/moonpub/commit/33f18c2c257a684dc482453f32f1539ede29e2c7))
+* **humanize:** 套话直接删不换皮并补最终标点清理；新增 6 个自媒体 Skill 参考审计 ([#663](https://github.com/qiaopengjun5162/moonpub/issues/663)) ([57b2077](https://github.com/qiaopengjun5162/moonpub/commit/57b2077f859780372fef265f667e63ce0447a12d))
+* **knowledge:** 台账不可信时 retention scan 按 fail-closed 降级为待人工判定 ([#613](https://github.com/qiaopengjun5162/moonpub/issues/613)) ([a1b3b17](https://github.com/qiaopengjun5162/moonpub/commit/a1b3b1752a49a3baec36da9e44743b61d55bcaa0))
+* **publish:** 四条包发布车道发布前重扫硬禁词防改字绕过，补强制诱导分享高危词与收款码禁词 ([#666](https://github.com/qiaopengjun5162/moonpub/issues/666)) ([20ae21e](https://github.com/qiaopengjun5162/moonpub/commit/20ae21e176bd091e5733b68fa84aaa81edbca2d4))
+* **render:** 浅色主题正文底色改纯白，统一正文字阶 16px ([#635](https://github.com/qiaopengjun5162/moonpub/issues/635)) ([ff6eb53](https://github.com/qiaopengjun5162/moonpub/commit/ff6eb53730decb7c17dabe63a27c68f7113d065b))
+* **spec:** 结构判定再收紧——识别 setext 标题、边界正文只看围栏与行内代码外 ([#605](https://github.com/qiaopengjun5162/moonpub/issues/605)) ([9794c9e](https://github.com/qiaopengjun5162/moonpub/commit/9794c9e208fa821915343434bc4dad91f75a3f1b))
+* **status:** 跳过 iCloud dataless 占位符并在 status/workspace/health 报告 skipped_dataless ([#616](https://github.com/qiaopengjun5162/moonpub/issues/616)) ([9de6265](https://github.com/qiaopengjun5162/moonpub/commit/9de62655a0b90176de6b8c196fd13f994082952c))
+* **test:** temp_root 用 pid + 原子序号消除并行测试临时目录撞名 ([#643](https://github.com/qiaopengjun5162/moonpub/issues/643)) ([2f5b30d](https://github.com/qiaopengjun5162/moonpub/commit/2f5b30d9e8e6b3c108e5a30ca05b0f55337ee32e))
+* **tooling:** parse coverage gate by Lines column header ([#679](https://github.com/qiaopengjun5162/moonpub/issues/679)) ([25d0093](https://github.com/qiaopengjun5162/moonpub/commit/25d009386a8276d747ad5a759e27797d99c1e196))
+* **tooling:** warn and cap mutants parallelism above four ([#677](https://github.com/qiaopengjun5162/moonpub/issues/677)) ([bfd7d00](https://github.com/qiaopengjun5162/moonpub/commit/bfd7d004d1eaf3e349e30366f219a47b9b477b13))
+* **tooling:** 排除 taplo-check 对 target 等生成目录的误扫 ([#673](https://github.com/qiaopengjun5162/moonpub/issues/673)) ([96fc5be](https://github.com/qiaopengjun5162/moonpub/commit/96fc5beb3837d98ebd02bb5be4d600d8e7fcd395))
+* **youtube:** 回调监听与测试夹具 accept 后切回阻塞读（macOS 继承 O_NONBLOCK 空读） ([#619](https://github.com/qiaopengjun5162/moonpub/issues/619)) ([a574607](https://github.com/qiaopengjun5162/moonpub/commit/a5746074be90af224ac77879a2e42f01d6cb0f25))
+* **youtube:** 浏览器车道补弹窗作用域与可见性回读四证，防私享草稿记已发布 ([#650](https://github.com/qiaopengjun5162/moonpub/issues/650)) ([ea64211](https://github.com/qiaopengjun5162/moonpub/commit/ea642114743d4261b44a0997218090cea632b022))
+
+
+### Refactoring
+
+* **tooling:** migrate maintenance scripts to Rust binaries ([#669](https://github.com/qiaopengjun5162/moonpub/issues/669)) ([45eee4c](https://github.com/qiaopengjun5162/moonpub/commit/45eee4c0ffd01efe7ed383907ee811d109b36156))
+* **tooling:** 抽出 src/bin 共用路径与进程辅助 ([#672](https://github.com/qiaopengjun5162/moonpub/issues/672)) ([af16c5c](https://github.com/qiaopengjun5162/moonpub/commit/af16c5c81bd7e1ff24c01d4c5c46735ce8e8d500))
+
 ## [0.4.77](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.76...v0.4.77) (2026-12-23)
 
 
