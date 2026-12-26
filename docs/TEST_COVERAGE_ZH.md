@@ -303,7 +303,7 @@ fn floor_percent(n: usize) -> usize { n }   // 测试只断言「不 panic」
 
 ### 一个实测坑：并行度会把「抓住」误报成「超时」
 
-第一版配置 `timeout_multiplier = 2.0` + 8 路并行，结果 74 个变异体里 7 个记成 `Timeout`——实际是属性测试当场抓住了它们，但整套测试在跑完前被 SIGTERM 打断（`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 一条在 8 路并行下从 6 秒涨到 22 秒）。现在 `jobs ≤ 4`，且 `timeout_multiplier = 3.0` **配合** `minimum_test_timeout = 120`：倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定得太紧」。
+第一版配置 `timeout_multiplier = 2.0` + 8 路并行，结果 74 个变异体里 7 个记成 `Timeout`——实际是属性测试当场抓住了它们，但整套测试在跑完前被 SIGTERM 打断（`image_prep::tests::huge_photo_is_shrunk_under_the_limit` 一条在 8 路并行下从 6 秒涨到 22 秒）。现在 `jobs ≤ 4`（`MAX_JOBS = 4`，显式传 `-j > 4` 时打印警告并封顶），且 `timeout_multiplier = 3.0` **配合** `minimum_test_timeout = 120`：倍数管「比基线慢多少」，下限管「基线本身很短时别把阈值定得太紧」。
 
 **同族但不同成因：测试夹具自己会挂。** 2026-12-13 实测 `src/bili/subtitle.rs` 的 73 个变异体里有 7 个记成 `Timeout`，而它们其实都会被断言抓住——只是本地 mock server 的 `listener.accept()` 没有超时，被测代码**少发一个请求**时 mock 线程永久阻塞，测试挂到 120 秒上限。修法不是放宽阈值，而是给等待外部事件的那一侧加超时（`accept_within()`，5 秒后 panic 说明少发了哪个请求）。判读纪律：**读到 `Timeout` 先打开那条自己的日志**，看里面有没有 `FAILED`——有就是「抓住」被误记，不是缺口。另一条边界：变异测试管不到模式 arm（`Err(_) =>` 不生成变异体），全绿不等于每个分支都有人管。
 
