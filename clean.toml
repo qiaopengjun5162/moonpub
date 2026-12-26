@@ -18,8 +18,8 @@ why = "历史债，历次涨红均非形态写坏、都是命令分发 arm：869
 
 [[debt]]
 fn = "src/bin/check-invariants.rs::selftest"
-lines = 133
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动"
+lines = 165
+why = "既有实现，本轮登记为历史债；2026-12-26 补 id 重复与重复键两个自测场景及 detail 期望断言，133 → 165；拆它是独立的一次改动"
 
 [[debt]]
 fn = "src/bin/landed-check.rs::selftest"
