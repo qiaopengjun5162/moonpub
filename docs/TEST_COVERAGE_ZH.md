@@ -209,7 +209,7 @@ moonpub radar velocity --platform youtube --keyword "rust cli tutorial"
 
 ## 门槛策略
 
-`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.33%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。
+`scripts/coverage.sh` 设了行覆盖下限（当前 **78%**，实测行覆盖 macOS 85.33%，留出 macOS / Linux 平台分支的漂移余量），CI 的 `coverage` job 跑同一个脚本。门禁输出会显式打印 `[gate column: Lines]`；解析不再依赖列位置，而是从表头识别 `Lines` 分组后的 `Cover` 列，即使 `Regions` / `Functions` / `Lines` 列顺序变化也仍取行覆盖。
 
 - 只升不降：覆盖率涨了就抬高 `COVERAGE_FLOOR`。
 - 不许为了让红灯变绿而下调门槛；真要下调必须在 PR 里说明原因。

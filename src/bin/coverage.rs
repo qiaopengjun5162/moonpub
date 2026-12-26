@@ -73,27 +73,122 @@ fn run_measure(keep_artifacts: bool) -> i32 {
     }
 }
 
-fn run_floor_check(floor: &str) -> i32 {
-    // 只吞 stdout：失败时的诊断信息留在 stderr，与脚本 `>/dev/null` 一致。
-    let status = match Command::new("cargo")
-        .args([
-            "llvm-cov",
-            "report",
-            "--summary-only",
-            "--fail-under-lines",
-            floor,
-        ])
-        .stdout(Stdio::null())
+fn run_summary() -> Result<String, i32> {
+    let output = match Command::new("cargo")
+        .args(["llvm-cov", "report", "--summary-only"])
         .stderr(Stdio::inherit())
-        .status()
+        .output()
     {
-        Ok(status) => status,
+        Ok(output) => output,
         Err(err) => {
             eprintln!("{err}");
-            return 127;
+            return Err(127);
         }
     };
-    exit_code(&status)
+    let code = exit_code(&output.status);
+    if code != 0 {
+        return Err(code);
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{text}");
+    Ok(text)
+}
+
+fn header_columns(header: &str) -> Result<Vec<String>, String> {
+    const GROUPS: [&str; 4] = ["Regions", "Functions", "Lines", "Branches"];
+    let words: Vec<&str> = header.split_whitespace().collect();
+    if words.first() != Some(&"Filename") {
+        return Err("cargo llvm-cov summary has no Filename header".to_string());
+    }
+    let mut columns = vec!["Filename".to_string()];
+    let mut group: Option<&str> = None;
+    let mut i = 1;
+    while i < words.len() {
+        match words[i] {
+            lane @ ("Regions" | "Functions" | "Lines" | "Branches") => {
+                group = Some(lane);
+                columns.push(lane.to_string());
+                i += 1;
+            }
+            "Missed" => {
+                let lane = *words
+                    .get(i + 1)
+                    .ok_or_else(|| "cargo llvm-cov summary header ends after Missed".to_string())?;
+                if !GROUPS.contains(&lane) {
+                    return Err(format!("unknown coverage group after Missed: {lane}"));
+                }
+                columns.push(format!("Missed {lane}"));
+                i += 2;
+            }
+            "Cover" => {
+                let lane =
+                    group.ok_or_else(|| "Cover column without a coverage group".to_string())?;
+                columns.push(format!("{lane} Cover"));
+                i += 1;
+            }
+            "Executed" => {
+                columns.push("Functions Cover".to_string());
+                i += 1;
+            }
+            other => return Err(format!("unknown coverage column label: {other}")),
+        }
+    }
+    Ok(columns)
+}
+
+fn parse_percent(token: &str) -> Result<f64, String> {
+    token
+        .trim_end_matches('%')
+        .parse::<f64>()
+        .map_err(|_| format!("invalid coverage percentage: {token}"))
+}
+
+fn line_coverage_from_summary(summary: &str) -> Result<f64, String> {
+    let mut lines = summary.lines();
+    let header = lines
+        .by_ref()
+        .find(|line| line.split_whitespace().next() == Some("Filename"))
+        .ok_or_else(|| "cargo llvm-cov summary has no Filename header".to_string())?;
+    let columns = header_columns(header)?;
+    let index = columns
+        .iter()
+        .position(|column| column == "Lines Cover")
+        .ok_or_else(|| "cargo llvm-cov summary has no Lines coverage column".to_string())?;
+    let total = lines
+        .find(|line| {
+            line.strip_prefix("TOTAL")
+                .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        })
+        .ok_or_else(|| "cargo llvm-cov summary has no TOTAL row".to_string())?;
+    let fields: Vec<&str> = total.split_whitespace().collect();
+    let token = fields
+        .get(index)
+        .ok_or_else(|| "TOTAL row has no value for Lines coverage column".to_string())?;
+    parse_percent(token)
+}
+
+fn enforce_floor(summary: &str, floor: &str) -> i32 {
+    let actual = match line_coverage_from_summary(summary) {
+        Ok(actual) => actual,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let floor_value = match floor.parse::<f64>() {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!("invalid COVERAGE_FLOOR: {floor}");
+            return 2;
+        }
+    };
+    println!("[gate column: Lines] TOTAL lines coverage: {actual:.2}% (floor {floor}%)");
+    if actual < floor_value {
+        eprintln!("Coverage floor FAILED (lines {actual:.2}% < {floor}%).");
+        return 1;
+    }
+    println!("Coverage floor OK (lines >= {floor}%).");
+    0
 }
 
 fn run(args: &[String]) -> i32 {
@@ -122,10 +217,10 @@ fn run(args: &[String]) -> i32 {
     }
     println!();
     println!("== Per-file line coverage ==");
-    let code = run_inherit(&["cargo", "llvm-cov", "report", "--summary-only"]);
-    if code != 0 {
-        return code;
-    }
+    let summary = match run_summary() {
+        Ok(summary) => summary,
+        Err(code) => return code,
+    };
     if opts.want_html {
         let code = run_inherit(&["cargo", "llvm-cov", "report", "--html"]);
         if code != 0 {
@@ -135,12 +230,7 @@ fn run(args: &[String]) -> i32 {
         println!("HTML report: target/llvm-cov/html/index.html");
     }
     println!();
-    let code = run_floor_check(&floor);
-    if code != 0 {
-        return code;
-    }
-    println!("Coverage floor OK (lines >= {floor}%).");
-    0
+    enforce_floor(&summary, &floor)
 }
 
 fn main() {
@@ -200,5 +290,46 @@ mod tests {
         assert_eq!(resolve_floor(Some("")), "78");
         assert_eq!(resolve_floor(Some("82")), "82");
         assert_eq!(resolve_floor(Some("80.5")), "80.5");
+    }
+
+    #[test]
+    fn line_coverage_reads_lines_cover_column_by_header_name() {
+        let reordered = "\
+Filename    Lines    Missed Lines    Cover    Regions    Missed Regions    Cover    Functions    Missed Functions    Executed    Branches    Missed Branches    Cover
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL       125547   23018           81.67%   152080     29706             80.47%   12943        2826               78.17%      0           0                  -
+";
+        assert_eq!(line_coverage_from_summary(reordered).unwrap(), 81.67);
+    }
+
+    #[test]
+    fn line_coverage_rejects_malformed_summaries() {
+        let missing_header = "TOTAL 1 2 81.67%\n";
+        assert!(
+            line_coverage_from_summary(missing_header)
+                .unwrap_err()
+                .contains("Filename")
+        );
+        let missing_total = "Filename Lines Missed Lines Cover\n";
+        assert!(
+            line_coverage_from_summary(missing_total)
+                .unwrap_err()
+                .contains("TOTAL")
+        );
+        let bad_percent = "\
+Filename Lines Missed Lines Cover
+TOTAL 1 2 nope%
+";
+        assert!(
+            line_coverage_from_summary(bad_percent)
+                .unwrap_err()
+                .contains("invalid coverage percentage")
+        );
+        let unknown_column = "Filename Mystery\nTOTAL 1\n";
+        assert!(
+            line_coverage_from_summary(unknown_column)
+                .unwrap_err()
+                .contains("unknown coverage column label")
+        );
     }
 }
