@@ -13,13 +13,19 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// 直接跑 Rust 二进制，不经 `scripts/evidence.sh` 的 `cargo run` 转发：
+/// record 的失败路径测试需要在 PATH 里塞假 `cargo`，wrapper 自己也走 `cargo run`，
+/// 两者不能共存（假 cargo 会把 wrapper 的启动本身劫持掉）。
+fn evidence_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_evidence"))
+}
+
 fn run(args: &[&str]) -> Output {
-    Command::new("bash")
-        .arg(root().join("scripts/evidence.sh"))
+    Command::new(evidence_bin())
         .args(args)
         .current_dir(root())
         .output()
-        .expect("run evidence.sh")
+        .expect("run evidence")
 }
 
 fn stdout(output: &Output) -> String {
@@ -74,7 +80,7 @@ impl Sandbox {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// 与 scripts/evidence.sh::source_hash 同一算法：取该提交里 src 下的 `.rs`
+    /// 与 src/bin/evidence.rs::source_hash 同一算法：取该提交里 src 下的 `.rs`
     /// blob 行（mode/type/oid/path），排序后整份 SHA-256。
     fn source_hash_at(&self, rev: &str) -> String {
         let listing = self.git(&["ls-tree", "-r", rev, "--", "src"]);
@@ -166,8 +172,7 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new("bash")
-            .arg(root().join("scripts/evidence.sh"))
+        Command::new(evidence_bin())
             .args(args)
             .env("MOONPUB_EVIDENCE_ROOT", &self.dir)
             .env("HOME", &self.dir)
@@ -175,7 +180,7 @@ impl Sandbox {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.dir)
             .output()
-            .expect("run evidence.sh")
+            .expect("run evidence")
     }
 
     /// 把 `record` 会调的 `cargo` / `coverage.sh` 换成可控的假货，只影响这一次调用。
@@ -185,14 +190,23 @@ impl Sandbox {
     /// 100 毫秒内确定性地重演。sandbox 本身是个 git 仓库，`fake-bin/` 不在 `src/` 下，
     /// 不影响源码哈希，也不影响 `src_dirty`（未跟踪）。
     fn record_with_fake_steps(&self, cargo_body: &str) -> Output {
+        let bin = self.install_fake_cargo(cargo_body);
+        self.run_record_with_fake_bin(&bin)
+    }
+
+    /// 在 sandbox 里放一个假 `cargo`；PATH 只影响这一次调用。
+    fn install_fake_cargo(&self, cargo_body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let bin = self.dir.join("fake-bin");
         fs::create_dir_all(&bin).expect("fake bin");
         let cargo = bin.join("cargo");
         fs::write(&cargo, format!("#!/bin/sh\n{cargo_body}\n")).expect("fake cargo");
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod fake cargo");
-        Command::new("bash")
-            .arg(root().join("scripts/evidence.sh"))
+        bin
+    }
+
+    fn run_record_with_fake_bin(&self, bin: &std::path::Path) -> Output {
+        Command::new(evidence_bin())
             .arg("record")
             .env(
                 "PATH",
@@ -208,7 +222,21 @@ impl Sandbox {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.dir)
             .output()
-            .expect("run evidence.sh record")
+            .expect("run evidence record")
+    }
+
+    /// 同上，但同时在 sandbox 里放一个可控的 `scripts/coverage.sh`，
+    /// 用来验证 record 真的从 coverage 报告的 Lines 列（字段 10）读覆盖率。
+    fn record_with_fake_coverage(&self, cargo_body: &str, coverage_body: &str) -> Output {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.install_fake_cargo(cargo_body);
+        let scripts = self.dir.join("scripts");
+        fs::create_dir_all(&scripts).expect("fake scripts");
+        let coverage = scripts.join("coverage.sh");
+        fs::write(&coverage, format!("#!/bin/sh\n{coverage_body}\n")).expect("fake coverage");
+        fs::set_permissions(&coverage, fs::Permissions::from_mode(0o755))
+            .expect("chmod fake coverage");
+        self.run_record_with_fake_bin(&bin)
     }
 }
 
@@ -332,10 +360,24 @@ fn change_in_version_metadata_does_not_invalidate_evidence() {
 
 #[test]
 fn record_uses_the_lines_column_not_regions() {
-    let text = fs::read_to_string(root().join("scripts/evidence.sh")).expect("script");
+    // 行为测试：TOTAL 行里 Regions / Functions / Lines 三列放不同的百分比，
+    // record 写进 evidence.json 的必须是字段 10（Lines 列的 Cover），不是字段 4/7。
+    let sandbox = Sandbox::new("linescol", 100, 100, 90.0);
+    let out = sandbox.record_with_fake_coverage(
+        "echo 'Summary [  1.0s] 100 tests run: 100 passed, 0 failed'\nexit 0",
+        "if [ \"$1\" = \"--report\" ]; then\n  echo 'TOTAL  98.00  1.00  97.00  88.00  2.00  87.00  77.00  3.00  96.25  0.00  0.00  100.00'\nelse\n  echo 'coverage ok'\nfi",
+    );
     assert!(
-        text.contains("{print $10}"),
-        "coverage must be read from the Lines column (field 10), not Regions"
+        out.status.success(),
+        "record 应当用假 nextest + 假 coverage 跑通: {}",
+        combined(&out)
+    );
+    let text = fs::read_to_string(sandbox.dir.join("evidence.json")).expect("evidence written");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    assert_eq!(
+        value["line_coverage"].as_f64(),
+        Some(96.25),
+        "覆盖率必须取自 Lines 列（字段 10），不是 Regions/Functions 列: {text}"
     );
 }
 

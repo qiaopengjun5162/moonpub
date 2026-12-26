@@ -45,6 +45,7 @@ MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台
 - 禁止新增 Python 脚本（`*.py`）：包括巡检/判定工具、对账脚本、一次性验证脚本、构建/发布辅助脚本，以及留在 `writing/` 里的临时生成脚本。
 - 仅「万不得已或特殊情况」可以例外；例外必须在 PR 描述与 `writing/operations/` 操作记录里写明理由与不可替代原因，并标注「需用户确认 / 登记豁免」，完成用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 前不得合入。
 - 守卫：`tests/python_free_repo.rs` 检查跟踪与工作区零 `.py`（排除 `.agents/` 外部技能包），登记在 `invariants.toml` id=85。
+- 守卫：`tests/rust_first_scripts.rs` 要求 `scripts/*.sh` 与 `.githooks/commit-msg` 只能是 `exec cargo run --quiet --bin <name>` 薄转发壳，出现判定逻辑或转发到不存在的 `src/bin/<name>.rs` 即红，登记在 `invariants.toml` id=90。
 
 ## 常用验证
 

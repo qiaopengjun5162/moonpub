@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# Install project git hooks into the local repository.
+# Git hook installer: logic lives in src/bin/install-git-hooks.rs.
+# This script only forwards so docs / existing callers keep the same path.
 set -euo pipefail
-
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
-
-GIT_DIR=$(git rev-parse --git-common-dir 2>/dev/null || git rev-parse --git-dir)
-HOOKS_DIR="$GIT_DIR/hooks"
-
-mkdir -p "$HOOKS_DIR"
-cp -v .githooks/commit-msg "$HOOKS_DIR/"
-echo "Git hooks installed to $HOOKS_DIR"
+exec cargo run --quiet --bin install-git-hooks -- "$@"
