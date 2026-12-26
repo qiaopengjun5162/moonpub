@@ -1,0 +1,19 @@
+# taplo 只检查仓库维护的 TOML，不扫本地构建物、生成产物与工具缓存。
+# 没有这份配置时，`just taplo-check` 会把 target/ 下参考克隆的 TOML 一起扫进来
+# （2026-12-26 实测 273 个文件、148 条误报），门禁在本地永远红。
+# 新增会被生成/下载的缓存目录时把它加进这里，与 .gitignore 保持同一批目录。
+exclude = [
+  ".agents/**",
+  ".codegraph/**",
+  ".moonpub/**",
+  ".playwright-cli/**",
+  ".qoder/**",
+  ".workbuddy/**",
+  ".workbuddy-ai/**",
+  "**/node_modules/**",
+  "dist/**",
+  "moonpub.toml",
+  "mutants.out*/**",
+  "target/**",
+  "verification/lean/.lake/**",
+]

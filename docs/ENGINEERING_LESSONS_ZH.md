@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 `taplo-check` 把 `target/` 下参考克隆的 TOML 一起扫：本地门禁 148 条误报全红
+
+**现象：** 本地跑 `just fast` / `just taplo-check`（`taplo fmt --option reorder_keys=true --check`）报 148 条 `the file is not properly formatted`，路径全在 `target/fast-anything-ref`、`target/craft-anything-ref`、`target/ref-sail` 等参考克隆与探针目录里；仓库自身 13 个跟踪 TOML 全部合格。同一命令在 CI 不红（CI 没有 TOML 格式步骤），于是形成「本地红、CI 绿」的假故障。
+
+**根因：** `taplo fmt` 默认 glob `**/*.toml` 不认 `.gitignore`，把 `target/`（273 个 TOML）、被忽略的本地 `moonpub.toml` 与其他缓存目录一并扫描；仓库此前没有任何 taplo 配置。所有 13 个跟踪 TOML 在两处 `taplo --check` 里都能通过，说明不是格式漂移，而是检查范围错了。
+
+**修复：** 新增 `.taplo.toml`，用 `exclude` 排除构建/下载/缓存/生成目录（`target/**`、`**/node_modules/**`、`.moonpub/**`、`.workbuddy/**`、`.workbuddy-ai/**`、`.qoder/**`、`.agents/**`、`.codegraph/**`、`.playwright-cli/**`、`mutants.out*/**`、`dist/**`、`verification/lean/.lake/**`）与被 `.gitignore` 忽略的本地 `moonpub.toml`；保留默认 glob，新增仓库 TOML 仍会被检查。注释写明这份排除表与 `.gitignore` 同批目录，新增缓存目录要同步。
+
+**防复发：** 给工具加「全仓扫描」门禁前先确认它是否尊重 `.gitignore`；不尊重时用该工具自己的配置文件限定范围，并在注释里指明与 `.gitignore` 的对应关系。判断门禁红是「内容不合格」还是「范围错了」时，先看报错路径是否属于仓库跟踪文件——本次 148 条全部落在未跟踪的 `target/` 下，才是关键证据。
+
+**证据：** 修复前 `taplo fmt --option reorder_keys=true --check` rc=1，`found files total=273 excluded=0`、148 条 ERROR 全在 `target/`；新增 `.taplo.toml` 后同一命令 rc=0，日志 `found files total=274 excluded=260`，只检查仓库自身 13 个跟踪 TOML 与 `.taplo.toml` 本身；`just taplo-check` 通过；单独 `taplo fmt ... --check Cargo.toml` 仍 rc=0。
+
+**边界：** 仍是本地与 pre-commit 覆盖；CI test job 暂未安装 taplo，本轮不改变这一点。排除表是显式清单，不替代 `.gitignore` 的单一真源，新增被忽略的缓存目录且含 TOML 时仍需同步这里。
+
 ### 2026-12-26 回填校验门禁复用 `ExtractFailed` 而非 `PreflightGateFailed`：避免错挂 preflight 课例，且严格失败前先落盘完整报告
 
 **现象：** 给 `moonpub extract --blueprint` 补下半环 `--check-blueprint [--strict]`（校验填好的 `new_text` 是否有漏填、超字数、照抄参考句、广告法高危词或站外导流）时，需要选一个「严格模式失败」的错误码。表面看 `AppError::PreflightGateFailed` 与 `preflight --strict` / `health --strict` 语义最像；但查 `src/protocol/error.rs` 发现它把 `summary` 写死为 `"preflight --strict found failing checks."`、课例写死为「微信摘要 120 字上限被当成 120 字节」，若复用会让蓝图校验的 `error/v1` 带上完全无关的微信课例——与 2026-12-25 #665 刚修过的「无视频链接误报 internal_error 附 CI 编译课例」是同一类错误。
