@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "source_hash": "97aef17b4d1d54e382838db8ab649c317af4e55a5eb0867cfd7863752e1936b0",
-  "tests_passed": 3584,
-  "peak_tests": 3584,
+  "tests_passed": 3585,
+  "peak_tests": 3585,
   "line_coverage": 81.47,
   "floor": 78,
-  "recorded_at": "2026-12-26T06:24:47Z",
-  "commit": "afbf30f",
+  "recorded_at": "2026-12-26T07:26:09Z",
+  "commit": "1a468f3",
   "drop_reason": ""
 }

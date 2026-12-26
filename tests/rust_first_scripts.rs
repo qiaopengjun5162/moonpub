@@ -1,10 +1,11 @@
-//! 维护脚本 Rust-first 守卫：`scripts/*.sh` 只能是转发到 `src/bin/*.rs` 的薄壳。
+//! 维护脚本 Rust-first 守卫：全仓维护用 shell 脚本只能是转发到 `src/bin/*.rs` 的薄壳。
 //!
 //! 项目铁律是「仓库维护的脚本/工具一律用 Rust 实现」。历史迁移已经把
 //! check-clean / check-gates / check-invariants / xhs-evidence 等判定逻辑搬进
 //! Rust，但仍有脚本把新的判定逻辑写回 shell。这条守卫把「只做转发」变成可执行的
 //! 检查：非注释代码行只能是固定骨架（set / ROOT / exec cargo run）或转发命令，
-//! 出现 if/for/while/函数/命令替换等逻辑即失败。
+//! 出现 if/for/while/函数/命令替换等逻辑即失败。扫描覆盖 `scripts/`、`.githooks/`
+//! 及仓库里其他维护用 `.sh`，只跳过历史取证快照 `writing/assets/` 与构建/缓存目录。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,22 +39,50 @@ fn forwarder_bin(line: &str) -> Option<&str> {
     rest.split_whitespace().next()
 }
 
-fn shell_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let scripts = root.join("scripts");
-    let Ok(entries) = fs::read_dir(scripts) else {
-        return files;
+fn is_excluded_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "target" | "node_modules" | ".agents" | ".moonpub" | ".workbuddy-ai" | ".qoder"
+    )
+}
+
+fn collect_shell_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    if rel.starts_with(Path::new("writing").join("assets")) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("sh") && path.is_file() {
-            files.push(path);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(is_excluded_dir) {
+                continue;
+            }
+            collect_shell_files(root, &path, out);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_shell = path.extension().and_then(|ext| ext.to_str()) == Some("sh");
+        let in_githooks = rel.starts_with(".githooks");
+        let is_hook = in_githooks && !name.ends_with(".sample");
+        if is_shell || is_hook {
+            out.push(path);
         }
     }
-    let hook = root.join(".githooks/commit-msg");
-    if hook.is_file() {
-        files.push(hook);
-    }
+}
+
+fn shell_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_shell_files(root, root, &mut files);
     files.sort();
     files
 }
@@ -142,5 +171,80 @@ fi
     assert!(
         problems.iter().any(|p| p.contains("不存在")),
         "转发到不存在 Rust bin 应报错：{problems:?}"
+    );
+}
+
+/// 扫描器必须真的覆盖 `scripts/` 之外的新 shell 脚本，同时不把历史快照当维护脚本。
+#[test]
+fn scanner_finds_shell_scripts_outside_scripts_dir_and_skips_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for rel in [
+        "scripts",
+        "tools",
+        ".githooks",
+        "writing/assets",
+        "target",
+        "node_modules/pkg",
+    ] {
+        fs::create_dir_all(root.join(rel)).expect("mkdir");
+    }
+    fs::write(
+        root.join("scripts/ok.sh"),
+        "set -euo pipefail\nexec cargo run --quiet --bin ok -- \"$@\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tools/rogue.sh"),
+        "set -euo pipefail\nif true; then echo logic; fi\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".githooks/commit-msg"),
+        "set -euo pipefail\nexec cargo run --quiet --bin check-commits -- \"$@\"\n",
+    )
+    .unwrap();
+    fs::write(root.join(".githooks/pre-commit.sample"), "echo sample\n").unwrap();
+    fs::write(root.join("writing/assets/old.sh"), "echo history\n").unwrap();
+    fs::write(root.join("target/scratch.sh"), "echo cache\n").unwrap();
+    fs::write(root.join("node_modules/pkg/build.sh"), "echo dep\n").unwrap();
+
+    let files: Vec<String> = shell_files(root)
+        .into_iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert!(files.contains(&"scripts/ok.sh".to_owned()), "{files:?}");
+    assert!(files.contains(&"tools/rogue.sh".to_owned()), "{files:?}");
+    assert!(
+        files.contains(&".githooks/commit-msg".to_owned()),
+        "{files:?}"
+    );
+    assert!(
+        files.iter().all(|path| !path.contains("writing/assets")),
+        "历史取证快照不该被当维护脚本：{files:?}"
+    );
+    assert!(
+        files.iter().all(|path| !path.starts_with("target/")),
+        "target/ 构建缓存不该进扫描：{files:?}"
+    );
+    assert!(
+        files.iter().all(|path| !path.starts_with("node_modules/")),
+        "node_modules 不该进扫描：{files:?}"
+    );
+    assert!(
+        files.iter().all(|path| !path.ends_with(".sample")),
+        "样例 hook 不该当真实 hook：{files:?}"
+    );
+
+    let rogue = fs::read_to_string(root.join("tools/rogue.sh")).unwrap();
+    let problems = wrapper_problems(&rogue, root);
+    assert!(
+        problems.iter().any(|p| p.contains("不是薄转发骨架")),
+        "scripts/ 之外的 shell 逻辑也必须被分类器拒绝：{problems:?}"
     );
 }

@@ -1060,10 +1060,11 @@ why = "吸收规范驱动（Spec-Driven Development）幻灯片的「规格 = �
 [[invariant]]
 also = [
   "tests/rust_first_scripts.rs::classifier_rejects_logic_and_accepts_forwarder",
+  "tests/rust_first_scripts.rs::scanner_finds_shell_scripts_outside_scripts_dir_and_skips_history",
 ]
 gate = "test"
 guard = "tests/rust_first_scripts.rs::every_shell_script_is_only_a_rust_forwarder"
 id = 90
 kind = "auto"
 title = "维护脚本只能是 Rust 薄转发壳，判定逻辑不得回流 shell"
-why = "仓库铁律是维护脚本/工具一律 Rust 实现；2026-12-26 把最后 11 个仍承载逻辑的维护脚本（lint-docs / check-commits / install-git-hooks / journal / pr-poll / merge-gates / supply-chain / coverage / evidence / mutants / release-pr-check）与 `.githooks/commit-msg` 全部迁进 src/bin/*.rs，scripts/*.sh 与 hook 只剩 set/ROOT/exec cargo run 转发骨架。`every_shell_script_is_only_a_rust_forwarder` 扫描 scripts/*.sh 与 .githooks/commit-msg：非注释代码行若出现 if/for/while/函数/命令替换等判定逻辑，或 exec 转发的 bin 在 src/bin 下不存在，立即红；`classifier_rejects_logic_and_accepts_forwarder` 反向自测分类器能拒逻辑脚本、也能拒幽灵 bin，避免守卫退化成恒绿空壳。边界：它只保证 shell 层没有逻辑，不保证 Rust bin 与原脚本行为完全等价（由各 bin 单测、selftest 与契约测试覆盖），也不覆盖平台必需的 TS/HTML/Ruby/Lean 文件。"
+why = "仓库铁律是维护脚本/工具一律 Rust 实现；2026-12-26 把最后 11 个仍承载逻辑的维护脚本（lint-docs / check-commits / install-git-hooks / journal / pr-poll / merge-gates / supply-chain / coverage / evidence / mutants / release-pr-check）与 `.githooks/commit-msg` 全部迁进 src/bin/*.rs，scripts/*.sh 与 hook 只剩 set/ROOT/exec cargo run 转发骨架。`every_shell_script_is_only_a_rust_forwarder` 递归扫描全仓维护用 shell 脚本与 `.githooks/` hook（只跳过历史取证快照 `writing/assets/`、外部技能包 `.agents/` 与构建/缓存目录）：非注释代码行若出现 if/for/while/函数/命令替换等判定逻辑，或 exec 转发的 bin 在 src/bin 下不存在，立即红；`classifier_rejects_logic_and_accepts_forwarder` 反向自测分类器能拒逻辑脚本、也能拒幽灵 bin，`scanner_finds_shell_scripts_outside_scripts_dir_and_skips_history` 用合成目录证明 `scripts/` 之外的新 shell 逻辑同样被扫到、历史快照与 target/node_modules 不被误扫，避免守卫退化成只盯旧路径的恒绿空壳。边界：它只保证 shell 层没有逻辑，不保证 Rust bin 与原脚本行为完全等价（由各 bin 单测、selftest 与契约测试覆盖），也不覆盖平台必需的 TS/HTML/Ruby/Lean 文件。"

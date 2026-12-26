@@ -88,7 +88,7 @@
 | T007 | 本轮取证暴露：复用 shell 的 `for` 循环里 `$b` 与 zsh 函数目录名串台，输出不可信；三次长命令静默丢输出 | 把「长命令必须重定向到 `target/*.log` 再读」写进 `AGENTS.md` 常用验证段之外的一处操作性条款（避免与 W10 撞 `docs/`） | 文档 lint 通过；`./scripts/lint-docs.sh --changed` | — |
 | T008 | 本地 `main` 分支停在 `a285338`，落后 `origin/main`（现 `10d2e24`），任何从本地 `main` 起的新 worktree 都会一开始就落后 | `landed-check.rs --sync-main`：`fetch` + `--ff-only`，被占用或脏时明确报错而不是强切 | 合成场景：main 被某 worktree 检出且脏时，退出码非 0 且头指针不变 | T004 |
 | T009 | `feat/preflight-links` 远端分支在 squash 合并后仍存在（被 `wt-wiki` 检出，`--delete-branch` 会连带删 worktree），远端残留污染后续 PR 的分支候选列表 | 先 `git worktree remove target/wt-wiki`，再删远端分支；顺序写进 `landed-check.rs --gc` | `gh api repos/.../branches/feat/preflight-links` 返回 404 | T003,T004 |
-| T010 | 没有一条门禁保证 `scripts/*.sh` 的写法安全，而 #377 刚修的正是 `/bin/bash 3.2` 里 `$VAR` 紧贴全角标点被算进变量名的崩行 | `tests/shell_portability.rs` 已随 #377 落地（10d2e24），本行只补一条：转发壳必须保持 `exec cargo run --quiet --bin <name> -- "$@"` 单行形状，出现判定逻辑即红；**已补（2026-12-26）**：`tests/rust_first_scripts.rs` 扫描全部 `scripts/*.sh` 与 `.githooks/commit-msg`，含 `if` 分支或幽灵 bin 都会红（登记在 `invariants.toml` id=90） | 在转发壳里塞一个 `if [[ ]]` → 测试红 | T011 |
+| T010 | 没有一条门禁保证 `scripts/*.sh` 的写法安全，而 #377 刚修的正是 `/bin/bash 3.2` 里 `$VAR` 紧贴全角标点被算进变量名的崩行 | `tests/shell_portability.rs` 已随 #377 落地（10d2e24），本行只补一条：转发壳必须保持 `exec cargo run --quiet --bin <name> -- "$@"` 单行形状，出现判定逻辑即红；**已补（2026-12-26）**：`tests/rust_first_scripts.rs` 递归扫描全仓维护用 shell 脚本与 `.githooks/` hook（跳过历史取证快照 `writing/assets/` 与构建缓存），含 `if` 分支或幽灵 bin 都会红（登记在 `invariants.toml` id=90） | 在转发壳里塞一个 `if [[ ]]` → 测试红 | T011 |
 
 ### W1 · 门禁自证（独占 `src/bin/` + `gates.toml` + `invariants.toml`）
 
