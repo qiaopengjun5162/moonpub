@@ -898,7 +898,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "extract",
         group: Group::Import,
-        usage: "extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--declare-ai] [--title <title>] [--whisper-model <path>] [--whisper-bin <path>]",
+        usage: "extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--declare-ai] [--title <title>] [--contact-sheet] [--sheet-frames <n>] [--whisper-model <path>] [--whisper-bin <path>]",
         summary: "Unpack a public link or local media into metadata, transcript, media and optional AI notes",
         notes: &[
             "Remote input uses a locally installed yt-dlp for public metadata, subtitles, cover, video and audio; local input accepts images, image folders, video/audio files and .srt/.vtt/.md/.txt transcripts",
@@ -910,6 +910,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Writes metadata.json, manifest.json (extract/v1), README.md, transcript.md when available, requested assets and AI files under --out or output/extract/<slug>/; AI copy is scanned for high-risk ad-law words as warnings only",
             "Offline --check-blueprint <blueprint.json> validates filled new_text slots and writes blueprint-check.json / blueprint-check.md (blueprint-check/v1): unfilled slots, high-risk ad-law words and diversion terms are errors; char budgets, context words and >=12-char overlap with ref_text are warnings; --strict fails with a non-zero exit on errors only",
             "Offline --export-cards <blueprint.json> reuses the check gate (refuses on blocking errors), writes blueprint-check.json / blueprint-check.md and exports a moonpub cards input Markdown with one beat per card (first beat as intro/cover, remaining beats as ## sections); --declare-ai writes ai_generated: true into frontmatter (no AI is called) and --title overrides the card title",
+            "Offline --contact-sheet <local video> uses local ffmpeg to write contact-sheet.png (tile grid, default 9 frames, --sheet-frames 1..=16) and contact-sheet.md (approximate timestamp per tile) so humans can review visual shots; it only samples frames and never removes watermarks or bypasses access controls",
             "--json prints the extract/v1 manifest, blueprint-check/v1 report or blueprint-cards-export/v1 summary to stdout; progress stays on stderr",
         ],
     },

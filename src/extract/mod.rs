@@ -88,6 +88,8 @@ pub struct ExtractCommand {
     pub export_cards: bool,
     pub declare_ai: bool,
     pub title: Option<String>,
+    pub contact_sheet: bool,
+    pub sheet_frames: Option<usize>,
     pub whisper_model: Option<PathBuf>,
     pub whisper_bin: Option<PathBuf>,
 }
@@ -126,6 +128,7 @@ struct ExtractState {
     transcript: Option<Transcript>,
     assets: Assets,
     ocr_images: Vec<PathBuf>,
+    contact_sheet: Option<pack::ContactSheetSummary>,
     warnings: Vec<String>,
 }
 
@@ -137,6 +140,18 @@ struct RemoteDownloads {
 }
 
 pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    if command.contact_sheet && (command.check_blueprint || command.export_cards) {
+        return Err(extract_error(
+            "--contact-sheet 只能用于视频/媒体拆解，不能与 --check-blueprint / --export-cards 同用",
+            "用法：moonpub extract <本地视频> --contact-sheet [--sheet-frames <n>]",
+        ));
+    }
+    if command.sheet_frames.is_some() && !command.contact_sheet {
+        return Err(extract_error(
+            "--sheet-frames 只能与 --contact-sheet 搭配使用",
+            "用法：moonpub extract <本地视频> --contact-sheet [--sheet-frames <n>]",
+        ));
+    }
     if command.check_blueprint {
         return check_blueprint_command(command, json);
     }
@@ -236,6 +251,50 @@ fn default_report_dir(path: &Path) -> PathBuf {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf()
+}
+
+fn build_contact_sheet(
+    command: &ExtractCommand,
+    video: &Path,
+    out_dir: &Path,
+    duration: Option<f64>,
+    warnings: &mut Vec<String>,
+) -> Option<pack::ContactSheetSummary> {
+    let frames = command
+        .sheet_frames
+        .unwrap_or(media::CONTACT_SHEET_DEFAULT_FRAMES)
+        .clamp(1, media::CONTACT_SHEET_MAX_FRAMES);
+    let Some(duration) = duration
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+        .or_else(|| media::probe_duration(video))
+    else {
+        warnings.push("无法读取视频时长，未生成关键帧拼图".to_owned());
+        return None;
+    };
+    if let Err(reason) = media::extract_contact_sheet(video, out_dir, duration, frames) {
+        warnings.push(format!("生成关键帧拼图失败：{reason}"));
+        return None;
+    }
+    let (columns, rows) = media::contact_sheet_grid(frames);
+    let index = media::render_contact_sheet_index(
+        &pack::asset_ref(out_dir, video),
+        duration,
+        frames,
+        columns,
+        rows,
+    );
+    if let Err(error) = pack::write_text(&out_dir.join(media::CONTACT_SHEET_INDEX_PATH), &index) {
+        warnings.push(format!("写入关键帧拼图索引失败：{error}"));
+        return None;
+    }
+    Some(pack::ContactSheetSummary {
+        path: media::CONTACT_SHEET_PATH,
+        index_path: media::CONTACT_SHEET_INDEX_PATH,
+        frames,
+        columns,
+        rows,
+        interval_secs: duration / frames as f64,
+    })
 }
 
 fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<String, AppError> {
@@ -391,6 +450,17 @@ fn prepare_remote(command: &ExtractCommand) -> Result<ExtractState, AppError> {
     let tmp = make_tempdir()?;
     let mut warnings = Vec::new();
     let downloads = download_remote_assets(command, &meta, &out_dir, tmp.path(), &mut warnings)?;
+    let contact_sheet = if command.contact_sheet {
+        let Some(video) = downloads.video.as_deref() else {
+            return Err(extract_error(
+                "--contact-sheet 需要本地视频：远端链接请加 --media video 下载视频后再抽帧",
+                "例如：moonpub extract <url> --media video --contact-sheet",
+            ));
+        };
+        build_contact_sheet(command, video, &out_dir, meta.duration_secs, &mut warnings)
+    } else {
+        None
+    };
     let mut ocr_images = Vec::new();
     if command.ocr
         && let Some(cover) = &downloads.cover
@@ -423,6 +493,7 @@ fn prepare_remote(command: &ExtractCommand) -> Result<ExtractState, AppError> {
         transcript,
         assets,
         ocr_images,
+        contact_sheet,
         warnings,
     })
 }
@@ -529,6 +600,20 @@ fn prepare_local(command: &ExtractCommand) -> Result<ExtractState, AppError> {
         path: path.clone(),
         source,
     })?;
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if command.contact_sheet && (metadata.is_dir() || !is_video_ext(&ext)) {
+        return Err(extract_error(
+            &format!(
+                "--contact-sheet 需要本地视频输入，当前是：{}",
+                path.display()
+            ),
+            "支持 mp4/mov/m4v/mkv/webm 等本地视频；远端链接请加 --media video 下载视频后再抽帧",
+        ));
+    }
     if metadata.is_dir() {
         let images = collect_dir_images(&path)?;
         let title = path
@@ -537,11 +622,6 @@ fn prepare_local(command: &ExtractCommand) -> Result<ExtractState, AppError> {
             .unwrap_or_else(|| "images".to_owned());
         return prepare_local_images(command, &title, images);
     }
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
     if is_image_ext(&ext) {
         let title = path
             .file_stem()
@@ -611,6 +691,7 @@ fn prepare_local_images(
         transcript: None,
         assets,
         ocr_images: images,
+        contact_sheet: None,
         warnings: Vec::new(),
     })
 }
@@ -651,6 +732,7 @@ fn prepare_local_transcript(
         transcript: Some(transcript),
         assets: Assets::default(),
         ocr_images: Vec::new(),
+        contact_sheet: None,
         warnings: Vec::new(),
     })
 }
@@ -686,6 +768,11 @@ fn prepare_local_media(
     } else {
         prepare_local_audio(command, path, &out_dir, &mut assets, &mut warnings);
     }
+    let contact_sheet = if is_video_ext(ext) && command.contact_sheet {
+        build_contact_sheet(command, path, &out_dir, duration, &mut warnings)
+    } else {
+        None
+    };
     let transcript = acquire_local_media_transcript(command, path, &mut warnings)?;
     Ok(ExtractState {
         out_dir,
@@ -693,6 +780,7 @@ fn prepare_local_media(
         transcript,
         assets,
         ocr_images,
+        contact_sheet,
         warnings,
     })
 }
@@ -1116,7 +1204,8 @@ fn write_outputs(
         pack::write_text(&state.out_dir.join("transcript.md"), &body)?;
     }
     let blueprint = if want_blueprint {
-        let bp = blueprint::build_blueprint(&state.metadata, state.transcript.as_ref());
+        let mut bp = blueprint::build_blueprint(&state.metadata, state.transcript.as_ref());
+        bp.visual_preview = state.contact_sheet.clone();
         pack::write_json(&state.out_dir.join("blueprint.json"), &bp)?;
         pack::write_text(
             &state.out_dir.join("blueprint.md"),
@@ -1142,6 +1231,7 @@ fn write_outputs(
         assets: state.assets,
         ai: ai_summary,
         blueprint,
+        contact_sheet: state.contact_sheet,
         copy_risk: risk,
         warnings: state.warnings,
         extracted_at,
@@ -1208,6 +1298,8 @@ mod tests {
             export_cards: false,
             declare_ai: false,
             title: None,
+            contact_sheet: false,
+            sheet_frames: None,
             whisper_model: None,
             whisper_bin: None,
         }
@@ -1613,6 +1705,108 @@ mod tests {
         title_only.title = Some("标题".to_owned());
         let err = run_extract(&Config::default(), &title_only, false).expect_err("title");
         assert!(err.to_string().contains("--title 只能与 --export-cards"));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn contact_sheet_rejects_non_video_and_orphan_flags() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("extract-contact-sheet-errors")?;
+        let note = root.join("note.txt");
+        create_file(&note, "文本\n")?;
+        let mut cmd = base_command(note.to_str().unwrap_or(""), root.join("out"));
+        cmd.contact_sheet = true;
+        let err = run_extract(&Config::default(), &cmd, false).expect_err("non-video");
+        assert!(matches!(err, AppError::ExtractFailed { .. }));
+        assert!(err.to_string().contains("--contact-sheet 需要本地视频输入"));
+        assert!(!root.join("out").exists());
+
+        let mut orphan = base_command(note.to_str().unwrap_or(""), root.join("out2"));
+        orphan.sheet_frames = Some(9);
+        let err = run_extract(&Config::default(), &orphan, false).expect_err("orphan");
+        assert!(
+            err.to_string()
+                .contains("--sheet-frames 只能与 --contact-sheet")
+        );
+
+        let mut combo = base_command("blueprint.json", root.join("out3"));
+        combo.check_blueprint = true;
+        combo.contact_sheet = true;
+        let err = run_extract(&Config::default(), &combo, false).expect_err("combo");
+        assert!(
+            err.to_string()
+                .contains("不能与 --check-blueprint / --export-cards 同用")
+        );
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn contact_sheet_flows_into_manifest_blueprint_and_readme()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-contact-sheet-state")?;
+        let srt = root.join("ref.srt");
+        create_file(
+            &srt,
+            "1\n00:00:00,000 --> 00:00:04,000\n开场\n\n2\n00:00:04,000 --> 00:00:08,000\n正文\n",
+        )?;
+        let cmd = base_command(srt.to_str().unwrap_or(""), root.join("out"));
+        let mut state = prepare_local_transcript(&cmd, &srt, "srt")?;
+        state.contact_sheet = Some(pack::ContactSheetSummary {
+            path: media::CONTACT_SHEET_PATH,
+            index_path: media::CONTACT_SHEET_INDEX_PATH,
+            frames: 9,
+            columns: 3,
+            rows: 3,
+            interval_secs: 8.0 / 9.0,
+        });
+        let manifest = write_outputs(state, AiSummary::default(), CopyRiskBlock::default(), true)?;
+        assert_eq!(manifest.contact_sheet.as_ref().map(|s| s.frames), Some(9));
+        let out = root.join("out");
+        let manifest_json = fs::read_to_string(out.join("manifest.json"))?;
+        assert!(manifest_json.contains("\"contact_sheet\""));
+        let blueprint_json = fs::read_to_string(out.join("blueprint.json"))?;
+        assert!(blueprint_json.contains("\"visual_preview\""));
+        let blueprint_md = fs::read_to_string(out.join("blueprint.md"))?;
+        assert!(blueprint_md.contains("画面抽样预览"));
+        assert!(blueprint_md.contains("contact-sheet.png"));
+        let readme = fs::read_to_string(out.join("README.md"))?;
+        assert!(readme.contains("关键帧抽样拼图"));
+        let report = pack::render_report(&manifest);
+        assert!(report.contains("contact_sheet: 9 frames (3x3)"));
+
+        let plain_cmd = base_command(srt.to_str().unwrap_or(""), root.join("plain"));
+        let plain_state = prepare_local_transcript(&plain_cmd, &srt, "srt")?;
+        let plain_manifest = write_outputs(
+            plain_state,
+            AiSummary::default(),
+            CopyRiskBlock::default(),
+            true,
+        )?;
+        assert!(plain_manifest.contact_sheet.is_none());
+        let plain_json = fs::read_to_string(root.join("plain/manifest.json"))?;
+        assert!(!plain_json.contains("contact_sheet"));
+        let plain_blueprint = fs::read_to_string(root.join("plain/blueprint.json"))?;
+        assert!(!plain_blueprint.contains("visual_preview"));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn contact_sheet_warns_when_duration_is_unknown() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-contact-sheet-duration")?;
+        let mut cmd = base_command("missing.mp4", root.join("out"));
+        cmd.contact_sheet = true;
+        let mut warnings = Vec::new();
+        let sheet =
+            build_contact_sheet(&cmd, &root.join("missing.mp4"), &root, None, &mut warnings);
+        assert!(sheet.is_none());
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("无法读取视频时长"))
+        );
         let _ = fs::remove_dir_all(root);
         Ok(())
     }

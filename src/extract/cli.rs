@@ -4,6 +4,7 @@ use std::str::FromStr;
 use crate::cli::flag_value;
 use crate::error::AppError;
 
+use super::media::CONTACT_SHEET_MAX_FRAMES;
 use super::{ExtractCommand, MediaMode};
 
 const VALUE_FLAGS: &[&str] = &[
@@ -16,6 +17,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--whisper-model",
     "--whisper-bin",
     "--title",
+    "--sheet-frames",
 ];
 
 const BOOL_FLAGS: &[&str] = &[
@@ -28,6 +30,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--strict",
     "--export-cards",
     "--declare-ai",
+    "--contact-sheet",
 ];
 
 const MAX_HOOKS: usize = 20;
@@ -49,6 +52,10 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
     };
     let hooks = match tokens.value("--hooks") {
         Some(raw) => Some(parse_hooks(raw)?),
+        None => None,
+    };
+    let sheet_frames = match tokens.value("--sheet-frames") {
+        Some(raw) => Some(parse_sheet_frames(raw)?),
         None => None,
     };
     let translate = tokens.value("--translate").map(str::to_owned);
@@ -79,6 +86,8 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
         export_cards: tokens.flag("--export-cards"),
         declare_ai: tokens.flag("--declare-ai"),
         title: tokens.value("--title").map(str::to_owned),
+        contact_sheet: tokens.flag("--contact-sheet"),
+        sheet_frames,
         whisper_model: tokens.value("--whisper-model").map(PathBuf::from),
         whisper_bin: tokens.value("--whisper-bin").map(PathBuf::from),
     })
@@ -93,6 +102,22 @@ fn parse_hooks(raw: &str) -> Result<usize, AppError> {
         return Err(extract_error(
             &format!("--hooks must be between 1 and {MAX_HOOKS}, got {value}"),
             "try: --hooks 5",
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_sheet_frames(raw: &str) -> Result<usize, AppError> {
+    let value = usize::from_str(raw).map_err(|_| AppError::InvalidNumber {
+        flag: "--sheet-frames",
+        value: raw.to_owned(),
+    })?;
+    if !(1..=CONTACT_SHEET_MAX_FRAMES).contains(&value) {
+        return Err(extract_error(
+            &format!(
+                "--sheet-frames must be between 1 and {CONTACT_SHEET_MAX_FRAMES}, got {value}"
+            ),
+            "try: --sheet-frames 9",
         ));
     }
     Ok(value)
@@ -205,7 +230,31 @@ mod tests {
         ])?;
         assert!(cards.export_cards && cards.declare_ai);
         assert_eq!(cards.title.as_deref(), Some("我的卡片标题"));
+        assert!(!cards.contact_sheet && cards.sheet_frames.is_none());
+        let sheet = parse(&["demo.mp4", "--contact-sheet", "--sheet-frames", "12"])?;
+        assert!(sheet.contact_sheet);
+        assert_eq!(sheet.sheet_frames, Some(12));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_sheet_frame_counts() {
+        assert!(matches!(
+            parse(&["demo.mp4", "--contact-sheet", "--sheet-frames", "0"]),
+            Err(AppError::ExtractFailed { .. })
+        ));
+        assert!(matches!(
+            parse(&["demo.mp4", "--contact-sheet", "--sheet-frames", "17"]),
+            Err(AppError::ExtractFailed { .. })
+        ));
+        assert!(matches!(
+            parse(&["demo.mp4", "--contact-sheet", "--sheet-frames", "many"]),
+            Err(AppError::InvalidNumber { .. })
+        ));
+        assert!(matches!(
+            parse(&["demo.mp4", "--contact-sheet", "--sheet-frames"]),
+            Err(AppError::MissingValue("--sheet-frames"))
+        ));
     }
 
     #[test]

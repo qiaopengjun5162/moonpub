@@ -77,6 +77,16 @@ pub(crate) struct CopyRiskBlock {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ContactSheetSummary {
+    pub path: &'static str,
+    pub index_path: &'static str,
+    pub frames: usize,
+    pub columns: usize,
+    pub rows: usize,
+    pub interval_secs: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Manifest {
     pub command: &'static str,
@@ -95,6 +105,8 @@ pub(crate) struct Manifest {
     pub ai: AiSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blueprint: Option<super::blueprint::BlueprintSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact_sheet: Option<ContactSheetSummary>,
     pub copy_risk: CopyRiskBlock,
     pub warnings: Vec<String>,
     pub extracted_at: String,
@@ -217,6 +229,17 @@ pub(crate) fn render_readme(manifest: &Manifest) -> String {
             blueprint.schema_version, blueprint.beats, blueprint.not_recovered_count
         ));
     }
+    if let Some(sheet) = &manifest.contact_sheet {
+        out.push_str(&format!(
+            "- 关键帧抽样拼图：`{}`（{}×{} 共 {} 帧，约每 {:.2} 秒 1 帧，时间点见 `{}`；仅辅助人工核对画面分镜，不去水印、不绕访问控制）\n",
+            sheet.path,
+            sheet.columns,
+            sheet.rows,
+            sheet.frames,
+            sheet.interval_secs,
+            sheet.index_path
+        ));
+    }
     out.push('\n');
 
     if !manifest.ai.files.is_empty() {
@@ -292,6 +315,12 @@ pub(crate) fn render_report(manifest: &Manifest) -> String {
             blueprint.beats, blueprint.not_recovered_count
         ));
     }
+    if let Some(sheet) = &manifest.contact_sheet {
+        out.push_str(&format!(
+            "  contact_sheet: {} frames ({}x{}) -> {} / {}\n",
+            sheet.frames, sheet.columns, sheet.rows, sheet.path, sheet.index_path
+        ));
+    }
     if !manifest.copy_risk.hits.is_empty() {
         out.push_str(&format!("  copy_risk: {}\n", manifest.copy_risk.summary));
     }
@@ -347,6 +376,7 @@ mod tests {
                 ..AiSummary::default()
             },
             blueprint: None,
+            contact_sheet: None,
             copy_risk: scan_generated(&[("summary.md", "这是最好的方法")]),
             warnings: vec!["示例警告".to_owned()],
             extracted_at: "2026-12-25".to_owned(),

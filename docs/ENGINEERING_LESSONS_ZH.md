@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 关键帧拼图：按总时长推 `fps`、缺 `ffmpeg` 只警告，且保持 `extract/v1` 可加字段
+
+**现象：** 给 `moonpub extract` 加 `--contact-sheet`（本地 `ffmpeg` tile 预览图，辅助人工补 `not_recovered` 画面分镜）时有三个边界要定：只知总时长时怎么等间隔抽样、`ffmpeg` 缺失或失败是否该中断整个 extract、以及如何暴露产物而不破坏 `extract/v1` 消费者与 `--blueprint` 输出。
+
+**根因：** `ffmpeg` 的 `fps` 滤镜吃的是帧率而不是目标时间点；`tile` 滤镜要等网格填满或输入 EOF 才吐出一帧。拼图是可选的人工辅助产物，不是 extract 的核心交付，缺工具就让整次拆解失败并不成比例。`extract/v1` 与 `extract-blueprint/v1` 此前已用 `Option` + `skip_serializing_if` 承载 `--blueprint` 可选块，新可选产物必须沿用同一规则。
+
+**修复：** ① 用 `fps = frames / duration`（间隔下限 0.05 秒）与 `tile={cols}x{rows}`（`cols = ceil(sqrt(frames))`），单次 `ffmpeg` 调用写出 `contact-sheet.png`；本机实测 0.5 秒与 1fps 视频在 EOF 时也会 flush 出不满格的拼图，无需逐帧循环。② 抽样从 t=0 起，因此 `contact-sheet.md` 的时间点用 `i * duration / frames`（不是分段中点），如实反映每格画面。③ 非视频输入、孤立 `--sheet-frames`、`--contact-sheet` 与 `--check-blueprint`/`--export-cards` 同用，都在开工前按用法错误拒绝；`ffmpeg` 缺失或读不到时长只追加警告并跳过拼图。④ `Manifest.contact_sheet` 与 `Blueprint.visual_preview` 都是 `Option` + `skip_serializing_if`，未开 flag 时输出结构不变；`--blueprint` 仅在预览存在时追加 `画面抽样预览` 小节。
+
+**防复发：** 可选媒体辅助功能调用外部二进制时，要区分「用法错误」（开工前拒绝）与「工具/环境失败」（警告并继续）；tile/拼图类抽样必须写清网格与近似时间点，并明确它只是人工辅助——不做镜头检测、不去水印、不绕访问控制。
+
+**证据：** 真实 CLI 烟测（10 秒合成视频）：`moonpub extract demo.mp4 --media none --contact-sheet --sheet-frames 9 --blueprint --out /tmp/sheet-test/out` 产出 `contact-sheet.png`（3×3，目视确认 9 格）、`contact-sheet.md`（`| 1 | 00:00 |` … `| 9 | 00:08 |`）、manifest 的 `contact_sheet`（`frames=9, columns=3, rows=3, interval_secs≈1.111`）以及 `blueprint.md` 的 `画面抽样预览` 小节；`--sheet-frames 4` 产出 2×2；`--sheet-frames` 脱离 `--contact-sheet` 按用法错误拒绝。单测覆盖网格布局、抽样时间点、索引渲染、flag 校验、state/manifest/blueprint/README 传递与未知时长警告；定向 130/130 通过。操作记录 `writing/operations/2026-12-26-关键帧抽样拼图.md`。
+
+**边界：** 只做抽样帧，不做镜头/转场/动效识别，不去水印、不绕过访问控制；画面构图、屏幕文字与版权仍须对照原片人工核对；`--sheet-frames` 上限 16（4×4），缺 `ffmpeg` 时拼图缺失并给出警告而不是让 extract 失败。
+
 ### 2026-12-26 `taplo-check` 把 `target/` 下参考克隆的 TOML 一起扫：本地门禁 148 条误报全红
 
 **现象：** 本地跑 `just fast` / `just taplo-check`（`taplo fmt --option reorder_keys=true --check`）报 148 条 `the file is not properly formatted`，路径全在 `target/fast-anything-ref`、`target/craft-anything-ref`、`target/ref-sail` 等参考克隆与探针目录里；仓库自身 13 个跟踪 TOML 全部合格。同一命令在 CI 不红（CI 没有 TOML 格式步骤），于是形成「本地红、CI 绿」的假故障。
