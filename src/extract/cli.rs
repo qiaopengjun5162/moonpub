@@ -29,6 +29,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--check-blueprint",
     "--strict",
     "--export-cards",
+    "--export-brief",
     "--declare-ai",
     "--contact-sheet",
 ];
@@ -84,6 +85,7 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
         check_blueprint: tokens.flag("--check-blueprint"),
         strict: tokens.flag("--strict"),
         export_cards: tokens.flag("--export-cards"),
+        export_brief: tokens.flag("--export-brief"),
         declare_ai: tokens.flag("--declare-ai"),
         title: tokens.value("--title").map(str::to_owned),
         contact_sheet: tokens.flag("--contact-sheet"),
@@ -231,6 +233,9 @@ mod tests {
         assert!(cards.export_cards && cards.declare_ai);
         assert_eq!(cards.title.as_deref(), Some("我的卡片标题"));
         assert!(!cards.contact_sheet && cards.sheet_frames.is_none());
+        let brief = parse(&["blueprint.json", "--export-brief", "--title", "写作简报"])?;
+        assert!(brief.export_brief && !brief.export_cards && !brief.declare_ai);
+        assert_eq!(brief.title.as_deref(), Some("写作简报"));
         let sheet = parse(&["demo.mp4", "--contact-sheet", "--sheet-frames", "12"])?;
         assert!(sheet.contact_sheet);
         assert_eq!(sheet.sheet_frames, Some(12));
