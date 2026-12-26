@@ -1461,7 +1461,7 @@ moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       Store and analyze platform trend samples
-moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--whisper-model <path>] [--whisper-bin <path>]
+moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--whisper-model <path>] [--whisper-bin <path>]
                                       Unpack a public link or local media into metadata, transcript, media and optional AI notes
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       Read bilibili; submit an archive or 专栏 article only with --execute
@@ -1780,10 +1780,20 @@ extract behavior notes:
 - OCR uses OpenAI vision only (jpg/jpeg/png/webp; at most 5 images per request, 8 MiB each,
   20 MiB total). For remote input the cover is used as the OCR image; for local input the
   supplied images or the extracted cover frame are used.
+- `--blueprint` runs offline rules only (never calls AI and needs no `[ai]` key): besides the
+  normal files it writes `blueprint.json` and `blueprint.md` (`extract-blueprint/v1`). Each
+  reference cue becomes one beat slot (`opening` / `body` / `closing` by position) with
+  `start_secs`/`end_secs`/`duration_secs` (end time prefers the subtitle/whisper end tag,
+  falls back to next cue start or video duration), `suggested_max_chars` (unrounded seconds x
+  5 CJK chars/s rounded, or reference char count when duration is unknown) and an **empty**
+  `new_text` (never auto-filled with reference wording). It also records `not_recovered`
+  (no transcript != silent video, missing timestamps/end tags, visual shot analysis not done)
+  and a three-part review checklist (structure, originality/facts, compliance gates).
 - Outputs land under `--out <dir>` or `output/extract/<slug>/`: `metadata.json`,
   `manifest.json` (`extract/v1`), `README.md`, `transcript.md` when available, requested
   media assets and requested AI files (`summary.md`, `hooks.md`, `script.md`,
-  `translation.<lang>.md`, `ocr.md`). `hooks.md` starts with local `radar` opening-hook
+  `translation.<lang>.md`, `ocr.md`), plus `blueprint.json` / `blueprint.md` with `--blueprint`.
+  `hooks.md` starts with local `radar` opening-hook
   rules (no AI needed) and then the AI rewrite. AI-generated copy is scanned with `copy_risk`
   and reported as `copy_risk` warnings only, never rewritten or blocked.
 - Flags are order-independent; repeated, unknown or missing-value flags are rejected instead
@@ -1876,7 +1886,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub channels-publish --probe --json` → `command`, `schema_version: "channels-publish-probe/v1"`, `mode: "probe"`, `status` (`needs_login` / `platform_ready` / `publish_page_ready`), sanitized `current_url`, `page_title`, `menus_seen[]`, per-group `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons` (`selector`, `count`, `sample`), `file_inputs[]`, `visible_buttons[]`, `notice`, `risk_notice`. Read-only DOM descriptions only; never input values, cookies or tokens.
 - `moonpub channels-publish <package-dir> --json` → `report` (`command`, `schema_version: "channels-publish-plan/v1"`, `mode: "plan"`, `plan` with `kind` `video`/`image`, `short_title`, `description`, `media[]`, `source_fingerprint`, `ai_declaration_required` (from `compliance.json.ai_declaration_required`; legacy packages default to false), `copy_risk_high[]` (`word`, `origin`; recorded copy_risk hits merged with a fresh rescan of copy.txt/title.txt, deduplicated), `next_command`, `notice`, `risk_notice`) + `receipt` (neutral `PublishReceipt`, `execution: "previewed"`; `published()` is derived from `execution` and is never `true` here). Derives a plan from a `channels-package/v1` or `channels-image-post/v1` bundle only (gate: `overall_passed: true`, `publish_action: manual`, `target: wechat-channels`); opens no browser, never fills/clicks/publishes.
 - `moonpub channels-publish <package-dir> --execute --json` → `command`, `schema_version: "channels-execute/v1"`, `mode: "execute"`, `dry_run: false`, `kind`, `status` (`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`), `calibration` (hit counts for upload/title/description/publish + `ready`), sanitized `url_before`/`url_after`, `notice`, `risk_notice`, `receipt`. Explicit opt-in: same compliance gate, and it refuses before opening the browser when `ai_declaration_required` is true (packed with `--ai`; the refusal precedes the copy_risk refusal) or when `copy_risk_high` is non-empty (high-risk ad-law wording recorded in compliance.json or found by rescanning copy.txt/title.txt); then opens an isolated browser, probes first and refuses to fill/click unless all four selector groups are calibrated and login is present. Publish-button gate never picks draft/save labels; only an explicit success flag yields `Execution::Published` — URL change alone stays `unconfirmed` and `published()` is false. Breaches Terms 4.3; real-user consent required.
-- `moonpub extract <url|file|dir> --json` → `command: "extract"`, `schema_version: "extract/v1"`, `input`, `kind` (`url` / `local-images` / `local-media` / `local-transcript`), `platform`, `title`, optional `author`, `source_url`, `duration_secs`, `out_dir`, `metadata_path` (`metadata.json`), `transcript` (`path`, `source`, `lang`, `lines`, `chars`, `timestamped`; `null` when unavailable), `assets` (`cover`, `video`, `audio`, `images[]` as paths relative to `out_dir` when inside it), `ai` (`enabled`, `provider`, `model`, `summary`, `hooks_requested`, `script`, `translate`, `ocr`, `files[]`), `copy_risk` (`hits[]` with `rule_id` / `level` / `word` / `origin`, `summary`), `warnings[]`, `extracted_at`, `boundaries[]`
+- `moonpub extract <url|file|dir> --json` → `command: "extract"`, `schema_version: "extract/v1"`, `input`, `kind` (`url` / `local-images` / `local-media` / `local-transcript`), `platform`, `title`, optional `author`, `source_url`, `duration_secs`, `out_dir`, `metadata_path` (`metadata.json`), `transcript` (`path`, `source`, `lang`, `lines`, `chars`, `timestamped`; `null` when unavailable), `assets` (`cover`, `video`, `audio`, `images[]` as paths relative to `out_dir` when inside it), `ai` (`enabled`, `provider`, `model`, `summary`, `hooks_requested`, `script`, `translate`, `ocr`, `files[]`), `copy_risk` (`hits[]` with `rule_id` / `level` / `word` / `origin`, `summary`), `warnings[]`, `extracted_at`, `boundaries[]`; optional `blueprint` (`schema_version` = `extract-blueprint/v1`, `json_path`, `markdown_path`, `beats`, `not_recovered_count`, only present with `--blueprint`)
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`, `path`, optional `ledger_warning`, `record` (flattened `FeedbackRecord` plus derived `interactions` and `engagement_rate_bp`)
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`, `path`, `total`, `records[]` (same row shape as `add`)
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`, `path`, `records`, `platforms[]` (`platform`, `label`, `articles`, `total_views`, `total_interactions`, `avg_views`, `avg_engagement_rate_bp`), `top_by_views[]`, `top_by_engagement[]`, `missing_feedback[]` (`slug`, `platform`, `label`), `suggestions[]`, optional `ledger_warning`

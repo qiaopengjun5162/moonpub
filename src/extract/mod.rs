@@ -7,6 +7,7 @@
 //! 的 AI 通道。产物写到 `--out` 或 `output/extract/<slug>/`（默认被 `.gitignore` 忽略）。
 
 mod ai;
+mod blueprint;
 mod cli;
 mod media;
 mod pack;
@@ -81,6 +82,7 @@ pub struct ExtractCommand {
     pub script: bool,
     pub translate: Option<String>,
     pub ocr: bool,
+    pub blueprint: bool,
     pub whisper_model: Option<PathBuf>,
     pub whisper_bin: Option<PathBuf>,
 }
@@ -153,7 +155,7 @@ pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result
         prepare_local(command)?
     };
     let (ai_summary, risk) = generate_ai(settings.as_ref(), command, &mut state)?;
-    let manifest = write_outputs(state, ai_summary, risk)?;
+    let manifest = write_outputs(state, ai_summary, risk, command.blueprint)?;
     if json {
         serde_json::to_string(&manifest).map_err(|error| AppError::ExtractFailed {
             message: format!("序列化 extract 结果失败：{error}"),
@@ -894,6 +896,7 @@ fn write_outputs(
     mut state: ExtractState,
     ai_summary: AiSummary,
     risk: CopyRiskBlock,
+    want_blueprint: bool,
 ) -> Result<Manifest, AppError> {
     let extracted_at = crate::timefmt::today_utc();
     state.metadata.extracted_at = extracted_at.clone();
@@ -902,6 +905,17 @@ fn write_outputs(
         let body = render_transcript_file(transcript);
         pack::write_text(&state.out_dir.join("transcript.md"), &body)?;
     }
+    let blueprint = if want_blueprint {
+        let bp = blueprint::build_blueprint(&state.metadata, state.transcript.as_ref());
+        pack::write_json(&state.out_dir.join("blueprint.json"), &bp)?;
+        pack::write_text(
+            &state.out_dir.join("blueprint.md"),
+            &blueprint::render_markdown(&bp),
+        )?;
+        Some(bp.summary())
+    } else {
+        None
+    };
     let manifest = Manifest {
         command: "extract",
         schema_version: pack::SCHEMA_VERSION,
@@ -917,6 +931,7 @@ fn write_outputs(
         transcript: state.transcript.as_ref().map(pack::transcript_summary),
         assets: state.assets,
         ai: ai_summary,
+        blueprint,
         copy_risk: risk,
         warnings: state.warnings,
         extracted_at,
@@ -977,6 +992,7 @@ mod tests {
             script: false,
             translate: None,
             ocr: false,
+            blueprint: false,
             whisper_model: None,
             whisper_bin: None,
         }
@@ -1120,6 +1136,78 @@ mod tests {
         assert!(matches!(error, AppError::ExtractFailed { .. }));
         assert!(error.to_string().contains("whisper-model"));
         assert!(!out.join("transcript.md").exists());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn blueprint_flag_writes_slot_files_offline_without_ai_and_is_additive_in_manifest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-blueprint")?;
+        let input = root.join("ref.srt");
+        create_file(
+            &input,
+            "1\n00:00:00,500 --> 00:00:02,000\n三秒说清痛点\n\n\
+             2\n00:00:02,000 --> 00:00:06,000\n拆开结构再换素材\n\n\
+             3\n00:00:06,000 --> 00:00:10,000\n结尾给一个行动\n",
+        )?;
+        let plain_out = root.join("plain");
+        let plain_cmd = base_command(input.to_str().unwrap_or(""), plain_out.clone());
+        let plain_json = run_extract(&Config::default(), &plain_cmd, true)?;
+        let plain_manifest: Value = serde_json::from_str(&plain_json)?;
+        assert!(plain_manifest.get("blueprint").is_none());
+        assert!(!plain_out.join("blueprint.json").exists());
+
+        let out = root.join("bp");
+        let mut command = base_command(input.to_str().unwrap_or(""), out.clone());
+        command.blueprint = true;
+        assert!(!command.wants_summary() && !command.wants_script() && !command.ocr);
+        let report = run_extract(&Config::default(), &command, false)?;
+        assert!(report.contains("blueprint: 3 beats"));
+        let bp_raw = fs::read_to_string(out.join("blueprint.json"))?;
+        let bp: Value = serde_json::from_str(&bp_raw)?;
+        assert_eq!(bp["schema_version"], "extract-blueprint/v1");
+        assert_eq!(bp["method"], "rule-based-offline");
+        assert_eq!(bp["beats"][0]["ref_text"], "三秒说清痛点");
+        assert_eq!(bp["beats"][2]["new_text"], "");
+        assert_eq!(bp["beats"][2]["end_secs"], Value::from(10.0));
+        assert_eq!(bp["not_recovered"].as_array().map(Vec::len), Some(1));
+        let md = fs::read_to_string(out.join("blueprint.md"))?;
+        assert!(md.contains("参考句（仅对位，勿照抄）"));
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json"))?)?;
+        assert_eq!(manifest["blueprint"]["beats"], 3);
+        let readme = fs::read_to_string(out.join("README.md"))?;
+        assert!(readme.contains("做同款结构蓝图"));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn blueprint_on_untimestamped_transcript_keeps_ref_char_budget_and_marks_gaps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-blueprint-plain")?;
+        let input = root.join("note.txt");
+        create_file(&input, "第一句没有时间点\n第二句也没有\n")?;
+        let out = root.join("out");
+        let mut command = base_command(input.to_str().unwrap_or(""), out.clone());
+        command.blueprint = true;
+        run_extract(&Config::default(), &command, true)?;
+        let bp: Value = serde_json::from_str(&fs::read_to_string(out.join("blueprint.json"))?)?;
+        assert_eq!(bp["beats"][0]["start_secs"], Value::Null);
+        assert_eq!(
+            bp["beats"][0]["suggested_max_chars"],
+            bp["beats"][0]["ref_chars"]
+        );
+        let gaps = bp["not_recovered"].as_array().expect("gaps");
+        assert!(
+            gaps.iter()
+                .any(|g| g.as_str().is_some_and(|s| s.contains("缺少时间戳")))
+        );
+        assert!(
+            gaps.iter()
+                .any(|g| g.as_str().is_some_and(|s| s.contains("画面分镜切换")))
+        );
         let _ = fs::remove_dir_all(root);
         Ok(())
     }

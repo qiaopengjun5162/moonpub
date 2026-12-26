@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 字幕只存起始秒丢掉 `-->` 结束标签 + `is_some_and` 漏判 `None`：末拍时长与「未恢复」提示双错
+
+**现象：** 在 `moonpub extract` 上加 `--blueprint`（把参考文稿切成「做同款」节拍槽位）时，首轮 `.srt` 集成测试预期末拍 `end_secs == 10.0`（取自 `00:00:06,000 --> 00:00:10,000`），实际为 `None` 且 `not_recovered` 多报了一条「末拍结束时间未知」；随后补写的单测 `non_monotonic_or_partial_timestamps_never_yield_zero_or_negative_budget` 又发现：当**末拍 cue 本身没有时间戳（`secs=None`）**时，`not_recovered` 里反而不出现「末拍结束时间未恢复」。
+
+**根因：** 两层叠加：① `src/extract/transcript.rs` 的 `Cue` 只有 `secs: Option<f64>`，`parse_cues` 用 `parse_timing_start` 只切 `-->` 前半段，`parse_whisper_json` 也只取 `from`/`start`，把字幕结束标签与 whisper `to`/`end` 全部丢掉；本地 `.srt` 没有视频容器（`metadata.duration_secs=None`）时，末拍只能用「无结束标签」兜底成未知。② 写 `last_end_unknown` 时用了 `cues.last().and_then(|c| c.secs).is_some_and(...)`——`Option::is_some_and` 在 `None` 分支恒返回 `false`，把「末拍根本没起始秒、结束时间必然未知」误判成「末拍结束时间已知」。
+
+**修复：** ① `Cue` 增加可选字段 `end_secs`：`parse_cues` 解析 `-->` 后半段并过滤 `end > start`（防脏标签），渐进式字幕延长与同秒合并同步刷新 `end_secs`；`parse_whisper_json` 同时读取 `offsets.to` 与 `end`；纯文本 `[mm:ss]` 文稿保持 `end_secs=None`。`build_beats` 结束时间优先级改为「字幕/whisper 自带 `end_secs` → 下一拍起点 → 末拍参考总时长」，`not_recovered` 只在真的发生估算或缺失时提示（「无字幕结束标签按下一拍估算」与「末拍结束未恢复」分开写）。② `last_end_unknown` 改为对计算后的 `beats.last()` 判 `end_secs.is_none()`（显式 `match` / `is_none_or` 覆盖 None），不再用 `is_some_and` 掩盖空值。原有 `timestamped_markdown()` 与 AI 提示词格式完全不变。
+
+**防复发：** ① 解析字幕/时间轴数据结构时，只要源格式有结束时间，模型里就应保留（哪怕消费方暂时只用起始秒），下游估算「时长」才不会被迫用猜测替代已知事实。② 表达「最后一项状态未知」时，优先对**计算结果**（`beats.last().end_secs.is_none()`）判空，慎用 `Option::is_some_and` 去判定一个「本身为 `None` 就是未知」的输入——`is_some_and` 的 None=false 语义在这里正好反向。③ 关键边界组合（`secs=None` 的末拍、`end <= start` 的脏结束标签、同秒/乱序起点）必须写进单测夹具，不能只测规整 SRT。
+
+**证据：** 测试修复前实跑失败：`non_monotonic_or_partial_timestamps_never_yield_zero_or_negative_budget` 在 `blueprint.rs` 断言 `末拍结束时间未知` 失败（`is_some_and` 对 None 返回 false）；`blueprint_flag_writes_slot_files_offline_without_ai_and_is_additive_in_manifest` 在末拍 `end_secs` 断言失败（`Cue` 丢了 `10.0` 结束标签）。补 `end_secs` 与修正判空后，定向 165 条（extract / help / readme_commands / doc_version_contract / module_boundaries）全过；实跑 `moonpub extract <3行srt> --media none --blueprint --json`（无 AI key）输出 `blueprint.beats=3`、`not_recovered_count=1`（仅剩画面分镜未做视觉分析），末拍时间槽 `[00:07 → 00:12]`、建议上限 25 字、`new_text` 为空，且未传 `--blueprint` 的对照组 manifest 无 `blueprint` 键。参考核对文档 `docs/POPOST_REFERENCE_ZH.md`。
+
+**边界：** `--blueprint` 是离线规则切分，一拍一条 cue、不做逐帧镜头/转场/动效识别；5 字/秒口播语速与 `opening/body/closing` 位置角色都是启发式估计，必须人工朗读与观看原片核对；Popost 为 `LicenseRef-Popost`（修改版 Apache 带商用/衍生分发限制），本实现未复制其任何代码、模板或提示词。
+
 ### 2026-12-25 包发布侧只重扫广告法词不重扫硬禁词：打包后往 `note.md`/`caption.txt` 加「加微信/外链」可绕过快照 `passed=true`
 
 **现象：** 小红书、视频号、抖音、快手四条「离线包 → 浏览器发布」车道在加载合规包时，只检查打包写入的 `checks.json.passed` / `compliance.json.overall_passed`（或再查 `forbidden_is_hard_gate=true`），随后对当前磁盘文案**只重扫 `copy_risk` 的 `high-risk`**，从不重新调用各包的 `forbidden_hits`。实测（单测复现）：先用干净文案打出 `passed=true` 的包，再直接往包内 `caption.txt` / `note.md` 写入「加微信」「https://…」「github.com」「收款码」，计划照样通过，可进入 `--execute` 填表链。

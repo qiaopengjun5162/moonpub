@@ -354,10 +354,12 @@ mod tests {
             cues: vec![
                 crate::extract::transcript::Cue {
                     secs: Some(0.0),
+                    end_secs: None,
                     text: "你知道吗".to_owned(),
                 },
                 crate::extract::transcript::Cue {
                     secs: Some(2.0),
+                    end_secs: None,
                     text: "90% 的人第一步就错了".to_owned(),
                 },
             ],
@@ -409,6 +411,7 @@ mod tests {
         let long = Transcript {
             cues: vec![crate::extract::transcript::Cue {
                 secs: None,
+                end_secs: None,
                 text: "字".repeat(MAX_AI_TRANSCRIPT_CHARS + 10),
             }],
             source: "local-transcript".to_owned(),

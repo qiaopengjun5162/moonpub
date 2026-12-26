@@ -93,6 +93,8 @@ pub(crate) struct Manifest {
     pub transcript: Option<TranscriptSummary>,
     pub assets: Assets,
     pub ai: AiSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<super::blueprint::BlueprintSummary>,
     pub copy_risk: CopyRiskBlock,
     pub warnings: Vec<String>,
     pub extracted_at: String,
@@ -209,6 +211,12 @@ pub(crate) fn render_readme(manifest: &Manifest) -> String {
     for file in &manifest.ai.files {
         out.push_str(&format!("- AI 产物：`{file}`\n"));
     }
+    if let Some(blueprint) = &manifest.blueprint {
+        out.push_str(&format!(
+            "- 做同款结构蓝图：`blueprint.json` / `blueprint.md`（`{}`，{} 个节拍槽位，{} 项未恢复信息；离线规则生成，不调用 AI，`new_text` 留空待填）\n",
+            blueprint.schema_version, blueprint.beats, blueprint.not_recovered_count
+        ));
+    }
     out.push('\n');
 
     if !manifest.ai.files.is_empty() {
@@ -278,6 +286,12 @@ pub(crate) fn render_report(manifest: &Manifest) -> String {
     if !manifest.ai.files.is_empty() {
         out.push_str(&format!("  ai: {}\n", manifest.ai.files.join(" ")));
     }
+    if let Some(blueprint) = &manifest.blueprint {
+        out.push_str(&format!(
+            "  blueprint: {} beats ({} not-recovered notes) -> blueprint.json / blueprint.md\n",
+            blueprint.beats, blueprint.not_recovered_count
+        ));
+    }
     if !manifest.copy_risk.hits.is_empty() {
         out.push_str(&format!("  copy_risk: {}\n", manifest.copy_risk.summary));
     }
@@ -312,6 +326,7 @@ mod tests {
             transcript: Some(transcript_summary(&Transcript {
                 cues: vec![Cue {
                     secs: Some(1.0),
+                    end_secs: None,
                     text: "带你了解最好的方法".to_owned(),
                 }],
                 source: "platform-subtitle".to_owned(),
@@ -331,6 +346,7 @@ mod tests {
                 files: vec!["summary.md".to_owned()],
                 ..AiSummary::default()
             },
+            blueprint: None,
             copy_risk: scan_generated(&[("summary.md", "这是最好的方法")]),
             warnings: vec!["示例警告".to_owned()],
             extracted_at: "2026-12-25".to_owned(),
