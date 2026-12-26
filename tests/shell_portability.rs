@@ -34,27 +34,53 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// 被检查的脚本：`scripts/*.sh` 与 `.githooks/` 下的 hook（hook 同样是 env bash）。
-fn shell_scripts() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for dir in ["scripts", ".githooks"] {
-        let Ok(entries) = std::fs::read_dir(root().join(dir)) else {
+/// 被检查的脚本：全仓维护用 `.sh` 与 `.githooks/` 下的 hook（hook 同样是 env bash）；
+/// 历史取证快照 `writing/assets/` 与构建/缓存目录不在维护脚本范围内。
+fn is_excluded_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "target" | "node_modules" | ".agents" | ".moonpub" | ".workbuddy-ai" | ".qoder"
+    )
+}
+
+fn collect_shell_scripts(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    if rel.starts_with(Path::new("writing").join("assets")) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        files.sort();
-        for path in files {
-            if !path.is_file() {
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(is_excluded_dir) {
                 continue;
             }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let is_sh = dir == "scripts" && name.ends_with(".sh");
-            let is_hook = dir == ".githooks" && !name.ends_with(".sample");
-            if is_sh || is_hook {
-                out.push(path);
-            }
+            collect_shell_scripts(root, &path, out);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_sh = path.extension().and_then(|ext| ext.to_str()) == Some("sh");
+        let is_hook = rel.starts_with(".githooks") && !name.ends_with(".sample");
+        if is_sh || is_hook {
+            out.push(path);
         }
     }
+}
+
+fn shell_scripts() -> Vec<PathBuf> {
+    let root = root();
+    let mut out = Vec::new();
+    collect_shell_scripts(&root, &root, &mut out);
+    out.sort();
     out
 }
 
