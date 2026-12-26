@@ -29,6 +29,7 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 **Evidence:** Before the fix `taplo fmt --option reorder_keys=true --check` exited 1 with `found files total=273 excluded=0` and 148 ERROR lines all under `target/`; after adding `.taplo.toml` it exits 0 with `found files total=274 excluded=260`, checking only the 13 tracked TOMLs and `.taplo.toml` itself; `just taplo-check` passes; explicit `taplo fmt ... --check Cargo.toml` still exits 0.
 
 **Boundary:** Coverage remains local + pre-commit; the CI test job still does not install taplo. The exclusion list is an explicit list, not a replacement for `.gitignore`, so a new gitignored cache directory containing TOML still needs a matching entry here.
+
 ### 2026-12-26 Exporting filled blueprint slots to `moonpub cards` required reusing the check gate and neutralizing downstream control tokens
 
 **Symptom:** Closing the "unpack reference -> fill slots -> validate -> produce cards" chain (`moonpub extract <blueprint.json> --export-cards`) has two easy-to-miss failure modes. First, export is a text transformation and could bypass the `--check-blueprint` compliance gate, leaking unfilled slots, high-risk ad-law words or off-platform diversion into `cards`. Second, `cards` parses `:::intro` as its cover fence and lines starting with `##` as inner-card section splits; free-form `new_text` written by a human or Agent may itself contain `:::` or a `##` heading, prematurely closing the cover fence or splitting one beat into several cards.

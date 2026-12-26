@@ -29,6 +29,7 @@
 **证据：** 修复前 `taplo fmt --option reorder_keys=true --check` rc=1，`found files total=273 excluded=0`、148 条 ERROR 全在 `target/`；新增 `.taplo.toml` 后同一命令 rc=0，日志 `found files total=274 excluded=260`，只检查仓库自身 13 个跟踪 TOML 与 `.taplo.toml` 本身；`just taplo-check` 通过；单独 `taplo fmt ... --check Cargo.toml` 仍 rc=0。
 
 **边界：** 仍是本地与 pre-commit 覆盖；CI test job 暂未安装 taplo，本轮不改变这一点。排除表是显式清单，不替代 `.gitignore` 的单一真源，新增被忽略的缓存目录且含 TOML 时仍需同步这里。
+
 ### 2026-12-26 蓝图槽位导出到 `cards` 必须复用校验门禁并中和下游控制符
 
 **现象：** 接通「拆参考 → 填词 → 校验 → 出卡片稿」（`moonpub extract <blueprint.json> --export-cards`）时有两个易漏的坑。一是导出本质是文本转换，可能绕过 `--check-blueprint` 合规门禁，把漏填槽位、广告法高危词或站外导流文案送进 `cards`；二是 `cards` 把 `:::intro` 当封面围栏、把以 `##` 开头的行当内页切分点，而人工或 Agent 回填的 `new_text` 是自由文本，可能恰好含 `:::` 或 `##` 标题行，导致封面围栏提前闭合或一拍被拆成多张卡。
