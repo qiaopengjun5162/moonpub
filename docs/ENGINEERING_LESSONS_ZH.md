@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 卡片渐变色系：配色与排版分离、主色只在一处裁决、未知风格名前置报错
+
+**现象：** 给 `moonpub cards` 加 `--style classic|sunset|ocean|midnight`（三套自研小红书卡片渐变色系）有三个坑：渐变风格若仍沿用文章 `theme` 主色会混出不协调配色；任何字号/内边距改动都会动到浏览器实测溢出判据；未知风格名若静默回退成默认值，用户只会以为「它没听见我」。另外 `render_card_pngs` 已在函数形态债务表里记着 7 个参数，直接再加一个 style 参数会抬债。
+
+**根因：** 主色原先只在 `cards.rs` 按文章 `theme` 推导，而浅色网格底色与墨色硬编码在 `card_html::css` 里，风格与主色分属两层、没有单一裁决点。排版几何（字号阶梯、内边距、`.card` 盒子）与浏览器溢出实测共用同一套规则，所以风格功能必须只改颜色。给已有债务函数再加位置参数会静默增加账面债务。
+
+**修复：** ① `card_html.rs` 自研 `CardStyle`（`Classic` / `Sunset` / `Ocean` / `Midnight`）、`STYLE_NAMES`、`CardStyle::parse`（容忍大小写与首尾空白，未知返回 `None`）与私有 `Palette`（底色、墨色、弱化色、代码底色、边框透明度槽位）；`css()` 从调色板取值，`Classic` 输出与引入前逐字节相同（网格底、`.28` 边框、`#475569` 副信息色），单测钉住与旧默认 HTML 完全相等。② `CardPaint { accent, style }` 把主色与风格打包传，`cover_html_with_style` / `inner_html_with_style` / `render_card_pngs` 参数个数不超棘轮；`style_accent()` 给渐变风格返回自带主色、`Classic` 返回 `None`，由 `cards.rs` 一处裁决实际主色并保留 `theme` 映射。③ `generate_cards` 在读取文章之前校验 `--style`，返回 `AppError::UnknownCardStyle`，对外沿用既有 `unknown_option`（43 条错误码注册表不动），下一步 `moonpub help cards`。④ `--style` 走 `path_and_flags_with_values`，路径前后都能写；实际 `style` 与 `accent` 写进 `card-plan.md`、文本摘要、`--json`（`style` / `accent_color`）与 `manifest.json`。
+
+**防复发：** 只改配色的主题不能碰会卡输出的几何；默认风格保持逐字节不变，旧快照与截图才可对照。派生值（主色）只在一处裁决，并分别测「沿用 theme」与「风格覆盖」两条分支。未知枚举值在碰用户文件之前直接拒绝而不是静默回退；flag 取值错误复用既有协议错误码，不扩注册表。函数已贴近形态棘轮时，把相关参数打成结构体而不是再加一个。
+
+**证据：** 单测覆盖风格名往返与拒绝、封面/内页 classic HTML 逐字节一致、三套渐变的底色/主色/墨色输出、未知风格在读取文章前被拒、渐变覆盖 theme 主色并写进计划/摘要、CLI 在路径前后解析 `--style` 与缺值报错。真实 CLI 烟测用本机 Chrome 把 4 张卡片文章分别渲成四种风格并目视截图（暖橙 sunset、冷蓝 ocean、深色 midnight、classic 不变）；`--style neon` 打印合法风格清单并退出 2。全量数字/覆盖以 `PROGRESS.md` 与 `evidence.json` 为准。操作记录 `writing/operations/2026-12-26-卡片渐变色系.md`。
+
+**边界：** 只改颜色——不复制任何外部仓库模板（CSS 独立编写），不改字号、内边距、卡片编号、浏览器溢出实测、合规/发布车道或平台声明；发布前手机预览人工确认与小红书合规优先规则不变。
+
 ### 2026-12-26 导出蓝图写作简报：复用校验门禁、不回显 `ref_text`、拒绝 `--declare-ai`
 
 **现象：** 给 `moonpub extract` 加 `--export-brief`（把填好的蓝图槽位导出成给 `draft-from-inbox` / `write` 用的 Markdown 写作简报）有三个坑：可能绕过 `--check-blueprint` 合规门禁；可能把参考 `ref_text` 又带进写作提示里诱导洗稿；`--declare-ai` 看起来能从 `--export-cards` 复用，但简报不是文章，不能写 AI 生成声明。

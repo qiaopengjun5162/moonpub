@@ -1727,7 +1727,7 @@ mod tests {
         assert!(source.contains("## 第 2 拍\n把结构先拆出来再换素材"));
 
         let cards_result =
-            crate::cards::generate_cards(&root, &Config::default(), &exported, false)?;
+            crate::cards::generate_cards(&root, &Config::default(), &exported, false, None)?;
         assert_eq!(cards_result.card_count, 3);
         let plan = fs::read_to_string(&cards_result.card_plan_path)?;
         assert!(plan.contains("## 01 · 封面"));

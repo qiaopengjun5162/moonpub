@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::article::{
     article_slug, cover_title, parse_frontmatter, resolve_article_path, strip_frontmatter,
 };
-use crate::card_html;
+use crate::card_html::{self, CardPaint, CardStyle};
 use crate::config::Config;
 use crate::error::AppError;
 
@@ -27,6 +27,8 @@ pub struct CardsResult {
     pub article: String,
     pub title: String,
     pub theme: Option<String>,
+    /// 实际使用的卡片配色风格（`classic` / `sunset` / `ocean` / `midnight`）。
+    pub style: &'static str,
     pub accent_color: String,
     /// 卡片总张数，**含封面**。以前这个字段记的是内页数，于是 `--png` 的摘要打印
     /// `cards: 6`，紧下一行又说 `png: … (7 files)`——同一个命令的两行自相矛盾，
@@ -182,7 +184,14 @@ pub fn generate_cards(
     cfg: &Config,
     article: &Path,
     png: bool,
+    style: Option<&str>,
 ) -> Result<CardsResult, AppError> {
+    let style = match style {
+        Some(name) => CardStyle::parse(name).ok_or_else(|| AppError::UnknownCardStyle {
+            name: name.to_owned(),
+        })?,
+        None => CardStyle::Classic,
+    };
     let article_path = resolve_article_path(articles_dir, article);
     let md = fs::read_to_string(&article_path).map_err(|source| AppError::Io {
         path: article_path.clone(),
@@ -193,7 +202,9 @@ pub fn generate_cards(
 
     let title = cover_title(&front, &md, &article_path);
     let theme = front.theme.clone();
-    let accent = accent_color_for(theme.as_deref()).to_owned();
+    let accent = card_html::style_accent(style)
+        .map(str::to_owned)
+        .unwrap_or_else(|| accent_color_for(theme.as_deref()).to_owned());
     let author = cfg
         .wechat_author
         .clone()
@@ -220,7 +231,12 @@ pub fn generate_cards(
     let card_plan_path = out_dir.join(format!("{slug}.card-plan.md"));
     let publish_copy_path = out_dir.join(format!("{slug}.publish-copy.md"));
 
-    let card_plan = build_card_plan(&title, &author, &accent, &theme, &subtitle, &sections);
+    let meta = PlanMeta {
+        accent: &accent,
+        theme: &theme,
+        style: style.name(),
+    };
+    let card_plan = build_card_plan_with_style(&title, &author, &meta, &subtitle, &sections);
     let publish_copy = build_publish_copy(&title, &summary, &intro, &sections, &front.tags);
 
     fs::write(&card_plan_path, card_plan).map_err(|source| AppError::Io {
@@ -241,8 +257,9 @@ pub fn generate_cards(
             path: dir.clone(),
             source,
         })?;
+        let paint = CardPaint::new(&accent, style);
         let (captured, capture_warnings) =
-            render_card_pngs(&dir, &title, &subtitle, &author, &accent, &sections, &slug)?;
+            render_card_pngs(&dir, &title, &subtitle, &author, paint, &sections, &slug)?;
         png_paths = captured;
         warnings = capture_warnings;
         cards_dir = Some(dir.display().to_string());
@@ -260,6 +277,7 @@ pub fn generate_cards(
         article: article_path.display().to_string(),
         title,
         theme,
+        style: style.name(),
         accent_color: accent,
         card_count: sections.len() + 1,
         card_plan_path: card_plan_path.display().to_string(),
@@ -289,6 +307,7 @@ struct CardsManifest {
     canvas: [u32; 2],
     author: String,
     accent: String,
+    style: &'static str,
     cards: Vec<CardEntry>,
 }
 
@@ -310,7 +329,7 @@ fn render_card_pngs(
     title: &str,
     subtitle: &str,
     author: &str,
-    accent: &str,
+    paint: CardPaint<'_>,
     sections: &[(String, String)],
     slug: &str,
 ) -> Result<(Vec<String>, Vec<String>), AppError> {
@@ -320,7 +339,7 @@ fn render_card_pngs(
     htmls.push((
         COVER_CARD,
         title.to_owned(),
-        card_html::cover_html(title, subtitle, author, accent),
+        card_html::cover_html_with_style(title, subtitle, author, paint),
     ));
     if card_html::plan_cover(title, subtitle).overflows() {
         // 封面的副信息来自 `:::intro`，长到顶穿页脚时先提醒，硬不硬由下面的实测定。
@@ -346,7 +365,7 @@ fn render_card_pngs(
         htmls.push((
             index,
             heading.clone(),
-            card_html::inner_html(index, total, heading, body, author, accent),
+            card_html::inner_html_with_style(index, total, heading, body, author, paint),
         ));
     }
 
@@ -408,7 +427,8 @@ fn render_card_pngs(
             title: title.to_owned(),
             canvas: [width, height],
             author: author.to_owned(),
-            accent: accent.to_owned(),
+            accent: paint.accent.to_owned(),
+            style: paint.style.name(),
             cards: entries,
         };
         let path = dir.join("manifest.json");
@@ -471,11 +491,17 @@ fn card_indices(section_count: usize) -> Vec<usize> {
         .collect()
 }
 
-fn build_card_plan(
+/// 卡片计划头部的配色元数据：主色、正文主题名与卡片风格。
+struct PlanMeta<'a> {
+    accent: &'a str,
+    theme: &'a Option<String>,
+    style: &'a str,
+}
+
+fn build_card_plan_with_style(
     title: &str,
     author: &str,
-    accent: &str,
-    theme: &Option<String>,
+    meta: &PlanMeta<'_>,
     subtitle: &str,
     sections: &[(String, String)],
 ) -> String {
@@ -483,15 +509,17 @@ fn build_card_plan(
     s.push_str(&format!("# 卡片切分计划 · {title}\n\n"));
     s.push_str("> 由 `moonpub cards` 生成（Punk XHS Cards 方法论：长文 → 竖版卡片）\n");
     s.push_str(&format!(
-        "> 作者/IP：{author} · 主题色：{accent}（theme: {}）\n\n",
-        theme.as_deref().unwrap_or("default")
+        "> 作者/IP：{author} · 主题色：{}（theme: {} · style: {}）\n\n",
+        meta.accent,
+        meta.theme.as_deref().unwrap_or("default"),
+        meta.style,
     ));
 
     let indices = card_indices(sections.len());
     s.push_str(&format!("## {:02} · 封面\n", indices[0]));
     s.push_str(&format!("- 标题：{title}\n"));
     s.push_str(&format!("- 作者：{author}\n"));
-    s.push_str(&format!("- 主色：{accent}\n"));
+    s.push_str(&format!("- 主色：{}\n", meta.accent));
     if !subtitle.is_empty() {
         s.push_str(&format!("- 副信息：{subtitle}\n"));
     }
@@ -569,8 +597,9 @@ pub fn cards_text(result: &CardsResult) -> String {
     // 而 `card-plan.md` 里内页是从 `02` 开始编的。
     let inner = result.card_count.saturating_sub(1);
     let mut out = format!(
-        "cards generated\n  title:    {}\n  accent:   {}\n  cards:    {} (cover + {inner} sections)\n  plan:     {}\n  copy:     {}",
+        "cards generated\n  title:    {}\n  style:    {}\n  accent:   {}\n  cards:    {} (cover + {inner} sections)\n  plan:     {}\n  copy:     {}",
         result.title,
+        result.style,
         result.accent_color,
         result.card_count,
         result.card_plan_path,
@@ -593,6 +622,22 @@ pub fn cards_text(result: &CardsResult) -> String {
 mod tests {
     use super::*;
 
+    fn build_card_plan(
+        title: &str,
+        author: &str,
+        accent: &str,
+        theme: &Option<String>,
+        subtitle: &str,
+        sections: &[(String, String)],
+    ) -> String {
+        let meta = PlanMeta {
+            accent,
+            theme,
+            style: CardStyle::Classic.name(),
+        };
+        build_card_plan_with_style(title, author, &meta, subtitle, sections)
+    }
+
     #[test]
     fn accent_color_falls_back_to_blueprint_blue() {
         assert_eq!(accent_color_for(None), "#2563EB");
@@ -609,6 +654,60 @@ mod tests {
         assert_eq!(accent_color_for(Some("one-dark")), "#3B7DD8");
         assert_eq!(accent_color_for(Some("gruvbox")), "#C2410C");
         assert_eq!(accent_color_for(Some("paper-red")), "#B23A2B");
+    }
+
+    #[test]
+    fn unknown_style_is_rejected_before_touching_the_article() {
+        let err = generate_cards(
+            Path::new("/nonexistent"),
+            &Config::default(),
+            Path::new("missing.md"),
+            false,
+            Some("neon"),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unknown card style: neon"), "{msg}");
+        assert!(msg.contains("classic, sunset, ocean, midnight"), "{msg}");
+    }
+
+    #[test]
+    fn gradient_style_overrides_theme_accent_and_is_recorded_in_the_plan() {
+        let dir = tmp_articles_dir("style");
+        let md = dir.join("article.md");
+        fs::write(
+            &md,
+            "---\ntitle: 风格\ntheme: geek-black\n---\n\n## 第一节\n正文。\n",
+        )
+        .unwrap();
+        let classic = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(classic.style, "classic");
+        assert_eq!(classic.accent_color, "#22C55E");
+
+        let midnight = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            Some("Midnight"),
+        )
+        .unwrap();
+        assert_eq!(midnight.style, "midnight");
+        assert_eq!(midnight.accent_color, "#22d3ee");
+        let plan = fs::read_to_string(&midnight.card_plan_path).unwrap();
+        assert!(plan.contains("style: midnight"), "{plan}");
+        assert!(plan.contains("#22d3ee"), "{plan}");
+        let text = cards_text(&midnight);
+        assert!(text.contains("style:    midnight"), "{text}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -767,6 +866,7 @@ mod tests {
             article: "a.md".to_string(),
             title: "T".to_string(),
             theme: Some("cyber".to_string()),
+            style: "classic",
             accent_color: "#A855F7".to_string(),
             card_count: 3,
             card_plan_path: "p".to_string(),
@@ -789,6 +889,7 @@ mod tests {
             article: "a.md".to_string(),
             title: "T".to_string(),
             theme: None,
+            style: "classic",
             accent_color: "#2563EB".to_string(),
             card_count: 5,
             card_plan_path: "p".to_string(),
@@ -819,8 +920,14 @@ mod tests {
         )
         .unwrap();
 
-        let result =
-            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
+        let result = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(result.card_count, 3, "封面就是 01，必须算一张");
         assert_eq!(
             card_indices(result.card_count - 1).len(),
@@ -850,8 +957,14 @@ mod tests {
         )
         .unwrap();
 
-        let result =
-            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
+        let result = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            None,
+        )
+        .unwrap();
         // 两节 + 封面 = 3 张，与计划里的 `01 封面 / 02 / 03` 对得上。
         assert_eq!(result.card_count, 3);
         assert!(fs::metadata(&result.card_plan_path).is_ok());
@@ -870,8 +983,14 @@ mod tests {
         let md = dir.join("article.md");
         fs::write(&md, "---\ntitle: 单卡\n---\n\n只有一段正文，没有小标题。\n").unwrap();
 
-        let result =
-            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
+        let result = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            None,
+        )
+        .unwrap();
         // 只有一段正文也要加封面：1 + 1 = 2。
         assert_eq!(result.card_count, 2);
 
@@ -888,8 +1007,14 @@ mod tests {
         )
         .unwrap();
 
-        let result =
-            generate_cards(&dir, &Config::default(), Path::new("article.md"), false).unwrap();
+        let result = generate_cards(
+            &dir,
+            &Config::default(),
+            Path::new("article.md"),
+            false,
+            None,
+        )
+        .unwrap();
         let plan = fs::read_to_string(&result.card_plan_path).unwrap();
         assert!(!plan.contains("label: foo"));
         assert!(!plan.contains("number: 3"));

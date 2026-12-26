@@ -234,7 +234,7 @@ Write an article in Markdown, render it locally, then ship it to the destination
 moonpub render article.md
 moonpub preview article.md
 moonpub ship article.md --style literary
-moonpub cards article.md --png    # ... or render the cards into <slug>.cards/NN.png (1080x1440) with local Chrome
+moonpub cards article.md --png --style sunset    # ... render 1080x1440 cards with local Chrome (--style classic|sunset|ocean|midnight)
 moonpub photo-article --src <photos/> --out <articles/> --group night --dry-run  # group photos by capture time (facts-only)
 moonpub xhs-package <archive-dir> --out <pkg> --tags '夜拍|星空'  # build a compliance package from photos (no login)
 moonpub xhs-package <dir> --cards <slug>.cards --out <pkg> --article article.md  # ... or from rendered cards
@@ -803,7 +803,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub layout-recipes` | List layout recipes and recommended themes |
 | `moonpub preview` | Open the rendered HTML in your browser |
 | `moonpub cover` | Generate a cover from article frontmatter |
-| `moonpub cards` | Split an article into Xiaohongshu-style vertical cards + publish copy; `--png` screenshots them at 1080x1440 with the local Chrome |
+| `moonpub cards` | Split an article into Xiaohongshu-style vertical cards + publish copy; `--png` screenshots them at 1080x1440 with the local Chrome; `--style classic/sunset/ocean/midnight` picks the card palette (three built-in gradient themes, colours only) |
 | `moonpub photo-article` | Build Markdown photo articles grouped by EXIF capture time; facts-only captions with provenance manifest |
 | `moonpub xhs-package` | Build a Xiaohongshu compliance package locally from a photo archive or from `cards --png` output (`--cards`); jpeg/png/webp → jpg, date/tag guards, off-platform link guards including bare domains (no scheme / `www.`), `--allow-terms` for context-dependent words, `--ai` (or `ai_generated: true` in the `--article` frontmatter, written automatically by the AI writing commands) marks AI-generated content and makes `xhs-publish --execute` refuse it (governance notice: no auto-publishing AI content; publish manually in the app with the AI declaration ticked); ad-law high-risk `copy_risk` hits also make `xhs-publish --execute` refuse (notice-level hits only warn), no login |
 | `moonpub channels-package` | Build an offline WeChat Channels upload package from an existing video via ffprobe (spec + copy red-line checks, including bare domains; compliance.json records a non-blocking `copy_risk` block, and `channels-publish --execute` refuses any high-risk `copy_risk` hit before opening the browser); `--ai` writes `compliance.json.ai_declaration_required=true` and adds an AI-declaration step to the README SOP, and `channels-publish --execute` hard-refuses such a package before opening the browser (previews plan and print a warning; legacy packages default to false); never logs in, uploads or publishes |

@@ -747,7 +747,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub layout-recipes` | 列出排版配方和推荐主题 |
 | `moonpub preview` | 浏览器打开本地 HTML 预览 |
 | `moonpub cover` | 从 frontmatter 生成封面 |
-| `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图 |
+| `moonpub cards` | 把文章拆成小红书式竖版卡片 + 发布文案；`--png` 用本机 Chrome 截成 1080×1440 卡片图；`--style classic/sunset/ocean/midnight` 选卡片配色（三套内置渐变色系，只改颜色不改排版） |
 | `moonpub photo-article` | 按 EXIF 拍摄时间分组生成照片文章 Markdown；图注只写事实，带素材来源清单 |
 | `moonpub xhs-package` | 本地把照片归档或 `cards --png` 的卡片目录（`--cards`）打成小红书合规包（图片统一转 jpg、日期/标签硬守卫、外链/导流守卫含无协议头裸域名、语境类禁词可用 `--allow-terms` 豁免并留痕；`--ai`（或 `--article` 文章 frontmatter `ai_generated: true`，AI 写作命令自动写入）标记 AI 生成内容，`xhs-publish --execute` 会拒该包，需人工 App 内发布并勾选 AI 声明；`checks.json.copy_risk` 的 `high-risk` 命中同样让 `xhs-publish --execute` 拒绝（`notice` 只警告）；不登录不上传） |
 | `moonpub channels-package` | 本地用 ffprobe 把已有视频打成视 频号合规包（规格 + 文案导流红线校验，含裸域名；`compliance.json` 另写非阻断 `copy_risk` 段，`channels-publish --execute` 对 `high-risk` 命中在开浏览器前拒绝）；`--ai` 写 `compliance.json.ai_declaration_required=true` 并在 README 的 SOP 补 AI 声明步骤，`channels-publish --execute` 对该包在开浏览器前硬拒（预演照常出计划并警告，旧包缺字段按 false）；不登录不上传不发布 |
