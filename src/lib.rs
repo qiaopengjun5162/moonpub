@@ -10,6 +10,7 @@ mod app_support;
 mod app_syndicate;
 pub mod article;
 mod bare_domains;
+pub mod bin_support;
 pub mod bundle;
 pub mod cli;
 pub mod config;

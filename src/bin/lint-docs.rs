@@ -14,8 +14,10 @@
 
 use std::collections::BTreeSet;
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+
+use moonpub::bin_support::{find_in_path, git_repo_root};
 
 const DEFAULT_BASE: &str = "origin/main";
 
@@ -26,7 +28,7 @@ fn main() {
 }
 
 fn run(changed: bool) -> i32 {
-    if let Some(root) = repo_root()
+    if let Some(root) = git_repo_root()
         && let Err(err) = env::set_current_dir(&root)
     {
         eprintln!("无法切换到仓库根目录 {}: {err}", root.display());
@@ -175,19 +177,6 @@ fn git_output(args: &[&str]) -> Result<Vec<u8>, i32> {
     }
 }
 
-fn repo_root() -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let root = PathBuf::from(text.trim_end_matches(['\n', '\r']));
-    root.is_dir().then_some(root)
-}
-
 fn run_markdownlint(files: &[String]) -> i32 {
     let mut cmd = lint_command(files);
     match cmd.status() {
@@ -200,7 +189,7 @@ fn run_markdownlint(files: &[String]) -> i32 {
 }
 
 fn lint_command(files: &[String]) -> Command {
-    let mut cmd = match find_executable("markdownlint-cli2") {
+    let mut cmd = match find_in_path("markdownlint-cli2") {
         Some(bin) => Command::new(bin),
         None => {
             let mut npx = Command::new("npx");
@@ -211,26 +200,6 @@ fn lint_command(files: &[String]) -> Command {
     cmd.arg("--no-globs");
     cmd.args(files);
     cmd
-}
-
-fn find_executable(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.is_file()
-            && std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 #[cfg(test)]

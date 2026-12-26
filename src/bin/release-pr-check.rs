@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use moonpub::bin_support::find_in_path;
+
 const ALLOWED_FILES: &[&str] = &[
     ".release-please-manifest.json",
     "CHANGELOG.md",
@@ -944,30 +946,6 @@ fn run_selftest(root: &Path) -> i32 {
 
 // ---------------------------------------------------------------- 主流程
 
-fn find_in_path(name: &str) -> bool {
-    let Some(paths) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&paths).any(|dir| {
-        let p = dir.join(name);
-        p.is_file() && is_executable(&p)
-    })
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
 fn env_or(name: &str, default: &str) -> String {
     match env::var(name) {
         Ok(v) if !v.is_empty() => v,
@@ -1483,7 +1461,7 @@ fn run_live_steps(root: &Path, opts: &CliOpts) -> Result<i32, i32> {
 }
 
 fn run_live(root: &Path, opts: &CliOpts) -> i32 {
-    if !find_in_path("gh") {
+    if find_in_path("gh").is_none() {
         eprintln!("gh is required: https://cli.github.com");
         return 1;
     }

@@ -46,6 +46,7 @@ MoonPub 是纯 Rust 命令行工作台（本地优先的多平台发布工作台
 - 仅「万不得已或特殊情况」可以例外；例外必须在 PR 描述与 `writing/operations/` 操作记录里写明理由与不可替代原因，并标注「需用户确认 / 登记豁免」，完成用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 前不得合入。
 - 守卫：`tests/python_free_repo.rs` 检查跟踪与工作区零 `.py`（排除 `.agents/` 外部技能包），登记在 `invariants.toml` id=85。
 - 守卫：`tests/rust_first_scripts.rs` 递归扫描全仓维护用 shell 脚本与 `.githooks/*` hook（只跳过历史取证快照 `writing/assets/`、外部技能包与构建缓存），出现判定逻辑或转发到不存在的 `src/bin/<name>.rs` 即红，登记在 `invariants.toml` id=90。
+- 维护型 `src/bin/*.rs` 共用 `src/bin_support.rs` 的 `git_repo_root` / `project_root` / `exit_code` / `find_in_path` / `is_executable` / `run_inherit`，不要在二进制里再复制同一套路径与进程辅助。
 
 ## 常用验证
 

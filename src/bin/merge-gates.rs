@@ -7,10 +7,11 @@
 //!        (default worktree-dir: current dir)
 //! Exit: 0 all green, 1 at least one gate failed, 2 bad arguments.
 
-use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
+
+use moonpub::bin_support::{exit_code, is_executable};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -57,20 +58,6 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         dir_set = true;
     }
     Ok(Options { fast, dir })
-}
-
-fn exit_code(status: ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    1
 }
 
 #[cfg(unix)]
@@ -133,7 +120,7 @@ fn capture(argv: &[&str], mode: StderrMode) -> Captured {
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&out.stderr));
             Captured {
-                code: exit_code(out.status),
+                code: exit_code(&out.status),
                 output: text,
             }
         }
@@ -166,21 +153,6 @@ fn first_lines(output: &str, max_lines: usize) -> Vec<String> {
         return Vec::new();
     }
     trimmed.lines().take(max_lines).map(str::to_owned).collect()
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match fs::metadata(path) {
-            Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 fn run_gate(label: &str, argv: &[&str], tally: &mut Tally) {

@@ -16,9 +16,11 @@
 //! 注意：检查数为 0 时即使 mergeStateStatus 显示 CLEAN 也不算通过（release-please PR 在
 //! workflow 等待人工批准时就是「run 存在但零 job」），脚本会继续轮询直到超时退出 2。
 
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use moonpub::bin_support::exit_code;
 
 const USAGE: &str = "usage: ./scripts/pr-poll.sh <pr-number> [interval-seconds=20] [max-polls=90]";
 const JSON_STATUS: &str = "mergeStateStatus,statusCheckRollup";
@@ -80,20 +82,6 @@ fn parse_args(args: &[String]) -> Result<Config, ArgError> {
     })
 }
 
-fn exit_code(status: ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    1
-}
-
 fn gh_view(pr: &str, json: &str, jq: &str) -> Command {
     let mut cmd = Command::new("gh");
     cmd.args(["pr", "view", pr, "--json", json, "--jq", jq])
@@ -109,7 +97,7 @@ fn status_line(pr: &str) -> (String, i32) {
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&out.stderr));
             let trimmed = text.trim_end_matches('\n').to_owned();
-            (trimmed, exit_code(out.status))
+            (trimmed, exit_code(&out.status))
         }
         Err(err) => (format!("{err}"), 127),
     }
@@ -138,7 +126,7 @@ fn failure_count_nonzero(pr: &str) -> bool {
         Ok(out) => out,
         Err(_) => return false,
     };
-    if exit_code(out.status) != 0 {
+    if exit_code(&out.status) != 0 {
         return false;
     }
     fails_nonzero(&String::from_utf8_lossy(&out.stdout))

@@ -13,9 +13,11 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use moonpub::bin_support::exit_code;
 
 const PINNED_MUTANTS: &str = "27.1.0";
 const EXRE_PENDING_MARKER: &str = "@mutants-pending";
@@ -1051,7 +1053,7 @@ fn cargo_mutants_version_strict() -> Result<String, i32> {
         .output()
     {
         Ok(o) if o.status.success() => Ok(parse_version_token(&o)),
-        Ok(o) => Err(status_code(&o.status)),
+        Ok(o) => Err(exit_code(&o.status)),
         Err(_) => Err(127),
     }
 }
@@ -1083,7 +1085,7 @@ fn ensure_tool(opts: &Options) -> Result<String, i32> {
                 .status();
             match status {
                 Ok(s) if s.success() => {}
-                Ok(s) => return Err(status_code(&s)),
+                Ok(s) => return Err(exit_code(&s)),
                 Err(e) => {
                     eprintln!("{e}");
                     return Err(127);
@@ -1111,24 +1113,10 @@ fn ensure_tool(opts: &Options) -> Result<String, i32> {
     Ok(current)
 }
 
-fn status_code(status: &ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
-    }
-    1
-}
-
 fn run_inherit(mut cmd: Command) -> i32 {
     match cmd.status() {
         Ok(s) if s.success() => 0,
-        Ok(s) => status_code(&s),
+        Ok(s) => exit_code(&s),
         Err(e) => {
             eprintln!("{e}");
             127
@@ -1224,7 +1212,7 @@ fn prepare_changed_diff(
         .status();
     match status {
         Ok(s) if s.success() => {}
-        Ok(s) => return Err(status_code(&s)),
+        Ok(s) => return Err(exit_code(&s)),
         Err(e) => {
             eprintln!("{e}");
             return Err(127);
@@ -1319,7 +1307,7 @@ fn run_well_formed(args: &[String], opts: &Options) -> i32 {
         let mut cmd = Command::new("cargo");
         cmd.arg("mutants").args(&args);
         match cmd.status() {
-            Ok(s) => status_code(&s),
+            Ok(s) => exit_code(&s),
             Err(e) => {
                 eprintln!("{e}");
                 127
