@@ -713,12 +713,20 @@ pub(crate) fn parse_whisper_json(value: &Value) -> Vec<Cue> {
             if text.is_empty() {
                 continue;
             }
-            let secs = item
-                .get("offsets")
+            let offsets = item.get("offsets");
+            let secs = offsets
                 .and_then(|offsets| offsets.get("from"))
                 .and_then(Value::as_f64)
                 .map(|ms| ms / 1000.0);
-            cues.push(Cue { secs, text });
+            let end_secs = offsets
+                .and_then(|offsets| offsets.get("to"))
+                .and_then(Value::as_f64)
+                .map(|ms| ms / 1000.0);
+            cues.push(Cue {
+                secs,
+                end_secs,
+                text,
+            });
         }
     }
     if cues.is_empty()
@@ -730,7 +738,12 @@ pub(crate) fn parse_whisper_json(value: &Value) -> Vec<Cue> {
                 continue;
             }
             let secs = item.get("start").and_then(Value::as_f64);
-            cues.push(Cue { secs, text });
+            let end_secs = item.get("end").and_then(Value::as_f64);
+            cues.push(Cue {
+                secs,
+                end_secs,
+                text,
+            });
         }
     }
     cues
@@ -933,6 +946,7 @@ mod tests {
         let cues = parse_whisper_json(&value);
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].secs, Some(0.0));
+        assert_eq!(cues[0].end_secs, Some(1.2));
         assert_eq!(cues[0].text, "你好 世界");
     }
 
@@ -943,6 +957,7 @@ mod tests {
         });
         let cues = parse_whisper_json(&value);
         assert_eq!(cues[0].secs, Some(1.5));
+        assert_eq!(cues[0].end_secs, Some(2.5));
         assert_eq!(cues[0].text, "second format");
     }
 

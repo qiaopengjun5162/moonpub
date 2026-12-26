@@ -12,6 +12,8 @@ use crate::error::AppError;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cue {
     pub secs: Option<f64>,
+    /// 字幕或 whisper 分段自带的结束秒；纯文本 `[mm:ss]` 文稿没有结束标签，为 `None`。
+    pub end_secs: Option<f64>,
     pub text: String,
 }
 
@@ -80,6 +82,7 @@ pub(crate) fn parse_plain_transcript(input: &str, source: &str) -> Transcript {
         } else {
             cues.push(Cue {
                 secs: None,
+                end_secs: None,
                 text: trimmed.to_owned(),
             });
         }
@@ -112,6 +115,9 @@ pub(crate) fn parse_cues(input: &str) -> Vec<Cue> {
         let Some(timing_index) = lines.iter().position(|line| line.contains("-->")) else {
             continue;
         };
+        let end_raw = lines[timing_index]
+            .split_once("-->")
+            .map_or("", |(_, end)| end);
         if lines
             .iter()
             .take(timing_index)
@@ -131,13 +137,24 @@ pub(crate) fn parse_cues(input: &str) -> Vec<Cue> {
         if cleaned.is_empty() {
             continue;
         }
-        push_cue(&mut cues, secs, &cleaned, &previous_lines);
+        let end_secs = end_raw
+            .split_whitespace()
+            .next()
+            .and_then(parse_timestamp)
+            .filter(|end| *end > secs);
+        push_cue(&mut cues, secs, end_secs, &cleaned, &previous_lines);
         previous_lines = cleaned;
     }
     merge_same_second(cues)
 }
 
-fn push_cue(cues: &mut Vec<Cue>, secs: f64, cleaned: &[String], previous_lines: &[String]) {
+fn push_cue(
+    cues: &mut Vec<Cue>,
+    secs: f64,
+    end_secs: Option<f64>,
+    cleaned: &[String],
+    previous_lines: &[String],
+) {
     let mut fresh: Vec<String> = Vec::new();
     for line in cleaned {
         if previous_lines.iter().any(|previous| previous == line) {
@@ -156,14 +173,16 @@ fn push_cue(cues: &mut Vec<Cue>, secs: f64, cleaned: &[String], previous_lines: 
         if last.text == text {
             return;
         }
-        // 自动字幕的逐词展开：新块是旧块的延长，用更完整的文本替换，保留起始时间。
+        // 自动字幕的逐词展开：新块是旧块的延长，用更完整的文本替换，保留起始时间并刷新结束时间。
         if cleaned.len() == 1 && text.starts_with(last.text.as_str()) {
             last.text = text;
+            last.end_secs = end_secs;
             return;
         }
     }
     cues.push(Cue {
         secs: Some(secs),
+        end_secs,
         text,
     });
 }
@@ -182,6 +201,9 @@ fn merge_same_second(cues: Vec<Cue>) -> Vec<Cue> {
                 last.text = cue.text;
             } else if !last.text.ends_with(cue.text.as_str()) {
                 last.text = format!("{} {}", last.text, cue.text);
+            }
+            if cue.end_secs.is_some() {
+                last.end_secs = cue.end_secs;
             }
             continue;
         }
@@ -292,6 +314,7 @@ fn parse_bracketed_line(line: &str) -> Option<Cue> {
     let secs = parse_timestamp(stamp)?;
     Some(Cue {
         secs: Some(secs),
+        end_secs: None,
         text: text.to_owned(),
     })
 }
@@ -357,6 +380,8 @@ mod tests {
         let cues = parse_cues(input);
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].secs, Some(0.5));
+        assert_eq!(cues[0].end_secs, Some(2.0));
+        assert_eq!(cues[1].end_secs, Some(3.0));
         assert_eq!(cues[0].text, "第一句");
         assert_eq!(cues[1].text, "第二句");
     }
@@ -376,6 +401,7 @@ mod tests {
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].text, "你好世界");
         assert_eq!(cues[0].secs, Some(0.0));
+        assert_eq!(cues[0].end_secs, Some(3.0));
     }
 
     #[test]

@@ -367,6 +367,8 @@
   - 吸收记录: `docs/MEDIA_SKILLS_REFERENCE_ZH.md`（6 个仓库星标与许可证实测核对、合规取舍、humanize 标点残留修复）
 - AllenZhan「0 代码做抖音小站：6 套高停留玩法开源成 Skill（附可玩 Demo）」: <https://x.com/AllenZhanai/status/2136282221959098506> · [X Article](https://x.com/i/article/2136145472243040256) · [上游策划 Skill 仓库](https://github.com/AllenZhan0707/douyin-xiaozhan-planner-skill) · [官方 CLI 安装文档](https://creator.douyin.com/doubridge/interact_bridge_cli/install.md)
   - 吸收记录: `docs/DOUYIN_XIAOZHAN_REFERENCE_ZH.md`（抖音小站官方文档核实项与作者口径区分、6 套纯单击母版、防洗歪标签、诱导分享解锁高危规则与包发布硬禁词重扫）
+- 五一同学「刷到爆款链接丢给 Popost 做同款」: <https://x.com/wuyi_ai/status/2136281019330572697> · [PopostAI/popost](https://github.com/PopostAI/popost)
+  - 吸收记录: `docs/POPOST_REFERENCE_ZH.md`（修改版 Apache `LicenseRef-Popost` 商用/衍生分发限制、模板与模型计费核实、`extract --blueprint` 离线节拍槽位蓝图与 `Cue.end_secs` 保留）
 
 ### 用户实际文章
 
@@ -381,4 +383,4 @@
 
 ---
 
-> 最后更新: 2026-12-25
+> 最后更新: 2026-12-26

@@ -17,7 +17,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--whisper-bin",
 ];
 
-const BOOL_FLAGS: &[&str] = &["--ai", "--summary", "--script", "--ocr"];
+const BOOL_FLAGS: &[&str] = &["--ai", "--summary", "--script", "--ocr", "--blueprint"];
 
 const MAX_HOOKS: usize = 20;
 
@@ -62,6 +62,7 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
         script: tokens.flag("--script"),
         translate,
         ocr: tokens.flag("--ocr"),
+        blueprint: tokens.flag("--blueprint"),
         whisper_model: tokens.value("--whisper-model").map(PathBuf::from),
         whisper_bin: tokens.value("--whisper-bin").map(PathBuf::from),
     })
@@ -169,10 +170,13 @@ mod tests {
 
     #[test]
     fn flags_are_order_independent() -> Result<(), Box<dyn std::error::Error>> {
-        let command = parse(&["--ocr", "note.png", "--summary"])?;
+        let command = parse(&["--ocr", "note.png", "--summary", "--blueprint"])?;
         assert_eq!(command.input, "note.png");
         assert!(command.ocr);
         assert!(command.summary);
+        assert!(command.blueprint);
+        let default_off = parse(&["note.png"])?;
+        assert!(!default_off.blueprint);
         Ok(())
     }
 
