@@ -76,6 +76,7 @@ const FORBIDDEN: &[&str] = &[
     "小红书",
     "淘宝",
     "评论区扣",
+    "收款码",
     "主页有货",
     "去搜",
 ];
@@ -319,6 +320,15 @@ pub fn parse_allow_terms(raw: Option<&str>) -> Result<Vec<String>, String> {
         out.push(term.to_owned());
     }
     Ok(out)
+}
+
+/// 发布侧重扫从包内 JSON 读出的 `allowed_terms` 时过滤掉不可豁免词：
+/// `parse_allow_terms` 只在 CLI 入口拦，磁盘上的 `compliance.json` 可能被手工改过。
+pub(crate) fn filter_waivable_terms(terms: Vec<String>) -> Vec<String> {
+    terms
+        .into_iter()
+        .filter(|t| !NOT_WAIVABLE.iter().any(|n| n.eq_ignore_ascii_case(t)))
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -640,6 +650,20 @@ mod tests {
         let hits = forbidden_hits("私信我加我", &["私信".to_owned()]);
         assert!(!hits.iter().any(|h| h == "私信"), "{hits:?}");
         assert!(hits.iter().any(|h| h == "加我"), "{hits:?}");
+    }
+
+    #[test]
+    fn filter_waivable_terms_strips_not_waivable_from_disk_json() {
+        let raw = vec![
+            "微信".to_owned(),
+            "扫码".to_owned(),
+            "收款码".to_owned(),
+            "+86".to_owned(),
+        ];
+        assert_eq!(
+            filter_waivable_terms(raw),
+            vec!["微信".to_owned(), "收款码".to_owned()]
+        );
     }
 
     #[test]

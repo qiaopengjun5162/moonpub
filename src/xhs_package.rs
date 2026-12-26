@@ -377,7 +377,7 @@ fn parse_scene_names(md: &str) -> Vec<String> {
 /// 因为表里有 `weixin` / `GPS` 这种大小写混排的条目。
 /// 豁免只抹掉精确命中的那一条：豁免「微信扫码」不会顺手把「扫码」也抹掉，
 /// 「扫码」仍在表里独立命中，所以不存在「用一个长词盖掉多个红线」的绕过。
-fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
+pub(crate) fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
     let lower = text.to_lowercase();
     let mut hits: Vec<String> = FORBIDDEN
         .iter()
@@ -394,6 +394,16 @@ fn forbidden_hits(text: &str, waived: &[String]) -> Vec<String> {
 fn is_waived(term: &str, waived: &[String]) -> bool {
     let t = term.to_lowercase();
     waived.iter().any(|w| w.to_lowercase() == t)
+}
+
+/// 发布侧重扫从包内 JSON 读出的 `allowed_terms` 时过滤掉不可豁免词：
+/// `NOT_WAIVABLE` 原本只在 CLI 入口 `parse_allow_terms` 拦，磁盘上的 `checks.json`
+/// 若被手工塞入「扫码」不能信。
+pub(crate) fn filter_waivable_terms(terms: Vec<String>) -> Vec<String> {
+    terms
+        .into_iter()
+        .filter(|t| !NOT_WAIVABLE.iter().any(|n| n.eq_ignore_ascii_case(t)))
+        .collect()
 }
 
 /// 解析并校验 `--allow-terms`。豁免是人的判断，但判断范围有限：隐私与
@@ -2602,5 +2612,72 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(out.join("note-01/checks.json")).unwrap())
                 .unwrap();
         assert_eq!(checks["ai_declaration_required"], true);
+    }
+
+    #[test]
+    fn plan_package_rescans_note_md_and_ignores_tampered_not_waivable_terms() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path();
+        let cards = src.join("demo.cards");
+        make_cards(&cards, "收纳清单", &["封面", "第一格", "第二格"]);
+        fs::write(src.join("demo.md"), "# 收纳清单\n\n讲收纳。\n").unwrap();
+        let make_opts = |out: PathBuf, allow: Option<&str>, cards_dir: &Path| XhsPackageOptions {
+            src: src.to_path_buf(),
+            out,
+            article: Some("demo.md".to_owned()),
+            titles: None,
+            title_base: None,
+            copy_file: None,
+            tags: Some("收纳".to_owned()),
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: Some(cards_dir.to_path_buf()),
+            allow_terms: allow.map(str::to_owned),
+            ai_generated: false,
+        };
+
+        // 1. 干净包打包后往 note.md 塞禁词，发布侧 plan_package 必须判 passed=false
+        let clean_dir = src.join("pkg-clean");
+        build_package(&make_opts(clean_dir.clone(), None, &cards)).unwrap();
+        assert!(
+            crate::xhs::plan_package(&clean_dir, Some("note-01"), false)
+                .unwrap()
+                .passed
+        );
+        let note_path = clean_dir.join("note-01/note.md");
+        let mut note_md = fs::read_to_string(&note_path).unwrap();
+        note_md.push_str("\n扫码领福利，见 https://example.com\n");
+        fs::write(&note_path, &note_md).unwrap();
+        let report = crate::xhs::plan_package(&clean_dir, Some("note-01"), false).unwrap();
+        assert!(!report.passed, "打包后改 note.md 加禁词不得放行");
+        assert!(report.warnings.iter().any(|w| w.contains("发布前重扫")));
+
+        // 2. 正常记录的 allowed_terms（微信）在重扫时仍生效；但篡改 allowed_terms 加「扫码」无效
+        let cards2 = src.join("wx.cards");
+        make_cards(&cards2, "工具清单", &["封面", "微信官方编辑器"]);
+        let wx_dir = src.join("pkg-wx");
+        build_package(&make_opts(wx_dir.clone(), Some("微信"), &cards2)).unwrap();
+        assert!(
+            crate::xhs::plan_package(&wx_dir, Some("note-01"), false)
+                .unwrap()
+                .passed
+        );
+
+        let checks_path = wx_dir.join("note-01/checks.json");
+        let mut checks: Value =
+            serde_json::from_str(&fs::read_to_string(&checks_path).unwrap()).unwrap();
+        checks["allowed_terms"] = serde_json::json!(["微信", "扫码"]);
+        fs::write(&checks_path, serde_json::to_string_pretty(&checks).unwrap()).unwrap();
+        let wx_note_path = wx_dir.join("note-01/note.md");
+        let mut wx_note = fs::read_to_string(&wx_note_path).unwrap();
+        wx_note.push_str("\n扫码咨询\n");
+        fs::write(&wx_note_path, wx_note).unwrap();
+        assert!(
+            !crate::xhs::plan_package(&wx_dir, Some("note-01"), false)
+                .unwrap()
+                .passed,
+            "NOT_WAIVABLE 词即便写进 allowed_terms 也不得豁免"
+        );
     }
 }

@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-25 包发布侧只重扫广告法词不重扫硬禁词：打包后往 `note.md`/`caption.txt` 加「加微信/外链」可绕过快照 `passed=true`
+
+**现象：** 小红书、视频号、抖音、快手四条「离线包 → 浏览器发布」车道在加载合规包时，只检查打包写入的 `checks.json.passed` / `compliance.json.overall_passed`（或再查 `forbidden_is_hard_gate=true`），随后对当前磁盘文案**只重扫 `copy_risk` 的 `high-risk`**，从不重新调用各包的 `forbidden_hits`。实测（单测复现）：先用干净文案打出 `passed=true` 的包，再直接往包内 `caption.txt` / `note.md` 写入「加微信」「https://…」「github.com」「收款码」，计划照样通过，可进入 `--execute` 填表链。
+
+**根因：** 把「打包时刻的硬禁词快照」误当成了「发布时刻的硬禁词门禁」。`checks.json` 的 `passed` 只对打包那次扫描成立，而 `plan_from_package` / `plan_package` 随后又是从磁盘实时读 `caption.txt` / `copy.txt` / `note.md` 去填表单——重扫了 `copy_risk` 却漏了同为硬门禁的 `forbidden_hits`，两套扫描范围不一致。此外 `allowed_terms`（`--allow-terms` 豁免词）只存在包内 JSON 里，若重扫直接采信 JSON 而不复核 `NOT_WAIVABLE`（原本只在 CLI 入口 `parse_allow_terms` 校验），手工篡改 `allowed_terms` 还能豁免「扫码」这类不可豁免词。
+
+**修复：** ① `xhs.rs`（`load_selected_note_plan` 重扫 `note.md`，命中则把该篇 `passed` 判为 false 并写警告，复用原有 `!report.passed` 拒绝逻辑）、`channels_publish.rs`（重扫 `copy.txt`/`title.txt`）、`douyin_publish.rs`（重扫 `caption.txt`/标题）、`kuaishou_publish.rs`（重扫最终 `description`）统一在生成计划前重扫各包同一个 `forbidden_hits`；② 小红书/视频号重扫的 `allowed_terms` 只取包内记录，并经新加的 `filter_waivable_terms` 过滤掉 `NOT_WAIVABLE`（不改动打包端 `forbidden_hits` 原有函数契约与单测）；③ `copy_risk` 新增 `induced-share-unlock` `high-risk` 规则（交换条件词与「转发 N 个群」数字规则，原 `induced-sharing` 6 词保持 `notice` 不误伤科普文），抖音/快手/视频号包 `FORBIDDEN` 补「收款码」。
+
+**防复发：** 凡「打包端写 passed 快照、发布端按当前文件填表」的架构，发布端必须把**所有**硬门禁函数（不只是 `copy_risk`）按同一口径对实际填表文本重跑一遍；新增一条打包硬门禁时同步检查它的发布侧重扫点。把 `NOT_WAIVABLE` 这类只写在 CLI 解析层的约束，下沉成发布侧读 JSON 时的过滤函数并配「篡改 JSON 也不能豁免」的负向测试。
+
+**证据：** 4 条发布侧回归测试（`plan_rescans_live_caption_for_forbidden_words_after_packaging`、`plan_rescans_live_copy_for_forbidden_and_respects_waivers`、`plan_rescans_live_description_for_forbidden_words_after_packaging`、`plan_package_rescans_note_md_and_ignores_tampered_not_waivable_terms`）覆盖干净包放行、改字后拦截、改回干净后恢复、`allowed_terms` 篡改仍拦 `NOT_WAIVABLE`；另有 `filter_waivable_terms` 单测与 `copy_risk` 2 条分层测试。rebase 到最新 main 后全量 3511 passed / 2 skipped。操作记录 `writing/operations/2026-12-25-抖音小站参考与包发布硬禁词重扫.md`。
+
 ### 2026-12-25 移植公开视频拆解能力为 `moonpub extract`：文稿 H1 重复入正文、小时时间戳与 `bili` 口径不一致、无视频链接误报 `internal_error`
 
 **现象：** 按 DouSnap 类公开内容拆解工作流新增 `moonpub extract <url|file|dir>` 时，本地 Markdown 文稿把首行 H1 也当口播正文，导致 `transcript.md` 与 `metadata.title` 重复、行数偏大；超过一小时的 VTT 时间戳测试按 `[01:02:03]` 断言，但实际沿用 `bili subtitle` 口径输出 `[1:02:03]`；补完四份命令文档与帮助说明后，`help::tests::overview_fits_on_one_screen` 因总览涨到 110 行变红，README 新增的示例命令又必须能被 `Options::parse` 真实解析；拿用户分享的公开推文实跑时，`yt-dlp` 明确返回 `No video could be found in this tweet`，却被归成 `internal_error` 并附上无关的 CI 编译课例，提示还叫用户去安装/升级 `yt-dlp`。

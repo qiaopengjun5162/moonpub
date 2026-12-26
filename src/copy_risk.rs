@@ -297,6 +297,24 @@ const WORD_RULES: &[WordRule] = &[
             "集赞",
         ],
     },
+    WordRule {
+        // 明确的「以转发/分享换解锁或查看结果」交换条件句，微信/抖音/小红书均禁。
+        // 只收强指向词；语境词（如「集赞」「点击右上角」）保持上方 Notice 不硬拒。
+        id: "induced-share-unlock",
+        level: Level::High,
+        words: &[
+            "转发解锁",
+            "分享解锁",
+            "转发后解锁",
+            "分享后解锁",
+            "转发后可查看",
+            "分享后可查看",
+            "转发后查看答案",
+            "分享后查看答案",
+            "助力解锁",
+            "邀请好友助力",
+        ],
+    },
 ];
 
 /// 数字型规则：`prefix + 数字 + suffix`（`prefix` 为空表示任意数字开头）。
@@ -343,6 +361,44 @@ const NUMERIC_RULES: &[NumericRule] = &[
         level: Level::High,
         prefix: "",
         suffix: "岁以下",
+    },
+    // 「转发3个群 / 转发 3 个群 / 转发到3个群」门槛式诱导分享。
+    // scan_numeric 要求 prefix 紧贴数字，故空格写进 prefix；各条起点/后缀互斥不会重复命中。
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发",
+        suffix: "个群",
+    },
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发 ",
+        suffix: "个群",
+    },
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发 ",
+        suffix: " 个群",
+    },
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发到",
+        suffix: "个群",
+    },
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发到 ",
+        suffix: "个群",
+    },
+    NumericRule {
+        id: "induced-share-unlock",
+        level: Level::High,
+        prefix: "转发到 ",
+        suffix: " 个群",
     },
 ];
 
@@ -936,5 +992,67 @@ mod tests {
                 report.hits
             );
         }
+    }
+
+    #[test]
+    fn forced_share_unlock_phrases_are_high_risk() {
+        for text in [
+            "转发解锁完整答案",
+            "把本文分享解锁后截图",
+            "转发后解锁隐藏章节",
+            "分享后查看答案",
+            "邀请好友助力领取资料",
+        ] {
+            let report = scan_plain(text, "body");
+            assert!(
+                report
+                    .high_hits()
+                    .iter()
+                    .any(|h| h.rule_id == "induced-share-unlock"),
+                "{text} 应命中高危强制分享：{:?}",
+                report.hits
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_group_share_thresholds_are_high_risk() {
+        for text in [
+            "转发3个群解锁答案",
+            "转发 5 个群领取资料",
+            "转发到3个群",
+            "转发到 2 个群",
+        ] {
+            let report = scan_plain(text, "body");
+            let matches: Vec<_> = report
+                .hits
+                .iter()
+                .filter(|h| h.rule_id == "induced-share-unlock")
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{text} 应只命中一次数字规则：{:?}",
+                report.hits
+            );
+            assert_eq!(matches[0].level, Level::High);
+        }
+        for clean in [
+            "欢迎转发给需要的朋友",
+            "转发到朋友圈",
+            "集赞活动为什么有效",
+            "点击右上角分享",
+        ] {
+            let report = scan_plain(clean, "body");
+            assert!(
+                report.high_hits().is_empty(),
+                "{clean} 是语境词或普通表达，不应进入 High：{:?}",
+                report.hits
+            );
+        }
+        // 原有 Notice 词不与新规则重复计次
+        let legacy = scan_plain("转发领取资料", "body");
+        assert_eq!(legacy.hits.len(), 1);
+        assert_eq!(legacy.hits[0].level, Level::Notice);
     }
 }

@@ -365,6 +365,8 @@
   - 吸收记录: `docs/CONTENT_QUALITY_REFERENCE_ZH.md`（7 层钩子漏斗、爆款钩子生成器提示词）
 - 陈发财「实测 18 个自媒体 Skill，能打的 6 个」: <https://x.com/Chenfacai0/status/2136227928425861453>
   - 吸收记录: `docs/MEDIA_SKILLS_REFERENCE_ZH.md`（6 个仓库星标与许可证实测核对、合规取舍、humanize 标点残留修复）
+- AllenZhan「0 代码做抖音小站：6 套高停留玩法开源成 Skill（附可玩 Demo）」: <https://x.com/AllenZhanai/status/2136282221959098506> · [X Article](https://x.com/i/article/2136145472243040256) · [上游策划 Skill 仓库](https://github.com/AllenZhan0707/douyin-xiaozhan-planner-skill) · [官方 CLI 安装文档](https://creator.douyin.com/doubridge/interact_bridge_cli/install.md)
+  - 吸收记录: `docs/DOUYIN_XIAOZHAN_REFERENCE_ZH.md`（抖音小站官方文档核实项与作者口径区分、6 套纯单击母版、防洗歪标签、诱导分享解锁高危规则与包发布硬禁词重扫）
 
 ### 用户实际文章
 

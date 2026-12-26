@@ -436,7 +436,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "douyin-publish <package-dir> [--execute] [--probe] [--confirm-publish] [--headed] [--article <article.md>]",
         summary: "Fill a Douyin package into the creator form; --confirm-publish posts for real (account risk is yours)",
         notes: &[
-            "Only accepts a douyin-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
+            "Only accepts a douyin-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths. Hard forbidden terms (contact info, links, payment codes, bare domains) are also re-scanned on the live caption.txt and title so post-packaging edits cannot bypass the packaging snapshot.",
             "Default is PLAN ONLY: no browser, no network. --execute really switches to the image-text tab, uploads images, and fills title/body via CDP; it stops before publish unless --confirm-publish is given.",
             "--probe is a read-only DOM/login diagnostic: opens the page, reports login state and layout self-check, fills nothing and clicks nothing. Screenshots land in <package>/publish-log/.",
             "--confirm-publish is the explicit public action: before clicking it verifies the publish-page URL, the visible title and every body-paragraph prefix against the plan (refusing on mismatch), hard-gates on draft labels, clicks the publish button, waits up to five minutes for SMS/device verification (never solves it), then checks the content-manager page by title.",
@@ -456,7 +456,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "kuaishou-publish <package-dir> [--execute] [--confirm-publish] [--probe] [--headed] [--article <article.md>] [--music <关键词|auto|none>] [--hotspot <关键词|auto|none>] [--declare <声明>]",
         summary: "Fill a Kuaishou package into the creator form; --confirm-publish posts for real (account risk is yours)",
         notes: &[
-            "Only accepts a kuaishou-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths.",
+            "Only accepts a kuaishou-package/v1 compliance package: manifest.json schema/publish_action=none and checks.json passed=true with forbidden_is_hard_gate. Never fills arbitrary paths. Hard forbidden terms (contact info, links, payment codes, bare domains) are also re-scanned on the filled description so post-packaging edits cannot bypass the packaging snapshot.",
             "Default is PLAN ONLY: no browser, no network. --execute really switches to the image-text tab (or uploads the single video), uploads assets and fills the description (title + body + up to 3 topics) via CDP; it stops before publish unless --confirm-publish is given.",
             "--probe is a read-only DOM/login diagnostic: opens the page, reports login state and layout self-check, fills nothing and clicks nothing. Screenshots land in <package>/publish-log/.",
             "--confirm-publish is the explicit public action: it hard-gates on draft labels, clicks the publish button, waits up to five minutes for SMS/device verification (never solves it), confirms the AntD confirm modal, then checks the video-manager page by title.",
@@ -476,7 +476,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "xhs-publish <package-dir> --note <note-01> | --all [--execute] [--probe] [--headed] [--temporary-profile] [--article <article.md>]",
         summary: "Publish a compliance-checked Xiaohongshu photo note (RISK: see notes)",
         notes: &[
-            "Only accepts a xhs_package.py compliance package: compliance.json overall_passed=true and publish_action=none, plus each note's checks.json passed. Never publishes arbitrary paths.",
+            "Only accepts a xhs_package.py compliance package: compliance.json overall_passed=true and publish_action=none, plus each note's checks.json passed. Never publishes arbitrary paths. Hard forbidden terms are also re-scanned on the live note.md (honoring only the package's allowed_terms and never NOT_WAIVABLE terms); hits set passed=false before any browser run.",
             "Default is DRY RUN (preflight only). --execute really logs in and clicks publish; without it nothing touches Xiaohongshu.",
             "Risk: Xiaohongshu's 2026-03 notice bans scripts replacing human actions. This command automates login, upload and publish; account risk is the operator's own. Use only for your own real content, keep it low-frequency, and never simulate likes/comments/follows.",
             "Separate Chrome profile/cookie from WeChat (~/.config/moonpub/xhs-*). --headed scans the login QR once; --all enforces a >=30s cooldown between notes.",
@@ -597,7 +597,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         notes: &[
             "STEP 1 --probe: scans the post/create page for real upload/title/description/cover/button selectors.",
             "Recurses open shadow roots (Wujie micro-frontend); reports only DOM descriptions, never input values, cookies or tokens.",
-            "STEP 2 <package-dir>: derives an offline publish plan (gate + neutral receipt); opens no browser, fills/clicks nothing.",
+            "STEP 2 <package-dir>: derives an offline publish plan (gate + neutral receipt); opens no browser, fills/clicks nothing. Hard forbidden terms (links, contacts, payment codes, bare domains) are re-scanned on live copy.txt/title.txt rather than trusting only the packaging-time overall_passed snapshot (package allowed_terms honored, NOT_WAIVABLE terms never waived).",
             "STEP 3 <package-dir> --execute: real auto-publish. First probes for calibration, then uploads/fills/clicks; refuses if key selectors are uncalibrated or login is missing.",
             "--execute is explicit opt-in and risks the whole WeChat account. Publish-button gate never picks draft/save labels; only an explicit success flag counts as published.",
             "Video accounts have no public write API; auto-publish breaches Terms 4.3. Real-user consent, own content only, low frequency, isolated profile. Use --headed to scan the QR yourself.",

@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-25 Package publish lanes rescanned ad-law words but not forbidden terms: post-packaging edits to `note.md`/`caption.txt` bypassed the `passed=true` snapshot
+
+**Symptom:** All four offline-package browser publish lanes (`xhs-publish`, `channels-publish`, `douyin-publish`, `kuaishou-publish`) checked only the packaging-time `checks.json.passed` / `compliance.json.overall_passed` snapshot and then rescanned live text solely with `copy_risk` `high-risk`. Reproduced in unit tests: build a clean package with `passed=true`, then write `加微信`, `https://…`, `github.com`, or `收款码` into the package's `caption.txt` / `note.md` — plan derivation still succeeded and could proceed to `--execute` form filling.
+
+**Root cause:** Treating a packaging-time forbidden-word snapshot as the publish-time gate. `plan_from_package` / `plan_package` read the live caption/description files from disk for form filling, yet ran only `copy_risk` on them and skipped the exact `forbidden_hits` function that produced `passed`. Also, `allowed_terms` (`--allow-terms` waivers) lived in package JSON; trusting disk JSON blindly without filtering `NOT_WAIVABLE` (which was previously enforced only in CLI `parse_allow_terms`) would let a hand-edited `allowed_terms` waive terms like `扫码`.
+
+**Fix:** (1) All four publish plan loaders now re-run their own package's `forbidden_hits` on the actual text to be filled before planning: `xhs.rs` sets the note's `passed` to false and pushes a rescan warning (reusing `!report.passed` refusal), while channels/douyin/kuaishou return `Err` from `plan_from_package`. (2) XHS/Channels pass package `allowed_terms` through a new `filter_waivable_terms` helper that strips `NOT_WAIVABLE` entries, without changing the existing packaging `forbidden_hits` function contract or its unit tests. (3) `copy_risk` gains `induced-share-unlock` (`high-risk`: exchange-condition phrases and numeric `转发…个群` rules, while legacy `induced-sharing` stays `notice`), and `收款码` is added to the Douyin/Kuaishou/Channels package `FORBIDDEN` lists.
+
+**Prevention:** Whenever a package writes a `passed` snapshot at build time and fills forms from live files later, the publish loader must rerun every hard-gate scanner on the actual outgoing text, not just `copy_risk`. Any non-waivable list enforced at the CLI boundary must also be applied when reading persisted waiver lists from JSON, with a tamper test.
+
+**Evidence:** 4 publish-lane regression tests covering clean pass, post-packaging tamper refusal, clean restore, and tampered `allowed_terms` (`NOT_WAIVABLE` still blocked); plus `filter_waivable_terms` unit test and 2 `copy_risk` tier tests. Full suite: 3463 passed / 2 skipped. Operation record: `writing/operations/2026-12-25-抖音小站参考与包发布硬禁词重扫.md`.
+
+---
+
 ### 2026-12-25 `humanize` produced `总的来说，！`: phrase deletion ignored sentence terminators, swapped one cliché for another, and lacked a final cleanup pass
 
 **Symptom:** Running `moonpub humanize <file>` on a typical AI-cliché sample (`在这个时代，我们不难发现，……赋能创作者。总而言之，未来可期！`) produced an ending of `总的来说，！` — `未来可期` was deleted but its exclamation mark stayed behind glued to a comma, and `总而言之` was merely swapped for another stock phrase `总的来说`.
