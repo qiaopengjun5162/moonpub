@@ -5,7 +5,9 @@
 //! 这一通用工作流思想（本文件代码与文案均为 MoonPub 独立编写），外部非 MIT/Apache 兼容许可
 //! 项目的源码、模板与提示词一律不复制。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::copy_risk;
 
 use super::pack::MetadataFile;
 use super::transcript::{Cue, Transcript, format_stamp};
@@ -277,6 +279,324 @@ fn escape_cell(text: &str) -> String {
     text.replace('|', "\\|").replace('\n', " ")
 }
 
+// ---------------------------------------------------------------------------
+// `extract --check-blueprint`：对用户/Agent 填完 new_text 的蓝图做离线回填校验。
+// ---------------------------------------------------------------------------
+
+pub(crate) const CHECK_SCHEMA: &str = "blueprint-check/v1";
+
+/// 单拍新文案与参考句最长连续重合达到该字符数即提示疑似照搬。
+const MIN_FLAGGED_LCS_CHARS: usize = 12;
+/// 重合检测 DP 的输入上限（按 Unicode 字符计），避免超长粘贴拖慢校验。
+const MAX_COMPARE_CHARS: usize = 400;
+
+const CHECK_BOUNDARIES: &[&str] = &[
+    "offline text rules only: no semantic review, no fact checking and no copyright review of images, fonts or music",
+    "suggested_max_chars is a 5 CJK chars/sec heuristic; read the new text aloud against the actual slot",
+    "reference overlap compares each beat's new_text only against its own ref_text (longest common substring >= 12 chars), not a web-wide similarity check",
+    "copy_risk and diversion findings are pre-production gates, not legal advice; platform AI-declaration and human phone-preview rules still apply",
+];
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct FilledBlueprintInput {
+    pub schema_version: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub beats: Vec<FilledBeatInput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct FilledBeatInput {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub ref_text: String,
+    #[serde(default)]
+    pub suggested_max_chars: usize,
+    #[serde(default)]
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct BlueprintIssue {
+    pub severity: &'static str,
+    pub code: &'static str,
+    pub beat_index: Option<usize>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct BlueprintCheckReport {
+    pub schema_version: &'static str,
+    pub blueprint_schema: String,
+    pub input_path: String,
+    pub title: String,
+    pub status: &'static str,
+    pub strict: bool,
+    pub beats_total: usize,
+    pub beats_filled: usize,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub issues: Vec<BlueprintIssue>,
+    pub boundaries: Vec<&'static str>,
+}
+
+pub(crate) fn check_filled_blueprint(
+    input: &FilledBlueprintInput,
+    input_path: &str,
+    strict: bool,
+) -> BlueprintCheckReport {
+    let mut issues = Vec::new();
+    let mut filled = 0usize;
+    if input.beats.is_empty() {
+        push_issue(
+            &mut issues,
+            "error",
+            "no_beats",
+            None,
+            "蓝图没有任何节拍槽位：请先运行 moonpub extract <素材> --blueprint 生成".to_owned(),
+        );
+    }
+    for (pos, beat) in input.beats.iter().enumerate() {
+        let index = if beat.index == 0 { pos + 1 } else { beat.index };
+        check_beat(beat, index, &mut filled, &mut issues);
+    }
+    let error_count = issues.iter().filter(|i| i.severity == "error").count();
+    let warning_count = issues.len() - error_count;
+    let status = if error_count > 0 {
+        "fail"
+    } else if warning_count > 0 {
+        "warn"
+    } else {
+        "pass"
+    };
+    BlueprintCheckReport {
+        schema_version: CHECK_SCHEMA,
+        blueprint_schema: input.schema_version.clone(),
+        input_path: input_path.to_owned(),
+        title: input.title.clone(),
+        status,
+        strict,
+        beats_total: input.beats.len(),
+        beats_filled: filled,
+        error_count,
+        warning_count,
+        issues,
+        boundaries: CHECK_BOUNDARIES.to_vec(),
+    }
+}
+
+fn check_beat(
+    beat: &FilledBeatInput,
+    index: usize,
+    filled: &mut usize,
+    issues: &mut Vec<BlueprintIssue>,
+) {
+    let new_text = beat.new_text.trim();
+    if new_text.is_empty() {
+        push_issue(
+            issues,
+            "error",
+            "unfilled",
+            Some(index),
+            "new_text 仍为空，需换成自己的文案".to_owned(),
+        );
+        return;
+    }
+    *filled += 1;
+    let chars = new_text.chars().count();
+    if beat.suggested_max_chars > 0 && chars > beat.suggested_max_chars {
+        push_issue(
+            issues,
+            "warning",
+            "over_budget",
+            Some(index),
+            format!(
+                "{chars} 字超过建议上限 {} 字（超 {} 字），口播可能超时，须朗读核对",
+                beat.suggested_max_chars,
+                chars - beat.suggested_max_chars
+            ),
+        );
+    }
+    let origin = format!("beat {index} new_text");
+    let risk = copy_risk::scan_plain(new_text, &origin);
+    let mut high_words: Vec<String> = risk
+        .high_hits()
+        .iter()
+        .map(|hit| hit.word.clone())
+        .collect();
+    high_words.sort();
+    high_words.dedup();
+    if !high_words.is_empty() {
+        push_issue(
+            issues,
+            "error",
+            "copy_risk_high",
+            Some(index),
+            format!(
+                "命中广告法高危词：{}（发布侧会硬拒）",
+                join_words(&high_words)
+            ),
+        );
+    }
+    let mut notice_words: Vec<String> = risk
+        .notice_hits()
+        .iter()
+        .map(|hit| hit.word.clone())
+        .collect();
+    notice_words.sort();
+    notice_words.dedup();
+    if !notice_words.is_empty() {
+        push_issue(
+            issues,
+            "warning",
+            "copy_risk_notice",
+            Some(index),
+            format!(
+                "命中语境提示词：{}（按语境人工核对）",
+                join_words(&notice_words)
+            ),
+        );
+    }
+    let mut diversion = Vec::new();
+    crate::diversion::scan_field(&mut diversion, new_text, &origin);
+    if !diversion.is_empty() {
+        push_issue(
+            issues,
+            "error",
+            "diversion",
+            Some(index),
+            format!(
+                "命中站外导流/联系方式：{}（发布侧会硬拒，请删去联系方式与外链）",
+                crate::diversion::list_findings(&diversion)
+            ),
+        );
+    }
+    let overlap = longest_common_substring_chars(new_text, &beat.ref_text);
+    if overlap >= MIN_FLAGGED_LCS_CHARS {
+        push_issue(
+            issues,
+            "warning",
+            "ref_overlap",
+            Some(index),
+            format!(
+                "与参考原文最长连续重合 {overlap} 字（≥{MIN_FLAGGED_LCS_CHARS}），疑似整段照搬，建议换成自己的表达"
+            ),
+        );
+    }
+}
+
+fn push_issue(
+    issues: &mut Vec<BlueprintIssue>,
+    severity: &'static str,
+    code: &'static str,
+    beat_index: Option<usize>,
+    message: String,
+) {
+    issues.push(BlueprintIssue {
+        severity,
+        code,
+        beat_index,
+        message,
+    });
+}
+
+fn join_words(words: &[String]) -> String {
+    let listed = words.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+    if words.len() > 5 {
+        format!("{listed} 等 {} 处", words.len())
+    } else {
+        listed
+    }
+}
+
+/// 单排 DP 求最长连续公共子串长度（按 Unicode 字符），输入各截断到 400 字。
+pub(crate) fn longest_common_substring_chars(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().take(MAX_COMPARE_CHARS).collect();
+    let b_chars: Vec<char> = b.chars().take(MAX_COMPARE_CHARS).collect();
+    let mut dp = vec![0usize; b_chars.len() + 1];
+    let mut best = 0usize;
+    for ca in &a_chars {
+        let mut prev = 0usize;
+        for (j, cb) in b_chars.iter().enumerate() {
+            let saved = dp[j + 1];
+            dp[j + 1] = if ca == cb { prev + 1 } else { 0 };
+            best = best.max(dp[j + 1]);
+            prev = saved;
+        }
+    }
+    best
+}
+
+pub(crate) fn render_check_report(report: &BlueprintCheckReport) -> String {
+    let mut out = String::from("blueprint-check\n");
+    out.push_str(&format!(
+        "  status: {} (strict={})\n",
+        report.status, report.strict
+    ));
+    out.push_str(&format!("  input: {}\n", report.input_path));
+    out.push_str(&format!(
+        "  beats: {}/{} filled\n",
+        report.beats_filled, report.beats_total
+    ));
+    out.push_str(&format!(
+        "  errors: {}, warnings: {}\n",
+        report.error_count, report.warning_count
+    ));
+    if !report.issues.is_empty() {
+        out.push_str("  issues:\n");
+        for issue in &report.issues {
+            out.push_str(&format!(
+                "    - [{}] {} ({}): {}\n",
+                issue.severity,
+                issue
+                    .beat_index
+                    .map_or("-".to_owned(), |i| format!("beat {i}")),
+                issue.code,
+                issue.message
+            ));
+        }
+    }
+    out.push_str("  files: blueprint-check.json / blueprint-check.md\n");
+    out
+}
+
+pub(crate) fn render_check_markdown(report: &BlueprintCheckReport) -> String {
+    let mut out = format!("# 蓝图回填校验报告：{}\n\n", report.title);
+    out.push_str(&format!("- 输入：`{}`\n", report.input_path));
+    out.push_str(&format!(
+        "- 状态：**{}** · 严格模式：{} · 已填 {}/{} 拍 · 阻断 {} 项 / 提示 {} 项\n\n",
+        report.status,
+        if report.strict { "开" } else { "关" },
+        report.beats_filled,
+        report.beats_total,
+        report.error_count,
+        report.warning_count
+    ));
+    out.push_str("## 问题清单\n\n");
+    if report.issues.is_empty() {
+        out.push_str("- 未发现问题。\n");
+    } else {
+        for issue in &report.issues {
+            out.push_str(&format!(
+                "- [{} / `{}`] {}：{}\n",
+                issue.severity,
+                issue.code,
+                issue
+                    .beat_index
+                    .map_or("全局".to_owned(), |i| format!("第 {i} 拍")),
+                escape_cell(&issue.message)
+            ));
+        }
+    }
+    out.push_str("\n## 边界\n\n");
+    for boundary in &report.boundaries {
+        out.push_str(&format!("- {boundary}\n"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,5 +743,81 @@ mod tests {
         assert!(md.contains("### 原创与事实"));
         assert!(md.contains("### 合规与发布门禁"));
         assert!(!md.contains("照抄 ref_text |"));
+    }
+
+    fn filled_input(beats: Vec<FilledBeatInput>) -> FilledBlueprintInput {
+        FilledBlueprintInput {
+            schema_version: BLUEPRINT_SCHEMA.to_owned(),
+            title: "测试蓝图".to_owned(),
+            beats,
+        }
+    }
+
+    fn filled_beat(ref_text: &str, budget: usize, new_text: &str) -> FilledBeatInput {
+        FilledBeatInput {
+            index: 0,
+            ref_text: ref_text.to_owned(),
+            suggested_max_chars: budget,
+            new_text: new_text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn check_flags_unfilled_budget_copy_risk_diversion_and_reference_overlap() {
+        let input = filled_input(vec![
+            filled_beat("大部分人做视频顺序反了", 12, "   "),
+            filled_beat(
+                "先拆结构再填自己的素材然后再录口播",
+                8,
+                "全网第一最好用教程加微信咨询先拆结构再填自己的素材然后再录口播",
+            ),
+        ]);
+        let report = check_filled_blueprint(&input, "blueprint.json", true);
+        assert_eq!(report.schema_version, CHECK_SCHEMA);
+        assert_eq!(report.status, "fail");
+        assert_eq!(report.beats_filled, 1);
+        assert_eq!(report.error_count, 3);
+        assert_eq!(report.warning_count, 3);
+        let codes: Vec<&str> = report.issues.iter().map(|i| i.code).collect();
+        assert_eq!(
+            codes,
+            vec![
+                "unfilled",
+                "over_budget",
+                "copy_risk_high",
+                "copy_risk_notice",
+                "diversion",
+                "ref_overlap"
+            ]
+        );
+        assert!(render_check_report(&report).contains("status: fail (strict=true)"));
+        assert!(render_check_markdown(&report).contains("阻断 3 项 / 提示 3 项"));
+    }
+
+    #[test]
+    fn clean_filled_blueprint_passes_with_zero_issues() {
+        let input = filled_input(vec![
+            filled_beat("大部分人做视频顺序反了", 12, "先拆结构，再换内容"),
+            filled_beat("先拆结构再填自己的素材", 20, "用自己的案例重讲一遍"),
+        ]);
+        let report = check_filled_blueprint(&input, "blueprint.json", false);
+        assert_eq!(report.status, "pass");
+        assert_eq!(report.beats_filled, 2);
+        assert!(report.issues.is_empty());
+        assert!(render_check_markdown(&report).contains("未发现问题"));
+    }
+
+    #[test]
+    fn longest_common_substring_counts_unicode_chars_and_caps_input() {
+        assert_eq!(
+            longest_common_substring_chars("abc你好世界def", "xx你好世界yy"),
+            4
+        );
+        assert_eq!(longest_common_substring_chars("甲😀乙", "乙😀甲"), 1);
+        let long = "字".repeat(MAX_COMPARE_CHARS + 50);
+        assert_eq!(
+            longest_common_substring_chars(&long, &long),
+            MAX_COMPARE_CHARS
+        );
     }
 }

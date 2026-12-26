@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 回填校验门禁复用 `ExtractFailed` 而非 `PreflightGateFailed`：避免错挂 preflight 课例，且严格失败前先落盘完整报告
+
+**现象：** 给 `moonpub extract --blueprint` 补下半环 `--check-blueprint [--strict]`（校验填好的 `new_text` 是否有漏填、超字数、照抄参考句、广告法高危词或站外导流）时，需要选一个「严格模式失败」的错误码。表面看 `AppError::PreflightGateFailed` 与 `preflight --strict` / `health --strict` 语义最像；但查 `src/protocol/error.rs` 发现它把 `summary` 写死为 `"preflight --strict found failing checks."`、课例写死为「微信摘要 120 字上限被当成 120 字节」，若复用会让蓝图校验的 `error/v1` 带上完全无关的微信课例——与 2026-12-25 #665 刚修过的「无视频链接误报 internal_error 附 CI 编译课例」是同一类错误。
+
+**根因：** `PreflightGateFailed` 的 `next_command` 虽由运行时提供，但摘要与课例是按 preflight 历史问题静态绑定的，不能脱离原命令复用；而 `PreflightGateFailed` 返回 `Err` 时，`main.rs` 在 `--json` 下直接打印 `error/v1`，会吞掉细粒度的检查报告。另有一个易踩的细节：`Path::parent()` 对裸文件名（如 `blueprint.json`）返回 `Some("")`，直接 `create_dir_all("")` 会 ENOENT。
+
+**修复：** ① 复用 #665 已有的 `AppError::ExtractFailed { message, hint }`（`code=extract_failed`，不新增错误码，43 条错误码注册表契约不动），`message` 自报 `--check-blueprint --strict 发现 N 项阻断问题` 与逐条原因，`hint` 指向落盘的 `blueprint-check.md` / `.json`；静态 `first_check` 里残留 yt-dlp 字样但运行时的 `message`/`hint` 与 `next_step=moonpub help extract` 均指向正确方向。② 在 `--strict` 判定之前**总是**把 `blueprint-check.json` 与 `blueprint-check.md`（`blueprint-check/v1`）写到蓝图同目录或 `--out`，这样即使严格模式失败、stdout 被 `error/v1` 占用，逐拍明细仍可查。③ 输出目录对 `path.parent()` 过滤空路径再用 `"."` 兜底。④ 错误分级对齐 MoonPub 既有发布门禁：`unfilled` / `copy_risk` high-risk / `diversion` 为 error，`over_budget` / `copy_risk` notice / 与 `ref_text` 最长连续重合 ≥12 字为 warning，只有 error 让 `--strict` 变红。
+
+**防复发：** 新增命令挑错误码时，不能只看 `code` 名是否相近，必须同时检查 `protocol/error.rs` 的 `summary()` / `lesson()` / `example_next_step()` 是否绑定了别的命令语境；宁可复用带自定义 `message`/`hint` 的本域错误码，也不要让 `error/v1` 输出无关课例。凡是「严格模式可能失败」的检查命令，详细报告应在返回 `Err` 前先落盘，别只放在被 `error/v1` 替换掉的 `Ok` 返回里。
+
+**证据：** 真实 CLI 烟测：填好两拍（第 2 拍含 `全网第一`、`最好`、`加微信` 并照抄 17 字参考句）后 `moonpub extract <blueprint.json> --check-blueprint --json` 退出 0 并返回 `blueprint-check/v1`（`status=fail`、`error_count=2`、`warning_count=3`）；加 `--strict` 退出 1、`error/v1` 的 `code=extract_failed` 且 `message` 精确列出 `copy_risk_high` 与 `diversion`、提示指向 `blueprint-check.md`，磁盘报告仍在；改干净后 `--strict` 返回 `status=pass` 退出 0。开发期三条测试先红（`你好世界` 4 字误写 5 字、11 字参考句低于 12 字阈值、夹具未清空 `out` 指向 `--out` 目录），修正夹具与预期后定向 170/170 通过。操作记录 `writing/operations/2026-12-26-蓝图回填校验门禁.md`。
+
+**边界：** 纯文本规则，不做语义/事实/画面版权审查；重合检测只比本拍 `new_text` 与本拍 `ref_text` 的最长连续公共子串（各截断 400 Unicode 字符），不是全网查重；字数预算是 5 字/秒启发式，落成前仍须手机预览与人工朗读。
+
 ### 2026-12-26 字幕只存起始秒丢掉 `-->` 结束标签 + `is_some_and` 漏判 `None`：末拍时长与「未恢复」提示双错
 
 **现象：** 在 `moonpub extract` 上加 `--blueprint`（把参考文稿切成「做同款」节拍槽位）时，首轮 `.srt` 集成测试预期末拍 `end_secs == 10.0`（取自 `00:00:06,000 --> 00:00:10,000`），实际为 `None` 且 `not_recovered` 多报了一条「末拍结束时间未知」；随后补写的单测 `non_monotonic_or_partial_timestamps_never_yield_zero_or_negative_budget` 又发现：当**末拍 cue 本身没有时间戳（`secs=None`）**时，`not_recovered` 里反而不出现「末拍结束时间未恢复」。

@@ -17,7 +17,15 @@ const VALUE_FLAGS: &[&str] = &[
     "--whisper-bin",
 ];
 
-const BOOL_FLAGS: &[&str] = &["--ai", "--summary", "--script", "--ocr", "--blueprint"];
+const BOOL_FLAGS: &[&str] = &[
+    "--ai",
+    "--summary",
+    "--script",
+    "--ocr",
+    "--blueprint",
+    "--check-blueprint",
+    "--strict",
+];
 
 const MAX_HOOKS: usize = 20;
 
@@ -63,6 +71,8 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
         translate,
         ocr: tokens.flag("--ocr"),
         blueprint: tokens.flag("--blueprint"),
+        check_blueprint: tokens.flag("--check-blueprint"),
+        strict: tokens.flag("--strict"),
         whisper_model: tokens.value("--whisper-model").map(PathBuf::from),
         whisper_bin: tokens.value("--whisper-bin").map(PathBuf::from),
     })
@@ -177,6 +187,9 @@ mod tests {
         assert!(command.blueprint);
         let default_off = parse(&["note.png"])?;
         assert!(!default_off.blueprint);
+        let check = parse(&["--strict", "blueprint.json", "--check-blueprint"])?;
+        assert!(check.check_blueprint && check.strict);
+        assert!(!check.blueprint && !check.ai);
         Ok(())
     }
 

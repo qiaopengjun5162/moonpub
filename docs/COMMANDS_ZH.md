@@ -1138,7 +1138,7 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
-moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--whisper-model <path>] [--whisper-bin <path>]
+moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--whisper-model <path>] [--whisper-bin <path>]
                                       拆解公开链接或本地素材：元数据、文稿、媒体与可选 AI 摘要 / 钩子 / 脚本 / 翻译 / OCR
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
@@ -1398,6 +1398,14 @@ extract 行为说明：
   画面分镜分析）与三段审核清单（结构与节奏 / 原创与事实 / 合规与发布门禁）。表格时间戳按
   整秒显示（与 `transcript.md` 同口径），字数预算按小数秒算。`Cue` 现保留字幕结束时间
   `end_secs`（whisper 的 `to`/`end` 也保留），原有 `transcript.md` 格式不变。
+- `--check-blueprint <blueprint.json>` 是独立的离线校验模式（不下载、不调 AI）：读取已填
+  好 `new_text` 的蓝图，在蓝图同目录（或 `--out`）写 `blueprint-check.json` /
+  `blueprint-check.md`（`blueprint-check/v1`）。阻断错误：`unfilled` 未填槽位、
+  `copy_risk` 高危词、站外导流/联系方式词、schema 不匹配或空节拍；提示警告：超
+  `suggested_max_chars` 字数上限、语境提示词、与 `ref_text` 最长连续重合 ≥12 字
+  （各截断 400 字，按 Unicode 字符计）。加 `--strict` 仅在有阻断错误时以非零退出
+  （`extract_failed`），不加 `--strict` 一律退出 0 并返回报告；`--strict` 不可脱离
+  `--check-blueprint` 单独使用。
 - 产物写到 `--out <目录>` 或 `output/extract/<slug>/`：`metadata.json`、`manifest.json`
   （`extract/v1`）、`README.md`、有文稿时的 `transcript.md`、请求的媒体文件和 AI 文件
   （`summary.md`、`hooks.md`、`script.md`、`translation.<lang>.md`、`ocr.md`），以及
@@ -1479,7 +1487,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
 - `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`ai_declaration_required`（来自 `compliance.json.ai_declaration_required`；旧包缺字段按 false）、`copy_risk_high[]`（`word`、`origin`；`compliance.json` 记录与重扫 `copy.txt`/`title.txt` 去重合并），以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
 - `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，且 `ai_declaration_required=true`（`--ai` 打包；AI 拒绝排在文案高危词拒绝之前）或 `copy_risk_high` 非空（`compliance.json` 记录了 high-risk 广告法词或重扫 `copy.txt`/`title.txt` 发现）时在开浏览器之前拒绝；再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
-- `moonpub extract <url|file|dir> --json` → `command: "extract"`、`schema_version: "extract/v1"`、`input`、`kind`（`url` / `local-images` / `local-media` / `local-transcript`）、`platform`、`title`、可选 `author` / `source_url` / `duration_secs`、`out_dir`、`metadata_path`（`metadata.json`）、`transcript`（`path`、`source`、`lang`、`lines`、`chars`、`timestamped`；拿不到文稿时为 `null`）、`assets`（`cover`、`video`、`audio`、`images[]`，在 `out_dir` 内时用相对路径）、`ai`（`enabled`、`provider`、`model`、`summary`、`hooks_requested`、`script`、`translate`、`ocr`、`files[]`）、`copy_risk`（`hits[]` 含 `rule_id` / `level` / `word` / `origin`，以及 `summary`）、`warnings[]`、`extracted_at`、`boundaries[]`；可选 `blueprint`（`schema_version` 为 `extract-blueprint/v1`、`json_path`、`markdown_path`、`beats`、`not_recovered_count`，仅 `--blueprint` 时出现）
+- `moonpub extract <url|file|dir> --json` → `command: "extract"`、`schema_version: "extract/v1"`、`input`、`kind`（`url` / `local-images` / `local-media` / `local-transcript`）、`platform`、`title`、可选 `author` / `source_url` / `duration_secs`、`out_dir`、`metadata_path`（`metadata.json`）、`transcript`（`path`、`source`、`lang`、`lines`、`chars`、`timestamped`；拿不到文稿时为 `null`）、`assets`（`cover`、`video`、`audio`、`images[]`，在 `out_dir` 内时用相对路径）、`ai`（`enabled`、`provider`、`model`、`summary`、`hooks_requested`、`script`、`translate`、`ocr`、`files[]`）、`copy_risk`（`hits[]` 含 `rule_id` / `level` / `word` / `origin`，以及 `summary`）、`warnings[]`、`extracted_at`、`boundaries[]`；可选 `blueprint`（`schema_version` 为 `extract-blueprint/v1`、`json_path`、`markdown_path`、`beats`、`not_recovered_count`，仅 `--blueprint` 时出现）；`--check-blueprint` 的 `--json` 改为输出 `blueprint-check/v1`（含 `schema_version`、`blueprint_schema`、`input_path`、`title`、`status` = pass/warn/fail、`strict`、`beats_total`、`beats_filled`、`error_count`、`warning_count`、`issues[]` 含 `severity`/`code`/`beat_index`/`message`、`boundaries[]`）
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`

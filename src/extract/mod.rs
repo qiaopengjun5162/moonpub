@@ -83,6 +83,8 @@ pub struct ExtractCommand {
     pub translate: Option<String>,
     pub ocr: bool,
     pub blueprint: bool,
+    pub check_blueprint: bool,
+    pub strict: bool,
     pub whisper_model: Option<PathBuf>,
     pub whisper_bin: Option<PathBuf>,
 }
@@ -132,6 +134,15 @@ struct RemoteDownloads {
 }
 
 pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    if command.check_blueprint {
+        return check_blueprint_command(command, json);
+    }
+    if command.strict {
+        return Err(extract_error(
+            "--strict 只能与 --check-blueprint 搭配使用",
+            "用法：moonpub extract <blueprint.json> --check-blueprint [--strict]",
+        ));
+    }
     let needs_ai = command.wants_summary()
         || command.wants_script()
         || command.hook_count().is_some()
@@ -163,6 +174,81 @@ pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result
         })
     } else {
         Ok(pack::render_report(&manifest))
+    }
+}
+
+fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    let path = PathBuf::from(&command.input);
+    let raw = fs::read_to_string(&path).map_err(|source| AppError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let input: blueprint::FilledBlueprintInput = serde_json::from_str(&raw).map_err(|error| {
+        extract_error(
+            &format!("蓝图 JSON 解析失败：{error}"),
+            "填写 new_text 后请保持合法 JSON；可用 moonpub extract <素材> --blueprint 重新生成",
+        )
+    })?;
+    if input.schema_version != blueprint::BLUEPRINT_SCHEMA {
+        return Err(extract_error(
+            &format!("不支持的蓝图 schema：`{}`", input.schema_version),
+            "只接受 moonpub extract --blueprint 生成的 extract-blueprint/v1 蓝图",
+        ));
+    }
+    let report = blueprint::check_filled_blueprint(&input, &command.input, command.strict);
+    let out_dir = command.out.clone().unwrap_or_else(|| {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    });
+    fs::create_dir_all(&out_dir).map_err(|source| AppError::Io {
+        path: out_dir.clone(),
+        source,
+    })?;
+    pack::write_json(&out_dir.join("blueprint-check.json"), &report)?;
+    pack::write_text(
+        &out_dir.join("blueprint-check.md"),
+        &blueprint::render_check_markdown(&report),
+    )?;
+    if command.strict && report.error_count > 0 {
+        let failed: Vec<String> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == "error")
+            .take(10)
+            .map(|issue| {
+                format!(
+                    "{}: {}",
+                    issue
+                        .beat_index
+                        .map_or("全局".to_owned(), |i| format!("beat {i}")),
+                    issue.message
+                )
+            })
+            .collect();
+        return Err(extract_error(
+            &format!(
+                "--check-blueprint --strict 发现 {} 项阻断问题：{}",
+                report.error_count,
+                failed.join("；")
+            ),
+            &format!(
+                "详见 {}/blueprint-check.md 或 {}/blueprint-check.json；改完再重跑",
+                out_dir.display(),
+                out_dir.display()
+            ),
+        ));
+    }
+    if json {
+        serde_json::to_string(&report).map_err(|error| {
+            extract_error(
+                &format!("序列化蓝图校验结果失败：{error}"),
+                "这是内部错误；请保留输入与报错信息",
+            )
+        })
+    } else {
+        Ok(blueprint::render_check_report(&report))
     }
 }
 
@@ -993,6 +1079,8 @@ mod tests {
             translate: None,
             ocr: false,
             blueprint: false,
+            check_blueprint: false,
+            strict: false,
             whisper_model: None,
             whisper_bin: None,
         }
@@ -1221,6 +1309,95 @@ mod tests {
         );
         let error = run_extract(&Config::default(), &command, false).expect_err("missing");
         assert!(matches!(error, AppError::Io { .. }));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn check_blueprint_writes_reports_and_strict_gates_only_on_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-blueprint-check")?;
+        let input = root.join("ref.srt");
+        create_file(
+            &input,
+            "1\n00:00:00,000 --> 00:00:02,000\n大部分人做视频顺序反了\n\n\
+             2\n00:00:02,000 --> 00:00:08,000\n先拆结构再填自己的素材然后再录口播\n",
+        )?;
+        let bp_out = root.join("bp");
+        let mut bp_cmd = base_command(input.to_str().unwrap_or(""), bp_out.clone());
+        bp_cmd.blueprint = true;
+        run_extract(&Config::default(), &bp_cmd, true)?;
+        let bp_path = bp_out.join("blueprint.json");
+
+        let mut bp: Value = serde_json::from_str(&fs::read_to_string(&bp_path)?)?;
+        bp["beats"][0]["new_text"] = Value::from("用自己的故事开场");
+        bp["beats"][1]["new_text"] =
+            Value::from("全网第一最好用教程加微信咨询先拆结构再填自己的素材然后再录口播");
+        fs::write(&bp_path, serde_json::to_string_pretty(&bp)?)?;
+
+        let mut check_cmd = base_command(bp_path.to_str().unwrap_or(""), bp_out.clone());
+        check_cmd.out = None;
+        check_cmd.check_blueprint = true;
+        let report_json = run_extract(&Config::default(), &check_cmd, true)?;
+        let report: Value = serde_json::from_str(&report_json)?;
+        assert_eq!(report["schema_version"], "blueprint-check/v1");
+        assert_eq!(report["status"], "fail");
+        assert_eq!(report["error_count"], 2);
+        assert_eq!(report["warning_count"], 3);
+        assert_eq!(report["beats_filled"], 2);
+        assert!(bp_out.join("blueprint-check.json").is_file());
+        assert!(bp_out.join("blueprint-check.md").is_file());
+
+        check_cmd.strict = true;
+        let error = run_extract(&Config::default(), &check_cmd, true)
+            .expect_err("strict must fail on blocking issues");
+        assert!(matches!(error, AppError::ExtractFailed { .. }));
+        assert!(error.to_string().contains("--check-blueprint --strict"));
+        assert!(error.to_string().contains("2 项阻断问题"));
+        assert!(error.to_string().contains("blueprint-check.md"));
+        assert!(bp_out.join("blueprint-check.md").is_file());
+
+        bp["beats"][1]["new_text"] = Value::from("换成自己的案例重讲一遍");
+        fs::write(&bp_path, serde_json::to_string_pretty(&bp)?)?;
+        let passed = run_extract(&Config::default(), &check_cmd, true)?;
+        let passed: Value = serde_json::from_str(&passed)?;
+        assert_eq!(passed["status"], "pass");
+        assert_eq!(passed["error_count"], 0);
+        assert_eq!(passed["warning_count"], 0);
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn check_blueprint_rejects_bad_schema_strict_without_check_and_missing_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-blueprint-check-errors")?;
+        let bad = root.join("bad.json");
+        create_file(&bad, "{\"schema_version\": \"unknown/v9\", \"beats\": []}")?;
+        let mut cmd = base_command(bad.to_str().unwrap_or(""), root.join("out"));
+        cmd.check_blueprint = true;
+        let err = run_extract(&Config::default(), &cmd, false).expect_err("bad schema");
+        assert!(err.to_string().contains("不支持的蓝图 schema"));
+
+        let note = root.join("note.txt");
+        create_file(&note, "普通文稿\n")?;
+        let mut strict_only = base_command(note.to_str().unwrap_or(""), root.join("out2"));
+        strict_only.strict = true;
+        let err = run_extract(&Config::default(), &strict_only, false).expect_err("strict alone");
+        assert!(
+            err.to_string()
+                .contains("--strict 只能与 --check-blueprint")
+        );
+
+        let mut missing = base_command(
+            root.join("missing.json").to_str().unwrap_or(""),
+            root.join("out3"),
+        );
+        missing.check_blueprint = true;
+        assert!(matches!(
+            run_extract(&Config::default(), &missing, false),
+            Err(AppError::Io { .. })
+        ));
         let _ = fs::remove_dir_all(root);
         Ok(())
     }
