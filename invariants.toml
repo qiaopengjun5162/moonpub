@@ -1056,3 +1056,14 @@ id = 89
 kind = "auto"
 title = "规范驱动最低结构：跟踪的规格文档必须说清目标 / 范围 / 可验证验收标准，缺一即红"
 why = "吸收规范驱动（Spec-Driven Development）幻灯片的「规格 = 可验证、可追踪、结构化描述需求」：docs/superpowers/specs/*.md 此前是自由文本，没有任何机器检查目标、边界、验收标准是否写清。新增 src/bin/spec-lint.rs 与 scripts/spec-lint.sh：必需项为 H1 标题、目标/背景类节、范围类节、验收/成功标准/测试策略类节、验收节内至少 1 条列表或编号项（节标题只认 level ≥ 2，H1 是文档标题；验收条目跳过围栏代码块），缺一即退出 1 并点名规则；建议项（明确边界、仓库路径追踪）默认档只 warn，门禁以 --strict 运行并已计入失败（Justfile 的 specs recipe 与 CI 同名步骤，由 tests/gates_selftest_contract.rs::the_specs_gate_runs_in_strict_mode_in_justfile_and_ci 钉住标志，去掉会红）；随后升级：反引号里以 src/ tests/ scripts/ docs/ .github/ mcp/ obsidian-plugin/ 开头或精确等于顶层已提交文件的仓库路径必须在 --root（默认当前目录）下真实存在，缺失时默认档提示、--strict 计入失败（通配符 / 占位 / 绝对路径 / 仓库外路径不误报）；另增 --advice 不阻断质量提示（验收强键优先，只扫 acceptance / 成功标准 / 验收标准 / 验收 节，没有强键才回落 testing / 测试，且忽略 H1 文档标题；报告验收条目里的模糊词与缺可核对线索的条目、跳过代码块与行内代码后的占位符残留、只写「无 / 暂无 / 低风险」的空壳风险节，不改退出码，--strict 也不计入失败）。标题先去掉所有空白再匹配，被注入空格的 `成 功标 准` / `不 包 含` 仍能识别；不存在的目录与空目录按输入错退出 2（空清单上的全部通过是假绿）；--selftest 用 23 个合成场景双向证明既会红也会绿（含 setext 下划线式标题满足必需节、围栏与行内代码里的「不包含」不算边界）。守卫 tests/spec_lint.rs 经真实二进制验证仓库 6 份存量规格在默认档与 --strict 下全过（0 条建议，显式传 --root 做路径核验）、缺验收合成规格退出 1、--strict 把建议项变红、引用不存在的仓库路径默认提示 / --strict 红 / --root 下探针存在时放行、H1 文档标题不能冒充必需节或边界节、围栏代码块里的列表项不算验收条目、setext 下划线式标题满足必需节、围栏与行内代码里的「不包含」不算边界、--advice 四类提示只提示不改退出码（含强键优先 / 占位符残留 / 空壳风险节与写实样本无提示）、坏目录与 --root 缺参数退出 2。边界：阻断判定只检查节的存在、验收条目形状与仓库路径存在性，不判断规格写得对不对、验收标准够不够可验证；--advice 只是不阻断的质量提示，不是评分器；不解析完整 Markdown AST，跳过 fenced code block 与开头 frontmatter 后按行匹配 ATX / setext 标题（setext 识别是 CommonMark 近似）。"
+
+[[invariant]]
+also = [
+  "tests/rust_first_scripts.rs::classifier_rejects_logic_and_accepts_forwarder",
+]
+gate = "test"
+guard = "tests/rust_first_scripts.rs::every_shell_script_is_only_a_rust_forwarder"
+id = 90
+kind = "auto"
+title = "维护脚本只能是 Rust 薄转发壳，判定逻辑不得回流 shell"
+why = "仓库铁律是维护脚本/工具一律 Rust 实现；2026-12-26 把最后 11 个仍承载逻辑的维护脚本（lint-docs / check-commits / install-git-hooks / journal / pr-poll / merge-gates / supply-chain / coverage / evidence / mutants / release-pr-check）与 `.githooks/commit-msg` 全部迁进 src/bin/*.rs，scripts/*.sh 与 hook 只剩 set/ROOT/exec cargo run 转发骨架。`every_shell_script_is_only_a_rust_forwarder` 扫描 scripts/*.sh 与 .githooks/commit-msg：非注释代码行若出现 if/for/while/函数/命令替换等判定逻辑，或 exec 转发的 bin 在 src/bin 下不存在，立即红；`classifier_rejects_logic_and_accepts_forwarder` 反向自测分类器能拒逻辑脚本、也能拒幽灵 bin，避免守卫退化成恒绿空壳。边界：它只保证 shell 层没有逻辑，不保证 Rust bin 与原脚本行为完全等价（由各 bin 单测、selftest 与契约测试覆盖），也不覆盖平台必需的 TS/HTML/Ruby/Lean 文件。"

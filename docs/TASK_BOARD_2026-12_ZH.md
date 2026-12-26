@@ -14,14 +14,14 @@
 
 ## 0.1 实现语言铁律（本版修正）
 
-本仓的巡检工具**一律是 `src/bin/*.rs`，`scripts/*.sh` 只做 `exec cargo run --quiet --bin <name> -- "$@"` 转发壳**（实测：`check-invariants.sh:12`、`check-gates.sh:11` 就是这个形状；`main` 上现有 `check-{actions,gates,invariants}.rs`、`moonpub-mcp.rs`、`xhs-evidence.rs` 五个 bin）。只有编排外部工具的才留 shell（`coverage.sh` / `evidence.sh` / `mutants.sh` / `supply-chain.sh`）。
+本仓的巡检工具**一律是 `src/bin/*.rs`，`scripts/*.sh` 只做 `exec cargo run --quiet --bin <name> -- "$@"` 转发壳**（实测：`check-invariants.sh:12`、`check-gates.sh:11` 就是这个形状；2026-12-26 起 `coverage` / `evidence` / `mutants` / `supply-chain` 等编排脚本也已迁进 `src/bin/*.rs`，shell 不再保留任何逻辑，守卫见 `tests/rust_first_scripts.rs` / `invariants.toml` id=90）。
 
 两条后果：
 
 - 新工具写在 `src/bin/`，shell 只做转发；**不允许**新增 `scripts/*.sh` 承载判定逻辑。
 - `release 只打包主二进制`，独立 bin 需本地构建，所以 CI 里必须走 `cargo run --bin`，不能假定预编译资产存在。
 
-补充口径（与 `AGENTS.md`「## 实现语言铁律」互指）：仓库维护的脚本/工具**一律用 Rust 实现**，**禁止新增 Python 脚本（`*.py`）**——含巡检/判定工具、对账脚本、一次性验证脚本与构建/发布辅助脚本；仅「万不得已或特殊情况」可例外，且必须在 PR 描述或 `writing/operations/` 操作记录写明理由与不可替代原因，标注「需用户确认 / 登记豁免」，经用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 后才可合入。守卫见 `tests/python_free_repo.rs` / `invariants.toml` id=85。
+补充口径（与 `AGENTS.md`「## 实现语言铁律」互指）：仓库维护的脚本/工具**一律用 Rust 实现**，**禁止新增 Python 脚本（`*.py`）**——含巡检/判定工具、对账脚本、一次性验证脚本与构建/发布辅助脚本；仅「万不得已或特殊情况」可例外，且必须在 PR 描述或 `writing/operations/` 操作记录写明理由与不可替代原因，标注「需用户确认 / 登记豁免」，经用户确认并登记到 `tests/python_free_repo.rs` 的 `EXEMPT_PYTHON_PATHS` 后才可合入。守卫见 `tests/python_free_repo.rs` / `invariants.toml` id=85 与 `tests/rust_first_scripts.rs` / `invariants.toml` id=90。
 
 ## 1. 冲突模型：为什么会撞，撞在哪
 
@@ -88,7 +88,7 @@
 | T007 | 本轮取证暴露：复用 shell 的 `for` 循环里 `$b` 与 zsh 函数目录名串台，输出不可信；三次长命令静默丢输出 | 把「长命令必须重定向到 `target/*.log` 再读」写进 `AGENTS.md` 常用验证段之外的一处操作性条款（避免与 W10 撞 `docs/`） | 文档 lint 通过；`./scripts/lint-docs.sh --changed` | — |
 | T008 | 本地 `main` 分支停在 `a285338`，落后 `origin/main`（现 `10d2e24`），任何从本地 `main` 起的新 worktree 都会一开始就落后 | `landed-check.rs --sync-main`：`fetch` + `--ff-only`，被占用或脏时明确报错而不是强切 | 合成场景：main 被某 worktree 检出且脏时，退出码非 0 且头指针不变 | T004 |
 | T009 | `feat/preflight-links` 远端分支在 squash 合并后仍存在（被 `wt-wiki` 检出，`--delete-branch` 会连带删 worktree），远端残留污染后续 PR 的分支候选列表 | 先 `git worktree remove target/wt-wiki`，再删远端分支；顺序写进 `landed-check.rs --gc` | `gh api repos/.../branches/feat/preflight-links` 返回 404 | T003,T004 |
-| T010 | 没有一条门禁保证 `scripts/*.sh` 的写法安全，而 #377 刚修的正是 `/bin/bash 3.2` 里 `$VAR` 紧贴全角标点被算进变量名的崩行 | `tests/shell_portability.rs` 已随 #377 落地（10d2e24），本行只补一条：转发壳必须保持 `exec cargo run --quiet --bin <name> -- "$@"` 单行形状，出现判定逻辑即红 | 在转发壳里塞一个 `if [[ ]]` → 测试红 | T011 |
+| T010 | 没有一条门禁保证 `scripts/*.sh` 的写法安全，而 #377 刚修的正是 `/bin/bash 3.2` 里 `$VAR` 紧贴全角标点被算进变量名的崩行 | `tests/shell_portability.rs` 已随 #377 落地（10d2e24），本行只补一条：转发壳必须保持 `exec cargo run --quiet --bin <name> -- "$@"` 单行形状，出现判定逻辑即红；**已补（2026-12-26）**：`tests/rust_first_scripts.rs` 扫描全部 `scripts/*.sh` 与 `.githooks/commit-msg`，含 `if` 分支或幽灵 bin 都会红（登记在 `invariants.toml` id=90） | 在转发壳里塞一个 `if [[ ]]` → 测试红 | T011 |
 
 ### W1 · 门禁自证（独占 `src/bin/` + `gates.toml` + `invariants.toml`）
 

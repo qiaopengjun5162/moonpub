@@ -187,9 +187,12 @@ fn the_scanner_actually_reads_shell_scripts() {
         "只扫到 {} 个 shell 脚本，scripts/ 或 .githooks/ 的筛选条件出问题了",
         files.len()
     );
+    // 判定逻辑迁进 src/bin/*.rs 后，每个脚本只剩几行薄转发壳，不能再拿旧的
+    // 全量行数下界当自检；改成按文件数的相对下界，路径漂了或文件读空都会红。
     assert!(
-        lines >= 1500,
-        "只扫到 {lines} 行脚本内容，扫描器可能读错了路径"
+        lines >= files.len() * 3,
+        "只扫到 {lines} 行脚本内容（{} 个文件），扫描器可能读错了路径",
+        files.len()
     );
     // mutants.sh 一定在清单里：这条分支的由来就是它，清单里没有它说明 glob 漂了。
     assert!(
