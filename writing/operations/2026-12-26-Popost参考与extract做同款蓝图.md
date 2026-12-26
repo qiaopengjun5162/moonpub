@@ -40,7 +40,7 @@
 
 - `gh api repos/PopostAI/popost`：stars=11256、forks=684、license=`NOASSERTION`、language=TypeScript；`LICENSE` §2/§3/§4/§5、`NOTICE`、`README.zh-CN.md` 第 114/321/329/396 行原文。
 - 本地测试与 CLI 实跑输出见 `docs/ENGINEERING_LESSONS_ZH.md` 2026-12-26 条目；最终全量测试、行覆盖与 CI 数字以 `PROGRESS.md` 和 `evidence.json` 为准。
-- 分支：`feat/extract-blueprint`（独立 worktree `target/wt-extract-blueprint`，未碰主工作区与并行 worktree）。
+- 分支：`feat/extract-blueprint`（独立 worktree `target/wt-extract-blueprint`，未碰主工作区与并行 worktree）；实现提交 `18ea40d`，`evidence.sh record` 一次通过：**3518 passed / 2 skipped**、行覆盖 **83.11%**、`recorded_at=2026-12-26T05:20:20Z`（全量门禁 fmt/clippy/check-clean 3934/28、invariants 89、gates 14、mutants 排除审计 0 死条目均通过）。
 
 ## 能写成什么
 
