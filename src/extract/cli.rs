@@ -15,6 +15,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--translate",
     "--whisper-model",
     "--whisper-bin",
+    "--title",
 ];
 
 const BOOL_FLAGS: &[&str] = &[
@@ -25,6 +26,8 @@ const BOOL_FLAGS: &[&str] = &[
     "--blueprint",
     "--check-blueprint",
     "--strict",
+    "--export-cards",
+    "--declare-ai",
 ];
 
 const MAX_HOOKS: usize = 20;
@@ -73,6 +76,9 @@ pub(crate) fn parse_extract_command(args: &[String]) -> Result<ExtractCommand, A
         blueprint: tokens.flag("--blueprint"),
         check_blueprint: tokens.flag("--check-blueprint"),
         strict: tokens.flag("--strict"),
+        export_cards: tokens.flag("--export-cards"),
+        declare_ai: tokens.flag("--declare-ai"),
+        title: tokens.value("--title").map(str::to_owned),
         whisper_model: tokens.value("--whisper-model").map(PathBuf::from),
         whisper_bin: tokens.value("--whisper-bin").map(PathBuf::from),
     })
@@ -190,6 +196,15 @@ mod tests {
         let check = parse(&["--strict", "blueprint.json", "--check-blueprint"])?;
         assert!(check.check_blueprint && check.strict);
         assert!(!check.blueprint && !check.ai);
+        let cards = parse(&[
+            "blueprint.json",
+            "--export-cards",
+            "--declare-ai",
+            "--title",
+            "我的卡片标题",
+        ])?;
+        assert!(cards.export_cards && cards.declare_ai);
+        assert_eq!(cards.title.as_deref(), Some("我的卡片标题"));
         Ok(())
     }
 

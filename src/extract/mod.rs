@@ -85,6 +85,9 @@ pub struct ExtractCommand {
     pub blueprint: bool,
     pub check_blueprint: bool,
     pub strict: bool,
+    pub export_cards: bool,
+    pub declare_ai: bool,
+    pub title: Option<String>,
     pub whisper_model: Option<PathBuf>,
     pub whisper_bin: Option<PathBuf>,
 }
@@ -137,10 +140,25 @@ pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result
     if command.check_blueprint {
         return check_blueprint_command(command, json);
     }
+    if command.export_cards {
+        return export_cards_command(command, json);
+    }
     if command.strict {
         return Err(extract_error(
             "--strict 只能与 --check-blueprint 搭配使用",
             "用法：moonpub extract <blueprint.json> --check-blueprint [--strict]",
+        ));
+    }
+    if command.declare_ai {
+        return Err(extract_error(
+            "--declare-ai 只能与 --export-cards 搭配使用",
+            "用法：moonpub extract <blueprint.json> --export-cards [--declare-ai]",
+        ));
+    }
+    if command.title.is_some() {
+        return Err(extract_error(
+            "--title 只能与 --export-cards 搭配使用",
+            "用法：moonpub extract <blueprint.json> --export-cards [--title <标题>]",
         ));
     }
     let needs_ai = command.wants_summary()
@@ -177,8 +195,8 @@ pub fn run_extract(cfg: &Config, command: &ExtractCommand, json: bool) -> Result
     }
 }
 
-fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<String, AppError> {
-    let path = PathBuf::from(&command.input);
+fn load_filled_blueprint(input_path: &str) -> Result<blueprint::FilledBlueprintInput, AppError> {
+    let path = PathBuf::from(input_path);
     let raw = fs::read_to_string(&path).map_err(|source| AppError::Io {
         path: path.clone(),
         source,
@@ -195,22 +213,39 @@ fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<Strin
             "只接受 moonpub extract --blueprint 生成的 extract-blueprint/v1 蓝图",
         ));
     }
-    let report = blueprint::check_filled_blueprint(&input, &command.input, command.strict);
-    let out_dir = command.out.clone().unwrap_or_else(|| {
-        path.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf()
-    });
-    fs::create_dir_all(&out_dir).map_err(|source| AppError::Io {
-        path: out_dir.clone(),
+    Ok(input)
+}
+
+fn write_check_reports(
+    report: &blueprint::BlueprintCheckReport,
+    out_dir: &Path,
+) -> Result<(), AppError> {
+    fs::create_dir_all(out_dir).map_err(|source| AppError::Io {
+        path: out_dir.to_path_buf(),
         source,
     })?;
-    pack::write_json(&out_dir.join("blueprint-check.json"), &report)?;
+    pack::write_json(&out_dir.join("blueprint-check.json"), report)?;
     pack::write_text(
         &out_dir.join("blueprint-check.md"),
-        &blueprint::render_check_markdown(&report),
-    )?;
+        &blueprint::render_check_markdown(report),
+    )
+}
+
+fn default_report_dir(path: &Path) -> PathBuf {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
+fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    let input = load_filled_blueprint(&command.input)?;
+    let report = blueprint::check_filled_blueprint(&input, &command.input, command.strict);
+    let out_dir = command
+        .out
+        .clone()
+        .unwrap_or_else(|| default_report_dir(Path::new(&command.input)));
+    write_check_reports(&report, &out_dir)?;
     if command.strict && report.error_count > 0 {
         let failed: Vec<String> = report
             .issues
@@ -250,6 +285,95 @@ fn check_blueprint_command(command: &ExtractCommand, json: bool) -> Result<Strin
     } else {
         Ok(blueprint::render_check_report(&report))
     }
+}
+
+fn resolve_export_paths(command: &ExtractCommand, blueprint_path: &Path) -> (PathBuf, PathBuf) {
+    let stem = blueprint_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("blueprint");
+    match command.out.as_deref() {
+        Some(path)
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md")) =>
+        {
+            let dir = default_report_dir(path);
+            (path.to_path_buf(), dir)
+        }
+        Some(dir) => (
+            dir.join(format!("{stem}.cards-source.md")),
+            dir.to_path_buf(),
+        ),
+        None => (
+            blueprint_path.with_extension("cards-source.md"),
+            default_report_dir(blueprint_path),
+        ),
+    }
+}
+
+fn export_cards_command(command: &ExtractCommand, json: bool) -> Result<String, AppError> {
+    let input = load_filled_blueprint(&command.input)?;
+    let report = blueprint::check_filled_blueprint(&input, &command.input, false);
+    let blueprint_path = PathBuf::from(&command.input);
+    let (out_path, report_dir) = resolve_export_paths(command, &blueprint_path);
+    write_check_reports(&report, &report_dir)?;
+    if report.error_count > 0 {
+        return Err(extract_error(
+            &format!(
+                "--export-cards 前需先消除 {} 项阻断问题（已写出 blueprint-check.md）",
+                report.error_count
+            ),
+            &format!(
+                "运行 moonpub extract {} --check-blueprint --json 查看详情；改完再导出",
+                command.input
+            ),
+        ));
+    }
+    let md = blueprint::render_cards_source(&input, command.title.as_deref(), command.declare_ai);
+    let parent = default_report_dir(&out_path);
+    fs::create_dir_all(&parent).map_err(|source| AppError::Io {
+        path: parent.clone(),
+        source,
+    })?;
+    pack::write_text(&out_path, &md)?;
+    let summary = blueprint::CardsExportSummary {
+        schema_version: blueprint::CARDS_EXPORT_SCHEMA,
+        input_path: command.input.clone(),
+        output_path: out_path.display().to_string(),
+        title: summary_title(&input, command.title.as_deref()),
+        beats_total: input.beats.len(),
+        cards_expected: input.beats.len().max(1),
+        declare_ai: command.declare_ai,
+        warnings: report
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == "warning")
+            .map(|issue| issue.message.clone())
+            .collect(),
+    };
+    if json {
+        serde_json::to_string(&summary).map_err(|error| {
+            extract_error(
+                &format!("序列化卡片导出结果失败：{error}"),
+                "这是内部错误；请保留输入与报错信息",
+            )
+        })
+    } else {
+        Ok(blueprint::render_cards_export_text(&summary))
+    }
+}
+
+fn summary_title(input: &blueprint::FilledBlueprintInput, override_title: Option<&str>) -> String {
+    override_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            let title = input.title.trim();
+            (!title.is_empty()).then_some(title)
+        })
+        .unwrap_or("做同款卡片稿")
+        .to_owned()
 }
 
 fn is_url(input: &str) -> bool {
@@ -1081,6 +1205,9 @@ mod tests {
             blueprint: false,
             check_blueprint: false,
             strict: false,
+            export_cards: false,
+            declare_ai: false,
+            title: None,
             whisper_model: None,
             whisper_bin: None,
         }
@@ -1398,6 +1525,94 @@ mod tests {
             run_extract(&Config::default(), &missing, false),
             Err(AppError::Io { .. })
         ));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn export_cards_reuses_check_gate_and_feeds_moonpub_cards()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-export-cards")?;
+        let input = root.join("ref.srt");
+        create_file(
+            &input,
+            "1\n00:00:00,000 --> 00:00:02,000\n大部分人做视频顺序反了\n\n\
+             2\n00:00:02,000 --> 00:00:06,000\n先拆结构再填自己的素材\n\n\
+             3\n00:00:06,000 --> 00:00:10,000\n今晚就试第一条\n",
+        )?;
+        let out = root.join("bp");
+        let mut bp_cmd = base_command(input.to_str().unwrap_or(""), out.clone());
+        bp_cmd.blueprint = true;
+        run_extract(&Config::default(), &bp_cmd, true)?;
+        let bp_path = out.join("blueprint.json");
+        let mut bp: Value = serde_json::from_str(&fs::read_to_string(&bp_path)?)?;
+        bp["beats"][0]["new_text"] = Value::from("用自己的故事开场");
+        bp["beats"][1]["new_text"] = Value::from("把结构先拆出来再换素材");
+        bp["beats"][2]["new_text"] = Value::from("今晚就试第一条");
+        fs::write(&bp_path, serde_json::to_string_pretty(&bp)?)?;
+
+        let mut cmd = base_command(bp_path.to_str().unwrap_or(""), out.clone());
+        cmd.out = None;
+        cmd.export_cards = true;
+        cmd.declare_ai = true;
+        cmd.title = Some("我的做同款卡片".to_owned());
+        let json = run_extract(&Config::default(), &cmd, true)?;
+        let summary: Value = serde_json::from_str(&json)?;
+        assert_eq!(summary["schema_version"], "blueprint-cards-export/v1");
+        assert_eq!(summary["cards_expected"], 3);
+        assert_eq!(summary["declare_ai"], true);
+        assert_eq!(summary["warnings"].as_array().map(Vec::len), Some(0));
+        let exported = out.join("blueprint.cards-source.md");
+        assert!(exported.is_file());
+        assert!(out.join("blueprint-check.json").is_file());
+        let source = fs::read_to_string(&exported)?;
+        assert!(source.contains("title: \"我的做同款卡片\"\nai_generated: true\n"));
+        assert!(source.contains(":::intro\n用自己的故事开场\n:::"));
+        assert!(source.contains("## 第 2 拍\n把结构先拆出来再换素材"));
+
+        let cards_result =
+            crate::cards::generate_cards(&root, &Config::default(), &exported, false)?;
+        assert_eq!(cards_result.card_count, 3);
+        let plan = fs::read_to_string(&cards_result.card_plan_path)?;
+        assert!(plan.contains("## 01 · 封面"));
+        assert!(plan.contains("**02 · 第 2 拍**"));
+        assert!(plan.contains("**03 · 第 3 拍**"));
+        assert!(plan.contains("把结构先拆出来再换素材"));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn export_cards_refuses_blocking_issues_and_rejects_orphan_flags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("extract-export-cards-errors")?;
+        let bp_path = root.join("blueprint.json");
+        create_file(
+            &bp_path,
+            r#"{"schema_version":"extract-blueprint/v1","title":"测试","beats":[{"index":1,"ref_text":"原句","suggested_max_chars":20,"new_text":"加微信咨询"}]}"#,
+        )?;
+        let mut cmd = base_command(bp_path.to_str().unwrap_or(""), root.join("out"));
+        cmd.out = None;
+        cmd.export_cards = true;
+        let err = run_extract(&Config::default(), &cmd, false).expect_err("blocked");
+        assert!(matches!(err, AppError::ExtractFailed { .. }));
+        assert!(err.to_string().contains("--export-cards 前需先消除"));
+        assert!(root.join("blueprint-check.md").is_file());
+        assert!(!root.join("blueprint.cards-source.md").exists());
+
+        let note = root.join("note.txt");
+        create_file(&note, "文本\n")?;
+        let mut declare_only = base_command(note.to_str().unwrap_or(""), root.join("out2"));
+        declare_only.declare_ai = true;
+        let err = run_extract(&Config::default(), &declare_only, false).expect_err("declare");
+        assert!(
+            err.to_string()
+                .contains("--declare-ai 只能与 --export-cards")
+        );
+        let mut title_only = base_command(note.to_str().unwrap_or(""), root.join("out3"));
+        title_only.title = Some("标题".to_owned());
+        let err = run_extract(&Config::default(), &title_only, false).expect_err("title");
+        assert!(err.to_string().contains("--title 只能与 --export-cards"));
         let _ = fs::remove_dir_all(root);
         Ok(())
     }

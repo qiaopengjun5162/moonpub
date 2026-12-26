@@ -64,5 +64,5 @@ moonpub extract ref.srt --media none --blueprint --out out/ref
 - **不搬**：TS/React canvas 编辑器、托管模型钱包/积分、GSAP 动画场景、200+ 第三方模板、任何「自动发布到小红书/抖音」链路。
 - **候选小切片（本轮未做）**：
   1. ~~蓝图填完 `new_text` 后的回填校验（字数是否超 `suggested_max_chars`、与 `ref_text` 的连续重合、文案 `copy_risk` / 导流扫描）~~ **已于 2026-12-26 落地：`moonpub extract <blueprint.json> --check-blueprint [--strict]`**，输出 `blueprint-check/v1`（`blueprint-check.json` / `blueprint-check.md`）；
-  2. `extract --blueprint` 把填好的槽位一键转成 `cards` 文案输入或 `write` brief；
+  2. ~~把填好的槽位一键转成 `cards` 文案输入或 `write` brief~~ **已于 2026-12-26 落地前半：`moonpub extract <blueprint.json> --export-cards [--declare-ai] [--title <title>]`**，复用 `--check-blueprint` 门禁，一拍一卡导出 `blueprint.cards-source.md` 喂给 `moonpub cards`（`blueprint-cards-export/v1`）；`write` brief 仍未做；
   3. 本地视频关键帧抽样拼图（`ffmpeg` tile 预览图）辅助人工填 `not_recovered` 里的画面分镜——同样不去水印、不绕访问控制。

@@ -597,6 +597,103 @@ pub(crate) fn render_check_markdown(report: &BlueprintCheckReport) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// `extract --export-cards`：把校验通过的蓝图槽位导出为 moonpub cards 输入稿。
+// 一拍对一卡：首拍进 :::intro / 封面，其余拍按 beat_index 顺序成为内页。
+// ---------------------------------------------------------------------------
+
+pub(crate) const CARDS_EXPORT_SCHEMA: &str = "blueprint-cards-export/v1";
+pub(crate) const DEFAULT_CARDS_TITLE: &str = "做同款卡片稿";
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CardsExportSummary {
+    pub schema_version: &'static str,
+    pub input_path: String,
+    pub output_path: String,
+    pub title: String,
+    pub beats_total: usize,
+    pub cards_expected: usize,
+    pub declare_ai: bool,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn render_cards_source(
+    input: &FilledBlueprintInput,
+    title_override: Option<&str>,
+    declare_ai: bool,
+) -> String {
+    let title = title_override
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            let title = input.title.trim();
+            (!title.is_empty()).then_some(title)
+        })
+        .unwrap_or(DEFAULT_CARDS_TITLE);
+    let mut out = String::from("---\n");
+    out.push_str(&format!("title: {}\n", escape_yaml_scalar(title)));
+    if declare_ai {
+        out.push_str("ai_generated: true\n");
+    }
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {title}\n\n"));
+    for (pos, beat) in input.beats.iter().enumerate() {
+        let index = if beat.index == 0 { pos + 1 } else { beat.index };
+        let body = escape_card_body(beat.new_text.trim());
+        if pos == 0 {
+            out.push_str(":::intro\n");
+            out.push_str(&body);
+            out.push_str("\n:::\n\n");
+        } else {
+            out.push_str(&format!("## 第 {index} 拍\n"));
+            out.push_str(&body);
+            out.push_str("\n\n");
+        }
+    }
+    out.trim_end().to_owned() + "\n"
+}
+
+fn escape_yaml_scalar(text: &str) -> String {
+    let clean = text
+        .replace(['\r', '\n'], " ")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("\"{clean}\"")
+}
+
+/// 防止单拍文案里的 `:::` 提前闭合 intro 围栏，或 `## ` 被 `cards` 误拆成多张内页。
+fn escape_card_body(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed == ":::" {
+                "···".to_owned()
+            } else if trimmed.starts_with("## ") {
+                format!("\\{line}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn render_cards_export_text(summary: &CardsExportSummary) -> String {
+    let mut out = format!("cards-export: {}\n", summary.output_path);
+    out.push_str(&format!("  title: {}\n", summary.title));
+    out.push_str(&format!(
+        "  beats: {} -> cards: {} (cover 01 + inner 02..)\n",
+        summary.beats_total, summary.cards_expected
+    ));
+    out.push_str(&format!("  declare_ai: {}\n", summary.declare_ai));
+    out.push_str(&format!(
+        "  warnings: {} (see blueprint-check.md)\n",
+        summary.warnings.len()
+    ));
+    out.push_str(&format!("  next: moonpub cards {}\n", summary.output_path));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,5 +916,51 @@ mod tests {
             longest_common_substring_chars(&long, &long),
             MAX_COMPARE_CHARS
         );
+    }
+
+    fn export_input(beats: Vec<(&str, &str)>) -> FilledBlueprintInput {
+        FilledBlueprintInput {
+            schema_version: BLUEPRINT_SCHEMA.to_owned(),
+            title: "参考：\"怎么拍\"".to_owned(),
+            beats: beats
+                .into_iter()
+                .enumerate()
+                .map(|(pos, (ref_text, new_text))| FilledBeatInput {
+                    index: pos + 1,
+                    ref_text: ref_text.to_owned(),
+                    suggested_max_chars: 40,
+                    new_text: new_text.to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn cards_source_maps_first_beat_to_intro_and_rest_to_sections() {
+        let input = export_input(vec![
+            ("原句1", "首拍文案"),
+            ("原句2", "第二拍文案"),
+            ("原句3", "第三拍文案"),
+        ]);
+        let md = render_cards_source(&input, None, false);
+        assert!(
+            md.starts_with("---\ntitle: \"参考：\\\"怎么拍\\\"\"\n---\n\n# 参考：\"怎么拍\"\n\n")
+        );
+        assert!(md.contains(":::intro\n首拍文案\n:::\n\n"));
+        assert!(md.contains("## 第 2 拍\n第二拍文案\n\n"));
+        assert!(md.contains("## 第 3 拍\n第三拍文案\n"));
+        assert!(!md.contains("ai_generated"));
+        let declared = render_cards_source(&input, Some("自定义标题"), true);
+        assert!(declared.contains("title: \"自定义标题\"\nai_generated: true\n"));
+        assert!(declared.contains("# 自定义标题\n"));
+    }
+
+    #[test]
+    fn cards_source_neutralizes_intro_fence_and_heading_lines() {
+        let input = export_input(vec![("原句", ":::\n## 伪标题\n正文"), ("原句2", "正常")]);
+        let md = render_cards_source(&input, None, false);
+        assert_eq!(md.matches(":::").count(), 2);
+        assert!(md.contains("···\n\\## 伪标题\n正文"));
+        assert!(md.contains("## 第 2 拍\n正常"));
     }
 }
