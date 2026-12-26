@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-26 导出蓝图写作简报：复用校验门禁、不回显 `ref_text`、拒绝 `--declare-ai`
+
+**现象：** 给 `moonpub extract` 加 `--export-brief`（把填好的蓝图槽位导出成给 `draft-from-inbox` / `write` 用的 Markdown 写作简报）有三个坑：可能绕过 `--check-blueprint` 合规门禁；可能把参考 `ref_text` 又带进写作提示里诱导洗稿；`--declare-ai` 看起来能从 `--export-cards` 复用，但简报不是文章，不能写 AI 生成声明。
+
+**根因：** 蓝图输入同时含 `ref_text`（参考原句）与 `new_text`（用户自己填的文案）。简报是写作输入而不是可发布文章；把 `ref_text` 带进简报等于把 `--blueprint` 当初刻意留空的参考原句又送进写作步骤；而把 `ai_generated: true` 写进简报，是对一个「不是 AI 写出来的文章」的文件做虚假声明。
+
+**修复：** ① `export_brief_command` 复用 `check_filled_blueprint`，先落盘 `blueprint-check.json` / `blueprint-check.md`，`report.error_count > 0` 时以 `extract_failed` 拒绝（与 `--export-cards` 同一门禁与错误信封）。② `render_write_brief` 只输出每拍 `new_text`（压成单行列表项）、`suggested_max_chars` 预算与写作提醒，完全不读 `ref_text`，并用「在 `ref_text` 放标记串、断言简报不含它」的单测钉住。③ `--title` 由 `--export-cards` / `--export-brief` 共用；`--declare-ai` 仍只属 `--export-cards`，与 `--export-brief` 同用直接拒绝；`--export-cards` 与 `--export-brief` 互斥；`--contact-sheet` 也拒绝新 flag。④ 导出路径统一走 `resolve_export_paths(command, blueprint, suffix)`（`cards-source.md` / `brief.md`），两种导出的 `--out <目录>` 与 `--out <文件.md>` 行为一致。
+
+**防复发：** 从已校验的中间产物再导出时必须重跑同一校验门禁，并在拒绝前先落盘报告；不要因为输入结构体里带着参考文本就把它回显进写作提示。声明类 flag 必须绑定它真正描述的产物（`--declare-ai` 只给会变成文章的 cards 稿），组合冲突要显式报错而不是静默忽略。
+
+**证据：** 单测覆盖简报渲染（标题覆盖、默认标题、多行压平、预算文案、写作提醒、不含 `ref_text`）、简报导出文本、CLI flag 解析，以及端到端 `export_brief_reuses_check_gate_and_writes_offline_brief` 与拒绝/组合测试（阻断文案、`--declare-ai`、两个导出 flag 同用、`--contact-sheet` 同用）；定向 `extract` 测试 134/134 通过。操作记录 `writing/operations/2026-12-26-蓝图导出写作简报.md`。
+
+**边界：** 简报只是离线文本：不调用 AI、不生成文章、不做事实/语义/版权审核；不负责生成 `write` 文章也不发布任何内容；后续写成的文章仍须走平台 AI 声明、合规/导流门禁与手机预览人工确认。
+
 ### 2026-12-26 关键帧拼图：按总时长推 `fps`、缺 `ffmpeg` 只警告，且保持 `extract/v1` 可加字段
 
 **现象：** 给 `moonpub extract` 加 `--contact-sheet`（本地 `ffmpeg` tile 预览图，辅助人工补 `not_recovered` 画面分镜）时有三个边界要定：只知总时长时怎么等间隔抽样、`ffmpeg` 缺失或失败是否该中断整个 extract、以及如何暴露产物而不破坏 `extract/v1` 消费者与 `--blueprint` 输出。

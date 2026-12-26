@@ -619,6 +619,8 @@ pub(crate) fn render_check_markdown(report: &BlueprintCheckReport) -> String {
 
 pub(crate) const CARDS_EXPORT_SCHEMA: &str = "blueprint-cards-export/v1";
 pub(crate) const DEFAULT_CARDS_TITLE: &str = "做同款卡片稿";
+pub(crate) const BRIEF_EXPORT_SCHEMA: &str = "blueprint-brief-export/v1";
+pub(crate) const DEFAULT_BRIEF_TITLE: &str = "做同款写作简报";
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CardsExportSummary {
@@ -632,21 +634,41 @@ pub(crate) struct CardsExportSummary {
     pub warnings: Vec<String>,
 }
 
-pub(crate) fn render_cards_source(
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct BriefExportSummary {
+    pub schema_version: &'static str,
+    pub input_path: String,
+    pub output_path: String,
+    pub title: String,
+    pub beats_total: usize,
+    pub beats_filled: usize,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn resolve_export_title(
     input: &FilledBlueprintInput,
     title_override: Option<&str>,
-    declare_ai: bool,
+    default_title: &str,
 ) -> String {
-    let title = title_override
+    title_override
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .or_else(|| {
             let title = input.title.trim();
             (!title.is_empty()).then_some(title)
         })
-        .unwrap_or(DEFAULT_CARDS_TITLE);
+        .unwrap_or(default_title)
+        .to_owned()
+}
+
+pub(crate) fn render_cards_source(
+    input: &FilledBlueprintInput,
+    title_override: Option<&str>,
+    declare_ai: bool,
+) -> String {
+    let title = resolve_export_title(input, title_override, DEFAULT_CARDS_TITLE);
     let mut out = String::from("---\n");
-    out.push_str(&format!("title: {}\n", escape_yaml_scalar(title)));
+    out.push_str(&format!("title: {}\n", escape_yaml_scalar(&title)));
     if declare_ai {
         out.push_str("ai_generated: true\n");
     }
@@ -666,6 +688,62 @@ pub(crate) fn render_cards_source(
         }
     }
     out.trim_end().to_owned() + "\n"
+}
+
+/// 把校验通过的槽位导出成一份离线写作简报：只收录用户自己填的 `new_text`
+/// 与字数预算，不回显 `ref_text`，避免把参考原句直接喂给写作步骤。
+pub(crate) fn render_write_brief(
+    input: &FilledBlueprintInput,
+    title_override: Option<&str>,
+) -> String {
+    let title = resolve_export_title(input, title_override, DEFAULT_BRIEF_TITLE);
+    let mut out = format!("# {title}\n\n");
+    out.push_str("> 写作简报：按下面每拍文案与字数上限写成文章；只借结构节奏，不照搬参考原句、画面、音乐或字体。\n\n");
+    out.push_str("## 每拍文案\n\n");
+    for (pos, beat) in input.beats.iter().enumerate() {
+        let index = if beat.index == 0 { pos + 1 } else { beat.index };
+        let budget = if beat.suggested_max_chars > 0 {
+            format!("（建议 ≤ {} 字）", beat.suggested_max_chars)
+        } else {
+            String::new()
+        };
+        let text = brief_beat_text(beat.new_text.trim());
+        out.push_str(&format!("{}. 第 {index} 拍{budget}：{text}\n", pos + 1));
+    }
+    out.push_str("\n## 写作提醒\n\n");
+    out.push_str("- 字数上限是上限不是配额，素材撑不起就写短，不要为凑长度编内容。\n");
+    out.push_str("- 只借参考的节奏与结构，不照搬参考原句、画面、音乐或字体；画面分镜/转场未自动恢复，须对照原片人工核对。\n");
+    out.push_str("- 本简报由离线规则导出，不调用 AI、不生成文章；交给 `moonpub draft-from-inbox` 或 `moonpub write` 生成的文章会自动写入 `ai_generated: true`。\n");
+    out.push_str(
+        "- 发布前仍须通过平台 AI 声明、合规/导流检查与手机预览人工确认；本工具不会自动发布。\n",
+    );
+    out
+}
+
+fn brief_beat_text(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn render_brief_export_text(summary: &BriefExportSummary) -> String {
+    let mut out = format!("brief-export: {}\n", summary.output_path);
+    out.push_str(&format!("  title: {}\n", summary.title));
+    out.push_str(&format!(
+        "  beats: {} filled / {} total\n",
+        summary.beats_filled, summary.beats_total
+    ));
+    out.push_str(&format!(
+        "  warnings: {} (see blueprint-check.md)\n",
+        summary.warnings.len()
+    ));
+    out.push_str(&format!(
+        "  next: moonpub draft-from-inbox {}\n",
+        summary.output_path
+    ));
+    out
 }
 
 fn escape_yaml_scalar(text: &str) -> String {
@@ -977,5 +1055,47 @@ mod tests {
         assert_eq!(md.matches(":::").count(), 2);
         assert!(md.contains("···\n\\## 伪标题\n正文"));
         assert!(md.contains("## 第 2 拍\n正常"));
+    }
+
+    #[test]
+    fn write_brief_renders_filled_beats_without_echoing_reference_text() {
+        let input = export_input(vec![
+            ("参考原句不要出现", "首拍文案\n\n第二行"),
+            ("另一句参考", "第二拍文案"),
+        ]);
+        let md = render_write_brief(&input, None);
+        assert!(md.starts_with("# 参考：\"怎么拍\"\n\n"));
+        assert!(md.contains("1. 第 1 拍（建议 ≤ 40 字）：首拍文案 第二行\n"));
+        assert!(md.contains("2. 第 2 拍（建议 ≤ 40 字）：第二拍文案\n"));
+        assert!(md.contains("## 写作提醒\n"));
+        assert!(md.contains("不调用 AI、不生成文章"));
+        assert!(md.contains("手机预览人工确认"));
+        assert!(!md.contains("参考原句不要出现"));
+        assert!(!md.contains("另一句参考"));
+        let overridden = render_write_brief(&input, Some("我的简报"));
+        assert!(overridden.starts_with("# 我的简报\n\n"));
+        let untitled = FilledBlueprintInput {
+            title: "  ".to_owned(),
+            beats: Vec::new(),
+            schema_version: BLUEPRINT_SCHEMA.to_owned(),
+        };
+        assert!(render_write_brief(&untitled, None).starts_with("# 做同款写作简报\n\n"));
+    }
+
+    #[test]
+    fn brief_export_text_points_to_draft_from_inbox() {
+        let summary = BriefExportSummary {
+            schema_version: BRIEF_EXPORT_SCHEMA,
+            input_path: "bp.json".to_owned(),
+            output_path: "bp.brief.md".to_owned(),
+            title: "标题".to_owned(),
+            beats_total: 2,
+            beats_filled: 2,
+            warnings: Vec::new(),
+        };
+        let text = render_brief_export_text(&summary);
+        assert!(text.contains("brief-export: bp.brief.md"));
+        assert!(text.contains("beats: 2 filled / 2 total"));
+        assert!(text.contains("next: moonpub draft-from-inbox bp.brief.md"));
     }
 }

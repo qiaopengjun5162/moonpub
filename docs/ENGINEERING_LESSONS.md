@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-26 Exporting a blueprint writing brief must reuse the check gate, omit `ref_text`, and reject `--declare-ai`
+
+**Symptom:** Adding `--export-brief` to `moonpub extract` (turning filled blueprint slots into a Markdown writing brief for `draft-from-inbox` / `write`) has three traps: it can bypass the `--check-blueprint` compliance gate, it can leak the reference `ref_text` back into the writing prompt (encouraging paraphrase), and `--declare-ai` looks reusable from `--export-cards` even though a brief is not an article and must not claim an AI-generated declaration.
+
+**Root cause:** The blueprint input contains both `ref_text` (reference wording) and `new_text` (the user's own filled copy). The brief is a writing input, not a publishable article; feeding `ref_text` into it would reintroduce the original wording that `--blueprint` deliberately left out, and writing `ai_generated: true` into a brief would be a false declaration about a file that is not the AI-written article.
+
+**Fix:** (1) `export_brief_command` reuses `check_filled_blueprint`, writes `blueprint-check.json` / `blueprint-check.md` first, and refuses with `extract_failed` when `report.error_count > 0` (same gate and error envelope as `--export-cards`). (2) `render_write_brief` emits only each beat's `new_text` (collapsed to single-line list items), its `suggested_max_chars` budget and writing reminders; it never reads `ref_text`, pinned by a unit test that puts marker text in `ref_text` and asserts absence. (3) `--title` is shared by `--export-cards` / `--export-brief`; `--declare-ai` remains cards-only and is rejected with `--export-brief`; `--export-cards` and `--export-brief` are mutually exclusive; `--contact-sheet` rejects the new flag too. (4) Export paths are resolved by one `resolve_export_paths(command, blueprint, suffix)` helper (`cards-source.md` / `brief.md`) so `--out <dir>` and `--out <file.md>` behave identically for both exports.
+
+**Prevention:** When exporting from a validated intermediate, re-run the same validation gate and persist the report before refusing; never echo reference text into a writing prompt just because it is present in the input struct. Keep declaration flags tied to the artifact they actually describe (`--declare-ai` only for the cards source that becomes an article), and reject combinations explicitly instead of silently ignoring them.
+
+**Evidence:** Unit tests cover brief rendering (title override, default title, multiline collapse, budget text, reminders, and absence of `ref_text`), brief export text, CLI flag parsing and end-to-end `export_brief_reuses_check_gate_and_writes_offline_brief` plus refusal/combination tests (`--export-brief` with blocking copy, `--declare-ai`, both export flags, `--contact-sheet`); targeted `extract` tests 134/134 passed. Operation record `writing/operations/2026-12-26-蓝图导出写作简报.md`.
+
+**Boundary:** The brief is offline text only: no AI call, no article generated, no fact/semantic/copyright review; it does not generate `write` articles or publish anything; platform AI declaration, copy-risk/diversion gates and phone preview with user confirmation still apply to whatever article is later written.
+
 ### 2026-12-26 Keyframe tile preview: derive `fps` from duration, treat missing `ffmpeg` as a warning, and keep `extract/v1` additive
 
 **Symptom:** Adding `--contact-sheet` to `moonpub extract` (local `ffmpeg` tile preview for the `not_recovered` visual shots) raises three boundary questions: how to sample evenly when only the duration is known, whether a missing/failing `ffmpeg` should abort the whole extract, and how to expose the preview without breaking `extract/v1` consumers or `--blueprint` output.

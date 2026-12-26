@@ -1138,7 +1138,7 @@ moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
 moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
                                       存储并分析平台热点样本
-moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--declare-ai] [--title <title>] [--contact-sheet] [--sheet-frames <n>] [--whisper-model <path>] [--whisper-bin <path>]
+moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--export-brief] [--declare-ai] [--title <title>] [--contact-sheet] [--sheet-frames <n>] [--whisper-model <path>] [--whisper-bin <path>]
                                       拆解公开链接或本地素材：元数据、文稿、媒体与可选 AI 摘要 / 钩子 / 脚本 / 翻译 / OCR
 moonpub bili <login|search|popular|view|subtitle|whoami|stat|submit|images|article> ...
                                       读取 B 站；只有 --execute 才真的投稿（含专栏长文）
@@ -1417,12 +1417,23 @@ extract 行为说明：
   （含 `schema_version`、`input_path`、`output_path`、`title`、`beats_total`、
   `cards_expected`、`declare_ai`、`warnings[]`）。`--declare-ai` 与 `--title` 不可脱离
   `--export-cards` 单独使用。
+- `--export-brief <blueprint.json>` 是另一条独立离线模式（不下载、不调 AI）：复用同一
+  `check_filled_blueprint` 门禁、先落盘 `blueprint-check.json` / `blueprint-check.md`，
+  存在阻断错误时以 `extract_failed` 拒绝；否则导出 Markdown 写作简报（默认
+  `<blueprint>.brief.md`，`--out` 可给 `.md` 文件路径或目录）。简报按顺序列出每拍已填
+  `new_text` 与 `suggested_max_chars` 预算及写作提醒，不回显 `ref_text`，避免把参考原句
+  直接带进写作步骤。`--title <title>` 覆盖简报标题（默认取蓝图标题，再退
+  `做同款写作简报`）。简报可交给 `moonpub draft-from-inbox` 或复制进 `moonpub write`；
+  导出本身不调用 AI、不生成文章。`--json` 输出 `blueprint-brief-export/v1`（含
+  `schema_version`、`input_path`、`output_path`、`title`、`beats_total`、`beats_filled`、
+  `warnings[]`）。`--export-cards` 与 `--export-brief` 互斥；`--declare-ai` 不可与
+  `--export-brief` 同用。
 - `--contact-sheet` 在本地视频（或远端链接加 `--media video` 下载的视频）上调用本机
   `ffmpeg` 等间隔抽样关键帧，写出 `contact-sheet.png`（tile 拼图，默认 9 帧，
   `--sheet-frames <n>` 取 1..=16）与 `contact-sheet.md`（网格布局与每格约时间点），
   辅助人工补齐 `not_recovered` 里的画面分镜。只做抽样帧，不做镜头/转场识别、不去水印、
   不绕过访问控制。`--sheet-frames` 不可脱离 `--contact-sheet`；`--contact-sheet` 不可与
-  `--check-blueprint` / `--export-cards` 同用。`ffmpeg` 缺失或读不到视频时长时 extract
+  `--check-blueprint` / `--export-cards` / `--export-brief` 同用。`ffmpeg` 缺失或读不到视频时长时 extract
   继续执行并给出警告、不生成拼图产物；manifest 增加可选 `contact_sheet` 块
   （`path`、`index_path`、`frames`、`columns`、`rows`、`interval_secs`），同时 `--blueprint`
   把它记进 `blueprint.json` 的 `visual_preview` 并在 `blueprint.md` 增加
@@ -1430,8 +1441,9 @@ extract 行为说明：
 - 产物写到 `--out <目录>` 或 `output/extract/<slug>/`：`metadata.json`、`manifest.json`
   （`extract/v1`）、`README.md`、有文稿时的 `transcript.md`、请求的媒体文件和 AI 文件
   （`summary.md`、`hooks.md`、`script.md`、`translation.<lang>.md`、`ocr.md`），以及
-  `--blueprint` 时的 `blueprint.json` / `blueprint.md`，`--contact-sheet` 时的
-  `contact-sheet.png` / `contact-sheet.md`。
+  `--blueprint` 时的 `blueprint.json` / `blueprint.md`，`--export-cards` 时的
+  `blueprint.cards-source.md`，`--export-brief` 时的 `blueprint.brief.md`，
+  `--contact-sheet` 时的 `contact-sheet.png` / `contact-sheet.md`。
   `hooks.md` 先给本地 `radar` 开场钩子规则结果（不依赖 AI），再给 AI 改写钩子。AI 文案会经
   `copy_risk` 扫描以 `copy_risk` 警告呈现，只提示，不改写也不拦截。
 - flag 与位置参数顺序无关；重复、未知、缺值的 flag 一律报错，不静默丢弃。`--json` 把紧凑的
@@ -1509,7 +1521,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub channels-publish --probe --json` → `command`、`schema_version: "channels-publish-probe/v1"`、`mode: "probe"`、`status`（`needs_login` / `platform_ready` / `publish_page_ready`）、脱敏 `current_url`、`page_title`、`menus_seen[]`，分组 `video_upload` / `image_upload` / `title_fields` / `description_fields` / `cover_fields` / `publish_buttons` / `draft_buttons`（`selector`、`count`、`sample`）、`file_inputs[]`、`visible_buttons[]`、`notice`、`risk_notice`。只读 DOM 描述，绝不携带输入值、cookie 或 token。
 - `moonpub channels-publish <package-dir> --json` → `report`（`command`、`schema_version: "channels-publish-plan/v1"`、`mode: "plan"`、`plan`，含 `kind` `video`/`image`、`short_title`、`description`、`media[]`、`source_fingerprint`、`ai_declaration_required`（来自 `compliance.json.ai_declaration_required`；旧包缺字段按 false）、`copy_risk_high[]`（`word`、`origin`；`compliance.json` 记录与重扫 `copy.txt`/`title.txt` 去重合并），以及 `next_command`、`notice`、`risk_notice`）+ `receipt`（中立回执，`execution: "previewed"`；`published()` 由 `execution` 派生，此处恒不为 `true`）。只从 `channels-package/v1` 或 `channels-image-post/v1` 合规包派生（门禁：`overall_passed: true`、`publish_action: manual`、`target: wechat-channels`），不打开浏览器、不填不点不发。
 - `moonpub channels-publish <package-dir> --execute --json` → `command`、`schema_version: "channels-execute/v1"`、`mode: "execute"`、`dry_run: false`、`kind`、`status`（`needs_login` / `not_calibrated` / `publish_blocked` / `published` / `login_expired` / `unconfirmed`）、`calibration`（上传/标题/描述/发表的命中数 + `ready`）、脱敏 `url_before`/`url_after`、`notice`、`risk_notice`、`receipt`。显式 opt-in：同样的合规门禁，且 `ai_declaration_required=true`（`--ai` 打包；AI 拒绝排在文案高危词拒绝之前）或 `copy_risk_high` 非空（`compliance.json` 记录了 high-risk 广告法词或重扫 `copy.txt`/`title.txt` 发现）时在开浏览器之前拒绝；再开隔离浏览器、先探测校准，四组选择器未全部命中或未登录就拒绝填表点击。发表按钮安全闸绝不点草稿/保存；只有明确成功标志才算 `Execution::Published`，仅 URL 变化一律 `unconfirmed`、`published()` 为 false。命中运营规范 4.3，须本人知情同意。
-- `moonpub extract <url|file|dir> --json` → `command: "extract"`、`schema_version: "extract/v1"`、`input`、`kind`（`url` / `local-images` / `local-media` / `local-transcript`）、`platform`、`title`、可选 `author` / `source_url` / `duration_secs`、`out_dir`、`metadata_path`（`metadata.json`）、`transcript`（`path`、`source`、`lang`、`lines`、`chars`、`timestamped`；拿不到文稿时为 `null`）、`assets`（`cover`、`video`、`audio`、`images[]`，在 `out_dir` 内时用相对路径）、`ai`（`enabled`、`provider`、`model`、`summary`、`hooks_requested`、`script`、`translate`、`ocr`、`files[]`）、`copy_risk`（`hits[]` 含 `rule_id` / `level` / `word` / `origin`，以及 `summary`）、`warnings[]`、`extracted_at`、`boundaries[]`；可选 `blueprint`（`schema_version` 为 `extract-blueprint/v1`、`json_path`、`markdown_path`、`beats`、`not_recovered_count`，仅 `--blueprint` 时出现）；可选 `contact_sheet`（`path`、`index_path`、`frames`、`columns`、`rows`、`interval_secs`，仅 `--contact-sheet` 成功时出现）；`--check-blueprint` 的 `--json` 改为输出 `blueprint-check/v1`（含 `schema_version`、`blueprint_schema`、`input_path`、`title`、`status` = pass/warn/fail、`strict`、`beats_total`、`beats_filled`、`error_count`、`warning_count`、`issues[]` 含 `severity`/`code`/`beat_index`/`message`、`boundaries[]`）；`--export-cards` 的 `--json` 改为输出 `blueprint-cards-export/v1`（含 `schema_version`、`input_path`、`output_path`、`title`、`beats_total`、`cards_expected`、`declare_ai`、`warnings[]`）
+- `moonpub extract <url|file|dir> --json` → `command: "extract"`、`schema_version: "extract/v1"`、`input`、`kind`（`url` / `local-images` / `local-media` / `local-transcript`）、`platform`、`title`、可选 `author` / `source_url` / `duration_secs`、`out_dir`、`metadata_path`（`metadata.json`）、`transcript`（`path`、`source`、`lang`、`lines`、`chars`、`timestamped`；拿不到文稿时为 `null`）、`assets`（`cover`、`video`、`audio`、`images[]`，在 `out_dir` 内时用相对路径）、`ai`（`enabled`、`provider`、`model`、`summary`、`hooks_requested`、`script`、`translate`、`ocr`、`files[]`）、`copy_risk`（`hits[]` 含 `rule_id` / `level` / `word` / `origin`，以及 `summary`）、`warnings[]`、`extracted_at`、`boundaries[]`；可选 `blueprint`（`schema_version` 为 `extract-blueprint/v1`、`json_path`、`markdown_path`、`beats`、`not_recovered_count`，仅 `--blueprint` 时出现）；可选 `contact_sheet`（`path`、`index_path`、`frames`、`columns`、`rows`、`interval_secs`，仅 `--contact-sheet` 成功时出现）；`--check-blueprint` 的 `--json` 改为输出 `blueprint-check/v1`（含 `schema_version`、`blueprint_schema`、`input_path`、`title`、`status` = pass/warn/fail、`strict`、`beats_total`、`beats_filled`、`error_count`、`warning_count`、`issues[]` 含 `severity`/`code`/`beat_index`/`message`、`boundaries[]`）；`--export-cards` 的 `--json` 改为输出 `blueprint-cards-export/v1`（含 `schema_version`、`input_path`、`output_path`、`title`、`beats_total`、`cards_expected`、`declare_ai`、`warnings[]`）；`--export-brief` 的 `--json` 改为输出 `blueprint-brief-export/v1`（含 `schema_version`、`input_path`、`output_path`、`title`、`beats_total`、`beats_filled`、`warnings[]`）
 - `moonpub feedback add ... --json` → `schema: "feedback-add/v1"`、`path`、可选 `ledger_warning`、`record`（展开的 `FeedbackRecord` 加上派生字段 `interactions` 与 `engagement_rate_bp`）
 - `moonpub feedback list ... --json` → `schema: "feedback-list/v1"`、`path`、`total`、`records[]`（行结构与 `add` 相同）
 - `moonpub feedback report ... --json` → `schema: "feedback-report/v1"`、`path`、`records`、`platforms[]`（`platform`、`label`、`articles`、`total_views`、`total_interactions`、`avg_views`、`avg_engagement_rate_bp`）、`top_by_views[]`、`top_by_engagement[]`、`missing_feedback[]`（`slug`、`platform`、`label`）、`suggestions[]`、可选 `ledger_warning`
