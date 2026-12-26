@@ -7,7 +7,7 @@
 //! 边界不变：只证明「凭据存在、符号在、门禁挂在 check 上、守卫没被注解架空」，
 //! 证明不了凭据充分（守卫被改成恒真空壳抓不到，靠守卫自带的自测与变异测试）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -174,17 +174,7 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
     let dep_set: HashSet<&str> = deps.iter().map(String::as_str).collect();
     let mut problems: Vec<String> = Vec::new();
 
-    let ids: Vec<Option<i64>> = items.iter().map(|it| get_int(it, "id")).collect();
-    if ids.iter().any(Option::is_none) {
-        problems.push("每条 invariant 必须有整数 id".into());
-    } else {
-        let mut sorted: Vec<i64> = ids.iter().map(|x| x.unwrap_or_default()).collect();
-        sorted.sort_unstable();
-        let want: Vec<i64> = (1..=items.len() as i64).collect();
-        if sorted != want {
-            problems.push(format!("id 必须连续从 1 开始，实际 {sorted:?}"));
-        }
-    }
+    problems.extend(id_problems(&items));
 
     let mut manual = 0i64;
     for item in &items {
@@ -271,6 +261,39 @@ fn check(root: &Path) -> Result<Vec<String>, BadInput> {
         ));
     }
     Ok(problems)
+}
+
+fn id_problems(items: &[Table]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let ids: Vec<Option<i64>> = items.iter().map(|it| get_int(it, "id")).collect();
+    let mut by_id: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (item, id) in items.iter().zip(&ids) {
+        if let Some(id) = id {
+            by_id
+                .entry(*id)
+                .or_default()
+                .push(py_display(item.get("title")));
+        }
+    }
+    for (id, titles) in by_id.iter().filter(|(_, titles)| titles.len() > 1) {
+        let shown = titles
+            .iter()
+            .map(|t| format!("`{t}`"))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        problems.push(format!("id {id} 重复 {} 次: {shown}", titles.len()));
+    }
+    if ids.iter().any(Option::is_none) {
+        problems.push("每条 invariant 必须有整数 id".into());
+    } else {
+        let mut sorted: Vec<i64> = ids.iter().map(|x| x.unwrap_or_default()).collect();
+        sorted.sort_unstable();
+        let want: Vec<i64> = (1..=items.len() as i64).collect();
+        if sorted != want {
+            problems.push(format!("id 必须连续从 1 开始，实际 {sorted:?}"));
+        }
+    }
+    problems
 }
 
 fn parse_check_deps(root: &Path) -> Result<Vec<String>, BadInput> {
@@ -407,6 +430,7 @@ fn selftest() -> i32 {
         guard: Option<&'static str>,
         just: &'static str,
         should_fail: bool,
+        expect_detail: &'static [&'static str],
     }
 
     let cases = vec![
@@ -416,6 +440,7 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: false,
+            expect_detail: &[],
         },
         Case {
             name: "守卫文件不存在",
@@ -423,6 +448,7 @@ fn selftest() -> i32 {
             guard: None,
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "守卫符号被改名",
@@ -430,6 +456,7 @@ fn selftest() -> i32 {
             guard: Some(RENAMED_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "gate 摘出 check 链",
@@ -437,6 +464,7 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "id 不连续",
@@ -444,6 +472,15 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
+        },
+        Case {
+            name: "id 重复",
+            inv: BASE_INV.replace("id = 2", "id = 1"),
+            guard: Some(HEALTHY_G),
+            just: BASE_JUST,
+            should_fail: true,
+            expect_detail: &["id 1 重复 2 次", "`x`", "`y`"],
         },
         Case {
             name: "title 为空",
@@ -451,6 +488,15 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
+        },
+        Case {
+            name: "重复键",
+            inv: BASE_INV.replace("title = \"x\"", "title = \"x\"\ntitle = \"y\""),
+            guard: Some(HEALTHY_G),
+            just: BASE_JUST,
+            should_fail: true,
+            expect_detail: &["解析失败"],
         },
         Case {
             name: "unknown 字段",
@@ -458,6 +504,7 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "manual 超上限",
@@ -465,6 +512,7 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "check 依赖为空",
@@ -472,6 +520,7 @@ fn selftest() -> i32 {
             guard: Some(HEALTHY_G),
             just: "check:\n",
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "守卫被 #[ignore]",
@@ -479,6 +528,7 @@ fn selftest() -> i32 {
             guard: Some(IGNORED_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
         Case {
             name: "守卫被条件 #[cfg]",
@@ -486,6 +536,7 @@ fn selftest() -> i32 {
             guard: Some(CFG_G),
             just: BASE_JUST,
             should_fail: true,
+            expect_detail: &[],
         },
     ];
 
@@ -511,7 +562,11 @@ fn selftest() -> i32 {
             Ok(problems) => (!problems.is_empty(), format!("{problems:?}")),
             Err(e) => (true, format!("BadInput: {e}")),
         };
-        let ok = rejected == case.should_fail;
+        let detail_ok = case
+            .expect_detail
+            .iter()
+            .all(|needle| detail.contains(needle));
+        let ok = rejected == case.should_fail && detail_ok;
         println!(
             "  {} {}: {}",
             if ok { "OK " } else { "BAD" },
@@ -530,6 +585,13 @@ fn selftest() -> i32 {
         println!("自测通过：{} 个场景全部按预期反应", cases.len());
         0
     }
+}
+
+fn summary_line(total: usize, auto: usize, manual: usize, max_manual: i64) -> String {
+    let remaining = max_manual - manual as i64;
+    format!(
+        "不变量守卫对齐：{total} 条（auto {auto} / manual {manual} / max_manual {max_manual}，剩余 {remaining}）"
+    )
 }
 
 fn main() {
@@ -578,13 +640,7 @@ fn main() {
                 .iter()
                 .filter(|it| get_str(it, "kind") == Some("manual"))
                 .count();
-            println!(
-                "不变量守卫对齐：{} 条（auto {} / manual {}，上限 {}）",
-                items.len(),
-                auto,
-                manual,
-                max_manual
-            );
+            println!("{}", summary_line(items.len(), auto, manual, max_manual));
             0
         }
     };
@@ -640,6 +696,39 @@ mod tests {
         ));
         assert!(!is_fn_decl("fn guards_it_extra() {}", "guards_it"));
         assert!(!is_fn_decl("let guards_it = 1;", "guards_it"));
+    }
+
+    #[test]
+    fn summary_line_reports_remaining_manual_budget() {
+        assert_eq!(
+            summary_line(90, 89, 1, 2),
+            "不变量守卫对齐：90 条（auto 89 / manual 1 / max_manual 2，剩余 1）"
+        );
+        assert_eq!(
+            summary_line(2, 0, 2, 2),
+            "不变量守卫对齐：2 条（auto 0 / manual 2 / max_manual 2，剩余 0）"
+        );
+    }
+
+    #[test]
+    fn id_problems_lists_duplicate_titles() {
+        let data: toml::Value =
+            "[[invariant]]\nid = 1\ntitle = \"x\"\n\n[[invariant]]\nid = 1\ntitle = \"y\"\n"
+                .parse()
+                .unwrap();
+        let items: Vec<Table> = data["invariant"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_table().unwrap().clone())
+            .collect();
+        let problems = id_problems(&items);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("id 1 重复 2 次: `x` / `y`")),
+            "{problems:?}"
+        );
     }
 
     #[test]
