@@ -30,6 +30,20 @@
 
 **边界：** 仍是本地与 pre-commit 覆盖；CI test job 暂未安装 taplo，本轮不改变这一点。排除表是显式清单，不替代 `.gitignore` 的单一真源，新增被忽略的缓存目录且含 TOML 时仍需同步这里。
 
+### 2026-12-26 蓝图槽位导出到 `cards` 必须复用校验门禁并中和下游控制符
+
+**现象：** 接通「拆参考 → 填词 → 校验 → 出卡片稿」（`moonpub extract <blueprint.json> --export-cards`）时有两个易漏的坑。一是导出本质是文本转换，可能绕过 `--check-blueprint` 合规门禁，把漏填槽位、广告法高危词或站外导流文案送进 `cards`；二是 `cards` 把 `:::intro` 当封面围栏、把以 `##` 开头的行当内页切分点，而人工或 Agent 回填的 `new_text` 是自由文本，可能恰好含 `:::` 或 `##` 标题行，导致封面围栏提前闭合或一拍被拆成多张卡。
+
+**根因：** 两个文本格式在导出边界相遇：`extract-blueprint/v1` 把 `new_text` 视作不透明拍内容，`cards` 却把特定 Markdown 行视作结构控制符；此前两边都不知道对方的语法约定。
+
+**修复：** ① `export_cards_command` 总是调用 `check_filled_blueprint` 并先落盘 `blueprint-check.json` / `blueprint-check.md`，`report.error_count > 0` 即以 `extract_failed` 拒绝，导出不可能洗白被拦文案，失败时逐拍明细也仍在盘。② 一拍一卡：首拍进 `:::intro` / 封面，其余拍按 `beat_index` 写成 `## 第 N 拍`。③ `escape_card_body` 做最小中和（单拍内独立的 `:::` 改为 `···`、以 `##` 开头的行加前导反斜杠），`escape_yaml_scalar` 负责 frontmatter 标题引用转义。④ `--declare-ai` 只写 `ai_generated: true`（不调用 AI），`--title` 覆盖标题，孤立 `--declare-ai` / `--title` / `--strict` 一律报错；`--json` 输出 `blueprint-cards-export/v1`。
+
+**防复发：** 连接两个基于文本的命令时，先审下游解析器的控制 token，在边界处转义或拒绝，绝不能把用户自由文本当成结构语法；由已校验中间产物派生的导出命令必须重新跑同一道门禁（不能假定之前已校验过），且拒绝前先落盘报告。
+
+**证据：** 真实 CLI 烟测（`/tmp/bp2cards`）：`extract ref.srt --blueprint` → 填 3 拍 `new_text` → `extract blueprint.json --export-cards --declare-ai --title "我的做同款卡片"` → `moonpub cards blueprint.cards-source.md` 产出 `cards: 3 (cover + 2 sections)`，`card-plan.md` 为 `## 01 · 封面`、`**02 · 第 2 拍**`、`**03 · 第 3 拍**`；导出回报 `beats: 3 -> cards: 3 (cover 01 + inner 02..)`、`declare_ai: true`、`warnings: 0`。单测覆盖首拍/内页映射与控制符中和；定向 174/174 通过。操作记录 `writing/operations/2026-12-26-蓝图导出cards稿.md`。
+
+**边界：** 纯离线、一拍一卡，不按字数自动合卡/拆卡，不生成 `write` brief，也不判断手机端排版是否溢出（`cards --png` 仍对溢出硬失败）；`not_recovered` 里的画面分镜仍由人工核对，平台手机预览、用户确认与发布门禁不变。
+
 ### 2026-12-26 回填校验门禁复用 `ExtractFailed` 而非 `PreflightGateFailed`：避免错挂 preflight 课例，且严格失败前先落盘完整报告
 
 **现象：** 给 `moonpub extract --blueprint` 补下半环 `--check-blueprint [--strict]`（校验填好的 `new_text` 是否有漏填、超字数、照抄参考句、广告法高危词或站外导流）时，需要选一个「严格模式失败」的错误码。表面看 `AppError::PreflightGateFailed` 与 `preflight --strict` / `health --strict` 语义最像；但查 `src/protocol/error.rs` 发现它把 `summary` 写死为 `"preflight --strict found failing checks."`、课例写死为「微信摘要 120 字上限被当成 120 字节」，若复用会让蓝图校验的 `error/v1` 带上完全无关的微信课例——与 2026-12-25 #665 刚修过的「无视频链接误报 internal_error 附 CI 编译课例」是同一类错误。
