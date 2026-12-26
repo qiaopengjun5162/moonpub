@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use moonpub::bin_support::exit_code;
 
 const PINNED_MUTANTS: &str = "27.1.0";
+const MAX_JOBS: i64 = 4;
 const EXRE_PENDING_MARKER: &str = "@mutants-pending";
 const AUDIT_SEP: char = '\x1f';
 
@@ -34,7 +35,7 @@ const HELP: &str = r#"变异测试：往源码里注入微小故障，看测试�
 为什么要挑范围（实测数字，2026-11-29 本机）：
   每个变异体 = 一次重编译 + 一次全量测试，约 100 秒（构建占大头，链接 8 个测试
   二进制）。全项目约 4200 个变异体 → 100 小时以上。而且并行会把这台机器打满，
-  wall time 基本等于串行，加 -j 不会变快。
+  wall time 基本等于串行，加 -j 不会变快；并行度上限 4，超过会警告并封顶。
   所以默认只测「这次改动的行」（--in-diff），一次几十个、一小时量级；
   要更快就用 --lib（只跑 lib 单测，测试阶段从 30 秒降到 4 秒；src/bin/*.rs 的单测
   不会跑，改门禁二进制时绝不能用它，否则全表 MISSED 是范围假象）。
@@ -87,6 +88,7 @@ struct Options {
     shard: String,
     max_mutants: i64,
     jobs: String,
+    jobs_explicit: bool,
     timeout_multiplier: String,
 }
 
@@ -188,6 +190,20 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn resolve_jobs(raw: &str, explicit: bool) -> (String, Option<String>) {
+    match raw.parse::<i64>() {
+        Ok(n) if n > MAX_JOBS => {
+            let warning = explicit.then(|| {
+                format!(
+                    "JOBS={raw} 超过并行度上限 {MAX_JOBS}：并行度超过 {MAX_JOBS} 会把慢测试拖长，让已抓住的变异体被 SIGTERM 误判成超时，已封顶到 {MAX_JOBS}"
+                )
+            });
+            (MAX_JOBS.to_string(), warning)
+        }
+        _ => (raw.to_string(), None),
+    }
+}
+
 fn default_jobs() -> String {
     let sysctl = Command::new("sysctl")
         .args(["-n", "hw.ncpu"])
@@ -198,7 +214,7 @@ fn default_jobs() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     if let Some(v) = sysctl {
-        return v;
+        return resolve_jobs(&v, false).0;
     }
     let nproc = Command::new("nproc")
         .output()
@@ -207,7 +223,7 @@ fn default_jobs() -> String {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    nproc.unwrap_or_else(|| "4".to_string())
+    resolve_jobs(&nproc.unwrap_or_else(|| MAX_JOBS.to_string()), false).0
 }
 
 fn next_value(args: &[String], idx: &mut usize, message: &str) -> Result<String, (i32, String)> {
@@ -238,6 +254,7 @@ fn parse_args(args: &[String]) -> Cli {
         shard: String::new(),
         max_mutants: 0,
         jobs: default_jobs(),
+        jobs_explicit: false,
         timeout_multiplier: String::new(),
     };
     let mut i = 0;
@@ -267,7 +284,10 @@ fn parse_args(args: &[String]) -> Cli {
                 Err((code, message)) => return Cli::Error { code, message },
             },
             "--jobs" | "-j" => match next_value(args, &mut i, "--jobs 需要参数") {
-                Ok(v) => opts.jobs = v,
+                Ok(v) => {
+                    opts.jobs = v;
+                    opts.jobs_explicit = true;
+                }
                 Err((code, message)) => return Cli::Error { code, message },
             },
             "--timeout-multiplier" => match next_value(args, &mut i, "需要参数") {
@@ -1338,11 +1358,9 @@ fn run() -> i32 {
     };
     let _ = env::set_current_dir(env!("CARGO_MANIFEST_DIR"));
 
-    let mut jobs = opts.jobs.clone();
-    if let Ok(n) = jobs.parse::<i64>()
-        && n > 4
-    {
-        jobs = "4".to_string();
+    let (mut jobs, jobs_warning) = resolve_jobs(&opts.jobs, opts.jobs_explicit);
+    if let Some(message) = jobs_warning {
+        eprintln!("{message}");
     }
     let external_target = env::var_os("CARGO_TARGET_DIR").is_some_and(|v| !v.is_empty());
     if external_target
@@ -1491,6 +1509,35 @@ mod tests {
         assert_eq!(code, 6);
         assert!(out.contains("跑不完整"));
         assert!(out.contains("outcomes.json 不存在"));
+    }
+
+    #[test]
+    fn resolve_jobs_caps_and_warns_only_for_explicit_overflow() {
+        assert_eq!(MAX_JOBS, 4);
+        let (jobs, warning) = resolve_jobs("8", true);
+        assert_eq!(jobs, "4");
+        let warning = warning.expect("向用户发出封顶警告");
+        assert!(warning.contains("JOBS=8"));
+        assert!(warning.contains("封顶到 4"));
+        assert_eq!(resolve_jobs("8", false), ("4".to_string(), None));
+        assert_eq!(resolve_jobs("4", true), ("4".to_string(), None));
+        assert_eq!(resolve_jobs("2", true), ("2".to_string(), None));
+        assert_eq!(resolve_jobs("auto", true), ("auto".to_string(), None));
+    }
+
+    #[test]
+    fn parse_args_marks_only_explicit_jobs() {
+        let args = vec!["-j".to_string(), "8".to_string()];
+        let Cli::Run(opts) = parse_args(&args) else {
+            panic!("应解析为运行选项");
+        };
+        assert!(opts.jobs_explicit);
+        assert_eq!(opts.jobs, "8");
+        let Cli::Run(defaults) = parse_args(&[]) else {
+            panic!("空参数应解析为运行选项");
+        };
+        assert!(!defaults.jobs_explicit);
+        assert!(defaults.jobs.parse::<i64>().is_ok_and(|n| n <= MAX_JOBS));
     }
 
     #[test]
