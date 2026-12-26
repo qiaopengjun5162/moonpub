@@ -15,7 +15,9 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
+
+use moonpub::bin_support::{exit_code, project_root, run_inherit};
 
 /// 升级时同步改这里和 .github/workflows/daily-health.yml 的缓存 key。
 const PINNED_CARGO_DENY: &str = "0.22.2";
@@ -60,38 +62,6 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     Ok(Cli::Run { install })
 }
 
-fn exit_code(status: ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    1
-}
-
-/// 仓库根：与原脚本 `ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"` 同义。
-/// 首选从当前可执行文件向上找（cargo run / target/debug 二进制都命中仓库根），
-/// 找不到再退回编译期 manifest 目录。
-fn repo_root() -> PathBuf {
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1) {
-            if ancestor.join("Cargo.toml").is_file() && ancestor.join("scripts").is_dir() {
-                return ancestor.to_path_buf();
-            }
-        }
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if manifest.is_dir() {
-        return manifest;
-    }
-    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
 /// 等价于 `cargo-deny --version 2>/dev/null | awk '{print $2}'`。
 fn parse_cargo_deny_version(output: &str) -> String {
     output
@@ -108,7 +78,7 @@ fn detect_current_version() -> Result<String, i32> {
         .output()
     {
         Ok(out) => {
-            let code = exit_code(out.status);
+            let code = exit_code(&out.status);
             if code != 0 {
                 return Err(code);
             }
@@ -127,7 +97,7 @@ fn detect_version_after_install() -> Result<String, i32> {
             if !out.stderr.is_empty() {
                 eprint!("{}", String::from_utf8_lossy(&out.stderr));
             }
-            let code = exit_code(out.status);
+            let code = exit_code(&out.status);
             if code != 0 {
                 return Err(code);
             }
@@ -147,16 +117,6 @@ fn current_display(current: &str) -> &str {
         "未安装"
     } else {
         current
-    }
-}
-
-fn run_inherit(argv: &[&str]) -> i32 {
-    match Command::new(argv[0]).args(&argv[1..]).status() {
-        Ok(status) => exit_code(status),
-        Err(err) => {
-            eprintln!("{err}");
-            127
-        }
     }
 }
 
@@ -187,7 +147,7 @@ fn git_output(db: &Path, args: &[&str]) -> String {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(db).args(args);
     match cmd.output() {
-        Ok(out) if exit_code(out.status) == 0 => String::from_utf8_lossy(&out.stdout)
+        Ok(out) if exit_code(&out.status) == 0 => String::from_utf8_lossy(&out.stdout)
             .trim_end_matches('\n')
             .to_owned(),
         _ => String::new(),
@@ -225,7 +185,7 @@ fn print_advisory_db(cargo_home: &Path) {
 }
 
 fn run(install: bool) -> i32 {
-    if let Err(err) = env::set_current_dir(repo_root()) {
+    if let Err(err) = env::set_current_dir(project_root()) {
         eprintln!("{err}");
         return 1;
     }

@@ -10,9 +10,11 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use moonpub::bin_support::git_repo_root;
 
 const OPS_DIR: &str = "writing/operations";
 
@@ -22,7 +24,7 @@ fn main() {
 }
 
 fn run(args: &[String]) -> i32 {
-    if let Some(root) = repo_root() {
+    if let Some(root) = git_repo_root() {
         let _ = env::set_current_dir(root);
     }
     if let Err(err) = fs::create_dir_all(OPS_DIR) {
@@ -250,19 +252,6 @@ fn render_template(date: &str, title: &str, branch: &str, dirty: &str, today_log
 </details>
 "
     )
-}
-
-fn repo_root() -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let root = PathBuf::from(text.trim_end_matches(['\n', '\r']));
-    root.is_dir().then_some(root)
 }
 
 #[cfg(test)]

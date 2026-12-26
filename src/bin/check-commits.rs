@@ -10,8 +10,9 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
+
+use moonpub::bin_support::git_repo_root;
 
 const ALLOWED_TYPES: &[&str] = &[
     "build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test",
@@ -27,7 +28,7 @@ fn run(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("--message-file") {
         return check_message_file(args.get(1).map(String::as_str));
     }
-    if let Some(root) = repo_root() {
+    if let Some(root) = git_repo_root() {
         let _ = env::set_current_dir(root);
     }
     let base = args.first().map(String::as_str).unwrap_or(DEFAULT_BASE);
@@ -158,19 +159,6 @@ fn valid_after_type(rest: &str) -> bool {
         return false;
     };
     !tail.is_empty()
-}
-
-fn repo_root() -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let root = PathBuf::from(text.trim_end_matches(['\n', '\r']));
-    root.is_dir().then_some(root)
 }
 
 #[cfg(test)]

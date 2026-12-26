@@ -5,8 +5,10 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+
+use moonpub::bin_support::git_repo_root;
 
 const HOOK_SOURCE: &str = ".githooks/commit-msg";
 
@@ -15,7 +17,7 @@ fn main() {
 }
 
 fn run() -> i32 {
-    if let Some(root) = repo_root()
+    if let Some(root) = git_repo_root()
         && let Err(err) = env::set_current_dir(&root)
     {
         eprintln!("无法切换到仓库根目录 {}: {err}", root.display());
@@ -76,19 +78,6 @@ fn rev_parse(arg: &str, show_stderr: bool) -> Option<String> {
 
 fn hooks_dir_for(git_dir: &str) -> String {
     format!("{git_dir}/hooks")
-}
-
-fn repo_root() -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let root = PathBuf::from(text.trim_end_matches(['\n', '\r']));
-    root.is_dir().then_some(root)
 }
 
 #[cfg(test)]

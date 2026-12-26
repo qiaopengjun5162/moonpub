@@ -42,6 +42,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use moonpub::bin_support::find_in_path;
 use sha2::{Digest, Sha256};
 
 const EVIDENCE_FILE: &str = "evidence.json";
@@ -351,28 +352,7 @@ fn check_tools() -> Result<(), i32> {
 }
 
 fn command_exists(tool: &str) -> bool {
-    let Some(path_var) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&path_var).any(|dir| is_executable(&dir.join(tool)))
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    find_in_path(tool).is_some()
 }
 
 fn combined_output(output: &Output) -> String {

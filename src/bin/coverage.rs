@@ -12,9 +12,9 @@
 //! never lower it to make a red build green.
 
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
+
+use moonpub::bin_support::{exit_code, find_in_path, project_root, run_inherit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -58,73 +58,6 @@ fn floor_from_env() -> String {
     resolve_floor(value.as_deref())
 }
 
-fn exit_code(status: ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    1
-}
-
-/// 仓库根：与原脚本 `ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"` 同义。
-fn repo_root() -> PathBuf {
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1) {
-            if ancestor.join("Cargo.toml").is_file() && ancestor.join("scripts").is_dir() {
-                return ancestor.to_path_buf();
-            }
-        }
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if manifest.is_dir() {
-        return manifest;
-    }
-    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match fs::metadata(path) {
-            Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
-/// 等价于 `command -v <name>`：按 PATH 顺序找可执行文件。
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let paths = env::var_os("PATH")?;
-    for dir in env::split_paths(&paths) {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn run_inherit(argv: &[&str]) -> i32 {
-    match Command::new(argv[0]).args(&argv[1..]).status() {
-        Ok(status) => exit_code(status),
-        Err(err) => {
-            eprintln!("{err}");
-            127
-        }
-    }
-}
-
 fn run_measure(keep_artifacts: bool) -> i32 {
     if !keep_artifacts {
         // 先清掉上一次的插桩产物，避免已改名/拆分模块的旧 .profraw 被合并进报告。
@@ -160,11 +93,11 @@ fn run_floor_check(floor: &str) -> i32 {
             return 127;
         }
     };
-    exit_code(status)
+    exit_code(&status)
 }
 
 fn run(args: &[String]) -> i32 {
-    if let Err(err) = env::set_current_dir(repo_root()) {
+    if let Err(err) = env::set_current_dir(project_root()) {
         eprintln!("{err}");
         return 1;
     }
