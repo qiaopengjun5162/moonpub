@@ -891,7 +891,7 @@ after publishing, `moonpub feedback report` when planning the next round, and
 | `moonpub fetch` | Fetch a WeChat article and extract title + body |
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples |
-| `moonpub extract` | Unpack a public link or local media into metadata, transcript, cover/video/audio and optional AI summary / hooks / script / translation / OCR (local tools + opt-in AI; no watermark removal or access-control bypass) |
+| `moonpub extract` | Unpack a public link or local media into metadata, transcript, cover/video/audio, optional AI summary / hooks / script / translation / OCR, and optional offline `--blueprint` beat-slot remake blueprint (no watermark removal or access-control bypass) |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video, post an image dynamic or a long-form article (dry-run by default); `--execute` hard-refuses high-risk ad-law copy hits (superlatives / effect promises), off-platform diversion / contact-detail hits on `bili article` (including `--draft-only`, shared diversion word list) and frontmatter `ai_generated: true` on `bili article` before reading credentials or touching the network (order: AI declaration, copy-risk, diversion) |
 | `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
 | `moonpub wiki import` | Import the IDE repowiki export into `docs/wiki/` as committable Markdown |
@@ -906,7 +906,11 @@ opt-in and use the configured `[ai]` channel. Outputs go to `--out` or
 `output/extract/<slug>/` (metadata / manifest `extract/v1` / README /
 transcript / assets / AI files), AI copy is scanned for high-risk ad-law words
 as warnings only, and the command never removes watermarks or bypasses access
-controls. Try:
+controls. `--blueprint` runs pure offline rules (no AI call) to also write
+`blueprint.json` / `blueprint.md` (`extract-blueprint/v1`): one beat slot per
+transcript cue with estimated end time and suggested char budget, an empty
+`new_text` that is never auto-filled from reference wording, explicit
+`not_recovered` gaps and a review checklist. Try:
 
 ```bash
 moonpub extract https://v.douyin.com/abc --media cover --ai --out output/extract/demo
