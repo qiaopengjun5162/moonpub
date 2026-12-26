@@ -50,6 +50,8 @@ pub(crate) struct Blueprint {
     pub reference_rights_note: &'static str,
     pub beats: Vec<BeatSlot>,
     pub not_recovered: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual_preview: Option<super::pack::ContactSheetSummary>,
     pub review_checklist: Vec<ReviewGroup>,
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn build_blueprint(
         reference_rights_note: RIGHTS_NOTE,
         beats,
         not_recovered,
+        visual_preview: None,
         review_checklist: review_checklist(),
     }
 }
@@ -255,6 +258,18 @@ pub(crate) fn render_markdown(blueprint: &Blueprint) -> String {
     out.push_str("\n## 未恢复信息 not_recovered（先补齐再改稿）\n\n");
     for gap in &blueprint.not_recovered {
         out.push_str(&format!("- {gap}\n"));
+    }
+    if let Some(preview) = &blueprint.visual_preview {
+        out.push_str("\n## 画面抽样预览（人工核对辅助）\n\n");
+        out.push_str(&format!(
+            "已生成 `{}`（{}×{} 共 {} 帧，约每 {:.2} 秒 1 帧，时间点见 `{}`）。\n抽样帧只帮助定位画面变化与节奏，不等于逐帧分镜/转场识别；未去水印、未绕过访问控制，画面构图与版权仍须人工核对原片。\n",
+            preview.path,
+            preview.columns,
+            preview.rows,
+            preview.frames,
+            preview.interval_secs,
+            preview.index_path
+        ));
     }
     out.push_str("\n## 交付前审核清单\n\n");
     for group in &blueprint.review_checklist {

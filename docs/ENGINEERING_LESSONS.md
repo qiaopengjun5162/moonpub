@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-26 Keyframe tile preview: derive `fps` from duration, treat missing `ffmpeg` as a warning, and keep `extract/v1` additive
+
+**Symptom:** Adding `--contact-sheet` to `moonpub extract` (local `ffmpeg` tile preview for the `not_recovered` visual shots) raises three boundary questions: how to sample evenly when only the duration is known, whether a missing/failing `ffmpeg` should abort the whole extract, and how to expose the preview without breaking `extract/v1` consumers or `--blueprint` output.
+
+**Root cause:** `ffmpeg`'s `fps` filter needs a rate, not target timestamps; the `tile` filter emits a frame only when its grid fills or the input hits EOF. Contact sheets are an optional human aid, not a core extract product, so failing the entire extraction on a missing tool would be disproportionate. `extract/v1` and `extract-blueprint/v1` already use optional additive fields (`skip_serializing_if`) for `--blueprint`, and the same rule must hold for a new optional artifact.
+
+**Fix:** (1) Compute `fps = frames / duration` (interval floored at 0.05s) and `tile={cols}x{rows}` with `cols = ceil(sqrt(frames))`; one `ffmpeg` call writes `contact-sheet.png`. Locally verified that 0.5s and 1fps clips still flush a partial tile at EOF, so no per-frame loop is needed. (2) Sampling starts at t=0, so `contact-sheet.md` timestamps use `i * duration / frames` (not segment centers) to stay honest about what the tiles show. (3) Non-video input, orphan `--sheet-frames`, and `--contact-sheet` combined with `--check-blueprint`/`--export-cards` fail early as usage errors; missing `ffmpeg` or unknown duration only pushes a warning and skips the sheet. (4) `Manifest.contact_sheet` and `Blueprint.visual_preview` are `Option` + `skip_serializing_if`, so outputs without the flag are byte-for-byte unchanged in shape; `--blueprint` adds a `画面抽样预览` section only when the preview exists.
+
+**Prevention:** When an optional media aid shells out to an external binary, distinguish usage errors (reject before work) from tool/environment failures (warn and continue). For tile/contact-sheet sampling, always document the sampling grid and approximate timestamps, and keep previews explicitly framed as human aids — no shot detection, watermark removal, or access-control bypass.
+
+**Evidence:** Live CLI smoke on a synthetic 10s video: `moonpub extract demo.mp4 --media none --contact-sheet --sheet-frames 9 --blueprint --out /tmp/sheet-test/out` wrote `contact-sheet.png` (3×3, verified 9 tiles visually), `contact-sheet.md` (`| 1 | 00:00 |` … `| 9 | 00:08 |`), manifest `contact_sheet` (`frames=9, columns=3, rows=3, interval_secs≈1.111`) and a `画面抽样预览` section in `blueprint.md`; `--sheet-frames 4` produced 2×2, and `--sheet-frames` without `--contact-sheet` failed with the usage hint. Unit tests cover grid layout, sample times, index rendering, flag validation, state/manifest/blueprint/README propagation and the unknown-duration warning; 130/130 targeted tests passed. Operation record `writing/operations/2026-12-26-关键帧抽样拼图.md`.
+
+**Boundary:** Sampling only — no shot/transition/motion detection, no watermark removal or access-control bypass; visual composition, on-screen text and copyright still need human review against the source video; `--sheet-frames` is capped at 16 (4×4) and missing `ffmpeg` leaves the sheet absent with a warning rather than failing extract.
+
 ### 2026-12-26 `taplo-check` swept TOMLs from reference clones under `target/`: 148 false failures turned the local gate red
 
 **Symptom:** Running `just fast` / `just taplo-check` (`taplo fmt --option reorder_keys=true --check`) locally reported 148 `the file is not properly formatted` errors, all under `target/fast-anything-ref`, `target/craft-anything-ref`, `target/ref-sail` and similar reference-clone/probe directories; all 13 tracked repository TOMLs were clean. The same command is unpublished in CI (the test job has no TOML formatting step), so the result was a misleading local-red / CI-green mismatch.

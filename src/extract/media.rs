@@ -17,7 +17,7 @@ use crate::error::AppError;
 use crate::http_client::fetch_with_ua;
 
 use super::tools::run_tool;
-use super::transcript::{Cue, Transcript, parse_subtitle, read_text_lossy};
+use super::transcript::{Cue, Transcript, format_stamp, parse_subtitle, read_text_lossy};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(90);
@@ -25,9 +25,15 @@ const SUBTITLE_TIMEOUT: Duration = Duration::from_secs(90);
 const COVER_TIMEOUT: Duration = Duration::from_secs(120);
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(900);
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(600);
+const SHEET_TIMEOUT: Duration = Duration::from_secs(120);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const WHISPER_TIMEOUT: Duration = Duration::from_secs(3600);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) const CONTACT_SHEET_DEFAULT_FRAMES: usize = 9;
+pub(crate) const CONTACT_SHEET_MAX_FRAMES: usize = 16;
+pub(crate) const CONTACT_SHEET_PATH: &str = "contact-sheet.png";
+pub(crate) const CONTACT_SHEET_INDEX_PATH: &str = "contact-sheet.md";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct SubtitleLangs {
@@ -609,6 +615,99 @@ pub(crate) fn probe_duration(path: &Path) -> Option<f64> {
         .filter(|secs| secs.is_finite())
 }
 
+/// 关键帧拼图网格：取接近正方形的列数，剩余格数由 `rows` 补齐（ffmpeg tile 会留白）。
+pub(crate) fn contact_sheet_grid(frames: usize) -> (usize, usize) {
+    let frames = frames.max(1);
+    let columns = (frames as f64).sqrt().ceil() as usize;
+    (columns, frames.div_ceil(columns))
+}
+
+/// 等间隔抽样时间点：从片头起每 `duration / frames` 秒取一帧（与 ffmpeg fps 过滤近似对齐）。
+pub(crate) fn contact_sheet_times(duration: f64, frames: usize) -> Vec<f64> {
+    let frames = frames.max(1);
+    if !duration.is_finite() || duration <= 0.0 {
+        return vec![0.0; frames];
+    }
+    let interval = duration / frames as f64;
+    let last = (duration - 0.001).max(0.0);
+    (0..frames)
+        .map(|i| (i as f64 * interval).min(last))
+        .collect()
+}
+
+/// 用 ffmpeg 把等间隔抽样帧拼成一张 tile 预览图；只读本地视频，不做任何去水印/访问控制绕过。
+pub(crate) fn extract_contact_sheet(
+    video: &Path,
+    out_dir: &Path,
+    duration: f64,
+    frames: usize,
+) -> Result<PathBuf, String> {
+    let frames = frames.clamp(1, CONTACT_SHEET_MAX_FRAMES);
+    let (columns, rows) = contact_sheet_grid(frames);
+    let interval = (duration / frames as f64).max(0.05);
+    let filter = format!(
+        "fps={:.6},scale=320:-2,tile={columns}x{rows}:padding=6:margin=6:color=white",
+        1.0 / interval
+    );
+    let dest = out_dir.join(CONTACT_SHEET_PATH);
+    let args: Vec<OsString> = vec![
+        arg("-y"),
+        arg("-hide_banner"),
+        arg("-loglevel"),
+        arg("error"),
+        arg("-i"),
+        arg(video.as_os_str()),
+        arg("-vf"),
+        arg(filter),
+        arg("-frames:v"),
+        arg("1"),
+        arg(dest.as_os_str()),
+    ];
+    let output = run_tool("ffmpeg", &args, SHEET_TIMEOUT);
+    if output.success && dest.is_file() {
+        return Ok(dest);
+    }
+    if output.missing {
+        return Err("ffmpeg 不在 PATH".to_owned());
+    }
+    if output.timed_out {
+        return Err("ffmpeg 超时".to_owned());
+    }
+    let stderr = output.stderr_tail(160);
+    if stderr.is_empty() {
+        Err("ffmpeg 完成但没有生成 contact-sheet.png".to_owned())
+    } else {
+        Err(stderr)
+    }
+}
+
+/// 拼图索引：列出每格约时间点，方便人工对照节拍槽位填 `not_recovered` 画面分镜。
+pub(crate) fn render_contact_sheet_index(
+    video_label: &str,
+    duration: f64,
+    frames: usize,
+    columns: usize,
+    rows: usize,
+) -> String {
+    let frames = frames.max(1);
+    let interval = duration / frames as f64;
+    let mut out = String::from("# 关键帧抽样拼图\n\n");
+    out.push_str(
+        "> 由 `moonpub extract --contact-sheet` 在本地用 ffmpeg 生成，只用于人工核对画面分镜与节奏；\n> 抽样帧不等于逐帧镜头/转场识别，也不去水印、不绕过访问控制。\n\n",
+    );
+    out.push_str(&format!("- 视频：`{video_label}`\n"));
+    out.push_str(&format!("- 时长：{duration:.1} 秒\n"));
+    out.push_str(&format!(
+        "- 拼图：`{CONTACT_SHEET_PATH}`（{columns}×{rows}，共 {frames} 帧，约每 {interval:.2} 秒 1 帧）\n\n"
+    ));
+    out.push_str("| 格 | 约时间点 | 对应画面（人工填写） |\n");
+    out.push_str("| --- | --- | --- |\n");
+    for (index, secs) in contact_sheet_times(duration, frames).iter().enumerate() {
+        out.push_str(&format!("| {} | {} |  |\n", index + 1, format_stamp(*secs)));
+    }
+    out
+}
+
 /// 本地/远端媒体转写：ffmpeg 抽 16k 单声道 wav → whisper-cli JSON → 时间轴文稿。
 pub(crate) fn transcribe_with_whisper(
     media: &Path,
@@ -978,5 +1077,42 @@ mod tests {
             ..Default::default()
         };
         assert!(metadata_failure_hint(&unsupported).contains("不支持该链接"));
+    }
+
+    #[test]
+    fn contact_sheet_grid_keeps_near_square_layout() {
+        assert_eq!(contact_sheet_grid(1), (1, 1));
+        assert_eq!(contact_sheet_grid(4), (2, 2));
+        assert_eq!(contact_sheet_grid(6), (3, 2));
+        assert_eq!(contact_sheet_grid(8), (3, 3));
+        assert_eq!(contact_sheet_grid(9), (3, 3));
+        assert_eq!(contact_sheet_grid(12), (4, 3));
+        assert_eq!(contact_sheet_grid(16), (4, 4));
+    }
+
+    #[test]
+    fn contact_sheet_times_stay_inside_duration_and_are_evenly_spaced() {
+        let times = contact_sheet_times(10.0, 9);
+        assert_eq!(times.len(), 9);
+        assert_eq!(times[0], 0.0);
+        assert!(times.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!((times[1] - 10.0 / 9.0).abs() < 1e-9);
+        assert!(times.last().is_some_and(|last| *last < 10.0));
+        assert_eq!(contact_sheet_times(0.0, 4), vec![0.0; 4]);
+        assert_eq!(contact_sheet_times(f64::NAN, 2), vec![0.0; 2]);
+    }
+
+    #[test]
+    fn contact_sheet_index_lists_grid_and_timestamps() {
+        let markdown = render_contact_sheet_index("demo.mp4", 10.0, 9, 3, 3);
+        assert!(markdown.contains("demo.mp4"));
+        assert!(markdown.contains("contact-sheet.png"));
+        assert!(markdown.contains("3×3"));
+        assert!(markdown.contains("共 9 帧"));
+        assert!(markdown.contains("| 1 | 00:00 |"));
+        assert!(markdown.contains("| 9 | 00:08 |"));
+        assert!(markdown.contains("不去水印"));
+        assert!(markdown.contains("不绕过访问控制"));
+        assert!(markdown.contains("逐帧"));
     }
 }
