@@ -67,6 +67,134 @@ const CODE_BAR: f64 = 6.0;
 /// `pre` 里一行真正可排的宽度（px）。
 const CODE_TEXT_WIDTH: f64 = TEXT_WIDTH - 2.0 * CODE_PAD_X - CODE_BAR;
 
+/// 卡片配色风格。
+///
+/// `Classic` 保持原有浅色网格底 + 文章 `theme` 主色，输出与引入 `--style` 之前逐字节
+/// 相同；`Sunset` / `Ocean` / `Midnight` 是 MoonPub 自研的三套渐变色系（CSS 独立编写，
+/// 不复制任何外部仓库的模板或样式）。风格只改配色，不改字号、留白与排版模型，因此
+/// 浏览器实测溢出与字号选择仍按同一套几何规则判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardStyle {
+    Classic,
+    Sunset,
+    Ocean,
+    Midnight,
+}
+
+/// 公开的样式名清单，顺序即帮助与报错里的顺序。
+pub const STYLE_NAMES: [&str; 4] = ["classic", "sunset", "ocean", "midnight"];
+
+impl CardStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CardStyle::Classic => "classic",
+            CardStyle::Sunset => "sunset",
+            CardStyle::Ocean => "ocean",
+            CardStyle::Midnight => "midnight",
+        }
+    }
+
+    /// 大小写与首尾空白都容忍；不认识的返回 `None`，由调用方报错而不是静默回退。
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "classic" => Some(CardStyle::Classic),
+            "sunset" => Some(CardStyle::Sunset),
+            "ocean" => Some(CardStyle::Ocean),
+            "midnight" => Some(CardStyle::Midnight),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(self) -> bool {
+        matches!(self, CardStyle::Classic)
+    }
+}
+
+pub fn style_names() -> &'static [&'static str] {
+    &STYLE_NAMES
+}
+
+/// 渲染一张卡需要的配色参数：主色 + 风格。打成一个结构体传，既让调用方
+/// 不必记两个独立参数，也把渲染函数的参数个数留在形态棘轮阈值内。
+#[derive(Debug, Clone, Copy)]
+pub struct CardPaint<'a> {
+    pub accent: &'a str,
+    pub style: CardStyle,
+}
+
+impl<'a> CardPaint<'a> {
+    pub fn new(accent: &'a str, style: CardStyle) -> Self {
+        Self { accent, style }
+    }
+}
+
+/// 一套风格实际写进 CSS 的颜色槽位。`accent: None` 表示沿用文章 `theme` 映射的主色。
+struct Palette {
+    page_bg: &'static str,
+    card_bg: &'static str,
+    ink: &'static str,
+    muted: &'static str,
+    sub: &'static str,
+    code_bg: &'static str,
+    inline_code_bg: &'static str,
+    frame_opacity: &'static str,
+    accent: Option<&'static str>,
+}
+
+fn palette(style: CardStyle) -> Palette {
+    match style {
+        CardStyle::Classic => Palette {
+            page_bg: "#f8fafc",
+            card_bg: "linear-gradient(rgba(15,23,42,0.045) 1px, transparent 1px) 0 0 / 100% 60px,\n    linear-gradient(90deg, rgba(15,23,42,0.045) 1px, transparent 1px) 0 0 / 60px 100%,\n    #f8fafc",
+            ink: "#0f172a",
+            muted: "#94a3b8",
+            sub: "#475569",
+            code_bg: "rgba(15,23,42,.05)",
+            inline_code_bg: "rgba(15,23,42,.06)",
+            frame_opacity: ".28",
+            accent: None,
+        },
+        CardStyle::Sunset => Palette {
+            page_bg: "#fff7ed",
+            card_bg: "radial-gradient(circle at 86% 8%, rgba(251,146,60,0.34), transparent 42%),\n    radial-gradient(circle at 8% 94%, rgba(244,114,182,0.22), transparent 46%),\n    linear-gradient(155deg, #fff7ed 0%, #ffedd5 52%, #fee2e2 100%)",
+            ink: "#1c1917",
+            muted: "#a16207",
+            sub: "#57534e",
+            code_bg: "rgba(120,53,15,.07)",
+            inline_code_bg: "rgba(120,53,15,.09)",
+            frame_opacity: ".34",
+            accent: Some("#c2410c"),
+        },
+        CardStyle::Ocean => Palette {
+            page_bg: "#f0f9ff",
+            card_bg: "radial-gradient(circle at 12% 10%, rgba(56,189,248,0.28), transparent 44%),\n    radial-gradient(circle at 90% 90%, rgba(45,212,191,0.22), transparent 46%),\n    linear-gradient(160deg, #f0f9ff 0%, #e0f2fe 52%, #ccfbf1 100%)",
+            ink: "#0f172a",
+            muted: "#64748b",
+            sub: "#475569",
+            code_bg: "rgba(15,23,42,.05)",
+            inline_code_bg: "rgba(15,23,42,.06)",
+            frame_opacity: ".32",
+            accent: Some("#0f766e"),
+        },
+        CardStyle::Midnight => Palette {
+            page_bg: "#0b1120",
+            card_bg: "radial-gradient(circle at 82% 10%, rgba(139,92,246,0.32), transparent 44%),\n    radial-gradient(circle at 10% 92%, rgba(34,211,238,0.18), transparent 46%),\n    linear-gradient(160deg, #0b1120 0%, #111827 52%, #1e1b4b 100%)",
+            ink: "#f8fafc",
+            muted: "#94a3b8",
+            sub: "#cbd5e1",
+            code_bg: "rgba(248,250,252,.08)",
+            inline_code_bg: "rgba(248,250,252,.10)",
+            frame_opacity: ".38",
+            accent: Some("#22d3ee"),
+        },
+    }
+}
+
+/// 渐变风格自带主色；`Classic` 返回 `None`，继续用文章 `theme` 映射的主色。
+pub fn style_accent(style: CardStyle) -> Option<&'static str> {
+    palette(style).accent
+}
+
 /// `word-break: keep-all` 下允许在其**之后**断行的标点。断行机会只有空白和这里
 /// 列出的字符——中文短语不像英文那样逐词折行，两个标点之间是一整块。
 ///
@@ -706,27 +834,29 @@ pub fn plan_cover(title: &str, subtitle: &str) -> Fit {
 
 /// 共享样式表。`overflow-wrap: break-word` + `word-break: keep-all` 是判据 1 的
 /// 机器版本：正常词永不折行，只有「整行装不下的超长 token」才被强行断开。
-fn css(accent: &str, body_px: f64, title_px: f64, kicker: bool) -> String {
+fn css(style: CardStyle, accent: &str, body_px: f64, title_px: f64, kicker: bool) -> String {
+    let palette = palette(style);
+    let (page_bg, card_bg) = (palette.page_bg, palette.card_bg);
+    let (ink, muted, frame_opacity) = (palette.ink, palette.muted, palette.frame_opacity);
+    let (code_bg, inline_code_bg) = (palette.code_bg, palette.inline_code_bg);
     format!(
         r#"* {{ margin: 0; padding: 0; box-sizing: border-box; }}
 html, body {{ width: {CARD_WIDTH}px; height: {CARD_HEIGHT}px; }}
 body {{
-  background: #f8fafc;
+  background: {page_bg};
   font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
-  color: #0f172a;
+  color: {ink};
   -webkit-font-smoothing: antialiased;
 }}
 .card {{
   position: relative; width: {CARD_WIDTH}px; height: {CARD_HEIGHT}px;
   background:
-    linear-gradient(rgba(15,23,42,0.045) 1px, transparent 1px) 0 0 / 100% 60px,
-    linear-gradient(90deg, rgba(15,23,42,0.045) 1px, transparent 1px) 0 0 / 60px 100%,
-    #f8fafc;
+    {card_bg};
   padding: 130px 120px 120px;
   display: flex; flex-direction: column;
 }}
 .frame {{
-  position: absolute; inset: 56px; border: 2px solid {accent}; opacity: .28;
+  position: absolute; inset: 56px; border: 2px solid {accent}; opacity: {frame_opacity};
 }}
 p, li, h1, h2 {{ word-break: keep-all; overflow-wrap: break-word; }}
 p {{ font-size: {body_px}px; line-height: {LINE_HEIGHT}; }}
@@ -736,7 +866,7 @@ h1 {{ font-size: {title_px}px; font-weight: 700; line-height: 1.22; letter-spaci
   font-size: 28px; letter-spacing: 10px; color: {accent}; font-weight: 600;
   margin-bottom: 46px;
 }}
-.kicker .page {{ letter-spacing: 4px; color: #94a3b8; font-weight: 500; }}
+.kicker .page {{ letter-spacing: 4px; color: {muted}; font-weight: 500; }}
 .rule {{ width: 110px; height: 5px; background: {accent}; margin: 42px 0 46px; }}
 main {{ flex: 1; display: flex; flex-direction: column; gap: 34px; }}
 main p {{ text-align: justify; }}
@@ -753,16 +883,16 @@ strong {{ font-weight: 700; }}
 pre {{
   font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
   font-size: {CODE_FONT}px; line-height: {CODE_LINE_HEIGHT};
-  background: rgba(15,23,42,.05); border-left: {CODE_BAR}px solid {accent};
+  background: {code_bg}; border-left: {CODE_BAR}px solid {accent};
   padding: {CODE_PAD_Y}px {CODE_PAD_X}px;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }}
 code {{
   font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
-  font-size: .86em; background: rgba(15,23,42,.06); padding: 2px 10px;
+  font-size: .86em; background: {inline_code_bg}; padding: 2px 10px;
 }}
 footer {{ display: flex; justify-content: space-between; align-items: center; margin-top: 54px; }}
-.byline {{ font-size: 28px; letter-spacing: 8px; color: #94a3b8; }}
+.byline {{ font-size: 28px; letter-spacing: 8px; color: {muted}; }}
 .stamp {{
   font-size: 24px; letter-spacing: 6px; color: {accent};
   border: 2px solid {accent}; padding: 8px 18px; transform: rotate(-2deg);
@@ -779,6 +909,21 @@ footer {{ display: flex; justify-content: space-between; align-items: center; ma
 /// 封面卡：大标题 + 一句副信息 + 作者。页码写「共 N 页」而不是「01/N」，
 /// 因为封面在小红书里就是首图，读者不需要知道它是第几张。
 pub fn cover_html(title: &str, subtitle: &str, author: &str, accent: &str) -> String {
+    cover_html_with_style(
+        title,
+        subtitle,
+        author,
+        CardPaint::new(accent, CardStyle::Classic),
+    )
+}
+
+/// 与 [`cover_html`] 相同，但允许指定配色参数。
+pub fn cover_html_with_style(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    paint: CardPaint<'_>,
+) -> String {
     let title_px = plan_cover(title, subtitle).head_px;
     let sub = subtitle.trim();
     let sub_html = if sub.is_empty() {
@@ -789,9 +934,13 @@ pub fn cover_html(title: &str, subtitle: &str, author: &str, accent: &str) -> St
             render_inline(&format!("**{sub}**"))
         )
     };
+    let sub_css = format!(
+        ".sub {{ font-size: 38px; color: {}; line-height: 1.5; margin-top: 40px; }}",
+        palette(paint.style).sub
+    );
     format!(
-        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<style>\n{css}\n.sub {{ font-size: 38px; color: #475569; line-height: 1.5; margin-top: 40px; }}\n</style>\n</head>\n<body>\n<div class=\"card\">\n  <div class=\"frame\"></div>\n  <div class=\"kicker\"><span>知识卡片</span><span class=\"page\">{author}</span></div>\n  <h1>{title}</h1>\n  <div class=\"rule\"></div>\n  <main>{sub_html}</main>\n  <footer><span class=\"byline\">{author}</span><span class=\"stamp\">{stamp}</span></footer>\n</div>\n</body>\n</html>\n",
-        css = css(accent, 40.0, title_px, false),
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<style>\n{css}\n{sub_css}\n</style>\n</head>\n<body>\n<div class=\"card\">\n  <div class=\"frame\"></div>\n  <div class=\"kicker\"><span>知识卡片</span><span class=\"page\">{author}</span></div>\n  <h1>{title}</h1>\n  <div class=\"rule\"></div>\n  <main>{sub_html}</main>\n  <footer><span class=\"byline\">{author}</span><span class=\"stamp\">{stamp}</span></footer>\n</div>\n</body>\n</html>\n",
+        css = css(paint.style, paint.accent, 40.0, title_px, false),
         title = render_inline(title),
         sub_html = sub_html,
         author = escape(author),
@@ -807,6 +956,25 @@ pub fn inner_html(
     body_md: &str,
     author: &str,
     accent: &str,
+) -> String {
+    inner_html_with_style(
+        index,
+        total,
+        heading,
+        body_md,
+        author,
+        CardPaint::new(accent, CardStyle::Classic),
+    )
+}
+
+/// 与 [`inner_html`] 相同，但允许指定配色参数。
+pub fn inner_html_with_style(
+    index: usize,
+    total: usize,
+    heading: &str,
+    body_md: &str,
+    author: &str,
+    paint: CardPaint<'_>,
 ) -> String {
     let fit = plan_inner(heading, body_md);
     let (body_px, head_px) = (fit.body_px, fit.head_px);
@@ -830,7 +998,7 @@ pub fn inner_html(
     }
     format!(
         "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<style>\n{css}\n</style>\n</head>\n<body>\n<div class=\"card\">\n  <div class=\"frame\"></div>\n  <div class=\"kicker\"><span>{index:02} / {total:02}</span><span class=\"page\">{author}</span></div>\n  <h1 style=\"font-size: {head_px}px;\">{heading}</h1>\n  <div class=\"rule\"></div>\n  <main>\n  {main}\n  </main>\n  <footer><span class=\"byline\">{author}</span><span class=\"stamp\">CARD</span></footer>\n</div>\n</body>\n</html>\n",
-        css = css(accent, body_px, head_px, false),
+        css = css(paint.style, paint.accent, body_px, head_px, false),
         index = index,
         total = total,
         heading = render_inline(heading),
@@ -1252,6 +1420,85 @@ mod tests {
         assert!(cover.contains("寻月阁"));
         assert!(cover.contains("知识卡片"));
         assert_eq!(canvas(), (1080, 1440));
+    }
+
+    #[test]
+    fn style_names_parse_roundtrip_and_reject_unknown() {
+        assert_eq!(style_names(), &["classic", "sunset", "ocean", "midnight"]);
+        for name in style_names() {
+            let parsed = CardStyle::parse(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(parsed.name(), *name);
+        }
+        assert_eq!(CardStyle::parse("  SUNSET "), Some(CardStyle::Sunset));
+        assert_eq!(CardStyle::parse("Midnight"), Some(CardStyle::Midnight));
+        assert_eq!(CardStyle::parse("neon"), None);
+        assert!(CardStyle::Classic.is_default());
+        assert!(!CardStyle::Ocean.is_default());
+    }
+
+    #[test]
+    fn classic_style_is_byte_identical_to_the_pre_style_default() {
+        let cover = cover_html("标题", "副信息", "寻月阁", "#22C55E");
+        assert_eq!(
+            cover,
+            cover_html_with_style(
+                "标题",
+                "副信息",
+                "寻月阁",
+                CardPaint::new("#22C55E", CardStyle::Classic)
+            )
+        );
+        assert!(cover.contains("rgba(15,23,42,0.045) 1px"));
+        assert!(cover.contains("opacity: .28"));
+        assert!(cover.contains("color: #475569"));
+
+        let inner = inner_html(2, 3, "标题", "正文", "寻月阁", "#2563EB");
+        assert_eq!(
+            inner,
+            inner_html_with_style(
+                2,
+                3,
+                "标题",
+                "正文",
+                "寻月阁",
+                CardPaint::new("#2563EB", CardStyle::Classic)
+            )
+        );
+    }
+
+    #[test]
+    fn gradient_styles_emit_their_own_surface_accent_and_ink() {
+        for (style, page_bg, accent) in [
+            (CardStyle::Sunset, "#fff7ed", "#c2410c"),
+            (CardStyle::Ocean, "#f0f9ff", "#0f766e"),
+            (CardStyle::Midnight, "#0b1120", "#22d3ee"),
+        ] {
+            assert_eq!(style_accent(style), Some(accent), "{style:?}");
+            let html =
+                cover_html_with_style("标题", "副信息", "寻月阁", CardPaint::new(accent, style));
+            assert!(html.contains(page_bg), "{style:?} 缺底色 {page_bg}");
+            assert!(html.contains("linear-gradient("), "{style:?} 缺渐变");
+            assert!(html.contains(accent), "{style:?} 缺主色 {accent}");
+            assert!(
+                !html.contains("rgba(15,23,42,0.045) 1px"),
+                "{style:?} 不该带 classic 网格"
+            );
+            assert!(
+                !html.contains("#2563EB"),
+                "{style:?} 不该混入被覆盖的 theme 主色"
+            );
+        }
+        assert_eq!(style_accent(CardStyle::Classic), None);
+        let midnight = inner_html_with_style(
+            2,
+            2,
+            "标题",
+            "正文",
+            "寻月阁",
+            CardPaint::new("#22d3ee", CardStyle::Midnight),
+        );
+        assert!(midnight.contains("color: #f8fafc"), "{midnight}");
+        assert!(midnight.contains("rgba(248,250,252,.08)"), "{midnight}");
     }
 
     #[test]

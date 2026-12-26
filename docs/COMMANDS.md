@@ -166,10 +166,13 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       Render every cover style into one contact sheet
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       Check if the cover survives WeChat's crops
-moonpub cards <article.md> [--png]   Split an article into Xiaohongshu-style vertical cards;
+moonpub cards <article.md> [--png] [--style <name>]
+                                      Split an article into Xiaohongshu-style vertical cards;
                                       by default only card-plan + publish-copy,
                                       --png screenshots 1080x1440 cards via local Chrome
                                       (01 is always the cover; `cards: N` counts inner pages)
+                                      --style classic|sunset|ocean|midnight picks the card palette
+                                      (default classic keeps the light grid + theme accent)
                                       a card that does not fit fails the run (exit 65), names
                                       the spilled pixels per card, and deletes the truncated
                                       image plus the previous run's manifest.json
@@ -607,6 +610,14 @@ Behavior notes:
   edited after packaging cannot slip through. Packaging and `preflight` still never flip
   `passed` on copy_risk; fix the copy and repack.
 
+- `--style classic|sunset|ocean|midnight` selects the card palette. `classic` (default) keeps
+  the light grid background and the accent mapped from the article `theme`; `sunset` (warm
+  orange/rose), `ocean` (cool blue/teal) and `midnight` (dark violet/cyan) are built-in
+  gradient surfaces with their own accent and ink. Only colours change: font sizes, padding,
+  the browser overflow gate and the card numbering stay identical. The effective style and
+  accent are written to `card-plan.md`, the text summary, `--json` (`style` / `accent_color`)
+  and `manifest.json`; an unknown style fails before the article is read (exit 2) instead of
+  falling back silently.
 - Whether a card fits is decided by the browser: the layout model only picks the font size and
   words the warning, while the gate is the spill in pixels that the same headless Chrome launch
   reports for `.card`. A 386-character section makes the model choose 40px and claim it fits,

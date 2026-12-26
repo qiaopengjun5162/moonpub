@@ -364,9 +364,10 @@ pub(crate) fn run_cards_command(
     cfg: &Config,
     article: &Path,
     png: bool,
+    style: Option<&str>,
     json: bool,
 ) -> Result<String, AppError> {
-    let result = cards::generate_cards(articles_dir, cfg, article, png)?;
+    let result = cards::generate_cards(articles_dir, cfg, article, png, style)?;
     if json {
         let payload = serde_json::to_string_pretty(&result)
             .unwrap_or_else(|e| format!("{{\"serialization_error\":\"{e}\"}}"));
@@ -472,7 +473,7 @@ mod tests {
             "---\ntitle: Demo\ntheme: geek-black\ntags: [AI, Rust]\n---\n\n# Demo\n\n## 第一张\n\n正文。",
         )?;
 
-        let output = run_cards_command(&root, &Config::default(), &md, false, true)?;
+        let output = run_cards_command(&root, &Config::default(), &md, false, None, true)?;
         let json: Value = serde_json::from_str(&output)?;
 
         assert_eq!(json["title"], "Demo");

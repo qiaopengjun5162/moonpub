@@ -99,6 +99,17 @@ pub enum AppError {
         count: usize,
     },
 
+    /// `moonpub cards --style <name>` 写了不存在的卡片配色风格。
+    ///
+    /// 与封面风格一样硬失败、不静默回退：用户点名要渐变，悄悄给回默认浅色网格
+    /// 等于没听见。沿用 `unknown_option` 对外码（值不合法也是用法错误），
+    /// `next_step` 指向 `moonpub help cards`，不新增第 44 个错误码。
+    #[error(
+        "unknown card style: {name}\n  valid styles: {valid}\n  run 'moonpub help cards' to see how --style interacts with theme and accent",
+        valid = crate::card_html::style_names().join(", ")
+    )]
+    UnknownCardStyle { name: String },
+
     #[error("invalid csv: {0}")]
     InvalidCsv(String),
 
