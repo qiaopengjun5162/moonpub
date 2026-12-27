@@ -1654,6 +1654,8 @@ mod tests {
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: "测试快照".to_owned(),
             captured_at: None,
         }

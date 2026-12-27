@@ -30,6 +30,20 @@
 
 **边界：** 只改提示文本——不新增命令、不调 AI、不改 `write` / `draft-from-inbox` 的文件处理，不宣称任何角度能提升流量，不改 release-please PR #606 与并行会话。
 
+### 2026-12-27 低粉爆文对标排名：缺数据不当 0、只复算本地样本、给旧 JSONL 加可选字段不破兼容
+
+**现象：** 给 `moonpub radar` 加 `lowfans` 低粉爆文排名时有四个坑：把缺失的阅读量/基线/粉丝数当成 0 会把「没数据」误排成「零爆发」；不显式限制粉丝数时，大号日常阅读也会混进低粉榜；新增字段若破坏旧 `.moonpub/trends.jsonl` 解析，老用户样本会直接读不出来；`RadarCommand` derive `Eq` 而新查询结构含 `Option<f64>`，会炸到 `Command` 的等值约束。
+
+**根因：** 低粉爆文的核心是「爆发倍率 = `views / account_read_base`」，分母缺失、为零或没有样本时结果没有定义，必须与真实的 0 阅读区分开；粉丝数只在显式筛选时才是必需条件，否则缺粉丝的样本应当照常参与排名。`TrendSample` 的存取是手写 JSON 字段拼装/提取，新可选字段必须在读侧默认 `None` 才能兼容旧行；CSV 导入则先解析全部行再写入，保持「填错整批不写」的既有契约。
+
+**修复：** ① 新增 `LowfansQuery` 与 `src/radar/lowfans.rs`，把缺 `views`、缺 `account_read_base`、零基线、缺 `followers`（仅在 `--max-followers` 启用时）分别计入 `skipped` 分桶并打印；排序固定为倍率降序 → `views` 降序 → 标题/平台/关键词字典序。② `TrendSample` 增加 `Option<u64>` 的 `followers` / `account_read_base`，`to_json_line` / `from_json_line` 同步，旧行缺键解析为 `None`；`radar add` 与 CSV 导入接受 `--views/--followers/--read-base` 及 `播放量/阅读量/粉丝数/阅读基线` 等别名，非法整数报行号列名原值且整批零写入。③ 去掉 `RadarCommand` 的 `Eq` derive，给 `LowfansQuery` / `RadarCommand` 手写 `Eq`（`--min-ratio` 在 CLI 边界校验有限非负）。④ 命令只读本地去重后的 `trends.jsonl`，不抓取也不搬运外部榜单/正文。
+
+**防复发：** 关键指标缺数据必须显式分桶，不得用 0 参与除法或排序；筛选条件应是显式的，不默认把未知粉丝当低粉。给已有 JSONL/CSV 契约加可选字段时同时补「旧行仍可解析」与「非法值零写入」测试，并同步 help 子命令清单、命令文档与契约测试。带浮点的新查询结构不要硬 derive `Eq`，在边界校验后用受控的手写实现。
+
+**证据：** 单测覆盖倍率排名与 `skipped` 计数、四个过滤器及组合过滤、缺粉丝仅在启用筛选时跳过、同倍率排序与 `--top` 截断、平台/关键词过滤、损坏 JSONL 容错、CSV 别名、空列与非法值零写入；全量 **3635 passed / 2 skipped**，行覆盖 **81.82%**；`check-clean` 4241 函数 / 28 笔历史债，`check-invariants` 90 条。操作记录 `writing/operations/2026-12-27-低粉爆文对标雷达.md`。
+
+**边界：** 纯离线只读本地样本，不抓取外部榜单、不搬运文章正文、不预测平台流量；`followers` / `account_read_base` 仍需用户手工或 CSV 提供；不改 `analyze` / `suggest` 既有排序与发布合规门禁。
+
 ### 2026-12-27 选题建议的证据来源与风险提示：只统计本轮实际数据，不预测平台表现
 
 **现象：** 给标题/选题建议补「证据来源 / 风险提示」栏（按 `docs/MEDIA_SKILLS_REFERENCE_ZH.md` §5 候选 ②）有三个坑：固定打印一串来源名会把本轮并没用到的数据说成出处；把「风险提示」写成平台流量建议会滑向猜测；`suggest_titles` 原本就贴近 100 行函数形态上限，直接内联一段会变红。另有既有回归测试 `suggest_titles_reports_unreadable_feedback_without_claiming_no_history` 断言反馈读不出来时输出不含 `无历史依据`，所以哪怕在否定句里写出这几个字也会踩红。
