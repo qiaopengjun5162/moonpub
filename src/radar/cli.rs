@@ -4,12 +4,12 @@ use std::str::FromStr;
 use crate::cli::flag_value;
 use crate::error::AppError;
 
-use super::{RadarCommand, TrendSample};
+use super::{LowfansQuery, RadarCommand, TrendSample};
 
 pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppError> {
     let Some(command) = args.first() else {
         return Err(AppError::MissingValue(
-            "radar <add|list|import|analyze|suggest|scrape|velocity>",
+            "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans>",
         ));
     };
 
@@ -21,6 +21,7 @@ pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppEr
         "suggest" => parse_radar_suggest(&args[1..]),
         "scrape" => parse_radar_scrape(&args[1..]),
         "velocity" => parse_radar_velocity(&args[1..]),
+        "lowfans" => parse_radar_lowfans(&args[1..]),
         value => Err(AppError::UnknownCommand(format!("radar {value}"))),
     }
 }
@@ -124,6 +125,9 @@ const ADD_VALUE_FLAGS: &[&str] = &[
     "--likes",
     "--collects",
     "--comments",
+    "--views",
+    "--followers",
+    "--read-base",
     "--source",
 ];
 
@@ -139,7 +143,9 @@ fn parse_radar_add(args: &[String]) -> Result<RadarCommand, AppError> {
         likes: tokens.parsed("--likes")?,
         collects: tokens.parsed("--collects")?,
         comments: tokens.parsed("--comments")?,
-        views: None,
+        views: tokens.parsed("--views")?,
+        followers: tokens.parsed("--followers")?,
+        account_read_base: tokens.parsed("--read-base")?,
         source: tokens.value("--source").unwrap_or("manual").to_owned(),
         captured_at: None,
     }))
@@ -212,6 +218,40 @@ fn parse_radar_velocity(args: &[String]) -> Result<RadarCommand, AppError> {
     })
 }
 
+const LOWFANS_VALUE_FLAGS: &[&str] = &[
+    "--platform",
+    "--keyword",
+    "--top",
+    "--max-followers",
+    "--min-views",
+    "--max-baseline",
+    "--min-ratio",
+];
+
+fn parse_radar_lowfans(args: &[String]) -> Result<RadarCommand, AppError> {
+    let tokens = split_radar_tokens(args, LOWFANS_VALUE_FLAGS)?;
+    tokens.no_positionals()?;
+    let min_ratio = match tokens.parsed::<f64>("--min-ratio")? {
+        Some(ratio) if ratio.is_finite() && ratio >= 0.0 => Some(ratio),
+        Some(_) => {
+            return Err(AppError::InvalidNumber {
+                flag: "--min-ratio",
+                value: tokens.value("--min-ratio").unwrap_or_default().to_owned(),
+            });
+        }
+        None => None,
+    };
+    Ok(RadarCommand::Lowfans(LowfansQuery {
+        platform: tokens.value("--platform").map(str::to_owned),
+        keyword: tokens.value("--keyword").map(str::to_owned),
+        top: tokens.parsed("--top")?.unwrap_or(10),
+        max_followers: tokens.parsed("--max-followers")?,
+        min_views: tokens.parsed("--min-views")?,
+        max_baseline: tokens.parsed("--max-baseline")?,
+        min_ratio,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_radar_command;
@@ -229,7 +269,7 @@ mod tests {
             panic!("expected MissingValue, got {err:?}");
         };
         for sub in [
-            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity", "lowfans",
         ] {
             assert!(hint.contains(sub), "hint omits {sub}: {hint}");
         }
@@ -545,5 +585,117 @@ mod tests {
         };
         assert_eq!(article.to_string_lossy(), "a.md");
         assert_eq!(top, 10);
+    }
+
+    #[test]
+    fn add_parses_views_followers_and_read_base() {
+        let command = parse_radar_command(&args(&[
+            "add",
+            "--platform",
+            "wechat",
+            "--keyword",
+            "AI写作",
+            "--title",
+            "低粉爆文",
+            "--views",
+            "100001",
+            "--followers",
+            "320",
+            "--read-base",
+            "137",
+        ]))
+        .expect("valid add with lowfans metrics");
+        let super::RadarCommand::Add(sample) = command else {
+            panic!("expected Add, got {command:?}");
+        };
+        assert_eq!(sample.views, Some(100_001));
+        assert_eq!(sample.followers, Some(320));
+        assert_eq!(sample.account_read_base, Some(137));
+    }
+
+    #[test]
+    fn lowfans_parses_filters_and_top() {
+        let command = parse_radar_command(&args(&[
+            "lowfans",
+            "--platform",
+            "wechat",
+            "--keyword",
+            "AI写作",
+            "--top",
+            "5",
+            "--max-followers",
+            "1000",
+            "--min-views",
+            "10000",
+            "--max-baseline",
+            "500",
+            "--min-ratio",
+            "10.5",
+        ]))
+        .expect("valid lowfans args");
+        let super::RadarCommand::Lowfans(query) = command else {
+            panic!("expected Lowfans, got {command:?}");
+        };
+        assert_eq!(query.platform.as_deref(), Some("wechat"));
+        assert_eq!(query.keyword.as_deref(), Some("AI写作"));
+        assert_eq!(query.top, 5);
+        assert_eq!(query.max_followers, Some(1000));
+        assert_eq!(query.min_views, Some(10_000));
+        assert_eq!(query.max_baseline, Some(500));
+        assert_eq!(query.min_ratio, Some(10.5));
+    }
+
+    #[test]
+    fn lowfans_without_flags_uses_defaults() {
+        let command = parse_radar_command(&args(&["lowfans"])).expect("bare lowfans is valid");
+        assert!(matches!(
+            command,
+            super::RadarCommand::Lowfans(super::super::LowfansQuery {
+                platform: None,
+                keyword: None,
+                top: 10,
+                max_followers: None,
+                min_views: None,
+                max_baseline: None,
+                min_ratio: None,
+            })
+        ));
+    }
+
+    #[test]
+    fn lowfans_rejects_non_finite_ratio() {
+        for raw in ["NaN", "inf"] {
+            let err = parse_radar_command(&args(&["lowfans", "--min-ratio", raw]))
+                .expect_err("ratio must be finite and non-negative");
+            let AppError::InvalidNumber { flag, value } = err else {
+                panic!("raw={raw}: expected InvalidNumber, got {err:?}");
+            };
+            assert_eq!(flag, "--min-ratio");
+            assert_eq!(value, raw);
+        }
+
+        let err = parse_radar_command(&args(&["lowfans", "--min-ratio", "-1"]))
+            .expect_err("a negative token is rejected as a switch");
+        assert!(
+            matches!(&err, AppError::MissingValue(flag) if *flag == "--min-ratio"),
+            "expected MissingValue(--min-ratio), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn lowfans_rejects_stray_paths_and_unknown_switches() {
+        let err = parse_radar_command(&args(&["lowfans", "stray.md"]))
+            .expect_err("stray path is an error");
+        assert!(
+            matches!(&err, AppError::UnknownCommand(value) if value == "stray.md"),
+            "expected UnknownCommand(stray.md), got {err:?}"
+        );
+
+        let err = parse_radar_command(&args(&["lowfans", "--min-fans", "100"]))
+            .expect_err("unknown switch must not be swallowed");
+        assert!(
+            matches!(&err, AppError::UnknownOption(value) if value == "--min-fans"),
+            "expected UnknownOption(--min-fans), got {err:?}"
+        );
     }
 }

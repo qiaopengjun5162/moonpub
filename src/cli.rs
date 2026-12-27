@@ -4371,7 +4371,7 @@ mod tests {
         ),
         (
             "radar",
-            "Err(MissingValue(\"radar <add|list|import|analyze|suggest|scrape|velocity>\"))",
+            "Err(MissingValue(\"radar <add|list|import|analyze|suggest|scrape|velocity|lowfans>\"))",
         ),
         ("radar bogus", "Err(UnknownCommand(\"radar bogus\"))"),
         (

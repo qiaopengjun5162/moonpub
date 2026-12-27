@@ -882,10 +882,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "radar",
         group: Group::Import,
-        usage: "radar <add|list|import|analyze|suggest|scrape|velocity> ...",
+        usage: "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans> ...",
         summary: "Store and analyze platform trend samples",
         notes: &[
-            "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]",
+            "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--views <n>] [--followers <n>] [--read-base <n>] [--source <text>]",
             "radar list [--platform <name>] [--keyword <text>]",
             "radar import <file.csv> [--platform <name>]",
             "radar analyze <article.md> --platform <name> [--top <n>]",
@@ -894,6 +894,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar suggest prints evidence source and location for every hook plus a final grounded 'evidence sources and risk notes' section: only observed local counts, sparse/missing trend samples, missing url or metrics, dropped hooks, title-audit findings and history read failures; never invents sources or predicts platform performance",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
             "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
+            "radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>] — offline burst-ratio ranking (views / account_read_base); missing views, baseline or followers are reported in skipped, never treated as 0",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
         ],
     },
@@ -1581,7 +1582,7 @@ mod tests {
     fn radar_help_page_lists_every_subcommand() {
         let page = for_command("radar").expect("radar is a command");
         for sub in [
-            "add", "list", "import", "analyze", "suggest", "scrape", "velocity",
+            "add", "list", "import", "analyze", "suggest", "scrape", "velocity", "lowfans",
         ] {
             assert!(
                 page.contains(&format!("radar {sub}")),

@@ -14,6 +14,15 @@ const COL_AUTHOR: &[&str] = &["author", "作者"];
 const COL_LIKES: &[&str] = &["likes", "点赞", "like_count"];
 const COL_COLLECTS: &[&str] = &["collects", "收藏", "collect_count", "favorites"];
 const COL_COMMENTS: &[&str] = &["comments", "评论", "comment_count"];
+const COL_VIEWS: &[&str] = &["views", "播放量", "浏览量", "阅读量", "read_num", "read"];
+const COL_FOLLOWERS: &[&str] = &["followers", "fans", "粉丝", "粉丝数"];
+const COL_READ_BASE: &[&str] = &[
+    "read_base",
+    "account_read_base",
+    "阅读基线",
+    "历史阅读基线",
+    "账号日常阅读量",
+];
 const COL_SOURCE: &[&str] = &["source", "来源"];
 
 pub fn import_csv(
@@ -49,6 +58,9 @@ pub fn import_csv(
     let idx_likes = col_index(&headers, COL_LIKES);
     let idx_collects = col_index(&headers, COL_COLLECTS);
     let idx_comments = col_index(&headers, COL_COMMENTS);
+    let idx_views = col_index(&headers, COL_VIEWS);
+    let idx_followers = col_index(&headers, COL_FOLLOWERS);
+    let idx_read_base = col_index(&headers, COL_READ_BASE);
     let idx_source = col_index(&headers, COL_SOURCE);
 
     // Parse every row before writing anything: a malformed metric must fail the
@@ -105,7 +117,9 @@ pub fn import_csv(
             likes: parse_metric(idx_likes)?,
             collects: parse_metric(idx_collects)?,
             comments: parse_metric(idx_comments)?,
-            views: None,
+            views: parse_metric(idx_views)?,
+            followers: parse_metric(idx_followers)?,
+            account_read_base: parse_metric(idx_read_base)?,
             source: get(idx_source).unwrap_or_else(|| "csv".to_owned()),
             captured_at: None,
         });
