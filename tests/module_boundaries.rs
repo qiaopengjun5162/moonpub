@@ -602,8 +602,8 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// `src/cover/mod.rs` → `cover`，`src/app_support.rs` → `app_support`。
-fn top_level_module(path: &Path) -> String {
-    let rel = path.strip_prefix(src_root()).expect("file under src/");
+fn top_level_module_in(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).expect("file under src/");
     let mut parts: Vec<String> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -614,6 +614,10 @@ fn top_level_module(path: &Path) -> String {
         parts.push(stem.to_string());
     }
     parts.remove(0)
+}
+
+fn top_level_module(path: &Path) -> String {
+    top_level_module_in(&src_root(), path)
 }
 
 /// 去掉测试模块、行注释与块注释后的源码。行号保持原样（用等长空格替换），
@@ -662,11 +666,11 @@ fn code_only(source: &str) -> String {
 }
 
 /// 这个文件依赖了哪些顶层模块（不含自身）。
-fn dependencies(path: &Path) -> BTreeSet<String> {
+fn dependencies_in(root: &Path, path: &Path) -> BTreeSet<String> {
     let source =
         fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let code = code_only(&source);
-    let own = top_level_module(path);
+    let own = top_level_module_in(root, path);
     let mut deps = BTreeSet::new();
     for (idx, _) in code.match_indices("crate::") {
         // 跳过 `crate::` 之后紧跟的非标识符（例如注释残留）。
@@ -683,33 +687,40 @@ fn dependencies(path: &Path) -> BTreeSet<String> {
     deps
 }
 
+fn dependencies(path: &Path) -> BTreeSet<String> {
+    dependencies_in(&src_root(), path)
+}
+
 fn line_of(code: &str, idx: usize) -> usize {
     code[..idx].matches('\n').count() + 1
 }
 
-fn scan() -> Vec<(PathBuf, BTreeSet<String>)> {
+fn scan_in(root: &Path) -> Vec<(PathBuf, BTreeSet<String>)> {
     let mut files = Vec::new();
-    rs_files(&src_root(), &mut files);
+    rs_files(root, &mut files);
     files.sort();
     files
         .into_iter()
         .map(|p| {
-            let deps = dependencies(&p);
+            let deps = dependencies_in(root, &p);
             (p, deps)
         })
         .collect()
 }
 
-#[test]
-fn no_module_depends_on_a_layer_it_must_not_see() {
+fn scan() -> Vec<(PathBuf, BTreeSet<String>)> {
+    scan_in(&src_root())
+}
+
+fn boundary_violations_for(root: &Path, entries: &[(PathBuf, BTreeSet<String>)]) -> Vec<String> {
     let mut violations = Vec::new();
-    for (path, deps) in scan() {
-        let own = top_level_module(&path);
+    for (path, deps) in entries {
+        let own = top_level_module_in(root, path);
         for rule in RULES {
             if rule.module != own {
                 continue;
             }
-            for dep in &deps {
+            for dep in deps {
                 if rule.forbidden.contains(&dep.as_str()) {
                     violations.push(format!(
                         "{}: `{own}` 依赖了 `{dep}` —— {}",
@@ -720,6 +731,16 @@ fn no_module_depends_on_a_layer_it_must_not_see() {
             }
         }
     }
+    violations
+}
+
+fn boundary_violations(entries: &[(PathBuf, BTreeSet<String>)]) -> Vec<String> {
+    boundary_violations_for(&src_root(), entries)
+}
+
+#[test]
+fn no_module_depends_on_a_layer_it_must_not_see() {
+    let violations = boundary_violations(&scan());
     assert!(
         violations.is_empty(),
         "架构边界被打破（{} 处）：\n{}",
@@ -876,6 +897,35 @@ fn the_scanner_actually_sees_dependencies() {
             "已知依赖边 `{known}` 没扫到，说明扫描器漏读了这个方向的依赖"
         );
     }
+}
+
+/// 规则判定必须在合成违规仓库里真的变红；否则扫描器自检和下界断言都只是
+/// 在确认「扫到了什么」，挡不住规则遍历本身被写成永不报错。
+#[test]
+fn boundary_rules_fail_for_a_synthetic_violation_repo() {
+    let repo = tempfile::tempdir().expect("synthetic repo");
+    let src = repo.path().join("src");
+    fs::create_dir_all(&src).expect("src dir");
+    fs::write(src.join("provenance.rs"), "use crate::ship;\n").expect("provenance");
+    fs::write(src.join("ship.rs"), "pub fn run() {}\n").expect("ship");
+
+    let scanned = scan_in(&src);
+    assert_eq!(scanned.len(), 2, "合成仓库应只扫到两个文件");
+    let violations = boundary_violations_for(&src, &scanned);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].contains("`provenance` 依赖了 `ship`"));
+    assert!(violations[0].contains("provenance.rs"));
+
+    let clean_repo = tempfile::tempdir().expect("clean repo");
+    let clean_src = clean_repo.path().join("src");
+    fs::create_dir_all(&clean_src).expect("clean src");
+    fs::write(clean_src.join("provenance.rs"), "use crate::theme;\n").expect("clean provenance");
+    fs::write(clean_src.join("theme.rs"), "pub fn color() {}\n").expect("theme");
+    let clean_scanned = scan_in(&clean_src);
+    assert!(
+        boundary_violations_for(&clean_src, &clean_scanned).is_empty(),
+        "无害依赖边不应被报成越界"
+    );
 }
 
 /// 报错信息里带行号，是给人看的：一眼能找到改哪一行。
