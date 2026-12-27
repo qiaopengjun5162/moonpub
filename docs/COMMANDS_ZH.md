@@ -103,6 +103,13 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 自报，所以产物不需要手工加 `--ai` 就会触发下游门禁（例如 `xhs-longform --execute`）；
 `photo-vision` 只向 Inbox 文件追加核对段，不打这个标。
 
+`draft-from-inbox` 还会在草稿 frontmatter 里留下最小处理记录：`draft_from`（相对
+Inbox 路径）与 `draft_action: draft-from-inbox`，并复制 Inbox 已有的来源定位字段
+（`source`、`source_title`、`external_id`、`source_url`、`original_file`、
+`captured_at`、`minute_token`），草稿已有同名键时不覆盖、Inbox 没有的值不编造；不引入
+数据库。`moonpub draft-audit <article.md>` 读同一组定位字段检查 `source_provenance`，
+这些元数据在 `--suggest` / `apply-suggestion` 链路中会保留。
+
 `polish --suggest` / `expand --suggest` 是保守的可审查路径：复用同样的 AI 提示和通道，
 但**不覆盖** `<article.md>`，改写为 `<stem>.suggestion.md`（带 `ai_generated: true` 与
 `suggestion_for` / `suggestion_action` / 原文 SHA-256 `suggestion_base_hash`）和

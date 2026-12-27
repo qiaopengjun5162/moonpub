@@ -16,6 +16,18 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-27 Minimal draft provenance belongs in frontmatter, not a database
+
+**Symptom:** Inbox metadata (`source`, `external_id`, `source_title`, `source_url`, `original_file`) was preserved on Inbox files but dropped when `draft-from-inbox` generated the article, so `draft-audit` warned `source_provenance` on drafts that actually came from a traceable Feishu or photo Inbox. Without a processing record, there was no local evidence of which Inbox file and action produced the draft.
+
+**Root cause:** `draft_from_inbox` passed only `mark_ai_generated(&article)` to `write_or_update_article_file`. The model reply has no knowledge of the Inbox file's frontmatter, and adding a state store would break the local-Markdown-only asset model.
+
+**Fix:** Added `src/draft_provenance.rs::attach_inbox_provenance`, called between `mark_ai_generated` and the file write. It records `draft_from` (path relative to `articles_dir` with `/` separators) and `draft_action: draft-from-inbox`, then copies only source locator keys actually present on the Inbox (`source`, `source_title`, `external_id`, `source_url`, `original_file`, `captured_at`, `minute_token`) when the draft does not already declare them. Scalars are bounded (240 chars), control characters rejected, YAML-ambiguous values quoted, and Inbox-only `status` / `created` / `type` fields are not copied. `suggest::frontmatter_fields` and `set_frontmatter_scalars` are now `pub(crate)` shared helpers instead of another copy.
+
+**Prevention:** Provenance must be attached by the command that owns the source-to-draft transition, never inferred from model output. Copy only observed values, never overwrite author declarations, and keep the record in the same Markdown file so `draft-audit`, `--suggest`, and `apply-suggestion` all see it without a database.
+
+**Evidence:** Unit tests cover locator/action propagation, non-overwrite of existing fields, missing frontmatter and unsafe scalar quoting, plus an integration chain `draft_from_inbox` → `run_draft_audit` (`source_provenance: pass`) → `write_suggestion` → `apply_suggestion --confirm` preserving all provenance keys and adding `ai_reviewed: true`. Full numbers/coverage in `PROGRESS.md` and `evidence.json`. Operation record `writing/operations/2026-12-27-草稿处理元数据.md`.
+
 ### 2026-12-27 Reviewable AI suggestions: never overwrite the author's file, and gate write-back on a base hash plus explicit confirmation
 
 **Symptom:** `polish` / `expand` called `fs::write` directly on the article after an AI reply, so a bad or truncated edit could destroy the author's original Markdown. Adding a suggestion file without provenance or a hash would also let a stale suggestion overwrite later human edits, and treating `ai_reviewed` as something the program asserted would be dishonest.

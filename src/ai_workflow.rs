@@ -75,7 +75,14 @@ pub fn draft_from_inbox(
         &user_prompt,
         &api_key,
     )?;
-    let output = write_or_update_article_file(articles_dir, title, &mark_ai_generated(&article))?;
+    let marked = mark_ai_generated(&article);
+    let traced = crate::draft_provenance::attach_inbox_provenance(
+        articles_dir,
+        &inbox_path,
+        &content,
+        &marked,
+    );
+    let output = write_or_update_article_file(articles_dir, title, &traced)?;
     Ok(DraftOutput {
         message: draft_from_inbox_message(&output.path, output.action),
         path: output.path,

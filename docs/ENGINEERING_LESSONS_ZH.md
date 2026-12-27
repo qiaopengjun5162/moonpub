@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2026-12-27 草稿处理元数据应写进 frontmatter，不引入数据库
+
+**现象：** Inbox 元数据（`source`、`external_id`、`source_title`、`source_url`、`original_file`）原本留在 Inbox 文件里，但 `draft-from-inbox` 生成草稿时没有带过去；于是明明来自可追溯飞书妙记或照片 Inbox 的草稿，`draft-audit` 仍报 `source_provenance` warn。同时没有处理记录能说明草稿由哪个 Inbox、经哪个动作产生。
+
+**根因：** `draft_from_inbox` 只把 `mark_ai_generated(&article)` 传给 `write_or_update_article_file`。模型回复不知道 Inbox 文件的 frontmatter；而另建状态库又会破坏「本地 Markdown 是唯一正文资产」的模型。
+
+**修复：** 新增 `src/draft_provenance.rs::attach_inbox_provenance`，在 `mark_ai_generated` 与落盘之间调用：写入 `draft_from`（相对 `articles_dir` 的 `/` 分隔路径）与 `draft_action: draft-from-inbox`，再复制 Inbox 确实存在、草稿尚未声明的来源定位键（`source`、`source_title`、`external_id`、`source_url`、`original_file`、`captured_at`、`minute_token`）。标量限长 240 字符、拒绝控制字符、对 YAML 易歧义值加引号，Inbox 专有的 `status` / `created` / `type` 不复制；`suggest::frontmatter_fields` 与 `set_frontmatter_scalars` 提升为 `pub(crate)` 共享助手，避免再抄第三套解析。
+
+**防复发：** 溯源必须由掌握源到草稿转换的命令主动附加，不能指望模型输出；只复制实际观察到的值、不覆盖作者已有声明，并把记录放在同一份 Markdown 里，让 `draft-audit`、`--suggest`、`apply-suggestion` 无需数据库即可沿用。
+
+**证据：** 单测覆盖定位键与处理动作传递、已有字段不覆盖、无 frontmatter 与不安全标量加引号，以及 `draft_from_inbox` → `run_draft_audit`（`source_provenance: pass`）→ `write_suggestion` → `apply_suggestion --confirm` 完整链路保留溯源并写入 `ai_reviewed: true`。全量数字/覆盖见 `PROGRESS.md` 与 `evidence.json`。操作记录 `writing/operations/2026-12-27-草稿处理元数据.md`。
+
 ### 2026-12-27 可审查 AI 建议稿：不覆盖作者原文，回写必须校验指纹并显式确认
 
 **现象：** `polish` / `expand` 收到 AI 回复后直接 `fs::write` 回原文章，一次糟糕或截断的改写就可能毁掉作者 Markdown。若建议稿没有来源与原文指纹，过期建议也能覆盖后来的人工修改；把 `ai_reviewed` 写成程序给出的结论同样不诚实。

@@ -734,7 +734,7 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub polish` | AI 润色 + 去 AI 味；重写后的文件写入 `ai_generated: true`；`--suggest` 只产出可审查建议稿与 diff，不覆盖原文 |
 | `moonpub apply-suggestion` | 离线审阅建议稿 diff，校验原文指纹后可用 `--confirm` 显式写回 |
 | `moonpub humanize` | 离线去除 AI 写作痕迹 |
-| `moonpub draft-from-inbox` | 从 Inbox 素材生成可编辑草稿；生成的草稿强制带 `ai_generated: true` |
+| `moonpub draft-from-inbox` | 从 Inbox 素材生成可编辑草稿；生成的草稿强制带 `ai_generated: true` 与最小 Inbox 溯源（`draft_from`、`draft_action`、来源定位字段） |
 
 ### 渲染与审阅
 

@@ -115,6 +115,15 @@ never taken from the model reply, so downstream gates such as
 `xhs-longform --execute` see it without a manual flag (`photo-vision` only
 appends a review section to the Inbox file and does not mark it).
 
+`draft-from-inbox` also records minimal processing metadata in the draft frontmatter:
+`draft_from` (relative Inbox path) and `draft_action: draft-from-inbox`, plus any
+source locators present on the Inbox file (`source`, `source_title`, `external_id`,
+`source_url`, `original_file`, `captured_at`, `minute_token`) that the draft does not
+already declare. Nothing is invented, no database is introduced, and existing draft
+fields are never overwritten; `moonpub draft-audit <article.md>` reads the same
+locators to check `source_provenance`, and the metadata survives `--suggest` /
+`apply-suggestion`.
+
 `polish --suggest` / `expand --suggest` are the conservative review path: they use
 the same AI prompt and channel but never overwrite `<article.md>`. Instead they
 write `<stem>.suggestion.md` (carrying `ai_generated: true` plus `suggestion_for`,
