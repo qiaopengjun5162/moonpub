@@ -369,6 +369,8 @@
   - 吸收记录: `docs/DOUYIN_XIAOZHAN_REFERENCE_ZH.md`（抖音小站官方文档核实项与作者口径区分、6 套纯单击母版、防洗歪标签、诱导分享解锁高危规则与包发布硬禁词重扫）
 - 五一同学「刷到爆款链接丢给 Popost 做同款」: <https://x.com/wuyi_ai/status/2136281019330572697> · [PopostAI/popost](https://github.com/PopostAI/popost)
   - 吸收记录: `docs/POPOST_REFERENCE_ZH.md`（修改版 Apache `LicenseRef-Popost` 商用/衍生分发限制、模板与模型计费核实、`extract --blueprint` 离线节拍槽位蓝图与 `Cue.end_secs` 保留）
+- Huahuazo「PostBot 开源多平台内容同步助手」: <https://x.com/Huahuazo/status/2137025929318727760> · [gitcoffee-os/postbot](https://github.com/gitcoffee-os/postbot)
+  - 吸收记录: `docs/POSTBOT_REFERENCE_ZH.md`（`LicenseRef` 实为修改版 Apache-2.0「GitCoffee Open Source License」多租户/前端标识限制、浏览器扩展薄壳 + `@gitcoffee-os/*` 包与 Readability 阅读器核对、`fetch <url>` 独立实现普通公开网页正文提取）
 
 ### 用户实际文章
 
@@ -383,4 +385,4 @@
 
 ---
 
-> 最后更新: 2026-12-26
+> 最后更新: 2026-12-27

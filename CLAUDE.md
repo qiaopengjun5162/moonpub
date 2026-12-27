@@ -56,7 +56,8 @@ moonpub configure [--headed]
 - `src/footer.rs` — article footer template
 - `src/humanize.rs` — AI-pattern removal
 - `src/illustrate.rs` — fenced block rendering
-- `src/fetch.rs` — fetch WeChat article content via Chrome
+- `src/fetch.rs` — fetch article content: WeChat via headless Chrome, public http/https pages via cookie-free GET + `src/web_reader.rs`
+- `src/web_reader.rs` — offline HTML article extractor for `fetch` (metadata, noise filtering, content scoring, entity decoding)
 - `src/radar.rs` — trend sample store and analysis
 - `src/extract/` — public link / local media / transcript extraction (`moonpub extract`): yt-dlp metadata & subtitles, optional local whisper ASR, OCR, and AI summary/hooks/script/translation
 

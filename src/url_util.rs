@@ -48,6 +48,55 @@ pub(crate) fn host_of(url: &str) -> Option<String> {
     Some(host.trim_end_matches('.').to_ascii_lowercase())
 }
 
+/// 把用户输入规范成可请求的 http/https URL；不接受 `mailto:`、`tel:`、
+/// `javascript:`、`ftp:` 等非 HTTP scheme，也不凭空补 scheme 造域。
+///
+/// 裸域名与 `host:port` 补 `https://`；显式 http/https 保留原 scheme。
+pub(crate) fn normalize_http_url(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        if scheme_like_prefix(trimmed).is_some() && !looks_like_host_port(trimmed) {
+            return None;
+        }
+        format!("https://{}", trimmed.trim_start_matches("//"))
+    };
+    let parsed = Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+fn scheme_like_prefix(input: &str) -> Option<(&str, &str)> {
+    let (head, tail) = input.split_once(':')?;
+    if head.contains(['/', '?', '#']) || head.is_empty() {
+        return None;
+    }
+    let scheme_ok = head.starts_with(|c: char| c.is_ascii_alphabetic())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    scheme_ok.then_some((head, tail))
+}
+
+fn looks_like_host_port(input: &str) -> bool {
+    let Some((head, tail)) = input.split_once(':') else {
+        return true;
+    };
+    let host_ok = head.contains('.') || head.eq_ignore_ascii_case("localhost");
+    let port_ok = tail.starts_with(|c: char| c.is_ascii_digit());
+    host_ok && port_ok
+}
+
 /// `host` 是否等于 `domain` 或它的子域。
 ///
 /// 前导点先剥掉（cookie domain 常写成 `.weixin.qq.com`）；大小写不敏感。
@@ -63,7 +112,7 @@ pub(crate) fn domain_is_or_subdomain_of(host: &str, domain: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{domain_is_or_subdomain_of, host_of};
+    use super::{domain_is_or_subdomain_of, host_of, normalize_http_url};
 
     /// host 提取要吃掉 scheme / userinfo / 端口 / 大小写 / 末尾点这些噪音，
     /// 并且接受**不带 scheme** 的输入（`moonpub fetch mp.weixin.qq.com/s/x`
@@ -130,6 +179,38 @@ mod tests {
             "weixin.qq.com"
         ));
         assert!(!domain_is_or_subdomain_of("evil.com", "weixin.qq.com"));
+    }
+
+    /// 普通网页只接受 http/https：裸域名补 https，显式 http 保留给本地服务与测试；
+    /// 非 HTTP scheme 必须拒绝，不能补成 `https://tel:123` 这种伪 host。
+    #[test]
+    fn normalize_http_url_accepts_only_http_and_https() {
+        let cases = [
+            ("https://example.com/post", Some("https://example.com/post")),
+            ("example.com/post", Some("https://example.com/post")),
+            ("//example.com/post", Some("https://example.com/post")),
+            ("example.com:8080/x", Some("https://example.com:8080/x")),
+            ("localhost:3000/post", Some("https://localhost:3000/post")),
+            (
+                "http://127.0.0.1:8080/post",
+                Some("http://127.0.0.1:8080/post"),
+            ),
+            ("mailto:a@b.com", None),
+            ("tel:123", None),
+            ("javascript:alert(1)", None),
+            ("data:text/html,hi", None),
+            ("ftp://example.com/file", None),
+            ("https://", None),
+            ("", None),
+            ("   ", None),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_http_url(input).as_deref(),
+                expected,
+                "输入: {input}"
+            );
+        }
     }
 
     /// 空输入不匹配任何域，别让 `ends_with(".")` 这类退化写法把空串判成真。

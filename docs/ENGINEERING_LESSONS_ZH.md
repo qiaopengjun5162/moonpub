@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-27 公开网页阅读器：先审许可证，非 HTTP scheme 触网前拒绝，残缺 HTML 不猜正文
+
+**现象：** 给 `moonpub fetch` 补普通公开网页正文提取时，有三类坑会在真实用户路径上放大：① 上游仓库 GitHub 元数据写着 Apache-2.0，于是想当然搬代码，忽略仓库实际 `LICENSE` 的附加条款；② 沿用「没写 scheme 就补 `https://`」的直觉，会把 `mailto:a@b.com`、`tel:123`、`javascript:alert(1)` 伪造成 host，或把合法的 `host:port` 拒之门外；③ 超过 8 MiB 被截断的响应、非 UTF-8 二进制（PDF/图片）、非 HTML 与纯 JS 渲染页面若不前置失败，解析器会安静输出空正文或乱码；此外 `nav` / `sidebar` / `footer` / 隐藏元素混入正文、标题与正文第一句重复，都会让提取结果不可用。
+
+**根因：** 开源标注与仓库 `LICENSE` 文件可能不一致，GitHub 元数据只反映标签；URL 规范化若只找 `:` 而不校验 scheme 形状与 `host:port` 形态，就会造出不存在的域；HTML 提取器默认输入是完整 UTF-8 HTML，而 HTTP 响应边界并不保证这两点；噪声判据若用子串或只看 class 片段，容易把 `has-sidebar` 这类容器标签误判成噪声整块丢弃；标题去重若用前缀/包含匹配，会误删「标题开头 + 正文」的第一句。
+
+**修复：** ① 先读 `LICENSE` 原文（本例为修改版 Apache-2.0「GitCoffee Open Source License」，含多租户运营、前端标识与贡献者授权附加条款），结论写进 `docs/POSTBOT_REFERENCE_ZH.md`，只吸收高层思想，用 Rust clean-room 独立实现 `src/web_reader.rs` 与 `src/fetch.rs` 的 Web 分支。② `url_util::normalize_http_url` 只允许 http/https；只有 `head` 含 `.` 或为 `localhost`、且 `:` 后以数字开头的 `host:port` 才按裸地址补 `https://`，其余显式 scheme 原样解析后校验。③ `fetch_web` 复用 `http_client::fetch_with_ua`（8 MiB 上限、统一超时与代理），在 `truncated`、`from_utf8` 失败、HTML 无可解析 Element/无正文时分别报错，不基于残缺内容提取；不发送 Cookie，不登录、不执行 JS、不绕付费墙/验证码/反爬。④ `web_reader` 用轻量 tokenizer + DOM arena（深度上限 256 / 节点上限 200k）容错未闭合与错位标签；跳过 `script` / `style` / `nav` / `header` / `footer` / `aside` / `form` 与 `hidden` / `aria-hidden` / `display:none` / 噪声 class/id，对含 `has`/`with`/`no` 的组合名豁免；候选容器按文本长度减链接密度加语义 class / `article` / `main` 加分；标题只在首行与标题规范化后相等（ASCII 忽略大小写）时剥除；实体单次解码并保留未知实体原文。
+
+**防复发：** 吸收外部开源项目先核对 `LICENSE` 正文与仓库元数据是否一致，不一致以 `LICENSE` 为准，并在参考文档和 PR 描述写明「不可复制」边界；URL 入口用表驱动接受/拒绝测试锁住；网络响应先过完整性/编码/类型边界再进解析器；解析器保留深嵌套/未闭合标签/空页面/标题前缀不误删等负向测试；「不带 Cookie」用本地 `TcpListener` mock 断言请求头与路径，而不是靠读代码自证；外部参考不复用其源码、提示词、模板与资产。
+
+**证据：** `docs/POSTBOT_REFERENCE_ZH.md` §2 许可证审计与 §3 仓库架构核对；`docs/REFERENCES.md` 吸收记录；`src/url_util.rs::normalize_http_url_accepts_only_http_and_https`；`src/web_reader.rs` 7 条单测（正文/噪音剔除、标题作者回退、换行/列表/隐藏节点、实体单次解码、深嵌套容错、非 HTML/空页拒绝、标题前缀不误删）；`src/fetch.rs` 3 条本地 TCP mock 测试（路径与无 Cookie、二进制/非 UTF-8/非 HTML 拒绝、HTTP 错误透出）；定向 `fetch | web_reader | url_util` 26/26 通过。全量数字与覆盖见 `PROGRESS.md` 与 `evidence.json`。操作记录 `writing/operations/2026-12-27-PostBot智能阅读器.md`。
+
+**边界：** 只处理公开 http/https HTML，不提取图片/音视频，不做浏览器渲染；纯 JS 单页应用、需要登录或付费墙后的页面、多文章列表页的选主仍可能失败或只选中一块；不改微信 Chrome 路径与 X/Twitter 错误文案；不发版、不碰 release-please PR #606 与并行分支。
+
 ### 2026-12-27 写作提示词的钩子角度：写成可选且逐类带事实约束，不变成配额
 
 **现象：** 往 `PRE_WRITE_BRIEF` 补六个开头钩子切入角度（数字开场 / 反常识 / 个人转变 / 权威引用 / 承认失误 / 未来冲击）时，很容易写成「每次都要挑一个」的配额，或顺手带进编造的数字、引语、经历，甚至把未经核实的平台效果说法塞进本来已明确「不许编造平台数据」的提示段（既有测试 `brief_forbids_invented_platform_data` 会盯住这类字面串）。

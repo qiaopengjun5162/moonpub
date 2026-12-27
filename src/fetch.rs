@@ -1,8 +1,15 @@
-//! Fetch article content from WeChat and other platforms.
-//! Uses Chrome headless for WeChat (JS-rendered pages).
+//! Fetch article content from WeChat, public web pages and other platforms.
+//! WeChat uses headless Chrome; ordinary public pages use the shared HTTP client
+//! and the offline reader in `web_reader`.
 
+use crate::http_client::{IO_TIMEOUT, MAX_FETCH_BODY_BYTES, fetch_with_ua};
 use crate::system::find_chrome;
-use crate::url_util::{domain_is_or_subdomain_of, host_of};
+use crate::url_util::{domain_is_or_subdomain_of, host_of, normalize_http_url};
+use crate::web_reader::extract_article;
+
+const READER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+     (KHTML, like Gecko) MoonPubReader/1.0 Safari/537.36";
+const READER_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9,en;q=0.8";
 
 /// Result of fetching web content.
 #[derive(Debug)]
@@ -17,6 +24,7 @@ pub struct ArticleContent {
 enum SourceKind {
     WeChat,
     Twitter,
+    Web,
     Unsupported,
 }
 
@@ -26,7 +34,10 @@ enum SourceKind {
 /// 混在一起就没法测「哪些链接会走哪条路」。此前的实现用
 /// `url.contains("x.com")`，把 `netflix.com`、`dropbox.com` 也说成 Twitter/X。
 fn classify_url(url: &str) -> SourceKind {
-    let Some(host) = host_of(url) else {
+    let Some(normalized) = normalize_http_url(url) else {
+        return SourceKind::Unsupported;
+    };
+    let Some(host) = host_of(&normalized) else {
         return SourceKind::Unsupported;
     };
     if crate::wechat::is_wechat_domain(&host) {
@@ -36,22 +47,52 @@ fn classify_url(url: &str) -> SourceKind {
     {
         return SourceKind::Twitter;
     }
-    SourceKind::Unsupported
+    SourceKind::Web
 }
 
-/// Fetch content from a URL. Supports WeChat articles; Twitter/X is limited
-/// to meta-tag extraction (og:title/og:description) which is often truncated.
+/// Fetch content from a URL. WeChat uses Chrome; ordinary public http/https
+/// pages use a cookie-free GET plus offline HTML article extraction.
+/// Twitter/X still returns a clear unsupported-JavaScript error.
 pub fn fetch_article(url: &str) -> Result<ArticleContent, String> {
-    match classify_url(url) {
+    let Some(normalized) = normalize_http_url(url) else {
+        return Err(format!("unsupported URL: {url}"));
+    };
+    match classify_url(&normalized) {
         SourceKind::Twitter => Err("Twitter/X 需要浏览器执行 JavaScript 才能获取完整推文。\n\
              请手动复制推文内容，或使用以下替代方案：\n\
              - 截图后用 OCR 提取\n\
              - 使用 Twitter API (付费)\n\
              - 用浏览器打开后复制"
             .to_owned()),
-        SourceKind::WeChat => fetch_wechat(url),
+        SourceKind::WeChat => fetch_wechat(&normalized),
+        SourceKind::Web => fetch_web(&normalized),
         SourceKind::Unsupported => Err(format!("unsupported URL: {url}")),
     }
+}
+
+/// Fetch a public web page without cookies, login state or JS execution.
+fn fetch_web(url: &str) -> Result<ArticleContent, String> {
+    let response = fetch_with_ua(
+        url,
+        READER_USER_AGENT,
+        Some(READER_ACCEPT_LANGUAGE),
+        IO_TIMEOUT,
+    )?;
+    if response.truncated {
+        let limit_mib = MAX_FETCH_BODY_BYTES / (1024 * 1024);
+        return Err(format!(
+            "网页响应超过 {limit_mib} MiB 上限，已截断；拒绝基于残缺 HTML 提取正文"
+        ));
+    }
+    let html = String::from_utf8(response.body).map_err(|_| {
+        "页面不是有效的 UTF-8 文本（可能是图片、PDF 或其他二进制内容）；本命令不做转码".to_owned()
+    })?;
+    let extracted = extract_article(&html)?;
+    Ok(ArticleContent {
+        title: extracted.title,
+        body: extracted.body,
+        author: extracted.author,
+    })
 }
 
 /// Fetch WeChat article via Chrome headless.
@@ -200,28 +241,119 @@ mod tests {
             ("https://x.com/user/status/1", SourceKind::Twitter),
             ("https://twitter.com/user/status/1", SourceKind::Twitter),
             ("https://mobile.twitter.com/user", SourceKind::Twitter),
-            ("https://netflix.com/title/1", SourceKind::Unsupported),
-            ("https://dropbox.com/s/abc", SourceKind::Unsupported),
-            (
-                "https://mp.weixin.qq.com.evil.com/s/abc",
-                SourceKind::Unsupported,
-            ),
-            ("https://x.com.evil.com/status/1", SourceKind::Unsupported),
-            ("https://notweixin.qq.com/s/abc", SourceKind::Unsupported),
+            ("https://netflix.com/title/1", SourceKind::Web),
+            ("https://dropbox.com/s/abc", SourceKind::Web),
+            ("https://mp.weixin.qq.com.evil.com/s/abc", SourceKind::Web),
+            ("https://x.com.evil.com/status/1", SourceKind::Web),
+            ("https://notweixin.qq.com/s/abc", SourceKind::Web),
             ("", SourceKind::Unsupported),
             ("mailto:a@b.com", SourceKind::Unsupported),
+            ("ftp://example.com/x", SourceKind::Unsupported),
+            ("javascript:alert(1)", SourceKind::Unsupported),
         ];
         for (url, expected) in cases {
             assert_eq!(classify_url(url), expected, "URL: {url}");
         }
     }
 
-    /// 端到端钉住修好的那半：非 Twitter 的普通网址不能被套上 Twitter 的错误文案。
+    /// 普通 host 不再被误判成 Twitter/X；非 HTTP scheme 在联网前就拒绝。
     #[test]
-    fn netflix_is_not_reported_as_twitter() {
-        let err = fetch_article("https://netflix.com/title/1").unwrap_err();
-        assert!(!err.contains("Twitter/X"), "{err}");
-        assert!(err.contains("unsupported URL"), "{err}");
+    fn unsupported_schemes_fail_without_network() {
+        for url in [
+            "ftp://netflix.com/title/1",
+            "mailto:a@b.com",
+            "javascript:alert(1)",
+        ] {
+            let err = fetch_article(url).unwrap_err();
+            assert!(err.contains("unsupported URL"), "{url}: {err}");
+            assert!(!err.contains("Twitter/X"), "{url}: {err}");
+        }
+    }
+
+    fn serve_once(
+        status: &'static str,
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+            stream.flush().unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (format!("http://{addr}/article"), handle)
+    }
+
+    #[test]
+    fn fetch_web_extracts_public_html_without_cookies() {
+        let html = r#"<html><head>
+            <title>公开文章 - 示例站</title>
+            <meta name="author" content="作者乙">
+        </head><body>
+            <nav>导航菜单</nav>
+            <article><p>正文第一段。</p><p>正文第二段。</p></article>
+            <aside>侧栏</aside>
+        </body></html>"#;
+        let (url, handle) = serve_once(
+            "200 OK",
+            "text/html; charset=utf-8",
+            html.as_bytes().to_vec(),
+        );
+        let article = fetch_article(&url).unwrap();
+        assert_eq!(article.title, "公开文章 - 示例站");
+        assert_eq!(article.author, "作者乙");
+        assert!(article.body.contains("正文第一段。"), "{}", article.body);
+        assert!(article.body.contains("正文第二段。"), "{}", article.body);
+        assert!(!article.body.contains("导航菜单"));
+        assert!(!article.body.contains("侧栏"));
+        let request = handle.join().unwrap();
+        assert!(request.starts_with("GET /article HTTP/1.1"), "{request}");
+        assert!(
+            !request.to_ascii_lowercase().contains("cookie"),
+            "reader must not send cookies: {request}"
+        );
+    }
+
+    #[test]
+    fn fetch_web_rejects_binary_non_utf8_and_non_html() {
+        let (url, handle) =
+            serve_once("200 OK", "application/octet-stream", vec![0xff, 0xfe, 0xfd]);
+        let err = fetch_article(&url).unwrap_err();
+        assert!(err.contains("UTF-8"), "{err}");
+        handle.join().unwrap();
+
+        let (url, handle) = serve_once("200 OK", "application/json", b"{\"ok\":true}".to_vec());
+        let err = fetch_article(&url).unwrap_err();
+        assert!(err.contains("HTML"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_web_surfaces_http_errors() {
+        let (url, handle) = serve_once("404 Not Found", "text/html", b"missing".to_vec());
+        let err = fetch_article(&url).unwrap_err();
+        assert!(err.contains("404"), "{err}");
+        handle.join().unwrap();
     }
 
     #[test]

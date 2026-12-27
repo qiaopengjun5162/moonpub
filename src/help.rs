@@ -863,8 +863,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "fetch",
         group: Group::Import,
         usage: "fetch <url>",
-        summary: "Fetch a WeChat article and extract title + body",
-        notes: &["Requires Chrome."],
+        summary: "Fetch a public article (WeChat or web) and extract title, author and body",
+        notes: &[
+            "WeChat articles still use headless Chrome; ordinary public http/https pages use a cookie-free GET with offline HTML extraction.",
+            "Does not log in, send cookies, bypass paywalls/anti-bot checks or execute JavaScript.",
+        ],
     },
     CommandSpec {
         name: "intake",
