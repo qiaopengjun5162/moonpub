@@ -1251,6 +1251,7 @@ moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
 moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 moonpub radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>]
+moonpub radar digest [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`import` / `analyze` /
@@ -1354,6 +1355,18 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 - 它只复算本地 `.moonpub/trends.jsonl`（去重后每个 `(platform, title)` 取最新一条），
   不抓取、不搬运外部榜单或文章正文；样本由用户自己 `radar add` / `radar import` 录入，
   对标后的写稿仍走 `extract --blueprint` 等本地链路，不把参考内容当可复制素材。
+
+`radar digest` 行为说明：
+
+- 只读本地候选清单：合并 `.moonpub/trends.jsonl` 与 `Inbox/**/*.md`，支持 `--platform` /
+  `--keyword` / `--top`（默认 5）。每条候选列出实际观察到的理由（互动分、浏览、同时有
+  `views` 与 `account_read_base` 时才给爆发倍率）、`source` 与定位（`url` / `author` /
+  `external_id` / `source_url` / `original_file` 或文件路径）、写法提示、以及与
+  `Articles/drafts` / `Articles/ready` 已有标题的重复或相关线索。
+- 缺互动字段时明写「不作为推荐依据」，不把缺失当 0；写法类型与重复/相关判断明确标注为
+  本地标题词启发式，不是事实结论或平台流量预测。
+- 不抓取、不调 AI、不加载配置、不联网、不写文件；候选须由作者人工核对事实、来源与合规后，
+  再决定是否进入 `draft-from-inbox` 或手工写稿，绝不自动 push / 发表。
 
 实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：

@@ -16,6 +16,18 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-27 A read-only digest must show observed evidence and label every heuristic
+
+**Symptom:** A topic digest that prints only a ranked title invites readers to treat heuristic similarity or inferred writing form as fact, and a naive implementation could quietly write files, call AI, or predict platform performance while claiming to be "just a digest".
+
+**Root cause:** Local trend samples and Inbox notes have uneven fields (missing views, baseline, url, metrics), so a scoring or ranking display easily turns absent data into 0 and overstates a recommendation. Without explicit source locators and heuristic labels, the output breaks MoonPub's "evidence first, human judgment" boundary.
+
+**Fix:** Added `src/radar/digest.rs` and `RadarCommand::Digest` behind `radar digest [--platform] [--keyword] [--top]`. It reads only `.moonpub/trends.jsonl` (via existing `load_all_samples`), `Inbox/**/*.md`, and titles in `Articles/drafts` / `Articles/ready`; prints observed engagement score, views, and burst ratio only when the underlying fields exist, plus `source` and a concrete locator. Missing engagement fields explicitly say there is no interaction evidence; writing-form hints and duplicate/related notes are labelled as local title heuristics. Depth/file caps keep filesystem traversal bounded. No config load, no network, no AI, no writes, and no draft or push.
+
+**Prevention:** Any candidate-generating command must separate observed evidence from inference on the page itself, never treat missing metrics as 0 recommendations, and keep side effects at zero until a human explicitly chooses a candidate.
+
+**Evidence:** Unit tests cover deterministic hint helpers, grounded candidates with sources and duplicate hints, filter/dedupe counts, empty state, and unchanged directory entries before/after; CLI tests cover flag order, defaults, invalid `--top`, and stray paths. Full numbers/coverage in `PROGRESS.md` and `evidence.json`. Operation record `writing/operations/2026-12-27-只读选题候选清单.md`.
+
 ### 2026-12-27 Minimal draft provenance belongs in frontmatter, not a database
 
 **Symptom:** Inbox metadata (`source`, `external_id`, `source_title`, `source_url`, `original_file`) was preserved on Inbox files but dropped when `draft-from-inbox` generated the article, so `draft-audit` warned `source_provenance` on drafts that actually came from a traceable Feishu or photo Inbox. Without a processing record, there was no local evidence of which Inbox file and action produced the draft.

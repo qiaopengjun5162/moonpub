@@ -1596,6 +1596,7 @@ moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
 moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
 moonpub radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>]
+moonpub radar digest [--platform <name>] [--keyword <text>] [--top <n>]
 ```
 
 Radar parsing is order-independent: a value flag may appear anywhere, and
@@ -1731,6 +1732,20 @@ more — pass `--url` when you need more.
   wins) and never scrapes or copies external rankings or article bodies. Samples come from the
   user's own `radar add` / `radar import`; downstream writing still goes through local lanes such
   as `extract --blueprint` and does not treat reference content as copyable material.
+
+`radar digest` behavior notes:
+
+- Read-only local candidate list from `.moonpub/trends.jsonl` and `Inbox/**/*.md`, with optional
+  `--platform` / `--keyword` / `--top` (default 5). Each candidate prints observed reasons
+  (`engagement_score`, views, burst ratio when both `views` and `account_read_base` are present),
+  `source` plus locator (`url`, `author`, `external_id` / `source_url` / `original_file`, or file
+  path), a writing-form hint, and a title-based duplicate/related note against
+  `Articles/drafts` and `Articles/ready`.
+- Missing metrics are never treated as recommendations: without engagement fields the candidate
+  explicitly says there is no interaction evidence; writing-form and duplicate hints are labelled
+  as local title heuristics, not facts or platform performance predictions.
+- No scraping, no AI, no config load, no network, no files written; candidates must be checked by
+  the author for facts, sources and compliance before any draft or push.
 
 Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):

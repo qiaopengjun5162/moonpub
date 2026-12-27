@@ -911,7 +911,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "radar",
         group: Group::Import,
-        usage: "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans> ...",
+        usage: "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans|digest> ...",
         summary: "Store and analyze platform trend samples",
         notes: &[
             "radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--views <n>] [--followers <n>] [--read-base <n>] [--source <text>]",
@@ -924,6 +924,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
             "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>] — offline burst-ratio ranking (views / account_read_base); missing views, baseline or followers are reported in skipped, never treated as 0",
+            "radar digest [--platform <name>] [--keyword <text>] [--top <n>] — read-only local candidate list from trends.jsonl and Inbox/ with observed reasons, sources and title-based duplicate hints; no scraping, no AI, no platform prediction, no draft or push",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
         ],
     },

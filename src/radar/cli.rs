@@ -4,12 +4,12 @@ use std::str::FromStr;
 use crate::cli::flag_value;
 use crate::error::AppError;
 
-use super::{LowfansQuery, RadarCommand, TrendSample};
+use super::{DigestQuery, LowfansQuery, RadarCommand, TrendSample};
 
 pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppError> {
     let Some(command) = args.first() else {
         return Err(AppError::MissingValue(
-            "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans>",
+            "radar <add|list|import|analyze|suggest|scrape|velocity|lowfans|digest>",
         ));
     };
 
@@ -22,6 +22,7 @@ pub(crate) fn parse_radar_command(args: &[String]) -> Result<RadarCommand, AppEr
         "scrape" => parse_radar_scrape(&args[1..]),
         "velocity" => parse_radar_velocity(&args[1..]),
         "lowfans" => parse_radar_lowfans(&args[1..]),
+        "digest" => parse_radar_digest(&args[1..]),
         value => Err(AppError::UnknownCommand(format!("radar {value}"))),
     }
 }
@@ -249,6 +250,18 @@ fn parse_radar_lowfans(args: &[String]) -> Result<RadarCommand, AppError> {
         min_views: tokens.parsed("--min-views")?,
         max_baseline: tokens.parsed("--max-baseline")?,
         min_ratio,
+    }))
+}
+
+const DIGEST_VALUE_FLAGS: &[&str] = &["--platform", "--keyword", "--top"];
+
+fn parse_radar_digest(args: &[String]) -> Result<RadarCommand, AppError> {
+    let tokens = split_radar_tokens(args, DIGEST_VALUE_FLAGS)?;
+    tokens.no_positionals()?;
+    Ok(RadarCommand::Digest(DigestQuery {
+        platform: tokens.value("--platform").map(str::to_owned),
+        keyword: tokens.value("--keyword").map(str::to_owned),
+        top: tokens.parsed("--top")?.unwrap_or(5),
     }))
 }
 
@@ -697,5 +710,43 @@ mod tests {
             matches!(&err, AppError::UnknownOption(value) if value == "--min-fans"),
             "expected UnknownOption(--min-fans), got {err:?}"
         );
+    }
+
+    #[test]
+    fn digest_parses_filters_defaults_and_rejects_strays() {
+        let command = parse_radar_command(&args(&[
+            "digest",
+            "--top",
+            "3",
+            "--keyword",
+            "AI写作",
+            "--platform",
+            "wechat",
+        ]))
+        .expect("digest accepts switches in any order");
+        let super::super::RadarCommand::Digest(query) = command else {
+            panic!("expected Digest, got {command:?}");
+        };
+        assert_eq!(query.platform.as_deref(), Some("wechat"));
+        assert_eq!(query.keyword.as_deref(), Some("AI写作"));
+        assert_eq!(query.top, 3);
+
+        let bare = parse_radar_command(&args(&["digest"])).expect("bare digest is valid");
+        let super::super::RadarCommand::Digest(defaults) = bare else {
+            panic!("expected Digest, got {bare:?}");
+        };
+        assert_eq!(
+            (defaults.platform, defaults.keyword, defaults.top),
+            (None, None, 5)
+        );
+
+        assert!(matches!(
+            parse_radar_command(&args(&["digest", "stray.md"])),
+            Err(AppError::UnknownCommand(_))
+        ));
+        assert!(matches!(
+            parse_radar_command(&args(&["digest", "--top", "abc"])),
+            Err(AppError::InvalidNumber { .. })
+        ));
     }
 }
