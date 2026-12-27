@@ -173,6 +173,8 @@ mod tests {
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: "s".into(),
             captured_at: None,
         }

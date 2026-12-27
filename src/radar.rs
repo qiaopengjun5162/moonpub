@@ -7,6 +7,7 @@ use crate::error::AppError;
 mod analyze;
 mod cli;
 mod import;
+mod lowfans;
 mod scrape;
 mod store;
 mod suggest;
@@ -18,6 +19,7 @@ pub(crate) use cli::parse_radar_command;
 pub use import::import_csv;
 #[cfg(test)]
 pub(crate) use import::parse_csv_row;
+pub use lowfans::lowfans_report;
 pub use scrape::scrape_radar;
 #[cfg(test)]
 pub(crate) use scrape::{extract_from_snapshot, extract_samples, is_good_title, url_encode};
@@ -29,7 +31,21 @@ pub use velocity::velocity_report;
 
 // ── radar ─────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowfansQuery {
+    pub platform: Option<String>,
+    pub keyword: Option<String>,
+    pub top: usize,
+    pub max_followers: Option<u64>,
+    pub min_views: Option<u64>,
+    pub max_baseline: Option<u64>,
+    pub min_ratio: Option<f64>,
+}
+
+// min_ratio is finite at the CLI boundary, so the reflexive Eq contract holds here.
+impl Eq for LowfansQuery {}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum RadarCommand {
     Add(TrendSample),
     List {
@@ -61,7 +77,10 @@ pub enum RadarCommand {
         keyword: Option<String>,
         top: usize,
     },
+    Lowfans(LowfansQuery),
 }
+
+impl Eq for RadarCommand {}
 
 pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, AppError> {
     match command {
@@ -93,6 +112,7 @@ pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, 
             keyword,
             top,
         } => velocity_report(articles_dir, platform.as_deref(), keyword.as_deref(), *top),
+        RadarCommand::Lowfans(query) => lowfans_report(articles_dir, query),
     }
 }
 
@@ -102,9 +122,9 @@ mod tests {
 
     use crate::cli::{Command, Options};
     use crate::radar::{
-        RadarCommand, TrendSample, add_trend_sample, analyze_article, extract_from_snapshot,
-        extract_samples, import_csv, is_good_title, list_trend_samples, parse_csv_row, run_radar,
-        suggest_titles, url_encode,
+        LowfansQuery, RadarCommand, TrendSample, add_trend_sample, analyze_article,
+        extract_from_snapshot, extract_samples, import_csv, is_good_title, list_trend_samples,
+        lowfans_report, parse_csv_row, run_radar, suggest_titles, url_encode,
     };
     use crate::test_helpers::{create_file, temp_root};
 
@@ -148,6 +168,8 @@ mod tests {
                 collects: Some(50),
                 comments: Some(8),
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             },
@@ -192,6 +214,8 @@ mod tests {
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: "manual".to_owned(),
             captured_at: None,
         };
@@ -328,6 +352,100 @@ mod tests {
     }
 
     #[test]
+    fn csv_import_accepts_lowfans_columns_and_aliases() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("csv-import-lowfans")?;
+        let csv = root.join("trends.csv");
+        create_file(
+            &csv,
+            "platform,keyword,title,阅读量,粉丝数,阅读基线\nwechat,AI写作,中文标题,100001,320,137\n",
+        )?;
+
+        let msg = import_csv(&root, &csv, None)?;
+        assert!(msg.contains("imported 1 samples"));
+
+        let output = list_trend_samples(&root, &None, &None)?;
+        assert!(output.contains("views=100001"), "{output}");
+        assert!(output.contains("followers=320"), "{output}");
+        assert!(output.contains("base=137"), "{output}");
+
+        let report = lowfans_report(
+            &root,
+            &LowfansQuery {
+                platform: None,
+                keyword: None,
+                top: 10,
+                max_followers: Some(1_000),
+                min_views: None,
+                max_baseline: None,
+                min_ratio: None,
+            },
+        )?;
+        assert!(report.contains("中文标题"), "{report}");
+        assert!(report.contains("729.9x"), "{report}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn csv_import_keeps_blank_lowfans_columns_optional() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("csv-import-blank-lowfans")?;
+        let csv = root.join("trends.csv");
+        create_file(
+            &csv,
+            "keyword,title,views,followers,read_base\nAI写作,标题一,,,\n",
+        )?;
+
+        let msg = import_csv(&root, &csv, None)?;
+        assert!(msg.contains("imported 1 samples"));
+
+        let output = list_trend_samples(&root, &None, &None)?;
+        assert!(output.contains("标题一"));
+        assert!(!output.contains("views="), "{output}");
+        assert!(!output.contains("followers="), "{output}");
+        assert!(!output.contains("base="), "{output}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn csv_import_rejects_invalid_lowfans_metric_with_zero_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("csv-import-bad-lowfans")?;
+        let csv = root.join("trends.csv");
+        create_file(
+            &csv,
+            "keyword,title,views,read_base\nAI写作,标题一,100,10\nAI写作,标题二,200,ten\n",
+        )?;
+
+        let err =
+            import_csv(&root, &csv, None).expect_err("non-numeric read_base must be rejected");
+        let text = err.to_string();
+        assert!(
+            text.contains("line 3"),
+            "error should include line number: {text}"
+        );
+        assert!(
+            text.contains("read_base"),
+            "error should include column name: {text}"
+        );
+        assert!(
+            text.contains("ten"),
+            "error should include offending value: {text}"
+        );
+
+        let output = list_trend_samples(&root, &None, &None)?;
+        assert!(
+            !output.contains("标题一"),
+            "a rejected import must not leave partially imported samples behind: {output}"
+        );
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn csv_parse_row_handles_quoted_commas() {
         let row = r#""hello,world",foo,"bar""#;
         let fields = parse_csv_row(row);
@@ -349,6 +467,8 @@ mod tests {
                 collects: Some(200),
                 comments: Some(50),
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             },
@@ -365,6 +485,8 @@ mod tests {
                 collects: None,
                 comments: None,
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             },
@@ -417,6 +539,8 @@ mod tests {
                 collects: Some(88),
                 comments: Some(12),
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             },
@@ -596,7 +720,7 @@ digest: 这是一篇关于AI写作的摘要\n\
         let csv = root.join("trends.csv");
         create_file(
             &csv,
-            "platform,keyword,title,likes\nwechat,AI写作,导入的标题,100\n",
+            "platform,keyword,title,likes,views,followers,read_base\nwechat,AI写作,导入的标题,100,100001,320,137\n",
         )?;
         let article = root.join("demo.md");
         create_file(
@@ -625,6 +749,8 @@ digest: 这是一篇关于AI写作的摘要\n\
                 collects: None,
                 comments: None,
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             }),
@@ -684,6 +810,21 @@ digest: 这是一篇关于AI写作的摘要\n\
         )?;
         assert!(velocity.contains("velocity · "), "{velocity}");
 
+        let lowfans = run_radar(
+            &root,
+            &RadarCommand::Lowfans(LowfansQuery {
+                platform: None,
+                keyword: None,
+                top: 5,
+                max_followers: Some(1_000),
+                min_views: None,
+                max_baseline: None,
+                min_ratio: None,
+            }),
+        )?;
+        assert!(lowfans.contains("lowfans · 1 ranked"), "{lowfans}");
+        assert!(lowfans.contains("导入的标题"), "{lowfans}");
+
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -701,6 +842,8 @@ digest: 这是一篇关于AI写作的摘要\n\
                 collects: None,
                 comments: None,
                 views: None,
+                followers: None,
+                account_read_base: None,
                 source: "manual".to_owned(),
                 captured_at: None,
             },

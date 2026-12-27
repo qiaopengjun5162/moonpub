@@ -493,6 +493,8 @@ pub(crate) fn extract_samples(
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: "scrape".to_owned(),
             captured_at: None,
         });
@@ -587,6 +589,8 @@ fn extract_youtube_samples(
             collects: None,
             comments: None,
             views: youtube_views(renderer),
+            followers: None,
+            account_read_base: None,
             source: youtube_source(renderer),
             captured_at: None,
         });
@@ -777,6 +781,8 @@ fn extract_github_search_samples(
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: github_search_source(item),
             captured_at: None,
         });

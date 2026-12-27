@@ -300,6 +300,8 @@ mod tests {
                 collects: None,
                 comments: None,
                 views: snapshot.views,
+                followers: None,
+                account_read_base: None,
                 source: "test".to_owned(),
                 captured_at: snapshot.captured_at,
             },
@@ -322,6 +324,8 @@ mod tests {
             collects: None,
             comments: None,
             views: snapshot.views,
+            followers: None,
+            account_read_base: None,
             source: "test".to_owned(),
             captured_at: snapshot.captured_at,
         };

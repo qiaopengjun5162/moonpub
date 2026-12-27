@@ -828,7 +828,7 @@ moonpub push   Articles/drafts/<slug>.md
 | --- | --- |
 | `moonpub fetch` | 抓取微信文章标题 + 正文 |
 | `moonpub intake` | 导入飞书秒记 / 妙记或照片到 Inbox |
-| `moonpub radar` | 存储并分析平台热点样本 |
+| `moonpub radar` | 存储并分析平台热点样本（含低粉爆文对标排名） |
 | `moonpub extract` | 拆解公开链接或本地素材：元数据、文稿、封面/视频/音频、可选 AI 摘要 / 黄金 3 秒钩子 / 脚本改写 / 翻译 / OCR，以及可选离线 `--blueprint` 做同款节拍槽位蓝图、`--check-blueprint` 回填文案校验、`--export-cards` 卡片稿导出、`--export-brief` 写作简报导出与 `--contact-sheet` ffmpeg 关键帧拼图预览（不去水印、不绕过访问控制） |
 | `moonpub bili` | 读取 B 站搜索 / 热门 / 视频详情，读取自己的创作中心数据，投稿视频、发图文动态或专栏长文（默认预演）；`--execute` 对 `high-risk` 广告法命中（极限词 / 效果承诺）、`bili article` 源文件 frontmatter `ai_generated: true`（含 `--draft-only`）与 `bili article` 站外导流 / 联系方式命中（含 `--draft-only`）在读凭据、碰网络之前硬拒（顺序：AI 声明 → 文案高危词 → 站外导流） |
 | `moonpub xhs-keywords` | 读小红书搜索下拉词：从一个种子词出发读联想词；只读、不登录，默认开真实浏览器窗口，跑在一次性 Chrome profile 上；按句式给每个词打本地意图标签，判不出的留在 `unknown` |

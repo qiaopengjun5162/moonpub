@@ -1470,7 +1470,7 @@ moonpub intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] 
                                       Import a batch of real photo files into Inbox/Photos
 moonpub intake video <url> [--vault <dir>] [--draft]
                                       Reuse an already-archived video transcript from the vault
-moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity|lowfans> ...
                                       Store and analyze platform trend samples
 moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--export-brief] [--declare-ai] [--title <title>] [--contact-sheet] [--sheet-frames <n>] [--whisper-model <path>] [--whisper-bin <path>]
                                       Unpack a public link or local media into metadata, transcript, media and optional AI notes
@@ -1558,13 +1558,14 @@ Intake behavior notes:
 Radar subcommand signatures:
 
 ```
-moonpub radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]
+moonpub radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--views <n>] [--followers <n>] [--read-base <n>] [--source <text>]
 moonpub radar list [--platform <name>] [--keyword <text>]
 moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
 moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
+moonpub radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>]
 ```
 
 Radar parsing is order-independent: a value flag may appear anywhere, and
@@ -1595,11 +1596,14 @@ not real zero engagement), hooks dropped by `TopicReceipt`, title-audit findings
 missing/unreadable history, plus the standing note that candidates are extracted
 sentences and still need fact/compliance/manual-preview checks before publishing.
 
-`radar import` treats `likes` / `collects` / `comments` as optional columns: leaving
-one blank is fine, but a filled value must be a non-negative integer. A malformed
-value fails with `invalid csv: line N: invalid unsigned integer in '<column>' column: '<value>'`
-and imports nothing at all — earlier rows are not written before the error, so a
-retry cannot duplicate them and engagement data is never silently dropped.
+`radar import` treats `likes` / `collects` / `comments` / `views` / `followers` /
+`account_read_base` as optional columns: leaving one blank is fine, but a filled value must be a
+non-negative integer. `views` also accepts `播放量` / `浏览量` / `阅读量` / `read_num`, `followers`
+also accepts `fans` / `粉丝` / `粉丝数`, and `account_read_base` also accepts `read_base` /
+`阅读基线` / `历史阅读基线` / `账号日常阅读量`. A malformed value fails with
+`invalid csv: line N: invalid unsigned integer in '<column>' column: '<value>'` and imports nothing
+at all — earlier rows are not written before the error, so a retry cannot duplicate them and
+engagement or low-follower benchmark data is never silently dropped.
 
 `radar scrape` picks its entry point from `--platform`; the registered platforms are:
 
@@ -1675,6 +1679,28 @@ more — pass `--url` when you need more.
 - `views` does not take part in `engagement_score`: it is cumulative exposure, not per-entry
   engagement, and mixing it into the weights would let old hits outrank content that is only now
   taking off. `radar analyze` / `suggest` ranking is therefore unchanged.
+
+`radar lowfans` behavior notes:
+
+- It surfaces bursts from small accounts: `burst ratio = views / account_read_base`, where
+  `account_read_base` is the account's historical average read count. Rows are sorted by ratio
+  descending, then by `views` descending, then title / platform / keyword lexicographically, so the
+  ranking is deterministic and reproducible; `--top` defaults to 10.
+- Every filter is explicit: `--max-followers <n>` (keep `followers <= n`), `--min-views <n>`,
+  `--max-baseline <n>` (upper bound on the account's daily baseline) and `--min-ratio <x>` (burst
+  ratio floor; must be a finite non-negative number). Without `--max-followers` no follower
+  filtering happens.
+- Missing data is never treated as 0: samples missing `views`, missing `account_read_base` or with
+  a zero baseline are excluded from ranking and counted in `skipped` as `missing views` /
+  `missing baseline` / `zero baseline`; `missing followers` only counts samples when
+  `--max-followers` is active.
+- Each row shows ratio, views, baseline, followers (when present), author (when present), platform
+  tag and title; the header prints `N ranked (matched M, filtered out X)`, and the footer prints
+  `skipped` plus two scope notes.
+- It only recomputes the local `.moonpub/trends.jsonl` (deduped per `(platform, title)`, latest
+  wins) and never scrapes or copies external rankings or article bodies. Samples come from the
+  user's own `radar add` / `radar import`; downstream writing still goes through local lanes such
+  as `extract --blueprint` and does not treat reference content as copyable material.
 
 Sites that yielded no usable titles and are therefore **not**
 registered (with the HTTP status and HTML structure measured on 2026-12-13):

@@ -24,6 +24,10 @@ pub struct TrendSample {
     /// 互动，混进加权会让「老爆款」永远压过「正在起势的新内容」。增速计算
     /// （`radar velocity`）单独读它。
     pub views: Option<u64>,
+    /// 账号粉丝数，用于 `radar lowfans` 的低粉筛选；缺失时如实计入 skipped，不当 0。
+    pub followers: Option<u64>,
+    /// 账号日常阅读基线（历史平均阅读量），`radar lowfans` 用它算爆发倍率。
+    pub account_read_base: Option<u64>,
     pub source: String,
     /// 这条快照写进 `trends.jsonl` 的时刻（Unix epoch 秒）。
     ///
@@ -55,6 +59,8 @@ impl TrendSample {
             json_optional_u64_field("collects", self.collects),
             json_optional_u64_field("comments", self.comments),
             json_optional_u64_field("views", self.views),
+            json_optional_u64_field("followers", self.followers),
+            json_optional_u64_field("account_read_base", self.account_read_base),
             json_string_field("source", &self.source),
             json_optional_u64_field("captured_at", self.captured_at),
         ];
@@ -72,6 +78,8 @@ impl TrendSample {
             collects: extract_json_optional_u64(line, "collects"),
             comments: extract_json_optional_u64(line, "comments"),
             views: extract_json_optional_u64(line, "views"),
+            followers: extract_json_optional_u64(line, "followers"),
+            account_read_base: extract_json_optional_u64(line, "account_read_base"),
             source: extract_json_string(line, "source")?,
             captured_at: extract_json_optional_u64(line, "captured_at"),
         })
@@ -249,6 +257,15 @@ pub(crate) fn format_trend_samples(samples: &[TrendSample]) -> String {
         if let Some(comments) = sample.comments {
             output.push_str(&format!(" | comments={comments}"));
         }
+        if let Some(views) = sample.views {
+            output.push_str(&format!(" | views={views}"));
+        }
+        if let Some(followers) = sample.followers {
+            output.push_str(&format!(" | followers={followers}"));
+        }
+        if let Some(base) = sample.account_read_base {
+            output.push_str(&format!(" | base={base}"));
+        }
         if let Some(url) = &sample.url {
             output.push_str(&format!(" | {url}"));
         }
@@ -272,6 +289,8 @@ mod tests {
             collects: None,
             comments: None,
             views: None,
+            followers: None,
+            account_read_base: None,
             source: "scrape".into(),
             captured_at: None,
         }
@@ -430,6 +449,8 @@ mod tests {
             likes: Some(10),
             collects: Some(4),
             comments: Some(2),
+            followers: Some(320),
+            account_read_base: Some(137),
             ..sample()
         };
         let out = format_trend_samples(&[s]);
@@ -437,6 +458,8 @@ mod tests {
         assert!(out.contains("likes=10"));
         assert!(out.contains("collects=4"));
         assert!(out.contains("comments=2"));
+        assert!(out.contains("followers=320"));
+        assert!(out.contains("base=137"));
         assert!(out.contains("https://x.com"));
     }
 
@@ -560,8 +583,22 @@ mod tests {
         let legacy = r#"{"platform":"youtube","keyword":"rust","title":"旧样本","url":null,"author":null,"likes":null,"collects":null,"comments":null,"source":"scrape"}"#;
         let s = TrendSample::from_json_line(legacy).expect("旧行必须仍能解析");
         assert_eq!(s.views, None);
+        assert_eq!(s.followers, None);
+        assert_eq!(s.account_read_base, None);
         assert_eq!(s.captured_at, None);
         assert_eq!(s.title, "旧样本");
+    }
+
+    #[test]
+    fn round_trip_with_lowfans_fields() {
+        let s = TrendSample {
+            views: Some(100_001),
+            followers: Some(320),
+            account_read_base: Some(137),
+            ..sample()
+        };
+        let back = TrendSample::from_json_line(&s.to_json_line()).expect("round-trip");
+        assert_eq!(s, back);
     }
 
     #[test]

@@ -1144,7 +1144,7 @@ moonpub intake photos <文件或目录>... [--analyze-images] [--draft] [--previ
                                       导入一组真实照片到 Inbox/Photos
 moonpub intake video <url> [--vault <目录>] [--draft]
                                       复用 vault 里已归档的视频逐字稿
-moonpub radar <add|list|import|analyze|suggest|scrape|velocity> ...
+moonpub radar <add|list|import|analyze|suggest|scrape|velocity|lowfans> ...
                                       存储并分析平台热点样本
 moonpub extract <url|file|dir> [--out <dir>] [--platform <name>] [--lang <code>] [--media none|cover|audio|video|all] [--ai] [--summary] [--hooks <n>] [--script] [--translate <lang>] [--ocr] [--blueprint] [--check-blueprint] [--strict] [--export-cards] [--export-brief] [--declare-ai] [--title <title>] [--contact-sheet] [--sheet-frames <n>] [--whisper-model <path>] [--whisper-bin <path>]
                                       拆解公开链接或本地素材：元数据、文稿、媒体与可选 AI 摘要 / 钩子 / 脚本 / 翻译 / OCR
@@ -1213,13 +1213,14 @@ intake 行为说明：
 radar 子命令签名：
 
 ```
-moonpub radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--source <text>]
+moonpub radar add --platform <name> --keyword <text> --title <text> [--url <url>] [--author <name>] [--likes/--collects/--comments <n>] [--views <n>] [--followers <n>] [--read-base <n>] [--source <text>]
 moonpub radar list [--platform <name>] [--keyword <text>]
 moonpub radar import <file.csv> [--platform <name>]
 moonpub radar analyze <article.md> --platform <name> [--top <n>]
 moonpub radar suggest <article.md> --platform <name> [--top <n>]
 moonpub radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]
 moonpub radar velocity [--platform <name>] [--keyword <text>] [--top <n>]
+moonpub radar lowfans [--platform <name>] [--keyword <text>] [--top <n>] [--max-followers <n>] [--min-views <n>] [--max-baseline <n>] [--min-ratio <x>]
 ```
 
 radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`import` / `analyze` /
@@ -1242,9 +1243,12 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 当前标题体检提示数、历史依据缺失或读取失败，并固定提示候选仅抽取正文现成句子、发布前仍
 需人工核对事实、合规门禁与手机预览。
 
-`radar import` 的 `likes` / `collects` / `comments` 列可以留空，但填了必须是非负整数；
-填错会报 `invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入
-（不会先写入前面的行再报错），互动数据不会被静默丢掉。
+`radar import` 的 `likes` / `collects` / `comments` / `views` / `followers` / `account_read_base`
+列可以留空，但填了必须是非负整数；`views` 也认 `播放量` / `浏览量` / `阅读量` / `read_num`，
+`followers` 也认 `fans` / `粉丝` / `粉丝数`，`account_read_base` 也认 `read_base` / `阅读基线` /
+`历史阅读基线` / `账号日常阅读量`。填错会报
+`invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入
+（不会先写入前面的行再报错），互动与低粉对标数据不会被静默丢掉。
 
 `radar scrape` 的 `--platform` 决定抓取入口，当前登记的平台：
 
@@ -1303,6 +1307,23 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
   实测 `publishedTimeText` 的粒度只有「1个月前 / 3年前」这种月和年，没有天和小时。
 - `views` 不参与 `engagement_score`：它是累计曝光不是单条互动，混进加权会让老爆款永远压过
   正在起势的新内容。`radar analyze` / `suggest` 的排序口径因此不变。
+
+`radar lowfans` 行为说明：
+
+- 它找的是「小号偶然写出的大爆款」：`爆发倍率 = views / account_read_base`（`account_read_base`
+  是同一账号平时文章的历史平均阅读量）。排序按倍率降序，同倍率再按 `views` 降序、标题、平台、
+  关键词字典序，输出确定可复现；`--top` 默认 10。
+- 过滤器全部显式：`--max-followers <n>`（粉丝数上限，只留 `followers <= n`）、
+  `--min-views <n>`（阅读量下限）、`--max-baseline <n>`（账号日常阅读量上限）、
+  `--min-ratio <x>`（爆发倍率下限，必须是非负有限数）。不给 `--max-followers` 就不按粉丝筛。
+- 缺数据不当 0：缺 `views`、缺 `account_read_base`、基线为 0 的样本都不参与排名，分别计入
+  `skipped` 的 `missing views` / `missing baseline` / `zero baseline`；只有显式传
+  `--max-followers` 时，缺 `followers` 的样本才会计入 `missing followers`。
+- 输出逐行给出倍率、阅读量、基线、粉丝数（有则显示）、作者（有则显示）、平台标签与标题；
+  头部给出 `N ranked (matched M, filtered out X)`，尾部 `skipped` 与两条口径注记。
+- 它只复算本地 `.moonpub/trends.jsonl`（去重后每个 `(platform, title)` 取最新一条），
+  不抓取、不搬运外部榜单或文章正文；样本由用户自己 `radar add` / `radar import` 录入，
+  对标后的写稿仍走 `extract --blueprint` 等本地链路，不把参考内容当可复制素材。
 
 实测抓不到可用标题、因此**没有**登记的站点（括号里是 2026-12-13 实测的 HTTP 状态
 与 HTML 结构）：
