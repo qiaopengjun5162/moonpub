@@ -8,7 +8,7 @@ use crate::{
     publish_ledger::{Platform, stamp},
 };
 
-use super::topic::{Confidence, CostGuard, Evidence, TopicCandidate, TopicReceipt};
+use super::topic::{Confidence, CostGuard, Evidence, Skipped, TopicCandidate, TopicReceipt};
 use super::{TrendSample, load_all_samples, trend_store_path};
 
 /// Suggest titles whose every hook comes from the article itself.
@@ -38,10 +38,11 @@ pub fn suggest_titles(
 
     let store_path = trend_store_path(articles_dir);
     let samples = load_all_samples(&store_path).unwrap_or_default();
-    let mut scored: Vec<(u64, &TrendSample)> = samples
+    let platform_samples: Vec<&TrendSample> =
+        samples.iter().filter(|s| s.platform == platform).collect();
+    let mut scored: Vec<(u64, &TrendSample)> = platform_samples
         .iter()
-        .filter(|s| s.platform == platform)
-        .map(|s| (s.engagement_score(), s))
+        .map(|s| (s.engagement_score(), *s))
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let top_trends: Vec<&TrendSample> = scored.iter().take(top.min(10)).map(|(_, s)| *s).collect();
@@ -125,11 +126,49 @@ pub fn suggest_titles(
     output.push('\n');
 
     // ── 证据链自检：消费 TopicReceipt 的 detail，让守卫结论对人可见 ──
+    let receipt = build_hooks_receipt(number_hook, contrast_hook, scene_hook, h2_hook);
+    push_receipt_check(&mut output, &receipt);
+
+    // ── 历史依据：把发布反馈与复盘反哺进下一轮选题建议 ──
+    let slug = article_slug(&article)?;
+    output.push_str("────────────────────────────────────────\n");
+    let history = push_history_basis(&mut output, articles_dir, &slug, platform);
+    output.push('\n');
+
+    // ── trending references（只作参考，不参与拼标题）──
+    push_trending(&mut output, &top_trends, top);
+    output.push('\n');
+
+    // ── 证据来源与风险提示：只汇总本轮已经读到的数据，不编来源、不预测平台 ──
+    output.push_str(&format_evidence_and_risks(&SuggestAudit {
+        platform,
+        slug: &slug,
+        hooks: receipt.candidates.iter().collect(),
+        headline_count: headlines.len(),
+        samples: &platform_samples,
+        top_trends: &top_trends,
+        receipt: &receipt,
+        title_notes: notes.len(),
+        history,
+    }));
+
+    Ok(output.trim_end().to_owned())
+}
+
+fn build_hooks_receipt(
+    number_hook: Option<TopicCandidate>,
+    contrast_hook: Option<TopicCandidate>,
+    scene_hook: Option<TopicCandidate>,
+    h2_hook: Option<TopicCandidate>,
+) -> TopicReceipt {
     let all_hooks: Vec<TopicCandidate> = [number_hook, contrast_hook, scene_hook, h2_hook]
         .into_iter()
         .flatten()
         .collect();
-    let receipt = TopicReceipt::from_candidates(all_hooks, CostGuard::free());
+    TopicReceipt::from_candidates(all_hooks, CostGuard::free())
+}
+
+fn push_receipt_check(output: &mut String, receipt: &TopicReceipt) {
     output.push_str("────────────────────────────────────────\n");
     output.push_str("证据链自检\n");
     let mark = if receipt.is_ok() { "✓" } else { "!" };
@@ -138,20 +177,9 @@ pub fn suggest_titles(
         output.push_str(&format!("  ! 跳过原因：{skipped:?}\n"));
     }
     output.push('\n');
-
-    // ── 历史依据：把发布反馈与复盘反哺进下一轮选题建议 ──
-    let slug = article_slug(&article)?;
-    output.push_str("────────────────────────────────────────\n");
-    push_history_basis(&mut output, articles_dir, &slug, platform);
-    output.push('\n');
-
-    // ── trending references（只作参考，不参与拼标题）──
-    push_trending(&mut output, &top_trends, top);
-
-    Ok(output.trim_end().to_owned())
 }
 
-/// 写出一段钩子小节：有候选就印文案与出处，没有就印一句跳过原因。
+/// 写出一段钩子小节：有候选就印文案、证据来源与定位，没有就印一句跳过原因。
 fn push_hook_block(
     output: &mut String,
     label: &str,
@@ -161,11 +189,150 @@ fn push_hook_block(
 ) {
     output.push_str(label);
     if let Some(c) = candidate {
+        let evidence = &c.evidence[0];
         output.push_str(&format!("  {lead}{}\n", c.hook));
-        output.push_str(&format!("  ↳ 出处：{}\n\n", c.evidence[0].ref_id));
+        output.push_str(&format!(
+            "  ↳ 证据来源：{} · 定位：{}\n\n",
+            evidence.source, evidence.ref_id
+        ));
     } else {
         output.push_str(&format!("  {empty_note}\n\n"));
     }
+}
+
+/// 本轮建议实际用到的数据快照，供「证据来源 / 风险提示」汇总。
+/// 计数全部来自已读到的本地数据或守卫结论，不为凑栏目编造出处。
+struct SuggestAudit<'a> {
+    platform: &'a str,
+    slug: &'a str,
+    hooks: Vec<&'a TopicCandidate>,
+    headline_count: usize,
+    samples: &'a [&'a TrendSample],
+    top_trends: &'a [&'a TrendSample],
+    receipt: &'a TopicReceipt,
+    title_notes: usize,
+    history: HistoryBasis,
+}
+
+/// 「历史依据」段的统计结果，只供证据来源与风险提示引用，不改候选标题。
+#[derive(Debug, Default, Clone, Copy)]
+struct HistoryBasis {
+    linked: bool,
+    read_failed: bool,
+    feedback_count: usize,
+    review_count: usize,
+}
+
+fn format_evidence_and_risks(audit: &SuggestAudit<'_>) -> String {
+    let mut output = String::from("────────────────────────────────────────\n证据来源与风险提示\n");
+    output.push_str("▎证据来源（只列本轮实际用到的数据，不编来源）\n");
+    output.push_str(&format_source_lines(audit));
+    output.push_str("\n▎风险提示（按当前本地数据计算，不预测平台表现）\n");
+    output.push_str(&format_risk_lines(audit));
+    output
+}
+
+fn format_source_lines(audit: &SuggestAudit<'_>) -> String {
+    let mut out = String::new();
+    let mut sources: Vec<&str> = audit.hooks.iter().map(|c| c.evidence[0].source).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    if !sources.is_empty() {
+        out.push_str(&format!(
+            "  · 正文钩子：{} 条（来源 {}，逐条定位见上文）\n",
+            audit.hooks.len(),
+            sources.join(" / ")
+        ));
+    }
+    if audit.headline_count > 0 {
+        out.push_str(&format!(
+            "  · 一句话标题候选：{} 条（正文原句，出处见上文）\n",
+            audit.headline_count
+        ));
+    }
+    if !audit.samples.is_empty() {
+        out.push_str(&format!(
+            "  · 平台趋势样本：{} 条（trends.jsonl，platform={}，展示 {} 条）\n",
+            audit.samples.len(),
+            audit.platform,
+            audit.top_trends.len()
+        ));
+    }
+    if audit.history.feedback_count > 0 {
+        out.push_str(&format!(
+            "  · 历史反馈：{} 条（.moonpub/feedback.jsonl，slug={}）\n",
+            audit.history.feedback_count, audit.slug
+        ));
+    }
+    if audit.history.review_count > 0 {
+        out.push_str(&format!(
+            "  · 复盘：{} 份（30-INDEX/reviews/，提及 {}）\n",
+            audit.history.review_count, audit.slug
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("  · 本轮没有可核对的本地样本或历史记录；候选仅来自正文现成句子\n");
+    }
+    out
+}
+
+fn format_risk_lines(audit: &SuggestAudit<'_>) -> String {
+    let mut out = String::new();
+    match audit.samples.len() {
+        0 => out.push_str(&format!(
+            "  ! 平台 {} 没有趋势样本（trends.jsonl）：热度与赛道判断不可用\n",
+            audit.platform
+        )),
+        1..=4 => out.push_str(&format!(
+            "  ! 平台 {} 趋势样本仅 {} 条（少于 5 条）：热度排序波动大，仅供人工核对\n",
+            audit.platform,
+            audit.samples.len()
+        )),
+        _ => {}
+    }
+    let missing_url = audit
+        .top_trends
+        .iter()
+        .filter(|s| s.url.as_deref().is_none_or(|url| url.trim().is_empty()))
+        .count();
+    if missing_url > 0 {
+        out.push_str(&format!(
+            "  ! 展示的趋势样本里有 {missing_url} 条缺少 url，无法回到原帖核对互动数字\n"
+        ));
+    }
+    let missing_metrics = audit
+        .top_trends
+        .iter()
+        .filter(|s| s.likes.is_none() && s.collects.is_none() && s.comments.is_none())
+        .count();
+    if missing_metrics > 0 {
+        out.push_str(&format!(
+            "  ! 展示的趋势样本里有 {missing_metrics} 条缺少互动字段，engagement_score 按 0 计，不代表真实零互动\n"
+        ));
+    }
+    if let Some(Skipped::Ungrounded { count }) = &audit.receipt.skipped {
+        out.push_str(&format!(
+            "  ! 有 {count} 条钩子因无出处被剔除（见证据链自检）\n"
+        ));
+    }
+    if audit.title_notes > 0 {
+        out.push_str(&format!(
+            "  ! 当前标题体检有 {} 项提示，定稿前先核对事实与数字\n",
+            audit.title_notes
+        ));
+    }
+    if audit.history.read_failed {
+        out.push_str("  ! 历史反馈读取失败，不能据此判断有无历史记录\n");
+    } else if !audit.history.linked {
+        out.push_str(&format!(
+            "  ! 未找到 `{slug}` 的本地反馈或复盘：历史依据为空，不据此推断效果\n",
+            slug = audit.slug
+        ));
+    }
+    out.push_str(
+        "  ! 候选只抽取正文现成句子，不代表平台审核通过；发布前仍需人工核对事实、合规门禁与手机预览\n",
+    );
+    out
 }
 
 /// 复盘目录（相对 articles 根，与 `knowledge::directory_map` 的「复盘」映射同源）。
@@ -179,49 +346,55 @@ const MAX_REVIEW_REFS: usize = 3;
 /// 快照（按平台各取一条），以及 `30-INDEX/reviews/` 下提到该 slug 的复盘文件。
 /// 找不到关联时明确写「无历史依据」，不猜测；记录读不出来时明示失败原因，
 /// 不把损坏的记录说成「无历史依据」。本段只做引用，不改候选标题与置信度。
-fn push_history_basis(output: &mut String, articles_dir: &Path, slug: &str, platform: &str) {
+fn push_history_basis(
+    output: &mut String,
+    articles_dir: &Path,
+    slug: &str,
+    platform: &str,
+) -> HistoryBasis {
     output.push_str("▎历史依据（经验反哺选题：引用本地发布反馈与复盘，不据此改动候选）\n");
-    let mut linked = false;
+    let mut basis = HistoryBasis::default();
     match load_latest_filtered(articles_dir, None) {
         Ok(records) => {
-            linked |= push_feedback_basis(output, articles_dir, slug, platform, &records);
+            basis.feedback_count =
+                push_feedback_basis(output, articles_dir, slug, platform, &records);
         }
         Err(err) => {
             output.push_str(&format!(
                 "  ! 历史反馈读取失败：{err}（不据此认定有无历史记录）\n"
             ));
-            linked = true;
+            basis.read_failed = true;
         }
     }
     let reviews = review_refs(articles_dir, slug);
     for review in &reviews {
         output.push_str(&format!("  · 基于复盘：{review}（提及 {slug}）\n"));
     }
-    if !reviews.is_empty() {
-        linked = true;
-    }
-    if !linked {
+    basis.review_count = reviews.len();
+    basis.linked = basis.feedback_count > 0 || basis.review_count > 0 || basis.read_failed;
+    if !basis.linked {
         output.push_str(&format!(
             "  · 无历史依据（未找到 `{slug}` 的发布反馈，也没有提及它的复盘）\n"
         ));
     }
+    basis
 }
 
-/// 写出与该文章 slug 关联的每条最新反馈（目标平台排最前）；有可引用记录返回真。
+/// 写出与该文章 slug 关联的每条最新反馈（目标平台排最前）；返回引用条数。
 fn push_feedback_basis(
     output: &mut String,
     articles_dir: &Path,
     slug: &str,
     platform: &str,
     records: &[FeedbackRecord],
-) -> bool {
+) -> usize {
     let target = Platform::parse(platform);
     let mut matched: Vec<&FeedbackRecord> = records.iter().filter(|r| r.slug == slug).collect();
     matched.sort_by_key(|record| feedback_sort_key(record, target));
     for record in &matched {
         push_feedback_entry(output, articles_dir, record);
     }
-    !matched.is_empty()
+    matched.len()
 }
 
 /// 目标平台排最前，其余按 `Platform::ALL` 的固定展示顺序。
@@ -1462,8 +1635,113 @@ mod tests {
 
         assert!(output.contains("历史反馈读取失败"), "{output}");
         assert!(!output.contains("无历史依据"), "{output}");
+        assert!(output.contains("不能据此判断有无历史记录"), "{output}");
 
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    // ── 证据来源与风险提示 ──
+
+    fn sample(platform: &str, url: Option<&str>, likes: Option<u64>) -> TrendSample {
+        TrendSample {
+            platform: platform.to_owned(),
+            keyword: "工具".to_owned(),
+            title: "一个示例标题".to_owned(),
+            url: url.map(str::to_owned),
+            author: None,
+            likes,
+            collects: None,
+            comments: None,
+            views: None,
+            source: "测试快照".to_owned(),
+            captured_at: None,
+        }
+    }
+
+    fn audit_with_samples<'a>(
+        samples: &'a [&'a TrendSample],
+        top_trends: &'a [&'a TrendSample],
+        receipt: &'a TopicReceipt,
+    ) -> SuggestAudit<'a> {
+        SuggestAudit {
+            platform: "wechat",
+            slug: "demo",
+            hooks: vec![],
+            headline_count: 0,
+            samples,
+            top_trends,
+            receipt,
+            title_notes: 0,
+            history: HistoryBasis::default(),
+        }
+    }
+
+    #[test]
+    fn suggest_titles_prints_grounded_sources_and_risks_without_samples()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = history_article_root()?;
+        let output = suggest_titles(&root, &root.join("demo.md"), "wechat", 3)?;
+
+        assert!(output.contains("证据来源与风险提示"), "{output}");
+        assert!(output.contains("▎证据来源"), "{output}");
+        assert!(output.contains("▎风险提示"), "{output}");
+        assert!(
+            output.contains("平台 wechat 没有趋势样本（trends.jsonl）：热度与赛道判断不可用"),
+            "{output}"
+        );
+        assert!(
+            output.contains("未找到 `demo` 的本地反馈或复盘：历史依据为空"),
+            "{output}"
+        );
+        assert!(!output.contains("平台趋势样本："), "{output}");
+        assert!(!output.contains("历史反馈："), "{output}");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn risk_lines_flag_sparse_samples_and_unverifiable_metrics() {
+        let a = sample("wechat", None, None);
+        let b = sample("wechat", Some("https://example.com/post"), Some(10));
+        let samples = [&a, &b];
+        let receipt = TopicReceipt::from_candidates(vec![], CostGuard::free());
+        let audit = audit_with_samples(&samples, &samples, &receipt);
+
+        let risks = format_risk_lines(&audit);
+        assert!(risks.contains("趋势样本仅 2 条（少于 5 条）"), "{risks}");
+        assert!(risks.contains("1 条缺少 url"), "{risks}");
+        assert!(risks.contains("1 条缺少互动字段"), "{risks}");
+        assert!(risks.contains("发布前仍需人工核对事实"), "{risks}");
+        assert!(!risks.contains("没有趋势样本"), "{risks}");
+    }
+
+    #[test]
+    fn source_lines_list_only_observed_data() {
+        let a = sample("wechat", Some("https://example.com/post"), Some(10));
+        let samples = [&a];
+        let candidate = TopicCandidate::new(
+            "标题",
+            "标题",
+            vec![Evidence::new("body-number", "第 3 行", "标题")],
+            Confidence::from_counts(1, 1),
+        );
+        let receipt = TopicReceipt::from_candidates(vec![candidate], CostGuard::free());
+        let mut audit = audit_with_samples(&samples, &samples, &receipt);
+        audit.hooks = receipt.candidates.iter().collect();
+        audit.headline_count = 1;
+        audit.history.feedback_count = 2;
+
+        let sources = format_source_lines(&audit);
+        assert!(
+            sources.contains("正文钩子：1 条（来源 body-number"),
+            "{sources}"
+        );
+        assert!(sources.contains("一句话标题候选：1 条"), "{sources}");
+        assert!(sources.contains("平台趋势样本：1 条"), "{sources}");
+        assert!(sources.contains("历史反馈：2 条"), "{sources}");
+        assert!(!sources.contains("复盘："), "{sources}");
+        assert!(!sources.contains("本轮没有可核对"), "{sources}");
     }
 }

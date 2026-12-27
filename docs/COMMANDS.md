@@ -1584,6 +1584,17 @@ prints `无历史依据`; when the feedback file cannot be read it reports the e
 instead of pretending there is no history. This section is reference only and
 never changes candidate titles or confidence.
 
+Each hook block now prints `证据来源：<source> · 定位：<ref_id>` instead of a bare
+`出处`, and a final `证据来源与风险提示` section summarizes only counts actually
+observed in this run (body hooks and their source labels, one-line candidates,
+`trends.jsonl` platform samples, linked `.moonpub/feedback.jsonl` records,
+matching reviews). It never invents a source. `风险提示` reports deterministic
+conditions from that same local data: zero or fewer than 5 platform samples,
+shown trend samples missing `url` or interaction metrics (score falls back to 0,
+not real zero engagement), hooks dropped by `TopicReceipt`, title-audit findings,
+missing/unreadable history, plus the standing note that candidates are extracted
+sentences and still need fact/compliance/manual-preview checks before publishing.
+
 `radar import` treats `likes` / `collects` / `comments` as optional columns: leaving
 one blank is fine, but a filled value must be a non-negative integer. A malformed
 value fails with `invalid csv: line N: invalid unsigned integer in '<column>' column: '<value>'`
