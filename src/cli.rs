@@ -515,6 +515,10 @@ pub enum Command {
     Check {
         article: PathBuf,
     },
+    /// Read-only draft audit: source provenance, unconfirmed AI rewrites and pre-publish bundle.
+    DraftAudit {
+        article: PathBuf,
+    },
     Preflight {
         article: PathBuf,
         /// Fail the process (non-zero exit) when any preflight check fails.
@@ -1005,6 +1009,7 @@ impl Command {
                 | Self::ChannelsPublishExecute { .. }
                 | Self::Status
                 | Self::Check { .. }
+                | Self::DraftAudit { .. }
                 | Self::Preflight { .. }
                 | Self::Health { .. }
                 | Self::Preview { .. }
@@ -1542,6 +1547,9 @@ fn parse_command(
         "status" => bare(rest, Command::Status)?,
         "check" => Command::Check {
             article: one_path(rest, "check <article.md>")?,
+        },
+        "draft-audit" => Command::DraftAudit {
+            article: one_path(rest, "draft-audit <article.md>")?,
         },
         "preflight" => {
             let (article, flags) = path_and_flags(rest, "preflight <article.md>")?;
@@ -3331,6 +3339,8 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "wechat-image",
     // Prints MCP client config and the setup prompt; structured `mcp-config/v1`.
     "mcp-config",
+    // Read-only draft audit; structured `draft-audit/v1` with a trailing `--json`.
+    "draft-audit",
 ];
 
 fn supports_subcommand_json(command: &str) -> bool {
@@ -3721,6 +3731,12 @@ mod tests {
         ("check", "Err(MissingValue(\"check <article.md>\"))"),
         ("check a.md", "Ok(Check { article: \"a.md\" })"),
         ("check a.md x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "draft-audit",
+            "Err(MissingValue(\"draft-audit <article.md>\"))",
+        ),
+        ("draft-audit a.md", "Ok(DraftAudit { article: \"a.md\" })"),
+        ("draft-audit a.md x", "Err(UnknownCommand(\"x\"))"),
         ("preflight", "Err(MissingValue(\"preflight <article.md>\"))"),
         (
             "preflight a.md",
@@ -5473,6 +5489,21 @@ mod tests {
                 "{name} must declare structured JSON output"
             );
         }
+        Ok(())
+    }
+
+    /// `draft-audit` advertises `draft-audit/v1` via `--json`; the trailing
+    /// spelling must work as well as `moonpub --json draft-audit`.
+    #[test]
+    fn draft_audit_accepts_trailing_json_spelling() -> Result<(), Box<dyn std::error::Error>> {
+        let options = Options::parse(argv("draft-audit", &["a.md", "--json"]))?;
+        assert!(options.json, "draft-audit dropped the trailing --json");
+        assert_eq!(
+            options.command,
+            Command::DraftAudit {
+                article: std::path::PathBuf::from("a.md")
+            }
+        );
         Ok(())
     }
 

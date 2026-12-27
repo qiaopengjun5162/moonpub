@@ -150,6 +150,7 @@ skeleton from the illustrated tutorial writing guide (see
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       Generate <slug>.html and <slug>.draft.json
 moonpub check <article.md>            Check that a bundle has md / html / draft.json
+moonpub draft-audit <article.md>      Read-only draft review: source provenance, AI-review marker and bundle
 moonpub preflight <article.md> [--strict] [--links]
                                       Read-only publish gate: bundle, layout audit, next action
 moonpub health [<dir>] [--strict]     Sweep every article through preflight; list drafts
@@ -738,6 +739,7 @@ Behavior notes:
   ever warns** — reachability depends on the peer's rate limiting and your own
   egress, and a gate that cries wolf gets ignored whole. Findings keep document
   order, so the report lines up with the article.
+- `draft-audit` is a read-only draft review (no config load, no file write, no AI call, no WeChat API, no browser, no publish). It checks frontmatter source provenance (`source` plus `external_id` / `source_title` / `source_url` / `original_file`) and whether an `ai_generated: true` draft carries a human `ai_reviewed: true` marker, then reuses `preflight`'s `html` / `draft_json` / `cover` / `artifact_provenance` / `layout_audit` / `copy_risk` / `ai_flavor` checks. `ai_reviewed: true` is a human attestation, not a fact or compliance check; platform AI declaration and phone preview with user confirmation still apply. The advisory report always exits 0 with status `ready_for_review` or `needs_review`.
 - `preflight` exits 0 by default **even when `passed` is false**: the report is
   advisory, so plugin and agent callers must read `passed` themselves. Add
   `--strict` to turn it into a process-level gate for shell/CI chaining
@@ -1995,6 +1997,7 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub loop advice --json` → `schema: "loop-advice/v1"`, `version`, `action`, `candidates[]` (`id`, `summary`, `evidence[]`, `missing_evidence`, `status`: `suggested` / `watch`), `next_command`, `requires_confirmation: false`, `redacted`
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`, `skipped_dataless` (iCloud dataless placeholders skipped); per stage `stage`, `count`, `files[]`, `skipped_dataless` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
+- `moonpub draft-audit <article.md> --json` → `schema_version: "draft-audit/v1"`, `readonly`, `article`, `status`, `ai_generated`, `ai_reviewed`, `checks[]`, `next`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
 - `moonpub health [<dir>] --json` → `command`, `root`, `scanned`, `clean`, `failed`, `warned`, `issues[]` (`article`, `severity`, `details[]`), `waiting[]` (`slug`, `media_id`), `skipped_dataless` (iCloud dataless files/directories skipped)
 - `moonpub preview <article.md> --json` → `command`, `schema_version: "preview/v1"`, `article_path`, `html_path`, `opened_browser`, `next_command`

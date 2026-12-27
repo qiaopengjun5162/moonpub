@@ -129,6 +129,7 @@ HTTP 200 但正文为空（或只有空白字符）同样当失败，报 `ai_req
 moonpub render <article.md> [--author <name>] [--thumb <media_id>]
                                       生成 <slug>.html 和 <slug>.draft.json
 moonpub check <article.md>            检查文章包 md / html / draft.json 三件套
+moonpub draft-audit <article.md>      只读草稿自检：来源可追溯、AI 复核标记与产物齐全
 moonpub preflight <article.md> [--strict] [--links]
                                       发布前本地只读质量门：三件套 + 排版审计 + 下一步
 moonpub health [<目录>] [--strict]    一次巡检全部文章；列出「推过但没记发表」的草稿
@@ -565,6 +566,14 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   否则长文会把 `preflight` 变成一个跑不完的命令。这一格**只警告不拦**——可达性受对端
   限流和本机出口影响，误报率不可能为零，一个喊狼来的门禁会被整体忽略。结论按文档
   顺序输出，报告能直接对上文章。
+- `draft-audit` 是只读草稿自检（不加载配置、不写文件、不调 AI、不调微信 API、不开浏览器、
+  不发表）：检查 frontmatter 的来源可追溯性（`source` 加上 `external_id` /
+  `source_title` / `source_url` / `original_file`），以及 `ai_generated: true` 的草稿是否
+  已有人工 `ai_reviewed: true` 标记；再复用 `preflight` 的 `html` / `draft_json` /
+  `cover` / `artifact_provenance` / `layout_audit` / `copy_risk` / `ai_flavor` 检查。
+  `ai_reviewed: true` 只是作者人工复核声明，不是程序对事实或合规的背书；平台 AI 声明与
+  发布前手机预览人工确认仍不可省。建议性报告始终退出 0，状态为 `ready_for_review` 或
+  `needs_review`。
 - `preflight` 默认**即使 `passed` 为 false 也返回退出码 0**：报告是「建议性」的，
   插件和 Agent 必须自己读 `passed`。加 `--strict` 才变成进程级门禁，供脚本 / CI
   串联（`moonpub preflight a.md --strict && moonpub push a.md`）：任一项 fail 就非零
@@ -1573,6 +1582,7 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub loop advice --json` → `schema: "loop-advice/v1"`、`version`、`action`、`candidates[]`（`id`、`summary`、`evidence[]`、`missing_evidence`、`status`: `suggested` / `watch`）、`next_command`、`requires_confirmation: false`、`redacted`
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`、`skipped_dataless`（跳过的 iCloud dataless 占位符数）；每个 stage 含 `stage`、`count`、`files[]`、`skipped_dataless`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
+- `moonpub draft-audit <article.md> --json` → `schema_version: "draft-audit/v1"`、`readonly`、`article`、`status`、`ai_generated`、`ai_reviewed`、`checks[]`、`next`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
 - `moonpub health [<目录>] --json` → `command`、`root`、`scanned`、`clean`、`failed`、`warned`、`issues[]`（`article`、`severity`、`details[]`）、`waiting[]`（`slug`、`media_id`）、`skipped_dataless`（跳过的 iCloud dataless 文件/目录数）
 - `moonpub preview <article.md> --json` → `command`、`schema_version: "preview/v1"`、`article_path`、`html_path`、`opened_browser`、`next_command`

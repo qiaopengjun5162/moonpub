@@ -18,7 +18,7 @@
 | `raw/` 原始材料 | `Inbox/Feishu/`、`Inbox/Photos/` 和未来公开 URL 归档 |
 | `wiki/` AI 整理后的知识页面 | `Articles/drafts/` 可编辑草稿与后续主题索引 |
 | 一条素材先写一句自己的理解 | `draft-from-inbox` / `intake ... --draft` 的事实约束和去 AI 味 |
-| AI 帮忙整理、找关联、生成选题 | 当前 AI draft / polish / expand，后续可扩只读 `draft-audit` |
+| AI 帮忙整理、找关联、生成选题 | 当前 AI draft / polish / expand，已落地只读 `draft-audit`（来源可追溯、AI 复核标记与产物齐全） |
 | 发布日历和状态字段 | `Articles/drafts` / `ready` / `published` 与 `status --json` |
 | 月度体检 | 后续可以做本地只读 workspace audit，不触发微信 API |
 

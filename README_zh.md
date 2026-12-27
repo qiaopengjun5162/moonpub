@@ -741,6 +741,7 @@ moonpub push   Articles/drafts/<slug>.md
 | --- | --- |
 | `moonpub render` | 生成 HTML 和 draft.json |
 | `moonpub check` | 检查文章包 md / html / draft.json 三件套 |
+| `moonpub draft-audit` | 只读草稿自检：来源可追溯、AI 草稿的人工 `ai_reviewed` 标记与发布前产物（不调 API、不开浏览器、不写文件） |
 | `moonpub preflight` | 发布前本地只读质量门（`--strict` 让失败非零退出；`--links` 额外探外链可达性，只警告不拦，默认关以保证离线） |
 | `moonpub health` | 一次巡检全部文章并列出草稿箱待发稿（`--strict` 有硬伤才非零） |
 | `moonpub layout-audit` | 检查微信 HTML 编辑器兼容风险 |

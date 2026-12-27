@@ -797,6 +797,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | --- | --- |
 | `moonpub render` | Generate HTML and draft.json from Markdown |
 | `moonpub check` | Check that an article bundle has md / html / draft.json |
+| `moonpub draft-audit` | Read-only draft review: source provenance, human `ai_reviewed` marker for AI-generated drafts and pre-publish bundle (no API, browser or write) |
 | `moonpub preflight` | Read-only publish gate; `--strict` makes a failed check exit non-zero, `--links` additionally probes outbound links (warn only; off by default so the gate stays offline) |
 | `moonpub health` | Sweep every article through preflight and list drafts waiting to publish; `--strict` fails on a hard error |
 | `moonpub layout-audit` | Flag WeChat editor compatibility risks in rendered HTML |

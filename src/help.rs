@@ -237,6 +237,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "draft-audit",
+        group: Group::Render,
+        usage: "draft-audit <article.md>",
+        summary: "Read-only draft review: source provenance, AI-review marker and pre-publish bundle",
+        notes: &[
+            "Offline and read-only: no config load, no file write, no AI call, no WeChat API, no browser, no publish.",
+            "Checks frontmatter source provenance (source plus external_id / source_title / source_url / original_file) and reports whether an AI-generated draft has a human `ai_reviewed: true` marker.",
+            "`ai_reviewed: true` is a human attestation, not a fact or compliance check; platform AI declaration and phone preview with user confirmation still apply.",
+            "Reuses preflight's html / draft_json / cover / artifact_provenance / layout_audit / copy_risk / ai_flavor checks; advisory report always exits 0.",
+            "Global --json prints draft-audit/v1 (`readonly`, `status`, `ai_generated`, `ai_reviewed`, `checks[]`, `next`).",
+        ],
+    },
+    CommandSpec {
         name: "preflight",
         group: Group::Render,
         usage: "preflight <article.md> [--strict] [--links]",
@@ -1560,8 +1573,9 @@ mod tests {
         // accidental duplication or runaway prose, not the command set;
         // bump it again only for a real command, and say which one.
         // `extract` (2026-12-25) pushed it to 110.
+        // `draft-audit` (2026-12-27) pushed it to 111.
         let lines = overview().lines().count();
-        assert!(lines <= 110, "overview grew to {lines} lines");
+        assert!(lines <= 111, "overview grew to {lines} lines");
     }
 
     #[test]
