@@ -144,10 +144,13 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       把所有封面风格渲成一张样张总览图
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       检查封面在公众号三种裁切下是否切掉内容
-moonpub cards <article.md> [--png]   把文章拆成小红书式竖版卡片；
+moonpub cards <article.md> [--png] [--style <name>]
+                                      把文章拆成小红书式竖版卡片；
                                       默认只出 card-plan + publish-copy，
                                       --png 用本机 Chrome 截 1080×1440 出 <slug>.cards/
                                       （01 恒为封面，摘要里的 `cards: N` 是内页数）
+                                      --style classic|sunset|ocean|midnight 选卡片配色
+                                      （默认 classic 保留浅色网格 + 文章 theme 主色）
                                       装不下则整轮硬失败（退出码 65）：逐张报实测溢出像素，
                                       并删掉残图与上一轮的 manifest.json
 moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
@@ -477,6 +480,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `note.md` 去重合并，旧包没有 `copy_risk` 段或打包后改过正文也逃不掉。打包端与 `preflight`
   仍不因 copy_risk 翻 `passed`（照片笔记里「第一次去」「最好的季节」是常态）；先改文案再重新打包。
 
+- `--style classic|sunset|ocean|midnight` 选卡片配色：`classic`（默认）保留浅色网格底与文章
+  `theme` 映射的主色；`sunset`（暖橙/玫红）、`ocean`（冷蓝/青绿）、`midnight`（深紫/青）是
+  内置渐变色系，各自带主色与正文墨色。只改颜色，字号、内边距、浏览器溢出实测与卡片编号不变。
+  实际使用的风格与主色写进 `card-plan.md`、文本摘要、`--json`（`style` / `accent_color`）与
+  `manifest.json`；不认识的风格名在读取文章之前就报错（退出码 2），不静默回退。
 - 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
   启动回传的 `.card` 溢出像素。386 字的一节模型会选 40px 说「装得下」，Chrome 实测要 1216px——
   以前这种卡静默裁字上手机，现在退出码 65 并说清差多少。失败时残 PNG 与上一轮 `manifest.json`
@@ -1225,6 +1233,14 @@ radar 解析与参数顺序无关：带值 flag 可以出现在任意位置，`i
 注录入时间、出处、指标、互动率与链接），并在 `30-INDEX/reviews/` 下找提及该 slug 的
 复盘文件（最多列 3 份）。关联不上时明确写「无历史依据」；反馈文件读不出来时明示读取
 失败，不把它当作无历史依据。这段只做可追溯引用，不改候选标题或置信度。
+
+每处钩子现在打印 `证据来源：<source> · 定位：<ref_id>`，末尾追加「证据来源与风险提示」
+段：只汇总本轮实际读到的数据计数（正文钩子及来源标签、一句话标题候选、
+`trends.jsonl` 平台样本、关联的 `.moonpub/feedback.jsonl` 反馈、提及该 slug 的复盘），
+绝不编造来源。`风险提示` 只报基于同一批本地数据的确定性条件：平台样本为 0 或少于 5 条、
+展示的趋势样本缺 `url` 或互动字段（评分按 0 计，不代表真实零互动）、因无出处被剔除的钩子、
+当前标题体检提示数、历史依据缺失或读取失败，并固定提示候选仅抽取正文现成句子、发布前仍
+需人工核对事实、合规门禁与手机预览。
 
 `radar import` 的 `likes` / `collects` / `comments` 列可以留空，但填了必须是非负整数；
 填错会报 `invalid csv: line N: invalid unsigned integer in '<列名>' column: '<原值>'`，且整批不写入

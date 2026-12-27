@@ -230,6 +230,27 @@ fn run_extract_command(
     crate::extract::run_extract(&cfg, command, options.json)
 }
 
+/// `cards`：从已解析的命令取参数并加载配置；`--style` 校验与卡片生成都在 `cards`。
+fn run_cards_with_options(command: &Command, options: &Options) -> Result<String, AppError> {
+    let Command::Cards {
+        article,
+        png,
+        style,
+    } = command
+    else {
+        return Err(AppError::UnknownCommand("cards".to_owned()));
+    };
+    let cfg = load_config(options)?;
+    run_cards_command(
+        &options.articles,
+        &cfg,
+        article,
+        *png,
+        style.as_deref(),
+        options.json,
+    )
+}
+
 /// `wechat-image`：建贴图草稿 + 可选手机预览；`--ai` 与 `copy_risk` 闸都在 `wechat_image` 内。
 fn run_wechat_image_command(command: &Command, options: &Options) -> Result<String, AppError> {
     let Command::WechatImage {
@@ -555,10 +576,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             delete_draft(media_id, &cfg)
         }
         Command::Humanize { article } => run_humanize_command(&options.articles, article),
-        Command::Cards { article, png } => {
-            let cfg = load_config(options)?;
-            run_cards_command(&options.articles, &cfg, article, *png, options.json)
-        }
+        Command::Cards { .. } => run_cards_with_options(&options.command, options),
         Command::Fetch { url } => match crate::fetch::fetch_article(url) {
             Ok(article) => Ok(format!(
                 "title:  {}\nauthor: {}\n\n{}",

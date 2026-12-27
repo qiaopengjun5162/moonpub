@@ -332,10 +332,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cards",
         group: Group::Render,
-        usage: "cards <article.md> [--png]",
+        usage: "cards <article.md> [--png] [--style <name>]",
         summary: "Split an article into Xiaohongshu-style vertical cards",
         notes: &[
             "Without --png this is a planning step only: it writes <slug>.card-plan.md (cover plus inner-card numbering) and <slug>.publish-copy.md (title, alt titles, body, tags). No HTML and no images are produced on that path.",
+            "--style classic|sunset|ocean|midnight picks a built-in card palette: classic (default) keeps the light grid background and the accent mapped from the article theme, while sunset (warm orange/rose), ocean (cool blue/teal) and midnight (dark violet/cyan) are self-developed gradient surfaces with their own accent and ink. Only the HTML/PNG colours change; font sizes, padding and the browser overflow gate stay identical. An unknown style fails before reading the article, and the effective style + accent are recorded in the plan, text summary, JSON and manifest.json.",
             "--png typesets the same plan through the built-in card templates and screenshots every card at 1080x1440 with the local Chrome, writing <slug>.cards/NN.html, NN.png and manifest.json. It draws no artwork and calls no image API: the pixels come from text the article already has.",
             "Numbering is publish order and there is only one of it: 01 is the cover, 02 upward are inner cards, and the card-plan heading, the PNG file name and the manifest index are derived from the same counter. Downstream packaging must not renumber.",
             "Fitting is decided by the browser, not by the estimate: the same headless Chrome launch that screenshots each card reports how far its content spills past 1080x1440, and any card that spills fails the whole run (exit code 65) naming each card and how many pixels it is over. The text model only picks the font size and words the warning; it can no longer wave a clipped card through.",
@@ -890,6 +891,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "radar analyze <article.md> --platform <name> [--top <n>]",
             "radar suggest <article.md> --platform <name> [--top <n>]",
             "radar suggest quotes local publish feedback (.moonpub/feedback.jsonl) and reviews under 30-INDEX/reviews/ for the article slug as a history basis; prints a no-history-basis marker when nothing links and never changes candidate titles",
+            "radar suggest prints evidence source and location for every hook plus a final grounded 'evidence sources and risk notes' section: only observed local counts, sparse/missing trend samples, missing url or metrics, dropped hooks, title-audit findings and history read failures; never invents sources or predicts platform performance",
             "radar scrape --platform <name> --keyword <text> [--count <n>] [--url <url>]",
             "radar velocity [--platform <name>] [--keyword <text>] [--top <n>] — per-hour growth between two dated snapshots of the same entry, ranked against the total list",
             "radar switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
