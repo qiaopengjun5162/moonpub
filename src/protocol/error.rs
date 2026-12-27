@@ -859,6 +859,9 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::InvalidCoverStyle,
             "moonpub layout-recipes".to_owned(),
         ),
+        // 卡片 `--style` 的值写错是用法问题，沿用 `unknown_option`（不新增第 44 码），
+        // 下一步是 cards 自己的帮助而不是 `layout-recipes`。
+        AppError::UnknownCardStyle { .. } => (ErrorCode::UnknownOption, help_step()),
         AppError::InvalidCsv(_) => (ErrorCode::InvalidCsv, help_step()),
         AppError::InvalidMediaId { .. } => (ErrorCode::InvalidMediaId, help_step()),
         AppError::MissingEnvVar(_) => (ErrorCode::MissingEnvVar, "moonpub doctor".to_owned()),
@@ -1288,6 +1291,10 @@ mod tests {
                 name: "swis".into(),
                 hint: "\n  did you mean `swiss`?".into(),
                 count: 22,
+            }
+            .into(),
+            AppError::UnknownCardStyle {
+                name: "neon".into(),
             }
             .into(),
             AppError::InvalidCsv("a,,b".into()).into(),

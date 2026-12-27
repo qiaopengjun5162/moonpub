@@ -144,10 +144,13 @@ moonpub cover-gallery <article.md> [--out <png>] [--styles a,b] [--cols <n>]
                                       把所有封面风格渲成一张样张总览图
 moonpub cover-safe-zone <article.md> [--out <png>]
                                       检查封面在公众号三种裁切下是否切掉内容
-moonpub cards <article.md> [--png]   把文章拆成小红书式竖版卡片；
+moonpub cards <article.md> [--png] [--style <name>]
+                                      把文章拆成小红书式竖版卡片；
                                       默认只出 card-plan + publish-copy，
                                       --png 用本机 Chrome 截 1080×1440 出 <slug>.cards/
                                       （01 恒为封面，摘要里的 `cards: N` 是内页数）
+                                      --style classic|sunset|ocean|midnight 选卡片配色
+                                      （默认 classic 保留浅色网格 + 文章 theme 主色）
                                       装不下则整轮硬失败（退出码 65）：逐张报实测溢出像素，
                                       并删掉残图与上一轮的 manifest.json
 moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group day|night] [--gps-precision N] [--titles-file f.json] [--dry-run]
@@ -477,6 +480,11 @@ moonpub kuaishou-publish <合规包目录> [--execute] [--confirm-publish] [--pr
   `note.md` 去重合并，旧包没有 `copy_risk` 段或打包后改过正文也逃不掉。打包端与 `preflight`
   仍不因 copy_risk 翻 `passed`（照片笔记里「第一次去」「最好的季节」是常态）；先改文案再重新打包。
 
+- `--style classic|sunset|ocean|midnight` 选卡片配色：`classic`（默认）保留浅色网格底与文章
+  `theme` 映射的主色；`sunset`（暖橙/玫红）、`ocean`（冷蓝/青绿）、`midnight`（深紫/青）是
+  内置渐变色系，各自带主色与正文墨色。只改颜色，字号、内边距、浏览器溢出实测与卡片编号不变。
+  实际使用的风格与主色写进 `card-plan.md`、文本摘要、`--json`（`style` / `accent_color`）与
+  `manifest.json`；不认识的风格名在读取文章之前就报错（退出码 2），不静默回退。
 - 卡片能不能装下由浏览器说了算：排版模型只用来选字号和写提醒，放行判据是同一次 headless Chrome
   启动回传的 `.card` 溢出像素。386 字的一节模型会选 40px 说「装得下」，Chrome 实测要 1216px——
   以前这种卡静默裁字上手机，现在退出码 65 并说清差多少。失败时残 PNG 与上一轮 `manifest.json`

@@ -614,6 +614,7 @@ pub enum Command {
     Cards {
         article: PathBuf,
         png: bool,
+        style: Option<String>,
     },
     Fetch {
         url: String,
@@ -1615,12 +1616,7 @@ fn parse_command(
         "humanize" => Command::Humanize {
             article: one_path(rest, "humanize <article.md>")?,
         },
-        "cards" => {
-            let (article, flags) = path_and_flags(rest, "cards <article.md> [--png]")?;
-            let mut png = false;
-            Tokens::from_tokens(&flags).flag("--png", &mut png).run()?;
-            Command::Cards { article, png }
-        }
+        "cards" => parse_cards(rest)?,
         "login" => Command::Login {
             temporary_profile: flag_in(rest, &["--temporary-profile"], "--temporary-profile")?,
         },
@@ -1754,6 +1750,27 @@ fn parse_mcp_config(rest: &[String]) -> Result<Command, AppError> {
         .path_once("--bin", &mut bin)
         .run()?;
     Ok(Command::McpConfig { client, bin })
+}
+
+/// `cards`：拆分小红书卡片。`--style` 带值，所以先由
+/// `path_and_flags_with_values` 把路径与 flag 分开，再交给 `Tokens` 扫。
+fn parse_cards(rest: &[String]) -> Result<Command, AppError> {
+    let (article, flags) = path_and_flags_with_values(
+        rest,
+        "cards <article.md> [--png] [--style <name>]",
+        &["--style"],
+    )?;
+    let mut png = false;
+    let mut style = None;
+    Tokens::from_tokens(&flags)
+        .flag("--png", &mut png)
+        .text("--style", &mut style)
+        .run()?;
+    Ok(Command::Cards {
+        article,
+        png,
+        style,
+    })
 }
 
 /// `cover`：生成封面。先由 `path_and_flags_with_values` 挑出位置里的 `<article.md>`
@@ -3868,16 +3885,31 @@ mod tests {
         ("humanize", "Err(MissingValue(\"humanize <article.md>\"))"),
         ("humanize a.md", "Ok(Humanize { article: \"a.md\" })"),
         ("humanize a.md x", "Err(UnknownCommand(\"x\"))"),
-        ("cards", "Err(MissingValue(\"cards <article.md> [--png]\"))"),
-        ("cards a.md", "Ok(Cards { article: \"a.md\", png: false })"),
+        (
+            "cards",
+            "Err(MissingValue(\"cards <article.md> [--png] [--style <name>]\"))",
+        ),
+        (
+            "cards a.md",
+            "Ok(Cards { article: \"a.md\", png: false, style: None })",
+        ),
         (
             "cards a.md --png",
-            "Ok(Cards { article: \"a.md\", png: true })",
+            "Ok(Cards { article: \"a.md\", png: true, style: None })",
         ),
         (
             "cards --png a.md",
-            "Ok(Cards { article: \"a.md\", png: true })",
+            "Ok(Cards { article: \"a.md\", png: true, style: None })",
         ),
+        (
+            "cards a.md --style sunset",
+            "Ok(Cards { article: \"a.md\", png: false, style: Some(\"sunset\") })",
+        ),
+        (
+            "cards --style ocean a.md --png",
+            "Ok(Cards { article: \"a.md\", png: true, style: Some(\"ocean\") })",
+        ),
+        ("cards a.md --style", "Err(MissingValue(\"--style\"))"),
         ("cards a.md x", "Err(UnknownCommand(\"x\"))"),
         ("cards a.md --bogus", "Err(UnknownOption(\"--bogus\"))"),
         ("login", "Ok(Login { temporary_profile: false })"),
@@ -4516,7 +4548,7 @@ mod tests {
         ),
         (
             "cards a.md --png --png",
-            "Ok(Cards { article: \"a.md\", png: true })",
+            "Ok(Cards { article: \"a.md\", png: true, style: None })",
         ),
         ("cover extra --bogus", "Err(UnknownOption(\"--bogus\"))"),
         ("cover extra1 extra2", "Err(UnknownCommand(\"extra2\"))"),
@@ -6409,7 +6441,7 @@ mod tests {
             vec!["cards".to_owned(), "--png".to_owned(), "demo.md".to_owned()],
         ] {
             let opts = Options::parse(argv.clone()).unwrap();
-            let Command::Cards { article, png } = opts.command else {
+            let Command::Cards { article, png, .. } = opts.command else {
                 panic!("expected Cards");
             };
             assert_eq!(article, PathBuf::from("demo.md"), "{argv:?}");
@@ -8681,7 +8713,7 @@ mod tests {
     #[test]
     fn parses_cards_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["cards".to_owned(), "ready/post.md".to_owned()])?;
-        let Command::Cards { article, png } = options.command else {
+        let Command::Cards { article, png, .. } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
@@ -8706,7 +8738,7 @@ mod tests {
             ],
         ] {
             let options = Options::parse(argv.clone())?;
-            let Command::Cards { article, png } = options.command else {
+            let Command::Cards { article, png, .. } = options.command else {
                 panic!("expected Cards: {argv:?}");
             };
             assert_eq!(article, PathBuf::from("ready/post.md"), "{argv:?}");
@@ -8734,7 +8766,7 @@ mod tests {
             "ready/post.md".to_owned(),
             "--json".to_owned(),
         ])?;
-        let Command::Cards { article, png } = options.command else {
+        let Command::Cards { article, png, .. } = options.command else {
             panic!("expected Cards");
         };
         assert_eq!(article, PathBuf::from("ready/post.md"));
