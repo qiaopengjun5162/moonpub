@@ -16,6 +16,20 @@ Each record should keep at least: symptom and impact scope, confirmed root cause
 
 ## High-priority Lessons
 
+### 2026-12-27 Optional hook angles in the writing prompt must be fact-constrained, not a quota
+
+**Symptom:** Adding six optional opening-hook angles (number / counterintuitive / personal change / authority quote / admitted mistake / future impact) to `PRE_WRITE_BRIEF` can accidentally turn into a "pick one every time" quota, invite invented numbers or quotations, or smuggle unverified platform performance claims into a prompt that already carries an explicit no-fabrication rule (`brief_forbids_invented_platform_data`).
+
+**Root cause:** Hook-angle taxonomies are useful as *candidate lenses*, but each angle has a different failure mode when the source material is thin: numbers invite made-up metrics, authority invites fake citations, personal change and admitted mistake invite fabricated biography, and future impact invites invented timelines or algorithm rules. A bare list of angle names leaves those failure modes to the model's discretion.
+
+**Fix:** Add item 8 to `src/ai_brief.rs::PRE_WRITE_BRIEF`: pick at most 1–2 of the six angles that the material actually supports, explicitly "不是必填" (fall back to a plain declarative opening), and attach per-angle fact constraints — numbers only from the source or verifiable local data, counterintuitive/personal change only from real experience, authority quotes only with an actual source in the material, admitted mistake only from recorded failures, future impact only direct consequences of known facts with no invented schedule, percentage or platform algorithm conclusion. It also bans hollow templates (`总是 / 你一定 / 的真相`) and diversion / high-risk ad-law wording, and points to `copy_risk` / `diversion` as the pre-publish gate. `ai_brief` stays a zero-dependency pure-text module; no AI call is added.
+
+**Prevention:** When importing a writing framework from external references, encode "optional" and "grounded in source" into the prompt text itself, per-angle, and pin both with tests. Keep the existing "no fabricated platform data" assertions (including forbidden literal numbers in the prompt) intact so a later edit cannot regress them. Prompt-level wording does not replace deterministic publish gates.
+
+**Evidence:** New unit test `brief_offers_six_fact_constrained_hook_angles` asserts all six angles, the non-quota wording, per-angle constraints and the `copy_risk` / `diversion` gate references; existing `ai_brief` tests continue to pass. Full numbers/coverage in `PROGRESS.md` and `evidence.json`. Operation record `writing/operations/2026-12-27-写作提示词钩子角度.md`.
+
+**Boundary:** Prompt text only — no new command, no AI call, no change to `write` / `draft-from-inbox` file handling, no claim that any angle improves reach, and no change to release-please PR #606 or parallel sessions.
+
 ### 2026-12-27 Grounded evidence sources and risk notes in `radar suggest`: count only observed data, never predict platform performance
 
 **Symptom:** Adding "证据来源 / 风险提示" columns to title/topic suggestions (from `docs/MEDIA_SKILLS_REFERENCE_ZH.md` §5 candidate ②) has three traps: printing a fixed list of source names invents provenance that was not used this run, writing "风险提示" as platform-performance advice drifts into speculation, and `suggest_titles` was already close to the 100-line function-shape ceiling so a naive inline block turns the shape check red. An existing regression test (`suggest_titles_reports_unreadable_feedback_without_claiming_no_history`) also asserts the exact substring `无历史依据` is absent when feedback is unreadable, so even a negated risk sentence containing that literal string breaks the contract.
