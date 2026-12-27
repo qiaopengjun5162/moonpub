@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-27 选题建议的证据来源与风险提示：只统计本轮实际数据，不预测平台表现
+
+**现象：** 给标题/选题建议补「证据来源 / 风险提示」栏（按 `docs/MEDIA_SKILLS_REFERENCE_ZH.md` §5 候选 ②）有三个坑：固定打印一串来源名会把本轮并没用到的数据说成出处；把「风险提示」写成平台流量建议会滑向猜测；`suggest_titles` 原本就贴近 100 行函数形态上限，直接内联一段会变红。另有既有回归测试 `suggest_titles_reports_unreadable_feedback_without_claiming_no_history` 断言反馈读不出来时输出不含 `无历史依据`，所以哪怕在否定句里写出这几个字也会踩红。
+
+**根因：** 一次建议的证据分散在四类本地输入里——经 `TopicReceipt` 守卫的 `body-*` 钩子、`trends.jsonl` 平台样本、`.moonpub/feedback.jsonl` 反馈、`30-INDEX/reviews/` 复盘；而 `push_history_basis` 只打印文本、不返回统计。风险条件其实是这些计数的确定性事实（样本偏少、缺 `url`/互动字段、无出处钩子被剔除、标题体检提示、历史读取失败），不是对平台的预言。
+
+**修复：** ① `push_hook_block` 改为打印 `证据来源：<source> · 定位：<ref_id>`，不再只给裸 `出处`。② `push_history_basis` 返回 `HistoryBasis { linked, read_failed, feedback_count, review_count }`，`push_feedback_basis` 返回命中条数，不重复读文件。③ `SuggestAudit<'a>` 汇总本轮实际计数，`format_evidence_and_risks` / `format_source_lines` / `format_risk_lines` 输出末段：来源行只对非零计数打印（全为空则明写「本轮没有可核对的本地样本或历史记录」），风险行只报由同一批计数算出的条件，另加固定的「人工核对事实、合规门禁与手机预览」提醒。④ 反馈读不出来时风险文案写「不能据此判断有无历史记录」，既守住不误报的契约又不出现被禁字面串。⑤ 从 `suggest_titles` 抽出 `build_hooks_receipt` / `push_receipt_check`，不新增形态债条目。
+
+**防复发：** 「证据来源」必须从本轮真正消费的数据推导，不能按可能来源的硬编码菜单罗列；「风险提示」只写本地数据的确定性检查与既有人工审查规则，不写平台效果预测。补充否定式解释时也要留意既有负向子串断言。函数贴近形态棘轮时，把审计字段打成结构体并抽走已有块，而不是登记新债。
+
+**证据：** 单测覆盖无样本时的证据/风险段、稀疏样本缺 `url`/互动字段、只列实际观察到的数据来源、反馈读取失败的文案；定向 `radar` 测试 228/228 通过。真实 CLI 在同一篇合成文章上分别以 0 条与 2 条稀疏 `trends.jsonl` 样本烟测，确认钩子 `证据来源` 行、样本来源行与条件风险行均按事实输出。全量数字/覆盖以 `PROGRESS.md` 与 `evidence.json` 为准。操作记录 `writing/operations/2026-12-27-选题建议证据来源与风险提示.md`。
+
+**边界：** 纯离线只读：不调 AI、不联网、不改候选标题或 `TopicReceipt` 置信度、不预测平台表现、不改合规/发布车道；release-please PR #606 与并行会话未触碰。
+
 ### 2026-12-26 卡片渐变色系：配色与排版分离、主色只在一处裁决、未知风格名前置报错
 
 **现象：** 给 `moonpub cards` 加 `--style classic|sunset|ocean|midnight`（三套自研小红书卡片渐变色系）有三个坑：渐变风格若仍沿用文章 `theme` 主色会混出不协调配色；任何字号/内边距改动都会动到浏览器实测溢出判据；未知风格名若静默回退成默认值，用户只会以为「它没听见我」。另外 `render_card_pngs` 已在函数形态债务表里记着 7 个参数，直接再加一个 style 参数会抬债。
