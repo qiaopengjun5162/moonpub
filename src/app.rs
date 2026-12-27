@@ -230,6 +230,20 @@ fn run_extract_command(
     crate::extract::run_extract(&cfg, command, options.json)
 }
 
+/// `draft-audit`：纯离线只读自检，不加载配置、不写文件、不调任何发布接口。
+fn run_draft_audit_command(
+    articles_dir: &std::path::Path,
+    article: &std::path::Path,
+    json: bool,
+) -> Result<String, AppError> {
+    let report = crate::draft_audit::run_draft_audit(articles_dir, article)?;
+    if json {
+        Ok(crate::draft_audit::draft_audit_json(&report))
+    } else {
+        Ok(crate::draft_audit::draft_audit_text(&report))
+    }
+}
+
 /// `cards`：从已解析的命令取参数并加载配置；`--style` 校验与卡片生成都在 `cards`。
 fn run_cards_with_options(command: &Command, options: &Options) -> Result<String, AppError> {
     let Command::Cards {
@@ -360,6 +374,9 @@ pub fn run(options: &Options) -> Result<String, AppError> {
             } else {
                 status(&options.articles)
             }
+        }
+        Command::DraftAudit { article } => {
+            run_draft_audit_command(&options.articles, article, options.json)
         }
         Command::Check { article } => {
             if options.json {

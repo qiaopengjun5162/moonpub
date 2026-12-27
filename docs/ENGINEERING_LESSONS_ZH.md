@@ -30,6 +30,20 @@
 
 **边界：** 只处理公开 http/https HTML，不提取图片/音视频，不做浏览器渲染；纯 JS 单页应用、需要登录或付费墙后的页面、多文章列表页的选主仍可能失败或只选中一块；不改微信 Chrome 路径与 X/Twitter 错误文案；不发版、不碰 release-please PR #606 与并行分支。
 
+### 2026-12-27 只读 `draft-audit`：复用 preflight 检查、把 `ai_reviewed` 当人工声明、保持零副作用
+
+**现象：** 增加只读草稿自检（按 `docs/GOINK_REFERENCE_ZH.md` §3）时，容易把 `preflight` 整套检查重写一遍、把程序根本验证不了的「AI 已复核」说成事实结论，或新增命令后忘了同步帮助总览上限与四份面向用户的命令清单。
+
+**根因：** MoonPub 已有确定性门禁覆盖 HTML、draft.json、封面、渲染溯源、排版审计、`copy_risk` 与 `ai_flavor`（都在 `preflight` 里）。真正新的问题只有两个：草稿是否保留了可追溯的 Inbox 来源（frontmatter 里的 `source` 加定位字段），以及 `ai_generated: true` 的草稿是否已有人工复核标记。再实现一套产物检查会与真实门禁漂移；把布尔字段说成「事实/合规已验证」则是不诚实的。
+
+**修复：** ① 新增 `src/draft_audit.rs`，只读文章 Markdown 与 `preflight_article_with`（离线选项），只挑七个既有检查 id（`html` / `draft_json` / `cover` / `artifact_provenance` / `layout_audit` / `copy_risk` / `ai_flavor`）复用，不重写逻辑。② `source_provenance` 仅在 `source` 同时带至少一个定位字段（`external_id` / `source_title` / `source_url` / `original_file`，与 `InboxMetadata` 同源）时 pass；只有来源标签或全无时 warn，并明说手写原创可忽略此建议。③ `ai_rewrite_review` 对 `ai_generated: true` 缺 `ai_reviewed: true` 报 warn，两者都齐报 pass，只有 `ai_reviewed` 而无 `ai_generated` 报不一致 warn；帮助与文档明确 `ai_reviewed: true` 只是作者人工声明、不是程序对事实或合规的背书，平台 AI 声明与手机预览人工确认仍不可省。④ 命令经 `run_draft_audit_command` 分发，不加载配置、不写文件、不调 AI/网络/微信 API/浏览器；`draft-audit/v1` JSON 带 `readonly: true`，建议性报告始终退出 0。⑤ 同步 `src/help.rs` 总览上限（110→111 并注明 `draft-audit`）、`README*.md`、`docs/COMMANDS*.md`、参考文档与 `clean.toml`（`app::run` 514→517、`parse_command` 232→235，均说明为一行式命令分发臂）。
+
+**防复发：** 新增与既有门禁重叠的命令时，直接复用既有检查结果而不是复制逻辑；新检查用独立 id，并给来源/复核标记诚实的语义（来源为建议性 warn，复核为人工声明）。每增加一个 `Command` 变体，都要同步帮助注册表、四份用户命令清单、`has_structured_json_output`、CLI 解析测试、总览行数上限，以及 `run` / `parse_command` 增长时的形态债说明。
+
+**证据：** 单测覆盖「未确认 AI 改写 + 无来源」「已追溯且已复核」「只有来源标签」「无 `ai_generated` 却写 `ai_reviewed`」、真值解析与 JSON/文本输出；定向 `draft_audit` + `help` + `parse_command` + `doc_version_contract` 测试 60/60 通过。真实 CLI 在合成文章上确认来源/复核两栏状态切换、复用 preflight 检查，且运行前后文件列表不变（只读）。全量数字/覆盖以 `PROGRESS.md` 与 `evidence.json` 为准。操作记录 `writing/operations/2026-12-27-只读草稿自检.md`。
+
+**边界：** 纯本地只读自检——不读写配置、不调 AI、不联网、不调微信 API、不开浏览器、不发表；绝不宣称内容已做事实核查或合规审查；release-please PR #606 与并行会话未触碰。
+
 ### 2026-12-27 写作提示词的钩子角度：写成可选且逐类带事实约束，不变成配额
 
 **现象：** 往 `PRE_WRITE_BRIEF` 补六个开头钩子切入角度（数字开场 / 反常识 / 个人转变 / 权威引用 / 承认失误 / 未来冲击）时，很容易写成「每次都要挑一个」的配额，或顺手带进编造的数字、引语、经历，甚至把未经核实的平台效果说法塞进本来已明确「不许编造平台数据」的提示段（既有测试 `brief_forbids_invented_platform_data` 会盯住这类字面串）。

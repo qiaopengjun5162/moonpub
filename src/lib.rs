@@ -19,6 +19,7 @@ mod douyin_article;
 mod douyin_package;
 mod douyin_publish;
 pub mod draft;
+mod draft_audit;
 pub mod error;
 pub mod evidence;
 pub mod export;

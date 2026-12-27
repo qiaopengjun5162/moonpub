@@ -20,7 +20,7 @@ MoonPub 现有 `polish` / `expand` 会直接写回文章。后续优先补“建
 
 ### 3. 发布前后有明确检查点
 
-MoonPub 已有 `layout-audit`、`preflight`、微信后台人工确认。后续可补只读 `draft-audit`：检查是否保留来源、是否有未确认 AI 改写、封面和 HTML 是否齐全；它不得调用微信 API、打开浏览器或自动发表。
+MoonPub 已有 `layout-audit`、`preflight`、微信后台人工确认。**已于 2026-12-27 落地只读 `moonpub draft-audit <article.md>`**：检查 frontmatter 是否保留来源（`source` 加 `external_id` / `source_title` / `source_url` / `original_file`）、`ai_generated: true` 草稿是否有人工 `ai_reviewed: true` 复核标记，并复用 `preflight` 的 HTML / draft.json / 封面 / 渲染溯源 / 排版审计 / `copy_risk` / `ai_flavor` 检查；不加载配置、不写文件、不调 AI、不调用微信 API、不开浏览器、不自动发表。
 
 ### 4. 本地优先与显式确认
 
@@ -38,7 +38,7 @@ MoonPub 已有 `layout-audit`、`preflight`、微信后台人工确认。后续�
 当 v0.4.2 的真实首次体验证据与 release 资产门禁完成后，优先顺序是：
 
 1. `polish` / `expand` 的可审查建议稿或 diff。
-2. 只读 `draft-audit`，复用现有本地质量门。
+2. ~~只读 `draft-audit`，复用现有本地质量门~~ **已落地（2026-12-27）**。
 3. 草稿处理记录的最小元数据，不引入数据库。
 
 在此之前，继续优先补齐插件首页、飞书和照片的真实首次体验证据。
