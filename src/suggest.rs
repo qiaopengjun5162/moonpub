@@ -357,7 +357,7 @@ fn suggestion_metadata(content: &str) -> Option<SuggestionMeta> {
 }
 
 /// 只读 frontmatter 顶层的标量键值，不解析列表与嵌套结构。
-fn frontmatter_fields(content: &str) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn frontmatter_fields(content: &str) -> std::collections::BTreeMap<String, String> {
     let mut fields = std::collections::BTreeMap::new();
     let Some((inner, _)) = frontmatter_span(content) else {
         return fields;
@@ -394,7 +394,7 @@ fn frontmatter_span(content: &str) -> Option<(&str, usize)> {
 }
 
 /// 在 frontmatter 中写入或替换平铺标量键；没有 frontmatter 时补一个。
-fn set_frontmatter_scalars(content: &str, pairs: &[(String, String)]) -> String {
+pub(crate) fn set_frontmatter_scalars(content: &str, pairs: &[(String, String)]) -> String {
     let Some((inner, body_start)) = frontmatter_span(content) else {
         let keys = pairs
             .iter()

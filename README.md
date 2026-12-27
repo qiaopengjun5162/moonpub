@@ -790,7 +790,7 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub polish` | AI polish and de-AI-ify an existing article; the rewritten file gets `ai_generated: true`; `--suggest` writes a reviewable suggestion and diff instead of overwriting |
 | `moonpub apply-suggestion` | Review a suggestion diff offline and optionally write it back with `--confirm` after base-hash verification |
 | `moonpub humanize` | Strip AI writing patterns offline |
-| `moonpub draft-from-inbox` | Turn Inbox source material into an editable draft; the generated draft always gets `ai_generated: true` |
+| `moonpub draft-from-inbox` | Turn Inbox source material into an editable draft; the generated draft gets `ai_generated: true` and minimal Inbox provenance (`draft_from`, `draft_action`, source locators) |
 
 ### Render & review
 

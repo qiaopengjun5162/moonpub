@@ -16,7 +16,7 @@ MoonPub 现有 `polish` / `expand` 会直接写回文章。**已于 2026-12-27 �
 
 ### 2. 来源与处理记录可追溯
 
-`InboxMetadata` 已记录 `source`、`external_id`、`source_title` 和时间。后续应继续记录草稿从哪个 Inbox、通过哪个处理动作产生，而不是把素材和 AI 改写过程变成不可解释的黑箱。
+`InboxMetadata` 已记录 `source`、`external_id`、`source_title` 和时间。**已于 2026-12-27 落地最小草稿处理元数据**：`draft-from-inbox` 在草稿 frontmatter 写入 `draft_from`（相对 Inbox 路径）与 `draft_action: draft-from-inbox`，并复制 Inbox 已有的来源定位字段（`source`、`source_title`、`external_id`、`source_url`、`original_file`、`captured_at`、`minute_token`）；不编造、不覆盖草稿已有字段、不引入数据库，且可沿 `draft-audit` 与 `--suggest` / `apply-suggestion` 链路保留。
 
 ### 3. 发布前后有明确检查点
 
@@ -39,6 +39,6 @@ MoonPub 已有 `layout-audit`、`preflight`、微信后台人工确认。**已�
 
 1. ~~`polish` / `expand` 的可审查建议稿或 diff~~ **已落地（2026-12-27）**。
 2. ~~只读 `draft-audit`，复用现有本地质量门~~ **已落地（2026-12-27）**。
-3. 草稿处理记录的最小元数据，不引入数据库。
+3. ~~草稿处理记录的最小元数据，不引入数据库~~ **已落地（2026-12-27）**。
 
 在此之前，继续优先补齐插件首页、飞书和照片的真实首次体验证据。
