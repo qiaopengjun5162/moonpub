@@ -271,6 +271,54 @@ fn one_path(rest: &[String], usage: &'static str) -> Result<PathBuf, AppError> {
     Ok(article)
 }
 
+/// `polish` / `expand` 的单路径 + 可选 `--suggest` 形状；保留原「未知开关优先于缺路径」
+/// 的错误优先级，同时允许 `--suggest` 出现在路径前后。
+fn path_and_suggest_flag(
+    rest: &[String],
+    usage: &'static str,
+) -> Result<(PathBuf, bool), AppError> {
+    if let Some(first) = rest.get(1)
+        && first.starts_with('-')
+        && first != "--suggest"
+    {
+        return Err(AppError::UnknownOption(first.clone()));
+    }
+    let (article, flags) = path_and_flags(rest, usage)?;
+    for flag in &flags {
+        if *flag != "--suggest" && *flag != "--json" {
+            return Err(if flag.starts_with('-') {
+                AppError::UnknownOption((*flag).clone())
+            } else {
+                AppError::UnknownCommand((*flag).clone())
+            });
+        }
+    }
+    Ok((article, flags.iter().any(|flag| *flag == "--suggest")))
+}
+
+fn parse_polish_or_expand(command: &str, rest: &[String]) -> Result<Command, AppError> {
+    let usage = if command == "polish" {
+        "polish <article.md>"
+    } else {
+        "expand <article.md>"
+    };
+    let (article, suggest) = path_and_suggest_flag(rest, usage)?;
+    Ok(if command == "polish" {
+        Command::Polish { article, suggest }
+    } else {
+        Command::Expand { article, suggest }
+    })
+}
+
+fn parse_apply_suggestion(rest: &[String]) -> Result<Command, AppError> {
+    let suggestion = path_arg(rest, 1, "apply-suggestion <suggestion.md>")?;
+    reject_unexpected(&rest[2..], &["--confirm"])?;
+    Ok(Command::ApplySuggestion {
+        suggestion,
+        confirm: rest[2..].iter().any(|arg| arg == "--confirm"),
+    })
+}
+
 /// 零位置参数的只读命令：`command` 是它唯一可能的结果。
 ///
 /// `reject_extra_args(rest, 1)` 和 `reject_unexpected(&rest[1..], &["--json"])`
@@ -740,9 +788,15 @@ pub enum Command {
     },
     Polish {
         article: PathBuf,
+        suggest: bool,
     },
     Expand {
         article: PathBuf,
+        suggest: bool,
+    },
+    ApplySuggestion {
+        suggestion: PathBuf,
+        confirm: bool,
     },
     ShipAi {
         article: PathBuf,
@@ -1010,6 +1064,9 @@ impl Command {
                 | Self::Status
                 | Self::Check { .. }
                 | Self::DraftAudit { .. }
+                | Self::Polish { suggest: true, .. }
+                | Self::Expand { suggest: true, .. }
+                | Self::ApplySuggestion { .. }
                 | Self::Preflight { .. }
                 | Self::Health { .. }
                 | Self::Preview { .. }
@@ -1524,12 +1581,8 @@ fn parse_command(
             }
         }
         "draft-from-inbox" => parse_draft_from_inbox(rest)?,
-        "polish" => Command::Polish {
-            article: one_path(rest, "polish <article.md>")?,
-        },
-        "expand" => Command::Expand {
-            article: one_path(rest, "expand <article.md>")?,
-        },
+        "polish" | "expand" => parse_polish_or_expand(command_name, rest)?,
+        "apply-suggestion" => parse_apply_suggestion(rest)?,
         "workspace" => bare(rest, Command::Workspace)?,
         "doctor" => bare(rest, Command::Doctor)?,
         "workflow-registry" => bare(rest, Command::WorkflowRegistry)?,
@@ -3341,6 +3394,11 @@ pub(crate) const SUBCOMMAND_JSON_COMMANDS: &[&str] = &[
     "mcp-config",
     // Read-only draft audit; structured `draft-audit/v1` with a trailing `--json`.
     "draft-audit",
+    // Reviewable --suggest output (`suggestion/v1`) and apply preview/result
+    // (`suggestion-apply/v1`) both accept the trailing `--json` spelling.
+    "polish",
+    "expand",
+    "apply-suggestion",
 ];
 
 fn supports_subcommand_json(command: &str) -> bool {
@@ -3691,12 +3749,49 @@ mod tests {
             "Ok(DraftFromInbox { input: \"a.md\", preview: PreviewOptions { enabled: true, open: true }, auto_push: false })",
         ),
         ("polish", "Err(MissingValue(\"polish <article.md>\"))"),
-        ("polish a.md", "Ok(Polish { article: \"a.md\" })"),
+        (
+            "polish a.md",
+            "Ok(Polish { article: \"a.md\", suggest: false })",
+        ),
+        (
+            "polish --suggest a.md",
+            "Ok(Polish { article: \"a.md\", suggest: true })",
+        ),
+        (
+            "polish a.md --suggest",
+            "Ok(Polish { article: \"a.md\", suggest: true })",
+        ),
         ("polish a.md extra", "Err(UnknownCommand(\"extra\"))"),
         ("polish --bogus", "Err(UnknownOption(\"--bogus\"))"),
         ("expand", "Err(MissingValue(\"expand <article.md>\"))"),
-        ("expand a.md", "Ok(Expand { article: \"a.md\" })"),
-        ("expand a.md --json", "Ok(Expand { article: \"a.md\" })"),
+        (
+            "expand a.md",
+            "Ok(Expand { article: \"a.md\", suggest: false })",
+        ),
+        (
+            "expand a.md --json",
+            "Ok(Expand { article: \"a.md\", suggest: false })",
+        ),
+        (
+            "expand a.md --suggest",
+            "Ok(Expand { article: \"a.md\", suggest: true })",
+        ),
+        (
+            "apply-suggestion",
+            "Err(MissingValue(\"apply-suggestion <suggestion.md>\"))",
+        ),
+        (
+            "apply-suggestion a.suggestion.md",
+            "Ok(ApplySuggestion { suggestion: \"a.suggestion.md\", confirm: false })",
+        ),
+        (
+            "apply-suggestion a.suggestion.md --confirm",
+            "Ok(ApplySuggestion { suggestion: \"a.suggestion.md\", confirm: true })",
+        ),
+        (
+            "apply-suggestion a.suggestion.md extra",
+            "Err(UnknownCommand(\"extra\"))",
+        ),
         ("workspace", "Ok(Workspace)"),
         ("workspace x", "Err(UnknownCommand(\"x\"))"),
         ("doctor", "Ok(Doctor)"),
@@ -8724,20 +8819,58 @@ mod tests {
     #[test]
     fn parses_expand_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["expand".to_owned(), "drafts/notes.md".to_owned()])?;
-        let Command::Expand { article } = options.command else {
+        let Command::Expand { article, suggest } = options.command else {
             panic!("expected Expand");
         };
         assert_eq!(article, PathBuf::from("drafts/notes.md"));
+        assert!(!suggest);
         Ok(())
     }
 
     #[test]
     fn parses_polish_command() -> Result<(), Box<dyn std::error::Error>> {
         let options = Options::parse(["polish".to_owned(), "drafts/draft.md".to_owned()])?;
-        let Command::Polish { article } = options.command else {
+        let Command::Polish { article, suggest } = options.command else {
             panic!("expected Polish");
         };
         assert_eq!(article, PathBuf::from("drafts/draft.md"));
+        assert!(!suggest);
+        Ok(())
+    }
+
+    #[test]
+    fn suggest_and_apply_suggestion_accept_trailing_json() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let options = Options::parse([
+            "polish".to_owned(),
+            "--suggest".to_owned(),
+            "a.md".to_owned(),
+            "--json".to_owned(),
+        ])?;
+        assert!(options.json);
+        assert_eq!(
+            options.command,
+            Command::Polish {
+                article: PathBuf::from("a.md"),
+                suggest: true
+            }
+        );
+        assert!(options.command.has_structured_json_output());
+
+        let options = Options::parse([
+            "apply-suggestion".to_owned(),
+            "a.suggestion.md".to_owned(),
+            "--confirm".to_owned(),
+            "--json".to_owned(),
+        ])?;
+        assert!(options.json);
+        assert_eq!(
+            options.command,
+            Command::ApplySuggestion {
+                suggestion: PathBuf::from("a.suggestion.md"),
+                confirm: true
+            }
+        );
         Ok(())
     }
 

@@ -16,6 +16,20 @@
 
 ## 高优先级经验
 
+### 2026-12-27 可审查 AI 建议稿：不覆盖作者原文，回写必须校验指纹并显式确认
+
+**现象：** `polish` / `expand` 收到 AI 回复后直接 `fs::write` 回原文章，一次糟糕或截断的改写就可能毁掉作者 Markdown。若建议稿没有来源与原文指纹，过期建议也能覆盖后来的人工修改；把 `ai_reviewed` 写成程序给出的结论同样不诚实。
+
+**根因：** AI 通道只返回文本，不返回可审查的决定。没有独立产物、统一 diff 与基线指纹校验，「先审后写」只是口头约定；而给 CLI 加 `--suggest` 又容易破坏既有「未知开关优先于缺路径」的解析契约。
+
+**修复：** 新增 `src/suggest.rs` 与 `src/ai_workflow.rs` 的 `polish_article_suggest` / `expand_article_suggest`（复用完全相同的提示与通道）。`--suggest` 写 `<stem>.suggestion.md`（`ai_generated: true` + `suggestion_for` / `suggestion_action` / 原文 SHA-256 `suggestion_base_hash`）与 `<stem>.suggestion.diff`（确定性 LCS 统一 diff，3 行上下文；超过 1500 行退成整文件替换清单）；写之前先检查两个目标都不存在，第二个写失败时回滚第一个。`apply-suggestion <suggestion.md>` 校验 frontmatter 元数据、拒绝路径穿越与畸形哈希、核对目标原文 SHA-256，没有 `--confirm` 时纯只读；`--confirm` 才在指纹匹配时写回审阅后的正文（去掉三条建议元数据键）并写入 `ai_reviewed: true` 作为这次显式人工确认的声明，建议稿与 diff 保留作证据。`path_and_suggest_flag` 保住解析器错误优先级；错误复用 `ExtractFailed`，43 条错误码注册表不动。
+
+**防复发：** 任何可能修改作者文件的 AI 动作都必须先产出带基线指纹的独立可 diff 产物，回写同时要求指纹匹配与单独显式确认；绝不宣称程序写入的 `ai_reviewed` 证明事实或合规。每新增一个 `Command` 变体都要同步帮助注册表、四份用户命令清单、`has_structured_json_output`、`SUBCOMMAND_JSON_COMMANDS`、CLI 解析测试、总览行数上限与形态债账本。
+
+**证据：** 单测覆盖统一 diff hunk 与计数、frontmatter 键替换/剥离、生成建议稿不碰原文、已有产物拒绝、只读预览、指纹不匹配 fail-closed、路径穿越拒绝，以及 `polish` / `expand` 两条工作流集成；CLI golden 覆盖 `--suggest` 前后位置、尾随 `--json` 与 `apply-suggestion --confirm`。全量数字/覆盖见 `PROGRESS.md` 与 `evidence.json`。操作记录 `writing/operations/2026-12-27-可审查建议稿与diff.md`。
+
+**边界：** `--suggest` 仍需 AI API key；diff 是基于行的 LCS（1500 行上限），不做语义 diff 或事实核查；不自动发表、不删除建议稿；平台 AI 声明与发布前手机预览人工确认仍不可省；release-please PR #606 与并行会话未触碰。
+
 ### 2026-12-27 公开网页阅读器：先审许可证，非 HTTP scheme 触网前拒绝，残缺 HTML 不猜正文
 
 **现象：** 给 `moonpub fetch` 补普通公开网页正文提取时，有三类坑会在真实用户路径上放大：① 上游仓库 GitHub 元数据写着 Apache-2.0，于是想当然搬代码，忽略仓库实际 `LICENSE` 的附加条款；② 沿用「没写 scheme 就补 `https://`」的直觉，会把 `mailto:a@b.com`、`tel:123`、`javascript:alert(1)` 伪造成 host，或把合法的 `host:port` 拒之门外；③ 超过 8 MiB 被截断的响应、非 UTF-8 二进制（PDF/图片）、非 HTML 与纯 JS 渲染页面若不前置失败，解析器会安静输出空正文或乱码；此外 `nav` / `sidebar` / `footer` / 隐藏元素混入正文、标题与正文第一句重复，都会让提取结果不可用。

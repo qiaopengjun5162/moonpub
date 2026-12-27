@@ -127,12 +127,11 @@ pub fn polish_article(
     let (provider, model, api_key) = resolve_ai_config(cfg)?;
     let art_path = resolve_article_path(articles_dir, article);
     let content = read_article(&art_path)?;
-    let user_prompt = format!("请润色以下文章：\n\n{content}");
     let polished = crate::ai::call_ai(
         provider,
         Some(&model),
         crate::ai::POLISH_SYSTEM_PROMPT,
-        &user_prompt,
+        &polish_prompt(&content),
         &api_key,
     )?;
     write_article_content(&art_path, &mark_ai_generated(&polished))?;
@@ -147,18 +146,77 @@ pub fn expand_article(
     let (provider, model, api_key) = resolve_ai_config(cfg)?;
     let art_path = resolve_article_path(articles_dir, article);
     let content = read_article(&art_path)?;
-    let user_prompt =
-        format!("请将以下读书笔记展开为一篇完整的微信公众号文章。\n\n笔记内容：\n\n{content}");
     let expanded = crate::ai::call_ai(
         provider,
         Some(&model),
         crate::ai::EXPAND_SYSTEM_PROMPT,
-        &user_prompt,
+        &expand_prompt(&content),
         &api_key,
     )?;
     let output = expanded_article_output(&content, &expanded);
     write_article_content(&art_path, &mark_ai_generated(&output))?;
     Ok(format!("expanded\n  {}", art_path.display()))
+}
+
+/// `--suggest` 模式：复用完全相同的 prompt 和通道，但把结果交给 `suggest` 落成
+/// 独立建议稿与 diff，绝不覆盖作者原文。
+pub fn polish_article_suggest(
+    articles_dir: &Path,
+    cfg: &Config,
+    article: &Path,
+    json: bool,
+) -> Result<String, AppError> {
+    let (provider, model, api_key) = resolve_ai_config(cfg)?;
+    let art_path = resolve_article_path(articles_dir, article);
+    let content = read_article(&art_path)?;
+    let polished = crate::ai::call_ai(
+        provider,
+        Some(&model),
+        crate::ai::POLISH_SYSTEM_PROMPT,
+        &polish_prompt(&content),
+        &api_key,
+    )?;
+    crate::suggest::write_suggestion(
+        articles_dir,
+        article,
+        crate::suggest::SuggestAction::Polish,
+        &mark_ai_generated(&polished),
+        json,
+    )
+}
+
+pub fn expand_article_suggest(
+    articles_dir: &Path,
+    cfg: &Config,
+    article: &Path,
+    json: bool,
+) -> Result<String, AppError> {
+    let (provider, model, api_key) = resolve_ai_config(cfg)?;
+    let art_path = resolve_article_path(articles_dir, article);
+    let content = read_article(&art_path)?;
+    let expanded = crate::ai::call_ai(
+        provider,
+        Some(&model),
+        crate::ai::EXPAND_SYSTEM_PROMPT,
+        &expand_prompt(&content),
+        &api_key,
+    )?;
+    let prepared = mark_ai_generated(&expanded_article_output(&content, &expanded));
+    crate::suggest::write_suggestion(
+        articles_dir,
+        article,
+        crate::suggest::SuggestAction::Expand,
+        &prepared,
+        json,
+    )
+}
+
+fn polish_prompt(content: &str) -> String {
+    format!("请润色以下文章：\n\n{content}")
+}
+
+fn expand_prompt(content: &str) -> String {
+    format!("请将以下读书笔记展开为一篇完整的微信公众号文章。\n\n笔记内容：\n\n{content}")
 }
 
 pub fn ship_ai_article(
@@ -171,12 +229,11 @@ pub fn ship_ai_article(
     let (provider, model, api_key) = resolve_ai_config(cfg)?;
     let art_path = resolve_article_path(articles_dir, article);
     let content = read_article(&art_path)?;
-    let user_prompt = format!("请润色以下文章：\n\n{content}");
     let polished = crate::ai::call_ai(
         provider,
         Some(&model),
         crate::ai::POLISH_SYSTEM_PROMPT,
-        &user_prompt,
+        &polish_prompt(&content),
         &api_key,
     )?;
     write_article_content(&art_path, &mark_ai_generated(&polished))?;
@@ -281,8 +338,9 @@ mod tests {
 
     use super::{
         add_photo_vision_to_inbox, draft_from_inbox, draft_from_inbox_message,
-        draft_from_inbox_prompt, expand_article, expanded_article_output, polish_article,
-        ship_ai_article, write_article, write_article_content, write_article_prompt,
+        draft_from_inbox_prompt, expand_article, expand_article_suggest, expanded_article_output,
+        polish_article, polish_article_suggest, ship_ai_article, write_article,
+        write_article_content, write_article_prompt,
     };
 
     #[test]
@@ -682,6 +740,41 @@ mod tests {
             front.ai_generated,
             "expand 产物必须有 ai_generated: true: {saved}"
         );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn polish_and_expand_suggest_leave_original_untouched() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::suggest::SUGGESTION_SCHEMA;
+
+        let root = temp_root("suggest-workflow")?;
+        let original = "---\ntitle: 书名\ndigest: 摘要\n---\n\n读书笔记\n";
+        fs::write(root.join("note.md"), original)?;
+
+        crate::ai::set_test_ai_response(Some("润色后的正文"));
+        let out = polish_article_suggest(&root, &brief_test_config(), Path::new("note.md"), true)?;
+        crate::ai::set_test_ai_response(None);
+        assert!(out.contains(SUGGESTION_SCHEMA));
+        assert_eq!(fs::read_to_string(root.join("note.md"))?, original);
+        let suggestion = fs::read_to_string(root.join("note.suggestion.md"))?;
+        assert!(suggestion.contains("ai_generated: true"));
+        assert!(suggestion.contains("suggestion_action: polish"));
+        assert!(fs::read_to_string(root.join("note.suggestion.diff"))?.contains("-读书笔记"));
+
+        fs::remove_file(root.join("note.suggestion.md"))?;
+        fs::remove_file(root.join("note.suggestion.diff"))?;
+        crate::ai::set_test_ai_response(Some("展开后的完整正文"));
+        let out = expand_article_suggest(&root, &brief_test_config(), Path::new("note.md"), false)?;
+        crate::ai::set_test_ai_response(None);
+        assert!(out.contains("suggestion expand (suggestion/v1)"));
+        assert_eq!(fs::read_to_string(root.join("note.md"))?, original);
+        let expanded = fs::read_to_string(root.join("note.suggestion.md"))?;
+        assert!(expanded.contains("digest: 摘要"));
+        assert!(expanded.contains("suggestion_action: expand"));
+        assert!(expanded.contains("展开后的完整正文"));
 
         fs::remove_dir_all(root)?;
         Ok(())

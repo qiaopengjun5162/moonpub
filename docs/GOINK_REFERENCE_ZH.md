@@ -12,7 +12,7 @@ MoonPub 的目标不同：把作者已有的 Markdown、飞书妙记和照片素
 
 ### 1. 修改必须可审查
 
-MoonPub 现有 `polish` / `expand` 会直接写回文章。后续优先补“建议稿或 diff -> 人工确认 -> 写回”的保守路径，尤其适用于飞书口述稿和照片草稿。默认不应让 AI 覆盖作者原文。
+MoonPub 现有 `polish` / `expand` 会直接写回文章。**已于 2026-12-27 落地保守路径**：`polish` / `expand --suggest` 复用同一 AI 提示与通道，但只写 `<stem>.suggestion.md`（`ai_generated: true` + `suggestion_for` / `suggestion_action` / 原文 SHA-256 `suggestion_base_hash`）与 `<stem>.suggestion.diff`（确定性统一 diff），原文一字节不动；`apply-suggestion <suggestion.md>` 默认离线只读、校验指纹并展示 diff，`--confirm` 才在原文未变时写回并写入 `ai_reviewed: true` 人工确认声明。建议稿、diff 与 `draft-audit` 共同适用于飞书口述稿和照片草稿；默认不让 AI 覆盖作者原文，平台 AI 声明与发布前手机预览人工确认仍不可省略。
 
 ### 2. 来源与处理记录可追溯
 
@@ -37,7 +37,7 @@ MoonPub 已有 `layout-audit`、`preflight`、微信后台人工确认。**已�
 
 当 v0.4.2 的真实首次体验证据与 release 资产门禁完成后，优先顺序是：
 
-1. `polish` / `expand` 的可审查建议稿或 diff。
+1. ~~`polish` / `expand` 的可审查建议稿或 diff~~ **已落地（2026-12-27）**。
 2. ~~只读 `draft-audit`，复用现有本地质量门~~ **已落地（2026-12-27）**。
 3. 草稿处理记录的最小元数据，不引入数据库。
 

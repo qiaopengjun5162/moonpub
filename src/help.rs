@@ -177,23 +177,36 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "expand",
         group: Group::Write,
-        usage: "expand <article.md>",
+        usage: "expand <article.md> [--suggest]",
         summary: "Expand reading notes into a full article",
         notes: &[
             "Requires DEEPSEEK_API_KEY.",
             "Rewrites <article.md>; a provider reply that came back truncated fails before anything is written.",
             "Keeps the original frontmatter and always writes `ai_generated: true`; downstream publish gates (for example xhs-longform) read that declaration.",
+            "With --suggest, writes <stem>.suggestion.md and <stem>.suggestion.diff instead of touching <article.md>; the suggestion carries suggestion_for, suggestion_action and suggestion_base_hash, and --json prints suggestion/v1.",
         ],
     },
     CommandSpec {
         name: "polish",
         group: Group::Write,
-        usage: "polish <article.md>",
+        usage: "polish <article.md> [--suggest]",
         summary: "AI polish and de-AI-ify an existing article",
         notes: &[
             "Requires DEEPSEEK_API_KEY.",
             "Rewrites <article.md>; a provider reply that came back truncated fails before anything is written.",
             "Always writes `ai_generated: true` into the rewritten file's frontmatter; downstream publish gates (for example xhs-longform) read that declaration.",
+            "With --suggest, writes <stem>.suggestion.md and <stem>.suggestion.diff instead of touching <article.md>; the suggestion carries suggestion_for, suggestion_action and suggestion_base_hash, and --json prints suggestion/v1.",
+        ],
+    },
+    CommandSpec {
+        name: "apply-suggestion",
+        group: Group::Write,
+        usage: "apply-suggestion <suggestion.md> [--confirm]",
+        summary: "Review a suggestion diff and optionally write it back with confirmation",
+        notes: &[
+            "Offline and read-only unless --confirm is given: checks the suggestion metadata and the SHA-256 base hash of the target article, then shows the diff without writing.",
+            "With --confirm, refuses if the target article changed since the suggestion was generated; otherwise writes the reviewed body back and sets ai_reviewed: true as a human attestation, not a fact or compliance check.",
+            "Suggestion and diff files are kept as evidence; platform AI declaration and phone preview with user confirmation still apply; --json prints suggestion-apply/v1.",
         ],
     },
     CommandSpec {
@@ -1574,8 +1587,9 @@ mod tests {
         // bump it again only for a real command, and say which one.
         // `extract` (2026-12-25) pushed it to 110.
         // `draft-audit` (2026-12-27) pushed it to 111.
+        // `apply-suggestion` (2026-12-27) pushed it to 112.
         let lines = overview().lines().count();
-        assert!(lines <= 111, "overview grew to {lines} lines");
+        assert!(lines <= 112, "overview grew to {lines} lines");
     }
 
     #[test]

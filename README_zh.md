@@ -730,8 +730,9 @@ moonpub push   Articles/drafts/<slug>.md
 | `moonpub quote` | 把一句话做成短文；加 `--photos <文件夹>` 附照片合集（逐字保留，不编造出处） |
 | `moonpub memoir` | 把一个文件夹的照片做成回忆录文章（读拍摄时间，只写可确认的事实） |
 | `moonpub write` | 从想法生成文章（AI）；落盘时 frontmatter 强制写入 `ai_generated: true` |
-| `moonpub expand` | 读书笔记展开成完整文章（AI）；保留原 frontmatter 并写入 `ai_generated: true` |
-| `moonpub polish` | AI 润色 + 去 AI 味；重写后的文件写入 `ai_generated: true` |
+| `moonpub expand` | 读书笔记展开成完整文章（AI）；保留原 frontmatter 并写入 `ai_generated: true`；`--suggest` 只产出可审查建议稿与 diff，不覆盖原文 |
+| `moonpub polish` | AI 润色 + 去 AI 味；重写后的文件写入 `ai_generated: true`；`--suggest` 只产出可审查建议稿与 diff，不覆盖原文 |
+| `moonpub apply-suggestion` | 离线审阅建议稿 diff，校验原文指纹后可用 `--confirm` 显式写回 |
 | `moonpub humanize` | 离线去除 AI 写作痕迹 |
 | `moonpub draft-from-inbox` | 从 Inbox 素材生成可编辑草稿；生成的草稿强制带 `ai_generated: true` |
 
