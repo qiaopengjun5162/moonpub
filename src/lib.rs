@@ -90,6 +90,7 @@ mod publish_material;
 mod publish_plan;
 mod publish_steps;
 mod radar;
+mod suggest;
 mod theme;
 mod timefmt;
 mod tutorial_lint;

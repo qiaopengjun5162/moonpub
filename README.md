@@ -786,8 +786,9 @@ for the full reference, behavior notes and `--json` output contracts.
 | `moonpub quote` | Turn one quote into a short article; add `--photos <dir>` for a facts-only photo collection (verbatim, no invented source) |
 | `moonpub memoir` | Build a photo memoir article from a folder of images (EXIF time, facts-only captions) |
 | `moonpub write` | Generate an article from an idea; the saved file always gets `ai_generated: true` in its frontmatter |
-| `moonpub expand` | Expand reading notes into a full article; keeps the original frontmatter and writes `ai_generated: true` |
-| `moonpub polish` | AI polish and de-AI-ify an existing article; the rewritten file gets `ai_generated: true` |
+| `moonpub expand` | Expand reading notes into a full article; keeps the original frontmatter and writes `ai_generated: true`; `--suggest` writes a reviewable suggestion and diff instead of overwriting |
+| `moonpub polish` | AI polish and de-AI-ify an existing article; the rewritten file gets `ai_generated: true`; `--suggest` writes a reviewable suggestion and diff instead of overwriting |
+| `moonpub apply-suggestion` | Review a suggestion diff offline and optionally write it back with `--confirm` after base-hash verification |
 | `moonpub humanize` | Strip AI writing patterns offline |
 | `moonpub draft-from-inbox` | Turn Inbox source material into an editable draft; the generated draft always gets `ai_generated: true` |
 

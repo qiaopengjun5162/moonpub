@@ -1,4 +1,7 @@
-use crate::ai_workflow::{draft_from_inbox, expand_article, polish_article, write_article};
+use crate::ai_workflow::{
+    draft_from_inbox, expand_article, expand_article_suggest, polish_article,
+    polish_article_suggest, write_article,
+};
 use crate::app_article_commands::{
     CoverCommand, CoverGalleryCommand, CoverSafeZoneCommand, RenderCommand, run_cards_command,
     run_cover_command, run_cover_gallery_command, run_cover_safe_zone_command,
@@ -242,6 +245,41 @@ fn run_draft_audit_command(
     } else {
         Ok(crate::draft_audit::draft_audit_text(&report))
     }
+}
+
+/// `polish` / `expand` 的 `--suggest` 分岔：只在此处加载配置，建议模式不写回原文。
+fn run_polish_command(
+    options: &Options,
+    article: &std::path::Path,
+    suggest: bool,
+) -> Result<String, AppError> {
+    let cfg = load_config(options)?;
+    if suggest {
+        polish_article_suggest(&options.articles, &cfg, article, options.json)
+    } else {
+        polish_article(&options.articles, &cfg, article)
+    }
+}
+
+fn run_expand_command(
+    options: &Options,
+    article: &std::path::Path,
+    suggest: bool,
+) -> Result<String, AppError> {
+    let cfg = load_config(options)?;
+    if suggest {
+        expand_article_suggest(&options.articles, &cfg, article, options.json)
+    } else {
+        expand_article(&options.articles, &cfg, article)
+    }
+}
+
+fn run_apply_suggestion_command(
+    options: &Options,
+    suggestion: &std::path::Path,
+    confirm: bool,
+) -> Result<String, AppError> {
+    crate::suggest::apply_suggestion(&options.articles, suggestion, confirm, options.json)
 }
 
 /// `cards`：从已解析的命令取参数并加载配置；`--style` 校验与卡片生成都在 `cards`。
@@ -715,14 +753,12 @@ pub fn run(options: &Options) -> Result<String, AppError> {
                 },
             )
         }
-        Command::Polish { article } => {
-            let cfg = load_config(options)?;
-            polish_article(&options.articles, &cfg, article)
-        }
-        Command::Expand { article } => {
-            let cfg = load_config(options)?;
-            expand_article(&options.articles, &cfg, article)
-        }
+        Command::Polish { article, suggest } => run_polish_command(options, article, *suggest),
+        Command::Expand { article, suggest } => run_expand_command(options, article, *suggest),
+        Command::ApplySuggestion {
+            suggestion,
+            confirm,
+        } => run_apply_suggestion_command(options, suggestion, *confirm),
         Command::ShipAi { article, style } => {
             run_ship_ai_command(options, article, style.as_deref())
         }

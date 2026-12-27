@@ -91,8 +91,12 @@ moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
 moonpub memoir <dir> --name <name> [--out <dir>]
                                       Build a photo memoir article (EXIF time, facts-only captions)
 moonpub write <idea>                  Generate an article from an idea (AI)
-moonpub expand <article.md>           Expand reading notes into a full article (AI)
-moonpub polish <article.md>           AI polish and de-AI-ify an existing article
+moonpub expand <article.md> [--suggest]
+                                      Expand reading notes into a full article (AI)
+moonpub polish <article.md> [--suggest]
+                                      AI polish and de-AI-ify an existing article
+moonpub apply-suggestion <suggestion.md> [--confirm]
+                                      Review a suggestion diff; write back only with --confirm
 moonpub humanize <article.md>         Strip AI writing patterns offline
 moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
                                       Turn Inbox source material into an editable draft
@@ -110,6 +114,21 @@ frontmatter gets one prepended. The declaration is written by the command,
 never taken from the model reply, so downstream gates such as
 `xhs-longform --execute` see it without a manual flag (`photo-vision` only
 appends a review section to the Inbox file and does not mark it).
+
+`polish --suggest` / `expand --suggest` are the conservative review path: they use
+the same AI prompt and channel but never overwrite `<article.md>`. Instead they
+write `<stem>.suggestion.md` (carrying `ai_generated: true` plus `suggestion_for`,
+`suggestion_action`, and the SHA-256 `suggestion_base_hash` of the original file)
+and `<stem>.suggestion.diff` (a deterministic unified diff with 3 lines of
+context; files over 1500 lines fall back to a full-file replacement listing).
+Existing suggestion outputs are refused rather than overwritten. `apply-suggestion
+<suggestion.md>` is offline and read-only by default: it validates the metadata
+and target base hash, prints the diff preview, and writes nothing. With
+`--confirm`, it fails closed if the target changed since generation; otherwise it
+writes the reviewed body back (stripping the three suggestion metadata keys),
+sets `ai_reviewed: true` as a human attestation, and keeps the suggestion and diff
+as evidence. Neither programmatic check proves factual accuracy or compliance;
+platform AI declaration and phone preview with user confirmation still apply.
 
 An AI failure is reported as the AI channel's own, never as a push failure: an
 unsupported `[ai] provider` is `ai_config_invalid` (exit 78 — `moonpub doctor`
@@ -1998,6 +2017,8 @@ A parseable stdout object is not a success signal — always check the exit code
 - `moonpub status --json` → `command`, `schema_version: "status/v1"`, `stages[]`, `next_command`, `next_step`, `skipped_dataless` (iCloud dataless placeholders skipped); per stage `stage`, `count`, `files[]`, `skipped_dataless` with `file`, `slug`, `latest_status`, `latest_detail`, `media_id` (null until the bundle is pushed)
 - `moonpub check <article.md> --json` → `command`, `schema_version: "check/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `has_markdown`, `has_html`, `has_draft_json`, `has_media_id`, `publishable`, `theme`, `effective_theme`, `theme_source`, `next_command`, `next_step`
 - `moonpub draft-audit <article.md> --json` → `schema_version: "draft-audit/v1"`, `readonly`, `article`, `status`, `ai_generated`, `ai_reviewed`, `checks[]`, `next`
+- `moonpub polish <article.md> --suggest --json` / `moonpub expand <article.md> --suggest --json` → `schema_version: "suggestion/v1"`, `action`, `original`, `suggestion`, `diff`, `added`, `removed`, `ai_generated`, `requires_confirmation`, `next`
+- `moonpub apply-suggestion <suggestion.md> [--confirm] --json` → `schema_version: "suggestion-apply/v1"`, `status`, `applied`, `action`, `suggestion`, `target`, `added`, `removed`, `ai_reviewed`, `requires_confirmation`, `note`, `next`
 - `moonpub preflight <article.md> --json` → `command`, `schema_version: "preflight/v1"`, `article_path`, `html_path`, `draft_json_path`, `media_id_path`, `passed`, `checks[]`, `next_command`, `next_step`
 - `moonpub health [<dir>] --json` → `command`, `root`, `scanned`, `clean`, `failed`, `warned`, `issues[]` (`article`, `severity`, `details[]`), `waiting[]` (`slug`, `media_id`), `skipped_dataless` (iCloud dataless files/directories skipped)
 - `moonpub preview <article.md> --json` → `command`, `schema_version: "preview/v1"`, `article_path`, `html_path`, `opened_browser`, `next_command`

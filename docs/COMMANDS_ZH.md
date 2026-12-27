@@ -81,8 +81,12 @@ moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
 moonpub memoir <dir> --name <合集名> [--out <目录>]
                                       把文件夹里的照片做成回忆录文章（读拍摄时间，只写事实）
 moonpub write <idea>                  从想法生成文章（AI）
-moonpub expand <article.md>           把读书笔记展开成完整文章（AI）
-moonpub polish <article.md>           AI 润色 + 去 AI 味
+moonpub expand <article.md> [--suggest]
+                                      把读书笔记展开成完整文章（AI）
+moonpub polish <article.md> [--suggest]
+                                      AI 润色 + 去 AI 味
+moonpub apply-suggestion <建议稿.md> [--confirm]
+                                      离线审阅建议 diff，仅显式 --confirm 才写回
 moonpub humanize <article.md>         离线去除 AI 写作痕迹
 moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
                                       从 Inbox 素材生成可编辑草稿
@@ -98,6 +102,16 @@ moonpub draft-from-inbox <inbox.md> [--preview] [--no-open] [--push]
 会被改回 `true`，没有 frontmatter 就补一段。声明由命令自己写，不靠模型在回复里
 自报，所以产物不需要手工加 `--ai` 就会触发下游门禁（例如 `xhs-longform --execute`）；
 `photo-vision` 只向 Inbox 文件追加核对段，不打这个标。
+
+`polish --suggest` / `expand --suggest` 是保守的可审查路径：复用同样的 AI 提示和通道，
+但**不覆盖** `<article.md>`，改写为 `<stem>.suggestion.md`（带 `ai_generated: true` 与
+`suggestion_for` / `suggestion_action` / 原文 SHA-256 `suggestion_base_hash`）和
+`<stem>.suggestion.diff`（确定性统一 diff，3 行上下文；超过 1500 行退成整文件替换清单）；
+已有建议产物存在时直接拒绝、不静默覆盖。`apply-suggestion <建议稿.md>` 默认离线只读：
+校验元数据与目标原文指纹，展示 diff 预览而不写文件；只有 `--confirm` 才在原文未变的
+前提下把人工审阅后的正文写回（去掉三条建议元数据键），并写入 `ai_reviewed: true`
+作为人工确认声明，建议稿与 diff 保留作证据。程序检查不构成事实或合规背书；平台 AI
+声明与发布前手机预览人工确认仍不可省。
 
 AI 调用失败报的是 AI 通道自己的错，不再是「推送失败」：`[ai] provider` 写了不
 支持的名字是 `ai_config_invalid`（退出码 78，`moonpub doctor` 的 `ai_status:`
@@ -1583,6 +1597,8 @@ sysexits 语义——`2` 用法错、`65` 数据错、`66` 缺输入、`69` 环�
 - `moonpub status --json` → `command`、`schema_version: "status/v1"`、`stages[]`、`next_command`、`next_step`、`skipped_dataless`（跳过的 iCloud dataless 占位符数）；每个 stage 含 `stage`、`count`、`files[]`、`skipped_dataless`，文件项含 `file`、`slug`、`latest_status`、`latest_detail`、`media_id`（没推过时为 null）
 - `moonpub check <article.md> --json` → `command`、`schema_version: "check/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`has_markdown`、`has_html`、`has_draft_json`、`has_media_id`、`publishable`、`theme`、`effective_theme`、`theme_source`、`next_command`、`next_step`
 - `moonpub draft-audit <article.md> --json` → `schema_version: "draft-audit/v1"`、`readonly`、`article`、`status`、`ai_generated`、`ai_reviewed`、`checks[]`、`next`
+- `moonpub polish <article.md> --suggest --json` / `moonpub expand <article.md> --suggest --json` → `schema_version: "suggestion/v1"`、`action`、`original`、`suggestion`、`diff`、`added`、`removed`、`ai_generated`、`requires_confirmation`、`next`
+- `moonpub apply-suggestion <建议稿.md> [--confirm] --json` → `schema_version: "suggestion-apply/v1"`、`status`、`applied`、`action`、`suggestion`、`target`、`added`、`removed`、`ai_reviewed`、`requires_confirmation`、`note`、`next`
 - `moonpub preflight <article.md> --json` → `command`、`schema_version: "preflight/v1"`、`article_path`、`html_path`、`draft_json_path`、`media_id_path`、`passed`、`checks[]`、`next_command`、`next_step`
 - `moonpub health [<目录>] --json` → `command`、`root`、`scanned`、`clean`、`failed`、`warned`、`issues[]`（`article`、`severity`、`details[]`）、`waiting[]`（`slug`、`media_id`）、`skipped_dataless`（跳过的 iCloud dataless 文件/目录数）
 - `moonpub preview <article.md> --json` → `command`、`schema_version: "preview/v1"`、`article_path`、`html_path`、`opened_browser`、`next_command`
