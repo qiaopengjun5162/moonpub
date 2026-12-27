@@ -888,13 +888,15 @@ after publishing, `moonpub feedback report` when planning the next round, and
 
 | Command | What it does |
 | --- | --- |
-| `moonpub fetch` | Fetch a WeChat article and extract title + body |
+| `moonpub fetch` | Fetch a WeChat article (headless Chrome) or a public http/https page (cookie-free GET + offline extraction) and extract title, author and body; never logs in, sends cookies, bypasses access controls or executes JavaScript |
 | `moonpub intake` | Import Feishu minutes, photos or an archived video transcript into the Obsidian Inbox |
 | `moonpub radar` | Store and analyze platform trend samples (including low-follower burst ranking) |
 | `moonpub extract` | Unpack a public link or local media into metadata, transcript, cover/video/audio, optional AI summary / hooks / script / translation / OCR, optional offline `--blueprint` beat-slot remake blueprint, `--check-blueprint` filled-copy validation, `--export-cards` cards-source export, `--export-brief` writing-brief export and `--contact-sheet` ffmpeg keyframe tile preview (no watermark removal or access-control bypass) |
 | `moonpub bili` | Read bilibili search / popular / video detail, read your own creator stats, submit a video, post an image dynamic or a long-form article (dry-run by default); `--execute` hard-refuses high-risk ad-law copy hits (superlatives / effect promises), off-platform diversion / contact-detail hits on `bili article` (including `--draft-only`, shared diversion word list) and frontmatter `ai_generated: true` on `bili article` before reading credentials or touching the network (order: AI declaration, copy-risk, diversion) |
 | `moonpub xhs-keywords` | Read Xiaohongshu search suggestions for a seed keyword; read-only, never logs in, opens a real browser window on a throwaway Chrome profile; tags each suggestion locally by sentence pattern, and a word that matches no pattern stays `unknown` |
 | `moonpub wiki import` | Import the IDE repowiki export into `docs/wiki/` as committable Markdown |
+
+`moonpub fetch <url>` reads one public article: WeChat links still go through headless Chrome, while ordinary http/https pages use a cookie-free GET and an offline HTML reader (`title` / `author` / `body`). It never logs in, sends cookies, bypasses paywalls/anti-bot checks or executes JavaScript; pages over 8 MiB, non-UTF-8 responses and JS-only apps fail with a clear error.
 
 `moonpub extract` is a local-first unpacker inspired by DouSnap: remote links
 go through a locally installed `yt-dlp` for public metadata, subtitles, cover,

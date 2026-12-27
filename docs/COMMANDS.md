@@ -1463,7 +1463,7 @@ archive / retention / loop behavior notes:
 ## Import & research
 
 ```
-moonpub fetch <url>                   Fetch a WeChat article and extract title + body (needs Chrome)
+moonpub fetch <url>                   Fetch a WeChat (Chrome) or public http/https page (cookie-free) and extract title, author and body
 moonpub intake feishu <file> | --latest | --query <kw> | --minute-token <t>
                                       Import Feishu minutes into the Obsidian Inbox
 moonpub intake photos <file-or-dir>... [--analyze-images] [--draft] [--preview] [--no-open] [--push]

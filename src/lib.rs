@@ -94,6 +94,7 @@ mod timefmt;
 mod tutorial_lint;
 mod twitter_publish;
 mod url_util;
+mod web_reader;
 mod wechat;
 mod wechat_image;
 pub mod wechat_whitelist;

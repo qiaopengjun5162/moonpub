@@ -1137,7 +1137,7 @@ archive / retention / loop 行为说明：
 ## 导入与研究
 
 ```
-moonpub fetch <url>                   抓取微信文章并提取标题 + 正文（需要 Chrome）
+moonpub fetch <url>                   抓取微信文章（Chrome）或公开 http/https 网页（无 Cookie）并提取标题、作者与正文
 moonpub intake feishu <file> | --latest | --query <kw> | --minute-token <t>
                                       导入飞书秒记 / 妙记到 Obsidian Inbox
 moonpub intake photos <文件或目录>... [--analyze-images] [--draft] [--preview] [--no-open] [--push]
