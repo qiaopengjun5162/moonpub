@@ -6,6 +6,7 @@ use crate::error::AppError;
 
 mod analyze;
 mod cli;
+mod digest;
 mod import;
 mod lowfans;
 mod scrape;
@@ -16,6 +17,7 @@ mod transcript;
 mod velocity;
 pub use analyze::analyze_article;
 pub(crate) use cli::parse_radar_command;
+pub use digest::digest_report;
 pub use import::import_csv;
 #[cfg(test)]
 pub(crate) use import::parse_csv_row;
@@ -44,6 +46,13 @@ pub struct LowfansQuery {
 
 // min_ratio is finite at the CLI boundary, so the reflexive Eq contract holds here.
 impl Eq for LowfansQuery {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestQuery {
+    pub platform: Option<String>,
+    pub keyword: Option<String>,
+    pub top: usize,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RadarCommand {
@@ -78,6 +87,7 @@ pub enum RadarCommand {
         top: usize,
     },
     Lowfans(LowfansQuery),
+    Digest(DigestQuery),
 }
 
 impl Eq for RadarCommand {}
@@ -113,6 +123,7 @@ pub fn run_radar(articles_dir: &Path, command: &RadarCommand) -> Result<String, 
             top,
         } => velocity_report(articles_dir, platform.as_deref(), keyword.as_deref(), *top),
         RadarCommand::Lowfans(query) => lowfans_report(articles_dir, query),
+        RadarCommand::Digest(query) => digest_report(articles_dir, query),
     }
 }
 
