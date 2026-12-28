@@ -689,7 +689,11 @@ moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]
 moonpub feedback report [--platform <id>] [--top N] [--window 7d|30d]
                                       平台汇总、文章榜单、待补反馈与下一轮建议；--window 追加窗口内首尾快照增长（需至少 2 条快照）；--json 输出 feedback-report/v1
 moonpub feedback brief <article.md> [--platform <id>]
-                                      发布前体检：台账状态、本篇历史、平台基准与标题/封面清单；--json 输出 feedback-brief/v1
+                                      发布前体检：台账状态、本篇历史、平台基准、按目标平台回流的发布经验与标题/封面清单；--json 输出 feedback-brief/v1（lessons 数组，无经验时为空）
+moonpub feedback lesson add [<article.md>] [--platform <id>] --changed <text> --why <text> [--why-kind rule|data|judgment] --outcome <text> --next <text>
+                                      记录一条发布过程经验（改了什么/为什么/结果/下次规范，四要素必填），不要求附带指标；不给 --platform 为通用规范；append-only 落 <articles>/.moonpub/publish-lessons.jsonl；--json 输出 feedback-lesson-add/v1
+moonpub feedback lesson list [--platform <id>] [--slug <text>] [--limit N]
+                                      发布经验按新→旧列出；--platform 只看适用于该平台的（本平台+通用）；--json 输出 feedback-lesson-list/v1
 moonpub feedback sync-xhs <report.json> [--apply] [--match-title]
                                       读取 xhs-analyze --json 报告并预览将要记录的快照；台账 note id 是强键，--match-title 才启用归一化标题兜底，--apply 才追加 （同一 UTC 日跳过）；不开浏览器、不写平台；--json 输出 feedback-sync-xhs/v1
 moonpub export <article.md> [--target zola]

@@ -872,7 +872,11 @@ moonpub feedback list [--platform <id>] [--slug <text>] [--limit N]
 moonpub feedback report [--platform <id>] [--top N] [--window 7d|30d]
                                       Platform averages, top articles, missing feedback and next-round suggestions; --window adds first-to-last growth inside the window (needs 2+ snapshots); --json = feedback-report/v1
 moonpub feedback brief <article.md> [--platform <id>]
-                                      Pre-publish check: ledger states, own history, benchmarks and title/cover checklist; --json = feedback-brief/v1
+                                      Pre-publish check: ledger states, own history, benchmarks, publish lessons reflowed for the target platform and title/cover checklist; --json = feedback-brief/v1 (lessons array, empty when none)
+moonpub feedback lesson add [<article.md>] [--platform <id>] --changed <text> --why <text> [--why-kind rule|data|judgment] --outcome <text> --next <text>
+                                      Record one publish-process lesson (changed/why/outcome/next rule, all four required) with no metric required; no --platform = general rule; append-only <articles>/.moonpub/publish-lessons.jsonl; --json = feedback-lesson-add/v1
+moonpub feedback lesson list [--platform <id>] [--slug <text>] [--limit N]
+                                      Publish lessons newest first; --platform shows applicable lessons (platform + general); --json = feedback-lesson-list/v1
 moonpub feedback sync-xhs <report.json> [--apply] [--match-title]
                                       Read an xhs-analyze --json report and show the snapshots that would be recorded; ledger note id is the strong key, --match-title opts into normalized-title fallback, --apply appends (same UTC day is skipped); no browser, no platform write; --json = feedback-sync-xhs/v1
 moonpub export <article.md> [--target zola]

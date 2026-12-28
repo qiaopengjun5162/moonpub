@@ -884,7 +884,13 @@ views does not inflate the engagement rate; interactions are likes + collects +
 comments with shares tracked separately. Run
 `moonpub feedback add <article.md> --platform xhs --views 1200 --likes 30 --comments 5`
 after publishing, `moonpub feedback report` when planning the next round, and
-`moonpub feedback brief <article.md>` before publishing again.
+`moonpub feedback brief <article.md>` before publishing again. Process
+experience is recorded separately with `moonpub feedback lesson add`
+(what changed / why / outcome / next-time rule, no metric required) into
+append-only `<articles>/.moonpub/publish-lessons.jsonl`; `brief` reflows the
+lessons applicable to the target platform (platform rules first, general
+rules next) so rules like "Douyin image posts must carry music" show up
+automatically next time.
 
 ### Import & research
 

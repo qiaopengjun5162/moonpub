@@ -19,11 +19,13 @@ use crate::publish_ledger::{self, Ledger, Platform, ledger_path, unix_now};
 
 mod brief;
 mod cli;
+pub(crate) mod lesson;
 mod report;
 mod store;
 mod sync;
 
 pub(crate) use cli::parse_feedback_command;
+pub use lesson::LessonDraft;
 pub(crate) use report::{GrowthRow, MissingFeedback, PlatformSummary, ReportData, build_report};
 pub use store::FeedbackRecord;
 pub(crate) use store::{append_record, feedback_path, latest_records, load_records};
@@ -90,6 +92,12 @@ pub enum FeedbackCommand {
         apply: bool,
         match_title: bool,
     },
+    LessonAdd(LessonDraft),
+    LessonList {
+        platform: Option<Platform>,
+        slug: Option<String>,
+        limit: usize,
+    },
 }
 
 pub(crate) fn run_feedback(
@@ -117,6 +125,12 @@ pub(crate) fn run_feedback(
             apply,
             match_title,
         } => sync::run_sync(articles_dir, report, *apply, *match_title, json),
+        FeedbackCommand::LessonAdd(draft) => lesson::run_lesson_add(articles_dir, draft, json),
+        FeedbackCommand::LessonList {
+            platform,
+            slug,
+            limit,
+        } => lesson::run_lesson_list(articles_dir, *platform, slug.as_deref(), *limit, json),
     }
 }
 
@@ -203,7 +217,11 @@ pub(crate) fn json_pretty<T: Serialize>(value: &T, path: &Path) -> Result<String
     })
 }
 
-fn article_title(articles_dir: &Path, article: &Path, slug: &str) -> Result<String, AppError> {
+pub(crate) fn article_title(
+    articles_dir: &Path,
+    article: &Path,
+    slug: &str,
+) -> Result<String, AppError> {
     let path = resolve_article_path(articles_dir, article);
     let raw = fs::read_to_string(&path).map_err(|source| AppError::Io {
         path: path.clone(),
