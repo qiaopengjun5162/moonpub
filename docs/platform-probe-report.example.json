@@ -1,0 +1,56 @@
+{
+  "account_ref": null,
+  "adapter": "twitter",
+  "artifacts": [],
+  "checks": [
+    {
+      "actual": null,
+      "expected": "ok",
+      "id": "SB-PROBE-01",
+      "note": "示例未真机运行",
+      "result": "skip"
+    },
+    {
+      "actual": null,
+      "expected": "login_required",
+      "id": "SB-PROBE-02",
+      "note": "示例未真机运行",
+      "result": "skip"
+    },
+    {
+      "actual": null,
+      "expected": "selector_drift",
+      "id": "SB-PROBE-04",
+      "note": "示例未构造 fixture",
+      "result": "skip"
+    },
+    {
+      "actual": "unknown",
+      "expected": "unknown",
+      "id": "SB-PROBE-09",
+      "note": "证据不足兜底为 unknown，结论 remains_L0，证明兜底不被读成通过",
+      "result": "pass"
+    }
+  ],
+  "classification": "unknown",
+  "command": "moonpub twitter-publish --probe（示例，未执行）",
+  "commit": "example",
+  "evidence_kind": "example",
+  "known_limits": [
+    "示例不是证据，不得引用本文件升任何级别"
+  ],
+  "lane": "cdp",
+  "moonpub_version": "0.0.0-example",
+  "next_action": "按 PLATFORM_PROBE_REPORT_ZH.md 第八节真机跑 SB-PROBE-01/02/04 后另附真实报告",
+  "platform_surface": {
+    "fingerprint_sha256": null,
+    "host": "x.com",
+    "surface": "/compose/post"
+  },
+  "schema": "platform-probe-report/v1",
+  "subreason": "示例：未真机运行，无现场证据，按规范兜底为 unknown 且不通过",
+  "tested_at": "2026-12-29T00:00:00+08:00",
+  "tester": "example",
+  "valid_until": "2026-12-29T00:00:00+08:00",
+  "verdict": "remains_L0"
+}
