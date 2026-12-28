@@ -95,7 +95,7 @@
 
 按规范第五节降级规则与第六节接入清单，存量适配器下一步只做证据补齐，不改北向：
 
-1. X / YouTube 先跑真机 `--probe`（YouTube 需先补只读诊断）留分类报告，升 L1；再真机执行一条低风险内容并回读，谈 L2/L3。
+1. X / YouTube 按 [PLATFORM_PROBE_REPORT_ZH.md](PLATFORM_PROBE_REPORT_ZH.md) 跑真机分类报告（X 已有 `--probe` 缺分类报告；YouTube 需先补只读诊断入口，`youtube status` 单独不构成证据），四条 L1 判据齐了才升 L1 且按车道计；再真机执行一条低风险内容并回读，谈 L2/L3。
 2. 抖音 / 快手核实审核终态、补公开页或作品列表回读证据，`SB-VERIFY` 闭环后才谈 L3；终态若被拒或长期无结果，按降级规则回落并在 PLATFORM_RULES_ZH 标注。
 3. L2 平台补 `SB-PROBE` 真机分类报告与回读自动化评估；没有回读路径的，级别封顶 L2 并在描述符写明。
 4. 每次真机复测更新描述符 `conformance.evidence` 与本文总表、PLATFORM_RULES_ZH 真发状态三处，`assessed_at` 同步；只改一处视为未完成。

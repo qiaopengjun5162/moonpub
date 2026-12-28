@@ -1,0 +1,221 @@
+{
+  "$id": "platform-probe-report/v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "规范见 docs/PLATFORM_PROBE_REPORT_ZH.md。分类枚举、L1 判据与脱敏禁键由 tests/platform_probe_report_contract.rs 离线对账。",
+  "properties": {
+    "account_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adapter": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "artifacts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "redacted": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "sha256",
+          "redacted"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^SB-PROBE-[0-9]{2}$",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail",
+              "skip"
+            ]
+          },
+          "evidence_kind": {
+            "enum": [
+              "real_device",
+              "fixture",
+              "example"
+            ],
+            "description": "缺省继承报告级 evidence_kind；SB-PROBE-04 可为 fixture"
+          }
+        },
+        "required": [
+          "id",
+          "expected",
+          "actual",
+          "result",
+          "note"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "classification": {
+      "enum": [
+        "ok",
+        "login_required",
+        "challenge_required",
+        "credential_missing",
+        "permission_denied",
+        "selector_drift",
+        "rate_limited",
+        "network_unreachable",
+        "unknown"
+      ]
+    },
+    "command": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "commit": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "evidence_kind": {
+      "enum": [
+        "real_device",
+        "fixture",
+        "example"
+      ]
+    },
+    "known_limits": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "lane": {
+      "enum": [
+        "api",
+        "cdp",
+        "offline-package",
+        "local-export"
+      ]
+    },
+    "moonpub_version": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "next_action": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "platform_surface": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "surface": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "surface",
+        "fingerprint_sha256"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "const": "platform-probe-report/v1"
+    },
+    "subreason": {
+      "type": "string"
+    },
+    "tested_at": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "tester": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "valid_until": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "L1_candidate",
+        "remains_L0"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "adapter",
+    "lane",
+    "classification",
+    "subreason",
+    "evidence_kind",
+    "verdict",
+    "tested_at",
+    "valid_until",
+    "tester",
+    "moonpub_version",
+    "commit",
+    "command",
+    "platform_surface",
+    "account_ref",
+    "checks",
+    "artifacts",
+    "known_limits",
+    "next_action"
+  ],
+  "title": "SB-PROBE 真机分类报告（platform-probe-report/v1）",
+  "type": "object"
+}
