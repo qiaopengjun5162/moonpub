@@ -4487,7 +4487,7 @@ mod tests {
         ("radar bogus", "Err(UnknownCommand(\"radar bogus\"))"),
         (
             "feedback",
-            "Err(MissingValue(\"feedback <add|list|report|brief|sync-xhs>\"))",
+            "Err(MissingValue(\"feedback <add|list|report|brief|sync-xhs|lesson>\"))",
         ),
         ("feedback bogus", "Err(UnknownCommand(\"feedback bogus\"))"),
         (
@@ -4558,6 +4558,22 @@ mod tests {
         (
             "feedback sync-xhs",
             "Err(MissingValue(\"feedback sync-xhs <report.json>\"))",
+        ),
+        (
+            "feedback lesson",
+            "Err(MissingValue(\"feedback lesson <add|list>\"))",
+        ),
+        (
+            "feedback lesson add --platform douyin --changed a --why b --outcome c --next d",
+            "Ok(Feedback(LessonAdd(LessonDraft { article: None, platform: Some(Douyin), changed: \"a\", why: \"b\", why_kind: None, outcome: \"c\", next_rule: \"d\" })))",
+        ),
+        (
+            "feedback lesson add --changed a --why b --outcome c",
+            "Err(MissingValue(\"--next\"))",
+        ),
+        (
+            "feedback lesson list --platform douyin --limit 3",
+            "Ok(Feedback(LessonList { platform: Some(Douyin), slug: None, limit: 3 }))",
         ),
         ("wiki", "Err(MissingValue(\"wiki <import>\"))"),
         ("wiki bogus", "Err(UnknownCommand(\"wiki bogus\"))"),
