@@ -77,9 +77,6 @@ async fn push_wechat_draft_cookie(
     if article.extension().and_then(|e| e.to_str()) != Some("md") {
         return Err(AppError::InvalidArticlePath(article));
     }
-    // AI 标识硬闸与 AppSecret 路径同一道：`ship` cookie 模式直达这里、不经
-    // `push_wechat_draft` 入口，所以必须在渲染 / 开浏览器之前自己过闸。
-    let md = crate::push::wechat_ai_label_gate_article(cfg, &article, "push")?;
     // 报错里该重试哪条命令，由调用现场决定：这里只知道文章路径，
     // 但 `push` 与 `ship` 都会走到这条 cookie 通道，写死 `push` 就会让
     // `ship` 的报错教人去跑另一条命令。
@@ -122,6 +119,11 @@ async fn push_wechat_draft_cookie(
         // 与 AppSecret 路径同一道闸：产物存在不等于产物是新的。
         crate::push::RenderGate::VerifyFresh => ensure_render_is_fresh(&article, &dir, &slug)?,
     }
+
+    // AI 标识硬闸与 AppSecret 路径同一道：`ship` cookie 模式直达这里、不经
+    // `push_wechat_draft` 入口，所以必须在开浏览器之前自己过闸（放在
+    // render_gate 之后，缺 draft.json 仍先报 NoDraftJson，与 push 同序）。
+    let md = crate::push::wechat_ai_label_gate_article(cfg, &article, "push")?;
 
     // ── browser session (reuses the login saved by `moonpub login`) ──
     let mode = BrowserProfileMode::from_temporary_flag(temporary_profile);
@@ -1131,7 +1133,7 @@ mod tests {
         );
     }
 
-    /// cookie 推送同样过 AI 标识硬闸：AI 生成未声明 wechat 时在渲染 / 开浏览器 /
+    /// cookie 推送同样过 AI 标识硬闸：AI 生成未声明 wechat 时在开浏览器 /
     /// 查 session 之前拒（`ship` cookie 模式直达这里，不经 push 入口）。
     #[test]
     fn cookie_push_refuses_undeclared_ai_before_browser() {
@@ -1150,6 +1152,7 @@ mod tests {
             "---\ntitle: 普通标题\nai_content: generated\n---\n\n正文。\n",
         )
         .expect("write article");
+        std::fs::write(dir.join("demo.draft.json"), "{}").expect("write draft json");
         let cfg = crate::config::Config::default();
 
         let err = push_article_cookie(&dir, &article, false, false, &cfg)

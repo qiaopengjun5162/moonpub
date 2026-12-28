@@ -403,10 +403,6 @@ fn push_wechat_draft(
         return Err(AppError::InvalidArticlePath(article));
     }
 
-    // AI 标识硬闸排在渲染 / 凭据 / 网络 / 浏览器之前（AI 拒绝优先于文案高危词）：
-    // 未声明 wechat 的 AI 生成/辅助文章连草稿都不建，cookie 委托路径同样先过这里。
-    wechat_ai_label_gate_article(cfg, &article, "push")?;
-
     // Materialise draft.json before touching credentials or the network.
     // Ordering matters twice over: a missing draft must fail as NoDraftJson
     // rather than as a missing appid, and `push --render` must still write the
@@ -432,6 +428,12 @@ fn push_wechat_draft(
         // 都会让 `push` 静默推送过期内容。
         RenderGate::VerifyFresh => ensure_render_is_fresh(&article, &dir, &slug)?,
     }
+
+    // AI 标识硬闸排在凭据 / 网络 / 浏览器之前（AI 拒绝优先于文案高危词）：
+    // 未声明 wechat 的 AI 生成/辅助文章连草稿都不建，cookie 委托路径同样先过这里。
+    // 放在 render_gate 之后：文章与 draft.json 都缺失时仍先报 NoDraftJson
+    // （missing input 退出码契约），`--render` 的本地渲染不算发布、不在此拦。
+    wechat_ai_label_gate_article(cfg, &article, "push")?;
 
     // Auth method: cookie session (no IP whitelist) or appsecret (default).
     // 判定只有一处：`Config::is_cookie_auth`（env 覆盖 toml、大小写不敏感），
