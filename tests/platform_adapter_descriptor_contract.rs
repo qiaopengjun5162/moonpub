@@ -169,12 +169,11 @@ fn validate_adapter(adapter: &Value) -> Result<String, String> {
     if let (Some(ai), Some(copy)) = (
         gates.iter().position(|g| *g == "ai_label"),
         gates.iter().position(|g| *g == "copy_risk"),
-    ) {
-        if ai > copy {
-            return Err(format!(
-                "{ctx} 的 AI 拒绝必须排在文案高危词之前（全仓约定）"
-            ));
-        }
+    ) && ai > copy
+    {
+        return Err(format!(
+            "{ctx} 的 AI 拒绝必须排在文案高危词之前（全仓约定）"
+        ));
     }
     let auth = str_field(adapter, "auth", &ctx)?;
     if !AUTH_KINDS.contains(&auth) {
