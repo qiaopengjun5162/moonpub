@@ -32,7 +32,7 @@ MoonPub 的结构与 BMC 管理部件同构：
 | `human_confirm_point` | 人工最后确认点位置 | 每个适配器必须有；`execute` 不得绕过 |
 | `descriptor_version` | 描述符 schema 版本 | 北向按版本解析，旧版本适配器降级为只读探测，不静默误读 |
 
-描述符的落点（后续实现项，本文先定形状）：优先复用现有注册表与 `checks.json` / `compliance.json` 字段，不另起一份与包内清单分叉的真相。描述符与 PLATFORM_RULES_ZH 冲突时，以真机实测为准并当次修正两边。
+描述符的落点（2026-12-28 存量落地）：机器可读描述符在 [platform-adapters.json](platform-adapters.json)（`descriptor_version: 1`），人读注册表与暂定定级在 [PLATFORM_ADAPTER_REGISTRY_ZH.md](PLATFORM_ADAPTER_REGISTRY_ZH.md)，离线校验 `SB-DESC` 由 `tests/platform_adapter_descriptor_contract.rs` 进 CI。id 以统一发布台账为准，能力注册表命令族 id 写在 `registry_ids` 对应；已被注册表 `content_limits` 覆盖的限额数字由契约测试对账，不另起一份分叉的真相。北向运行时尚未消费描述符（见第七节）。描述符与 PLATFORM_RULES_ZH 冲突时，以真机实测为准并当次修正两边。
 
 ## 三、统一接口契约
 
@@ -113,11 +113,13 @@ verdict: L0 | L1 | L2 | L3
 
 ## 七、未实现登记（诚实边界）
 
-本文是规范与分级口径，下列实现尚未落地，不得据此宣称已具备：
+已落地（2026-12-28）：存量九个适配器（台账八平台加 Zola）的机器可读描述符 [platform-adapters.json](platform-adapters.json)、人读注册表与暂定定级 [PLATFORM_ADAPTER_REGISTRY_ZH.md](PLATFORM_ADAPTER_REGISTRY_ZH.md)，以及 `SB-DESC` 离线校验进 CI。暂定级是按既有证据映射的真实水位暴露，不是审核通过。
 
-- 描述符的机器可读落点与注册表校验（现为文档约定）。
-- `SB-*` 用例集的统一 runner 与报告生成命令（现各平台 `--probe` 分散存在，编号与报告形状未统一）。
-- 各存量适配器的定级报告（定级需逐平台真机复测，不凭本文追认）。
-- 漂移自动降级的机器判定（现靠人工改 PLATFORM_RULES_ZH）。
+下列实现尚未落地，不得据此宣称已具备：
 
-落地顺序建议：先给存量平台补描述符与定级（暴露真实水位），再做离线用例进 CI，最后做报告生成命令。每一项落地时更新本节，删一条、证据链补一条。
+- 北向运行时消费描述符（`capabilities` 命令仍只覆盖能力注册表五条，描述符暂为可校验声明而非运行时契约）。
+- `SB-*` 用例集的统一 runner 与报告生成命令（现各平台 `--probe` 分散存在，编号与报告形状未统一；离线 `SB-DESC` 已进 CI，其余类别未统一）。
+- 各存量适配器按 `SB-*` 形状的真机复测与正式定级报告（暂定级复测通过前不得对外宣称，超过一个发版周期未复测自动降一档）。
+- 漂移自动降级的机器判定（现靠人工改 PLATFORM_RULES_ZH 与注册表）。
+
+落地顺序：存量描述符与暂定定级已完成，下一步补 X / YouTube 真机 `probe` 报告与抖音 / 快手终态回读，再做统一 runner 与报告生成命令。每一项落地时更新本节，删一条、证据链补一条。
