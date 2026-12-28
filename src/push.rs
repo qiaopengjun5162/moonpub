@@ -251,49 +251,124 @@ pub(crate) fn copy_risk_warning_suffix(md: &str) -> String {
     copy_risk_warning_line(&scan_article_copy_risk(md)).unwrap_or_default()
 }
 
-/// 自动群发前的 AI 声明硬闸：文章 frontmatter 声明 `ai_generated: true`（AI 写作命令
-/// 自动写入）且 `wechat_auto_publish` 生效（开关打开且账号非 personal）时，在生成封面 /
-/// 换 token / 碰网络之前拒。只建草稿时不拒，由调用方打印警告。
+/// 文章的 AI 标识三态 + 公众号逐平台声明状态（`src/ai_label.rs` 同一判据，
+/// 与 `package-all` 回执互不漂移）：`ai_content` 优先，旧 `ai_generated: true`
+/// 等价 generated。
+fn wechat_ai_label(md: &str) -> (crate::ai_label::ContentKind, &'static str) {
+    let front = parse_frontmatter(md);
+    let kind =
+        crate::ai_label::ContentKind::resolve(front.ai_content.as_deref(), front.ai_generated);
+    let results = crate::ai_label::check(
+        kind,
+        &front.ai_declared,
+        &[crate::ai_label::LabelPlatform::Wechat],
+    );
+    (kind, results[0].status)
+}
+
+fn ai_kind_label(kind: crate::ai_label::ContentKind) -> &'static str {
+    match kind {
+        crate::ai_label::ContentKind::Generated => {
+            "ai_content: generated / ai_generated: true（AI 生成）"
+        }
+        crate::ai_label::ContentKind::Assisted => "ai_content: assisted（AI 辅助）",
+        crate::ai_label::ContentKind::Human => "ai_content: human（纯人工）",
+        crate::ai_label::ContentKind::Unmarked => "未标记 ai_content",
+    }
+}
+
+/// 公众号发布路径的 AI 标识硬闸（`push` / `publish --target wechat-draft` /
+/// `ship`，含 `publish-all` 公众号路径与 cookie 会话推送）：公众号没有离线包，
+/// 逐平台闸门不能只停在 `package-all` 回执里，必须在生成封面 / 渲染 / 换 token /
+/// 开浏览器之前拦。
 ///
-/// 公众号要求 AI 生成内容发表时勾选平台「AI 生成」声明；草稿 API 写不进这项声明，
-/// 自动群发会把未声明的 AI 内容直接发出去，所以只能人工在后台发表并勾选。
-pub(crate) fn auto_publish_ai_declaration_gate(
+/// - AI 生成 / 辅助且 `ai_declared` 未包含 `wechat`：硬拒。其他平台的声明
+///   不能替代公众号；补 `ai_declared: wechat` 是作者声明会在公众号后台发表时
+///   勾选平台 AI 声明，工具不替人勾。
+/// - 已声明 `wechat`：只建草稿放行并警告；但 `wechat_auto_publish` 生效
+///   （开关打开且账号非 personal）时仍硬拒——草稿 API 写不进平台声明，
+///   自动群发会把未在平台勾选声明的 AI 内容直接发出去，只能人工后台发表。
+/// - 纯人工（`ai_content: human` 且无旧 `ai_generated: true`）：不拦不警告。
+/// - 未标记：不拦（不误伤存量人工稿），只在结果里提示补标记。
+pub(crate) fn wechat_ai_label_gate(
     cfg: &Config,
     md: &str,
     step: &'static str,
 ) -> Result<(), AppError> {
-    if !parse_frontmatter(md).ai_generated || !auto_publish_active(cfg) {
-        return Ok(());
+    let (kind, status) = wechat_ai_label(md);
+    if status == "blocked" {
+        return Err(AppError::BuildFailed {
+            step,
+            message: format!(
+                "文章 frontmatter 声明 {}，但 ai_declared 未包含 wechat：\
+                 公众号缺 AI 标识声明，发布在生成封面 / 渲染 / 换 token / 开浏览器之前被拦下；\
+                 请在 frontmatter 加 `ai_declared: wechat` 并在公众号后台发表时勾选平台 AI 声明\
+                 （其他平台声明不能替代公众号），或确认内容并非 AI 生成/辅助后改标 \
+                 `ai_content: human` 再重试",
+                ai_kind_label(kind)
+            ),
+        });
     }
-    Err(AppError::BuildFailed {
-        step,
-        message: "文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：\
-            wechat_auto_publish 会在建草稿后自动群发，在生成封面 / 换 token 之前拒；\
-            请人工在公众号后台发表并勾选平台「AI 生成」内容声明，\
-            或确认内容并非 AI 生成后去掉 frontmatter 声明再重试"
-            .to_owned(),
-    })
+    if status == "passed" && auto_publish_active(cfg) {
+        return Err(AppError::BuildFailed {
+            step,
+            message: format!(
+                "文章 frontmatter 声明 {} 且 ai_declared 已包含 wechat：\
+                 wechat_auto_publish 会在建草稿后自动群发，但草稿 API 写不进平台 AI 声明，\
+                 在生成封面 / 换 token 之前拒；请关掉 auto_publish 后只建草稿，\
+                 人工在公众号后台发表并勾选平台 AI 声明",
+                ai_kind_label(kind)
+            ),
+        });
+    }
+    Ok(())
 }
 
-/// 草稿路径上的 AI 声明警告行（空串表示文章未声明 AI）：当前只建草稿 / 更新草稿，
-/// 手动发表时必须在公众号后台勾选平台「AI 生成」内容声明。
+/// 读文章文件并过 AI 标识硬闸，返回原文供调用方复用（cookie 路径后面还要
+/// 解析 frontmatter，不必再读一遍）。读不到文章即 Io 错误：验不了标识就不放行。
+pub(crate) fn wechat_ai_label_gate_article(
+    cfg: &Config,
+    article: &Path,
+    step: &'static str,
+) -> Result<String, AppError> {
+    let md = fs::read_to_string(article).map_err(|source| AppError::Io {
+        path: article.to_path_buf(),
+        source,
+    })?;
+    wechat_ai_label_gate(cfg, &md, step)?;
+    Ok(md)
+}
+
+/// 草稿路径上的 AI 标识警告行：已声明的 AI 内容提醒后台勾选；未标记只提示
+/// 补标记不误伤存量；纯人工无警告。`update-draft` 只更新已有草稿、不群发，
+/// 沿用警告不硬拒，未声明时同样把缺口说清。
 pub(crate) fn ai_declaration_warning_line(md: &str) -> String {
-    if !parse_frontmatter(md).ai_generated {
-        return String::new();
+    let (kind, status) = wechat_ai_label(md);
+    match status {
+        "passed" => format!(
+            "\n  ⚠ 文章 frontmatter 声明 {} 且 ai_declared 已包含 wechat：当前只建草稿，\
+             请在公众号后台发表时勾选平台 AI 声明（wechat_auto_publish 自动群发会拒绝 AI 内容）",
+            ai_kind_label(kind)
+        ),
+        "blocked" => format!(
+            "\n  ⚠ 文章 frontmatter 声明 {}，但 ai_declared 未包含 wechat：\
+             push / ship 会硬拦公众号发布，请加 `ai_declared: wechat` 并在后台发表时勾选平台 AI 声明",
+            ai_kind_label(kind)
+        ),
+        "unmarked" => "\n  ⚠ 文章未标记 ai_content（generated/assisted/human）：\
+             未标记不等于纯人工，请标记后核查逐平台 AI 声明；本次不拦，避免误伤存量稿"
+            .to_owned(),
+        _ => String::new(),
     }
-    "\n  ⚠ 文章 frontmatter 声明 ai_generated: true（内容含 AI 生成成分）：当前只建草稿，\
-     请在公众号后台发表时勾选平台「AI 生成」内容声明（wechat_auto_publish 自动群发会拒绝 AI 声明文章）"
-        .to_owned()
 }
 
-/// `auto_publish_ai_declaration_gate` + 草稿警告后缀（空串表示未声明 AI）；
-/// `ai_declaration_gate_suffix` 与 `publish_notes_suffix` 共用。
+/// `wechat_ai_label_gate` + 草稿警告后缀；`publish_notes_suffix` 共用。
 fn ai_declaration_gate_suffix(
     cfg: &Config,
     md: &str,
     step: &'static str,
 ) -> Result<String, AppError> {
-    auto_publish_ai_declaration_gate(cfg, md, step)?;
+    wechat_ai_label_gate(cfg, md, step)?;
     Ok(ai_declaration_warning_line(md))
 }
 
@@ -353,6 +428,12 @@ fn push_wechat_draft(
         // 都会让 `push` 静默推送过期内容。
         RenderGate::VerifyFresh => ensure_render_is_fresh(&article, &dir, &slug)?,
     }
+
+    // AI 标识硬闸排在凭据 / 网络 / 浏览器之前（AI 拒绝优先于文案高危词）：
+    // 未声明 wechat 的 AI 生成/辅助文章连草稿都不建，cookie 委托路径同样先过这里。
+    // 放在 render_gate 之后：文章与 draft.json 都缺失时仍先报 NoDraftJson
+    // （missing input 退出码契约），`--render` 的本地渲染不算发布、不在此拦。
+    wechat_ai_label_gate_article(cfg, &article, "push")?;
 
     // Auth method: cookie session (no IP whitelist) or appsecret (default).
     // 判定只有一处：`Config::is_cookie_auth`（env 覆盖 toml、大小写不敏感），
@@ -1154,9 +1235,9 @@ mod tests {
         use super::*;
         use crate::mock_wechat::MockWechat;
         use crate::push::{
-            ai_declaration_warning_line, auto_publish_active, auto_publish_ai_declaration_gate,
-            auto_publish_copy_risk_gate, push_wechat_draft_with_client, scan_article_copy_risk,
-            update_draft_with_client,
+            ai_declaration_warning_line, auto_publish_active, auto_publish_copy_risk_gate,
+            push_wechat_draft_with_client, scan_article_copy_risk, update_draft_with_client,
+            wechat_ai_label_gate,
         };
         use crate::test_helpers::{create_file, temp_root};
         use crate::wechat::WechatClient;
@@ -1544,47 +1625,69 @@ mod tests {
             assert!(!auto_publish_active(&draft_only));
         }
 
-        /// AI 声明硬闸只对「真会自动群发」的配置生效：frontmatter `ai_generated: true`
-        /// 且开关打开、账号非 personal 才拒；只建草稿 / personal / 未声明 AI 都放行，
-        /// 警告行只给声明了 AI 的文章。
+        /// 公众号 AI 标识硬闸：AI 生成/辅助未声明 wechat 时连只建草稿也拒
+        /// （其他平台声明不能替代）；已声明只建草稿放行、自动群发仍拒；
+        /// 纯人工不拦，未标记不拦只提示。
         #[test]
-        fn auto_publish_ai_declaration_gate_only_fires_for_non_personal_auto_publish() {
-            let ai_md = "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n";
+        fn wechat_ai_label_gate_blocks_undeclared_ai_and_auto_publish() {
             let verified = Config {
                 wechat_auto_publish: true,
                 wechat_account_type: Some("verified".to_owned()),
                 ..Config::default()
             };
-            let err = auto_publish_ai_declaration_gate(&verified, ai_md, "push")
-                .expect_err("auto-publish must refuse AI-declared articles");
+            let draft_only = Config::default();
+
+            // 旧 ai_generated: true 无 ai_declared：草稿路径也硬拒，错误走既有
+            // BuildFailed 契约（--json 同 schema），且给出补声明的明确下一步。
+            let ai_md = "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n";
+            let err = wechat_ai_label_gate(&draft_only, ai_md, "push")
+                .expect_err("undeclared AI-generated article must block wechat push");
             assert!(
                 matches!(err, AppError::BuildFailed { step: "push", .. }),
                 "got: {err:?}"
             );
             let message = err.to_string();
             assert!(message.contains("ai_generated: true"), "{message}");
-            assert!(message.contains("AI 生成"), "{message}");
+            assert!(message.contains("ai_declared 未包含 wechat"), "{message}");
+            assert!(message.contains("ai_declared: wechat"), "{message}");
 
+            // ai_content: assisted 只声明了抖音：不能替代公众号，照样拒。
+            let assisted =
+                "---\ntitle: 普通标题\nai_content: assisted\nai_declared: douyin\n---\n\n正文。\n";
+            let err = wechat_ai_label_gate(&draft_only, assisted, "ship")
+                .expect_err("assisted without wechat declaration must block");
+            assert!(
+                matches!(err, AppError::BuildFailed { step: "ship", .. }),
+                "got: {err:?}"
+            );
+            assert!(err.to_string().contains("AI 辅助"), "{err}");
+
+            // 已声明 wechat：只建草稿 / personal 放行，自动群发仍拒（API 勾不了声明）。
+            let declared = "---\ntitle: 普通标题\nai_content: generated\nai_declared: wechat,douyin\n---\n\n正文。\n";
+            assert!(wechat_ai_label_gate(&draft_only, declared, "push").is_ok());
             let personal = Config {
                 wechat_auto_publish: true,
                 wechat_account_type: Some("personal".to_owned()),
                 ..Config::default()
             };
-            assert!(auto_publish_ai_declaration_gate(&personal, ai_md, "push").is_ok());
+            assert!(wechat_ai_label_gate(&personal, declared, "push").is_ok());
+            let err = wechat_ai_label_gate(&verified, declared, "push")
+                .expect_err("auto-publish must refuse AI content even when declared");
+            assert!(err.to_string().contains("自动群发"), "{err}");
+            assert!(
+                err.to_string().contains("ai_declared 已包含 wechat"),
+                "{err}"
+            );
 
-            let draft_only = Config::default();
-            assert!(auto_publish_ai_declaration_gate(&draft_only, ai_md, "push").is_ok());
-
-            let clean = "---\ntitle: 普通标题\n---\n\n正文。\n";
-            let service = Config {
-                wechat_auto_publish: true,
-                wechat_account_type: Some("service".to_owned()),
-                ..Config::default()
-            };
-            assert!(auto_publish_ai_declaration_gate(&service, clean, "push").is_ok());
-
-            assert!(ai_declaration_warning_line(ai_md).contains("AI 生成"));
-            assert_eq!(ai_declaration_warning_line(clean), "");
+            // 纯人工不拦（自动群发也不拦）；未标记不拦只提示，不误伤存量。
+            let human = "---\ntitle: 普通标题\nai_content: human\n---\n\n正文。\n";
+            assert!(wechat_ai_label_gate(&verified, human, "push").is_ok());
+            assert_eq!(ai_declaration_warning_line(human), "");
+            let unmarked = "---\ntitle: 普通标题\n---\n\n正文。\n";
+            assert!(wechat_ai_label_gate(&verified, unmarked, "push").is_ok());
+            assert!(ai_declaration_warning_line(unmarked).contains("未标记 ai_content"));
+            assert!(ai_declaration_warning_line(declared).contains("ai_declared 已包含 wechat"));
+            assert!(ai_declaration_warning_line(ai_md).contains("ai_declared 未包含 wechat"));
         }
 
         /// 自动群发 + AI 声明：在换 token / 发任何请求之前拒，不写 media_id、不搬 bundle；
@@ -1705,7 +1808,8 @@ mod tests {
             Ok(())
         }
 
-        /// 只建草稿时不拒 AI 声明文章：照常建草稿，结果里提醒人工发表时勾选平台 AI 声明。
+        /// 已声明 wechat 的 AI 文章只建草稿不拒：照常建草稿，结果里提醒
+        /// 人工发表时勾选平台 AI 声明。
         #[test]
         fn draft_only_push_warns_on_ai_declaration_without_refusing()
         -> Result<(), Box<dyn std::error::Error>> {
@@ -1713,7 +1817,7 @@ mod tests {
             let drafts = article_dir(&root);
             create_file(
                 &drafts.join("demo.md"),
-                "---\ntitle: 普通标题\nai_generated: true\n---\n\n正文。\n",
+                "---\ntitle: 普通标题\nai_generated: true\nai_declared: wechat\n---\n\n正文。\n",
             )?;
             create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
 
@@ -1735,9 +1839,50 @@ mod tests {
                 drafted.result
             );
             assert!(drafted.result.contains("AI 生成"), "{}", drafted.result);
+            assert!(
+                drafted.result.contains("ai_declared 已包含 wechat"),
+                "{}",
+                drafted.result
+            );
             let requests = mock.wait_for(2);
             assert_eq!(requests[0].path(), "/cgi-bin/token");
             assert_eq!(requests[1].path(), "/cgi-bin/draft/add");
+
+            std::fs::remove_dir_all(root)?;
+            Ok(())
+        }
+
+        /// AI 辅助未声明 wechat：只建草稿也硬拒，且在换 token / 发任何请求之前，
+        /// 不写 media_id、不搬 bundle（公众号无离线包，闸门必须落在发布路径上）。
+        #[test]
+        fn push_refuses_undeclared_ai_assisted_before_any_request()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let root = temp_root("push-pipeline-ai-assisted-undeclared")?;
+            let drafts = article_dir(&root);
+            create_file(
+                &drafts.join("demo.md"),
+                "---\ntitle: 普通标题\nai_content: assisted\nai_declared: douyin\n---\n\n正文。\n",
+            )?;
+            create_file(&drafts.join("demo.draft.json"), DRAFT_JSON)?;
+
+            let mock = MockWechat::start([] as [&str; 0]);
+            let err = push_wechat_draft_with_client(
+                &root,
+                &drafts.join("demo.md"),
+                &Config::default(),
+                &client(&mock),
+            )
+            .expect_err("undeclared AI-assisted article must block wechat draft push");
+            assert!(
+                matches!(&err, AppError::BuildFailed { step: "push", .. }),
+                "got: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("AI 辅助"), "{message}");
+            assert!(message.contains("ai_declared 未包含 wechat"), "{message}");
+            assert_eq!(mock.request_count(), 0, "must refuse before any token call");
+            assert!(!drafts.join("demo.media_id").exists());
+            assert!(!root.join("Articles/ready/demo.md").exists());
 
             std::fs::remove_dir_all(root)?;
             Ok(())

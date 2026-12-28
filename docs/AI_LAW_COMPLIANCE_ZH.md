@@ -11,7 +11,7 @@
 > 吸收台账核查（2026-12-28）：仓内无「人工智能法 / 分级分类 / 全生命周期」
 > 记录；AI 标识闸门已有（frontmatter `ai_generated`、各车道 `--ai` 硬拒，
 > 见 `docs/PLATFORM_RULES_ZH.md`；逐平台 `ai_content` + `ai_declared` 闸门
-> 在 PR #690 待审）。本文只补分级分类与全生命周期风险记录两层，
+> 已随 PR #690 合并，公众号发布路径硬拦截随后接上，见第二节）。本文只补分级分类与全生命周期风险记录两层，
 > AI 标识只做映射引用，不重复实现。
 
 ## 一、分级分类治理（MoonPub 内部运营分级）
@@ -39,11 +39,16 @@
 
 - 声明真源：文章级 frontmatter。存量口径 `ai_generated: true`，
   AI 写作管线产物由工具强制写入（不靠模型自报）；
-  #690 落地后升级为 `ai_content: generated|assisted|human` +
+  #690 已升级为 `ai_content: generated|assisted|human` +
   `ai_declared: <平台清单>`，逐平台核对、互不替代。
 - 执行口径：预演警告、`--execute` 在过台账/读凭据/开浏览器之前硬拒，
   拒绝顺序「AI 声明 → 文案高危词 → 台账 → 浏览器」；
   平台表单的 AI 声明选项不豁免硬拒——自动化不能替人勾声明。
+- 公众号无离线包，闸门接在发布路径上：`push` / `publish --target wechat-draft` /
+  `ship`（含 `publish-all` 公众号路径与 cookie 推送）在生成封面 / 渲染 /
+  换 token / 开浏览器之前硬拒 AI 生成/辅助未声明 `wechat`；已声明只建草稿
+  并警告，`auto_publish` 自动群发仍拒（草稿 API 写不进平台声明）；
+  纯人工不拦，未标记只提示。`update-draft` 只更新已有草稿，警告不硬拒。
 - `ai_reviewed: true` 只是作者人工复核声明，不是程序对事实或合规的背书，
   不能替代平台 AI 标识。
 - 未标记不等于纯人工：#690 口径为 `unmarked` 提示补标记，
@@ -61,7 +66,7 @@
 | 生成 | AI 成分分级（L0–L3）、生成工具 | frontmatter 声明，写作管线强制写入 |
 | 复核 | 人工复核声明、L3 事实来源与复核人 | `ai_reviewed`；L3 复核记录待代码落地 |
 | 打包 | 合规包检查结果、源指纹 | `checks.json` / `compliance.json` |
-| 预演 | dry-run 报告、被拦平台与原因 | package-all 回执、AI 标识闸门回执（#690） |
+| 预演 | dry-run 报告、被拦平台与原因 | package-all 回执、AI 标识闸门回执（#690）与公众号发布路径硬拒 |
 | 发布 | 人工确认、平台、时间、回执 | publish ledger / receipt，最后一下由人点 |
 | 发布后 | 指标、审核结果、投诉/限流 | `feedback` 快照、失败轨迹 |
 | 纠正/下架 | 处置动作、原因、结果 | feedback lesson 四要素 + 失败轨迹 |

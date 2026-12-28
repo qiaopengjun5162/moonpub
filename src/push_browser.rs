@@ -120,6 +120,11 @@ async fn push_wechat_draft_cookie(
         crate::push::RenderGate::VerifyFresh => ensure_render_is_fresh(&article, &dir, &slug)?,
     }
 
+    // AI 标识硬闸与 AppSecret 路径同一道：`ship` cookie 模式直达这里、不经
+    // `push_wechat_draft` 入口，所以必须在开浏览器之前自己过闸（放在
+    // render_gate 之后，缺 draft.json 仍先报 NoDraftJson，与 push 同序）。
+    let md = crate::push::wechat_ai_label_gate_article(cfg, &article, "push")?;
+
     // ── browser session (reuses the login saved by `moonpub login`) ──
     let mode = BrowserProfileMode::from_temporary_flag(temporary_profile);
     let session_path = match session_file_for(&mode) {
@@ -164,11 +169,7 @@ async fn push_wechat_draft_cookie(
     let cookie_header = build_cookie_header(&session_path, &retry)?;
     drop(browser);
 
-    // ── read content + frontmatter ──
-    let md = fs::read_to_string(&article).map_err(|source| AppError::Io {
-        path: article.clone(),
-        source,
-    })?;
+    // ── read content + frontmatter（md 已在入口过 AI 标识闸时读好）──
     let front = parse_frontmatter(&md);
     let title = wechat_title(&front, &md);
     let notes = crate::push::draft_notes_suffix(&md);
@@ -1130,6 +1131,44 @@ mod tests {
             matches!(err, crate::error::AppError::InvalidArticlePath(_)),
             "got {err:?}"
         );
+    }
+
+    /// cookie 推送同样过 AI 标识硬闸：AI 生成未声明 wechat 时在开浏览器 /
+    /// 查 session 之前拒（`ship` cookie 模式直达这里，不经 push 入口）。
+    #[test]
+    fn cookie_push_refuses_undeclared_ai_before_browser() {
+        let dir = std::env::temp_dir().join(format!(
+            "moonpub-cookie-ai-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let article = dir.join("demo.md");
+        std::fs::write(
+            &article,
+            "---\ntitle: 普通标题\nai_content: generated\n---\n\n正文。\n",
+        )
+        .expect("write article");
+        std::fs::write(dir.join("demo.draft.json"), "{}").expect("write draft json");
+        let cfg = crate::config::Config::default();
+
+        let err = push_article_cookie(&dir, &article, false, false, &cfg)
+            .expect_err("undeclared AI article must block cookie push");
+        assert!(
+            matches!(
+                err,
+                crate::error::AppError::BuildFailed { step: "push", .. }
+            ),
+            "got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("ai_declared 未包含 wechat"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 非数字 id 在**进浏览器之前**就该被拒绝：开一个 Chrome 去撞 API 只会
