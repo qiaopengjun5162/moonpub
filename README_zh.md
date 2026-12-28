@@ -173,6 +173,7 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 - [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) 中文 / [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) English
 - [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) 各平台发布规则、限制、合规与真实发布台账
 - [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) 中文 / [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) English
+- [docs/SKILL_DEPLOYMENT_ZH.md](docs/SKILL_DEPLOYMENT_ZH.md) 仓库内 Skill 清单、部署目标、预演与回滚
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 
 当前限制：
@@ -822,7 +823,11 @@ moonpub push   Articles/drafts/<slug>.md
 点赞 + 收藏 + 评论，分享单列。发布后先录
 `moonpub feedback add <article.md> --platform xhs --views 1200 --likes 30 --comments 5`，
 准备下一轮时跑 `moonpub feedback report`，再发之前用
-`moonpub feedback brief <article.md>` 做体检。
+`moonpub feedback brief <article.md>` 做体检。发布过程经验单独用
+`moonpub feedback lesson add` 记录（改了什么 / 为什么 / 结果 / 下次规范，
+不要求附带指标），append-only 落
+`<articles>/.moonpub/publish-lessons.jsonl`；`brief` 会按目标平台回流适用
+规范（本平台优先、通用其次），「抖音图文必须配音乐」这类规范下次自动出现。
 
 ### 导入与研究
 

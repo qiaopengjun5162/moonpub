@@ -5,9 +5,9 @@ use crate::cli::flag_value;
 use crate::error::AppError;
 use crate::publish_ledger::Platform;
 
-use super::{FeedbackCommand, FeedbackDraft, Window};
+use super::{FeedbackCommand, FeedbackDraft, LessonDraft, Window};
 
-pub(crate) const SUBCOMMAND_HINT: &str = "feedback <add|list|report|brief|sync-xhs>";
+pub(crate) const SUBCOMMAND_HINT: &str = "feedback <add|list|report|brief|sync-xhs|lesson>";
 
 /// 解析 `feedback` 的各个子命令。
 ///
@@ -23,6 +23,7 @@ pub(crate) fn parse_feedback_command(args: &[String]) -> Result<FeedbackCommand,
         "report" => parse_report(&args[1..]),
         "brief" => parse_brief(&args[1..]),
         "sync-xhs" => parse_sync_xhs(&args[1..]),
+        "lesson" => parse_lesson(&args[1..]),
         other => Err(AppError::UnknownCommand(format!("feedback {other}"))),
     }
 }
@@ -240,6 +241,81 @@ fn parse_brief(args: &[String]) -> Result<FeedbackCommand, AppError> {
     Ok(FeedbackCommand::Brief { article, platform })
 }
 
+fn parse_lesson(args: &[String]) -> Result<FeedbackCommand, AppError> {
+    let Some(sub) = args.first() else {
+        return Err(AppError::MissingValue("feedback lesson <add|list>"));
+    };
+    match sub.as_str() {
+        "add" => parse_lesson_add(&args[1..]),
+        "list" => parse_lesson_list(&args[1..]),
+        other => Err(AppError::UnknownCommand(format!("feedback lesson {other}"))),
+    }
+}
+
+const LESSON_ADD_FLAGS: &[&str] = &[
+    "--platform",
+    "--changed",
+    "--why",
+    "--why-kind",
+    "--outcome",
+    "--next",
+];
+
+/// 四要素必填且非空：缺一个就指名道姓报错，不落半条经验。
+fn require_element(tokens: &FeedbackTokens, name: &'static str) -> Result<String, AppError> {
+    let value = tokens.require(name)?;
+    if value.trim().is_empty() {
+        return Err(AppError::MissingValue(name));
+    }
+    Ok(value.trim().to_owned())
+}
+
+fn parse_why_kind(raw: &str) -> Result<String, AppError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rule" | "规则" => Ok("rule".to_owned()),
+        "data" | "数据" => Ok("data".to_owned()),
+        "judgment" | "judgement" | "判断" => Ok("judgment".to_owned()),
+        other => Err(AppError::UnknownOption(format!(
+            "--why-kind {other}（可选 rule/规则、data/数据、judgment/判断）"
+        ))),
+    }
+}
+
+fn parse_lesson_add(args: &[String]) -> Result<FeedbackCommand, AppError> {
+    let tokens = split_tokens(args, LESSON_ADD_FLAGS)?;
+    let article = match tokens.positionals.as_slice() {
+        [] => None,
+        [path] => Some(PathBuf::from(path)),
+        [_, extra, ..] => return Err(AppError::UnknownCommand(extra.clone())),
+    };
+    let platform = tokens.value("--platform").map(parse_platform).transpose()?;
+    let why_kind = tokens.value("--why-kind").map(parse_why_kind).transpose()?;
+    Ok(FeedbackCommand::LessonAdd(LessonDraft {
+        article,
+        platform,
+        changed: require_element(&tokens, "--changed")?,
+        why: require_element(&tokens, "--why")?,
+        why_kind,
+        outcome: require_element(&tokens, "--outcome")?,
+        next_rule: require_element(&tokens, "--next")?,
+    }))
+}
+
+fn parse_lesson_list(args: &[String]) -> Result<FeedbackCommand, AppError> {
+    let tokens = split_tokens(args, LIST_FLAGS)?;
+    tokens.no_positionals()?;
+    let platform = tokens.value("--platform").map(parse_platform).transpose()?;
+    let limit = match tokens.parsed::<usize>("--limit")? {
+        None => super::DEFAULT_LIST_LIMIT,
+        Some(value) => positive(value, "--limit 至少为 1")?,
+    };
+    Ok(FeedbackCommand::LessonList {
+        platform,
+        slug: tokens.value("--slug").map(str::to_owned),
+        limit,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,7 +330,7 @@ mod tests {
         let AppError::MissingValue(hint) = err else {
             panic!("expected MissingValue, got {err:?}");
         };
-        for sub in ["add", "list", "report", "brief", "sync-xhs"] {
+        for sub in ["add", "list", "report", "brief", "sync-xhs", "lesson"] {
             assert!(hint.contains(sub), "hint omits {sub}: {hint}");
         }
     }
@@ -473,5 +549,125 @@ mod tests {
         let err = parse_feedback_command(&args(&["sync-xhs", "a.json", "--apply", "--apply"]))
             .expect_err("repeated boolean switch");
         assert!(matches!(&err, AppError::UnknownOption(v) if v.contains("repeated")));
+    }
+
+    #[test]
+    fn lesson_add_parses_four_elements_without_metrics() {
+        let command = parse_feedback_command(&args(&[
+            "lesson",
+            "add",
+            "--platform",
+            "抖音",
+            "--changed",
+            "漏配音乐删掉重发",
+            "--why",
+            "抖音图文必须配热门音乐",
+            "--why-kind",
+            "规则",
+            "--outcome",
+            "重发后正常",
+            "--next",
+            "抖音图文发布前必须配热门音乐",
+        ]))
+        .expect("valid lesson add without article or metrics");
+        let FeedbackCommand::LessonAdd(draft) = command else {
+            panic!("expected LessonAdd");
+        };
+        assert_eq!(draft.article, None);
+        assert_eq!(draft.platform, Some(Platform::Douyin));
+        assert_eq!(draft.why_kind.as_deref(), Some("rule"));
+        assert_eq!(draft.next_rule, "抖音图文发布前必须配热门音乐");
+
+        // 文章路径可选、位置不限；不给平台 = 通用规范。
+        let command = parse_feedback_command(&args(&[
+            "lesson",
+            "add",
+            "--changed",
+            "a",
+            "demo.md",
+            "--why",
+            "b",
+            "--outcome",
+            "待观察",
+            "--next",
+            "c",
+        ]))
+        .expect("lesson add with article, no platform");
+        let FeedbackCommand::LessonAdd(draft) = command else {
+            panic!("expected LessonAdd");
+        };
+        assert_eq!(draft.article, Some(PathBuf::from("demo.md")));
+        assert_eq!(draft.platform, None);
+
+        let list = parse_feedback_command(&args(&[
+            "lesson",
+            "list",
+            "--platform",
+            "douyin",
+            "--limit",
+            "3",
+        ]))
+        .expect("lesson list");
+        assert_eq!(
+            list,
+            FeedbackCommand::LessonList {
+                platform: Some(Platform::Douyin),
+                slug: None,
+                limit: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn lesson_add_requires_each_of_the_four_elements() {
+        for missing in ["--changed", "--why", "--outcome", "--next"] {
+            let mut argv = vec!["lesson", "add"];
+            for flag in ["--changed", "--why", "--outcome", "--next"] {
+                if flag != missing {
+                    argv.push(flag);
+                    argv.push("x");
+                }
+            }
+            let err = parse_feedback_command(&args(&argv)).expect_err("element is required");
+            assert!(
+                matches!(&err, AppError::MissingValue(name) if *name == missing),
+                "missing {missing}: {err:?}"
+            );
+        }
+        let err = parse_feedback_command(&args(&[
+            "lesson",
+            "add",
+            "--changed",
+            " ",
+            "--why",
+            "b",
+            "--outcome",
+            "待观察",
+            "--next",
+            "c",
+        ]))
+        .expect_err("blank element is missing");
+        assert!(matches!(&err, AppError::MissingValue("--changed")));
+
+        let err = parse_feedback_command(&args(&["lesson"])).expect_err("bare lesson");
+        assert!(matches!(&err, AppError::MissingValue(v) if v.contains("<add|list>")));
+        let err = parse_feedback_command(&args(&["lesson", "bogus"])).expect_err("unknown");
+        assert!(matches!(&err, AppError::UnknownCommand(v) if v == "feedback lesson bogus"));
+        let err = parse_feedback_command(&args(&[
+            "lesson",
+            "add",
+            "--changed",
+            "a",
+            "--why",
+            "b",
+            "--why-kind",
+            "guess",
+            "--outcome",
+            "待观察",
+            "--next",
+            "c",
+        ]))
+        .expect_err("unknown why-kind");
+        assert!(matches!(&err, AppError::UnknownOption(v) if v.contains("--why-kind guess")));
     }
 }

@@ -859,20 +859,22 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "feedback",
         group: Group::Publish,
-        usage: "feedback <add|list|report|brief|sync-xhs> [subcommand options]",
-        summary: "Record post-publish metrics, review them and brief the next publish",
+        usage: "feedback <add|list|report|brief|sync-xhs|lesson> [subcommand options]",
+        summary: "Record post-publish metrics and process lessons, review them and brief the next publish",
         notes: &[
             "feedback add <article.md> --platform <id> [--views N] [--likes N] [--comments N] [--collects N] [--shares N] [--url <url>] [--note <text>] — append one metric snapshot for this article on that platform; at least one metric is required, and --url falls back to the unified publish ledger when omitted",
             "feedback list [--platform <id>] [--slug <text>] [--limit N] — latest snapshot per (article, platform), newest first; --slug matches a substring case-insensitively",
             "feedback report [--platform <id>] [--top N] [--window 7d|30d] — per-platform averages, top articles by views and by engagement rate, published ledger entries still missing feedback, and next-round suggestions; --window adds growth between the oldest and newest snapshot inside that window",
-            "feedback brief <article.md> [--platform <id>] — pre-publish check: ledger states for this article, its own feedback history, per-platform benchmarks and a checklist for title length, digest, cover and missing feedback",
+            "feedback brief <article.md> [--platform <id>] — pre-publish check: ledger states for this article, its own feedback history, per-platform benchmarks, publish lessons reflowed for the target platform (platform rules first, general rules next, recent other-platform lessons only as labeled reference) and a checklist for title length, digest, cover and missing feedback",
+            "feedback lesson add [<article.md>] [--platform <id>] --changed <text> --why <text> [--why-kind rule|data|judgment] --outcome <text> --next <text> — record one publish-process lesson (what changed / why / outcome / next-time rule, all four required) without any metric; omit --platform for a general rule that applies to every platform, omit the article for a rule not tied to one post",
+            "feedback lesson list [--platform <id>] [--slug <text>] [--limit N] — publish lessons newest first; --platform shows lessons applicable to that platform (its own plus general rules)",
             "feedback sync-xhs <report.json> [--apply] [--match-title] — read an xhs-analyze --json report, match notes to articles, and show the snapshots that would be recorded; default is preview only, --apply appends them to feedback.jsonl, and --match-title additionally allows normalized-title fallback when the ledger note id does not match",
             "Matching is ledger-first: the note id in the xhs publish URL is the strong key and never guessed; title fallback is opt-in and always listed for human review. Unmatched notes are reported and never written.",
             "sync-xhs skips a (slug, platform) that already has a snapshot on the same UTC day; a later day appends a new snapshot so growth can be computed. It reads the report file only — no browser is opened and no platform is written.",
-            "Records are append-only JSONL at <articles>/.moonpub/feedback.jsonl (override with MOONPUB_FEEDBACK_PATH); only local files are read and written by the feedback command itself",
+            "Records are append-only JSONL at <articles>/.moonpub/feedback.jsonl (override with MOONPUB_FEEDBACK_PATH); lessons are a separate append-only JSONL at <articles>/.moonpub/publish-lessons.jsonl (override with MOONPUB_LESSONS_PATH) so process experience never pollutes metric snapshots; only local files are read and written by the feedback command itself",
             "Metrics are optional per record: missing values stay unknown and never count as zero in averages or engagement rate; interactions = likes + collects + comments, shares are reported separately",
             "Subcommand switches and paths are order-independent; a value flag followed by another switch, an extra path, an unknown switch or a repeated switch is reported, never silently dropped",
-            "--json emits feedback-add/v1, feedback-list/v1, feedback-report/v1, feedback-brief/v1 and feedback-sync-xhs/v1 payloads",
+            "--json emits feedback-add/v1, feedback-list/v1, feedback-report/v1, feedback-brief/v1 (with a lessons array, empty when none recorded), feedback-sync-xhs/v1, feedback-lesson-add/v1 and feedback-lesson-list/v1 payloads",
         ],
     },
     CommandSpec {
@@ -1628,7 +1630,7 @@ mod tests {
     #[test]
     fn feedback_help_page_lists_every_subcommand() {
         let page = for_command("feedback").expect("feedback is a command");
-        for sub in ["add", "list", "report", "brief", "sync-xhs"] {
+        for sub in ["add", "list", "report", "brief", "sync-xhs", "lesson"] {
             assert!(
                 page.contains(&format!("feedback {sub}")),
                 "help feedback omits `{sub}`"
