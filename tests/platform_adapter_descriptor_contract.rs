@@ -66,8 +66,7 @@ fn descriptors() -> Value {
 }
 
 fn field<'a>(obj: &'a Value, key: &str, ctx: &str) -> Result<&'a Value, String> {
-    obj.get(key)
-        .ok_or_else(|| format!("{ctx} 缺字段 `{key}`"))
+    obj.get(key).ok_or_else(|| format!("{ctx} 缺字段 `{key}`"))
 }
 
 fn str_field<'a>(obj: &'a Value, key: &str, ctx: &str) -> Result<&'a str, String> {
@@ -254,7 +253,12 @@ fn descriptor_limits_match_capability_registry_where_covered() {
     let ties = [
         ("wechat", "title_chars", "wechat-draft", "title_chars"),
         ("wechat", "digest_units", "wechat-draft", "digest_units"),
-        ("xhs", "max_images_per_note", "xiaohongshu-package", "max_images_per_note"),
+        (
+            "xhs",
+            "max_images_per_note",
+            "xiaohongshu-package",
+            "max_images_per_note",
+        ),
         ("xhs", "title_units", "xiaohongshu-package", "title_units"),
         ("xhs", "body_chars", "xiaohongshu-package", "body_chars"),
         ("bili", "max_images", "bilibili-image-post", "max_images"),
@@ -325,7 +329,10 @@ fn sb_desc_validation_rejects_broken_descriptors() {
     let mut swapped_gates = root.clone();
     swapped_gates["adapters"][1]["gates"] =
         serde_json::json!(["copy_risk", "ai_label", "ledger_dedup"]);
-    assert!(validate(&swapped_gates).is_err(), "AI 闸排到文案闸之后必须红");
+    assert!(
+        validate(&swapped_gates).is_err(),
+        "AI 闸排到文案闸之后必须红"
+    );
 
     let mut missing_confirm = root.clone();
     missing_confirm["adapters"][0]
