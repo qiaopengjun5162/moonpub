@@ -50,6 +50,10 @@ pub struct Frontmatter {
     /// 文章是否声明含 AI 生成内容（frontmatter `ai_generated: true`）。
     /// `xhs-longform` 读它并在 `--execute` 前硬拒：平台治理公告禁止 AI 生成内容自动发布。
     pub ai_generated: bool,
+    /// 内容标记：generated / assisted / human（frontmatter `ai_content`）。
+    pub ai_content: Option<String>,
+    /// 已逐平台声明 AI 标识的平台清单（frontmatter `ai_declared: wechat,douyin`）。
+    pub ai_declared: Vec<String>,
 }
 
 impl Frontmatter {
@@ -193,6 +197,15 @@ pub(crate) fn parse_frontmatter(md: &str) -> Frontmatter {
                 "header_image" => fm.header_image = Some(v),
                 "ornament" => fm.ornament = Some(v),
                 "ai_generated" => fm.ai_generated = parse_yaml_bool(&v),
+                "ai_content" => fm.ai_content = Some(v),
+                "ai_declared" => {
+                    fm.ai_declared = v
+                        .trim_matches(|c| c == '[' || c == ']')
+                        .split(',')
+                        .map(|x| x.trim().trim_matches(|c| c == '"' || c == '\'').to_owned())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                }
                 _ => {}
             }
         }

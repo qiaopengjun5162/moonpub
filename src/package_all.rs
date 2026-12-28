@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::ai_label::{self, ContentKind, GateResult, LabelPlatform};
 use crate::article::{article_slug, parse_frontmatter, resolve_article_path};
 use crate::bili_package::{self, BiliPackageOptions};
 use crate::channels_image_post::{self, ChannelsImagePostOptions};
@@ -318,6 +319,8 @@ struct SharedInputs {
     title_file: Option<PathBuf>,
     allow_terms: Option<String>,
     ai_generated: bool,
+    ai_label_kind: ContentKind,
+    ai_label_results: Vec<GateResult>,
     max_images: usize,
     music: Option<String>,
     out_root: PathBuf,
@@ -514,6 +517,12 @@ fn resolve_shared(articles_dir: &Path, args: &PackageAllArgs) -> Result<SharedIn
     } else {
         None
     };
+    let fm = parse_frontmatter(&article_md);
+    let ai_label_kind = ContentKind::resolve(
+        fm.ai_content.as_deref(),
+        args.ai_generated || fm.ai_generated,
+    );
+    let ai_label_results = ai_label::check(ai_label_kind, &fm.ai_declared, &LabelPlatform::ALL);
     Ok(SharedInputs {
         article,
         article_name,
@@ -530,8 +539,9 @@ fn resolve_shared(articles_dir: &Path, args: &PackageAllArgs) -> Result<SharedIn
         copy_source,
         title_file,
         allow_terms: non_empty(&args.allow_terms),
-        // `--ai` 显式声明，或文章 frontmatter `ai_generated: true`（AI 写作命令自动写入）。
-        ai_generated: args.ai_generated || parse_frontmatter(&article_md).ai_generated,
+        ai_generated: args.ai_generated || fm.ai_generated,
+        ai_label_kind,
+        ai_label_results,
         max_images: args.max_images,
         music: non_empty(&args.music),
         out_root,
@@ -722,10 +732,17 @@ fn platforms_json(outcomes: &[PlatformOutcome]) -> Value {
 }
 
 /// 整体通过只认「选中的平台都 built 且 overall_passed=true」；skipped 不算失败。
-fn manifest_passed(outcomes: &[PlatformOutcome]) -> bool {
+fn label_blocked(shared: &SharedInputs, platform: PackagePlatform) -> bool {
+    let id = platform.id();
+    shared
+        .ai_label_results
+        .iter()
+        .any(|r| r.platform.id() == id && r.status == "blocked")
+}
+fn manifest_passed(shared: &SharedInputs, outcomes: &[PlatformOutcome]) -> bool {
     outcomes.iter().all(|outcome| match outcome.status {
         "skipped" => true,
-        "built" => outcome.overall_passed == Some(true),
+        "built" => outcome.overall_passed == Some(true) && !label_blocked(shared, outcome.platform),
         _ => false,
     })
 }
@@ -752,7 +769,11 @@ fn quote_arg(raw: &str) -> String {
 fn next_step_command(shared: &SharedInputs, outcomes: &[PlatformOutcome]) -> Option<String> {
     let ids: Vec<&'static str> = outcomes
         .iter()
-        .filter(|outcome| outcome.status == "built" && outcome.overall_passed == Some(true))
+        .filter(|outcome| {
+            outcome.status == "built"
+                && outcome.overall_passed == Some(true)
+                && !label_blocked(shared, outcome.platform)
+        })
         .map(|outcome| outcome.platform.publish_all_id())
         .collect();
     if ids.is_empty() {
@@ -786,7 +807,7 @@ fn build_manifest(
         "command": "package-all",
         "schema_version": "package-all/v1",
         "publish_action": "none",
-        "overall_passed": manifest_passed(outcomes),
+        "overall_passed": manifest_passed(shared, outcomes),
         "inputs": {
             "article": shared.article.display().to_string(),
             "slug": shared.slug.as_str(),
@@ -805,6 +826,7 @@ fn build_manifest(
             "music": shared.music.as_deref(),
         },
         "platforms": platforms_json(outcomes),
+        "ai_label_gate": ai_label::gate_json(shared.ai_label_kind, &shared.ai_label_results),
         "failed_platforms": failed,
         "not_passed_platforms": not_passed,
         "next_step": next_step,
@@ -860,7 +882,16 @@ fn render_text(
         lines.push(format!("  {}", outcome_line(outcome)));
     }
     lines.push(String::new());
-    lines.push(format!("整体通过：{}", manifest_passed(outcomes)));
+    lines.push("AI 标识闸门（逐平台）：".to_owned());
+    for r in &shared.ai_label_results {
+        lines.push(format!(
+            "  [{}] {}：{}",
+            r.status,
+            r.platform.label(),
+            r.reason
+        ));
+    }
+    lines.push(format!("整体通过：{}", manifest_passed(shared, outcomes)));
     lines.push(format!("清单：{}", manifest_path.display()));
     match next_step {
         Some(command) => {
@@ -1031,6 +1062,32 @@ mod tests {
         serde_json::from_str(&raw).unwrap()
     }
 
+    fn test_shared() -> SharedInputs {
+        SharedInputs {
+            article: PathBuf::new(),
+            article_name: String::new(),
+            slug: String::new(),
+            article_dir: PathBuf::new(),
+            cards: PathBuf::new(),
+            publish_copy: None,
+            title: None,
+            title_source: None,
+            douyin_title: None,
+            tags: None,
+            tags_source: None,
+            copy_path: None,
+            copy_source: None,
+            title_file: None,
+            allow_terms: None,
+            ai_generated: false,
+            ai_label_kind: ContentKind::Human,
+            ai_label_results: vec![],
+            max_images: 0,
+            music: None,
+            out_root: PathBuf::new(),
+            selected: vec![],
+        }
+    }
     fn outcome(status: &'static str, overall_passed: Option<bool>) -> PlatformOutcome {
         PlatformOutcome {
             platform: PackagePlatform::Xhs,
@@ -1657,11 +1714,17 @@ mod tests {
 
     #[test]
     fn manifest_passed_rules() {
-        assert!(manifest_passed(&[outcome("skipped", None)]));
-        assert!(manifest_passed(&[outcome("built", Some(true))]));
-        assert!(!manifest_passed(&[outcome("built", Some(false))]));
-        assert!(!manifest_passed(&[outcome("built", None)]));
-        assert!(!manifest_passed(&[outcome("error", None)]));
+        assert!(manifest_passed(&test_shared(), &[outcome("skipped", None)]));
+        assert!(manifest_passed(
+            &test_shared(),
+            &[outcome("built", Some(true))]
+        ));
+        assert!(!manifest_passed(
+            &test_shared(),
+            &[outcome("built", Some(false))]
+        ));
+        assert!(!manifest_passed(&test_shared(), &[outcome("built", None)]));
+        assert!(!manifest_passed(&test_shared(), &[outcome("error", None)]));
     }
 
     #[test]
