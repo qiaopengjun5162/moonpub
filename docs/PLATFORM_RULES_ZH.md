@@ -32,6 +32,22 @@
 
 > 不在本表的平台尚无离线图文包；X（推特）与 YouTube 都没有离线包，不要凭印象补规则。
 
+### 一.1 适配器暂定定级速查（2026-12-28）
+
+按 [PLATFORM_ADAPTER_CONFORMANCE_ZH.md](PLATFORM_ADAPTER_CONFORMANCE_ZH.md) L0-L3 口径、依本表真发证据映射的暂定级，描述符与审核摘要见 [PLATFORM_ADAPTER_REGISTRY_ZH.md](PLATFORM_ADAPTER_REGISTRY_ZH.md) 与 [platform-adapters.json](platform-adapters.json)。暂定级不是审核通过：`SB-*` 真机复测未跑，复测前不得对外宣称；平台改版、探测漂移或超一个发版周期未复测，降一档并在此标注。
+
+| 平台 id | 暂定级 | 范围与边界 |
+|---|---|---|
+| `wechat` 公众号 | L2 | 贴图发表与图文草稿；无自动回读 |
+| `xhs` 小红书 | L2 | 图文笔记；长文/Skill 未真发 |
+| `douyin` 抖音 | L2 | 图文包提交，审核终态待核实 |
+| `kuaishou` 快手 | L2 | 图文包提交，审核终态待核实 |
+| `wechat-channels` 视频号 | L2 | 图文；视频车道未真发 |
+| `bili` B 站 | L3 | 仅图文动态（公开页回读闭环）；专栏/视频未真发 |
+| `twitter` X | L0 | 未真机发布，缺 probe 真机报告 |
+| `youtube` YouTube | L0 | 未真机上传，无 probe 命令 |
+| `zola` Zola | L0 | 本地导出声明，不在发布台账内 |
+
 ---
 
 ## 二、通用合规红线（所有平台适用）
@@ -237,3 +253,4 @@
 | 2026-12-25 | 扩展站外导流守卫到抖音与 B 站文章直发：`douyin-article`（含 `publish-all --douyin-article`）重扫标题 / 摘要 / 正文 / 话题并写 `plan.diversion_hits`，`bili article` 重扫标题 / 正文；两者预演警告，`--execute`（B 站含 `--draft-only`）均在文案高危词闸之后、开浏览器 / 读凭据存草稿之前硬拒，顺序统一为 AI 声明 → 文案高危词 → 站外导流；补 §2.1 / §3.4 / §3.6 与总表抖音 / B 站专栏行 | `src/diversion.rs`、`src/douyin_article.rs`、`src/bili/article.rs`、`src/bili/cli.rs`、`src/help.rs` 与新增测试 |
 | 2026-12-25 | 补记公众号贴图车道 AI 声明门禁：`wechat-image` 新增 `--ai`，草稿路径照常成功并警告、`--json` 写 `ai_declaration_required` 并落 `.draft.meta.json` 侧车，`--ai` + `--publish` 在换 token 前硬拒（AI 拒绝排在文案高危词之前）；`publish-tupian` 对同标题 AI 侧车在开浏览器前硬拒（`--force` 不豁免，AI 拒绝排在文案高危词之前）；补 §2.1 / §3.1 / §3.2 与总表公众号贴图行 | `src/wechat_image.rs`、`src/publish.rs`、`src/cli.rs`、`src/app.rs`、`src/help.rs` 与新增测试 |
 | 2026-12-28 | 公众号发布路径接 AI 标识硬拦截：#690 逐平台闸门此前只在 `package-all` 回执呈现（公众号无离线包），现 `push` / `publish --target wechat-draft` / `ship`（含 `publish-all` 公众号路径与 cookie 推送）在生成封面 / 渲染 / 换 token / 开浏览器前硬拒 AI 生成/辅助未声明 `wechat`（旧 `ai_generated: true` 等价 generated，其他平台声明不替代，AI 拒绝排在文案高危词之前）；已声明只建草稿并警告、`auto_publish` 仍拒，纯人工不拦、未标记只提示；补 §2.1 / §3.1 与总表公众号行 | `src/push.rs`、`src/push_browser.rs`、`src/ship.rs`、`src/help.rs` 与新增测试 |
+| 2026-12-28 | 存量适配器描述符与暂定定级：九个适配器（台账八平台加 Zola）补机器可读描述符 `docs/platform-adapters.json`（车道/形态/能力证据/限额档位/闸门顺序/认证方式/人工确认点，未核实写 unknown），按南向规范 L0-L3 依本表真发证据暂定定级（B 站动态 L3、公众号/小红书/抖音/快手/视频号 L2、X/YouTube/Zola L0），补 §一.1 速查；`SB-DESC` 离线校验进 CI，暂定级待真机复测、不得对外宣称 | `docs/PLATFORM_ADAPTER_REGISTRY_ZH.md`、`docs/platform-adapters.json`、`tests/platform_adapter_descriptor_contract.rs` |

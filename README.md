@@ -223,6 +223,7 @@ See:
 - [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) (English) / [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) (Chinese)
 - [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) — platform content rules, limits, compliance gates and verified publish states
 - [docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md](docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md) — platform adapter conformance: unified southbound interface, self-test suite and consistency levels (Chinese)
+- [docs/PLATFORM_ADAPTER_REGISTRY_ZH.md](docs/PLATFORM_ADAPTER_REGISTRY_ZH.md) — stock platform adapter descriptors and provisional L0-L3 levels, machine-readable in [docs/platform-adapters.json](docs/platform-adapters.json) (Chinese)
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) (English) / [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) (Chinese)
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 

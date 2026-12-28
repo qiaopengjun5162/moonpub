@@ -178,6 +178,7 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 - [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) 中文 / [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) English
 - [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) 各平台发布规则、限制、合规与真实发布台账
 - [docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md](docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md) 平台适配统一接口（南向接口）、自测用例集与一致性分级
+- [docs/PLATFORM_ADAPTER_REGISTRY_ZH.md](docs/PLATFORM_ADAPTER_REGISTRY_ZH.md) 存量平台适配器描述符与 L0-L3 暂定定级，机器可读版见 [docs/platform-adapters.json](docs/platform-adapters.json)
 - [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) 中文 / [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) English
 - [docs/SKILL_DEPLOYMENT_ZH.md](docs/SKILL_DEPLOYMENT_ZH.md) 仓库内 Skill 清单、部署目标、预演与回滚
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)

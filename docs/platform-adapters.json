@@ -1,0 +1,809 @@
+{
+  "adapters": [
+    {
+      "auth": "api_token_or_qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "push 默认只建草稿，update-draft"
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "preflight / push 预演"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "push（API 草稿）/ publish-tupian（贴图发表）"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "wechat-health"
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-17 贴图两篇发表（后台近期发表审核中转已发表）",
+          "AI 标识闸门 #690/#700 与文案高危词闸已接发布路径"
+        ],
+        "known_limits": [
+          "图文版排版被微信剥离样式已弃用",
+          "verify_published 无自动回读，靠后台人工确认",
+          "probe 真机分类未按 SB-PROBE 复测"
+        ],
+        "level": "L2",
+        "scope": "贴图发表与图文草稿"
+      },
+      "content_kinds": [
+        "图文草稿",
+        "贴图"
+      ],
+      "descriptor_version": 1,
+      "display_name": "微信公众号",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "草稿在公众号后台人工发表；贴图须扫码预览回执后 publish-tupian，AI 内容只能人工发表并勾选声明",
+      "id": "wechat",
+      "lanes": [
+        "api",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "platform",
+          "max": 64,
+          "name": "title_chars",
+          "note": "超了编辑器截断而非拒收",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "platform",
+          "max": 120,
+          "name": "digest_units",
+          "note": "emoji 算 2",
+          "unit": "utf16_units"
+        },
+        {
+          "evidence_tier": "measured",
+          "max": 20,
+          "name": "newspic_max_images",
+          "note": "贴图 jpg/jpeg/png，首图=封面，不剥 EXIF",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": null,
+          "name": "newspic_text_chars",
+          "note": "实测 492 字可发，上限未核实（unknown）",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": [
+        "wechat-draft"
+      ]
+    },
+    {
+      "auth": "qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "xhs-package 离线包 + xhs-publish 预检"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "xhs-publish --execute / xhs-longform --execute"
+        },
+        "metrics_sync": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "xhs-analyze + feedback sync-xhs"
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "xhs-publish --probe"
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-17 两篇已发（发布成功截图，xhs 台账 11 到 13 条）",
+          "台账日上限默认 2/24h",
+          "AI/文案高危词/导流闸已接"
+        ],
+        "known_limits": [
+          "网页图文发布页无音乐控件（DOM dump 实测）",
+          "长文与 Skill 车道未真发记录",
+          "verify_published 靠截图与台账，无公开页自动回读"
+        ],
+        "level": "L2",
+        "scope": "图文笔记"
+      },
+      "content_kinds": [
+        "图文笔记",
+        "长文",
+        "Skill 上传"
+      ],
+      "descriptor_version": 1,
+      "display_name": "小红书",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "diversion",
+        "forbidden_hits",
+        "ledger_daily_cap"
+      ],
+      "human_confirm_point": "手机端预览确认后显式 --execute；AI 生成包拒绝自动发布，只能人工 App 内发并勾选 AI 声明",
+      "id": "xhs",
+      "lanes": [
+        "offline-package",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "measured",
+          "max": 18,
+          "name": "max_images_per_note",
+          "note": "18 张包全部上传并发布成功",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": 20,
+          "name": "title_units",
+          "note": "非 ASCII 记 2、ASCII 记 1 折算，平台是否真按此截断未核对",
+          "unit": "title_len_units"
+        },
+        {
+          "evidence_tier": "local",
+          "max": 1000,
+          "name": "body_chars",
+          "note": "本仓保护阈值，非平台明文；话题 6 个实测可发",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": [
+        "xiaohongshu-package",
+        "xiaohongshu-publish"
+      ]
+    },
+    {
+      "auth": "qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "douyin-package 离线包 + 预演"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "douyin-publish --execute --confirm-publish / douyin-article --execute"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "douyin-publish --probe"
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-17 已提交，内容管理页可见审核中（截图）",
+          "台账 package_ready，待过审复核"
+        ],
+        "known_limits": [
+          "审核终态未核实，未记 Published",
+          "文章直发车道未真发记录",
+          "热点自动匹配改后未真机复测",
+          "改封面会跳页卸载表单，封面固定首图"
+        ],
+        "level": "L2",
+        "scope": "图文包提交（终态待核实）"
+      },
+      "content_kinds": [
+        "图文",
+        "文章"
+      ],
+      "descriptor_version": 1,
+      "display_name": "抖音",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "diversion",
+        "forbidden_hits",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "手机端预览确认后 --execute --confirm-publish；AI 包拒绝自动发布，人工创作者中心发并勾选声明",
+      "id": "douyin",
+      "lanes": [
+        "offline-package",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "unverified",
+          "max": 30,
+          "name": "max_images",
+          "note": "单张不大于 20MB；包默认上限 18（DEFAULT_MAX_IMAGES）",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "measured",
+          "max": 20,
+          "name": "title_chars",
+          "note": "平台编辑器报错 title content supports only 20 characters",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": null,
+          "name": "caption_chars",
+          "note": "492 字实测可发，官方上限未查到（unknown）；话题 5 个实测成真标签",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": []
+    },
+    {
+      "auth": "qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "kuaishou-package 离线包 + 预演"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "kuaishou-publish --execute --confirm-publish"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "kuaishou-publish --probe"
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-17 已提交，作品管理可见审核中（截图）",
+          "描述 500 上限实测并已同步代码门禁"
+        ],
+        "known_limits": [
+          "审核终态未核实，未记 Published",
+          "视频流程未真机校准",
+          "图片上限待核实"
+        ],
+        "level": "L2",
+        "scope": "图文包提交（终态待核实）"
+      },
+      "content_kinds": [
+        "图文"
+      ],
+      "descriptor_version": 1,
+      "display_name": "快手",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "forbidden_hits",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "手机端预览确认后 --execute --confirm-publish；AI 包拒绝自动发布，人工创作者中心发并勾选声明",
+      "id": "kuaishou",
+      "lanes": [
+        "offline-package",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "unverified",
+          "max": 18,
+          "name": "max_images",
+          "note": "本仓上限，第三方有 9 张说法，未压满实测",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": 20,
+          "name": "title_chars",
+          "note": "10 字实测可发",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "measured",
+          "max": 500,
+          "name": "description_chars",
+          "note": "含换行/标点/emoji/话题；526 被拒、488 通过",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": []
+    },
+    {
+      "auth": "qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "channels-image-post / channels-package 离线包"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "channels-publish --execute（显式 opt-in，需校准）"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "channels-publish --probe / channels-doctor"
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-18 图文已发布（已发表 toast + 图文列表确认，台账 published）"
+        ],
+        "known_limits": [
+          "视频车道未真发记录",
+          "选择器未校准或未登录时拒绝执行",
+          "官方无写 API，网页自动化风险涉及整个微信号"
+        ],
+        "level": "L2",
+        "scope": "图文"
+      },
+      "content_kinds": [
+        "图文",
+        "视频"
+      ],
+      "descriptor_version": 1,
+      "display_name": "视频号",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "forbidden_hits",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "默认人工上传；自动发布须手机预览确认后显式 --execute，AI 包拒绝自动发布",
+      "id": "wechat-channels",
+      "lanes": [
+        "offline-package",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "measured",
+          "max": 18,
+          "name": "max_images",
+          "note": "PC 助手发表页提示最多 18 张，手机端可 20；比例 0.33-3.0，不支持 GIF",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "measured",
+          "max": 22,
+          "name": "title_chars",
+          "note": "发表页标题框 placeholder 实测",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "measured",
+          "max": 1000,
+          "name": "description_chars",
+          "note": "发表页描述框 placeholder 实测",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": 2147483648,
+          "name": "video_max_bytes",
+          "note": "视频 3 秒到 8 小时、不大于 2GB，ffprobe 真检；平台口径未逐项核实",
+          "unit": "bytes"
+        }
+      ],
+      "registry_ids": []
+    },
+    {
+      "auth": "cookie_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "bili article --draft-only"
+        },
+        "dry_run": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "bili images/article/submit 默认 DRY RUN"
+        },
+        "execute": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "bili images --execute / bili article --execute / bili submit --execute"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "bili whoami（脱敏会话状态）"
+        },
+        "verify_published": {
+          "evidence": "real_device",
+          "supported": true,
+          "via": "公开页可达核实（动态 opus 页）"
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "2026-12-17 动态已发并公开可见，公开页核实文案+6 图+标签，台账 published"
+        ],
+        "known_limits": [
+          "专栏长文与视频投稿只有实现与闸门，无真发记录",
+          "官方开放平台提交接口要企业资质，走网页端点风险自担"
+        ],
+        "level": "L3",
+        "scope": "图文动态（专栏与视频投稿未真发，不在定级范围）"
+      },
+      "content_kinds": [
+        "图文动态",
+        "专栏长文",
+        "视频投稿"
+      ],
+      "descriptor_version": 1,
+      "display_name": "B 站",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "diversion",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "手机端预览确认后显式 --execute；AI 内容拒绝自动发布，人工创作中心发并勾选声明",
+      "id": "bili",
+      "lanes": [
+        "api",
+        "offline-package"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "unverified",
+          "max": 9,
+          "name": "max_images",
+          "note": "取自平台文档，未压满实测；jpg/jpeg/png/gif",
+          "unit": "images"
+        },
+        {
+          "evidence_tier": "local",
+          "max": 2000,
+          "name": "text_chars",
+          "note": "本仓保护阈值，超出平台回 4100001",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "platform",
+          "max": 40,
+          "name": "article_title_chars",
+          "note": "专栏标题上限",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "platform",
+          "max": 20000,
+          "name": "article_body_chars",
+          "note": "正文可见字符 200-20000，发表后不可编辑",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": [
+        "bilibili-image-post"
+      ]
+    },
+    {
+      "auth": "qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "twitter-publish 默认预演"
+        },
+        "execute": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "twitter-publish --execute"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "twitter-publish --probe"
+        },
+        "verify_published": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "CreateTweet 响应 tweet id 回读一致才记 Published"
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "选择器按 2026-12 x.com DOM 快照对齐",
+          "AI/文案高危词闸与台账已接"
+        ],
+        "known_limits": [
+          "尚未真机 --execute 发布，probe 真机分类报告缺失",
+          "无离线包，package-all 不产出 X 包"
+        ],
+        "level": "L0",
+        "scope": "声明与预演（未真机发布）"
+      },
+      "content_kinds": [
+        "推文（文字/图片/视频）"
+      ],
+      "descriptor_version": 1,
+      "display_name": "X（推特）",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "手机端确认文案/媒体后先 --probe 再 --execute；AI 内容拒绝自动发布，人工发布并自行标注",
+      "id": "twitter",
+      "lanes": [
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "unverified",
+          "max": 280,
+          "name": "tweet_weight",
+          "note": "CJK 记 2、拉丁记 1、URL 统一记 23；未真机 execute 复测",
+          "unit": "weighted_chars"
+        },
+        {
+          "evidence_tier": "unverified",
+          "max": 4,
+          "name": "max_images",
+          "note": "或恰好 1 个视频，不可混放",
+          "unit": "images"
+        }
+      ],
+      "registry_ids": []
+    },
+    {
+      "auth": "oauth_or_qr_session",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "默认 --privacy private"
+        },
+        "dry_run": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "youtube upload 默认预演"
+        },
+        "execute": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "youtube upload --execute（Data API v3 或 Studio 上传页）"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "AI/文案高危词闸已接，默认 private 与预演"
+        ],
+        "known_limits": [
+          "CDP 选择器按 2026-12 源码快照，未真机复测",
+          "无 probe 只读诊断命令",
+          "无离线包"
+        ],
+        "level": "L0",
+        "scope": "声明与预演（未真机上传）"
+      },
+      "content_kinds": [
+        "视频上传"
+      ],
+      "descriptor_version": 1,
+      "display_name": "YouTube",
+      "gates": [
+        "ai_label",
+        "copy_risk",
+        "ledger_dedup"
+      ],
+      "human_confirm_point": "手机端确认后 --execute；--privacy public 时自动化停在发布按钮之前由人确认",
+      "id": "youtube",
+      "lanes": [
+        "api",
+        "cdp"
+      ],
+      "limits": [
+        {
+          "evidence_tier": "platform",
+          "max": 100,
+          "name": "title_chars",
+          "note": "snippet.title 平台上限",
+          "unit": "chars"
+        },
+        {
+          "evidence_tier": "platform",
+          "max": 5000,
+          "name": "description_chars",
+          "note": "snippet.description 平台上限",
+          "unit": "chars"
+        }
+      ],
+      "registry_ids": []
+    },
+    {
+      "auth": "none",
+      "capabilities": {
+        "draft_only": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "dry_run": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "execute": {
+          "evidence": "code_only",
+          "supported": true,
+          "via": "export --target zola（写本地博客根目录）"
+        },
+        "metrics_sync": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "probe": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        },
+        "verify_published": {
+          "evidence": "unknown",
+          "supported": false,
+          "via": null
+        }
+      },
+      "conformance": {
+        "evidence": [
+          "能力注册表登记 zola 导出目标，命令模板可解析"
+        ],
+        "known_limits": [
+          "内容限额 unknown（未登记）",
+          "无合规闸门接入记录",
+          "不在统一发布台账内"
+        ],
+        "level": "L0",
+        "scope": "本地导出声明（真机概念不适用，仓内无导出后发布核实记录）"
+      },
+      "content_kinds": [
+        "博客 Markdown 导出"
+      ],
+      "descriptor_version": 1,
+      "display_name": "Zola 博客",
+      "gates": [],
+      "human_confirm_point": "人工 review 生成的 Zola Markdown 后再发布博客",
+      "id": "zola",
+      "lanes": [
+        "local-export"
+      ],
+      "limits": [],
+      "registry_ids": [
+        "zola"
+      ]
+    }
+  ],
+  "assessed_at": "2026-12-28",
+  "assessor": "存量证据盘点（未跑 SB-* 真机复测，级别为暂定级）",
+  "descriptor_version": 1,
+  "moonpub_version": "0.4.78",
+  "notes": [
+    "id 以统一发布台账（src/publish_ledger.rs Platform）为准；zola 不在台账内，用导出目标 id。能力注册表（src/plugin.rs builtin_capabilities）里的 wechat-draft / xiaohongshu-package / xiaohongshu-publish / bilibili-image-post 是命令族 id，与本表平台 id 的对应关系写在 registry_ids 字段，不另造第三套 id。",
+    "limits 的数字与 docs/PLATFORM_RULES_ZH.md 总表同源；已被能力注册表 content_limits 覆盖的条目（公众号标题/摘要、小红书三项、B 站动态两项）由 tests/platform_adapter_descriptor_contract.rs 与注册表真值对账，改数字只改执行侧常量后同步两处文档。",
+    "evidence_tier 口径同 PLATFORM_RULES_ZH：measured=实测，platform=平台明文，unverified=待核实，local=本仓保护阈值。max 为 null 表示上限未核实（unknown），note 写已知的实测下限或口径，不用乐观默认值冒充。",
+    "capabilities 每项带 supported / via / evidence：evidence=real_device 表示有真机记录，code_only 表示只有实现与单测、未真机跑通，unknown 表示未核实。supported=true 只声明路径存在，不等于级别达标，级别看 conformance。",
+    "auth 只声明方式，永不写凭据本身；gates 顺序为执行侧实际拒绝顺序，ai_label 排在 copy_risk 之前是全仓约定。",
+    "conformance.level 为按既有证据映射的暂定级：SB-* 用例集统一 runner 与逐平台真机复测尚未落地（见规范第七节），复测通过前不得对外宣称级别；超过一个发版周期未复测按规范降一档。"
+  ],
+  "rules_ledger": "docs/PLATFORM_RULES_ZH.md",
+  "schema": "platform-adapter-descriptors/v1",
+  "spec": "docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md"
+}
