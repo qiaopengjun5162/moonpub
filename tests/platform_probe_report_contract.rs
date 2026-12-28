@@ -53,7 +53,8 @@ fn read_repo_file(rel: &str) -> String {
 }
 
 fn read_json(rel: &str) -> Value {
-    serde_json::from_str(&read_repo_file(rel)).unwrap_or_else(|e| panic!("{rel} 不是合法 JSON: {e}"))
+    serde_json::from_str(&read_repo_file(rel))
+        .unwrap_or_else(|e| panic!("{rel} 不是合法 JSON: {e}"))
 }
 
 fn str_field<'a>(obj: &'a Value, key: &str, ctx: &str) -> Result<&'a str, String> {
@@ -74,7 +75,9 @@ fn check_no_forbidden_keys(value: &Value, ctx: &str) -> Result<(), String> {
             }
             Ok(())
         }
-        Value::Array(items) => items.iter().try_for_each(|i| check_no_forbidden_keys(i, ctx)),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|i| check_no_forbidden_keys(i, ctx)),
         _ => Ok(()),
     }
 }
@@ -104,9 +107,7 @@ fn l1_evidence_satisfied(report: &Value) -> bool {
         })
     };
     passed("SB-PROBE-01", &["real_device"])
-        && NEGATIVE_CASES
-            .iter()
-            .any(|id| passed(id, &["real_device"]))
+        && NEGATIVE_CASES.iter().any(|id| passed(id, &["real_device"]))
         && passed("SB-PROBE-04", &["real_device", "fixture"])
 }
 
