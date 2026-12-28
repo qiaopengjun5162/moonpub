@@ -133,8 +133,8 @@ why = "既有实现，本轮登记为历史债；拆它是独立的一次改动�
 
 [[debt]]
 fn = "src/push_browser.rs::push_wechat_draft_cookie"
-lines = 149
-why = "既有实现，本轮登记为历史债；拆它是独立的一次改动。2026-12-24 接入 cookie 草稿 warning 后缀（`copy_risk_warning_suffix`）并合并 auto-publish 嵌套判断，净减 1 行（150→149）"
+lines = 146
+why = "既有实现，本轮登记为历史债；拆它是独立的一次改动。2026-12-24 接入 cookie 草稿 warning 后缀（`copy_risk_warning_suffix`）并合并 auto-publish 嵌套判断，净减 1 行（150→149）；2026-12-28 接入 AI 标识硬闸时入口读文章与过闸收进 `push::wechat_ai_label_gate_article` 并复用原文、删掉后面重复读文件，净减 3 行（149→146）"
 
 [[debt]]
 fn = "src/push_browser.rs::upload_local_images_cookie"

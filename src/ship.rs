@@ -63,10 +63,12 @@ pub fn ship_article(
         path: art_path.to_path_buf(),
         source: e,
     })?;
-    // 自动群发会真正把文章发出去：AI 声明（frontmatter `ai_generated: true`）与
-    // 广告法高危词都必须在生成封面、换 token / 碰网络之前拒，AI 拒绝排在文案拒绝之前。
-    // 只建草稿的路径不拒，交给 push 打印 warning。
-    crate::push::auto_publish_ai_declaration_gate(&cfg, &md, "ship")?;
+    // 公众号 AI 标识硬闸与广告法高危词都必须在生成封面、换 token / 碰网络之前拒，
+    // AI 拒绝排在文案拒绝之前：AI 生成/辅助未声明 wechat 连草稿都不建；已声明
+    // 只建草稿放行（push 打印后台勾选警告），自动群发仍拒（API 勾不了平台声明）。
+    // 纯人工不拦，未标记只提示不误伤存量。`ship --ai` 写回的 `ai_generated: true`
+    // 同样进这道闸，未预先 `ai_declared: wechat` 会在这里被拦下并给出补法。
+    crate::push::wechat_ai_label_gate(&cfg, &md, "ship")?;
     crate::push::auto_publish_copy_risk_gate(&cfg, &md, "ship")?;
     let front = parse_frontmatter(&md);
     // 封面分支只有「文章自带 cover:」和「现场生成」两类。风格解析只做一次，
@@ -536,8 +538,8 @@ mod tests {
         Ok(())
     }
 
-    /// 自动群发开启（非 personal 账号）时，frontmatter `ai_generated: true` 的 AI 声明
-    /// 文章必须在生成封面、换 token / 碰网络之前拒，且排在广告法高危词拒绝之前。
+    /// frontmatter `ai_generated: true` 且未声明 wechat 的文章必须在生成封面、
+    /// 换 token / 碰网络之前拒，且排在广告法高危词拒绝之前（自动群发配置下同）。
     #[test]
     fn ship_refuses_ai_declaration_before_cover_or_network()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -569,6 +571,37 @@ mod tests {
         assert!(
             !articles.join("drafts/demo.cover.html").exists(),
             "cover generation must not start before the AI declaration gate"
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 只建草稿（无 auto_publish）时，AI 辅助未声明 wechat 也必须在生成封面之前
+    /// 硬拒：公众号无离线包，逐平台 AI 标识闸门落在 ship 发布路径上。
+    #[test]
+    fn ship_refuses_undeclared_ai_assisted_before_cover() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("ai-assisted-undeclared-ship")?;
+        let articles = root.join("Articles");
+        let md = articles.join("drafts/demo.md");
+        fs::write(
+            &md,
+            "---\ntitle: 普通标题\nai_content: assisted\nai_declared: xhs\n---\n\n正文。\n",
+        )?;
+
+        let err = ship_article(&articles, None, &md, None)
+            .expect_err("undeclared AI-assisted article must block ship");
+        assert!(
+            matches!(&err, AppError::BuildFailed { step: "ship", .. }),
+            "got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("AI 辅助"), "{message}");
+        assert!(message.contains("ai_declared 未包含 wechat"), "{message}");
+        assert!(
+            !articles.join("drafts/demo.cover.html").exists(),
+            "cover generation must not start before the AI label gate"
         );
 
         fs::remove_dir_all(root)?;

@@ -644,7 +644,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--temporary-profile isolates the post-push browser automation profile.",
             "Without --render, a stale .html is refused instead of pushed: the Markdown changed after the .render.json record was written, or (for older bundles with no record) the HTML carries `white-space:pre*` or is older than its Markdown.",
             "Title, digest and body are rescanned for high-risk advertising-law wording (src/copy_risk.rs): when [wechat] auto_publish is active on a non-personal account it refuses before any token call, while draft-only pushes still succeed and append a warning (notice-level hits only warn).",
-            "An article whose frontmatter declares `ai_generated: true` (written by the AI writing commands) is refused before any token call when auto_publish is active on a non-personal account, ordered before the copy-risk refusal; draft-only pushes, cookie-session pushes and update-draft still succeed and append a warning to tick the platform AI declaration when publishing manually in the WeChat backend.",
+            "AI label gate: an article marked `ai_content: generated|assisted` (legacy `ai_generated: true` counts as generated) whose `ai_declared` list does not include `wechat` is hard-refused before render, token or browser, ordered before the copy-risk refusal; other platforms' declarations do not substitute. With `ai_declared: wechat` a draft-only push (including cookie mode) succeeds and warns to tick the platform AI declaration when publishing manually, but auto_publish on a non-personal account still refuses AI content (the draft API cannot write that declaration). `ai_content: human` is never blocked; unmarked articles only get a reminder to add the marker.",
         ],
     },
     CommandSpec {
@@ -681,7 +681,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Flags may come before or after <article.md>; unknown flags and extra arguments are errors.",
             "Stale HTML is rejected before any network call; run `moonpub render <article.md>` first.",
             "Updates are never refused for wording, but high-risk advertising-law hits in title, digest or body are reported as a warning; notice-level hits only warn.",
-            "When the article frontmatter declares `ai_generated: true`, the update still succeeds and appends a warning to tick the platform AI declaration when publishing manually in the WeChat backend (update-draft never mass-publishes).",
+            "When the article is marked AI generated/assisted, the update still succeeds and appends a warning about the wechat AI declaration (update-draft never mass-publishes; push/ship hard-refuse undeclared AI content instead).",
         ],
     },
     CommandSpec {
@@ -694,7 +694,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Flags may come before or after <article.md>; unknown flags and extra arguments are errors.",
             "--ai polishes <article.md> first and writes it back with `ai_generated: true` in its frontmatter; a truncated provider reply aborts before cover, render or push.",
             "When [wechat] auto_publish is active on a non-personal account, high-risk advertising-law wording in title, digest or body is refused before cover generation or any network call; draft-only runs only warn.",
-            "The same auto-publish configuration also refuses an article whose frontmatter declares `ai_generated: true` before cover generation or any network call, ordered before the copy-risk refusal (so `ship --ai` cannot auto-publish); draft-only and cookie-mode runs append an AI declaration warning instead.",
+            "AI label gate: `ai_content: generated|assisted` (legacy `ai_generated: true` counts as generated) without `wechat` in `ai_declared` is hard-refused before cover generation or any network call, ordered before the copy-risk refusal, so `ship --ai` needs `ai_declared: wechat` in frontmatter first; declared AI content ships as a draft with a warning to tick the platform declaration manually, auto_publish still refuses it, `ai_content: human` is never blocked and unmarked articles only get a reminder.",
         ],
     },
     CommandSpec {
