@@ -225,6 +225,7 @@ See:
 - [docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md](docs/PLATFORM_ADAPTER_CONFORMANCE_ZH.md) — platform adapter conformance: unified southbound interface, self-test suite and consistency levels (Chinese)
 - [docs/PLATFORM_ADAPTER_REGISTRY_ZH.md](docs/PLATFORM_ADAPTER_REGISTRY_ZH.md) — stock platform adapter descriptors and provisional L0-L3 levels, machine-readable in [docs/platform-adapters.json](docs/platform-adapters.json) (Chinese)
 - [docs/PLATFORM_PROBE_REPORT_ZH.md](docs/PLATFORM_PROBE_REPORT_ZH.md) — SB-PROBE real-device classification report spec for raising X / YouTube from L0 to L1, machine-readable in [docs/platform-probe-report.schema.json](docs/platform-probe-report.schema.json) (Chinese)
+- [docs/RELEASE_PREP_ZH.md](docs/RELEASE_PREP_ZH.md) — next-release preparation checklist: scope since 0.4.78, pre-release gates, real-device retest status and honest limits (Chinese)
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) (English) / [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) (Chinese)
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 
