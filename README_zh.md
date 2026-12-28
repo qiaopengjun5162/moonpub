@@ -173,6 +173,7 @@ MoonPub 不是无人值守发布机器人，也不是群控工具。稳定核心
 - [docs/KNOWN_LIMITS_ZH.md](docs/KNOWN_LIMITS_ZH.md) 中文 / [docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md) English
 - [docs/PLATFORM_RULES_ZH.md](docs/PLATFORM_RULES_ZH.md) 各平台发布规则、限制、合规与真实发布台账
 - [docs/AGENT_PROTOCOL_ZH.md](docs/AGENT_PROTOCOL_ZH.md) 中文 / [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) English
+- [docs/SKILL_DEPLOYMENT_ZH.md](docs/SKILL_DEPLOYMENT_ZH.md) 仓库内 Skill 清单、部署目标、预演与回滚
 - [obsidian-plugin/README.md](obsidian-plugin/README.md)
 
 当前限制：
