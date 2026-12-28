@@ -69,3 +69,14 @@
 2. 发布介绍文，面向技术用户与 Agent 使用者征集试用反馈。
 3. 按反馈决定借鉴清单的实施顺序；新平台接入让位于核心体验打磨。
 4. 与 taiyin-guqin 互相导流：太音的介绍文用 MoonPub 分发，本身就是最好的演示。
+
+## AI 标识闸门（2026-12-28）
+
+文章 frontmatter 标记内容性质与逐平台声明，`package-all` 的 manifest 与文本回执逐平台核查公众号/抖音/快手/小红书：
+
+```yaml
+ai_content: generated   # generated | assisted | human
+ai_declared: douyin,xhs # 已声明的平台，一个平台不能替代另一个
+```
+
+AI 生成/辅助缺声明只拦对应平台（不进 publish-all 下一步、整体不通过）；纯人工不适用；未标记显示 unmarked 提示补标记，不误伤存量人工稿。旧 `ai_generated: true` / `--ai` 等价 generated。

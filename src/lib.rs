@@ -1,5 +1,6 @@
 mod ai;
 mod ai_brief;
+pub mod ai_label;
 mod ai_workflow;
 pub mod app;
 mod app_article_commands;
