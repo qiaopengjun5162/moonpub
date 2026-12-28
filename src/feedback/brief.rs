@@ -17,6 +17,7 @@ use crate::publish_ledger::{Ledger, Platform, PlatformStatus, ledger_path};
 use crate::wechat::TITLE_MAX_CHARS;
 use crate::xhs::{MAX_TITLE_UNITS, title_len};
 
+use super::lesson::{BriefLesson, lesson_lines, lessons_path, load_lessons, select_for_brief};
 use super::report::{PlatformSummary, summarize_platforms};
 use super::{
     FeedbackRow, fmt_count, format_rate_bp, json_pretty, load_latest_filtered, metrics_line,
@@ -51,6 +52,10 @@ struct BriefData {
     ledger: Vec<LedgerItem>,
     history: Vec<FeedbackRow>,
     benchmarks: Vec<PlatformSummary>,
+    /// 发布过程经验回流：本平台优先、通用其次，无适用时为最近参考
+    /// （scope=recent）。无 lesson 时为空数组，不冒充有经验。
+    lessons: Vec<BriefLesson>,
+    lessons_path: String,
     recommended_platform: Option<Platform>,
     checklist: Vec<CheckItem>,
     suggestions: Vec<String>,
@@ -91,6 +96,8 @@ pub(crate) fn run_brief(
         .cloned()
         .collect();
     let benchmarks = summarize_platforms(&latest);
+    let lessons_file = lessons_path(articles_dir);
+    let lessons = select_for_brief(&load_lessons(&lessons_file)?, platform);
     let recommended_platform = benchmarks
         .iter()
         .find(|summary| summary.avg_engagement_rate_bp.is_some())
@@ -105,6 +112,7 @@ pub(crate) fn run_brief(
         &benchmarks,
         &ledger_items,
     ));
+    checklist.push(lesson_check(platform, &lessons));
     let suggestions = brief_suggestions(&SuggestInput {
         target: platform,
         slug: &slug,
@@ -123,6 +131,8 @@ pub(crate) fn run_brief(
         ledger: ledger_items,
         history,
         benchmarks,
+        lessons,
+        lessons_path: lessons_file.display().to_string(),
         recommended_platform,
         checklist,
         suggestions,
@@ -410,6 +420,41 @@ fn feedback_checks(
     out
 }
 
+/// 经验回流的检查清单条目：有适用规范就提示逐条核对；只有最近参考
+/// （其他平台）时明说不适用本平台；一条都没有时明说暂无并给录入命令，
+/// 不冒充已有经验。
+fn lesson_check(platform: Option<Platform>, lessons: &[BriefLesson]) -> CheckItem {
+    if lessons.is_empty() {
+        return CheckItem {
+            key: "lessons",
+            status: "info",
+            message: "还没有发布过程经验：发布后用 `moonpub feedback lesson add --platform <id> --changed <改了什么> --why <为什么> --outcome <结果或待观察> --next <下次规范>` 记一条，下次 brief 自动回流"
+                .to_owned(),
+        };
+    }
+    if lessons.iter().all(|lesson| lesson.scope == "recent") {
+        let target = platform.map(|p| p.label()).unwrap_or("目标平台");
+        return CheckItem {
+            key: "lessons",
+            status: "info",
+            message: format!(
+                "{target} 还没有适用的发布经验规范；下方 {} 条是最近的其他平台经验，仅作参考",
+                lessons.len()
+            ),
+        };
+    }
+    let platform_count = lessons.iter().filter(|l| l.scope == "platform").count();
+    let general_count = lessons.iter().filter(|l| l.scope == "general").count();
+    CheckItem {
+        key: "lessons",
+        status: "info",
+        message: format!(
+            "已回流 {} 条发布经验规范（本平台 {platform_count} 条、通用 {general_count} 条）：发布前逐条核对「下次规范」",
+            lessons.len()
+        ),
+    }
+}
+
 struct SuggestInput<'a> {
     target: Option<Platform>,
     slug: &'a str,
@@ -559,6 +604,37 @@ fn best_rate_row(latest: &[FeedbackRow], platform: Option<Platform>) -> Option<&
     rows.first().copied()
 }
 
+fn brief_lessons_text(lessons: &[BriefLesson]) -> String {
+    let mut out = format!("\n▎发布经验回流（{} 条）\n", lessons.len());
+    if lessons.is_empty() {
+        out.push_str(
+            "  （暂无发布过程经验；发布后用 `moonpub feedback lesson add` 记四要素，下次 brief 自动带出）\n",
+        );
+    }
+    for lesson in lessons {
+        let scope = match lesson.scope {
+            "platform" => "本平台",
+            "general" => "通用",
+            _ => "最近参考·其他平台",
+        };
+        let slug = lesson
+            .record
+            .slug
+            .as_deref()
+            .map(|slug| format!(" · {slug}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  - [{}·{}]{}\n",
+            lesson.record.platform_id(),
+            scope,
+            slug
+        ));
+        out.push_str(&lesson_lines(&lesson.record, "    "));
+        out.push('\n');
+    }
+    out
+}
+
 fn brief_text(data: &BriefData) -> String {
     let mut out = String::new();
     out.push_str("发布前数据体检（feedback brief）\n");
@@ -634,6 +710,7 @@ fn brief_text(data: &BriefData) -> String {
             best.id()
         ));
     }
+    out.push_str(&brief_lessons_text(&data.lessons));
     out.push_str("\n▎发布前检查清单\n");
     for item in &data.checklist {
         out.push_str(&format!(
@@ -793,6 +870,117 @@ mod tests {
         assert!(output.contains("还没有历史反馈样本"), "{output}");
         assert!(output.contains("这篇还没有历史反馈"), "{output}");
         assert!(output.contains("feedback add demo.md"), "{output}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn lesson_record(
+        platform: Option<Platform>,
+        next_rule: &str,
+        at: i64,
+    ) -> crate::feedback::lesson::LessonRecord {
+        crate::feedback::lesson::LessonRecord {
+            slug: Some("old-post".to_owned()),
+            title: String::new(),
+            platform,
+            changed: "漏配音乐删掉重发".to_owned(),
+            why: "平台规则".to_owned(),
+            why_kind: Some("rule".to_owned()),
+            outcome: "重发后正常".to_owned(),
+            next_rule: next_rule.to_owned(),
+            recorded_at: at,
+        }
+    }
+
+    #[test]
+    fn brief_reflows_platform_lessons_before_general_ones() {
+        use crate::feedback::lesson::{append_lesson, lessons_path};
+        let root = temp_root("feedback-brief-lessons").unwrap();
+        create_file(
+            &root.join("demo.md"),
+            "---\ntitle: 合规标题\ndigest: 摘要\n---\n\n正文\n",
+        )
+        .unwrap();
+        let path = lessons_path(&root);
+        append_lesson(
+            &path,
+            &lesson_record(Some(Platform::Xhs), "小红书标题压到 20 字内", 30),
+        )
+        .unwrap();
+        append_lesson(&path, &lesson_record(None, "AI 声明逐平台核查", 20)).unwrap();
+        append_lesson(
+            &path,
+            &lesson_record(Some(Platform::Douyin), "抖音图文发布前必须配热门音乐", 10),
+        )
+        .unwrap();
+
+        let output = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), false).unwrap();
+        assert!(output.contains("▎发布经验回流（2 条）"), "{output}");
+        assert!(
+            output.contains("下次规范：抖音图文发布前必须配热门音乐"),
+            "{output}"
+        );
+        assert!(output.contains("[douyin·本平台]"), "{output}");
+        assert!(output.contains("[all·通用]"), "{output}");
+        assert!(
+            !output.contains("小红书标题压到"),
+            "其他平台规范不混入适用回流：{output}"
+        );
+        assert!(
+            output.find("抖音图文").unwrap() < output.find("AI 声明").unwrap(),
+            "本平台在通用之前：{output}"
+        );
+        assert!(output.contains("[info] lessons"), "{output}");
+        assert!(output.contains("本平台 1 条、通用 1 条"), "{output}");
+
+        let json = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let lessons = value["lessons"].as_array().unwrap();
+        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons[0]["scope"], "platform");
+        assert_eq!(lessons[0]["platform"], "douyin");
+        assert_eq!(lessons[0]["next_rule"], "抖音图文发布前必须配热门音乐");
+        assert_eq!(lessons[0]["changed"], "漏配音乐删掉重发");
+        assert_eq!(lessons[1]["scope"], "general");
+        assert!(lessons[1]["platform"].is_null());
+        assert!(
+            value["lessons_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("publish-lessons.jsonl")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn brief_without_lessons_degrades_honestly_and_recent_is_labeled() {
+        use crate::feedback::lesson::{append_lesson, lessons_path};
+        let root = temp_root("feedback-brief-no-lessons").unwrap();
+        create_file(
+            &root.join("demo.md"),
+            "---\ntitle: 合规标题\ndigest: 摘要\n---\n\n正文\n",
+        )
+        .unwrap();
+        // 无 lesson：不报错、空数组、明说暂无，不冒充有经验。
+        let output = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), false).unwrap();
+        assert!(output.contains("▎发布经验回流（0 条）"), "{output}");
+        assert!(output.contains("暂无发布过程经验"), "{output}");
+        assert!(output.contains("还没有发布过程经验"), "{output}");
+        let json = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["lessons"].as_array().unwrap().len(), 0);
+
+        // 只有其他平台经验：作为最近参考带出并明确标注，不冒充本平台规范。
+        append_lesson(
+            &lessons_path(&root),
+            &lesson_record(Some(Platform::Xhs), "小红书标题压到 20 字内", 10),
+        )
+        .unwrap();
+        let output = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), false).unwrap();
+        assert!(output.contains("[xhs·最近参考·其他平台]"), "{output}");
+        assert!(output.contains("仅作参考"), "{output}");
+        let json = run_brief(&root, Path::new("demo.md"), Some(Platform::Douyin), true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["lessons"][0]["scope"], "recent");
         std::fs::remove_dir_all(root).unwrap();
     }
 
