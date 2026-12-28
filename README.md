@@ -13,6 +13,12 @@ turns them into finished posts for WeChat Official Account, Xiaohongshu, WeChat 
 Douyin, Kuaishou, bilibili, YouTube, X (Twitter), and your Zola blog — covers, cards, compliance
 packages, receipts included. It will not publish for you: the last click stays yours.
 
+**Built for the agent era, for technical users and serious creators.** AI can draft and
+format, but publishing still needs a deterministic control plane: dry-run previews before
+any write, per-platform compliance packages and AI-content declaration gates, receipts you
+can audit, a stable error contract, and MCP / JSON surfaces agents can call safely.
+Verification gates can fail — that is the point. MoonPub is that control plane, local-first.
+
 ## What MoonPub Is (And Isn't)
 
 MoonPub is a **local-first multi-platform publishing workbench** — not a hosted SaaS, and not
