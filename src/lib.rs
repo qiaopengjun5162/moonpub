@@ -2,6 +2,7 @@ pub mod agent_cli_contract;
 mod ai;
 mod ai_brief;
 pub mod ai_label;
+pub mod ai_label_recovery;
 mod ai_workflow;
 pub mod app;
 mod app_article_commands;
