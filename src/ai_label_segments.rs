@@ -32,7 +32,9 @@ impl Segment {
         match raw.trim().to_ascii_lowercase().as_str() {
             "text" | "copy" | "文案" => Some(Self::Text),
             "image" | "cover" | "图片" | "封面" => Some(Self::Image),
-            "audio" | "recording" | "composition" | "音频" | "录音" | "作曲" => Some(Self::Audio),
+            "audio" | "recording" | "composition" | "音频" | "录音" | "作曲" => {
+                Some(Self::Audio)
+            }
             "video" | "视频" => Some(Self::Video),
             _ => None,
         }
@@ -103,14 +105,20 @@ pub fn validate(records: &[SegmentRecord]) -> Result<SegmentReport, Vec<String>>
                 }
                 match &r.decision {
                     None => errors.push(format!("{name}环节缺标识决定记录")),
-                    Some(LabelDecision::NotLabeled { reason }) if reason.trim().is_empty() => {
+                    Some(LabelDecision::NotLabeled { reason })
+                        if reason.trim().is_empty() =>
+                    {
                         errors.push(format!("{name}环节未标识但未写理由"));
                     }
                     _ => {}
                 }
             }
             SegmentKind::Human => {
-                if r.generation_record.as_deref().is_some_and(|g| !g.trim().is_empty()) {
+                let has_gen = r
+                    .generation_record
+                    .as_deref()
+                    .is_some_and(|g| !g.trim().is_empty());
+                if has_gen {
                     errors.push(format!("{name}环节标纯人工却带生成记录，矛盾"));
                 }
                 if matches!(r.decision, Some(LabelDecision::Labeled)) {
@@ -128,7 +136,9 @@ pub fn validate(records: &[SegmentRecord]) -> Result<SegmentReport, Vec<String>>
             let r = records.iter().find(|r| r.segment == *seg).expect("checked");
             let decision = match &r.decision {
                 Some(LabelDecision::Labeled) => "已标识".to_owned(),
-                Some(LabelDecision::NotLabeled { reason }) => format!("未标识（{reason}）"),
+                Some(LabelDecision::NotLabeled { reason }) => {
+                    format!("未标识（{reason}）")
+                }
                 None => "无需标识".to_owned(),
             };
             let gen = r.generation_record.as_deref().unwrap_or("-");

@@ -20,7 +20,6 @@ mod bare_domains;
 pub mod bin_support;
 pub mod bundle;
 pub mod cli;
-pub mod cli_output_contract;
 pub mod collection_boundary;
 pub mod config;
 pub mod converge_check;
