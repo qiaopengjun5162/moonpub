@@ -43,6 +43,7 @@ mod kuaishou_package;
 mod kuaishou_publish;
 mod layout_audit;
 mod linkcheck;
+pub mod local_sync_engine;
 pub mod markdown;
 pub mod mcp_config;
 mod media_meta;
