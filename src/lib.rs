@@ -20,6 +20,7 @@ pub mod bundle;
 pub mod cli;
 pub mod collection_boundary;
 pub mod config;
+pub mod converge_check;
 mod diversion;
 mod douyin_article;
 mod douyin_package;
