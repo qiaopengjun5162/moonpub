@@ -115,6 +115,7 @@ mod twitter_publish;
 mod url_util;
 mod web_reader;
 mod wechat;
+pub mod wechat_human_boundary;
 mod wechat_image;
 pub mod wechat_whitelist;
 pub mod whitelist_assist;
