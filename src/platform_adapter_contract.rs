@@ -101,6 +101,18 @@ pub fn validate_descriptor(
     if !KNOWN_PLATFORM_IDS.contains(&descriptor.id.as_str()) {
         errors.push(format!("{}: unknown platform id", descriptor.id));
     }
+    validate_lanes(descriptor, &mut errors);
+    let execute_supported = validate_capabilities(descriptor, &mut errors);
+    validate_gates(descriptor, execute_supported, &mut errors);
+    validate_surface_and_deps(descriptor, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn validate_lanes(descriptor: &AdapterDescriptor, errors: &mut Vec<String>) {
     if descriptor.lanes.is_empty() {
         errors.push(format!("{}: at least one lane required", descriptor.id));
     }
@@ -112,6 +124,9 @@ pub fn validate_descriptor(
     for dup in duplicates(descriptor.lanes.iter().map(String::as_str)) {
         errors.push(format!("{}: duplicate lane {dup}", descriptor.id));
     }
+}
+
+fn validate_capabilities(descriptor: &AdapterDescriptor, errors: &mut Vec<String>) -> bool {
     for dup in duplicates(
         descriptor
             .capabilities
@@ -160,26 +175,38 @@ pub fn validate_descriptor(
             ));
         }
     }
+    execute_supported
+}
+
+fn validate_gates(
+    descriptor: &AdapterDescriptor,
+    execute_supported: bool,
+    errors: &mut Vec<String>,
+) {
     for gate in &descriptor.gates {
         if !KNOWN_GATES.contains(&gate.as_str()) {
             errors.push(format!("{}: unknown gate {gate}", descriptor.id));
         }
     }
-    if execute_supported {
-        if descriptor.human_confirm_point.trim().is_empty() {
-            errors.push(format!(
-                "{}: execute supported without human_confirm_point",
-                descriptor.id
-            ));
-        }
-        let local_only = descriptor.lanes.iter().all(|lane| lane == "local-export");
-        if !local_only && !descriptor.gates.iter().any(|gate| gate == "ai_label") {
-            errors.push(format!(
-                "{}: execute supported without ai_label gate",
-                descriptor.id
-            ));
-        }
+    if !execute_supported {
+        return;
     }
+    if descriptor.human_confirm_point.trim().is_empty() {
+        errors.push(format!(
+            "{}: execute supported without human_confirm_point",
+            descriptor.id
+        ));
+    }
+    let local_only = descriptor.lanes.iter().all(|lane| lane == "local-export");
+    if !local_only && !descriptor.gates.iter().any(|gate| gate == "ai_label") {
+        errors.push(format!(
+            "{}: execute supported without ai_label gate",
+            descriptor.id
+        ));
+    }
+}
+
+fn validate_surface_and_deps(descriptor: &AdapterDescriptor, errors: &mut Vec<String>) {
     for surface in &descriptor.public_surface {
         if !UNIFIED_VERBS.contains(&surface.as_str()) {
             errors.push(format!(
@@ -206,11 +233,6 @@ pub fn validate_descriptor(
                 descriptor.id
             ));
         }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
     }
 }
 
