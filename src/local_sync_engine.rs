@@ -48,6 +48,8 @@ pub struct SyncPlan<'a> {
     pub publish_owner: &'a str,
     pub adapter_platform: &'a str,
     pub adapter_lane: &'a str,
+    /// 适配器申请的权限：禁止 debugger 与全站权限（规格 §7）。
+    pub adapter_permissions: &'a [&'a str],
     /// 零 Token 保底：确定性规则产出且预算为 0。
     pub fallback_deterministic: bool,
     pub fallback_token_budget: u32,
@@ -112,6 +114,25 @@ pub fn validate_sync_plan(plan: &SyncPlan<'_>) -> Result<(), SyncError> {
             "adapter lane 只允许 api/cdp/offline-package/local-export",
         ));
     }
+    // §7 权限边界：debugger / 全站权限一律拒绝，不做浏览器自动化发布
+    const FORBIDDEN_PERMISSIONS: &[&str] = &[
+        "debugger",
+        "<all_urls>",
+        "all-sites",
+        "*://*/*",
+        "http://*/*",
+        "https://*/*",
+    ];
+    if plan
+        .adapter_permissions
+        .iter()
+        .any(|perm| FORBIDDEN_PERMISSIONS.contains(perm))
+    {
+        return Err(err(
+            "permission_too_broad",
+            "适配器只申请车道必需权限；debugger 与全站权限拒绝接入",
+        ));
+    }
     // §4 零 Token 确定性保底
     if !plan.fallback_deterministic || plan.fallback_token_budget != 0 {
         return Err(err(
@@ -174,6 +195,7 @@ mod tests {
             publish_owner: "publisher",
             adapter_platform: "wechat",
             adapter_lane: "api",
+            adapter_permissions: &["storage"],
             fallback_deterministic: true,
             fallback_token_budget: 0,
             sdk_schema: "moonpub-item/v1",
@@ -317,5 +339,19 @@ mod tests {
             ..upgrade
         };
         assert!(validate_sync_plan(&upgrade_ok).is_ok());
+    }
+
+    #[test]
+    fn debugger_and_all_sites_permissions_rejected() {
+        for perm in ["debugger", "<all_urls>", "*://*/*"] {
+            let plan = SyncPlan {
+                adapter_permissions: &[perm],
+                ..good()
+            };
+            assert_eq!(
+                validate_sync_plan(&plan).unwrap_err().code,
+                "permission_too_broad"
+            );
+        }
     }
 }
