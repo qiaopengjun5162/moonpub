@@ -24,6 +24,7 @@ pub mod draft;
 mod draft_audit;
 mod draft_provenance;
 pub mod dual_channel;
+pub mod effect_log;
 pub mod error;
 pub mod evidence;
 pub mod export;
