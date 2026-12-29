@@ -110,7 +110,7 @@ pub fn validate_gates(results: &[(&str, &str)]) -> Result<(), String> {
 pub fn validate_form_fields(fields: &[(&str, Option<&str>, Option<&str>)]) -> Result<(), String> {
     for (name, label, value) in fields {
         let optional = matches!(*label, Some("选填") | Some("optional"));
-        let empty = value.map(|v| v.trim().is_empty()).unwrap_or(true);
+        let empty = match value { Some(v) => v.trim().is_empty(), None => true };
         if !optional && empty {
             return Err(format!("field {name} not marked optional and empty: fill it"));
         }
