@@ -59,7 +59,11 @@ pub fn validate_operations(ops: &[PublishOperation], bypass: bool) -> Result<(),
             }
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 pub fn retry_decision(op: &PublishOperation, current_version: &str) -> RetryDecision {
@@ -86,14 +90,21 @@ mod tests {
         }
     }
     #[test]
-    fn single_ok() { assert!(validate_operations(&[op("op-1")], false).is_ok()); }
+    fn single_ok() {
+        assert!(validate_operations(&[op("op-1")], false).is_ok());
+    }
     #[test]
-    fn empty_rejected() { assert!(validate_operations(&[], false).is_err()); }
+    fn empty_rejected() {
+        assert!(validate_operations(&[], false).is_err());
+    }
     #[test]
-    fn bypass_rejected() { assert!(validate_operations(&[op("op-1")], true).is_err()); }
+    fn bypass_rejected() {
+        assert!(validate_operations(&[op("op-1")], true).is_err());
+    }
     #[test]
     fn empty_version_rejected() {
-        let mut o = op("op-1"); o.base_version = " ".into();
+        let mut o = op("op-1");
+        o.base_version = " ".into();
         assert!(validate_operations(&[o], false).is_err());
     }
     #[test]
@@ -102,25 +113,35 @@ mod tests {
     }
     #[test]
     fn supersedes_ok() {
-        let mut b = op("op-2"); b.supersedes = Some("op-1".into()); b.base_version = "v2".into();
+        let mut b = op("op-2");
+        b.supersedes = Some("op-1".into());
+        b.base_version = "v2".into();
         assert!(validate_operations(&[op("op-1"), b], false).is_ok());
     }
     #[test]
     fn id_reused_other_platform_rejected() {
-        let mut b = op("op-1"); b.platform = "douyin".into();
+        let mut b = op("op-1");
+        b.platform = "douyin".into();
         assert!(validate_operations(&[op("op-1"), b], false).is_err());
     }
     #[test]
     fn retry_same_version() {
-        assert_eq!(retry_decision(&op("op-1"), "v1"), RetryDecision::RetrySameOperation);
+        assert_eq!(
+            retry_decision(&op("op-1"), "v1"),
+            RetryDecision::RetrySameOperation
+        );
     }
     #[test]
     fn retry_version_changed_stops() {
-        assert_eq!(retry_decision(&op("op-1"), "v2"), RetryDecision::StopVersionChanged);
+        assert_eq!(
+            retry_decision(&op("op-1"), "v2"),
+            RetryDecision::StopVersionChanged
+        );
     }
     #[test]
     fn confirmed_no_retry() {
-        let mut o = op("op-1"); o.receipt_confirmed = true;
+        let mut o = op("op-1");
+        o.receipt_confirmed = true;
         assert_eq!(retry_decision(&o, "v1"), RetryDecision::AlreadyConfirmed);
     }
 }
