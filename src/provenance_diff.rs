@@ -99,13 +99,16 @@ pub fn audit_provenance_diff(
             ));
         }
         let verdict = verdict_of(image);
-        if image.transform == "none" && verdict != DiffVerdict::Survived {
-            if verdict != DiffVerdict::NothingToPreserve {
-                errors.push(format!(
-                    "{} 声称未变换却溯源字段不一致，声明与事实矛盾",
-                    image.asset_id
-                ));
-            }
+        if image.transform == "none"
+            && !matches!(
+                verdict,
+                DiffVerdict::Survived | DiffVerdict::NothingToPreserve
+            )
+        {
+            errors.push(format!(
+                "{} 声称未变换却溯源字段不一致，声明与事实矛盾",
+                image.asset_id
+            ));
         }
         if image.original_hash == image.derivative_hash
             && matches!(verdict, DiffVerdict::Lost | DiffVerdict::Changed)
