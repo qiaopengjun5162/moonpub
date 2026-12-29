@@ -154,11 +154,11 @@ pub fn audit_converge(input: &ConvergeInput) -> ConvergeReport {
                     errors.push(format!("验收项 {} 宣称已完成但无证据，拒绝", item.id));
                     definitive_failure = true;
                 }
-                if let Some(task) = task {
-                    if !task.done {
-                        errors.push(format!("验收项 {} 已完成但任务表仍有未完成条目", item.id));
-                        definitive_failure = true;
-                    }
+                if let Some(task) = task
+                    && !task.done
+                {
+                    errors.push(format!("验收项 {} 已完成但任务表仍有未完成条目", item.id));
+                    definitive_failure = true;
                 }
             }
             ItemStatus::Pending | ItemStatus::Unknown => {
