@@ -612,6 +612,8 @@ pub enum Command {
         publish: bool,
         /// 声明贴图内容含 AI 生成成分（`--ai`）：`--publish` 在换 token 前硬拒。
         ai_generated: bool,
+        /// 离线预演（`--dry-run`）：只跑本地校验并输出回执，不换 token、不建草稿。
+        dry_run: bool,
     },
     UpdateDraft {
         article: PathBuf,
@@ -1129,9 +1131,10 @@ pub(crate) struct WechatImageArgs {
     pub(crate) to: Option<String>,
     pub(crate) publish: bool,
     pub(crate) ai_generated: bool,
+    pub(crate) dry_run: bool,
 }
 
-/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish] [--ai]`.
+/// Parse `wechat-image <img>... --title <t> [--text <body>] [--to <wxid>] [--publish] [--ai] [--dry-run]`.
 ///
 /// Images are all positionals before the first flag; a value flag without a
 /// value is rejected instead of swallowing the next image. Flags may not be
@@ -1146,18 +1149,19 @@ fn parse_wechat_image(rest: &[String]) -> Result<Command, AppError> {
         to: args.to,
         publish: args.publish,
         ai_generated: args.ai_generated,
+        dry_run: args.dry_run,
     })
 }
 
 fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError> {
-    const USAGE: &str =
-        "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]";
+    const USAGE: &str = "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai] [--dry-run]";
     let mut images = Vec::new();
     let mut title: Option<String> = None;
     let mut text = String::new();
     let mut to: Option<String> = None;
     let mut publish = false;
     let mut ai_generated = false;
+    let mut dry_run = false;
     let mut index = 1;
     while index < rest.len() {
         let arg = &rest[index];
@@ -1199,6 +1203,10 @@ fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError>
                 ai_generated = true;
                 index += 1;
             }
+            "--dry-run" => {
+                dry_run = true;
+                index += 1;
+            }
             v if v.starts_with('-') => return Err(AppError::UnknownOption(v.to_owned())),
             v => {
                 images.push(PathBuf::from(v));
@@ -1217,6 +1225,7 @@ fn parse_wechat_image_args(rest: &[String]) -> Result<WechatImageArgs, AppError>
         to,
         publish,
         ai_generated,
+        dry_run,
     })
 }
 
@@ -7183,6 +7192,7 @@ mod tests {
                 "wxid_1",
                 "--publish",
                 "--ai",
+                "--dry-run",
             ],
         ))
         .unwrap();
@@ -7193,6 +7203,7 @@ mod tests {
             to,
             publish,
             ai_generated,
+            dry_run,
         } = options.command
         else {
             panic!("expected WechatImage");
@@ -7203,6 +7214,7 @@ mod tests {
         assert_eq!(to.as_deref(), Some("wxid_1"));
         assert!(publish);
         assert!(ai_generated);
+        assert!(dry_run);
     }
 
     #[test]
@@ -7213,6 +7225,7 @@ mod tests {
             to,
             publish,
             ai_generated,
+            dry_run,
             ..
         } = options.command
         else {
@@ -7222,6 +7235,7 @@ mod tests {
         assert_eq!(to, None);
         assert!(!publish);
         assert!(!ai_generated);
+        assert!(!dry_run);
     }
 
     #[test]

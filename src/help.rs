@@ -660,10 +660,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "wechat-image",
         group: Group::Publish,
-        usage: "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]",
+        usage: "wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai] [--dry-run]",
         summary: "Post local images as a WeChat image message (贴图)",
         notes: &[
             "Builds a newspic draft (plain-text body, up to 20 images, first is the cover).",
+            "--dry-run runs offline checks only (title, images, copy_risk, AI declaration) and prints a receipt with the plan: no token, no upload, no draft, no network; high-risk wording and undeclared AI (local same-title sidecar without --ai) fail the dry-run.",
             "Default: draft + phone preview only; --publish really mass-publishes the draft.",
             "Images must be jpg/jpeg/png; uploaded as permanent material, EXIF is not stripped.",
             "Preview recipient: --to, WECHAT_PREVIEW_TO, or <articles>/.moonpub/preview_to.",

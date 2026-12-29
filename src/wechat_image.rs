@@ -334,6 +334,131 @@ pub(crate) struct ImagePostOutcome {
     pub(crate) ai_declaration_required: bool,
 }
 
+/// `--dry-run` 离线预演回执：只含本地校验结论与后续计划，
+/// 不含 media_id，因为没有换 token、没有上传、没有建草稿。
+#[derive(Debug)]
+pub(crate) struct ImagePostDryRunOutcome {
+    pub(crate) title: String,
+    pub(crate) images: Vec<PathBuf>,
+    pub(crate) text_chars: usize,
+    pub(crate) text_truncated: bool,
+    pub(crate) publish_intent: bool,
+    pub(crate) ai_declaration_required: bool,
+}
+
+impl ImagePostDryRunOutcome {
+    fn plan(&self) -> Vec<&'static str> {
+        let mut plan = vec![
+            "upload permanent image material",
+            "create newspic draft",
+            "send phone preview",
+        ];
+        if self.ai_declaration_required {
+            plan.push("publish manually in WeChat backend and tick AI declaration");
+        } else if self.publish_intent {
+            plan.push("mass publish after human confirmation");
+        } else {
+            plan.push("publish manually after human confirmation");
+        }
+        plan
+    }
+
+    pub(crate) fn text_report(&self) -> String {
+        let mut out = format!(
+            "wechat-image dry-run ok (offline; no token, no draft, no network)\n  title: {}\n  images: {} (first is cover)\n  text chars: {}{}\n  ai_declaration_required: {}\n  plan: {}",
+            self.title,
+            self.images.len(),
+            self.text_chars,
+            if self.text_truncated {
+                " (truncated to limit)"
+            } else {
+                ""
+            },
+            self.ai_declaration_required,
+            self.plan().join(" -> ")
+        );
+        out.push_str(&image_post_ai_declaration_warning_line(
+            self.ai_declaration_required,
+        ));
+        out
+    }
+
+    pub(crate) fn json_report(&self) -> String {
+        serde_json::json!({
+            "command": "wechat-image",
+            "dry_run": true,
+            "ok": true,
+            "network": false,
+            "draft_created": false,
+            "title": self.title,
+            "image_count": self.images.len(),
+            "images": self.images,
+            "text_chars": self.text_chars,
+            "text_truncated": self.text_truncated,
+            "publish_intent": self.publish_intent,
+            "ai_declaration_required": self.ai_declaration_required,
+            "copy_risk_high": [],
+            "plan": self.plan(),
+        })
+        .to_string()
+    }
+}
+
+/// 离线预演入口：侧车目录固定为 `.moonpub/wechat-image`。
+pub(crate) fn run_image_post_dry_run(
+    request: ImagePostRequest<'_>,
+) -> Result<ImagePostDryRunOutcome, AppError> {
+    run_image_post_dry_run_in(Path::new(DRAFT_DIR), request)
+}
+
+/// `--dry-run` 校验本体（规格 `docs/sdd/wechat-image-dry-run.md`）：
+/// 闸门顺序 AI 标识 -> 标题 -> 图片 -> copy_risk；高危词在预演即硬拒，
+/// 比草稿路径更严，因为通过即代表可进入人工确认。不构造 client、
+/// 不读凭证、不写草稿留档，结构上没有网络 seam。
+pub(crate) fn run_image_post_dry_run_in(
+    dir: &Path,
+    request: ImagePostRequest<'_>,
+) -> Result<ImagePostDryRunOutcome, AppError> {
+    image_post_ai_declaration_gate(request.ai_generated, request.publish)?;
+    if !request.ai_generated && local_draft_ai_declaration(dir, request.title) {
+        return Err(AppError::BuildFailed {
+            step: "wechat-image",
+            message: "本地同标题贴图留档已声明含 AI 生成成分，但本次未给 --ai：\
+                dry-run 拒绝未声明的 AI 内容；请补 --ai 重新预演，\
+                或确认内容并非 AI 生成后删除同标题 .draft.meta.json 侧车"
+                .to_owned(),
+        });
+    }
+    if request.title.trim().is_empty() {
+        return Err(AppError::BuildFailed {
+            step: "wechat-image",
+            message: "贴图标题不能为空：请给 --title 一个非空标题后重新 dry-run".to_owned(),
+        });
+    }
+    check_images(request.images)?;
+    let findings = newspic_copy_risk_high(request.title, request.text);
+    if !findings.is_empty() {
+        return Err(AppError::BuildFailed {
+            step: "wechat-image",
+            message: format!(
+                "贴图文案命中 {} 处广告法高危词（{}）：dry-run 是发表前闸门，\
+                 在换 token 之前拒；请先改 --title/--text 里这些词再重试（notice 级不拦）",
+                findings.len(),
+                list_copy_risk_findings(&findings)
+            ),
+        });
+    }
+    let text_chars = request.text.chars().count();
+    Ok(ImagePostDryRunOutcome {
+        title: request.title.to_owned(),
+        images: request.images.to_vec(),
+        text_chars: text_chars.min(MAX_TEXT_CHARS),
+        text_truncated: text_chars > MAX_TEXT_CHARS,
+        publish_intent: request.publish,
+        ai_declaration_required: request.ai_generated,
+    })
+}
+
 /// 统一通道判定（`config::resolve_channel`）：选到 cookie 且 Phase 3 尚未覆盖
 /// 贴图时，在构建 client / 调 `/cgi-bin/token` 之前明确失败，不静默回落 appsecret。
 fn ensure_image_channel(cfg: &Config, env_auth_method: Option<&str>) -> Result<(), AppError> {
@@ -1253,6 +1378,122 @@ mod tests {
         assert!(!local_draft_ai_declaration(&root, "不存在"));
         assert!(!local_draft_ai_declaration(&root.join("missing"), "周末"));
 
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    fn dry_run_request<'a>(
+        images: &'a [PathBuf],
+        title: &'a str,
+        publish: bool,
+        ai_generated: bool,
+    ) -> ImagePostRequest<'a> {
+        ImagePostRequest {
+            images,
+            title,
+            text: "正文",
+            to: None,
+            publish,
+            ai_generated,
+        }
+    }
+
+    /// AC-1：正常 AI 贴图 dry-run 通过，回执标明离线、未建草稿与后续计划。
+    #[test]
+    fn dry_run_passes_normal_ai_image_and_reports_plan() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-dry-run-ok").unwrap();
+        let img = root.join("arch.png");
+        create_file(&img, "").unwrap();
+        let images = vec![img];
+        let outcome = run_image_post_dry_run_in(
+            &root.join("drafts"),
+            dry_run_request(&images, "我做了一个本地优先的发布工具", false, true),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&outcome.json_report()).unwrap();
+        assert_eq!(value["dry_run"], true);
+        assert_eq!(value["network"], false);
+        assert_eq!(value["draft_created"], false);
+        assert_eq!(value["image_count"], 1);
+        assert_eq!(value["ai_declaration_required"], true);
+        assert_eq!(value["copy_risk_high"], serde_json::json!([]));
+        assert!(outcome.text_report().contains("dry-run ok"));
+        assert!(
+            !root.join("drafts").exists(),
+            "dry-run must not write draft archive"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// AC-2/3/5：dry-run 能失败——高危词、AI+publish、空标题、坏图都硬拒，
+    /// 且 AI 闸排在 copy_risk 之前。
+    #[test]
+    fn dry_run_refuses_violations_before_any_network() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-dry-run-refuse").unwrap();
+        let img = root.join("photo.png");
+        create_file(&img, "").unwrap();
+        let images = vec![img];
+        let drafts = root.join("drafts");
+
+        let err = run_image_post_dry_run_in(
+            &drafts,
+            dry_run_request(&images, "全网第一的周末", false, false),
+        )
+        .expect_err("high-risk title must fail dry-run");
+        assert!(err.to_string().contains("广告法高危词"), "{err}");
+
+        let err = run_image_post_dry_run_in(
+            &drafts,
+            dry_run_request(&images, "全网第一的周末", true, true),
+        )
+        .expect_err("ai + publish must fail dry-run");
+        let message = err.to_string();
+        assert!(message.contains("AI 生成"), "{message}");
+        assert!(!message.contains("广告法高危词"), "{message}");
+
+        assert!(
+            run_image_post_dry_run_in(&drafts, dry_run_request(&images, "  ", false, false))
+                .is_err()
+        );
+        let bad = vec![root.join("photo.gif")];
+        assert!(
+            run_image_post_dry_run_in(&drafts, dry_run_request(&bad, "周末", false, false))
+                .is_err()
+        );
+        let missing = vec![root.join("missing.png")];
+        assert!(
+            run_image_post_dry_run_in(&drafts, dry_run_request(&missing, "周末", false, false))
+                .is_err()
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// AC-4：本地同标题侧车已声明 AI、本次未给 `--ai` 时 dry-run 拒绝未声明。
+    #[test]
+    fn dry_run_refuses_undeclared_ai_from_local_sidecar() {
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-dry-run-sidecar").unwrap();
+        let img = root.join("arch.png");
+        create_file(&img, "").unwrap();
+        let drafts = root.join("drafts");
+        create_file(
+            &drafts.join("1-arch.draft.meta.json"),
+            r#"{"title":"架构图","ai_declaration_required":true}"#,
+        )
+        .unwrap();
+        let images = vec![img];
+        let err =
+            run_image_post_dry_run_in(&drafts, dry_run_request(&images, "架构图", false, false))
+                .expect_err("undeclared AI must fail dry-run");
+        assert!(err.to_string().contains("--ai"), "{err}");
+        assert!(
+            run_image_post_dry_run_in(&drafts, dry_run_request(&images, "架构图", false, true))
+                .is_ok()
+        );
         std::fs::remove_dir_all(root).ok();
     }
 }

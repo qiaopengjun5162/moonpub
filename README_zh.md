@@ -281,6 +281,13 @@ moonpub ship Articles/drafts/我的第一篇文章.md --style literary
 moonpub wechat-image 图片.jpg --title 周末随手拍 --text 走上山顶，风很大
 ```
 
+发表前先离线预演（不换 token、不建草稿、不联网，只跑标题/图片/
+广告法高危词/AI 标识校验并输出回执与计划；AI 生成图加 `--ai`）：
+
+```bash
+moonpub wechat-image 图片.jpg --title 周末随手拍 --ai --dry-run
+```
+
 默认**只建草稿 + 发手机预览，不群发**；确认样式后再决定发布。接收人取自 `--to`、
 `WECHAT_PREVIEW_TO` 或 `.moonpub/preview_to`。要真正群发（需认证号）才显式加 `--publish`：
 
