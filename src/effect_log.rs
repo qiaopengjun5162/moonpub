@@ -69,19 +69,24 @@ fn hash_looks_valid(hash: &str) -> bool {
 
 /// 把效果集合按 seq 重组后核对顺序与完整性（规格 §4）。
 pub fn audit_effects(effects: &[Effect<'_>]) -> AuditReport {
-    let mut anomalies = Vec::new();
     if effects.is_empty() {
-        anomalies.push(anomaly(
+        return report(vec![anomaly(
             "empty_log",
             "效果日志为空：缺证据不等于通过".to_string(),
-        ));
-        return report(anomalies);
+        )]);
     }
-
     let mut sorted: Vec<&Effect<'_>> = effects.iter().collect();
     sorted.sort_by_key(|effect| effect.seq);
+    let mut anomalies = Vec::new();
+    check_fields(&sorted, &mut anomalies);
+    check_completeness(&sorted, &mut anomalies);
+    check_order(&sorted, &mut anomalies);
+    check_duplicates(&sorted, &mut anomalies);
+    report(anomalies)
+}
 
-    // 字段与序号核对。
+/// 字段形态与 seq 连续性（规格 §2/§4）。
+fn check_fields(sorted: &[&Effect<'_>], anomalies: &mut Vec<Anomaly>) {
     for (index, effect) in sorted.iter().enumerate() {
         if rank(effect.kind).is_none() {
             anomalies.push(anomaly(
@@ -114,13 +119,15 @@ pub fn audit_effects(effects: &[Effect<'_>]) -> AuditReport {
             } else if effect.seq != previous + 1 {
                 anomalies.push(anomaly(
                     "seq_gap",
-                    format!("seq {} -> {} 跳号，效果可能丢失", previous, effect.seq),
+                    format!("seq {previous} -> {} 跳号，效果可能丢失", effect.seq),
                 ));
             }
         }
     }
+}
 
-    // 完整性与跨流前置条件。
+/// 完整性与跨流前置条件（规格 §4）。
+fn check_completeness(sorted: &[&Effect<'_>], anomalies: &mut Vec<Anomaly>) {
     let first_seq = |kind: &str| {
         sorted
             .iter()
@@ -139,39 +146,38 @@ pub fn audit_effects(effects: &[Effect<'_>]) -> AuditReport {
     }
     let confirm_seq = first_seq("confirm");
     for effect in sorted.iter().filter(|effect| is_platform_kind(effect.kind)) {
-        match confirm_seq {
-            Some(seq) if seq < effect.seq => {}
-            _ => anomalies.push(anomaly(
+        if !matches!(confirm_seq, Some(seq) if seq < effect.seq) {
+            anomalies.push(anomaly(
                 "publish_without_confirm",
                 format!(
                     "seq={} kind={} platform={} 之前无人工确认",
                     effect.seq, effect.kind, effect.platform
                 ),
-            )),
+            ));
         }
     }
-    if let Some(receipt_seq) = first_seq("receipt") {
-        match first_seq("published") {
-            Some(seq) if seq < receipt_seq => {}
-            _ => anomalies.push(anomaly(
-                "receipt_before_publish",
-                format!("seq={receipt_seq} receipt 早于任何 published"),
-            )),
-        }
+    if let Some(receipt_seq) = first_seq("receipt")
+        && !matches!(first_seq("published"), Some(seq) if seq < receipt_seq)
+    {
+        anomalies.push(anomaly(
+            "receipt_before_publish",
+            format!("seq={receipt_seq} receipt 早于任何 published"),
+        ));
     }
-    if let Some(reconciled_seq) = first_seq("reconciled") {
-        match first_seq("receipt") {
-            Some(seq) if seq < reconciled_seq => {}
-            _ => anomalies.push(anomaly(
-                "reconciled_before_receipt",
-                format!("seq={reconciled_seq} reconciled 早于 receipt"),
-            )),
-        }
+    if let Some(reconciled_seq) = first_seq("reconciled")
+        && !matches!(first_seq("receipt"), Some(seq) if seq < reconciled_seq)
+    {
+        anomalies.push(anomaly(
+            "reconciled_before_receipt",
+            format!("seq={reconciled_seq} reconciled 早于 receipt"),
+        ));
     }
+}
 
-    // 顺序：全局流与各平台流内 rank 不得倒退（多平台交错合法）。
+/// 顺序：全局流与各平台流内 rank 不得倒退（多平台交错合法）。
+fn check_order(sorted: &[&Effect<'_>], anomalies: &mut Vec<Anomaly>) {
     let mut last_rank: Vec<(&str, u8)> = Vec::new();
-    for effect in &sorted {
+    for effect in sorted {
         let Some(current) = rank(effect.kind) else {
             continue;
         };
@@ -196,8 +202,10 @@ pub fn audit_effects(effects: &[Effect<'_>]) -> AuditReport {
             None => last_rank.push((stream, current)),
         }
     }
+}
 
-    // 重复发布：同平台同哈希、异幂等键（同键重放不判）。
+/// 重复发布：同平台同哈希、异幂等键（同键重放不判）。
+fn check_duplicates(sorted: &[&Effect<'_>], anomalies: &mut Vec<Anomaly>) {
     let published: Vec<&&Effect<'_>> = sorted
         .iter()
         .filter(|effect| effect.kind == "published")
@@ -218,8 +226,6 @@ pub fn audit_effects(effects: &[Effect<'_>]) -> AuditReport {
             }
         }
     }
-
-    report(anomalies)
 }
 
 fn report(anomalies: Vec<Anomaly>) -> AuditReport {
