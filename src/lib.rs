@@ -66,6 +66,7 @@ pub mod preflight;
 pub mod preview;
 pub mod protocol;
 pub mod provenance;
+pub mod provenance_diff;
 pub mod push;
 mod push_browser;
 mod quote;
