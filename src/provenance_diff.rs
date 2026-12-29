@@ -138,7 +138,7 @@ pub fn audit_provenance_diff(
 
 #[cfg(test)]
 mod tests {
-    use super::{audit_provenance_diff, DiffVerdict, ImageProvenance};
+    use super::{DiffVerdict, ImageProvenance, audit_provenance_diff};
 
     fn image(id: &str, original: &[&str], derivative: &[&str]) -> ImageProvenance {
         ImageProvenance {
@@ -178,9 +178,11 @@ mod tests {
         let images = vec![image("a", &["c2pa", "ai_label"], &["ai_label"])];
         let (verdicts, errors) = audit_provenance_diff(&images);
         assert_eq!(verdicts[0].1, DiffVerdict::Lost);
-        assert!(errors
-            .iter()
-            .any(|e| e.contains("c2pa") && e.contains("换回原图")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("c2pa") && e.contains("换回原图"))
+        );
     }
 
     #[test]
