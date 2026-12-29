@@ -1,3 +1,4 @@
+pub mod dual_channel;
 mod ai;
 mod ai_brief;
 pub mod ai_label;
