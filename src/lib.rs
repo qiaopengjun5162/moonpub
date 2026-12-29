@@ -55,6 +55,7 @@ mod memoir;
 pub mod model_escalation_gate;
 pub mod one_source_multi_platform;
 pub mod package_all;
+pub mod partial_rework;
 pub mod plugin;
 pub mod policy;
 pub mod policy_state;
