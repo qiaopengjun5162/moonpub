@@ -85,7 +85,11 @@ impl DedupConfig {
         self.bin
             .clone()
             .filter(|b| !b.trim().is_empty())
-            .or_else(|| std::env::var(VKH_BIN_ENV).ok().filter(|b| !b.trim().is_empty()))
+            .or_else(|| {
+                std::env::var(VKH_BIN_ENV)
+                    .ok()
+                    .filter(|b| !b.trim().is_empty())
+            })
             .unwrap_or_else(|| VKH_BIN_DEFAULT.to_owned())
     }
 }
@@ -223,7 +227,11 @@ pub fn evaluate(
                 d.reason = format!(
                     "vkh 命中 {} 条已归档来源（{}），置信度 {confidence:.1}：{}",
                     matches.len(),
-                    matches.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "),
+                    matches
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     match d.status {
                         "blocked" => "同源素材已处理过，发布前拦截，请复用或换素材",
                         "warn" => "疑似同源，请人工确认是否重复",
@@ -264,8 +272,10 @@ pub fn evaluate(
             d
         }
         Some(2) => {
-            d.reason =
-                format!("vkh 拒绝该查询（退出码 2，参数错误），查重降级警告：{}", stderr.trim());
+            d.reason = format!(
+                "vkh 拒绝该查询（退出码 2，参数错误），查重降级警告：{}",
+                stderr.trim()
+            );
             d
         }
         other => {
@@ -334,7 +344,11 @@ fn parse_matches(stdout: &str) -> Result<Vec<DedupMatch>, String> {
 fn parse_dataless_count(stdout: &str) -> usize {
     serde_json::from_str::<Value>(stdout.trim())
         .ok()
-        .and_then(|v| v.get("dataless").and_then(Value::as_array).map(|arr| arr.len()))
+        .and_then(|v| {
+            v.get("dataless")
+                .and_then(Value::as_array)
+                .map(|arr| arr.len())
+        })
         .unwrap_or(0)
 }
 
@@ -454,7 +468,10 @@ mod tests {
     fn disabled_gate_and_empty_query_degrade_visibly() {
         let mut c = cfg();
         c.enabled = false;
-        assert_eq!(check(&c, "BV1mNkBzrEKM", QueryKind::Source).status, "degraded");
+        assert_eq!(
+            check(&c, "BV1mNkBzrEKM", QueryKind::Source).status,
+            "degraded"
+        );
         assert_eq!(check(&cfg(), "  ", QueryKind::Source).status, "degraded");
     }
 
@@ -485,6 +502,9 @@ mod tests {
             assert!(r.get(key).is_some(), "回执缺字段 {key}");
         }
         assert_eq!(r["schema"], "vkh-dedup-gate/v1");
-        assert!(!r.to_string().contains("/vault/"), "回执不许带文件绝对路径: {r}");
+        assert!(
+            !r.to_string().contains("/vault/"),
+            "回执不许带文件绝对路径: {r}"
+        );
     }
 }
