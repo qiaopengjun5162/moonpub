@@ -19,7 +19,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const TASK_SCHEMA: &str = "moonpub-agent-task/v1";
 const RECEIPT_SCHEMA: &str = "moonpub-agent-receipt/v1";
@@ -581,6 +581,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn task(action: &str) -> Task {
         Task {
