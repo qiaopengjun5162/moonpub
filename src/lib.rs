@@ -63,6 +63,7 @@ pub mod render;
 pub mod ship;
 pub mod status;
 pub mod system;
+pub mod vkh_dedup;
 
 mod ai_flavor;
 mod bili;
