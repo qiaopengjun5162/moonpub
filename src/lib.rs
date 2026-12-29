@@ -1,5 +1,6 @@
 mod ai;
 mod ai_brief;
+pub mod agent_cli_contract;
 pub mod ai_label;
 mod ai_workflow;
 pub mod app;
