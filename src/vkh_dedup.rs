@@ -10,10 +10,13 @@
 //!    且「没查成」永远降级警告，绝不伪装成「查过且干净」。
 //!
 //! 本模块是叶子：只依赖 std 与 serde_json，不认识平台与发布路径。
-//! 接线（dry-run 输出、真发布硬拒）是规格第 2 / 3 阶段的事。
+//! 阶段 2 已把 dry-run 入口接进来（`publish-all` 计划模式、
+//! `wechat-image --dry-run`）；真发布硬拒是阶段 3，尚未接线，
+//! 本模块的结论在真发布路径上还不生效，不得宣称已拦截。
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -66,7 +69,13 @@ pub struct DedupConfig {
     pub warn_threshold: f64,
     /// 整体开关；关闭时结论为 `degraded` 并写明原因，不伪装成 `pass`。
     pub enabled: bool,
+    /// 子进程超时（规格第 5 节建议 10 秒）；超时杀掉子进程并降级警告，
+    /// 不许让 dry-run 无限挂起。
+    pub timeout: Duration,
 }
+
+/// 默认超时 10 秒：vkh 启动约 2ms、现场扫描 vault，秒级应返回。
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Default for DedupConfig {
     fn default() -> Self {
@@ -76,6 +85,7 @@ impl Default for DedupConfig {
             block_threshold: DEFAULT_BLOCK_THRESHOLD,
             warn_threshold: DEFAULT_WARN_THRESHOLD,
             enabled: true,
+            timeout: DEFAULT_TIMEOUT,
         }
     }
 }
@@ -91,6 +101,50 @@ impl DedupConfig {
                     .filter(|b| !b.trim().is_empty())
             })
             .unwrap_or_else(|| VKH_BIN_DEFAULT.to_owned())
+    }
+
+    /// 从环境变量读配置（dry-run 入口用这个，不读 moonpub.toml 凭证）：
+    ///
+    /// - `VKH_BIN`：二进制路径（`resolve_bin` 处理，与 `intake_video` 共用）；
+    /// - `VKH_VAULT`：vault 路径，设置后以 `--vault` 透传；
+    /// - `MOONPUB_VKH_DEDUP=off|0|false|no`：整体关闭，结论仍为
+    ///   `degraded` 并写明原因，不伪装成 `pass`（REQ-11）；
+    /// - `MOONPUB_VKH_BLOCK_THRESHOLD` / `MOONPUB_VKH_WARN_THRESHOLD`：
+    ///   0..=1 的阈值，解析失败或越界时保留默认值（REQ-10）；
+    /// - `MOONPUB_VKH_TIMEOUT_SECS`：正整数秒，解析失败保留默认 10 秒。
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Ok(vault) = std::env::var("VKH_VAULT")
+            && !vault.trim().is_empty()
+        {
+            cfg.vault = Some(PathBuf::from(vault.trim()));
+        }
+        if let Ok(switch) = std::env::var("MOONPUB_VKH_DEDUP")
+            && matches!(
+                switch.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
+        {
+            cfg.enabled = false;
+        }
+        for (name, slot) in [
+            ("MOONPUB_VKH_BLOCK_THRESHOLD", &mut cfg.block_threshold),
+            ("MOONPUB_VKH_WARN_THRESHOLD", &mut cfg.warn_threshold),
+        ] {
+            if let Ok(raw) = std::env::var(name)
+                && let Ok(value) = raw.trim().parse::<f64>()
+                && (0.0..=1.0).contains(&value)
+            {
+                *slot = value;
+            }
+        }
+        if let Ok(raw) = std::env::var("MOONPUB_VKH_TIMEOUT_SECS")
+            && let Ok(secs) = raw.trim().parse::<u64>()
+            && secs > 0
+        {
+            cfg.timeout = Duration::from_secs(secs);
+        }
+        cfg
     }
 }
 
@@ -124,6 +178,31 @@ pub struct DedupDecision {
 impl DedupDecision {
     pub fn is_blocked(&self) -> bool {
         self.status == "blocked"
+    }
+
+    /// dry-run 文本回执一行：状态、查询与理由都在，`blocked` 指名命中
+    /// 来源 ID / 标题 / 已有成果类型（规格 6.4），`degraded` 明说没查成。
+    pub fn report_line(&self) -> String {
+        let mut line = format!(
+            "vkh 查重 [{}] query={:?} ({})：{}",
+            self.status,
+            self.query,
+            self.query_kind.id(),
+            self.reason
+        );
+        for m in &self.matches {
+            line.push_str(&format!(
+                "\n    命中 {}《{}》已有成果：{}",
+                m.id,
+                m.title,
+                if m.kinds.is_empty() {
+                    "（未标注）".to_owned()
+                } else {
+                    m.kinds.join("、")
+                }
+            ));
+        }
+        line
     }
 
     /// 回执 JSON（`vkh-dedup-gate/v1`），字段见规格第 7 节。
@@ -186,7 +265,44 @@ pub fn check(config: &DedupConfig, query: &str, kind: QueryKind) -> DedupDecisio
     if let Some(vault) = &config.vault {
         cmd.arg("--vault").arg(vault);
     }
-    match cmd.output() {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let mut d = base(config, query, kind);
+            d.reason = format!(
+                "vkh 不可用（{bin}: {e}），查重降级警告，不硬拦；\
+                 安装 vkh 或用 VKH_BIN 指定绝对路径后可恢复查重"
+            );
+            return d;
+        }
+    };
+    // 带超时等子进程：vkh 输出是小 JSON，管道缓冲足够；超时杀掉并降级，
+    // 不许 dry-run 被挂死的 vkh 无限拖住（规格第 5 节）。
+    let deadline = Instant::now() + config.timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let mut d = base(config, query, kind);
+                d.reason = format!(
+                    "vkh 超时（{} 秒未返回），查重降级警告，不硬拦；\
+                     检查 vault 是否可读，或用 MOONPUB_VKH_TIMEOUT_SECS 调大超时",
+                    config.timeout.as_secs()
+                );
+                return d;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let mut d = base(config, query, kind);
+                d.reason = format!("vkh 子进程等待失败（{e}），查重降级警告");
+                return d;
+            }
+        }
+    }
+    match child.wait_with_output() {
         Ok(out) => evaluate(
             config,
             query,
@@ -197,13 +313,98 @@ pub fn check(config: &DedupConfig, query: &str, kind: QueryKind) -> DedupDecisio
         ),
         Err(e) => {
             let mut d = base(config, query, kind);
-            d.reason = format!(
-                "vkh 不可用（{bin}: {e}），查重降级警告，不硬拦；\
-                 安装 vkh 或用 VKH_BIN 指定绝对路径后可恢复查重"
-            );
+            d.reason = format!("vkh 输出读取失败（{e}），查重降级警告");
             d
         }
     }
+}
+
+/// 从待发布文章提取查重查询（规格 6.2，取到即停）：
+/// frontmatter `source_url` → `external_id` → 正文第一个 http(s) 链接
+/// （以上都是精确标识）→ 标题（frontmatter `title` 或正文 H1，只警告）。
+/// 四者皆无返回 `None`，调用方必须报 `degraded`，不许报 `pass`。
+pub fn extract_query(markdown: &str) -> Option<(String, QueryKind)> {
+    let (frontmatter, body) = split_frontmatter(markdown);
+    for key in ["source_url", "external_id"] {
+        if let Some(value) = frontmatter_value(frontmatter, key) {
+            return Some((value, QueryKind::Source));
+        }
+    }
+    if let Some(url) = first_url(body) {
+        return Some((url, QueryKind::Source));
+    }
+    if let Some(title) = frontmatter_value(frontmatter, "title") {
+        return Some((title, QueryKind::Title));
+    }
+    body.lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .map(|title| (title, QueryKind::Title))
+}
+
+/// 对整篇文章跑查重：提取不到任何标识时结论为 `degraded`（无可查标识），
+/// 绝不伪装成「查过且干净」。
+pub fn check_article(config: &DedupConfig, markdown: &str) -> DedupDecision {
+    match extract_query(markdown) {
+        Some((query, kind)) => check(config, &query, kind),
+        None => degraded(
+            config,
+            "文章无 source_url / external_id / 正文链接 / 标题，无可查标识，查重降级警告",
+        ),
+    }
+}
+
+/// 没查成的降级结论（文章读不到、无标识等）：状态 `degraded`、置信度
+/// 为空，理由由调用方写清，绝不伪装成 `pass`。
+pub fn degraded(config: &DedupConfig, reason: impl Into<String>) -> DedupDecision {
+    let mut d = base(config, "", QueryKind::Title);
+    d.reason = reason.into();
+    d
+}
+
+fn split_frontmatter(markdown: &str) -> (&str, &str) {
+    let text = markdown
+        .strip_prefix('\u{feff}')
+        .unwrap_or(markdown)
+        .trim_start();
+    if let Some(rest) = text.strip_prefix("---") {
+        if let Some(end) = rest.find("\n---") {
+            return (&rest[..end], &rest[end + 4..]);
+        }
+        return (rest, "");
+    }
+    ("", text)
+}
+
+fn frontmatter_value(frontmatter: &str, key: &str) -> Option<String> {
+    frontmatter.lines().find_map(|line| {
+        let (k, v) = line.trim().split_once(':')?;
+        if k.trim() != key {
+            return None;
+        }
+        let value = v
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_owned();
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+fn first_url(body: &str) -> Option<String> {
+    let start = [body.find("https://"), body.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let url: String = body[start..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ']' | '>' | '"' | '\''))
+        .collect();
+    let url = url
+        .trim_end_matches(['.', ',', ';', ':', '。', '，', '；', '：'])
+        .to_owned();
+    (!url.is_empty()).then_some(url)
 }
 
 /// 纯判定：退出码 + stdout + stderr → 结论。单测离线覆盖全部分支，
@@ -506,5 +707,71 @@ mod tests {
             !r.to_string().contains("/vault/"),
             "回执不许带文件绝对路径: {r}"
         );
+    }
+
+    /// AC-9 前置（规格 6.2）：查询提取顺序 source_url > external_id >
+    /// 正文首链 > 标题；精确标识与标题的种类不能混。
+    #[test]
+    fn extract_query_follows_spec_order() {
+        let md = "---\ntitle: 标题\nsource_url: https://www.bilibili.com/video/BV1\nexternal_id: bili:BV2\n---\n\n正文 https://example.com/a\n";
+        assert_eq!(
+            extract_query(md),
+            Some((
+                "https://www.bilibili.com/video/BV1".to_owned(),
+                QueryKind::Source
+            ))
+        );
+        let md = "---\ntitle: 标题\nexternal_id: bili:BV2\n---\n\n正文 https://example.com/a\n";
+        assert_eq!(
+            extract_query(md),
+            Some(("bili:BV2".to_owned(), QueryKind::Source))
+        );
+        let md = "---\ntitle: 标题\n---\n\n看 [视频](https://www.bilibili.com/video/BV3)。\n";
+        assert_eq!(
+            extract_query(md),
+            Some((
+                "https://www.bilibili.com/video/BV3".to_owned(),
+                QueryKind::Source
+            ))
+        );
+        let md = "---\ntitle: 只有标题\n---\n\n正文没有链接。\n";
+        assert_eq!(
+            extract_query(md),
+            Some(("只有标题".to_owned(), QueryKind::Title))
+        );
+        assert_eq!(
+            extract_query("# H1 标题\n\n正文。\n"),
+            Some(("H1 标题".to_owned(), QueryKind::Title))
+        );
+        assert_eq!(extract_query("正文没有标识也没有标题。\n"), None);
+    }
+
+    /// 无可查标识时降级警告，绝不报 pass（规格 6.2）。
+    #[test]
+    fn article_without_identifier_degrades_not_passes() {
+        let d = check_article(&cfg(), "正文没有标识也没有标题。\n");
+        assert_eq!(d.status, "degraded");
+        assert!(d.report_line().contains("[degraded]"));
+    }
+
+    /// 超时必须降级而不是挂死 dry-run（规格第 5 节）。
+    #[cfg(unix)]
+    #[test]
+    fn slow_vkh_times_out_into_degraded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("moonpub-vkh-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("vkh-slow");
+        std::fs::write(&script, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = cfg();
+        c.bin = Some(script.display().to_string());
+        c.timeout = Duration::from_millis(200);
+        let started = Instant::now();
+        let d = check(&c, "BV1mNkBzrEKM", QueryKind::Source);
+        assert_eq!(d.status, "degraded");
+        assert!(d.reason.contains("超时"), "{}", d.reason);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

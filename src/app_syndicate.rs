@@ -32,6 +32,7 @@ use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus};
 use crate::publish_plan::{self, PlanAction, PlanEntry, PublishPlan};
 use crate::receipt::{Execution, PublishReceipt, Skipped};
 use crate::status::{add_status, status_report};
+use crate::vkh_dedup::{DedupConfig, DedupDecision};
 use crate::youtube::{YoutubeCommand, parse_youtube_command, run_youtube_capture};
 
 fn platform_automation_failed(message: String) -> AppError {
@@ -458,8 +459,23 @@ pub(crate) fn run_publish_all(
         ignore_ledger,
         args,
     );
+    // vkh 查重闸门（vkh-dedup-gate 阶段 2）：只在 dry-run 语义下跑——
+    // 计划模式与 --explain。真发布（--execute 且非 --explain）尚未接线，
+    // 属阶段 3 需真机验证；这里不跑、不拦，也不宣称闸门已在真发布生效。
+    let dedup = if args.execute && !args.explain {
+        None
+    } else {
+        Some(dedup_for_article(articles_dir, &args.article))
+    };
     if args.explain {
-        return render_publish_plan(args, &plan, ignore_ledger, &ledger_path, json);
+        return render_publish_plan(
+            args,
+            &plan,
+            ignore_ledger,
+            &ledger_path,
+            dedup.as_ref(),
+            json,
+        );
     }
     // 可选 NDJSON 进度事件：默认 NullSink（零输出），既有的计划/执行输出逐字不变。
     let mut sink = publish_progress_sink(args)?;
@@ -470,7 +486,10 @@ pub(crate) fn run_publish_all(
         slug: &slug,
         args,
     };
-    let mut outcome = PublishAllOutcome::default();
+    let mut outcome = PublishAllOutcome {
+        dedup,
+        ..PublishAllOutcome::default()
+    };
     for (index, entry) in plan.entries.iter().enumerate() {
         let progress = ProgressCount { done: index, total };
         handle_plan_entry(
@@ -634,6 +653,22 @@ struct PublishAllCtx<'a> {
 struct PublishAllOutcome {
     receipts: Vec<PublishReceipt>,
     failures: Vec<String>,
+    /// dry-run 查重结论；真发布路径为 `None`（阶段 3 未接线，回执写 null）。
+    dedup: Option<DedupDecision>,
+}
+
+/// 读文章并跑 vkh 查重；文章读不到时降级警告而不是让计划模式失败——
+/// 计划本身不依赖正文，查重没查成必须明说，不能伪装 pass。
+fn dedup_for_article(articles_dir: &Path, article: &Path) -> DedupDecision {
+    let config = DedupConfig::from_env();
+    let path = resolve_article_path(articles_dir, article);
+    match std::fs::read_to_string(&path) {
+        Ok(markdown) => crate::vkh_dedup::check_article(&config, &markdown),
+        Err(e) => crate::vkh_dedup::degraded(
+            &config,
+            format!("文章读不到（{}：{e}），查重降级警告", path.display()),
+        ),
+    }
 }
 
 fn dry_run_receipt(platform: Platform) -> PublishReceipt {
@@ -649,6 +684,7 @@ fn render_publish_plan(
     plan: &PublishPlan,
     ignore_ledger: bool,
     ledger_path: &Path,
+    dedup: Option<&DedupDecision>,
     json: bool,
 ) -> Result<String, AppError> {
     if json {
@@ -658,6 +694,7 @@ fn render_publish_plan(
             "slug": plan.slug,
             "execute_requested": args.execute,
             "ignore_ledger": ignore_ledger,
+            "vkh_dedup": dedup.map(DedupDecision::receipt_json),
             "entries": plan.entries,
         });
         return serde_json::to_string_pretty(&payload).map_err(|e| AppError::Io {
@@ -665,12 +702,19 @@ fn render_publish_plan(
             source: std::io::Error::other(e),
         });
     }
-    Ok(publish_plan_text(
+    let mut text = publish_plan_text(
         &plan.slug,
         args.execute,
         &plan.entries,
         plan.execute_count(),
-    ))
+    );
+    if let Some(dedup) = dedup {
+        text.push_str(&format!("\n{}", dedup.report_line()));
+        if dedup.is_blocked() {
+            text.push_str("\n查重拦截：同源素材已处理过，dry-run 只报告、未发布；请复用已有成果或换素材，人工确认后再决定是否继续。");
+        }
+    }
+    Ok(text)
 }
 
 fn publish_plan_text(
@@ -1132,6 +1176,7 @@ fn finish_publish_all(
             "article": args.article.display().to_string(),
             "slug": slug,
             "execute": args.execute,
+            "vkh_dedup": outcome.dedup.as_ref().map(DedupDecision::receipt_json),
             "results": results,
             "states": states,
         });
@@ -1145,6 +1190,7 @@ fn finish_publish_all(
         args.execute,
         &outcome.receipts,
         &states,
+        outcome.dedup.as_ref(),
     ))
 }
 
@@ -1153,6 +1199,7 @@ fn publish_all_text(
     execute: bool,
     receipts: &[PublishReceipt],
     states: &[PlatformStatus],
+    dedup: Option<&DedupDecision>,
 ) -> String {
     let mode = if execute {
         "EXECUTE（真发）"
@@ -1160,6 +1207,15 @@ fn publish_all_text(
         "PLAN（仅计划，未发请求）"
     };
     let mut lines = vec![format!("publish-all · {slug} · {mode}")];
+    if let Some(dedup) = dedup {
+        lines.push(dedup.report_line());
+        if dedup.is_blocked() {
+            lines.push(
+                "查重拦截：同源素材已处理过，dry-run 只报告、未发布；请复用已有成果或换素材，人工确认后再决定是否继续。"
+                    .to_owned(),
+            );
+        }
+    }
     for receipt in receipts {
         lines.push(receipt_line(receipt));
     }
@@ -1856,6 +1912,10 @@ mod tests {
         assert_eq!(value["slug"], "demo");
         assert_eq!(value["execute_requested"], true);
         assert_eq!(value["ignore_ledger"], false);
+        // vkh 查重闸门进 dry-run 回执（阶段 2）；文章文件不存在时
+        // 必须 degraded 警告，不许伪装 pass。
+        assert_eq!(value["vkh_dedup"]["schema"], "vkh-dedup-gate/v1");
+        assert_eq!(value["vkh_dedup"]["status"], "degraded");
         let entries = value["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0]["platform"], "wechat");
