@@ -114,7 +114,7 @@ pub fn validate_item(item: &Item<'_>) -> Result<(), ContractError> {
                 return Err(err(
                     "missing_idempotency_key",
                     "publish 须带 idempotency_key，防重复发布",
-                ))
+                ));
             }
         }
         if !item.human_confirmed {
@@ -139,7 +139,7 @@ pub fn validate_receipt(status: &str, exit_code: i32) -> Result<(), ContractErro
             return Err(err(
                 "unknown_status",
                 "status 只允许 planned/drafted/published/verified/blocked/failed",
-            ))
+            ));
         }
     };
     if ok {
