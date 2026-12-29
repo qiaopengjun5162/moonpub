@@ -10,6 +10,7 @@ mod app_draft_follow_up;
 mod app_publish_commands;
 mod app_support;
 mod app_syndicate;
+pub mod approval_expiry;
 pub mod article;
 pub mod aux_model_routing;
 mod bare_domains;
