@@ -664,7 +664,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Post local images as a WeChat image message (贴图)",
         notes: &[
             "Builds a newspic draft (plain-text body, up to 20 images, first is the cover).",
-            "--dry-run runs offline checks only (title, images, copy_risk, AI declaration) and prints a receipt with the plan: no token, no upload, no draft, no network; high-risk wording and undeclared AI (local same-title sidecar without --ai) fail the dry-run.",
+            "--dry-run runs offline checks only (title, images, copy_risk, AI declaration) plus the vkh dedup gate on the title (vkh_dedup receipt: pass/warn/blocked/degraded; a missing vkh degrades with a warning, never a fake pass) and prints a receipt with the plan: no token, no upload, no draft, no network; high-risk wording and undeclared AI (local same-title sidecar without --ai) fail the dry-run, and a blocked dedup verdict reports ok=false without publishing anything.",
             "Default: draft + phone preview only; --publish really mass-publishes the draft.",
             "Images must be jpg/jpeg/png; uploaded as permanent material, EXIF is not stripped.",
             "Preview recipient: --to, WECHAT_PREVIEW_TO, or <articles>/.moonpub/preview_to.",
@@ -838,6 +838,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "X (Twitter) inputs: --twitter-media <file>... (at most 4 images or 1 video) plus --twitter-text <text> or --twitter-text-file <file>; giving both text flags is rejected, and one of them is required for twitter to be scheduled. The receipt is Published only when CreateTweet returned a tweet id and the readback matched.",
             "--json returns a publish-all/v1 payload with article, slug, execute flag, per-platform results (neutral receipts or skipped reasons) and the resulting ledger states.",
             "--explain prints the per-platform plan (action, stable rule code, reason) and exits without executing anything, even when --execute is also present; --json returns a publish-plan/v1 payload. The plan step is shared with normal runs so explain can never diverge from what would execute.",
+            "Plan-only and --explain runs also run the vkh dedup gate on the article source identifier (frontmatter source_url / external_id, first body link, else title) and report it as vkh_dedup in text and --json: an exact-source hit is blocked in the report, a missing vkh or identifier degrades with a warning and never fakes a pass. The gate is not wired into --execute yet (stage 3 needs real-device verification), so vkh_dedup is null on real publishes and nothing is blocked there. Tune it with VKH_BIN / VKH_VAULT / MOONPUB_VKH_DEDUP=off / MOONPUB_VKH_BLOCK_THRESHOLD / MOONPUB_VKH_WARN_THRESHOLD / MOONPUB_VKH_TIMEOUT_SECS.",
         ],
     },
     CommandSpec {

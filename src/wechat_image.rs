@@ -18,6 +18,7 @@ use crate::json_util::escape_json;
 use crate::push::{
     WechatCopyRiskFinding, list_copy_risk_findings, merge_copy_risk_findings, scan_plain_copy_risk,
 };
+use crate::vkh_dedup::{DedupConfig, DedupDecision, QueryKind};
 use crate::wechat::WechatClient;
 use crate::wechat_whitelist::Channel;
 
@@ -344,6 +345,9 @@ pub(crate) struct ImagePostDryRunOutcome {
     pub(crate) text_truncated: bool,
     pub(crate) publish_intent: bool,
     pub(crate) ai_declaration_required: bool,
+    /// vkh 查重闸门结论（规格 `docs/sdd/vkh-dedup-gate/spec.md` 阶段 2）：
+    /// 以标题为查询（标题命中只警告）；无 vkh 时 `degraded`，不伪装 pass。
+    pub(crate) dedup: DedupDecision,
 }
 
 impl ImagePostDryRunOutcome {
@@ -364,8 +368,13 @@ impl ImagePostDryRunOutcome {
     }
 
     pub(crate) fn text_report(&self) -> String {
+        let verdict = if self.dedup.is_blocked() {
+            "BLOCKED by vkh dedup gate (offline; no token, no draft, no network)"
+        } else {
+            "ok (offline; no token, no draft, no network)"
+        };
         let mut out = format!(
-            "wechat-image dry-run ok (offline; no token, no draft, no network)\n  title: {}\n  images: {} (first is cover)\n  text chars: {}{}\n  ai_declaration_required: {}\n  plan: {}",
+            "wechat-image dry-run {verdict}\n  title: {}\n  images: {} (first is cover)\n  text chars: {}{}\n  ai_declaration_required: {}\n  {}\n  plan: {}",
             self.title,
             self.images.len(),
             self.text_chars,
@@ -375,6 +384,7 @@ impl ImagePostDryRunOutcome {
                 ""
             },
             self.ai_declaration_required,
+            self.dedup.report_line(),
             self.plan().join(" -> ")
         );
         out.push_str(&image_post_ai_declaration_warning_line(
@@ -387,7 +397,8 @@ impl ImagePostDryRunOutcome {
         serde_json::json!({
             "command": "wechat-image",
             "dry_run": true,
-            "ok": true,
+            "ok": !self.dedup.is_blocked(),
+            "vkh_dedup": self.dedup.receipt_json(),
             "network": false,
             "draft_created": false,
             "title": self.title,
@@ -411,6 +422,16 @@ pub(crate) fn run_image_post_dry_run(
     run_image_post_dry_run_in(Path::new(DRAFT_DIR), request)
 }
 
+/// 同上，但查重配置可注入，单测用假 vkh 钉死 blocked / degraded 语义。
+#[cfg(test)]
+pub(crate) fn run_image_post_dry_run_with_dedup(
+    dir: &Path,
+    request: ImagePostRequest<'_>,
+    dedup_config: &DedupConfig,
+) -> Result<ImagePostDryRunOutcome, AppError> {
+    run_image_post_dry_run_inner(dir, request, dedup_config)
+}
+
 /// `--dry-run` 校验本体（规格 `docs/sdd/wechat-image-dry-run.md`）：
 /// 闸门顺序 AI 标识 -> 标题 -> 图片 -> copy_risk；高危词在预演即硬拒，
 /// 比草稿路径更严，因为通过即代表可进入人工确认。不构造 client、
@@ -418,6 +439,14 @@ pub(crate) fn run_image_post_dry_run(
 pub(crate) fn run_image_post_dry_run_in(
     dir: &Path,
     request: ImagePostRequest<'_>,
+) -> Result<ImagePostDryRunOutcome, AppError> {
+    run_image_post_dry_run_inner(dir, request, &DedupConfig::from_env())
+}
+
+fn run_image_post_dry_run_inner(
+    dir: &Path,
+    request: ImagePostRequest<'_>,
+    dedup_config: &DedupConfig,
 ) -> Result<ImagePostDryRunOutcome, AppError> {
     image_post_ai_declaration_gate(request.ai_generated, request.publish)?;
     if !request.ai_generated && local_draft_ai_declaration(dir, request.title) {
@@ -449,6 +478,10 @@ pub(crate) fn run_image_post_dry_run_in(
         });
     }
     let text_chars = request.text.chars().count();
+    // 查重闸门（阶段 2）：贴图没有来源标识，以标题为查询（只警告，
+    // 除非使用者调低拦截阈值）。blocked 在 dry-run 只报告、不产生
+    // 发布副作用（规格 REQ-9）；无 vkh 时 degraded 警告，不伪装 pass。
+    let dedup = crate::vkh_dedup::check(dedup_config, request.title, QueryKind::Title);
     Ok(ImagePostDryRunOutcome {
         title: request.title.to_owned(),
         images: request.images.to_vec(),
@@ -456,6 +489,7 @@ pub(crate) fn run_image_post_dry_run_in(
         text_truncated: text_chars > MAX_TEXT_CHARS,
         publish_intent: request.publish,
         ai_declaration_required: request.ai_generated,
+        dedup,
     })
 }
 
@@ -1423,6 +1457,66 @@ mod tests {
             !root.join("drafts").exists(),
             "dry-run must not write draft archive"
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// vkh 查重接线（vkh-dedup-gate 阶段 2 / AC-9）：无 vkh 时回执是
+    /// degraded 警告、不伪装 pass；标题命中且阈值调低时 blocked，
+    /// dry-run 只报告（ok=false）且不写草稿留档。
+    #[cfg(unix)]
+    #[test]
+    fn dry_run_reports_vkh_dedup_degraded_and_blocked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::test_helpers::{create_file, temp_root};
+
+        let root = temp_root("wechat-image-dry-run-dedup").unwrap();
+        let img = root.join("arch.png");
+        create_file(&img, "").unwrap();
+        let images = vec![img];
+        let drafts = root.join("drafts");
+
+        let missing = DedupConfig {
+            bin: Some("/nonexistent/vkh-for-test".to_owned()),
+            ..DedupConfig::default()
+        };
+        let outcome = run_image_post_dry_run_with_dedup(
+            &drafts,
+            dry_run_request(&images, "周末随手拍", false, false),
+            &missing,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&outcome.json_report()).unwrap();
+        assert_eq!(value["vkh_dedup"]["status"], "degraded");
+        assert_eq!(value["vkh_dedup"]["schema"], "vkh-dedup-gate/v1");
+        assert_eq!(value["ok"], true, "degraded 不硬拦 dry-run");
+        assert!(outcome.text_report().contains("[degraded]"));
+
+        let fake = root.join("vkh-fake");
+        create_file(
+            &fake,
+            "#!/bin/sh\necho '{\"id\":\"BV1mNkBzrEKM\",\"title\":\"周末随手拍\",\"url\":\"https://www.bilibili.com/video/BV1mNkBzrEKM\",\"url_norm\":\"\",\"source_kind\":\"bili\",\"kinds\":[\"结构化笔记\"]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let strict = DedupConfig {
+            bin: Some(fake.display().to_string()),
+            block_threshold: 0.5,
+            ..DedupConfig::default()
+        };
+        let outcome = run_image_post_dry_run_with_dedup(
+            &drafts,
+            dry_run_request(&images, "周末随手拍", false, false),
+            &strict,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&outcome.json_report()).unwrap();
+        assert_eq!(value["vkh_dedup"]["status"], "blocked");
+        assert_eq!(value["ok"], false, "blocked 必须在回执里明确拦截");
+        assert!(outcome.text_report().contains("BLOCKED"));
+        assert!(outcome.text_report().contains("BV1mNkBzrEKM"));
+        assert!(!drafts.exists(), "blocked 的 dry-run 不许写草稿留档");
+
         std::fs::remove_dir_all(root).ok();
     }
 

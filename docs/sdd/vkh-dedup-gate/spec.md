@@ -1,6 +1,6 @@
 # 规格：vkh 发布前查重闸门（vkh-dedup-gate）
 
-- 状态：实现中（第 1 阶段：闸门模块 + 单测；发布路径接线为第 2 阶段）
+- 状态：第 2 阶段已接线 dry-run（`publish-all` 计划模式 / `--explain`、`wechat-image --dry-run`）；真发布硬拒为第 3 阶段，未接线、未宣称生效
 - 日期：2026-12-29
 - 关联：项目整合地图第 3 条「vkh 接入巡检与发布」；`docs/SDD_STANDARD_ZH.md`；`docs/sdd/README.md`
 - 上游契约来源：`qiaopengjun5162/vkh` README 与 `src/main.rs`、`src/collect.rs`、`src/id.rs`（2026-12-29 只读核查）
@@ -198,8 +198,11 @@ vkh 不给分数，MoonPub 按匹配确定性派生：
   提示复用或换素材；dry-run 本身不发布、不写台账终态。
 - `warn` / `degraded`：dry-run 展示警告原文，人工确认点仍在发布前，
   不因警告自动取消。
-- 真发布路径（第 2 阶段）：`blocked` 必须在开浏览器 / 调平台接口之前硬拒，
+- 真发布路径（第 3 阶段，未接线）：`blocked` 必须在开浏览器 / 调平台接口之前硬拒，
   与 AI 标识硬拒同级；`warn` / `degraded` 不硬拦，但回执必须留痕。
+  第 3 阶段需真机验证（真实发布走通查重 → 发布 → 回执）且须人工确认，
+  在此之前停在 dry-run：`publish-all --execute` 不跑查重、回执
+  `vkh_dedup` 为 `null`，不宣称闸门已在真发布生效。
 
 ## 7. 回执字段
 
@@ -233,18 +236,18 @@ vkh 不给分数，MoonPub 按匹配确定性派生：
 | AC-6 | REQ-1 | 多条命中（数组 JSON）全部进 `matches`，结论按同一口径 | 单测 |
 | AC-7 | REQ-10 | 调低拦截阈值到 0.5 后标题命中变 `blocked`；阈值进回执 | 单测 |
 | AC-8 | REQ-8 | 回执 JSON 含第 7 节全部字段且不含绝对路径 | 单测 |
-| AC-9 | REQ-9 | dry-run 输出含闸门结论且无发布副作用 | 第 2 阶段 dry-run 输出 |
+| AC-9 | REQ-9 | dry-run 输出含闸门结论且无发布副作用 | 单测：`wechat_image` 假 vkh blocked / 无 vkh degraded 回执；`app_syndicate` explain 回执含 `vkh_dedup` |
 | AC-10 | REQ-5 | 真发布路径 `blocked` 在平台调用前硬拒 | 第 2 阶段集成测试 |
 
-验收不过不算完成；AC-9 / AC-10 属第 2 阶段，
-本阶段 PR 不得宣称已接线发布路径。
+验收不过不算完成；AC-9 已在第 2 阶段完成（见第 11 节证据），
+AC-10 属第 3 阶段，未完成前不得宣称闸门已在真发布生效。
 
 ## 9. 任务拆分
 
 | 阶段 | 任务 | 依赖 | 风险 |
 | --- | --- | --- | --- |
-| 1（本 PR） | 本规格 + `src/vkh_dedup.rs` 闸门模块 + 单测 + `lib.rs` 注册 | 无 | 低：纯新增，不改既有行为 |
-| 2 | dry-run 接线：素材查询提取（6.2）、dry-run 输出、回执落盘、调用超时 | 阶段 1 合并 | 中：碰发布预演路径，需逐平台核对 |
+| 1（已合并 #708） | 本规格 + `src/vkh_dedup.rs` 闸门模块 + 单测 + `lib.rs` 注册 | 无 | 低：纯新增，不改既有行为 |
+| 2（本 PR） | dry-run 接线：素材查询提取（6.2）、dry-run 输出与回执（文本 + JSON）、调用超时 10 秒；入口为 `publish-all` 计划模式 / `--explain` 与 `wechat-image --dry-run` | 阶段 1 合并 | 中：碰发布预演路径，需逐平台核对 |
 | 3 | 真发布硬拒 + 台账留痕 + 一次真实发布走通查重 → 发布 → 回执 | 阶段 2 + 人工确认 | 高：不可逆动作前闸门，须真机验证 |
 | 4 | 巡检侧复用同一闸门结论（整合地图第 3 条后半） | 阶段 2 | 低 |
 
@@ -275,5 +278,12 @@ vkh 不给分数，MoonPub 按匹配确定性派生：
 - 代码证据：`src/vkh_dedup.rs` 单测覆盖 AC-1 至 AC-8，CI 结果回填 PR。
 - 经验沉淀：整合完成后把「来源查重 ≠ 文件查重、置信度由查询种类派生」
   写回整合地图与发布经验文档，避免下次再按文件哈希假设设计。
-- 未验证项诚实标注：本阶段未接线发布路径、未做真实发布验证，
-  AC-9 / AC-10 未完成，不对外宣称闸门已生效于发布。
+- 第 2 阶段证据：`extract_query` 顺序单测、慢 vkh 超时降级单测、
+  `wechat-image --dry-run` 假 vkh blocked（`ok=false`、不写草稿）与
+  无 vkh degraded 单测、`publish-all --explain` 回执含 `vkh_dedup`
+  单测；配置走环境变量 `VKH_BIN` / `VKH_VAULT` /
+  `MOONPUB_VKH_DEDUP=off` / `MOONPUB_VKH_BLOCK_THRESHOLD` /
+  `MOONPUB_VKH_WARN_THRESHOLD` / `MOONPUB_VKH_TIMEOUT_SECS`。
+- 未验证项诚实标注：真发布路径未接线、未做真实发布验证，
+  AC-10 未完成，不对外宣称闸门已生效于真发布；第 3 阶段须真机
+  验证并经人工确认后才接 `--execute` 硬拒。
