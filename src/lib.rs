@@ -23,6 +23,7 @@ mod douyin_publish;
 pub mod draft;
 mod draft_audit;
 mod draft_provenance;
+pub mod dual_channel;
 pub mod error;
 pub mod evidence;
 pub mod export;
