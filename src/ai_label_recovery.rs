@@ -45,7 +45,10 @@ pub fn validate_label_gate(rules: &[PlatformLabelRule]) -> Result<(), String> {
             .iter()
             .any(|r| r.platform.trim().eq_ignore_ascii_case(rule.platform.trim()))
         {
-            return Err(format!("平台 {} 规则记录重复，同一平台只能有一条", rule.platform));
+            return Err(format!(
+                "平台 {} 规则记录重复，同一平台只能有一条",
+                rule.platform
+            ));
         }
         validate_rule_decision(rule)?;
     }
@@ -189,7 +192,10 @@ pub fn validate_traffic_receipts(
             .iter()
             .any(|p| p.trim().eq_ignore_ascii_case(receipt.platform.trim()))
         {
-            return Err(format!("{} 未在目标平台中，回执串平台拒绝", receipt.platform));
+            return Err(format!(
+                "{} 未在目标平台中，回执串平台拒绝",
+                receipt.platform
+            ));
         }
     }
     Ok(())
