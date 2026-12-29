@@ -53,6 +53,7 @@ pub mod mcp_config;
 mod media_meta;
 mod memoir;
 pub mod model_escalation_gate;
+pub mod mrtr_approval;
 pub mod one_source_multi_platform;
 pub mod package_all;
 pub mod partial_rework;
