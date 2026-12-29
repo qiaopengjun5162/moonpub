@@ -1,3 +1,4 @@
+pub mod agent_cli_contract;
 pub mod dual_channel;
 mod ai;
 mod ai_brief;
