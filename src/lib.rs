@@ -17,6 +17,7 @@ mod bare_domains;
 pub mod bin_support;
 pub mod bundle;
 pub mod cli;
+pub mod collection_boundary;
 pub mod config;
 mod diversion;
 mod douyin_article;
