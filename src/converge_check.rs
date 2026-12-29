@@ -118,100 +118,20 @@ pub fn audit_converge(input: &ConvergeInput) -> ConvergeReport {
         definitive_failure = true;
     }
 
-    let mut item_ids: HashSet<&str> = HashSet::new();
-    for item in &input.items {
-        if item.id.trim().is_empty() {
-            errors.push("验收项 id 不得为空".into());
-            definitive_failure = true;
-        } else if !item_ids.insert(item.id.as_str()) {
-            errors.push(format!("验收项 id 重复：{}", item.id));
-            definitive_failure = true;
-        }
-    }
-
-    let mut task_ids: HashSet<&str> = HashSet::new();
-    for task in &input.tasks {
-        if task.id.trim().is_empty() {
-            errors.push("任务 id 不得为空".into());
-            definitive_failure = true;
-            continue;
-        }
-        if !task_ids.insert(task.id.as_str()) {
-            errors.push(format!("任务 id 重复：{}", task.id));
-            definitive_failure = true;
-        }
-        if !item_ids.contains(task.id.as_str()) {
-            errors.push(format!("任务引用未知验收项 id：{}", task.id));
-            definitive_failure = true;
-        }
-    }
+    let (item_ids, ids_bad) = check_item_ids(&input.items, &mut errors);
+    definitive_failure |= ids_bad;
+    definitive_failure |= check_task_ids(&input.tasks, &item_ids, &mut errors);
 
     for item in &input.items {
         let task = input.tasks.iter().find(|t| t.id == item.id);
         match item.status {
             ItemStatus::Done => {
-                if !evidence_ok(&item.evidence) {
-                    errors.push(format!("验收项 {} 宣称已完成但无证据，拒绝", item.id));
-                    definitive_failure = true;
-                }
-                if let Some(task) = task
-                    && !task.done
-                {
-                    errors.push(format!("验收项 {} 已完成但任务表仍有未完成条目", item.id));
-                    definitive_failure = true;
-                }
+                definitive_failure |= check_done_item(item, task, &mut errors);
             }
             ItemStatus::Pending | ItemStatus::Unknown => {
-                if item.status == ItemStatus::Pending {
-                    definitive_failure = true;
-                } else {
-                    inconclusive = true;
-                }
-                let covered = match task {
-                    Some(task) => {
-                        if task.done {
-                            errors.push(format!(
-                                "验收项 {} 未完成但对应任务已标完成，口头完成拒绝",
-                                item.id
-                            ));
-                            definitive_failure = true;
-                            false
-                        } else if task.gap.trim().is_empty() || task.next_step.trim().is_empty() {
-                            errors.push(format!(
-                                "验收项 {} 的任务条目缺缺口或下一步，须补全",
-                                item.id
-                            ));
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                    None => {
-                        errors.push(format!(
-                            "验收项 {} 未完成且任务表无对应条目，须补表",
-                            item.id
-                        ));
-                        false
-                    }
-                };
-                if !covered {
-                    let gap = if item.gap.trim().is_empty() {
-                        format!("验收项 {} 尚未完成", item.id)
-                    } else {
-                        item.gap.clone()
-                    };
-                    let next_step = if item.next_step.trim().is_empty() {
-                        "补齐实现与证据后复跑 converge 对账".to_string()
-                    } else {
-                        item.next_step.clone()
-                    };
-                    tasks_to_append.push(TaskEntry {
-                        id: item.id.clone(),
-                        gap,
-                        next_step,
-                        done: false,
-                    });
-                }
+                let (bad, unknown) = check_open_item(item, task, &mut errors, &mut tasks_to_append);
+                definitive_failure |= bad;
+                inconclusive |= unknown;
             }
         }
     }
@@ -234,6 +154,133 @@ pub fn audit_converge(input: &ConvergeInput) -> ConvergeReport {
         verdict,
         errors,
         tasks_to_append,
+    }
+}
+
+/// 验收项 id 非空且不重复；返回 id 集合与是否确定性失败。
+fn check_item_ids<'a>(
+    items: &'a [AcceptanceItem],
+    errors: &mut Vec<String>,
+) -> (HashSet<&'a str>, bool) {
+    let mut ids: HashSet<&str> = HashSet::new();
+    let mut bad = false;
+    for item in items {
+        if item.id.trim().is_empty() {
+            errors.push("验收项 id 不得为空".into());
+            bad = true;
+        } else if !ids.insert(item.id.as_str()) {
+            errors.push(format!("验收项 id 重复：{}", item.id));
+            bad = true;
+        }
+    }
+    (ids, bad)
+}
+
+/// 任务 id 非空、不重复、且引用已知验收项；未知 id 点名。
+fn check_task_ids(tasks: &[TaskEntry], item_ids: &HashSet<&str>, errors: &mut Vec<String>) -> bool {
+    let mut ids: HashSet<&str> = HashSet::new();
+    let mut bad = false;
+    for task in tasks {
+        if task.id.trim().is_empty() {
+            errors.push("任务 id 不得为空".into());
+            bad = true;
+            continue;
+        }
+        if !ids.insert(task.id.as_str()) {
+            errors.push(format!("任务 id 重复：{}", task.id));
+            bad = true;
+        }
+        if !item_ids.contains(task.id.as_str()) {
+            errors.push(format!("任务引用未知验收项 id：{}", task.id));
+            bad = true;
+        }
+    }
+    bad
+}
+
+/// 已完成验收项须有证据，且任务表不得留对应未完成条目。
+fn check_done_item(
+    item: &AcceptanceItem,
+    task: Option<&TaskEntry>,
+    errors: &mut Vec<String>,
+) -> bool {
+    let mut bad = false;
+    if !evidence_ok(&item.evidence) {
+        errors.push(format!("验收项 {} 宣称已完成但无证据，拒绝", item.id));
+        bad = true;
+    }
+    if let Some(task) = task
+        && !task.done
+    {
+        errors.push(format!("验收项 {} 已完成但任务表仍有未完成条目", item.id));
+        bad = true;
+    }
+    bad
+}
+
+/// 未完成/未知验收项须有完整未完成任务条目覆盖，
+/// 否则产出待追加任务。返回（确定性失败， 是否未知）。
+fn check_open_item(
+    item: &AcceptanceItem,
+    task: Option<&TaskEntry>,
+    errors: &mut Vec<String>,
+    tasks_to_append: &mut Vec<TaskEntry>,
+) -> (bool, bool) {
+    let pending = item.status == ItemStatus::Pending;
+    let (covered, bad) = task_covers(item, task, errors);
+    if !covered {
+        tasks_to_append.push(append_task_for(item));
+    }
+    (pending || bad, !pending)
+}
+
+/// 现有任务条目是否完整覆盖该未完成验收项。
+fn task_covers(
+    item: &AcceptanceItem,
+    task: Option<&TaskEntry>,
+    errors: &mut Vec<String>,
+) -> (bool, bool) {
+    let Some(task) = task else {
+        errors.push(format!(
+            "验收项 {} 未完成且任务表无对应条目，须补表",
+            item.id
+        ));
+        return (false, false);
+    };
+    if task.done {
+        errors.push(format!(
+            "验收项 {} 未完成但对应任务已标完成，口头完成拒绝",
+            item.id
+        ));
+        return (false, true);
+    }
+    if task.gap.trim().is_empty() || task.next_step.trim().is_empty() {
+        errors.push(format!(
+            "验收项 {} 的任务条目缺缺口或下一步，须补全",
+            item.id
+        ));
+        return (false, false);
+    }
+    (true, false)
+}
+
+/// 为未完成验收项生成待追加回任务表的条目。
+fn append_task_for(item: &AcceptanceItem) -> TaskEntry {
+    let gap = if item.gap.trim().is_empty() {
+        format!("验收项 {} 尚未完成", item.id)
+    } else {
+        item.gap.clone()
+    };
+    let next_step = if item.next_step.trim().is_empty() {
+        "补齐实现与证据后复跑 converge 对账".to_string()
+    } else {
+        item.next_step.clone()
+    };
+    TaskEntry {
+        id: item.id.clone(),
+        gap,
+        next_step,
+        done: false,
     }
 }
 
