@@ -1,6 +1,7 @@
 # SDD：Spec converge 对账（吸收 Spec Kit converge 形状）
 
-来源：动态转述 https://spec-coding.dev/blog/github-spec-kit-install-commands-quick-reference
+来源：动态转述
+<https://spec-coding.dev/blog/github-spec-kit-install-commands-quick-reference>
 所述 Spec Kit 1.5.1 converge：拿现有代码对照
 spec/plan/tasks，未建部分追加回 tasks.md，直到报告
 Converged。动态转述，未核验上游实现与效果，不引用其

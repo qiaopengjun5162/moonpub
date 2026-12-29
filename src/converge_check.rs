@@ -187,7 +187,10 @@ pub fn audit_converge(input: &ConvergeInput) -> ConvergeReport {
                         }
                     }
                     None => {
-                        errors.push(format!("验收项 {} 未完成且任务表无对应条目，须补表", item.id));
+                        errors.push(format!(
+                            "验收项 {} 未完成且任务表无对应条目，须补表",
+                            item.id
+                        ));
                         false
                     }
                 };
