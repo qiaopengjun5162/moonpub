@@ -11,6 +11,7 @@ mod app_publish_commands;
 mod app_support;
 mod app_syndicate;
 pub mod article;
+pub mod aux_model_routing;
 mod bare_domains;
 pub mod bin_support;
 pub mod bundle;
