@@ -825,7 +825,7 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       copy_risk); draft-only and cookie-session pushes append an AI declaration warning
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       Generic publish entrypoint (only wechat-draft today)
-moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai] [--dry-run]
                                       Post local images as a WeChat image message (贴图); draft + phone preview only unless --publish
                                       --publish refuses high-risk ad-law copy before any token call; draft-only warns and reports copy_risk_high
                                       --ai declares AI-generated content: --publish refuses before any token call (ordered before copy_risk); draft-only warns and writes a .draft.meta.json sidecar

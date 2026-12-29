@@ -52,7 +52,7 @@ use crate::push::{delete_draft, list_drafts, update_draft};
 use crate::radar::run_radar;
 use crate::release_check::{ReleaseCheckReport, release_check};
 use crate::status::{add_status, check_article, check_article_bundle, status, status_report};
-use crate::wechat_image::{ImagePostRequest, run_image_post};
+use crate::wechat_image::{ImagePostRequest, run_image_post, run_image_post_dry_run};
 use crate::wiki::run_wiki;
 
 /// `wiki` 子命令：仓库根取当前工作目录，导入与查询都在那里解析。
@@ -304,6 +304,7 @@ fn run_cards_with_options(command: &Command, options: &Options) -> Result<String
 }
 
 /// `wechat-image`：建贴图草稿 + 可选手机预览；`--ai` 与 `copy_risk` 闸都在 `wechat_image` 内。
+/// `--dry-run` 在加载配置前分支：离线预演不读凭证、不换 token、不建草稿。
 fn run_wechat_image_command(command: &Command, options: &Options) -> Result<String, AppError> {
     let Command::WechatImage {
         images,
@@ -312,10 +313,26 @@ fn run_wechat_image_command(command: &Command, options: &Options) -> Result<Stri
         to,
         publish,
         ai_generated,
+        dry_run,
     } = command
     else {
         return Err(AppError::UnknownCommand("wechat-image".to_owned()));
     };
+    if *dry_run {
+        let outcome = run_image_post_dry_run(ImagePostRequest {
+            images,
+            title,
+            text,
+            to: to.as_deref(),
+            publish: *publish,
+            ai_generated: *ai_generated,
+        })?;
+        return if options.json {
+            Ok(outcome.json_report())
+        } else {
+            Ok(outcome.text_report())
+        };
+    }
     let cfg = load_config(options)?;
     let outcome = run_image_post(
         &cfg,

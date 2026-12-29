@@ -642,7 +642,7 @@ moonpub push <article.md> [--render] [--temporary-profile]
                                       只建草稿与 cookie 会话推送追加 AI 声明提醒
 moonpub publish <article.md> --target wechat-draft [--render] [--temporary-profile]
                                       通用发布入口（当前只有 wechat-draft）
-moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai]
+moonpub wechat-image <image>... --title <title> [--text <body>] [--to <wxid>] [--publish] [--ai] [--dry-run]
                                       把本地图片发成公众号贴图消息；默认只建草稿并发手机预览，--publish 才群发
                                       --publish 遇到广告法高危词在换 token 前拒绝；默认草稿路径仅警告并在 --json 写 copy_risk_high
                                       --ai 声明含 AI 生成成分：--publish 在换 token 前拒绝（排在文案高危词之前），草稿路径警告并落 .draft.meta.json 侧车
