@@ -4,7 +4,7 @@
 //! 测量一律拦下并写明原因，不得默认通过。结论只覆盖可测量的尺寸、时长
 //! 与元数据字段齐全与否，不宣称素材整体满足全部法规要求。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::ai_label::ContentKind;
 
