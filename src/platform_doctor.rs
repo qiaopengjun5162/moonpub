@@ -137,13 +137,18 @@ mod tests {
             Err(DoctorError::DuplicateSetting(_))
         ));
         d.required = &[""];
-        assert_eq!(diagnose(&d, &["wechat"]), Err(DoctorError::EmptySettingName));
+        assert_eq!(
+            diagnose(&d, &["wechat"]),
+            Err(DoctorError::EmptySettingName)
+        );
     }
 
     #[test]
     fn bypass_and_not_ready_refused() {
         assert!(publish_gate(&DoctorOutcome::Ready, true).is_err());
-        assert!(publish_gate(&DoctorOutcome::MissingSettings(vec!["x".into()]), false).is_err());
+        assert!(
+            publish_gate(&DoctorOutcome::MissingSettings(vec!["x".into()]), false).is_err()
+        );
         assert!(publish_gate(&DoctorOutcome::Ready, false).is_ok());
     }
 }
