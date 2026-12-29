@@ -64,6 +64,7 @@ mod quote;
 pub mod receipt;
 pub mod release_check;
 pub mod render;
+pub mod rule_ablation;
 pub mod ship;
 pub mod status;
 pub mod system;
