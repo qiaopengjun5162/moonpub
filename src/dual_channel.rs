@@ -191,9 +191,14 @@ mod tests {
 
     #[test]
     fn gates_order_enforced() {
-        assert!(validate_gates(&[("account", "pass"), ("category-qualification", "pass")]).is_ok());
+        assert!(
+            validate_gates(&[("account", "pass"), ("category-qualification", "pass")]).is_ok()
+        );
         assert!(validate_gates(&[("package-version", "pass")]).is_err());
-        assert!(validate_gates(&[("account", "unknown"), ("category-qualification", "pass")]).is_err());
+        assert!(
+            validate_gates(&[("account", "unknown"), ("category-qualification", "pass")])
+                .is_err()
+        );
     }
 
     #[test]
