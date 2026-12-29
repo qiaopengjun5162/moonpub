@@ -39,10 +39,14 @@ pub fn validate_plan(plan: &Plan) -> Result<(), String> {
         }
         if EXTERNAL.contains(&s.action.as_str()) {
             if !s.requires_human_confirm {
-                return Err(format!("step {i}: external action needs human confirm gate"));
+                return Err(format!(
+                    "step {i}: external action needs human confirm gate"
+                ));
             }
             if !plan.human_confirmed {
-                return Err(format!("step {i}: external action without human confirmation"));
+                return Err(format!(
+                    "step {i}: external action without human confirmation"
+                ));
             }
         }
         if i > 0 && plan.steps[i - 1].channel != s.channel {
@@ -110,9 +114,14 @@ pub fn validate_gates(results: &[(&str, &str)]) -> Result<(), String> {
 pub fn validate_form_fields(fields: &[(&str, Option<&str>, Option<&str>)]) -> Result<(), String> {
     for (name, label, value) in fields {
         let optional = matches!(*label, Some("选填") | Some("optional"));
-        let empty = match value { Some(v) => v.trim().is_empty(), None => true };
+        let empty = match value {
+            Some(v) => v.trim().is_empty(),
+            None => true,
+        };
         if !optional && empty {
-            return Err(format!("field {name} not marked optional and empty: fill it"));
+            return Err(format!(
+                "field {name} not marked optional and empty: fill it"
+            ));
         }
     }
     Ok(())
@@ -191,13 +200,10 @@ mod tests {
 
     #[test]
     fn gates_order_enforced() {
-        assert!(
-            validate_gates(&[("account", "pass"), ("category-qualification", "pass")]).is_ok()
-        );
+        assert!(validate_gates(&[("account", "pass"), ("category-qualification", "pass")]).is_ok());
         assert!(validate_gates(&[("package-version", "pass")]).is_err());
         assert!(
-            validate_gates(&[("account", "unknown"), ("category-qualification", "pass")])
-                .is_err()
+            validate_gates(&[("account", "unknown"), ("category-qualification", "pass")]).is_err()
         );
     }
 
