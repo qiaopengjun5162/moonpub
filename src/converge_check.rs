@@ -177,7 +177,10 @@ pub fn audit_converge(input: &ConvergeInput) -> ConvergeReport {
                             definitive_failure = true;
                             false
                         } else if task.gap.trim().is_empty() || task.next_step.trim().is_empty() {
-                            errors.push(format!("验收项 {} 的任务条目缺缺口或下一步，须补全", item.id));
+                            errors.push(format!(
+                                "验收项 {} 的任务条目缺缺口或下一步，须补全",
+                                item.id
+                            ));
                             false
                         } else {
                             true
