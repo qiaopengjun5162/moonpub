@@ -146,9 +146,7 @@ mod tests {
     #[test]
     fn bypass_and_not_ready_refused() {
         assert!(publish_gate(&DoctorOutcome::Ready, true).is_err());
-        assert!(
-            publish_gate(&DoctorOutcome::MissingSettings(vec!["x".into()]), false).is_err()
-        );
+        assert!(publish_gate(&DoctorOutcome::MissingSettings(vec!["x".into()]), false).is_err());
         assert!(publish_gate(&DoctorOutcome::Ready, false).is_ok());
     }
 }
