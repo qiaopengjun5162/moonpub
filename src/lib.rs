@@ -1,3 +1,4 @@
+pub mod agent_cli_contract;
 mod ai;
 mod ai_brief;
 pub mod ai_label;
