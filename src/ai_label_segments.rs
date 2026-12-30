@@ -105,9 +105,7 @@ pub fn validate(records: &[SegmentRecord]) -> Result<SegmentReport, Vec<String>>
                 }
                 match &r.decision {
                     None => errors.push(format!("{name}环节缺标识决定记录")),
-                    Some(LabelDecision::NotLabeled { reason })
-                        if reason.trim().is_empty() =>
-                    {
+                    Some(LabelDecision::NotLabeled { reason }) if reason.trim().is_empty() => {
                         errors.push(format!("{name}环节未标识但未写理由"));
                     }
                     _ => {}
@@ -141,13 +139,13 @@ pub fn validate(records: &[SegmentRecord]) -> Result<SegmentReport, Vec<String>>
                 }
                 None => "无需标识".to_owned(),
             };
-            let gen = r.generation_record.as_deref().unwrap_or("-");
+            let generation_record = r.generation_record.as_deref().unwrap_or("-");
             format!(
                 "{}: {} / {} / 生成记录 {}",
                 seg.label(),
                 r.kind.id(),
                 decision,
-                gen
+                generation_record
             )
         })
         .collect();
@@ -222,9 +220,7 @@ mod tests {
     #[test]
     fn not_labeled_needs_reason() {
         let mut v = full();
-        v[0].decision = Some(LabelDecision::NotLabeled {
-            reason: " ".into(),
-        });
+        v[0].decision = Some(LabelDecision::NotLabeled { reason: " ".into() });
         assert!(validate(&v).is_err());
         v[0].decision = Some(LabelDecision::NotLabeled {
             reason: "平台无此入口".into(),
