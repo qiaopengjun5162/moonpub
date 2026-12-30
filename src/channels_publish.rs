@@ -1221,41 +1221,12 @@ pub(crate) async fn restore_channels_session(browser: &Browser, page: &Page) -> 
     crate::cdp::inject_cookies_on_page(page, params).await
 }
 
-/// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
-/// 安全闸点击 → 保守确认。任何一步没校准或没命中都软停，绝不盲发。
-async fn execute_once(
-    plan: ChannelsPublishPlan,
+/// 轮询发表页直到关键控件齐备（或登录/渲染超时），并返回期间是否扫码登录成功。
+async fn await_calibrated_probe(
+    page: &Page,
     headed: bool,
-    temporary_profile: bool,
-) -> Result<ChannelsExecuteReport, String> {
-    let mode = if temporary_profile {
-        BrowserProfileMode::temporary()
-    } else {
-        BrowserProfileMode::persistent()
-    };
-    let mode_label: &'static str = if temporary_profile {
-        "temporary"
-    } else {
-        "persistent"
-    };
-    let session = cdp::open_browser(!headed, &mode).await?;
-    let page = &session.page;
-    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；persistent 模式下先尝试
-    // 从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
-    if !temporary_profile && restore_channels_session(&session.browser, page).await {
-        println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
-    }
-    let publish_url = match plan.kind {
-        PublishKind::Image => CHANNELS_IMAGE_PUBLISH_URL,
-        PublishKind::Video => CHANNELS_PUBLISH_URL,
-    };
-    page.goto(publish_url)
-        .await
-        .map_err(|e| format!("打开发表页失败：{e}"))?;
-    // Wujie 微前端壳 + 表单是异步渲染的：7 秒只是经验值，慢的时候上传框/发表按钮
-    // 还没挂上。轮询到关键控件齐了（最多约 35 秒）再派生校准，避免把未渲染完的
-    // DOM 误判成 not_calibrated；登录失效则立刻停。
-    // 有头模式落在登录页时不立刻退出：等本人扫码，登录成功后继续并保存 cookie。
+    mode_label: &'static str,
+) -> (ChannelsProbeReport, bool) {
     let mut probe: ChannelsProbeReport;
     let mut render_deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
     let mut scan_deadline: Option<std::time::Instant> = None;
@@ -1301,6 +1272,45 @@ async fn execute_once(
             break;
         }
     }
+    (probe, logged_after_scan)
+}
+
+/// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
+/// 安全闸点击 → 保守确认。任何一步没校准或没命中都软停，绝不盲发。
+async fn execute_once(
+    plan: ChannelsPublishPlan,
+    headed: bool,
+    temporary_profile: bool,
+) -> Result<ChannelsExecuteReport, String> {
+    let mode = if temporary_profile {
+        BrowserProfileMode::temporary()
+    } else {
+        BrowserProfileMode::persistent()
+    };
+    let mode_label: &'static str = if temporary_profile {
+        "temporary"
+    } else {
+        "persistent"
+    };
+    let session = cdp::open_browser(!headed, &mode).await?;
+    let page = &session.page;
+    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；persistent 模式下先尝试
+    // 从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
+    if !temporary_profile && restore_channels_session(&session.browser, page).await {
+        println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
+    }
+    let publish_url = match plan.kind {
+        PublishKind::Image => CHANNELS_IMAGE_PUBLISH_URL,
+        PublishKind::Video => CHANNELS_PUBLISH_URL,
+    };
+    page.goto(publish_url)
+        .await
+        .map_err(|e| format!("打开发表页失败：{e}"))?;
+    // Wujie 微前端壳 + 表单是异步渲染的：7 秒只是经验值，慢的时候上传框/发表按钮
+    // 还没挂上。轮询到关键控件齐了（最多约 35 秒）再派生校准，避免把未渲染完的
+    // DOM 误判成 not_calibrated；登录失效则立刻停。
+    // 有头模式落在登录页时不立刻退出：等本人扫码，登录成功后继续并保存 cookie。
+    let (probe, logged_after_scan) = await_calibrated_probe(page, headed, mode_label).await;
     if !temporary_profile && logged_after_scan && SelectorCalibration::from_probe(&probe).ready() {
         let saved = save_channels_session(&session.browser).await;
         if saved > 0 {
