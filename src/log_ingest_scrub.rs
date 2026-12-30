@@ -72,10 +72,7 @@ fn value_has_credential_shape(value: &str) -> bool {
 }
 
 /// 校验脱敏规则集：敏感字段必须有规则，规则不重复、不为空。
-pub fn validate_rules(
-    rules: &[ScrubRule],
-    declared_fields: &[String],
-) -> Result<(), Vec<String>> {
+pub fn validate_rules(rules: &[ScrubRule], declared_fields: &[String]) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     for rule in rules {
@@ -117,7 +114,9 @@ pub fn scrub_record(
                 errors.push(format!("敏感字段没有脱敏规则，拒绝入库: {field}"));
             }
             None if value_has_credential_shape(value) => {
-                errors.push(format!("字段值带凭据形状且无脱敏规则，整条拒绝入库: {field}"));
+                errors.push(format!(
+                    "字段值带凭据形状且无脱敏规则，整条拒绝入库: {field}"
+                ));
             }
             None => out.push((field.clone(), value.clone())),
         }
@@ -244,12 +243,14 @@ mod tests {
     #[test]
     fn fake_token_acceptance_fails_when_unruled() {
         // 无规则时哨兵会原样入库，验收必须能失败：
-        assert!(verify_fake_token_not_stored(
-            &[pair("note", "value FAKE-SENTINEL-4")],
-            &[],
-            "FAKE-SENTINEL-4",
-        )
-        .is_err());
+        assert!(
+            verify_fake_token_not_stored(
+                &[pair("note", "value FAKE-SENTINEL-4")],
+                &[],
+                "FAKE-SENTINEL-4",
+            )
+            .is_err()
+        );
     }
 
     #[test]
