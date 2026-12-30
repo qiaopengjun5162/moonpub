@@ -57,6 +57,7 @@ mod linkcheck;
 pub mod local_sync_engine;
 pub mod log_ingest_scrub;
 pub mod markdown;
+pub mod mcp_approval_ledger;
 pub mod mcp_config;
 pub mod mcp_sandbox_preview;
 mod media_meta;
