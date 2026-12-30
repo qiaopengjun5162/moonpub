@@ -85,6 +85,7 @@ pub mod receipt;
 pub mod receipt_field_vocabulary;
 pub mod redirect_credential_guard;
 pub mod release_check;
+pub mod release_signoff;
 pub mod render;
 pub mod rule_ablation;
 pub mod service_sunset_export;
