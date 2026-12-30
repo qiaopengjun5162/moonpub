@@ -56,6 +56,7 @@ mod linkcheck;
 pub mod local_sync_engine;
 pub mod markdown;
 pub mod mcp_config;
+pub mod mcp_sandbox_preview;
 mod media_meta;
 mod memoir;
 pub mod model_escalation_gate;
