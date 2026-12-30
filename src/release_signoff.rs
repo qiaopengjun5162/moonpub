@@ -25,9 +25,7 @@ pub fn validate(r: &ReleaseSignoff, version: &str, commit: &str) -> Result<(), V
         match r.signoffs.iter().find(|s| s.role == role) {
             None => errs.push(format!("缺 {role} 方签字")),
             Some(s) if !s.approved => errs.push(format!("{role} 方未批准")),
-            Some(s) if s.evidence.trim().is_empty() => {
-                errs.push(format!("{role} 方缺证据"))
-            }
+            Some(s) if s.evidence.trim().is_empty() => errs.push(format!("{role} 方缺证据")),
             _ => {}
         }
     }
@@ -58,24 +56,40 @@ mod tests {
             version: "0.4.78".into(),
             commit: "abc".into(),
             signoffs: vec![
-                Signoff { role: "release", evidence: "范围确认".into(), approved: true },
-                Signoff { role: "quality", evidence: "测试全绿".into(), approved: true },
-                Signoff { role: "pipeline", evidence: "CI五项绿".into(), approved: true },
+                Signoff {
+                    role: "release",
+                    evidence: "范围确认".into(),
+                    approved: true,
+                },
+                Signoff {
+                    role: "quality",
+                    evidence: "测试全绿".into(),
+                    approved: true,
+                },
+                Signoff {
+                    role: "pipeline",
+                    evidence: "CI五项绿".into(),
+                    approved: true,
+                },
             ],
             remaining_defects: Some(vec![]),
             defect_acceptance: String::new(),
         }
     }
     #[test]
-    fn passes() { assert!(validate(&ok(), "0.4.78", "abc").is_ok()); }
+    fn passes() {
+        assert!(validate(&ok(), "0.4.78", "abc").is_ok());
+    }
     #[test]
     fn missing_role_blocked() {
-        let mut r = ok(); r.signoffs.pop();
+        let mut r = ok();
+        r.signoffs.pop();
         assert!(validate(&r, "0.4.78", "abc").is_err());
     }
     #[test]
     fn defects_not_disclosed_blocked() {
-        let mut r = ok(); r.remaining_defects = None;
+        let mut r = ok();
+        r.remaining_defects = None;
         assert!(validate(&r, "0.4.78", "abc").is_err());
     }
     #[test]
