@@ -2,7 +2,7 @@
 
 来源：Claude Desktop 2026-12-29 变更 `allowedWorkspaceFolders` 与
 `allowedPluginMcpServers`（动态 2026-12-30，
-https://claude.com/docs/cowork/changelog#v20-10192-0）。
+<https://claude.com/docs/cowork/changelog#v20-10192-0>）。
 动态转述未逐行核验上游实现，只借「未设置 / 空名单 / 名单三态分开，
 删空不等于放行全部」形状，不引依赖、不复制代码。口径 MoonPub 自定。
 
