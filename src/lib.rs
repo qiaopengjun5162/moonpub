@@ -86,6 +86,7 @@ pub mod redirect_credential_guard;
 pub mod release_check;
 pub mod render;
 pub mod rule_ablation;
+pub mod service_sunset_export;
 pub mod ship;
 pub mod skill_mcp_prescan;
 pub mod status;
