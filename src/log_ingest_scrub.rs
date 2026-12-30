@@ -117,9 +117,7 @@ pub fn scrub_record(
                 errors.push(format!("敏感字段没有脱敏规则，拒绝入库: {field}"));
             }
             None if value_has_credential_shape(value) => {
-                errors.push(format!(
-                    "字段值带凭据形状且无脱敏规则，整条拒绝入库: {field}"
-                ));
+                errors.push(format!("字段值带凭据形状且无脱敏规则，整条拒绝入库: {field}"));
             }
             None => out.push((field.clone(), value.clone())),
         }
