@@ -127,10 +127,7 @@ pub fn validate_sandbox_preview(preview: &SandboxPreview) -> PreviewVerdict {
             rejects.push(format!("摘要项重复登记：{}", entry.name));
         }
         if !is_sha256(&entry.expected_sha256) || !is_sha256(&entry.actual_sha256) {
-            rejects.push(format!(
-                "摘要格式不对（须 64 位十六进制）：{}",
-                entry.name
-            ));
+            rejects.push(format!("摘要格式不对（须 64 位十六进制）：{}", entry.name));
         } else if entry.expected_sha256.to_lowercase() != entry.actual_sha256.to_lowercase() {
             pending.push(format!("摘要不一致，停待审：{}", entry.name));
         }
@@ -258,20 +255,14 @@ mod tests {
     fn prescan_must_come_first() {
         let mut p = good();
         p.prescan_passed = false;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
     fn empty_checksums_rejected() {
         let mut p = good();
         p.checksums.clear();
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
@@ -290,20 +281,14 @@ mod tests {
     fn malformed_digest_rejected() {
         let mut p = good();
         p.checksums[0].actual_sha256 = "abc".to_string();
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
     fn online_preview_rejected() {
         let mut p = good();
         p.sandbox.network_offline = false;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
@@ -322,10 +307,7 @@ mod tests {
     fn host_env_passthrough_rejected() {
         let mut p = good();
         p.sandbox.passes_host_env = true;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
@@ -334,45 +316,30 @@ mod tests {
         let outcome = p.outcome.as_mut().unwrap();
         outcome.discovery_ok = false;
         outcome.failure_reason = "timeout".to_string();
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::PendingReview(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
         p.auto_allow_on_failure = true;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
     fn empty_tool_list_is_not_discovery_success() {
         let mut p = good();
         p.outcome.as_mut().unwrap().tools_discovered.clear();
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::PendingReview(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
     }
 
     #[test]
     fn preview_is_not_trust() {
         let mut p = good();
         p.claim = PreviewClaim::Trusted;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::Reject(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
     }
 
     #[test]
     fn named_override_clears_pending() {
         let mut p = good();
         p.archive_digest_verified = false;
-        assert!(matches!(
-            validate_sandbox_preview(&p),
-            PreviewVerdict::PendingReview(_)
-        ));
+        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
         p.review_override = Some(ReviewOverride {
             approver: "qiao".to_string(),
             reason: "归档摘要已人工核对".to_string(),
