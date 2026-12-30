@@ -45,6 +45,7 @@ pub mod http_client;
 pub mod hygiene;
 mod image_dedup;
 mod image_frame;
+pub mod ineffective_check_audit;
 pub mod init;
 pub mod intake;
 pub mod intake_video;
