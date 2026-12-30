@@ -114,6 +114,28 @@ pub fn validate_sandbox_preview(preview: &SandboxPreview) -> PreviewVerdict {
         rejects.push("预览通过只能记离线预览通过，不得宣称安全、可信或可直接真发布".to_string());
     }
 
+    check_checksums(preview, &mut rejects, &mut pending);
+    check_sandbox(&preview.sandbox, &mut rejects);
+    check_outcome(preview, &mut rejects, &mut pending);
+
+    if !rejects.is_empty() {
+        return PreviewVerdict::Reject(rejects);
+    }
+    if pending.is_empty() {
+        return PreviewVerdict::Passed;
+    }
+    if let Some(review) = &preview.review_override {
+        if blank(&review.approver) || blank(&review.reason) {
+            pending.push("人工放行须具名批准人并写理由".to_string());
+        } else {
+            // 具名放行只解除待审，不改变「预览不等于可信」的口径。
+            return PreviewVerdict::Passed;
+        }
+    }
+    PreviewVerdict::PendingReview(pending)
+}
+
+fn check_checksums(preview: &SandboxPreview, rejects: &mut Vec<String>, pending: &mut Vec<String>) {
     if preview.checksums.is_empty() {
         rejects.push("SHA256SUMS 清单为空：未核对摘要不得试跑".to_string());
     }
@@ -135,8 +157,9 @@ pub fn validate_sandbox_preview(preview: &SandboxPreview) -> PreviewVerdict {
     if !preview.archive_digest_verified {
         pending.push("归档摘要未核对，停待审".to_string());
     }
+}
 
-    let sandbox = &preview.sandbox;
+fn check_sandbox(sandbox: &SandboxConfig, rejects: &mut Vec<String>) {
     if blank(&sandbox.isolation) {
         rejects.push("隔离方式未声明".to_string());
     }
@@ -163,7 +186,9 @@ pub fn validate_sandbox_preview(preview: &SandboxPreview) -> PreviewVerdict {
     if sandbox.passes_host_env {
         rejects.push("不得把宿主环境变量透传给预览 worker".to_string());
     }
+}
 
+fn check_outcome(preview: &SandboxPreview, rejects: &mut Vec<String>, pending: &mut Vec<String>) {
     match &preview.outcome {
         None => pending.push("尚无试跑结果，停待审".to_string()),
         Some(outcome) => {
@@ -189,22 +214,6 @@ pub fn validate_sandbox_preview(preview: &SandboxPreview) -> PreviewVerdict {
             }
         }
     }
-
-    if !rejects.is_empty() {
-        return PreviewVerdict::Reject(rejects);
-    }
-    if pending.is_empty() {
-        return PreviewVerdict::Passed;
-    }
-    if let Some(review) = &preview.review_override {
-        if blank(&review.approver) || blank(&review.reason) {
-            pending.push("人工放行须具名批准人并写理由".to_string());
-        } else {
-            // 具名放行只解除待审，不改变「预览不等于可信」的口径。
-            return PreviewVerdict::Passed;
-        }
-    }
-    PreviewVerdict::PendingReview(pending)
 }
 
 #[cfg(test)]
@@ -255,14 +264,20 @@ mod tests {
     fn prescan_must_come_first() {
         let mut p = good();
         p.prescan_passed = false;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
     fn empty_checksums_rejected() {
         let mut p = good();
         p.checksums.clear();
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
@@ -281,14 +296,20 @@ mod tests {
     fn malformed_digest_rejected() {
         let mut p = good();
         p.checksums[0].actual_sha256 = "abc".to_string();
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
     fn online_preview_rejected() {
         let mut p = good();
         p.sandbox.network_offline = false;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
@@ -307,7 +328,10 @@ mod tests {
     fn host_env_passthrough_rejected() {
         let mut p = good();
         p.sandbox.passes_host_env = true;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
@@ -316,30 +340,45 @@ mod tests {
         let outcome = p.outcome.as_mut().unwrap();
         outcome.discovery_ok = false;
         outcome.failure_reason = "timeout".to_string();
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::PendingReview(_)
+        ));
         p.auto_allow_on_failure = true;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
     fn empty_tool_list_is_not_discovery_success() {
         let mut p = good();
         p.outcome.as_mut().unwrap().tools_discovered.clear();
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::PendingReview(_)
+        ));
     }
 
     #[test]
     fn preview_is_not_trust() {
         let mut p = good();
         p.claim = PreviewClaim::Trusted;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::Reject(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::Reject(_)
+        ));
     }
 
     #[test]
     fn named_override_clears_pending() {
         let mut p = good();
         p.archive_digest_verified = false;
-        assert!(matches!(validate_sandbox_preview(&p), PreviewVerdict::PendingReview(_)));
+        assert!(matches!(
+            validate_sandbox_preview(&p),
+            PreviewVerdict::PendingReview(_)
+        ));
         p.review_override = Some(ReviewOverride {
             approver: "qiao".to_string(),
             reason: "归档摘要已人工核对".to_string(),
