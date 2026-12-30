@@ -18,7 +18,9 @@
 //! - **独立 profile，不碰其它平台登录态**：profile 落在
 //!   `~/.config/moonpub/kuaishou-chrome-profile/`，首次需本人有头扫码登录一次
 //!   （未登录时保持浏览器打开等待，超时用 `MOONPUB_LOGIN_TIMEOUT_SECS`）。
-//! - **不导 cookie、不传登录态、不解题、不绕过验证码**：遇短信/设备验证停下来等人，
+//! - **登录态只留本机、不交给第三方**：扫过的快手会话写进
+//!   `~/.config/moonpub/kuaishou-session.json`（0600），下次启动先恢复以免重复扫码；
+//!   不解题、不绕过验证码：遇短信/设备验证停下来等人，
 //!   超时保留现场并报错，绝不自动喂码、不绕频控。
 //! - **不自动改封面 / 合集 / 定时发布**：这些是人的决定，留给本人；描述里的日期、
 //!   AI 声明等也由发布前的人工终审清单兜底。
@@ -30,10 +32,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chromiumoxide::Page;
+use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::network::Cookie;
 use chromiumoxide::cdp::browser_protocol::page::{
     EnableParams as PageEnableParams, EventFileChooserOpened, SetInterceptFileChooserDialogParams,
 };
@@ -844,15 +848,25 @@ pub fn run_kuaishou_publish(
     // 截图存证目录：跟合规包同级的 publish-log/，与抖音/小红书证据链同纪律。
     let log_dir = plan.package.join("publish-log");
     cdp::run(async move {
-        let (browser, page) = open_page(headed).await?;
-        let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
-
+        let (mut browser, page) = open_page(headed).await?;
+        // 整个流程包进内部 async 块：不论成功/失败/提前返回，都走到下面的优雅关闭，
+        // 让 Chrome 把 cookie 刷盘。直接 drop 会 kill Chrome，登录态来不及落盘。
+        let outcome: Result<KuaishouReport, String> = async {
         // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
         let _ = page.goto(KUAISHOU_UPLOAD_URL).await;
         cdp::sleep_ms(1_500).await;
 
-        let logged_in = kuaishou_logged_in(&page).await;
+        let mut logged_in = kuaishou_logged_in(&page).await;
+        // 快手登录态只活在 Chrome profile 里，浏览器被强杀或 profile 被清就丢；
+        // 扫过一次码就落盘 kuaishou-session.json，下次先用它恢复，不再让人重复扫码。
+        if !logged_in && restore_kuaishou_session(&browser, &page).await {
+            logged_in = true;
+            println!("  ✅ 已从 kuaishou-session.json 恢复快手登录态（无需扫码）");
+        }
         if probe {
+            if logged_in {
+                let _ = save_kuaishou_session(&browser).await;
+            }
             return run_probe(&page, plan, &log_dir, logged_in).await;
         }
 
@@ -870,6 +884,12 @@ pub fn run_kuaishou_publish(
                 return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
             }
             println!("✓ 登录成功，继续填表。");
+        }
+        let saved_count = save_kuaishou_session(&browser).await;
+        if saved_count == 0 {
+            eprintln!("  ⚠ 快手登录态未能写入 kuaishou-session.json，下次可能还要扫码");
+        } else {
+            println!("  · 已保存 {saved_count} 条快手登录 cookie（下次无需扫码）");
         }
 
         // 等 SPA 上传控件就绪（DOM API 判定，不靠可能被截断的 innerHTML 字符串）。
@@ -913,6 +933,12 @@ pub fn run_kuaishou_publish(
             logged_in: true,
             verified_state: Some(verified),
         })
+        }
+        .await;
+        // 先请 Chrome 自己退出（Browser.close），再等进程结束，让 Cookie 库落盘。
+        let _ = browser.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), browser.wait()).await;
+        outcome
     })
 }
 
@@ -1997,6 +2023,81 @@ async fn publish_and_verify(
     Ok((button_text, verified))
 }
 
+/// 快手登录态落盘文件：快手 sessionid 只在 Chrome profile 里，关窗/强杀/清 profile 就丢。
+fn kuaishou_session_file() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config/moonpub/kuaishou-session.json"))
+}
+
+/// 只收快手域的 cookie（不把无关站点的会话写进文件）；按域名边界匹配，
+/// 防止 `evil-kuaishou.com` / `kuaishou.com.evil.cn` 这类拼接域名误命中。
+fn is_kuaishou_domain(domain: &str) -> bool {
+    let d = domain.trim_start_matches('.');
+    d == "kuaishou.com" || d.ends_with(".kuaishou.com")
+}
+
+fn is_kuaishou_cookie(c: &Cookie) -> bool {
+    is_kuaishou_domain(&c.domain)
+}
+
+/// 把当前浏览器的快手 cookie 写进 `kuaishou-session.json`；返回写入条数（0 = 未保存）。
+async fn save_kuaishou_session(browser: &Browser) -> usize {
+    let Some(path) = kuaishou_session_file() else {
+        return 0;
+    };
+    let Ok(cookies) = browser.get_cookies().await else {
+        return 0;
+    };
+    let list: Vec<&Cookie> = cookies.iter().filter(|c| is_kuaishou_cookie(c)).collect();
+    if list.is_empty() {
+        return 0;
+    }
+    let Ok(json) = serde_json::to_string_pretty(&list) else {
+        return 0;
+    };
+    if let Err(e) = std::fs::write(&path, json) {
+        eprintln!("  ⚠ 写不了 {}: {e}", path.display());
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    list.len()
+}
+
+/// 用 `kuaishou-session.json` 里的 cookie 恢复登录态；注入后重新打开投稿页再判登录。
+async fn restore_kuaishou_session(browser: &Browser, page: &Page) -> bool {
+    let Some(path) = kuaishou_session_file() else {
+        return false;
+    };
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_str::<Vec<Cookie>>(&json) else {
+        return false;
+    };
+    if saved.is_empty() {
+        return false;
+    }
+    let params: Vec<_> = saved
+        .into_iter()
+        .filter_map(|c| {
+            serde_json::to_value(&c)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+        })
+        .collect();
+    if params.is_empty() || browser.set_cookies(params).await.is_err() {
+        return false;
+    }
+    let _ = page.goto(KUAISHOU_UPLOAD_URL).await;
+    cdp::sleep_ms(1_500).await;
+    kuaishou_logged_in(page).await
+}
+
 /// 独立 profile 启动浏览器，不碰微信/其它平台登录态。
 ///
 /// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
@@ -2982,6 +3083,17 @@ mod tests {
             "https://cp.kuaishou.com/article/publish/video",
             "发布视频 上传中"
         ));
+    }
+
+    #[test]
+    fn kuaishou_cookie_domain_filter_only_accepts_kuaishou_hosts() {
+        assert!(is_kuaishou_domain("kuaishou.com"));
+        assert!(is_kuaishou_domain(".kuaishou.com"));
+        assert!(is_kuaishou_domain("cp.kuaishou.com"));
+        assert!(is_kuaishou_domain("creator.kuaishou.com"));
+        assert!(!is_kuaishou_domain("evil-kuaishou.com"));
+        assert!(!is_kuaishou_domain("kuaishou.com.evil.cn"));
+        assert!(!is_kuaishou_domain("douyin.com"));
     }
 
     #[test]

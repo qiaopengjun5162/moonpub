@@ -18,10 +18,12 @@
 use std::path::{Path, PathBuf};
 
 use chromiumoxide::Page;
+use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, Node, NodeId, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
+use chromiumoxide::cdp::browser_protocol::network::Cookie;
 use chromiumoxide::layout::Point;
 use serde::{Deserialize, Serialize};
 
@@ -1147,6 +1149,132 @@ pub fn run_channels_execute(
     cdp::run(async move { execute_once(plan, headed, temporary_profile).await })
 }
 
+/// 视频号登录态落盘文件（`session.json` 只存公众号 mp.weixin.qq.com 的会话；
+/// 视频号 channels.weixin.qq.com 的 sessionid 是浏览器会话 cookie，关窗即丢）。
+fn channels_session_file() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config/moonpub/channels-session.json"))
+}
+
+fn is_channels_cookie(c: &Cookie) -> bool {
+    c.domain.contains("channels.weixin.qq.com")
+}
+
+/// 把当前浏览器的视频号 cookie 写进 `channels-session.json`；返回写入条数（0 = 未保存）。
+async fn save_channels_session(browser: &Browser) -> usize {
+    let Some(path) = channels_session_file() else {
+        return 0;
+    };
+    let Ok(cookies) = browser.get_cookies().await else {
+        return 0;
+    };
+    let list: Vec<&Cookie> = cookies.iter().filter(|c| is_channels_cookie(c)).collect();
+    if list.is_empty() {
+        return 0;
+    }
+    let Ok(json) = serde_json::to_string_pretty(&list) else {
+        return 0;
+    };
+    if let Err(e) = std::fs::write(&path, json) {
+        eprintln!("  ⚠ 写不了 {}: {e}", path.display());
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    list.len()
+}
+
+/// 用 `channels-session.json` 里的 cookie 恢复视频号登录态；成功注入返回 true。
+pub(crate) async fn restore_channels_session(browser: &Browser, page: &Page) -> bool {
+    let Some(path) = channels_session_file() else {
+        return false;
+    };
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_str::<Vec<Cookie>>(&json) else {
+        return false;
+    };
+    if saved.is_empty() {
+        return false;
+    }
+    let params: Vec<_> = saved
+        .into_iter()
+        .filter_map(|c| {
+            serde_json::to_value(&c)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+        })
+        .collect();
+    if params.is_empty() {
+        return false;
+    }
+    // 走页面级 CDP 会话注入（与页面请求共用同一个 cookie 存储）。浏览器级
+    // Browser::set_cookies 在 chromiumoxide 链路上页面请求拿不到：2026-12-30 实测
+    // get_cookies 读得回 sessionid/wxuin，SPA 仍被踢回 /platform；同样的 cookie 用
+    // 页面会话注入能正常渲染发表页。
+    let _ = browser;
+    crate::cdp::inject_cookies_on_page(page, params).await
+}
+
+/// 轮询发表页直到关键控件齐备（或登录/渲染超时），并返回期间是否扫码登录成功。
+async fn await_calibrated_probe(
+    page: &Page,
+    headed: bool,
+    mode_label: &'static str,
+) -> (ChannelsProbeReport, bool) {
+    let mut probe: ChannelsProbeReport;
+    let mut render_deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+    let mut scan_deadline: Option<std::time::Instant> = None;
+    let mut announced_scan = false;
+    let mut logged_after_scan = false;
+    loop {
+        cdp::sleep_ms(1_000).await;
+        let raw_url = page.url().await.ok().flatten().unwrap_or_default();
+        let current_url = cdp::sanitize_wechat_url(&raw_url);
+        let probe_raw = page
+            .evaluate(probe_script().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
+            .unwrap_or_default();
+        probe = ChannelsProbeReport::from_observation(mode_label, current_url, &probe_raw);
+        let now = std::time::Instant::now();
+        let on_login = raw_url.contains("login");
+        if announced_scan && !on_login && !logged_after_scan {
+            // 扫码成功离开登录页：表单渲染重新计时（扫码可能已花掉几十秒）。
+            logged_after_scan = true;
+            render_deadline = now + std::time::Duration::from_secs(35);
+        }
+        // 刚 goto 完的空白页会被判成 NeedsLogin：只有四类控件都命中才算就绪，
+        // 未命中就一直轮询到 35 秒再由下游按真实 status 报错（登录失效/未校准）。
+        if SelectorCalibration::from_probe(&probe).ready() {
+            break;
+        }
+        if headed && on_login {
+            if !announced_scan {
+                println!("▶ 请在打开的浏览器里扫码登录视频号助手…");
+                announced_scan = true;
+            }
+            let deadline = *scan_deadline.get_or_insert_with(|| {
+                now + std::time::Duration::from_secs(cdp::login_wait_secs())
+            });
+            if now >= deadline {
+                break;
+            }
+            continue;
+        }
+        if now >= render_deadline {
+            break;
+        }
+    }
+    (probe, logged_after_scan)
+}
+
 /// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
 /// 安全闸点击 → 保守确认。任何一步没校准或没命中都软停，绝不盲发。
 async fn execute_once(
@@ -1166,6 +1294,11 @@ async fn execute_once(
     };
     let session = cdp::open_browser(!headed, &mode).await?;
     let page = &session.page;
+    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；persistent 模式下先尝试
+    // 从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
+    if !temporary_profile && restore_channels_session(&session.browser, page).await {
+        println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
+    }
     let publish_url = match plan.kind {
         PublishKind::Image => CHANNELS_IMAGE_PUBLISH_URL,
         PublishKind::Video => CHANNELS_PUBLISH_URL,
@@ -1176,22 +1309,12 @@ async fn execute_once(
     // Wujie 微前端壳 + 表单是异步渲染的：7 秒只是经验值，慢的时候上传框/发表按钮
     // 还没挂上。轮询到关键控件齐了（最多约 35 秒）再派生校准，避免把未渲染完的
     // DOM 误判成 not_calibrated；登录失效则立刻停。
-    let mut probe = ChannelsProbeReport::from_observation(mode_label, String::new(), "");
-    for _ in 0..35 {
-        cdp::sleep_ms(1_000).await;
-        let raw_url = page.url().await.ok().flatten().unwrap_or_default();
-        let current_url = cdp::sanitize_wechat_url(&raw_url);
-        let probe_raw = page
-            .evaluate(probe_script().as_str())
-            .await
-            .ok()
-            .and_then(|v| v.value().and_then(|x| x.as_str().map(str::to_owned)))
-            .unwrap_or_default();
-        probe = ChannelsProbeReport::from_observation(mode_label, current_url, &probe_raw);
-        // 刚 goto 完的空白页会被判成 NeedsLogin：只有四类控件都命中才算就绪，
-        // 未命中就一直轮询到 35 秒再由下游按真实 status 报错（登录失效/未校准）。
-        if SelectorCalibration::from_probe(&probe).ready() {
-            break;
+    // 有头模式落在登录页时不立刻退出：等本人扫码，登录成功后继续并保存 cookie。
+    let (probe, logged_after_scan) = await_calibrated_probe(page, headed, mode_label).await;
+    if !temporary_profile && logged_after_scan && SelectorCalibration::from_probe(&probe).ready() {
+        let saved = save_channels_session(&session.browser).await;
+        if saved > 0 {
+            println!("  · 已保存 {saved} 条视频号登录 cookie（下次无需扫码）");
         }
     }
     let calibration = SelectorCalibration::from_probe(&probe);

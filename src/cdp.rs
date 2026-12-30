@@ -1258,6 +1258,17 @@ pub async fn probe_channels_health(
 /// 由 `channels_publish` 层解析成报告并做登录态判定。
 ///
 /// 未登录时服务端会把发表页重定向到 `/login.html`，判据交给上层纯函数，不在浏览器层猜。
+/// 页面级会话注入 cookie（视频号会话恢复用）：与页面实际请求同一 cookie 存储，
+/// 浏览器级 `Browser::set_cookies` 在该链路里页面请求读不到。
+pub(crate) async fn inject_cookies_on_page(
+    page: &Page,
+    params: Vec<chromiumoxide::cdp::browser_protocol::network::CookieParam>,
+) -> bool {
+    page.execute(chromiumoxide::cdp::browser_protocol::network::SetCookiesParams::new(params))
+        .await
+        .is_ok()
+}
+
 pub async fn probe_channels_publish_page(
     headed: bool,
     mode: &BrowserProfileMode,
@@ -1268,25 +1279,41 @@ pub async fn probe_channels_publish_page(
         _temporary_profile,
     } = open_browser(!headed, mode).await?;
 
-    page.goto("https://channels.weixin.qq.com/platform/post/create")
-        .await
-        .map_err(|e| format!("channels publish nav: {e}"))?;
-    // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
-    // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
-    // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
+    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；探针打开前先用页面级会话
+    // 注入 channels-session.json 保存的登录态，否则 headless 探针会直接落登录页。
+    let _ = crate::channels_publish::restore_channels_session(&browser, &page).await;
+
+    // 视频发表页（post/create）在部分账号上会重定向回 /platform，图文发表页
+    // （post/finderNewLifeCreate）才是图文发布的真实入口；两页轮流探，任一命中
+    // 关键控件即停。否则 `--probe` 会把已登录误报成 needs_login。
+    let targets = [
+        "https://channels.weixin.qq.com/platform/post/create",
+        "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate",
+    ];
     let mut current_url = String::new();
     let mut raw = String::new();
-    for _ in 0..25 {
-        sleep_ms(1_000).await;
-        let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
-        // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
-        current_url = sanitize_wechat_url(&raw_url);
-        raw = page
-            .evaluate(crate::channels_publish::probe_script().as_str())
+    for url in targets {
+        page.goto(url)
             .await
-            .ok()
-            .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
-            .unwrap_or_default();
+            .map_err(|e| format!("channels publish nav: {e}"))?;
+        // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
+        // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
+        // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
+        for _ in 0..25 {
+            sleep_ms(1_000).await;
+            let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+            // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+            current_url = sanitize_wechat_url(&raw_url);
+            raw = page
+                .evaluate(crate::channels_publish::probe_script().as_str())
+                .await
+                .ok()
+                .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+                .unwrap_or_default();
+            if crate::channels_publish::probe_has_core_controls(&raw) {
+                break;
+            }
+        }
         if crate::channels_publish::probe_has_core_controls(&raw) {
             break;
         }
