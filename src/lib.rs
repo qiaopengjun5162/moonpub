@@ -3,6 +3,7 @@ mod ai;
 mod ai_brief;
 pub mod ai_label;
 pub mod ai_label_recovery;
+pub mod ai_label_segments;
 mod ai_workflow;
 pub mod allowlist_tristate;
 pub mod app;
