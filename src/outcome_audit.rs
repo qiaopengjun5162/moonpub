@@ -120,10 +120,7 @@ fn check_claim(
 
 fn check_record(claim: &PublishClaim, record: &AuditRecord, errors: &mut Vec<String>) {
     if record.evidence == EvidenceKind::PipelineLog {
-        errors.push(format!(
-            "{}: 只有流水线成功日志，不作对账证据",
-            claim.id
-        ));
+        errors.push(format!("{}: 只有流水线成功日志，不作对账证据", claim.id));
     }
     if record.checked_at < claim.published_at {
         errors.push(format!("{}: 回查早于发布时间", claim.id));
@@ -131,10 +128,7 @@ fn check_record(claim: &PublishClaim, record: &AuditRecord, errors: &mut Vec<Str
     if record.state == ObservedState::Live {
         match &record.observed_hash {
             Some(hash) if hash == &claim.content_hash => {}
-            _ => errors.push(format!(
-                "{}: 报 live 但内容指纹缺失或不一致",
-                claim.id
-            )),
+            _ => errors.push(format!("{}: 报 live 但内容指纹缺失或不一致", claim.id)),
         }
     }
 }
