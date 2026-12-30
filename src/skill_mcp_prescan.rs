@@ -306,10 +306,7 @@ mod tests {
             approver: "小乔".to_string(),
             reason: "已人工读过该行，属文档示例".to_string(),
         });
-        assert_eq!(
-            validate_prescan(&scan),
-            PrescanVerdict::AllowWithOverride
-        );
+        assert_eq!(validate_prescan(&scan), PrescanVerdict::AllowWithOverride);
         scan.human_override = Some(Override {
             approver: " ".to_string(),
             reason: "x".to_string(),
