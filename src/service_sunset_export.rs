@@ -100,41 +100,11 @@ fn surface_label(surface: SunsetSurface) -> &'static str {
     }
 }
 
-/// 校验下线导出是否齐全、是否赶在各面截止前。
-pub fn validate_sunset_export(plan: &SunsetPlan, today_day: i64) -> SunsetVerdict {
-    let mut reject = Vec::new();
-    if plan.bypass_gate {
-        reject.push("绕过服务下线导出闸门恒拒绝".into());
-    }
-    if plan.merged_deadline {
-        reject.push("浏览器与 API 截止必须分开记，不得合并".into());
-    }
-    if blank(&plan.service) {
-        reject.push("下线登记未声明服务名".into());
-    }
-    for surface in [SunsetSurface::Browser, SunsetSurface::Api] {
-        if deadline_of(plan, surface) < plan.announced_day {
-            reject.push(format!(
-                "{}截止早于公告日，登记口径错误",
-                surface_label(surface)
-            ));
-        }
-    }
-    let mut required_seen = BTreeSet::new();
-    for kind in &plan.required_kinds {
-        if !required_seen.insert(*kind) {
-            reject.push(format!("必导出清单重复类别: {}", kind.label()));
-        }
-    }
-    for kind in ALL_KINDS {
-        if !required_seen.contains(&kind) {
-            reject.push(format!("必导出清单缺类别: {}", kind.label()));
-        }
-    }
-    if !reject.is_empty() {
-        return SunsetVerdict::Reject(reject);
-    }
-
+fn check_receipts(
+    plan: &SunsetPlan,
+    today_day: i64,
+    reject: &mut Vec<String>,
+) -> BTreeSet<ExportKind> {
     let mut receipt_kinds = BTreeSet::new();
     let mut manifests = BTreeSet::new();
     for receipt in &plan.receipts {
@@ -172,6 +142,45 @@ pub fn validate_sunset_export(plan: &SunsetPlan, today_day: i64) -> SunsetVerdic
             ));
         }
     }
+    receipt_kinds
+}
+
+/// 校验下线导出是否齐全、是否赶在各面截止前。
+pub fn validate_sunset_export(plan: &SunsetPlan, today_day: i64) -> SunsetVerdict {
+    let mut reject = Vec::new();
+    if plan.bypass_gate {
+        reject.push("绕过服务下线导出闸门恒拒绝".into());
+    }
+    if plan.merged_deadline {
+        reject.push("浏览器与 API 截止必须分开记，不得合并".into());
+    }
+    if blank(&plan.service) {
+        reject.push("下线登记未声明服务名".into());
+    }
+    for surface in [SunsetSurface::Browser, SunsetSurface::Api] {
+        if deadline_of(plan, surface) < plan.announced_day {
+            reject.push(format!(
+                "{}截止早于公告日，登记口径错误",
+                surface_label(surface)
+            ));
+        }
+    }
+    let mut required_seen = BTreeSet::new();
+    for kind in &plan.required_kinds {
+        if !required_seen.insert(*kind) {
+            reject.push(format!("必导出清单重复类别: {}", kind.label()));
+        }
+    }
+    for kind in ALL_KINDS {
+        if !required_seen.contains(&kind) {
+            reject.push(format!("必导出清单缺类别: {}", kind.label()));
+        }
+    }
+    if !reject.is_empty() {
+        return SunsetVerdict::Reject(reject);
+    }
+
+    let receipt_kinds = check_receipts(plan, today_day, &mut reject);
     if !reject.is_empty() {
         return SunsetVerdict::Reject(reject);
     }
