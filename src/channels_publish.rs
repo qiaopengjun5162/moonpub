@@ -1189,7 +1189,7 @@ async fn save_channels_session(browser: &Browser) -> usize {
 }
 
 /// 用 `channels-session.json` 里的 cookie 恢复视频号登录态；成功注入返回 true。
-pub(crate) async fn restore_channels_session(browser: &Browser) -> bool {
+pub(crate) async fn restore_channels_session(browser: &Browser, page: &Page) -> bool {
     let Some(path) = channels_session_file() else {
         return false;
     };
@@ -1210,7 +1210,15 @@ pub(crate) async fn restore_channels_session(browser: &Browser) -> bool {
                 .and_then(|v| serde_json::from_value(v).ok())
         })
         .collect();
-    !params.is_empty() && browser.set_cookies(params).await.is_ok()
+    if params.is_empty() {
+        return false;
+    }
+    // 走页面级 CDP 会话注入（与页面请求共用同一个 cookie 存储）。浏览器级
+    // Browser::set_cookies 在 chromiumoxide 链路上页面请求拿不到：2026-12-30 实测
+    // get_cookies 读得回 sessionid/wxuin，SPA 仍被踢回 /platform；同样的 cookie 用
+    // 页面会话注入能正常渲染发表页。
+    let _ = browser;
+    crate::cdp::inject_cookies_on_page(page, params).await
 }
 
 /// 真机执行主流程：打开独立会话 → 发表页 → 只读探测校准 → 上传 → 填表 →
@@ -1234,7 +1242,7 @@ async fn execute_once(
     let page = &session.page;
     // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；persistent 模式下先尝试
     // 从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
-    if !temporary_profile && restore_channels_session(&session.browser).await {
+    if !temporary_profile && restore_channels_session(&session.browser, page).await {
         println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
     }
     let publish_url = match plan.kind {
