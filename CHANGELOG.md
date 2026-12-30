@@ -2,6 +2,83 @@
 
 All notable changes to MoonPub.
 
+## [0.4.79](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.78...v0.4.79) (2026-12-30)
+
+
+### Features
+
+* **adapters:** 存量平台适配器描述符与 L0-L3 暂定定级 ([#702](https://github.com/qiaopengjun5162/moonpub/issues/702)) ([857d805](https://github.com/qiaopengjun5162/moonpub/commit/857d805209657c2ddba33d6b14bd7359975c3985))
+* **agent:** 文件收件箱本地执行桥与开发发布拓扑 ([ecdaf7b](https://github.com/qiaopengjun5162/moonpub/commit/ecdaf7bd0dfbd2f83779898e7874d986a31cd688))
+* **agent:** 文件收件箱本地执行桥与开发发布拓扑 ([0d39d08](https://github.com/qiaopengjun5162/moonpub/commit/0d39d08a0ae7bb22f4700e34560705d762bf1cc2))
+* **ai-label:** AI标识按文案/图片/音频/视频四环节拆分记录 ([#736](https://github.com/qiaopengjun5162/moonpub/issues/736)) ([a07a046](https://github.com/qiaopengjun5162/moonpub/commit/a07a046be2031cb8e333e378810afedd143fb737))
+* AI标识逐平台闸门与限流恢复（吸收Meta未标识规则） ([#724](https://github.com/qiaopengjun5162/moonpub/issues/724)) ([0bbb31f](https://github.com/qiaopengjun5162/moonpub/commit/0bbb31f595b4df30313612368d271c5b0690af90))
+* AI标识逐平台闸门与限流恢复规格与校验（吸收Meta未标识规则） ([382b20b](https://github.com/qiaopengjun5162/moonpub/commit/382b20b79367870d0550156154e1dad527a62567))
+* CLI 输出契约增量（吸收 quicknode qn 退出码5/非TTY自动JSON/分流） ([#735](https://github.com/qiaopengjun5162/moonpub/issues/735)) ([46fe3c8](https://github.com/qiaopengjun5162/moonpub/commit/46fe3c80ca5b67cc2dbb2cd076c32e730bb14250))
+* **compliance:** 公众号发布路径接 AI 标识硬拦截 ([#700](https://github.com/qiaopengjun5162/moonpub/issues/700)) ([f9facd2](https://github.com/qiaopengjun5162/moonpub/commit/f9facd2cf5d6845e002cbdf95818cd30569b9b49))
+* **contract:** Agent-first CLI 契约校验（吸收 catbus 统一语法） ([c8ec2eb](https://github.com/qiaopengjun5162/moonpub/commit/c8ec2eb448487eb0c8311b968c0d7e682f4af4e4))
+* **contract:** Agent-first CLI 契约校验（吸收 catbus 统一语法） ([07a5b57](https://github.com/qiaopengjun5162/moonpub/commit/07a5b57678f331472f863fd3ffe465745d0c2021))
+* **dedup:** vkh 发布前查重闸门规格与模块（阶段1） ([8c4d239](https://github.com/qiaopengjun5162/moonpub/commit/8c4d239c8481956fc2fe36624005d8d73928b009))
+* **dedup:** vkh 发布前查重闸门规格与模块（阶段1） ([7757fa9](https://github.com/qiaopengjun5162/moonpub/commit/7757fa95138ca45632b450c805566d67efe2c57b))
+* **dedup:** vkh 查重闸门接进 dry-run 路径（阶段2） ([206e961](https://github.com/qiaopengjun5162/moonpub/commit/206e961f366d895bdce825cc82b440574d6ce068))
+* **dedup:** vkh 查重闸门接进 dry-run 路径（阶段2） ([93b6629](https://github.com/qiaopengjun5162/moonpub/commit/93b6629d741b5209e7d7e2ffee1c9dbdae129996))
+* **effect-log:** 语义效果日志轻量核对（ReFlex 吸收） ([4bee978](https://github.com/qiaopengjun5162/moonpub/commit/4bee978eda359a9cb37ca4039732df47587d9fee))
+* **effect-log:** 语义效果日志轻量核对规格与校验 ([6277117](https://github.com/qiaopengjun5162/moonpub/commit/6277117a94a2d9883b778a2b2d7916cdfac4dd22))
+* MCP审批台账校验（hints不是权限，批准行才能连接） ([#749](https://github.com/qiaopengjun5162/moonpub/issues/749)) ([86c87b9](https://github.com/qiaopengjun5162/moonpub/commit/86c87b95cb623ead40fe7f545b2cab6337dadc0d))
+* **model-escalation-gate:** 模型升级长度门规格与校验（Chime 吸收） ([823f0d5](https://github.com/qiaopengjun5162/moonpub/commit/823f0d5d1f9cff98c8f9d9e91dfc0950a5dfadba))
+* **one-source:** Rust brief validation, drop validate.py (python-free guard) ([4d4d919](https://github.com/qiaopengjun5162/moonpub/commit/4d4d91909e3286c0e5861b581728dedc52db4fad))
+* platform doctor 只报缺项不打印凭据 ([#738](https://github.com/qiaopengjun5162/moonpub/issues/738)) ([2e7e780](https://github.com/qiaopengjun5162/moonpub/commit/2e7e7806833d5c528be5bc3de9cc1ecb1e47d4ce))
+* publish operation guard (retry same operation id) ([#732](https://github.com/qiaopengjun5162/moonpub/issues/732)) ([a090d98](https://github.com/qiaopengjun5162/moonpub/commit/a090d98a1117f7317e1aa13d736ef55bdcf5e377))
+* **publish:** dual-channel plan validation (minigame skill absorption) ([5b9c03c](https://github.com/qiaopengjun5162/moonpub/commit/5b9c03c07160e9b8c5d79dc78a7eb32d879b5a24))
+* **publish:** dual-channel plan validation from minigame skill absorption ([2161215](https://github.com/qiaopengjun5162/moonpub/commit/21612151e812c884b06346f7c7b8aca2dfb0a49e))
+* **security-patch:** 安全修复单独小版规格与校验（agentsmith 吸收） ([3acf97b](https://github.com/qiaopengjun5162/moonpub/commit/3acf97b8822e96674efd2ae154e41c1c75228dba))
+* **security-patch:** 安全修复单独小版规格与校验（agentsmith 吸收） ([3136266](https://github.com/qiaopengjun5162/moonpub/commit/313626650805bc326432cf92f7854ade1a964125))
+* Spec converge 对账规格与校验（吸收 Spec Kit converge 形状） ([#729](https://github.com/qiaopengjun5162/moonpub/issues/729)) ([44611aa](https://github.com/qiaopengjun5162/moonpub/commit/44611aa910a1b1a0919fdac1f9c5a6f2a5f549d8))
+* **sync:** local sync engine model validation (PostBot absorption) ([a0b566b](https://github.com/qiaopengjun5162/moonpub/commit/a0b566b430a7834f73fdfeaec284ab85123596bd))
+* **sync:** reject debugger/all-sites adapter permissions ([ba384ae](https://github.com/qiaopengjun5162/moonpub/commit/ba384aeb5d8fd3348b9ed25584d93cf1775cb6ac))
+* **sync:** 本地同步引擎模型校验（吸收 PostBot） ([a33041c](https://github.com/qiaopengjun5162/moonpub/commit/a33041c0fd0a76e3765b9d55e612f078cfab1d0b))
+* **wechat-image:** 离线 dry-run 预演闸门 ([d96ddcf](https://github.com/qiaopengjun5162/moonpub/commit/d96ddcfab0d267c9f17f1aea414833a1481894b4))
+* **wechat-image:** 离线 dry-run 预演闸门 ([f89c8aa](https://github.com/qiaopengjun5162/moonpub/commit/f89c8aa282788ccc237d5db295202a8832c4ede0))
+* 函数契约 requires/ensures/信任假设校验 ([#745](https://github.com/qiaopengjun5162/moonpub/issues/745)) ([ec72aa4](https://github.com/qiaopengjun5162/moonpub/commit/ec72aa44e314b14ac9745a1d1bb6916f00cfadc4))
+* 发布事后对账回查平台现状（吸收 outcome-audit） ([#730](https://github.com/qiaopengjun5162/moonpub/issues/730)) ([a5a49a3](https://github.com/qiaopengjun5162/moonpub/commit/a5a49a3865b565f07eae2fc6cb3ce5b1b33fcf92))
+* 发布确认批准过期作废规格与校验（移植 veriDSH） ([#721](https://github.com/qiaopengjun5162/moonpub/issues/721)) ([268e68d](https://github.com/qiaopengjun5162/moonpub/commit/268e68d9b22b68d13c78684da92e7be2cb26766a))
+* 发版三方签字与剩余缺陷公示 ([#741](https://github.com/qiaopengjun5162/moonpub/issues/741)) ([4b291d6](https://github.com/qiaopengjun5162/moonpub/commit/4b291d652f8ef6a960a21d84da99b5b35b2d8bda))
+* 回执字段词表与演进校验（吸收 weaver/semantic-conventions 形状） ([#734](https://github.com/qiaopengjun5162/moonpub/issues/734)) ([01262c5](https://github.com/qiaopengjun5162/moonpub/commit/01262c55bf96d3d8169c920607ef426840815f60))
+* 外部 MCP 离线沙箱预览校验 ([#746](https://github.com/qiaopengjun5162/moonpub/issues/746)) ([5e26d69](https://github.com/qiaopengjun5162/moonpub/commit/5e26d69813dcf553562440a180778f32cb633679))
+* 外部 skill/MCP 安装前扫描校验 ([#742](https://github.com/qiaopengjun5162/moonpub/issues/742)) ([98da3ef](https://github.com/qiaopengjun5162/moonpub/commit/98da3efaf625a40ef4cc0379287470c5522b8d98))
+* 局部返工只重做出错片段与 style skill 偏好（移植 Dent） ([#723](https://github.com/qiaopengjun5162/moonpub/issues/723)) ([cf2deda](https://github.com/qiaopengjun5162/moonpub/commit/cf2dedaf1a2382d1706ea1246c3bb275988ba875))
+* 平台适配器契约纯校验（吸收 embedded-hal trait 收敛形状） ([#733](https://github.com/qiaopengjun5162/moonpub/issues/733)) ([8839b2e](https://github.com/qiaopengjun5162/moonpub/commit/8839b2e032fc45fd3007ff2284d6c0922540b385))
+* 微信公众号真人发布边界规格与校验 ([#728](https://github.com/qiaopengjun5162/moonpub/issues/728)) ([bc3b2f7](https://github.com/qiaopengjun5162/moonpub/commit/bc3b2f7633b2217e13f758d5ffc47d5ac549d0f1))
+* 文件权限分级校验（产物0644/凭据0600） ([#748](https://github.com/qiaopengjun5162/moonpub/issues/748)) ([5045ed0](https://github.com/qiaopengjun5162/moonpub/commit/5045ed098900fb1b739d9ac04db4ce95ebe78aff))
+* 无效检查审计校验（防不住任何东西的检查待审计/具名删除） ([#751](https://github.com/qiaopengjun5162/moonpub/issues/751)) ([9786b69](https://github.com/qiaopengjun5162/moonpub/commit/9786b698757ead4eec68dd7637602a294dd392d1))
+* 日志入库前脱敏与只读key分权校验 ([#747](https://github.com/qiaopengjun5162/moonpub/issues/747)) ([c711a13](https://github.com/qiaopengjun5162/moonpub/commit/c711a13472de5dcfa9cd7bb3042da3b243865ab2))
+* 服务下线导出闸门校验（浏览器/API截止分开记，未导齐不宣称迁移） ([#750](https://github.com/qiaopengjun5162/moonpub/issues/750)) ([b3f1de1](https://github.com/qiaopengjun5162/moonpub/commit/b3f1de1cabbf9178859bec91fb34d82d7d885c82))
+* 模型升级长度门规格与校验（吸收 Chime 长度门） ([6ef0d19](https://github.com/qiaopengjun5162/moonpub/commit/6ef0d19f4b52548d43fbbe482701353ebca59259))
+* 溯源保留硬拒规格与校验（移植加州溯源保留） ([#726](https://github.com/qiaopengjun5162/moonpub/issues/726)) ([518e50d](https://github.com/qiaopengjun5162/moonpub/commit/518e50d88856021adf18f3946061c484abc2dad7))
+* 真发布确认 MRTR 无状态审批重试规格与校验（移植 MCP MRTR） ([#727](https://github.com/qiaopengjun5162/moonpub/issues/727)) ([2a03253](https://github.com/qiaopengjun5162/moonpub/commit/2a03253023fd62a581e2febb8cbf772e26e44090))
+* 空 allowlist 三态校验 ([#743](https://github.com/qiaopengjun5162/moonpub/issues/743)) ([800abfd](https://github.com/qiaopengjun5162/moonpub/commit/800abfd7afa6263b7bdf44ec730a3a69708e3043))
+* 素材级AI标识核查（图片5%/视频2秒/元数据三项） ([#737](https://github.com/qiaopengjun5162/moonpub/issues/737)) ([16ba605](https://github.com/qiaopengjun5162/moonpub/commit/16ba605b942e2f070e6051b194560ebac369b91f))
+* 规则库消融复测规格与校验 ([cd1791a](https://github.com/qiaopengjun5162/moonpub/commit/cd1791a07dbe2c65e12e21e1b74a7f7385dd6272))
+* 规则库消融复测规格与校验（吸收 Claude Code 砍提示词思路） ([4cf2f2b](https://github.com/qiaopengjun5162/moonpub/commit/4cf2f2b96ce968ccf621d214f153b3368c043306))
+* 转码溯源 diff 四态校验，lost 硬拦换原图（移植 RenderCheck） ([#722](https://github.com/qiaopengjun5162/moonpub/issues/722)) ([ade858d](https://github.com/qiaopengjun5162/moonpub/commit/ade858d99c6c2dbe93f5c76db9b212bddd3a1305))
+* 辅助模型按任务分工规格与校验（吸收 DeepSeek Harness，规格先行） ([#720](https://github.com/qiaopengjun5162/moonpub/issues/720)) ([4b075af](https://github.com/qiaopengjun5162/moonpub/commit/4b075af499c3a4c5099917b75dd4ba46b544e1de))
+* 采集边界，代码能力不宽于声明（吸收Anthropic防欺诈测试教训） ([#725](https://github.com/qiaopengjun5162/moonpub/issues/725)) ([df94366](https://github.com/qiaopengjun5162/moonpub/commit/df94366fd4605b8b7c61ec5441d1841c115f00dc))
+* 重定向不带密钥闸门，跨主机与降级停发（吸收 rigdepot 0.2.1） ([#731](https://github.com/qiaopengjun5162/moonpub/issues/731)) ([a7213c2](https://github.com/qiaopengjun5162/moonpub/commit/a7213c2bbf15147f61b6ec4f46c507ef8dd6c4f6))
+
+
+### Bug Fixes
+
+* **agent:** publish-execute 不带 --explain 防确认后空转 ([#753](https://github.com/qiaopengjun5162/moonpub/issues/753)) ([3762db1](https://github.com/qiaopengjun5162/moonpub/commit/3762db138a58c6bf3c38818f4edefefbbdc02b29))
+* **agent:** 移除未用导入过 clippy ([d73e59c](https://github.com/qiaopengjun5162/moonpub/commit/d73e59c7b353e20c38044137e7b5c5d1253d0477))
+* **channels,kuaishou:** 视频号/快手登录态落盘 + 探针先恢复会话 ([#757](https://github.com/qiaopengjun5162/moonpub/issues/757)) ([7c65523](https://github.com/qiaopengjun5162/moonpub/commit/7c655231dca5e6023cae9633b31b37d3d2a99691))
+* clippy map_unwrap_or in dual_channel ([99c1e80](https://github.com/qiaopengjun5162/moonpub/commit/99c1e8000f91a81c8a9ae66c7cf0623b5846b1b6))
+* **douyin:** 持久化登录态并支持多账号 profile ([#755](https://github.com/qiaopengjun5162/moonpub/issues/755)) ([592efa6](https://github.com/qiaopengjun5162/moonpub/commit/592efa6f8a44ce9ce772d91f9db32628d915ea4e))
+* pre-commit自动格式化暂存文件并重新暂存 ([#752](https://github.com/qiaopengjun5162/moonpub/issues/752)) ([8118c45](https://github.com/qiaopengjun5162/moonpub/commit/8118c45f8b402c02cc56ec8bea8b09a717294236))
+
+
+### Refactoring
+
+* **effect-log:** 拆分核对函数过 clean 棘轮并同步 main ([c036a3d](https://github.com/qiaopengjun5162/moonpub/commit/c036a3db41f02eebe5dce21438b774000f4abc40))
+
 ## [0.4.78](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.77...v0.4.78) (2026-12-28)
 
 
