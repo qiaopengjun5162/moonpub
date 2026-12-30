@@ -55,6 +55,7 @@ mod kuaishou_publish;
 mod layout_audit;
 mod linkcheck;
 pub mod local_sync_engine;
+pub mod log_ingest_scrub;
 pub mod markdown;
 pub mod mcp_config;
 pub mod mcp_sandbox_preview;
