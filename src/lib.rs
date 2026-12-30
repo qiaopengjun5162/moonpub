@@ -81,6 +81,7 @@ pub mod release_check;
 pub mod render;
 pub mod rule_ablation;
 pub mod ship;
+pub mod skill_mcp_prescan;
 pub mod status;
 pub mod system;
 pub mod vkh_dedup;
