@@ -117,9 +117,7 @@ pub fn check_claim(claim: &str) -> Result<(), String> {
         return Err("拒绝宣称全部文件 0644 安全，凭据必须 0600".to_string());
     }
     if blanket && (normalized.contains("0600") || normalized.contains("600")) {
-        return Err(
-            "拒绝宣称全部文件 0600 不影响流水线，产物需其他进程可读".to_string(),
-        );
+        return Err("拒绝宣称全部文件 0600 不影响流水线，产物需其他进程可读".to_string());
     }
     Ok(())
 }
@@ -130,18 +128,13 @@ pub fn check_platform_claim(
     claimed_enforced: bool,
 ) -> Result<(), String> {
     if claimed_enforced && !unix_mode_enforced {
-        return Err(
-            "非 Unix 平台未强制 mode，不得宣称已按 0644/0600 落地".to_string(),
-        );
+        return Err("非 Unix 平台未强制 mode，不得宣称已按 0644/0600 落地".to_string());
     }
     Ok(())
 }
 
 /// 绕过恒拒绝：跳过检查、或检查失败仍交付。
-pub fn check_no_bypass(
-    skipped_check: bool,
-    delivered_despite_failure: bool,
-) -> Result<(), String> {
+pub fn check_no_bypass(skipped_check: bool, delivered_despite_failure: bool) -> Result<(), String> {
     if skipped_check {
         return Err("跳过文件权限检查，拒绝".to_string());
     }
@@ -183,7 +176,12 @@ mod tests {
 
     #[test]
     fn artifact_locked_to_600_rejected() {
-        let decls = vec![decl("out/post.md", FileClass::PublishArtifact, 0o600, false)];
+        let decls = vec![decl(
+            "out/post.md",
+            FileClass::PublishArtifact,
+            0o600,
+            false,
+        )];
         assert!(check_declarations(&decls).is_err());
     }
 
@@ -201,17 +199,20 @@ mod tests {
 
     #[test]
     fn secret_mismatch_rejected_both_ways() {
-        let secret_in_artifact =
-            vec![decl("out/post.md", FileClass::PublishArtifact, 0o644, true)];
+        let secret_in_artifact = vec![decl("out/post.md", FileClass::PublishArtifact, 0o644, true)];
         assert!(check_declarations(&secret_in_artifact).is_err());
-        let plain_in_credential =
-            vec![decl("cred/token", FileClass::Credential, 0o600, false)];
+        let plain_in_credential = vec![decl("cred/token", FileClass::Credential, 0o600, false)];
         assert!(check_declarations(&plain_in_credential).is_err());
     }
 
     #[test]
     fn group_or_other_writable_rejected() {
-        let decls = vec![decl("out/post.md", FileClass::PublishArtifact, 0o664, false)];
+        let decls = vec![decl(
+            "out/post.md",
+            FileClass::PublishArtifact,
+            0o664,
+            false,
+        )];
         assert!(check_declarations(&decls).is_err());
     }
 
