@@ -43,9 +43,7 @@ impl Allowlist {
             } else if item.trim() != item.as_str() {
                 errors.push(format!("allowlist 条目带首尾空白: {item:?}"));
             } else if item == "*" {
-                errors.push(
-                    "allowlist 不许用通配符 *，放行全部请明确选未设置".to_string(),
-                );
+                errors.push("allowlist 不许用通配符 *，放行全部请明确选未设置".to_string());
             } else if !entries.insert(item.clone()) {
                 errors.push(format!("allowlist 条目重复: {item}"));
             }
@@ -159,21 +157,15 @@ pub fn validate_gate(check: &AllowlistGateCheck) -> Vec<String> {
         errors.push("跳过 allowlist 检查恒拒绝".to_string());
     }
     if check.list_scope != check.target_scope {
-        errors.push(
-            "allowlist 作用域不匹配：平台名单与 MCP 名单不许混用".to_string(),
-        );
+        errors.push("allowlist 作用域不匹配：平台名单与 MCP 名单不许混用".to_string());
     }
     match check.claim {
         AllowlistClaim::AsIs => {}
         AllowlistClaim::EmptyMeansAllowAll => {
-            errors.push(
-                "误读宣称拒绝：空名单谁都不许，不等于未设置".to_string(),
-            );
+            errors.push("误读宣称拒绝：空名单谁都不许，不等于未设置".to_string());
         }
         AllowlistClaim::NotSetMeansDenyAll => {
-            errors.push(
-                "误读宣称拒绝：未设置表示未启用限制，不等于谁都不许".to_string(),
-            );
+            errors.push("误读宣称拒绝：未设置表示未启用限制，不等于谁都不许".to_string());
         }
     }
     if check.target.trim().is_empty() {
@@ -245,7 +237,10 @@ mod tests {
         let list = entries(&["wechat"]);
         assert_eq!(list.remove_entry("wechat"), Ok(Allowlist::Empty));
         let two = entries(&["wechat", "douyin"]);
-        assert!(matches!(two.remove_entry("wechat"), Ok(Allowlist::Entries(_))));
+        assert!(matches!(
+            two.remove_entry("wechat"),
+            Ok(Allowlist::Entries(_))
+        ));
         assert!(two.remove_entry("xhs").is_err());
     }
 
