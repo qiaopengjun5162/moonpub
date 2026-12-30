@@ -630,7 +630,7 @@ moonpub 现有资产几乎全在图文这一侧，视频那侧一项都没有：
 - 封面（2026-12-17 已移除该步骤，见下条补记）：`set_cover` 不点缩略图（保留默认第一张），点「确定」后轮询离开「设置封面」页（平台异步处理封面，按钮转圈）。
 - 音乐：`set_music(page, plan.music)` 的搜索词由包内 `manifest.music`（`douyin-package --music <关键词>`）按内容指定，`MOONPUB_DOUYIN_MUSIC` 可覆盖；没有搜索词或搜不到时清空输入退回默认/热门列表选第一首可见歌名 → 点匹配项 → 抽屉内「使用」；再没有才留空。
 - 关联热点：`set_hot_topic` 不再写死搜索词——`MOONPUB_DOUYIN_HOT_TOPIC` 可指定单个词，否则从标题/话题/正文派生最多 3 个候选（`HOT_TOPIC_MAX_ATTEMPTS = 3`），优先匹配当前可见的平台热榜（话题 / ASCII 词 / 4 字以上公共子串），逐个搜索，全不匹配时清空输入并收起，打印试过的候选。
-- 添加合集：`set_collection` 操作合集区第二个下拉；本账号暂无已建合集（只有「不选择合集」）→ 保持默认不硬选；单个合集自动选，多个需 `MOONPUB_DOUYIN_COLLECTION` 指名。
+- 添加合集：`set_collection` 操作合集区第二个下拉；**未指定 `MOONPUB_DOUYIN_COLLECTION` 时一律保持「不选择合集」**（2026-12-30 起不再「账号只有 1 个合集会自动选」——那次把 Muse 图文挂进「跑步」合集第 2 集；`pick_collection` 纯函数锁住该行为）。
 - 话题标签：`confirm_topic` 按 `BODY_SELECTORS` 候选优先级定位编辑器（`focus_body_editor_js`），分步输入 `#` + 话题名并点联想候选 `.tag-hash-view-name`；5 个话题（#Aleo #Rust #snarkVM #零知识证明 #Web3）全部「已成标签」（`02_after_body.png`）。
 - 上传：`upload_with_retry` 以正向完成标志（`已添加N张图片` / `继续添加` 且当前无 `上传失败`）为准；失败点「重新上传」最多 2 次；未完成直接报错，不进入发布。
 

@@ -27,10 +27,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chromiumoxide::Page;
+use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::dom::{
     GetDocumentParams, QuerySelectorParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, InsertTextParams};
+use chromiumoxide::cdp::browser_protocol::network::Cookie;
 use chromiumoxide::layout::Point;
 use futures::StreamExt;
 use serde::Serialize;
@@ -583,15 +585,24 @@ pub fn run_douyin_publish(
     // 截图存证目录：跟合规包同级的 publish-log/，与小红书证据链同纪律。
     let log_dir = plan.package.join("publish-log");
     cdp::run(async move {
-        let (browser, page) = open_page(headed).await?;
-        let _keep_browser = browser; // 保持 Browser handle 存活，勿在流程结束前 drop
-
-        // 导航发出去即生效；创作者中心是 SPA，load 事件常不来，不把导航结局当成功/失败。
+        let (mut browser, page) = open_page(headed).await?;
+        // 整个流程包进内部 async 块：不论成功/失败/提前返回，都要走到下面的优雅关闭。
+        // 直接 drop Browser 会 kill Chrome，登录 cookie 来不及刷盘，下次又变未登录、逼着重复扫码。
+        let outcome: Result<DouyinReport, String> = async {
         let _ = page.goto(CREATOR_UPLOAD_URL).await;
         cdp::sleep_ms(1_500).await;
 
-        let logged_in = douyin_logged_in(&page).await;
+        let mut logged_in = douyin_logged_in(&page).await;
+        // profile 的 cookie 偶尔会被平台/浏览器清掉（2026-12-30 实测关闭后 sessionid 消失）。
+        // 扫过一次码就落盘 douyin-session.json，之后先用它恢复，不让本人重复扫码。
+        if !logged_in && restore_douyin_session(&browser, &page).await {
+            logged_in = true;
+            println!("  ✅ 已从 douyin-session.json 恢复抖音登录态（无需扫码）");
+        }
         if probe {
+            if logged_in {
+                let _ = save_douyin_session(&browser).await;
+            }
             return run_probe(&page, plan, &log_dir, logged_in).await;
         }
 
@@ -609,6 +620,12 @@ pub fn run_douyin_publish(
                 return Err(cdp::login_timeout_message(cdp::login_wait_secs()));
             }
             println!("✓ 登录成功，继续填表。");
+        }
+        let saved_count = save_douyin_session(&browser).await;
+        if saved_count == 0 {
+            eprintln!("  ⚠ 抖音登录态未能写入 douyin-session.json，下次可能还要扫码");
+        } else {
+            println!("  · 已保存 {saved_count} 条抖音登录 cookie（下次无需扫码）");
         }
 
         // 等 SPA 上传控件就绪（DOM API 判定，不靠可能被截断的 innerHTML 字符串）。
@@ -653,6 +670,12 @@ pub fn run_douyin_publish(
             logged_in: true,
             verified_state: Some(verified),
         })
+        }
+        .await;
+        // 先请 Chrome 自己退出（Browser.close），再等进程结束，让 Cookie 库落盘。
+        let _ = browser.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), browser.wait()).await;
+        outcome
     })
 }
 
@@ -1562,8 +1585,21 @@ async fn set_hot_topic(page: &Page, plan: &DouyinPlan) {
     );
 }
 
+/// 合集选择：只有显式 `MOONPUB_DOUYIN_COLLECTION` 指名才选；否则一律保持「不选择合集」。
+/// 曾经「账号只有 1 个合集就自动选它」，2026-12-30 把 Muse 图文挂进了「跑步」合集第 2 集——
+/// 发布质量项不该替用户做归属决定。
+fn pick_collection<'a>(candidates: &'a [&'a String], wanted: &str) -> Option<&'a String> {
+    if wanted.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|o| o.as_str() == wanted || o.contains(wanted))
+}
+
 /// 添加合集：合集区有两个下拉（类型「合集」+ 实际合集选择，默认「不选择合集」）。
-/// 账号有 1 个合集就选它；多个合集需 MOONPUB_DOUYIN_COLLECTION 指名；没有就保持默认。
+/// 只有 `MOONPUB_DOUYIN_COLLECTION` 显式指名才选；未指定/没有合集都保持默认。
 async fn set_collection(page: &Page) {
     let raw = page
         .evaluate(
@@ -1602,16 +1638,7 @@ async fn set_collection(page: &Page) {
         .filter(|o| !o.is_empty() && o.as_str() != NO_COLLECTION_LABEL)
         .collect();
     let wanted = env_or("MOONPUB_DOUYIN_COLLECTION", "");
-    let picked = if !wanted.is_empty() {
-        candidates
-            .iter()
-            .copied()
-            .find(|o| o.as_str() == wanted.as_str() || o.contains(&wanted))
-    } else if candidates.len() == 1 {
-        Some(candidates[0])
-    } else {
-        None
-    };
+    let picked = pick_collection(&candidates, &wanted);
     match picked {
         Some(name) => {
             let clicked = click_select_option(page, name, true).await;
@@ -1633,7 +1660,7 @@ async fn set_collection(page: &Page) {
                 .join(" / ");
             let _ = click_select_option(page, NO_COLLECTION_LABEL, true).await;
             println!(
-                "  · 合集：有多个合集（{names}），未指定 MOONPUB_DOUYIN_COLLECTION，保持「{NO_COLLECTION_LABEL}」"
+                "  · 合集：有已建合集（{names}），未指定 MOONPUB_DOUYIN_COLLECTION，保持「{NO_COLLECTION_LABEL}」"
             );
         }
     }
@@ -1706,15 +1733,106 @@ async fn publish_and_verify(
     Ok((button_text, verified))
 }
 
+/// 抖音登录态落盘文件（独立于 Chrome profile，参考 `xhs-session.json` 约定）。
+pub(crate) fn douyin_session_file() -> Option<PathBuf> {
+    // 多账号（MOONPUB_DOUYIN_PROFILE_DIR）各存各的会话文件，绝不把账号 A 的
+    // cookie 注进账号 B 的 profile。
+    if std::env::var("MOONPUB_DOUYIN_PROFILE_DIR")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Some(profile_dir().join("moonpub-douyin-session.json"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config/moonpub/douyin-session.json"))
+}
+
+/// 抖音专用 Chrome profile 目录；`MOONPUB_DOUYIN_PROFILE_DIR` 可指向第二个账号的目录
+/// （支持 `~/` 展开，与 help 文案一致）。
+pub(crate) fn profile_dir() -> PathBuf {
+    if let Ok(raw) = std::env::var("MOONPUB_DOUYIN_PROFILE_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let (Some(rest), Ok(home)) = (trimmed.strip_prefix("~/"), std::env::var("HOME")) {
+                return PathBuf::from(home).join(rest);
+            }
+            return PathBuf::from(trimmed);
+        }
+    }
+    std::env::var("HOME")
+        .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
+        .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"))
+}
+
+fn is_douyin_cookie(c: &Cookie) -> bool {
+    c.domain.contains("douyin.com")
+}
+
+/// 把当前浏览器的抖音 cookie 写进 `douyin-session.json`；返回写入条数（0 = 未保存）。
+pub(crate) async fn save_douyin_session(browser: &Browser) -> usize {
+    let Some(path) = douyin_session_file() else {
+        return 0;
+    };
+    let Ok(cookies) = browser.get_cookies().await else {
+        return 0;
+    };
+    let list: Vec<&Cookie> = cookies.iter().filter(|c| is_douyin_cookie(c)).collect();
+    if list.is_empty() {
+        return 0;
+    }
+    let Ok(json) = serde_json::to_string_pretty(&list) else {
+        return 0;
+    };
+    if let Err(e) = std::fs::write(&path, json) {
+        eprintln!("  ⚠ 写不了 {}: {e}", path.display());
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    list.len()
+}
+
+/// 用 `douyin-session.json` 里的 cookie 恢复登录态；成功返回 true。
+pub(crate) async fn restore_douyin_session(browser: &Browser, page: &Page) -> bool {
+    let Some(path) = douyin_session_file() else {
+        return false;
+    };
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_str::<Vec<Cookie>>(&json) else {
+        return false;
+    };
+    if saved.is_empty() {
+        return false;
+    }
+    let params: Vec<_> = saved
+        .into_iter()
+        .filter_map(|c| {
+            serde_json::to_value(&c)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+        })
+        .collect();
+    if params.is_empty() || browser.set_cookies(params).await.is_err() {
+        return false;
+    }
+    let _ = page.goto(CREATOR_UPLOAD_URL).await;
+    cdp::sleep_ms(1_500).await;
+    douyin_logged_in(page).await
+}
+
 /// 与 xhs 同构：独立 profile 启动浏览器，不碰微信/小红书登录态。
 ///
 /// 默认无头；`headed`（`--headed`）只在首次扫码登录或人工核对现场时显示窗口。
 pub(crate) async fn open_page(
     headed: bool,
 ) -> Result<(chromiumoxide::Browser, chromiumoxide::Page), String> {
-    let profile = std::env::var("HOME")
-        .map(|h| PathBuf::from(format!("{h}/.config/moonpub/douyin-chrome-profile")))
-        .unwrap_or_else(|_| std::env::temp_dir().join("moonpub-douyin-profile"));
+    let profile = profile_dir();
     std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
     // 窗口必须 1440×900：真机 douyin.py 用这个 viewport，窄屏下投稿区不渲染。
     let mut config = chromiumoxide::browser::BrowserConfig::builder()
@@ -2675,6 +2793,24 @@ mod tests {
         // 上传中（只有进度文案）和数量不符都不算完成。
         assert!(!upload_progress_done("0/18 取消上传", 18));
         assert!(!upload_progress_done("已添加17张图片", 18));
+    }
+
+    #[test]
+    fn pick_collection_never_auto_selects_without_explicit_env() {
+        let a = "跑步".to_owned();
+        let b = "出差".to_owned();
+        assert_eq!(pick_collection(&[&a, &b], ""), None);
+        assert_eq!(pick_collection(&[&a], ""), None);
+        assert_eq!(
+            pick_collection(&[&a, &b], "跑步").map(String::as_str),
+            Some("跑步")
+        );
+        assert_eq!(
+            pick_collection(&[&a, &b], "出").map(String::as_str),
+            Some("出差")
+        );
+        assert_eq!(pick_collection(&[&a, &b], "不存在"), None);
+        assert_eq!(pick_collection(&[], "跑步"), None);
     }
 
     #[test]
