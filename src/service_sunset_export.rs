@@ -109,15 +109,15 @@ fn check_receipts(
     let mut manifests = BTreeSet::new();
     for receipt in &plan.receipts {
         if !receipt_kinds.insert(receipt.kind) {
-            reject.push(format!("{}有多份导出回执，口径只能一份", receipt.kind.label()));
+            reject.push(format!(
+                "{}有多份导出回执，口径只能一份",
+                receipt.kind.label()
+            ));
         }
         if blank(&receipt.manifest_ref) {
             reject.push(format!("{}回执缺清单引用", receipt.kind.label()));
         } else if !manifests.insert(receipt.manifest_ref.trim().to_string()) {
-            reject.push(format!(
-                "清单引用跨类重复: {}",
-                receipt.manifest_ref.trim()
-            ));
+            reject.push(format!("清单引用跨类重复: {}", receipt.manifest_ref.trim()));
         }
         if blank(&receipt.checksum_ref) {
             reject.push(format!("{}回执缺校验引用", receipt.kind.label()));
@@ -283,7 +283,8 @@ mod tests {
     #[test]
     fn unexported_migration_claim_rejected_named() {
         let mut p = plan();
-        p.receipts.retain(|r| r.kind != ExportKind::PrivateAnnotations);
+        p.receipts
+            .retain(|r| r.kind != ExportKind::PrivateAnnotations);
         match validate_sunset_export(&p, 15) {
             SunsetVerdict::Reject(v) => assert!(v.iter().any(|s| s.contains("私有标注"))),
             other => panic!("{other:?}"),
@@ -294,7 +295,8 @@ mod tests {
     fn incomplete_before_deadline_blocked_not_allowed() {
         let mut p = plan();
         p.claims_migrated = false;
-        p.receipts.retain(|r| r.kind != ExportKind::VerificationMaterials);
+        p.receipts
+            .retain(|r| r.kind != ExportKind::VerificationMaterials);
         assert!(matches!(
             validate_sunset_export(&p, 15),
             SunsetVerdict::Blocked(_)
