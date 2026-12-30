@@ -57,7 +57,7 @@ Articles/.moonpub/agent-inbox/
 }
 ```
 
-动作白名单：`health`、`preflight`、`feedback-brief`、`publish-dry-run`、`publish-execute`。未知字段、未知动作、未知平台、路径逃逸、过期任务一律拒绝并写失败回执。`publish-execute` 还必须带 `confirmation`（用户确认标记、确认时间、确认原文哈希），缺失硬拒。
+动作白名单：`health`、`preflight`、`feedback-brief`、`publish-dry-run`、`publish-execute`。未知字段、未知动作、未知平台、路径逃逸、过期任务一律拒绝并写失败回执。`publish-execute` 还必须带 `confirmation`（用户确认标记、确认时间、确认原文哈希），缺失硬拒。`publish-dry-run` 拼 `--explain`，`publish-execute` 绝不拼 `--explain`（`publish-all --explain` 会先于 `--execute` 短路成只渲染计划，确认后的执行会变成空转）。
 
 ## 本地常驻与同步
 

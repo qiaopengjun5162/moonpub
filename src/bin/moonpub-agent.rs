@@ -175,7 +175,7 @@ fn argv_for(task: &Task, articles: &Path) -> Result<Vec<String>, String> {
             }
             argv
         }
-        "publish-dry-run" | "publish-execute" => {
+        "publish-dry-run" => {
             let mut argv = vec![
                 "--json".into(),
                 "publish-all".into(),
@@ -186,9 +186,15 @@ fn argv_for(task: &Task, articles: &Path) -> Result<Vec<String>, String> {
                 argv.push("--platforms".into());
                 argv.push(platforms);
             }
-            if task.action == "publish-execute" {
-                argv.push("--execute".into());
+            argv
+        }
+        "publish-execute" => {
+            let mut argv = vec!["--json".into(), "publish-all".into(), article_path.unwrap()];
+            if !platforms.is_empty() {
+                argv.push("--platforms".into());
+                argv.push(platforms);
             }
+            argv.push("--execute".into());
             argv
         }
         other => return Err(format!("unknown action: {other}")),
@@ -626,6 +632,26 @@ mod tests {
         let argv = argv_for(&task("publish-dry-run"), Path::new("/articles")).unwrap();
         assert!(!argv.iter().any(|a| a == "--execute"));
         assert!(argv.iter().any(|a| a == "publish-all"));
+    }
+
+    #[test]
+    fn execute_never_carries_explain() {
+        let mut confirmed = task("publish-execute");
+        confirmed.confirmation = Some(Confirmation {
+            confirmed_by_user: true,
+            confirmed_at: 140,
+            quote_sha256: "a".repeat(64),
+        });
+        let argv = argv_for(&confirmed, Path::new("/articles")).unwrap();
+        assert!(argv.iter().any(|a| a == "--execute"));
+        // publish-all 里 `--explain` 会先于 `--execute` 短路成只渲染计划，
+        // 一旦同时传两个，确认后的发布任务会静默变成空转。
+        assert!(
+            !argv.iter().any(|a| a == "--explain"),
+            "publish-execute must not pass --explain: {argv:?}"
+        );
+        let dry = argv_for(&task("publish-dry-run"), Path::new("/articles")).unwrap();
+        assert!(dry.iter().any(|a| a == "--explain"));
     }
 
     #[test]
