@@ -7,7 +7,10 @@ Thanks for helping improve `MoonPub`.
 Read [docs/ENGINEERING_AGENT_GUARDAILS_ZH.md](docs/ENGINEERING_AGENT_GUARDAILS_ZH.md) first. It defines the collaboration rules: start protocol, branch rules, documentation-first, architecture boundaries, production boundaries, and stop conditions.
 
 ```bash
-# Install the local git hook for Conventional Commits
+# Install the local git hooks: pre-commit auto-formats staged Rust/TOML
+# and re-stages it, commit-msg validates Conventional Commits messages.
+# (Alternative: `pre-commit install` with .pre-commit-config.yaml — same
+# formatting rules, but install only one of the two, not both.)
 ./scripts/install-git-hooks.sh
 
 # Run checks

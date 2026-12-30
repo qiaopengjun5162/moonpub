@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# pre-commit hook: auto-format staged Rust/TOML and re-stage the result.
+# Logic lives in src/bin/format-staged.rs; install with ./scripts/install-git-hooks.sh.
+set -euo pipefail
+exec cargo run --quiet --bin format-staged -- "$@"
