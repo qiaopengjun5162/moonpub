@@ -1585,8 +1585,21 @@ async fn set_hot_topic(page: &Page, plan: &DouyinPlan) {
     );
 }
 
+/// 合集选择：只有显式 `MOONPUB_DOUYIN_COLLECTION` 指名才选；否则一律保持「不选择合集」。
+/// 曾经「账号只有 1 个合集就自动选它」，2026-12-30 把 Muse 图文挂进了「跑步」合集第 2 集——
+/// 发布质量项不该替用户做归属决定。
+fn pick_collection<'a>(candidates: &'a [&'a String], wanted: &str) -> Option<&'a String> {
+    if wanted.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|o| o.as_str() == wanted || o.contains(wanted))
+}
+
 /// 添加合集：合集区有两个下拉（类型「合集」+ 实际合集选择，默认「不选择合集」）。
-/// 账号有 1 个合集就选它；多个合集需 MOONPUB_DOUYIN_COLLECTION 指名；没有就保持默认。
+/// 只有 `MOONPUB_DOUYIN_COLLECTION` 显式指名才选；未指定/没有合集都保持默认。
 async fn set_collection(page: &Page) {
     let raw = page
         .evaluate(
@@ -1625,16 +1638,7 @@ async fn set_collection(page: &Page) {
         .filter(|o| !o.is_empty() && o.as_str() != NO_COLLECTION_LABEL)
         .collect();
     let wanted = env_or("MOONPUB_DOUYIN_COLLECTION", "");
-    let picked = if !wanted.is_empty() {
-        candidates
-            .iter()
-            .copied()
-            .find(|o| o.as_str() == wanted.as_str() || o.contains(&wanted))
-    } else if candidates.len() == 1 {
-        Some(candidates[0])
-    } else {
-        None
-    };
+    let picked = pick_collection(&candidates, &wanted);
     match picked {
         Some(name) => {
             let clicked = click_select_option(page, name, true).await;
@@ -1656,7 +1660,7 @@ async fn set_collection(page: &Page) {
                 .join(" / ");
             let _ = click_select_option(page, NO_COLLECTION_LABEL, true).await;
             println!(
-                "  · 合集：有多个合集（{names}），未指定 MOONPUB_DOUYIN_COLLECTION，保持「{NO_COLLECTION_LABEL}」"
+                "  · 合集：有已建合集（{names}），未指定 MOONPUB_DOUYIN_COLLECTION，保持「{NO_COLLECTION_LABEL}」"
             );
         }
     }
@@ -2789,6 +2793,24 @@ mod tests {
         // 上传中（只有进度文案）和数量不符都不算完成。
         assert!(!upload_progress_done("0/18 取消上传", 18));
         assert!(!upload_progress_done("已添加17张图片", 18));
+    }
+
+    #[test]
+    fn pick_collection_never_auto_selects_without_explicit_env() {
+        let a = "跑步".to_owned();
+        let b = "出差".to_owned();
+        assert_eq!(pick_collection(&[&a, &b], ""), None);
+        assert_eq!(pick_collection(&[&a], ""), None);
+        assert_eq!(
+            pick_collection(&[&a, &b], "跑步").map(String::as_str),
+            Some("跑步")
+        );
+        assert_eq!(
+            pick_collection(&[&a, &b], "出").map(String::as_str),
+            Some("出差")
+        );
+        assert_eq!(pick_collection(&[&a, &b], "不存在"), None);
+        assert_eq!(pick_collection(&[], "跑步"), None);
     }
 
     #[test]
