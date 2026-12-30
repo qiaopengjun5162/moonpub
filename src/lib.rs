@@ -37,6 +37,7 @@ pub mod evidence;
 pub mod export;
 mod feedback;
 pub mod file_permission_tiers;
+pub mod function_contract;
 pub mod guard;
 pub mod health;
 pub mod help;
