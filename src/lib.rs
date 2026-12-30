@@ -4,6 +4,7 @@ mod ai_brief;
 pub mod ai_label;
 pub mod ai_label_recovery;
 mod ai_workflow;
+pub mod allowlist_tristate;
 pub mod app;
 mod app_article_commands;
 mod app_content_commands;
