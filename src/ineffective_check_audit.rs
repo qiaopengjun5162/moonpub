@@ -123,21 +123,19 @@ pub fn audit_checks(
             None => reject.push(format!("检查 {id} 登记日期不合法")),
         }
         match &check.evidence {
-            None => pending.push(format!(
-                "检查 {id} 从未真拦下且无植入验证，待审计"
-            )),
+            None => pending.push(format!("检查 {id} 从未真拦下且无植入验证，待审计")),
             Some(evidence) => {
                 if blank(&evidence.detail) {
                     reject.push(format!("检查 {id} 证据说明为空"));
                 }
                 match parse_day(&evidence.date) {
                     Some(day) if day > today_day => {
-                        reject.push(format!("检查 {id} 证据日期在未来"))
+                        reject.push(format!("检查 {id} 证据日期在未来"));
                     }
                     Some(day) if today_day - day > EVIDENCE_MAX_AGE_DAYS => {
                         pending.push(format!(
                             "检查 {id} 证据已过期（>{EVIDENCE_MAX_AGE_DAYS} 天），待审计"
-                        ))
+                        ));
                     }
                     Some(_) => {}
                     None => reject.push(format!("检查 {id} 证据日期不合法")),
@@ -146,10 +144,7 @@ pub fn audit_checks(
         }
     }
     if claim_full_coverage && !pending.is_empty() {
-        reject.push(format!(
-            "有待审计检查不得宣称全覆盖: {}",
-            pending.join("；")
-        ));
+        reject.push(format!("有待审计检查不得宣称全覆盖: {}", pending.join("；")));
     }
     if !reject.is_empty() {
         AuditVerdict::Reject(reject)
@@ -170,16 +165,10 @@ pub fn validate_removal(checks: &[CheckEntry], req: &RemovalRequest) -> AuditVer
         reject.push(format!("删除检查 {} 缺具名理由", req.check_id.trim()));
     }
     if blank(&req.replacement_coverage) {
-        reject.push(format!(
-            "删除检查 {} 缺替代覆盖说明",
-            req.check_id.trim()
-        ));
+        reject.push(format!("删除检查 {} 缺替代覆盖说明", req.check_id.trim()));
     }
     if !checks.iter().any(|c| c.id.trim() == req.check_id.trim()) {
-        reject.push(format!(
-            "检查 {} 未登记，先登记再谈删除",
-            req.check_id.trim()
-        ));
+        reject.push(format!("检查 {} 未登记，先登记再谈删除", req.check_id.trim()));
     }
     if reject.is_empty() {
         AuditVerdict::Effective
@@ -326,10 +315,7 @@ mod tests {
     #[test]
     fn named_removal_with_replacement_ok() {
         let checks = vec![check("old-check", None)];
-        assert_eq!(
-            validate_removal(&checks, &removal()),
-            AuditVerdict::Effective
-        );
+        assert_eq!(validate_removal(&checks, &removal()), AuditVerdict::Effective);
     }
     #[test]
     fn silent_or_unjustified_removal_rejected() {
