@@ -16,9 +16,14 @@ repos:
 
   - repo: local
     hooks:
+      # 写模式，不是 --check：--check 只报错拦提交、从不修文件，格式化漂移
+      # 因此一路漏到 CI 才红。写模式下 pre-commit 框架发现文件被改会中止
+      # 本次提交，重新 git add 后再提交即是格式化后的内容。原生钩子
+      # .githooks/pre-commit（format-staged）做同一件事并自动重新暂存，
+      # 两条入口口径一致，装哪个都行，不要叠装。
       - id: cargo-fmt
         name: cargo fmt
-        entry: cargo fmt --all -- --check
+        entry: cargo fmt --all
         language: system
         types: [rust]
         pass_filenames: false
@@ -33,7 +38,7 @@ repos:
     hooks:
       - id: taplo-format
         name: taplo-format
-        entry: taplo fmt --option reorder_keys=true --check
+        entry: taplo fmt --option reorder_keys=true
         language: system
         types: [toml]
         pass_filenames: true

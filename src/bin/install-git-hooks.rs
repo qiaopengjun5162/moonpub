@@ -1,7 +1,9 @@
 //! Install project git hooks: Rust implementation of `scripts/install-git-hooks.sh`.
 //!
 //! Locates the git hooks directory via `git rev-parse --git-common-dir` (falling
-//! back to `--git-dir`), creates it, and copies `.githooks/commit-msg` there.
+//! back to `--git-dir`), creates it, and copies every hook in `.githooks/`
+//! (`pre-commit` auto-formats staged Rust/TOML, `commit-msg` validates the
+//! Conventional Commits message) there.
 
 use std::env;
 use std::fs;
@@ -10,7 +12,12 @@ use std::process::Command;
 
 use moonpub::bin_support::git_repo_root;
 
-const HOOK_SOURCE: &str = ".githooks/commit-msg";
+/// Hooks installed into `.git/hooks`, in install order. `pre-commit` must be
+/// here, not only in `.pre-commit-config.yaml`: that config does nothing
+/// until someone separately runs `pre-commit install`, which no documented
+/// setup step did, so formatting drift reached CI instead of being fixed
+/// at commit time.
+const HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
 
 fn main() {
     std::process::exit(run());
@@ -32,21 +39,35 @@ fn run() -> i32 {
         eprintln!("无法创建 hooks 目录 {hooks_dir}: {err}");
         return 1;
     }
-    let source = Path::new(HOOK_SOURCE);
-    let destination = Path::new(&hooks_dir).join("commit-msg");
-    if let Err(err) = copy_hook(source, &destination) {
-        eprintln!("无法复制 {HOOK_SOURCE} 到 {}: {err}", destination.display());
-        return 1;
+    for hook in HOOKS {
+        let source = Path::new(".githooks").join(hook);
+        let destination = Path::new(&hooks_dir).join(hook);
+        if let Err(err) = copy_hook(&source, &destination) {
+            eprintln!(
+                "无法复制 {} 到 {}: {err}",
+                source.display(),
+                destination.display()
+            );
+            return 1;
+        }
+        println!("{} -> {}", source.display(), destination.display());
     }
-    println!("{HOOK_SOURCE} -> {}", destination.display());
     println!("Git hooks installed to {hooks_dir}");
     0
 }
 
 fn copy_hook(source: &Path, destination: &Path) -> std::io::Result<()> {
     fs::copy(source, destination)?;
-    let permissions = fs::metadata(source)?.permissions();
-    fs::set_permissions(destination, permissions)
+    // Set the executable bit explicitly instead of copying the source mode:
+    // a hook file that arrived without it (e.g. pushed through the GitHub
+    // API, which cannot set file modes) would install as a non-executable
+    // file that git silently ignores.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(destination, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 fn resolve_git_dir() -> Option<String> {
@@ -95,6 +116,11 @@ mod tests {
             Some(".git")
         );
         assert_eq!(pick_git_dir(None, None), None);
+    }
+
+    #[test]
+    fn installs_pre_commit_and_commit_msg() {
+        assert_eq!(HOOKS, ["pre-commit", "commit-msg"]);
     }
 
     #[test]
