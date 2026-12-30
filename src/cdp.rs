@@ -1268,6 +1268,10 @@ pub async fn probe_channels_publish_page(
         _temporary_profile,
     } = open_browser(!headed, mode).await?;
 
+    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；探针打开前先注入
+    // channels-session.json 里保存的登录态，否则 headless 探针会直接落在登录页。
+    let _ = crate::channels_publish::restore_channels_session(&browser).await;
+
     page.goto("https://channels.weixin.qq.com/platform/post/create")
         .await
         .map_err(|e| format!("channels publish nav: {e}"))?;
