@@ -5,7 +5,7 @@
 //! read and test independently.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{future::Future, pin::Pin};
 
 use chromiumoxide::Page;
@@ -1292,32 +1292,64 @@ pub async fn probe_channels_publish_page(
     ];
     let mut current_url = String::new();
     let mut raw = String::new();
-    for url in targets {
-        page.goto(url)
-            .await
-            .map_err(|e| format!("channels publish nav: {e}"))?;
-        // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
-        // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
-        // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
-        for _ in 0..25 {
-            sleep_ms(1_000).await;
-            let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
-            // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
-            current_url = sanitize_wechat_url(&raw_url);
-            raw = page
-                .evaluate(crate::channels_publish::probe_script().as_str())
+    let mut announced_scan = false;
+    let mut scan_deadline: Option<Instant> = None;
+    let mut retries_left = 2u32;
+    'targets: for url in targets {
+        loop {
+            page.goto(url)
                 .await
-                .ok()
-                .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
-                .unwrap_or_default();
-            if crate::channels_publish::probe_has_core_controls(&raw) {
-                break;
+                .map_err(|e| format!("channels publish nav: {e}"))?;
+            let mut retry_target = false;
+            // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
+            // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
+            // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
+            for _ in 0..25 {
+                sleep_ms(1_000).await;
+                let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+                // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+                current_url = sanitize_wechat_url(&raw_url);
+                raw = page
+                    .evaluate(crate::channels_publish::probe_script().as_str())
+                    .await
+                    .ok()
+                    .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+                    .unwrap_or_default();
+                if crate::channels_publish::probe_has_core_controls(&raw) {
+                    // 确认登录有效后顺手回写 cookie：服务端可能已轮换 sessionid，
+                    // 只保留扫码时的旧值，下次恢复会变成过期会话。
+                    let _ = crate::channels_publish::save_channels_session(&browser).await;
+                    break 'targets;
+                }
+                if raw_url.contains("login") {
+                    // headless 没有窗口可扫，直接换下一个目标页。
+                    if !headed {
+                        break;
+                    }
+                    // 有头模式：落在登录页就等本人扫码（与 --execute 同一个等待预算），
+                    // 扫码成功后再重开目标页继续探，而不是把登录页当探测结果交出去。
+                    if !announced_scan {
+                        println!("▶ 请在打开的浏览器里扫码登录视频号助手…");
+                        announced_scan = true;
+                    }
+                    let deadline = *scan_deadline.get_or_insert_with(|| {
+                        Instant::now() + Duration::from_secs(login_wait_secs())
+                    });
+                    if Instant::now() >= deadline {
+                        break 'targets;
+                    }
+                    continue;
+                }
+                // 扫码后离开登录页：可能落在平台首页而不是目标页，重开目标页再等渲染。
+                if scan_deadline.is_some() && !current_url.contains("/post/") && retries_left > 0 {
+                    retries_left -= 1;
+                    retry_target = true;
+                    break;
+                }
             }
-        }
-        if crate::channels_publish::probe_has_core_controls(&raw) {
-            // 确认登录有效后顺手回写 cookie：服务端可能已轮换 sessionid，
-            // 只保留扫码时的旧值，下次恢复会变成过期会话。
-            let _ = crate::channels_publish::save_channels_session(&browser).await;
+            if retry_target {
+                continue;
+            }
             break;
         }
     }
