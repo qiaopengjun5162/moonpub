@@ -159,6 +159,10 @@ pub struct XhsPackageOptions {
     /// `checks.json.ai_declaration_required`，README 强制提示发布时勾选平台 AI 声明；
     /// 发布侧据此拒绝 `--execute` 自动发布（平台治理公告禁止 AI 生成内容自动发布）。
     pub ai_generated: bool,
+    /// 文案命中拉新诱导措辞时，用户是否已显式确认承担平台拦截风险。
+    /// 为真时 `compliance.json.pitfall_precheck.inducement_confirmed` 记 true，
+    /// 对应错误转成警告保留进确认包；默认 false，小红书诱导文案按错误拦。
+    pub inducement_confirmed: bool,
 }
 
 /// 从 index.md 图注里解析出的时间事实：来源标签、最早/最晚时间戳、允许日期集合。
@@ -440,6 +444,62 @@ fn dedup_reasons(items: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// 小红书文案的踩坑预检：话题校验已在 [`normalize_tags`] 做过，这里只扫
+/// 标题+正文里的拉新诱导措辞；错误与警告原样回传给调用方落进确认包。
+fn run_pitfall_precheck(
+    title: &str,
+    body: &str,
+    inducement_confirmed: bool,
+) -> crate::pitfall_precheck::PitfallPrecheckReport {
+    crate::pitfall_precheck::precheck(&crate::pitfall_precheck::PitfallPrecheckInput {
+        platform: crate::pitfall_precheck::PitfallPlatform::Xiaohongshu,
+        tags_raw: None,
+        copy: format!("{title}\n{body}"),
+        inducement_confirmed,
+    })
+}
+
+/// 每篇 `checks.json.pitfall_precheck` 的字段块（借用报告，不搬走内容）。
+fn pitfall_check_field(report: &crate::pitfall_precheck::PitfallPrecheckReport) -> Value {
+    json!({"warnings": &report.warnings, "errors": &report.errors})
+}
+
+/// `compliance.json.pitfall_precheck` 的字段块：确认状态写进确认包留痕。
+fn pitfall_compliance_block(warnings: &[String], errors: &[String], confirmed: bool) -> Value {
+    json!({
+        "warnings": warnings,
+        "errors": errors,
+        "inducement_confirmed": confirmed,
+    })
+}
+
+/// 人工终审清单随图种变：照片要防的是人脸/车牌/定位，卡片要防的是文字越界
+/// 与版面裁切。照着照片清单去审卡片等于什么都没审。
+fn manual_review_json(card_mode: bool) -> Value {
+    if card_mode {
+        json!({
+            "status": "打包器只做确定性检查；发布前仍需用户逐页看卡片确认",
+            "checked_for": ["卡片文字里的绝对化表述", "站外导流（微信/二维码/外链）", "真实姓名与头像", "第三方截图内容", "贴边被裁的文字"],
+            "result": "程序不判断版面观感，人工终审未完成",
+        })
+    } else {
+        json!({
+            "status": "打包器只做确定性检查；发布前仍需用户逐张看图确认",
+            "checked_for": ["人脸/人物", "车牌", "门牌地址", "聊天记录/截图", "证件票据", "商标广告", "二维码水印"],
+            "result": "程序不判断画面内容，人工终审未完成",
+        })
+    }
+}
+
+/// 视频笔记的人工终审清单：看画面/配乐/字幕，与照片卡片共用同形状。
+fn video_review_json() -> Value {
+    json!({
+        "status": "打包器只做确定性检查；发布前仍需用户完整看一遍视频确认",
+        "checked_for": ["画面内容", "配乐授权/版权", "字幕与卡片文字", "站外导流（微信/二维码/外链）"],
+        "result": "程序不判断画面与配乐观感，人工终审未完成",
+    })
+}
+
 /// 把一篇里拦住它的门禁名拼出来。字段与 `checks.json` 一一对应，只统计参与
 /// `passed` 判定的那几项（`copy_risk` 不翻 `passed`，发布侧 `--execute` 才硬拒，所以不进这里）。
 fn blocking_reasons(note: &Value) -> Vec<String> {
@@ -466,33 +526,32 @@ fn blocking_reasons(note: &Value) -> Vec<String> {
         let hits: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
         out.push(format!("禁词命中 {}", hits.join("/")));
     }
+    if let Some(errors) = note["pitfall_precheck"]["errors"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
+        out.extend(
+            errors
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned),
+        );
+    }
     out
 }
 
-/// 把 `--tags` 的 `|` 分隔串规范成标签列表并守卫：非空、无空白、无自带 `#`、
-/// 无禁词。返回 Err 表示非法，调用方必须拒绝生成包。`waived` 是 `--allow-terms`
-/// 解析后的豁免表，标签和正文共用同一份，否则会出现「正文能写、标签不能写」的矛盾。
+/// 把 `--tags` 的 `|` 分隔串规范成标签列表并守卫：语法（逗号分隔、空段、
+/// 空白、自带 `#`、特殊符号、重复）统一走 [`crate::pitfall_precheck::validate_xhs_tags`]，
+/// 这里只补上发布侧的禁词豁免表，并与正文共用同一份 `waived`，
+/// 否则会出现「正文能写、标签不能写」的矛盾。返回 Err 表示非法，调用方必须拒绝生成包。
 fn normalize_tags(raw: Option<&str>, waived: &[String]) -> Result<Vec<String>, String> {
     let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
         return Ok(DEFAULT_TAGS.iter().map(|t| (*t).to_owned()).collect());
     };
-    let tags: Vec<String> = raw
-        .split('|')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-    if tags.is_empty() {
-        return Err("--tags 给了但没有有效标签".to_owned());
-    }
+    let tags = crate::pitfall_precheck::validate_xhs_tags(Some(raw))
+        .map_err(|errors| errors.join("；"))?;
     let mut errors = Vec::new();
     for tag in &tags {
-        if tag.chars().any(char::is_whitespace) {
-            errors.push(format!("标签含空白：{tag:?}"));
-        }
-        if tag.contains('#') {
-            errors.push(format!("标签不应自带 #（输出会加）：{tag:?}"));
-        }
         for bad in forbidden_hits(tag, waived) {
             errors.push(format!("标签含禁词 {bad:?}：{tag:?}"));
         }
@@ -729,6 +788,8 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     // 豁免表先解析：标签和正文走同一份，不然会出「正文放行、标签被拒」这种说不清的包。
     let waived = parse_allow_terms(opts.allow_terms.as_deref())?;
     let tags = normalize_tags(opts.tags.as_deref(), &waived)?;
+    let mut pitfall_warnings: Vec<String> = Vec::new();
+    let mut pitfall_errors: Vec<String> = Vec::new();
     if opts.max_images == 0 || opts.max_images > MAX_IMAGES {
         return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
     }
@@ -910,6 +971,9 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             ]
             .join("\n\n"),
         };
+        let pitfall = run_pitfall_precheck(&title, &body_paragraph, opts.inducement_confirmed);
+        pitfall_warnings.extend_from_slice(&pitfall.warnings);
+        pitfall_errors.extend_from_slice(&pitfall.errors);
         let body_lines = [
             format!("# {title}"),
             String::new(),
@@ -960,8 +1024,9 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "copy_risk": copy_risk_json(&copy),
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_source.clone(),
+            "pitfall_precheck": pitfall_check_field(&pitfall),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
-                && copy_check.is_empty() && bad_dates.is_empty() && title_ok,
+                && copy_check.is_empty() && bad_dates.is_empty() && title_ok && pitfall.errors.is_empty(),
         });
         write_json(&note_dir.join("checks.json"), &check)?;
         notes.push(check);
@@ -1003,21 +1068,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     } else {
         blocking.join("；")
     };
-    // 人工终审清单随图种变：照片要防的是人脸/车牌/定位，卡片要防的是文字越界
-    // 与版面裁切。照着照片清单去审卡片等于什么都没审。
-    let manual_review = if card_mode {
-        json!({
-            "status": "打包器只做确定性检查；发布前仍需用户逐页看卡片确认",
-            "checked_for": ["卡片文字里的绝对化表述", "站外导流（微信/二维码/外链）", "真实姓名与头像", "第三方截图内容", "贴边被裁的文字"],
-            "result": "程序不判断版面观感，人工终审未完成",
-        })
-    } else {
-        json!({
-            "status": "打包器只做确定性检查；发布前仍需用户逐张看图确认",
-            "checked_for": ["人脸/人物", "车牌", "门牌地址", "聊天记录/截图", "证件票据", "商标广告", "二维码水印"],
-            "result": "程序不判断画面内容，人工终审未完成",
-        })
-    };
+    let manual_review = manual_review_json(card_mode);
     let compliance = json!({
         "built_at": iso_now(),
         "source_kind": if card_mode { "cards" } else { "photos" },
@@ -1039,6 +1090,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "ai_generated": ai_generated,
         "blocking_reasons": blocking,
         "failure_hint": failure_hint,
+        "pitfall_precheck": pitfall_compliance_block(&pitfall_warnings, &pitfall_errors, opts.inducement_confirmed),
         "publish_action": "none",
         "notes": notes,
         "manual_visual_review": manual_review,
@@ -1124,6 +1176,7 @@ fn build_video_package(
     }
     let copy_check = forbidden_hits(&copy, waived);
     let title_ok = title_len(&title) <= TITLE_LIMIT;
+    let pitfall = run_pitfall_precheck(&title, &copy, opts.inducement_confirmed);
 
     let video = &videos[0];
     let out = &opts.out;
@@ -1152,7 +1205,8 @@ fn build_video_package(
     fs::write(note_dir.join("upload-order.txt"), format!("video/{name}\n"))
         .map_err(|e| format!("写 upload-order.txt 失败：{e}"))?;
 
-    let passed = title_ok && copy_check.is_empty() && bad_dates.is_empty();
+    let passed =
+        title_ok && copy_check.is_empty() && bad_dates.is_empty() && pitfall.errors.is_empty();
     let check = json!({
         "note": 1,
         "title": title,
@@ -1167,6 +1221,7 @@ fn build_video_package(
         "ai_declaration_required": ai_generated,
         "copy_risk": copy_risk_json(&copy),
         "copy_dates_all_from_facts": bad_dates.is_empty(),
+        "pitfall_precheck": pitfall_check_field(&pitfall),
         "passed": passed,
     });
     write_json(&note_dir.join("checks.json"), &check)?;
@@ -1188,13 +1243,10 @@ fn build_video_package(
         "allowed_terms": waived,
         "ai_generated": ai_generated,
         "blocking_reasons": blocking,
+        "pitfall_precheck": pitfall_compliance_block(&pitfall.warnings, &pitfall.errors, opts.inducement_confirmed),
         "publish_action": "none",
         "notes": [check],
-        "manual_visual_review": {
-            "status": "打包器只做确定性检查；发布前仍需用户完整看一遍视频确认",
-            "checked_for": ["画面内容", "配乐授权/版权", "字幕与卡片文字", "站外导流（微信/二维码/外链）"],
-            "result": "程序不判断画面与配乐观感，人工终审未完成",
-        },
+        "manual_visual_review": video_review_json(),
         "overall_passed": passed,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
@@ -1506,6 +1558,74 @@ mod tests {
         assert!(normalize_tags(Some("#星空"), &[]).is_err());
         assert!(normalize_tags(Some("加我"), &[]).is_err());
         assert!(normalize_tags(Some("| |"), &[]).is_err());
+        // 逗号分隔走 pitfall_precheck 的话题校验：必须报错并提示 `|` 格式。
+        let comma = normalize_tags(Some("AI,个人助理"), &[]).unwrap_err();
+        assert!(comma.contains("逗号") && comma.contains("|"), "{comma}");
+    }
+
+    #[test]
+    fn inducement_copy_is_recorded_and_requires_explicit_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        make_archive(dir.path(), "", 1);
+        let copy_path = dir.path().join("copy.txt");
+        fs::write(&copy_path, "邀请码：ABC").unwrap();
+        let opts = |out: PathBuf, confirmed: bool| XhsPackageOptions {
+            src: dir.path().to_path_buf(),
+            out,
+            article: None,
+            titles: None,
+            title_base: Some("测试".to_owned()),
+            copy_file: Some(copy_path.display().to_string()),
+            tags: None,
+            fit: "keep".to_owned(),
+            max_images: 18,
+            bg: "#1e4d42".to_owned(),
+            cards: None,
+            allow_terms: None,
+            ai_generated: false,
+            inducement_confirmed: confirmed,
+        };
+        let blocked = build_package(&opts(dir.path().join("blocked"), false)).unwrap();
+        assert_eq!(blocked["overall_passed"], serde_json::json!(false));
+        assert_eq!(
+            blocked["pitfall_precheck"]["inducement_confirmed"],
+            serde_json::json!(false)
+        );
+        assert!(
+            !blocked["pitfall_precheck"]["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let check: Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("blocked/note-01/checks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !check["pitfall_precheck"]["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let confirmed = build_package(&opts(dir.path().join("confirmed"), true)).unwrap();
+        assert_eq!(confirmed["overall_passed"], serde_json::json!(true));
+        assert_eq!(
+            confirmed["pitfall_precheck"]["inducement_confirmed"],
+            serde_json::json!(true)
+        );
+        assert!(
+            confirmed["pitfall_precheck"]["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !confirmed["pitfall_precheck"]["warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1804,6 +1924,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         assert_eq!(comp["overall_passed"], true);
@@ -1898,6 +2019,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
 
@@ -1943,6 +2065,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
 
@@ -2003,6 +2126,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
@@ -2049,6 +2173,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
 
@@ -2101,6 +2226,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "err={err}");
@@ -2130,6 +2256,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "{err}");
@@ -2153,8 +2280,9 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         };
-        assert!(build_package(&base).unwrap_err().contains("标签不应自带"));
+        assert!(build_package(&base).unwrap_err().contains("话题不应自带"));
         let mut bad_fit = base;
         bad_fit.tags = None;
         bad_fit.fit = "stretch".to_owned();
@@ -2288,6 +2416,7 @@ mod tests {
             cards: Some(cards.clone()),
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         assert_eq!(comp["source_kind"], "cards");
@@ -2339,6 +2468,7 @@ mod tests {
             cards: Some(cards),
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap_err();
         assert!(err.contains("非事实日期"), "{err}");
@@ -2374,6 +2504,7 @@ mod tests {
             cards: Some(cards.clone()),
             allow_terms: allow.map(str::to_owned),
             ai_generated: false,
+            inducement_confirmed: false,
         };
 
         let blocked = build_package(&opts(None, src.join("pkg-blocked"))).unwrap();
@@ -2431,6 +2562,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         let note = fs::read_to_string(out.join("note-01/note.md")).unwrap();
@@ -2460,6 +2592,7 @@ mod tests {
                 cards: None,
                 allow_terms: None,
                 ai_generated,
+                inducement_confirmed: false,
             })
             .unwrap()
         };
@@ -2518,6 +2651,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         assert_eq!(comp["ai_generated"], true);
@@ -2558,6 +2692,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: true,
+            inducement_confirmed: false,
         })
         .unwrap();
         assert_eq!(comp["source_kind"], "video");
@@ -2604,6 +2739,7 @@ mod tests {
             cards: None,
             allow_terms: None,
             ai_generated: false,
+            inducement_confirmed: false,
         })
         .unwrap();
         assert_eq!(comp["source_kind"], "video");
@@ -2635,6 +2771,7 @@ mod tests {
             cards: Some(cards_dir.to_path_buf()),
             allow_terms: allow.map(str::to_owned),
             ai_generated: false,
+            inducement_confirmed: false,
         };
 
         // 1. 干净包打包后往 note.md 塞禁词，发布侧 plan_package 必须判 passed=false

@@ -290,6 +290,14 @@ pub struct XhsReport {
     /// 为真时 `--execute` 会被拒绝：平台治理公告禁止 AI 生成内容自动发布。
     #[serde(default)]
     pub ai_generated: bool,
+    /// 发布踩坑预检（话题分隔符 / 拉新诱导措辞）里会拦住预演的硬错误。
+    /// 非空时 dry-run 的 `passed` 为 false，`--execute` 在碰浏览器前硬拒。
+    #[serde(default)]
+    pub pitfall_errors: Vec<String>,
+    /// 用户是否已显式确认承担拉新诱导措辞的平台拦截风险
+    /// （来自 `compliance.json.pitfall_precheck.inducement_confirmed`）。
+    #[serde(default)]
+    pub inducement_confirmed: bool,
     /// 每篇 `checks.json.copy_risk.hits` 里 `high-risk` 级别的命中（广告法极限词等）。
     /// 打包端只提示不拦；非空时 `--execute` 在碰浏览器之前硬拒（见 `execute_refusal`）。
     #[serde(default)]
@@ -607,6 +615,14 @@ fn copy_risk_warning(findings: &[CopyRiskFinding]) -> String {
 /// `--execute` 前的硬拒理由：先 AI 生成内容声明，再广告法高危词；都干净返回 `None`。
 /// 两条都在碰浏览器 / 台账 / `RISK_NOTICE` 之前判，预检（不带 `--execute`）仍可跑。
 fn execute_refusal(report: &XhsReport) -> Option<String> {
+    if !report.pitfall_errors.is_empty() {
+        return Some(format!(
+            "发布踩坑预检未通过（{} 处）：{}；请改版去掉诱导措辞后重新打包，\
+             或确认承担平台拦截风险后加 `xhs-package --confirm-inducement-risk` 重新打包",
+            report.pitfall_errors.len(),
+            report.pitfall_errors.join("；")
+        ));
+    }
     if report.ai_generated {
         return Some(
             "合规包标记了 AI 生成内容（ai_generated=true）：小红书治理公告禁止 AI 生成内容自动发布，\
@@ -697,6 +713,30 @@ fn load_selected_note_plan(
     })
 }
 
+/// 纯预检扫描一篇笔记的标题+正文（诱导措辞按小红书的处置等级）。
+fn precheck_xhs_note(
+    title: &str,
+    body: &str,
+    inducement_confirmed: bool,
+) -> crate::pitfall_precheck::PitfallPrecheckReport {
+    crate::pitfall_precheck::precheck(&crate::pitfall_precheck::PitfallPrecheckInput {
+        platform: crate::pitfall_precheck::PitfallPlatform::Xiaohongshu,
+        tags_raw: None,
+        copy: format!("{title}\n{body}"),
+        inducement_confirmed,
+    })
+}
+
+/// 合规包 `topic_tags` 数组还原成 `|` 分隔串，供预检统一校验；旧包缺失时返回 None。
+fn compliance_tags_raw(compliance: &serde_json::Value) -> Option<String> {
+    let tags: Vec<&str> = compliance["topic_tags"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    (!tags.is_empty()).then(|| tags.join("|"))
+}
+
 /// 读取合规包并做全部硬门禁。不联网、不登录、不发布。
 pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<XhsReport, String> {
     let compliance_path = package.join("compliance.json");
@@ -705,7 +745,13 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
     let compliance: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("compliance.json 解析失败：{e}"))?;
     if compliance["overall_passed"].as_bool() != Some(true) {
-        return Err("compliance.json 的 overall_passed 不是 true，拒绝发布".to_owned());
+        let hint = compliance["failure_hint"]
+            .as_str()
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or("合规门禁未过");
+        return Err(format!(
+            "compliance.json 的 overall_passed 不是 true，拒绝发布：{hint}"
+        ));
     }
     if compliance["publish_action"].as_str() != Some("none") {
         return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
@@ -714,6 +760,15 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
     let mut warnings = check_source_fingerprint(&compliance)?;
     let ai_generated = compliance["ai_generated"].as_bool().unwrap_or(false);
     warnings.extend(ai_generated_warning(ai_generated));
+    let inducement_confirmed = compliance["pitfall_precheck"]["inducement_confirmed"]
+        .as_bool()
+        .unwrap_or(false);
+    let mut pitfall_errors: Vec<String> = Vec::new();
+    if let Some(raw) = compliance_tags_raw(&compliance).as_deref()
+        && let Err(errors) = crate::pitfall_precheck::validate_xhs_tags(Some(raw))
+    {
+        pitfall_errors.extend(errors);
+    }
     let mut copy_risk_high: Vec<CopyRiskFinding> = Vec::new();
 
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(package)
@@ -751,6 +806,11 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         )?);
     }
 
+    for plan in &plans {
+        let report = precheck_xhs_note(&plan.title, &plan.body, inducement_confirmed);
+        warnings.extend(report.warnings);
+        pitfall_errors.extend(report.errors);
+    }
     if !copy_risk_high.is_empty() {
         warnings.push(copy_risk_warning(&copy_risk_high));
     }
@@ -763,6 +823,8 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
         skipped: Vec::new(),
         warnings,
         ai_generated,
+        pitfall_errors,
+        inducement_confirmed,
         copy_risk_high,
         risk_notice: RISK_NOTICE.to_owned(),
         passed: all_passed,
@@ -3219,6 +3281,8 @@ pub fn run_xhs_publish(opts: &XhsPublishOptions) -> Result<XhsReport, XhsPublish
         return Err(XhsPublishError::Preflight(reason));
     }
     if !opts.execute {
+        // dry-run 也要如实反映踩坑预检：errors 非空即不通过，而不是只打警告放行。
+        report.passed = report.pitfall_errors.is_empty();
         report.mode = "preflight-only";
         return Ok(report);
     }
@@ -4698,5 +4762,76 @@ mod tests {
         let clean = plan_package(&pkg, Some("note-01"), false).unwrap();
         assert!(clean.copy_risk_high.is_empty(), "{clean:?}");
         assert!(execute_refusal(&clean).is_none());
+    }
+
+    fn xhs_opts(pkg: PathBuf, execute: bool) -> XhsPublishOptions {
+        XhsPublishOptions {
+            package: pkg,
+            note: Some("note-01".to_owned()),
+            all: false,
+            headed: false,
+            temporary_profile: false,
+            execute,
+            probe: false,
+        }
+    }
+
+    #[test]
+    fn inducement_precheck_fails_dry_run_and_refuses_execute_until_confirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), "");
+        let pkg = dir.path().join("pkg");
+        std::fs::write(
+            pkg.join("note-01/note.md"),
+            "# 测试\n\n邀请码：ABC，双方各得奖励\n",
+        )
+        .unwrap();
+
+        // 未确认：dry-run 返回报告但 passed=false，错误逐条带出；execute 硬拒。
+        let dry = run_xhs_publish(&xhs_opts(pkg.clone(), false)).expect("dry-run 仍可看报告");
+        assert_eq!(dry.mode, "preflight-only");
+        assert!(!dry.passed, "诱导措辞未确认时 dry-run 必须不通过");
+        assert!(!dry.pitfall_errors.is_empty(), "{dry:?}");
+        assert!(!dry.inducement_confirmed);
+
+        let err = run_xhs_publish(&xhs_opts(pkg.clone(), true)).expect_err("未确认不得发布");
+        let XhsPublishError::Preflight(message) = err else {
+            panic!("踩坑预检该归预检失败：{err:?}");
+        };
+        assert!(message.contains("confirm-inducement-risk"), "{message}");
+
+        // 确认后：错误转警告保留，回执带 inducement_confirmed=true，dry-run 通过。
+        let comp_path = pkg.join("compliance.json");
+        let mut comp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&comp_path).unwrap()).unwrap();
+        comp["pitfall_precheck"] = serde_json::json!({
+            "warnings": [],
+            "errors": [],
+            "inducement_confirmed": true
+        });
+        std::fs::write(&comp_path, comp.to_string()).unwrap();
+        let confirmed = run_xhs_publish(&xhs_opts(pkg, false)).unwrap();
+        assert!(confirmed.passed, "{confirmed:?}");
+        assert!(confirmed.pitfall_errors.is_empty());
+        assert!(confirmed.inducement_confirmed);
+        assert!(
+            confirmed.warnings.iter().any(|w| w.contains("已显式确认")),
+            "{:?}",
+            confirmed.warnings
+        );
+    }
+
+    #[test]
+    fn invalid_topic_tags_fail_package_preflight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_package(dir.path(), r#","topic_tags":["AI,个人助理"]"#);
+        let pkg = dir.path().join("pkg");
+        let report = run_xhs_publish(&xhs_opts(pkg, false)).unwrap();
+        assert!(!report.passed);
+        assert!(
+            report.pitfall_errors.iter().any(|e| e.contains("逗号")),
+            "{:?}",
+            report.pitfall_errors
+        );
     }
 }
