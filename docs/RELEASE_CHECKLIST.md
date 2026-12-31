@@ -151,14 +151,18 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
    发版 PR 会抬 `Cargo.toml` 的版本，`ROADMAP.md` 的「当前源码版本」由 release-please 的 `extra-files` generic 更新器自动改写（行尾带 `x-release-please-version` 标记）。若 CI 在发版 PR 上报 `roadmap_reports_the_crate_version` 失败，说明标记或 `extra-files` 配置丢了——**先修这个再合并**，否则 tag 指向的提交本身过不了 CI。
 4. **把草稿发布出去，用它生成 tag**（关键，否则 0 资产）：
+   2026-12-31 起这一步由 `release-please.yml` 的 `publish-draft` job 自动完成：合并发版 PR 的那次 push 里，release-please 建出 draft 后立刻 `gh release edit vX.Y.Z --draft=false` 并用 `gh workflow run release.yml --ref vX.Y.Z` 显式点火（GITHUB_TOKEN 建的 tag 不会触发 `push: tags` / `release: published`，显式 dispatch 只产生一个 run，不再有需要取消的重复 run）。所以**正常情况下合并完只需等发布完成**；v0.4.78 那种「PR 合了 draft 没发布、两天 0 资产、锚点丢失把 CHANGELOG 撑爆」的链条由这一步兜住。
+
+   自动 job 失败或要补发旧版本时才手动执行：
 
    ```bash
    gh release list --limit 3                 # 等到 vX.Y.Z 以 Draft 出现
    gh release edit vX.Y.Z --draft=false      # gh 用你的 token 建 tag，于是会点火
    git ls-remote --tags origin | grep vX.Y.Z # 确认 tag 已建、指向 main 上的合并提交
+   gh workflow run release.yml --ref vX.Y.Z  # 显式点火（自动 job 失败时的兜底）
    ```
 
-   这一步会同时触发**两个** `release.yml` run：`event=release`（publish 事件）和 `event=push`（gh 建 tag 的 push 事件）。两者都会完整构建 5 个平台，必须取消重复的那个：
+   手动发布（人用自己 token `gh release edit`）会同时触发**两个** `release.yml` run：`event=release`（publish 事件）和 `event=push`（gh 建 tag 的 push 事件）。两者都会完整构建 5 个平台，必须取消重复的那个：
 
    ```bash
    gh run list --workflow release.yml --limit 6 \
@@ -183,7 +187,7 @@ release-please 自动开「`chore(main): release X.Y.Z`」PR，但合并后**不
 
    release run 里若某个 build job 长时间 queued 后被 `cancelled`（2026-12-22 v0.4.67 实测：`build (aarch64-apple-darwin, ...)` 自 07:37:35Z 排队约 15 分钟后 07:52:37Z 被取消、`runnerName` 空，run 判 `failure` 且 `release` job 被跳过），**不要重新发布 tag 或删 release**：`gh run rerun <run-id> --failed` 只重跑失败的 job（其余 success 保留，走 attempt 2），该 job 成功后 `release` job 会自动继续。同理，`release: published` 瞬间触发的那条 `release-asset-smoke` 在资产上传完之前必然 failure（0 资产中间态），资产齐全后手动 `gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z` 再核一次即可。
 
-6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。从 2026-12-17 起这一步有机检兜底——`.github/workflows/release-asset-smoke.yml` 在 `release: published` 后自己下载已发布资产，跑 `./scripts/release-smoke.sh --tag vX.Y.Z --assets-dir DIR --version-file FILE` 对账（名单 / `.sha256` / `--version` 三件事）。它跑的是**发布后取回的文件**，不是 `release.yml` 那次构建的 `$RUNNER_TEMP` 打包件，两者不是同一个对象。
+6. **下载资产跑一次真实 smoke，不要只信 CI success**：见下面「发布后回归」。从 2026-12-17 起这一步有机检兜底——`.github/workflows/release-asset-smoke.yml` 在 `release: published` 后自己下载已发布资产，跑 `./scripts/release-smoke.sh --tag vX.Y.Z --assets-dir DIR --version-file FILE` 对账（名单 / `.sha256` / `--version` 三件事）。它跑的是**发布后取回的文件**，不是 `release.yml` 那次构建的 `$RUNNER_TEMP` 打包件，两者不是同一个对象。2026-12-31 起 `release.yml` 成功后也会由 `workflow_run` 自动接上同一条对账（失败后 `gh run rerun --failed` 修好也会再触发）；手动兜底仍是 `gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z`。
 
 ### 发版完成的三条判据（缺一条就是没发完）
 

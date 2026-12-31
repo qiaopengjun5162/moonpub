@@ -14,8 +14,10 @@ name: release-asset-smoke
 #
 # 与 `release.yml` 同样的点火限制：release-please 用默认 GITHUB_TOKEN 建 release，而
 # GitHub 规定「GITHUB_TOKEN 产生的事件不触发其它 workflow」，所以 `release: published`
-# 只是聊胜于无的兜底；可靠入口是人手动跑
-#   gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z
+# 只是聊胜于无的兜底；可靠入口有两条：
+#   - 自动：`release-please.yml` 发布 draft 后显式 dispatch `release.yml`，本 workflow
+#     由 `workflow_run`（release 成功）自动接上；
+#   - 手动兜底：`gh workflow run release-asset-smoke.yml -f tag=vX.Y.Z`
 # （不填 tag = 用 latest）。这也是发版流程里「资产上传完 → 跑一次对账」那一步的真实形状。
 #
 # 判定全在 `src/bin/release-smoke.rs`，本 workflow 只负责下载与串步骤：下载这件事
@@ -25,6 +27,9 @@ name: release-asset-smoke
 on:
   release:
     types: [published]
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -37,6 +42,7 @@ permissions:
 
 jobs:
   reconcile:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,9 +69,10 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          tag="${INPUT_TAG:-${RELEASE_TAG:-}}"
+          tag="${INPUT_TAG:-${RELEASE_TAG:-${RUN_TAG:-}}}"
           if [ -z "${tag}" ]; then
             tag="$(gh release view --json tagName -q .tagName)"
           fi
