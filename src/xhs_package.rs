@@ -526,6 +526,17 @@ fn blocking_reasons(note: &Value) -> Vec<String> {
         let hits: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
         out.push(format!("禁词命中 {}", hits.join("/")));
     }
+    if let Some(errors) = note["pitfall_precheck"]["errors"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
+        out.extend(
+            errors
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned),
+        );
+    }
     out
 }
 
@@ -1015,7 +1026,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "time_source": time_source.clone(),
             "pitfall_precheck": pitfall_check_field(&pitfall),
             "passed": chunk.len() <= opts.max_images && dims_ok && exif_ok
-                && copy_check.is_empty() && bad_dates.is_empty() && title_ok,
+                && copy_check.is_empty() && bad_dates.is_empty() && title_ok && pitfall.errors.is_empty(),
         });
         write_json(&note_dir.join("checks.json"), &check)?;
         notes.push(check);
@@ -1194,7 +1205,8 @@ fn build_video_package(
     fs::write(note_dir.join("upload-order.txt"), format!("video/{name}\n"))
         .map_err(|e| format!("写 upload-order.txt 失败：{e}"))?;
 
-    let passed = title_ok && copy_check.is_empty() && bad_dates.is_empty();
+    let passed =
+        title_ok && copy_check.is_empty() && bad_dates.is_empty() && pitfall.errors.is_empty();
     let check = json!({
         "note": 1,
         "title": title,
@@ -1574,6 +1586,7 @@ mod tests {
             inducement_confirmed: confirmed,
         };
         let blocked = build_package(&opts(dir.path().join("blocked"), false)).unwrap();
+        assert_eq!(blocked["overall_passed"], serde_json::json!(false));
         assert_eq!(
             blocked["pitfall_precheck"]["inducement_confirmed"],
             serde_json::json!(false)
@@ -1596,6 +1609,7 @@ mod tests {
         );
 
         let confirmed = build_package(&opts(dir.path().join("confirmed"), true)).unwrap();
+        assert_eq!(confirmed["overall_passed"], serde_json::json!(true));
         assert_eq!(
             confirmed["pitfall_precheck"]["inducement_confirmed"],
             serde_json::json!(true)

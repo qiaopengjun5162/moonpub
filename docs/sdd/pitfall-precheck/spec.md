@@ -1,6 +1,6 @@
 # 规格：发布踩坑纯预检（pitfall-precheck）
 
-状态：云端试点第 1 项（2026-12-30 启用受控分工试点两周）。
+状态：云端试点第 1 项（2026-12-30 启用受控分工试点两周；2026-12-31 已本地接线）。
 来源：2026-12-30 真实发布踩坑，台账 `workspace/integration/moonpub-publish-pitfalls.md`，
 总规格草案 `workspace/integration/moonpub-pitfall-gates/spec-draft.md` AC-1 / AC-2。
 
@@ -52,6 +52,21 @@
 4. 本地跑 `cargo test pitfall_precheck` 与 merge-gates，真实草稿
    验收一次（不真发），接线日期回写试点台账；一周内接线是试点
    通过标准之一。
+
+接线记录：2026-12-31 本地接线完成（PR #754 内补交接线提交）：
+`src/lib.rs` 注册模块；`xhs-package` 的话题校验改走
+`validate_xhs_tags`（逗号分隔直接拒绝并提示 `|` 格式），照片包与
+视频包都对标题+正文跑 `precheck`，`errors` 非空时 `overall_passed`
+为 false 且进 `blocking_reasons`/`failure_hint`，`warnings` 与
+`inducement_confirmed` 写进 `compliance.json` 与每篇 `checks.json`；
+新增 `--confirm-inducement-risk` 显式确认；`xhs-publish` 预演重跑
+预检（`pitfall_errors` 非空 dry-run `passed=false`），`--execute`
+在碰浏览器前硬拒并提示确认标志。真实草稿
+`output/20261230-muse/xhs-src-v2` 验收：干净文案过；含「邀请码/
+邀请链接/双方各得」未确认被拦（包 `overall_passed=false`，
+`xhs-publish` 预演拒绝并给出逐条原因）；加确认后通过且三条警告
+保留在预演报告里。本地测试：`pitfall_precheck` 10/10、
+`xhs_package` 44/44、`xhs::tests` 55/55。
 
 ## 审查预留
 

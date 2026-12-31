@@ -745,7 +745,13 @@ pub fn plan_package(package: &Path, note: Option<&str>, all: bool) -> Result<Xhs
     let compliance: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("compliance.json 解析失败：{e}"))?;
     if compliance["overall_passed"].as_bool() != Some(true) {
-        return Err("compliance.json 的 overall_passed 不是 true，拒绝发布".to_owned());
+        let hint = compliance["failure_hint"]
+            .as_str()
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or("合规门禁未过");
+        return Err(format!(
+            "compliance.json 的 overall_passed 不是 true，拒绝发布：{hint}"
+        ));
     }
     if compliance["publish_action"].as_str() != Some("none") {
         return Err("compliance.json 的 publish_action 不是 none，拒绝重复发布".to_owned());
