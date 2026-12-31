@@ -1315,6 +1315,9 @@ pub async fn probe_channels_publish_page(
             }
         }
         if crate::channels_publish::probe_has_core_controls(&raw) {
+            // 确认登录有效后顺手回写 cookie：服务端可能已轮换 sessionid，
+            // 只保留扫码时的旧值，下次恢复会变成过期会话。
+            let _ = crate::channels_publish::save_channels_session(&browser).await;
             break;
         }
     }

@@ -1162,7 +1162,7 @@ fn is_channels_cookie(c: &Cookie) -> bool {
 }
 
 /// 把当前浏览器的视频号 cookie 写进 `channels-session.json`；返回写入条数（0 = 未保存）。
-async fn save_channels_session(browser: &Browser) -> usize {
+pub(crate) async fn save_channels_session(browser: &Browser) -> usize {
     let Some(path) = channels_session_file() else {
         return 0;
     };
@@ -1294,11 +1294,11 @@ async fn execute_once(
     };
     let session = cdp::open_browser(!headed, &mode).await?;
     let page = &session.page;
-    // 视频号 sessionid 是浏览器会话 cookie，关窗即丢；persistent 模式下先尝试
-    // 从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
-    if !temporary_profile && restore_channels_session(&session.browser, page).await {
-        println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
-    }
+    // 视频号登录态只在 Chrome profile 里，换 profile / 服务端轮换 sessionid 就丢；
+    // persistent 模式下先尝试从 channels-session.json 恢复，避免每次发布都让本人重新扫码。
+    // 先别报「已恢复」：注入成功不等于服务端认这条会话，等页面探测确认后再报。
+    let restored_attempt =
+        !temporary_profile && restore_channels_session(&session.browser, page).await;
     let publish_url = match plan.kind {
         PublishKind::Image => CHANNELS_IMAGE_PUBLISH_URL,
         PublishKind::Video => CHANNELS_PUBLISH_URL,
@@ -1311,13 +1311,18 @@ async fn execute_once(
     // DOM 误判成 not_calibrated；登录失效则立刻停。
     // 有头模式落在登录页时不立刻退出：等本人扫码，登录成功后继续并保存 cookie。
     let (probe, logged_after_scan) = await_calibrated_probe(page, headed, mode_label).await;
-    if !temporary_profile && logged_after_scan && SelectorCalibration::from_probe(&probe).ready() {
+    let calibration = SelectorCalibration::from_probe(&probe);
+    if !temporary_profile && calibration.ready() {
+        if restored_attempt && !logged_after_scan {
+            println!("  ✅ 已从 channels-session.json 恢复视频号登录态（无需扫码）");
+        }
+        // 只要确认登录有效就回写 cookie：服务端可能轮换 sessionid，
+        // 只认扫码那一次会把轮换后的新值丢了，下次反而变成过期会话。
         let saved = save_channels_session(&session.browser).await;
-        if saved > 0 {
+        if saved > 0 && logged_after_scan {
             println!("  · 已保存 {saved} 条视频号登录 cookie（下次无需扫码）");
         }
     }
-    let calibration = SelectorCalibration::from_probe(&probe);
     let url_before = probe.current_url.clone();
 
     let base = |status, notice, receipt| ChannelsExecuteReport {
