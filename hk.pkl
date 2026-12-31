@@ -1,0 +1,1 @@
+amends "hk:/git/github.com/qiaopengjun5162/shared-hooks@v0.2.0/hk/rust.pkl"

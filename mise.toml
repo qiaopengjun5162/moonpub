@@ -1,0 +1,6 @@
+# 共享提交前钩子（qiaopengjun5162/shared-hooks）与它依赖的格式化工具。
+# hk 读根目录 hk.pkl（钉 shared-hooks tag）；taplo 只在暂存 .toml 时由 hk 调用，
+# 必须带 reorder_keys=true（与 MoonPub 既有 taplo 口径一致）。
+[tools]
+hk = "2.19.0"
+taplo = "0.10.0"

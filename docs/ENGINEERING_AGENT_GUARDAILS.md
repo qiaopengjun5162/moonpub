@@ -105,6 +105,19 @@ docs: update onboarding guide for cookie auth
 
 After installation, the `commit-msg` hook checks that the first line of every commit follows Conventional Commits and blocks the commit if it does not.
 
+### Shared pre-commit formatting (shared hooks)
+
+Rust and TOML formatting comes from the shared `qiaopengjun5162/shared-hooks` repository: the root `hk.pkl` pins its tag and `mise.toml` declares the tool versions:
+
+```bash
+mise install   # installs hk 2.19.0 and taplo 0.10.0 (needs GitHub access; use a local proxy if slow)
+hk install     # wires pre-commit to the shared hk config; Git 2.54+ uses config hooks and leaves .git/hooks/commit-msg alone
+```
+
+- Formats only the staged files of the current commit, never the whole repo with `cargo fmt --all`; unstaged edits survive verbatim (the shared repo's acceptance script proves partial commits).
+- The old `cargo-fmt` and `taplo-format` entries were removed from `.pre-commit-config.yaml` (never stack the same formatting check twice); `cargo-clippy`, `typos` and generic hygiene hooks stay.
+- Local hooks do not replace CI required checks: cloud API pushes bypass local hooks. Shared-config upgrades ship as tags; `hk.pkl` keeps its pinned version until you bump it.
+
 ### CI check
 
 `build.yml` runs `./scripts/check-commits.sh` on PRs, checking all non-merge commits in the `origin/main..HEAD` range.
