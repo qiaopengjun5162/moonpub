@@ -105,6 +105,19 @@ docs: update onboarding guide for cookie auth
 
 安装后 `commit-msg` hook 会在每次提交前检查第一行是否符合 Conventional Commits，不符合则阻止提交。
 
+### 共享提交前格式化（shared-hooks）
+
+格式化（Rust 与 TOML）由共享配置仓 `qiaopengjun5162/shared-hooks` 统一提供，根目录 `hk.pkl` 钉它的 tag，`mise.toml` 声明工具版本：
+
+```bash
+mise install   # 装 hk 2.19.0 与 taplo 0.10.0（需要能访问 GitHub；下载慢时经本机代理）
+hk install     # 把 pre-commit 接到共享 hk 配置；Git 2.54+ 用 config hook，不覆盖 .git/hooks/commit-msg
+```
+
+- 只格式化本次提交的暂存文件，不跑全仓 `cargo fmt --all`；未暂存改动原样保留（部分提交由共享仓的验收脚本实测）。
+- `.pre-commit-config.yaml` 里旧的 `cargo-fmt` 与 `taplo-format` 条目已移除（同一格式化检查不叠装）；`cargo-clippy`、`typos` 与通用文件卫生检查保留。
+- 本地钩子不替代 CI 的 required checks：云端 API 推送不跑本地钩子。共享仓配置升级走 tag，不改 `hk.pkl` 里的版本不会自动变化。
+
 ### CI 检查
 
 `build.yml` 会在 PR 中运行 `./scripts/check-commits.sh`，检查 `origin/main..HEAD` 范围内所有非 merge 提交；并通过 `secret-scan` job（`gitleaks/gitleaks-action@v2`）扫描提交中的真实凭据/密钥，命中即失败。
