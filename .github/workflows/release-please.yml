@@ -16,10 +16,10 @@ jobs:
     # 又计算下一个 release PR；把整个 job 跳过，draft 就不会生成，发版流程直接
     # 卡死——「合并 PR → 等 draft → 人工 publish」这条链断在第一环。
     #
-    # 代价是「合并发版 PR 之后、人工 publish draft 建好 tag 之前」这个窗口里，
-    # release-please 因找不到锚点会开出一个 CHANGELOG 上百行的假发版 PR。
-    # 判据与处置写在 docs/RELEASE_CHECKLIST.md：看 CHANGELOG 增量，个位数是真、
-    # 几十上百行是假，关掉即可。宁可每次手动关一个空 PR，也不能让发版卡死。
+    # 2026-12-31 起 draft 的发布与资产构建由下面的 `publish-draft` job 自动接续，
+    # 「合并了发版 PR 却忘了 publish draft、两天后才发现 0 资产 + 丢锚点」这个洞
+    # （v0.4.78 实测：draft 从未发布，release-please 找不到锚点把 #697 的 CHANGELOG
+    # 膨胀了 285 行）不再靠人记。
     runs-on: ubuntu-latest
     steps:
       - uses: googleapis/release-please-action@v5
@@ -27,3 +27,46 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: .release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  publish-draft:
+    needs: release-please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Publish the draft and dispatch the asset build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 版本号以合并后的 manifest 为准：发版 PR 已把它抬到 vX.Y.Z，而这次
+          # release-please run 建出的 draft 正是这个 tag。普通 push 时这个 tag
+          # 已发布（或无 release），直接跳过；上一次发布步骤半途失败留下的 draft
+          # 也会在下一次 push 被这里自愈。
+          version="$(jq -r '.["."]' .release-please-manifest.json)"
+          tag="v${version}"
+          if ! printf '%s' "${tag}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "manifest 版本号形状不对：${tag}" >&2
+            exit 1
+          fi
+          if ! draft="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            echo "::notice::${tag} 还没有 release（未到发版时点），跳过"
+            exit 0
+          fi
+          if [ "${draft}" != "true" ]; then
+            echo "::notice::${tag} 已不是 draft（isDraft=${draft}），跳过"
+            exit 0
+          fi
+          # 发布 draft 会用当前 token 建出 tag（同时把 release 置为 published）。
+          gh release edit "${tag}" --draft=false
+          # GitHub 规定 GITHUB_TOKEN 产生的事件不触发其它 workflow：这个 tag 的
+          # push 事件与刚发生的 release published 事件都不会点燃 release.yml，
+          # 所以显式 dispatch 一次。这样也只有一个 release.yml run，不再需要
+          # 手工取消 push/published 的重复 run。
+          gh workflow run release.yml --ref "${tag}" --repo "${GITHUB_REPOSITORY}"
+          echo "published ${tag} and dispatched release.yml at ${tag}"
