@@ -444,7 +444,22 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn plist(label: &str, args: &[String], interval: Option<u64>) -> String {
+/// 解析本地 `moonpub` 可执行文件：显式 `--moonpub-bin` 优先；否则找当前二进制旁
+/// 的 `moonpub`（`cargo install` 把两个 bin 装在同一目录，launchd 的 PATH 只有
+/// `/usr/bin:/bin:/usr/sbin:/sbin`，裸 `moonpub` 必然 ENOENT）。
+fn resolve_moonpub_bin(flag: Option<String>) -> String {
+    if let Some(path) = flag.filter(|p| !p.is_empty()) {
+        return path;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("moonpub")))
+        .filter(|sibling| sibling.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "moonpub".to_owned())
+}
+
+fn plist(label: &str, args: &[String], interval: Option<u64>, path_env: Option<&str>) -> String {
     let mut body = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
     );
@@ -456,6 +471,12 @@ fn plist(label: &str, args: &[String], interval: Option<u64>) -> String {
         body.push_str(&format!("    <string>{}</string>\n", xml_escape(arg)));
     }
     body.push_str("  </array>\n  <key>RunAtLoad</key>\n  <true/>\n");
+    if let Some(path) = path_env {
+        body.push_str(&format!(
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>\n",
+            xml_escape(path)
+        ));
+    }
     match interval {
         Some(secs) => {
             body.push_str(&format!(
@@ -468,12 +489,22 @@ fn plist(label: &str, args: &[String], interval: Option<u64>) -> String {
     body
 }
 
-fn install_launchd(inbox: &Path, articles: &Path, repo: &Path) -> Result<String, String> {
+fn install_launchd(
+    inbox: &Path,
+    articles: &Path,
+    repo: &Path,
+    moonpub_bin: &str,
+) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().into_owned();
     let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
-    let agents = PathBuf::from(home).join("Library/LaunchAgents");
+    let agents = PathBuf::from(&home).join("Library/LaunchAgents");
     fs::create_dir_all(&agents).map_err(|e| e.to_string())?;
+    // launchd 只给 `/usr/bin:/bin:/usr/sbin:/sbin`；sync job 要调 cargo、watch job
+    // 要调 moonpub，所以把用户工具目录写进 plist 的 PATH。
+    let path_env = format!(
+        "{home}/.cargo/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    );
     let jobs = [
         (
             "com.moonpub.agent",
@@ -484,6 +515,8 @@ fn install_launchd(inbox: &Path, articles: &Path, repo: &Path) -> Result<String,
                 inbox.to_string_lossy().into_owned(),
                 "--articles".into(),
                 articles.to_string_lossy().into_owned(),
+                "--moonpub-bin".into(),
+                moonpub_bin.to_owned(),
             ],
             None,
         ),
@@ -501,7 +534,8 @@ fn install_launchd(inbox: &Path, articles: &Path, repo: &Path) -> Result<String,
     let mut installed = Vec::new();
     for (label, args, interval) in jobs {
         let path = agents.join(format!("{label}.plist"));
-        fs::write(&path, plist(label, &args, interval)).map_err(|e| e.to_string())?;
+        fs::write(&path, plist(label, &args, interval, Some(&path_env)))
+            .map_err(|e| e.to_string())?;
         let _ = Command::new("launchctl")
             .args(["unload", &path.to_string_lossy()])
             .output();
@@ -538,7 +572,7 @@ fn main() {
     };
     let inbox = PathBuf::from(flag(&args, "--inbox").unwrap_or_default());
     let articles = PathBuf::from(flag(&args, "--articles").unwrap_or_default());
-    let moonpub_bin = flag(&args, "--moonpub-bin").unwrap_or_else(|| "moonpub".into());
+    let moonpub_bin = resolve_moonpub_bin(flag(&args, "--moonpub-bin"));
     let result: Result<String, String> = match command.as_str() {
         "process" => {
             if inbox.as_os_str().is_empty() {
@@ -570,7 +604,7 @@ fn main() {
             if inbox.as_os_str().is_empty() || articles.as_os_str().is_empty() || repo.is_empty() {
                 Err("--inbox, --articles and --repo required".into())
             } else {
-                install_launchd(&inbox, &articles, Path::new(&repo))
+                install_launchd(&inbox, &articles, Path::new(&repo), &moonpub_bin)
             }
         }
         _ => Err(usage().into()),
@@ -718,9 +752,24 @@ mod tests {
             "com.moonpub.agent",
             &["/bin/moonpub-agent".into(), "watch".into()],
             None,
+            Some("/Users/x/.cargo/bin:/usr/bin:/bin"),
         );
         assert!(body.contains("com.moonpub.agent"));
         assert!(body.contains("<string>watch</string>"));
         assert!(body.contains("KeepAlive"));
+        assert!(body.contains("<key>EnvironmentVariables</key>"));
+        assert!(
+            body.contains("<string>/Users/x/.cargo/bin:/usr/bin:/bin</string>"),
+            "plist 必须把用户工具目录写进 PATH，否则 launchd 下找不到 cargo/moonpub：{body}"
+        );
+    }
+
+    #[test]
+    fn explicit_moonpub_bin_wins_and_empty_flag_falls_back() {
+        assert_eq!(
+            resolve_moonpub_bin(Some("/custom/bin/moonpub".into())),
+            "/custom/bin/moonpub"
+        );
+        assert!(!resolve_moonpub_bin(Some(String::new())).is_empty());
     }
 }
