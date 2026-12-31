@@ -88,8 +88,15 @@ pub fn validate_xhs_tags(raw: Option<&str>) -> Result<Vec<String>, Vec<String>> 
         if tag.contains('#') {
             errors.push(format!("话题不应自带 #（输出会加）：{tag:?}"));
         }
+        let mut named_symbols: Vec<char> = Vec::new();
         for ch in tag.chars() {
-            if !(ch.is_alphanumeric() || ch == '_') {
+            // `#`、空白、逗号已在上面逐项点名，不再以「特殊符号」重复报；
+            // 同一符号出现多次只报一次，错误列表保持可读。
+            if ch == '#' || ch == ',' || ch == '，' || ch.is_whitespace() {
+                continue;
+            }
+            if !(ch.is_alphanumeric() || ch == '_') && !named_symbols.contains(&ch) {
+                named_symbols.push(ch);
                 errors.push(format!("话题 {tag:?} 含特殊符号 {ch:?}，平台会拦"));
             }
         }
@@ -110,11 +117,22 @@ pub fn validate_xhs_tags(raw: Option<&str>) -> Result<Vec<String>, Vec<String>> 
 }
 
 /// 扫描文案里的拉新诱导措辞，按平台给处置等级。无命中返回空 vec。
+///
+/// 重叠条目只报最长者：如「双方各得」命中时不再重复报其子串「各得」，
+/// 否则同一处文案会在确认包/回执里出现两条警告、计数失真。
 pub fn scan_inducement(platform: PitfallPlatform, copy: &str) -> Vec<InducementHit> {
     let severity = severity_for(platform);
-    INDUCEMENT_PATTERNS
+    let matched: Vec<&&str> = INDUCEMENT_PATTERNS
         .iter()
         .filter(|pattern| copy.contains(**pattern))
+        .collect();
+    matched
+        .iter()
+        .filter(|pattern| {
+            !matched
+                .iter()
+                .any(|other| other.len() > pattern.len() && other.contains(**pattern))
+        })
         .map(|pattern| InducementHit { pattern, severity })
         .collect()
 }
@@ -278,6 +296,28 @@ mod tests {
         let report = precheck(&input(PitfallPlatform::Douyin, None, "邀请码：XXXX"));
         assert!(report.passed());
         assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn overlapping_inducement_patterns_are_not_double_counted() {
+        // 负例：2026-12-30 原文案「双方各得」不得同时报「双方各得」与「各得」。
+        let hits = scan_inducement(PitfallPlatform::Xiaohongshu, "双方各得10亿词元");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].pattern, "双方各得");
+        // 非重叠命中仍逐个报，不因去重漏报。
+        let hits = scan_inducement(PitfallPlatform::Xiaohongshu, "填写邀请码，双方各得奖励");
+        assert_eq!(hits.len(), 3, "{hits:?}");
+    }
+
+    #[test]
+    fn tag_errors_name_each_problem_once() {
+        // `#` 已单独点名，不再叠加「特殊符号」；同一符号多次只报一次。
+        let errors = validate_xhs_tags(Some("#星空")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let errors = validate_xhs_tags(Some("星空!!")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let errors = validate_xhs_tags(Some("AI,个人助理")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     #[test]
