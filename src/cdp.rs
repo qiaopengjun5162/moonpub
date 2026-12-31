@@ -1276,6 +1276,78 @@ pub(crate) async fn inject_cookies_on_page(
         .is_ok()
 }
 
+/// 视频号探针一次目标页轮询的结论。
+enum ChannelsProbeOutcome {
+    /// 命中核心控件（确认已登录且发表页渲染完成）。
+    Controls,
+    /// 扫码后落在非目标页（平台首页），需要重开目标页再探。
+    RetryTarget,
+    /// 本目标页 25 秒内没等到控件（未登录或 shell 没渲染）。
+    Timeout,
+}
+
+struct ChannelsProbeState {
+    current_url: String,
+    raw: String,
+    announced_scan: bool,
+    scan_deadline: Option<Instant>,
+    retries_left: u32,
+}
+
+/// 在已打开的目标页上轮询核心控件（最多 25 秒）。有头模式落登录页则等本人扫码：
+/// 扫码后离开登录页却停在平台首页时返回 `RetryTarget` 让调用方重开目标页。
+async fn poll_channels_target(
+    page: &Page,
+    state: &mut ChannelsProbeState,
+    headed: bool,
+) -> ChannelsProbeOutcome {
+    // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
+    // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
+    // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
+    for _ in 0..25 {
+        sleep_ms(1_000).await;
+        let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
+        // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
+        state.current_url = sanitize_wechat_url(&raw_url);
+        state.raw = page
+            .evaluate(crate::channels_publish::probe_script().as_str())
+            .await
+            .ok()
+            .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
+            .unwrap_or_default();
+        if crate::channels_publish::probe_has_core_controls(&state.raw) {
+            return ChannelsProbeOutcome::Controls;
+        }
+        if raw_url.contains("login") {
+            // headless 没有窗口可扫，直接换下一个目标页。
+            if !headed {
+                return ChannelsProbeOutcome::Timeout;
+            }
+            // 有头模式：落在登录页就等本人扫码（与 --execute 同一个等待预算）。
+            if !state.announced_scan {
+                println!("▶ 请在打开的浏览器里扫码登录视频号助手…");
+                state.announced_scan = true;
+            }
+            let deadline = *state
+                .scan_deadline
+                .get_or_insert_with(|| Instant::now() + Duration::from_secs(login_wait_secs()));
+            if Instant::now() >= deadline {
+                return ChannelsProbeOutcome::Timeout;
+            }
+            continue;
+        }
+        // 扫码后离开登录页：可能落在平台首页而不是目标页，重开目标页再等渲染。
+        let off_target = state.scan_deadline.is_some()
+            && !state.current_url.contains("/post/")
+            && state.retries_left > 0;
+        if off_target {
+            state.retries_left -= 1;
+            return ChannelsProbeOutcome::RetryTarget;
+        }
+    }
+    ChannelsProbeOutcome::Timeout
+}
+
 pub async fn probe_channels_publish_page(
     headed: bool,
     mode: &BrowserProfileMode,
@@ -1297,72 +1369,33 @@ pub async fn probe_channels_publish_page(
         "https://channels.weixin.qq.com/platform/post/create",
         "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate",
     ];
-    let mut current_url = String::new();
-    let mut raw = String::new();
-    let mut announced_scan = false;
-    let mut scan_deadline: Option<Instant> = None;
-    let mut retries_left = 2u32;
+    let mut state = ChannelsProbeState {
+        current_url: String::new(),
+        raw: String::new(),
+        announced_scan: false,
+        scan_deadline: None,
+        retries_left: 2,
+    };
     'targets: for url in targets {
         loop {
             page.goto(url)
                 .await
                 .map_err(|e| format!("channels publish nav: {e}"))?;
-            let mut retry_target = false;
-            // 发表页是异步渲染的 SPA：Wujie 子应用挂载慢时，2.5 秒只有标题/描述框，
-            // 上传框和发表按钮还没出现。轮询到关键控件齐（与 --execute 同一判据）或最多
-            // 25 秒，避免把还没渲染完的页面报成「选择器不命中」。
-            for _ in 0..25 {
-                sleep_ms(1_000).await;
-                let raw_url = page.url().await.unwrap_or(None).unwrap_or_default();
-                // 脱敏：只留 scheme://host/path，query 里可能有 code / token / 二维码参数。
-                current_url = sanitize_wechat_url(&raw_url);
-                raw = page
-                    .evaluate(crate::channels_publish::probe_script().as_str())
-                    .await
-                    .ok()
-                    .and_then(|v| v.value().and_then(|v| v.as_str().map(|s| s.to_owned())))
-                    .unwrap_or_default();
-                if crate::channels_publish::probe_has_core_controls(&raw) {
+            match poll_channels_target(&page, &mut state, headed).await {
+                ChannelsProbeOutcome::Controls => {
                     // 确认登录有效后顺手回写 cookie：服务端可能已轮换 sessionid，
                     // 只保留扫码时的旧值，下次恢复会变成过期会话。
                     let _ = crate::channels_publish::save_channels_session(&browser).await;
                     break 'targets;
                 }
-                if raw_url.contains("login") {
-                    // headless 没有窗口可扫，直接换下一个目标页。
-                    if !headed {
-                        break;
-                    }
-                    // 有头模式：落在登录页就等本人扫码（与 --execute 同一个等待预算），
-                    // 扫码成功后再重开目标页继续探，而不是把登录页当探测结果交出去。
-                    if !announced_scan {
-                        println!("▶ 请在打开的浏览器里扫码登录视频号助手…");
-                        announced_scan = true;
-                    }
-                    let deadline = *scan_deadline.get_or_insert_with(|| {
-                        Instant::now() + Duration::from_secs(login_wait_secs())
-                    });
-                    if Instant::now() >= deadline {
-                        break 'targets;
-                    }
-                    continue;
-                }
-                // 扫码后离开登录页：可能落在平台首页而不是目标页，重开目标页再等渲染。
-                if scan_deadline.is_some() && !current_url.contains("/post/") && retries_left > 0 {
-                    retries_left -= 1;
-                    retry_target = true;
-                    break;
-                }
+                ChannelsProbeOutcome::RetryTarget => continue,
+                ChannelsProbeOutcome::Timeout => break,
             }
-            if retry_target {
-                continue;
-            }
-            break;
         }
     }
 
     drop(browser);
-    Ok((current_url, raw))
+    Ok((state.current_url, state.raw))
 }
 
 #[cfg(test)]
