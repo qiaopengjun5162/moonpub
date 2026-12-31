@@ -881,9 +881,16 @@ pub async fn open_browser(
     if headless {
         config = config.new_headless_mode();
         config = config.window_size(1920, 1080);
+        // 无头模式开 GPU 时，视频号助手（Wujie SPA）加载发表页约 3 秒后会自己跳回
+        // /platform，探测不到发表控件；关掉 GPU 后 post/create 与 finderNewLifeCreate
+        // 都能稳定渲染（2026-12-31 实测 headless=new 无 GPU 正常、有 GPU 必跳）。
+        // 注意 chromiumoxide 的 Arg 自己会补 `--` 前缀，这里写 key 不能带前导 `--`。
+        config = config.arg("disable-gpu");
     } else {
         config = config.with_head();
-        config = config.arg("--start-maximized");
+        // 同样不能带前导 `--`：Arg 自己补前缀，写成 "--start-maximized" 会变成
+        // `----start-maximized` 被 Chrome 当未知参数静默忽略。
+        config = config.arg("start-maximized");
     }
     let (browser, mut handler) = Browser::launch(config.build().map_err(|e| e.to_string())?)
         .await
