@@ -573,6 +573,7 @@ fn build_one(
             cards: Some(shared.cards.clone()),
             allow_terms: shared.allow_terms.clone(),
             ai_generated: shared.ai_generated,
+            inducement_confirmed: false,
         }),
         PackagePlatform::Douyin => douyin_package::build_package(&DouyinPackageOptions {
             src: shared.cards.clone(),

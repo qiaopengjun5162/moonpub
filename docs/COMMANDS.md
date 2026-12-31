@@ -212,7 +212,7 @@ moonpub photo-article --src <dir> [--src <dir2>] --out <dir> [--group day|night]
 ### Xiaohongshu package builder and auto-publish (RISK: see notes)
 
 ```
-moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号] [--ai]
+moonpub xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms WeChat|公众号] [--ai] [--confirm-inducement-risk]
                                       Build a compliance package locally: jpeg/png/webp -> jpg,
                                       dates must come from caption facts, no login/upload
                                       --cards takes images from `cards --png` output (no assets/ needed)

@@ -1311,6 +1311,12 @@ pub(crate) fn xhs_report_text(report: &crate::xhs::XhsReport) -> String {
             lines.push(format!("  ⚠ {w}"));
         }
     }
+    if !report.pitfall_errors.is_empty() {
+        lines.push(String::new());
+        for e in &report.pitfall_errors {
+            lines.push(format!("  ✗ {e}"));
+        }
+    }
     lines.push(String::new());
     lines.push(format!("⚠ {}", report.risk_notice));
     lines.join("\n")
@@ -1370,6 +1376,8 @@ mod tests {
             }],
             warnings: vec!["源指纹无法复核：包里没有 fingerprint".to_owned()],
             ai_generated: false,
+            pitfall_errors: Vec::new(),
+            inducement_confirmed: false,
             copy_risk_high: Vec::new(),
             risk_notice: "真发前请确认账号风险".to_owned(),
             passed: true,

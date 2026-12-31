@@ -385,7 +385,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "xhs-package",
         group: Group::Publish,
-        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b] [--ai]",
+        usage: "xhs-package <archive-dir> --out <dir> [--article index.md] [--titles a|b] [--title-base 标题] [--copy-file note.txt] [--tags a|b] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms a|b] [--ai] [--confirm-inducement-risk]",
         summary: "Build a compliance-checked Xiaohongshu package from a photo archive or rendered cards (local only)",
         notes: &[
             "Offline, no login and no upload. Turns assets/ + index.md into note-NN/{note.md,checks.json,images/*.jpg}, compliance.json and README.md, consumable by `xhs-publish`.",

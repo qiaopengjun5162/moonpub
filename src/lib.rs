@@ -71,6 +71,7 @@ pub mod one_source_multi_platform;
 pub mod outcome_audit;
 pub mod package_all;
 pub mod partial_rework;
+pub mod pitfall_precheck;
 pub mod platform_adapter_contract;
 pub mod platform_doctor;
 pub mod plugin;

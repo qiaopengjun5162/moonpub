@@ -182,7 +182,7 @@ moonpub photo-article --src <目录> [--src <目录2>] --out <目录> [--group d
 ### 小红书合规包生成与自动发布（有风险，见说明）
 
 ```
-moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号] [--ai]
+moonpub xhs-package <归档目录> --out <目录> [--article index.md] [--titles 标题一|标题二] [--title-base 标题] [--copy-file 文案.txt] [--tags 夜拍|星空] [--fit keep|fill|pad] [--max-images N] [--bg #rrggbb] [--cards <slug>.cards] [--allow-terms 微信|公众号] [--ai] [--confirm-inducement-risk]
                                       本地打包：jpeg/png/webp 统一转 jpg，正文日期必须来自图注事实，不登录不上传
                                       （文案扫导流/联系方式红线，含不带协议头的裸域名）
                                       --cards 把图源换成 `cards --png` 的卡片目录（不需要 assets/）
