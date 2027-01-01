@@ -25,6 +25,7 @@
 //! 它们作为参数传入——否则「通用底座」会开始反过来认识小红书。
 
 use std::fs;
+use std::io::{BufReader, Cursor, Seek};
 use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -104,8 +105,62 @@ pub fn parse_hex(rgb: &str) -> Result<Rgba<u8>, String> {
     Ok(Rgba([channel(0, 2)?, channel(2, 4)?, channel(4, 6)?, 255]))
 }
 
+/// EXIF Orientation（1..=8）。读不到、结构读不懂、值越界一律 1——不猜。
+///
+/// 手机竖拍的照片常带 `orientation=6/8`：像素是横躺的，靠这个标签声明「显示前
+/// 转 90°」。重编码不复制 container，标签随之丢失；若不在重编码前把旋转烘进
+/// 像素，出来的就是横躺图（2027-01-01 发布实测：0002.jpg 水杉林横躺）。
+/// [`crate::media_meta`] 的段级剥离同理：无损剥段剥掉了标签，像素却还是横的。
+pub fn orientation_of(path: &Path) -> u32 {
+    let Ok(file) = fs::File::open(path) else {
+        return 1;
+    };
+    orientation_from(&mut BufReader::new(file))
+}
+
+/// [`orientation_of`] 的字节版：给只持有字节的调用方（如 `image_prep`）用。
+pub fn orientation_from_bytes(bytes: &[u8]) -> u32 {
+    orientation_from(&mut Cursor::new(bytes))
+}
+
+fn orientation_from<R: std::io::BufRead + Seek>(reader: &mut R) -> u32 {
+    let Ok(exif) = exif::Reader::new().read_from_container(reader) else {
+        return 1;
+    };
+    exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|field| match &field.value {
+            exif::Value::Short(v) => v.first().map(|n| u32::from(*n)),
+            exif::Value::Long(v) => v.first().copied(),
+            _ => None,
+        })
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or(1)
+}
+
+/// 把 EXIF Orientation 烘焙进像素。`1`（以及未知值）原样返回。
+///
+/// 映射按 JEITA CP-3451 的 8 档定义，`5`/`7` 是转置/反转对角线，由旋转+镜像
+/// 复合：`5 = rotate90 ∘ fliph`（等价 transpose），`7 = rotate90 ∘ flipv`
+/// （等价 transverse）。复合顺序错了图不会报错、只会悄悄变成另一种错法，
+/// 所以每档都有角落像素断言钉着。
+pub fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate90().flipv(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
 /// 输入 jpg/jpeg/png/webp → 输出 jpg。重新编码天然剥离 EXIF/GPS（不复制 container），
 /// 这正是下游「进包即 jpg、无定位」那条门禁所依赖的性质。
+///
+/// 解码后先按 [`orientation_of`] 把方向烘进像素再进画框——重编码丢掉方向标签，
+/// 不烘就横躺。无标签（值 1）时输出与旧版逐字节一致：金哈希测试仍应全绿。
 ///
 /// 返回实际写出的宽高（不是画框尺寸）：`Keep` 下两者本就不等，调用方要用
 /// [`Fit::dims_ok`] 判合规，而不是假设返回值等于传入的 frame。
@@ -118,6 +173,7 @@ pub fn transcode(
     bg: Rgba<u8>,
 ) -> Result<(u32, u32), String> {
     let img = image::open(src).map_err(|e| format!("解码 {} 失败：{e}", src.display()))?;
+    let img = apply_orientation(img, orientation_of(src));
     let out = match fit {
         Fit::Keep => img.thumbnail(frame.width, frame.height),
         Fit::Fill => img.resize_to_fill(frame.width, frame.height, FilterType::Lanczos3),
@@ -201,5 +257,147 @@ mod tests {
         for bad in ["#1e4d4", "#1e4d422", "zzzzzz", "", "#abcde"] {
             assert!(parse_hex(bad).is_err(), "{bad} 不该被接受");
         }
+    }
+
+    /// 2x3 非对称测试图：四角各一色，转错了角会换色，比尺寸断言灵敏。
+    fn corners() -> DynamicImage {
+        let mut buf = image::RgbaImage::from_pixel(2, 3, Rgba([0, 0, 0, 255]));
+        buf.put_pixel(0, 0, Rgba([255, 0, 0, 255])); // (0,0) 红
+        buf.put_pixel(1, 0, Rgba([0, 255, 0, 255])); // (1,0) 绿
+        buf.put_pixel(0, 2, Rgba([0, 0, 255, 255])); // (0,2) 蓝
+        buf.put_pixel(1, 2, Rgba([255, 255, 0, 255])); // (1,2) 黄
+        DynamicImage::ImageRgba8(buf)
+    }
+
+    fn px(img: &DynamicImage, x: u32, y: u32) -> Rgba<u8> {
+        img.as_rgba8().unwrap().get_pixel(x, y).to_owned()
+    }
+
+    const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
+    const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
+    const BLUE: Rgba<u8> = Rgba([0, 0, 255, 255]);
+    const YELLOW: Rgba<u8> = Rgba([255, 255, 0, 255]);
+
+    /// 八档 Orientation 各自的角落落点，按 JEITA CP-3451 的显示变换逐档钉死。
+    /// `5`/`7` 是复合变换，顺序错了角会换色，单靠尺寸断言发现不了。
+    #[test]
+    fn apply_orientation_maps_all_eight_stances() {
+        let base = corners();
+        // 1 原样
+        let o1 = apply_orientation(base.clone(), 1);
+        assert_eq!(o1.dimensions(), (2, 3));
+        assert_eq!(px(&o1, 0, 0), RED);
+        // 2 水平镜像
+        let o2 = apply_orientation(base.clone(), 2);
+        assert_eq!(o2.dimensions(), (2, 3));
+        assert_eq!(px(&o2, 0, 0), GREEN);
+        assert_eq!(px(&o2, 1, 0), RED);
+        // 3 旋转 180°
+        let o3 = apply_orientation(base.clone(), 3);
+        assert_eq!(o3.dimensions(), (2, 3));
+        assert_eq!(px(&o3, 0, 0), YELLOW);
+        // 4 垂直镜像
+        let o4 = apply_orientation(base.clone(), 4);
+        assert_eq!(o4.dimensions(), (2, 3));
+        assert_eq!(px(&o4, 0, 0), BLUE);
+        // 5 转置（主对角线）：尺寸互换，(0,0) 仍是红
+        let o5 = apply_orientation(base.clone(), 5);
+        assert_eq!(o5.dimensions(), (3, 2));
+        assert_eq!(px(&o5, 0, 0), RED);
+        assert_eq!(px(&o5, 0, 1), GREEN);
+        // 6 顺时针 90°
+        let o6 = apply_orientation(base.clone(), 6);
+        assert_eq!(o6.dimensions(), (3, 2));
+        assert_eq!(px(&o6, 0, 0), BLUE);
+        assert_eq!(px(&o6, 2, 0), RED);
+        // 7 反对角线
+        let o7 = apply_orientation(base.clone(), 7);
+        assert_eq!(o7.dimensions(), (3, 2));
+        assert_eq!(px(&o7, 0, 0), YELLOW);
+        // 8 顺时针 270°（逆 90°）
+        let o8 = apply_orientation(base.clone(), 8);
+        assert_eq!(o8.dimensions(), (3, 2));
+        assert_eq!(px(&o8, 0, 0), GREEN);
+        assert_eq!(px(&o8, 2, 0), YELLOW);
+        assert_eq!(px(&o8, 2, 1), BLUE);
+        // 越界值与 1 同义：不猜
+        assert_eq!(px(&apply_orientation(base.clone(), 0), 0, 0), RED);
+        assert_eq!(px(&apply_orientation(base, 9), 0, 0), RED);
+    }
+
+    /// 造一段带 Orientation 的 APP1/Exif：TIFF 大端、IFD0 单条 SHORT(3) tag 0x0112。
+    fn jpeg_with_orientation(orientation: u16) -> Vec<u8> {
+        let mut base = std::io::Cursor::new(Vec::new());
+        corners()
+            .write_to(&mut base, image::ImageFormat::Jpeg)
+            .unwrap();
+        let base = base.into_inner();
+
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"Exif\0\0");
+        tiff.extend_from_slice(b"MM\x00\x2a");
+        tiff.extend_from_slice(&8u32.to_be_bytes()); // IFD0 偏移
+        tiff.extend_from_slice(&1u16.to_be_bytes()); // 1 条目录项
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes()); // Orientation
+        tiff.extend_from_slice(&3u16.to_be_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_be_bytes()); // count 1
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&0u16.to_be_bytes()); // 4 字节值字段补齐
+        tiff.extend_from_slice(&0u32.to_be_bytes()); // 无下一 IFD
+
+        let mut out = Vec::from(&base[..2]); // SOI
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((tiff.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&tiff);
+        out.extend_from_slice(&base[2..]);
+        out
+    }
+
+    #[test]
+    fn orientation_reads_the_exif_tag_and_defaults_to_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o8.jpg");
+        fs::write(&path, jpeg_with_orientation(8)).unwrap();
+        assert_eq!(orientation_of(&path), 8);
+        assert_eq!(orientation_from_bytes(&fs::read(&path).unwrap()), 8);
+
+        let plain = dir.path().join("plain.jpg");
+        let mut cur = std::io::Cursor::new(Vec::new());
+        corners()
+            .write_to(&mut cur, image::ImageFormat::Jpeg)
+            .unwrap();
+        fs::write(&plain, cur.into_inner()).unwrap();
+        assert_eq!(orientation_of(&plain), 1, "没有标签时必须是 1，不猜");
+
+        let bogus = dir.path().join("bogus.jpg");
+        fs::write(&bogus, jpeg_with_orientation(9)).unwrap();
+        assert_eq!(orientation_of(&bogus), 1, "越界值按 1 处理");
+
+        let missing = dir.path().join("missing.jpg");
+        assert_eq!(orientation_of(&missing), 1, "读不到文件按 1 处理");
+    }
+
+    /// 端到端：`orientation=8` 的 2x3 图过 `transcode` 后必须是 3x2 的正图——
+    /// 这就是 2027-01-01 发布时 0002.jpg 横躺的那条路径。画框取 3x2：不转的话
+    /// 2x3 竖图塞不进 3x2 横框，尺寸会先缩成别的值，断言就红。
+    #[test]
+    fn transcode_bakes_the_orientation_before_fitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("rotated.jpg");
+        fs::write(&src, jpeg_with_orientation(8)).unwrap();
+        let dst = dir.path().join("out.jpg");
+        let (w, h) = transcode(
+            &src,
+            &dst,
+            Frame {
+                width: 3,
+                height: 2,
+            },
+            88,
+            Fit::Keep,
+            Rgba([0, 0, 0, 255]),
+        )
+        .unwrap();
+        assert_eq!((w, h), (3, 2), "orientation=8 必须转成宽 3 高 2");
     }
 }
