@@ -363,6 +363,24 @@ fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     out
 }
 
+/// README 全文：把大段格式串挪出 `build_package`，保住它的形态预算。
+fn readme_text(ai_generated: bool, has_dates: bool) -> String {
+    format!(
+        "# 快手合规包\n\n\
+         本包由 `moonpub kuaishou-package` 生成。**程序没有登录、没有上传、没有发布，也不会替你点发布。**\n\n\
+         ## 怎么用\n\n\
+         1. 在快手 App 里新建作品，从 `assets/` 选素材（顺序按文件名 `01.jpg`、`02.jpg`…）。\n\
+         2. 把 `caption.txt` 的内容复制进描述框。\n\
+         3. 按下面清单逐项确认，最后一下由你自己点。\n\n\
+         {}\
+         \n## 为什么只出包不代发\n\n\
+         快手官方发布接口需要企业主体，且发布权限要联系运营线下开通；个人创作者走不通。\
+         同时「AI 托管模拟真人运营、批量低质同质文案」是明确治理对象。\
+         所以本工具只做确定性的检查与整理，发布决定和最后一步都留给人。\n",
+        review_checklist(ai_generated, has_dates)
+    )
+}
+
 pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
     if opts.max_images == 0 || opts.max_images > MAX_IMAGES {
         return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
@@ -469,20 +487,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
     });
     write_json(&out.join("manifest.json"), &manifest)?;
 
-    let readme = format!(
-        "# 快手合规包\n\n\
-         本包由 `moonpub kuaishou-package` 生成。**程序没有登录、没有上传、没有发布，也不会替你点发布。**\n\n\
-         ## 怎么用\n\n\
-         1. 在快手 App 里新建作品，从 `assets/` 选素材（顺序按文件名 `01.jpg`、`02.jpg`…）。\n\
-         2. 把 `caption.txt` 的内容复制进描述框。\n\
-         3. 按下面清单逐项确认，最后一下由你自己点。\n\n\
-         {}\
-         \n## 为什么只出包不代发\n\n\
-         快手官方发布接口需要企业主体，且发布权限要联系运营线下开通；个人创作者走不通。\
-         同时「AI 托管模拟真人运营、批量低质同质文案」是明确治理对象。\
-         所以本工具只做确定性的检查与整理，发布决定和最后一步都留给人。\n",
-        review_checklist(opts.ai_generated, !dates.is_empty())
-    );
+    let readme = readme_text(opts.ai_generated, !dates.is_empty());
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
 
     Ok(json!({

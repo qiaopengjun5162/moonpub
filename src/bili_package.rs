@@ -338,6 +338,39 @@ fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
     out
 }
 
+/// README 全文：把大段格式串挪出 `build_package`，保住它的形态预算。
+fn readme_text(opts: &BiliPackageOptions, images: &[PathBuf], has_dates: bool) -> String {
+    format!(
+        "# B 站图文动态离线包\n\n\
+         本包由 `moonpub package-all` 生成。**程序没有登录、没有上传、没有发布。**\n\n\
+         ## 怎么用\n\n\
+         1. 校对 `text.txt`（正文 + `#话题#`）和 `assets/` 里的图片（顺序按文件名 `01.<ext>`，最多 {MAX_IMAGES} 张）。\n\
+         2. 预演或真发（`publish-all` 走 `bili images` 车道）：\n\n\
+         ```bash\n\
+         moonpub publish-all <article.md> --platforms bili --bili-package {out}\n\
+         moonpub publish-all <article.md> --platforms bili --bili-package {out} --execute\n\
+         ```\n\n\
+         也可以直接调用单命令：\n\n\
+         ```bash\n\
+         moonpub bili images --text \"$(cat {out}/text.txt)\" --image {out}/assets/01.{ext} --execute\n\
+         ```\n\n\
+         3. 发布后到 B 站核对动态链接，再记台账：\n\n\
+         ```bash\n\
+         moonpub mark-published <article.md> --platform bili --url <链接>\n\
+         ```\n\n\
+         {}\n\
+         ## 程序守的边界\n\n\
+         - 禁词（外链 / 联系方式 / 坐标）命中即 `passed=false`，不可豁免；\n\
+         - 广告法高危词（`checks.json.copy_risk`）只提示、不翻 `passed`；`bili images --execute` 会在传图前重扫文案，命中 `high-risk` 就硬拒（`notice` 级只警告不拒）；\n\
+         - 图片按 `bili images` 上传前的同一套判据校验（扩展名 / 魔数 / 结构可读）；EXIF/GPS 在上传前由 `bili images` 剥离；\n\
+         - 正文 {TEXT_MAX_CHARS} 字是本地保护阈值（B 站文档未写死），图片 {MAX_IMAGES} 张来自接口文档上限；\n\
+         - `publish_action` 恒为 `none`，本包不代发。\n",
+        review_checklist(opts.ai_generated, has_dates),
+        out = opts.out.display(),
+        ext = ext_of(&images[0]),
+    )
+}
+
 pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     if opts.max_images == 0 || opts.max_images > MAX_IMAGES {
         return Err(format!("--max-images 必须在 1..={MAX_IMAGES} 之间"));
@@ -426,35 +459,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     });
     write_json(&out.join("manifest.json"), &manifest)?;
 
-    let readme = format!(
-        "# B 站图文动态离线包\n\n\
-         本包由 `moonpub package-all` 生成。**程序没有登录、没有上传、没有发布。**\n\n\
-         ## 怎么用\n\n\
-         1. 校对 `text.txt`（正文 + `#话题#`）和 `assets/` 里的图片（顺序按文件名 `01.<ext>`，最多 {MAX_IMAGES} 张）。\n\
-         2. 预演或真发（`publish-all` 走 `bili images` 车道）：\n\n\
-         ```bash\n\
-         moonpub publish-all <article.md> --platforms bili --bili-package {out}\n\
-         moonpub publish-all <article.md> --platforms bili --bili-package {out} --execute\n\
-         ```\n\n\
-         也可以直接调用单命令：\n\n\
-         ```bash\n\
-         moonpub bili images --text \"$(cat {out}/text.txt)\" --image {out}/assets/01.{ext} --execute\n\
-         ```\n\n\
-         3. 发布后到 B 站核对动态链接，再记台账：\n\n\
-         ```bash\n\
-         moonpub mark-published <article.md> --platform bili --url <链接>\n\
-         ```\n\n\
-         {}\n\
-         ## 程序守的边界\n\n\
-         - 禁词（外链 / 联系方式 / 坐标）命中即 `passed=false`，不可豁免；\n\
-         - 广告法高危词（`checks.json.copy_risk`）只提示、不翻 `passed`；`bili images --execute` 会在传图前重扫文案，命中 `high-risk` 就硬拒（`notice` 级只警告不拒）；\n\
-         - 图片按 `bili images` 上传前的同一套判据校验（扩展名 / 魔数 / 结构可读）；EXIF/GPS 在上传前由 `bili images` 剥离；\n\
-         - 正文 {TEXT_MAX_CHARS} 字是本地保护阈值（B 站文档未写死），图片 {MAX_IMAGES} 张来自接口文档上限；\n\
-         - `publish_action` 恒为 `none`，本包不代发。\n",
-        review_checklist(opts.ai_generated, !dates.is_empty()),
-        out = out.display(),
-        ext = ext_of(&images[0]),
-    );
+    let readme = readme_text(opts, &images, !dates.is_empty());
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
 
     Ok(json!({

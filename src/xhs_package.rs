@@ -783,6 +783,50 @@ fn cards_dir_line(cards_dir: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
+/// 图文包 README 全文：把大段格式串挪出 `build_package`，保住它的形态预算。
+/// `counts` 是（源图数，篇数，每篇图片上限）。
+fn readme_text(
+    src: &Path,
+    cards_dir: Option<&Path>,
+    card_mode: bool,
+    ai_generated: bool,
+    fit: Fit,
+    counts: (usize, usize, usize),
+) -> String {
+    let unit = if card_mode { "页卡片" } else { "张" };
+    let review_step = if card_mode {
+        "1. 逐页看卡片，确认文字没被裁到边缘、没有绝对化表述。\n"
+    } else {
+        "1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n"
+    };
+    let cards_line = cards_dir_line(cards_dir);
+    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
+    let (source_count, note_count, max_images) = counts;
+    format!(
+        "# 小红书合规素材包（未发布）\n\n\
+         - 来源归档：`{}`\n\
+         {cards_line}\
+         - 共 {} {unit}，拆成 {} 篇，每篇不超过 {} {unit}。\n\
+         - 图片处理：{}，已剥离 EXIF/GPS。\n\
+         - 标题控制在 {TITLE_LIMIT} 字内（小红书编辑器上限）。\n\
+         - 话题标签保留在正文末尾，小红书据此建立话题入口。\n\
+         - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
+         - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\
+         {ai_note}\
+         \n\
+         发布前人工清单：\n\n\
+         {review_step}\
+         2. 确认文案和图片均无站外导流（微信/二维码/外链/口令/联系方式）。\n\
+         3. 确认标题、话题标签符合当期平台规则；发布后按平台门禁复查。\n\
+         {ai_step}",
+        src.display(),
+        source_count,
+        note_count,
+        max_images,
+        fit_spec(fit),
+    )
+}
+
 /// 生成合规包。返回 compliance.json 的内容，便于 `--json` 输出与测试断言。
 pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
     // 豁免表先解析：标签和正文走同一份，不然会出「正文放行、标签被拒」这种说不清的包。
@@ -1100,36 +1144,13 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
         "overall_passed": overall,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
-    let unit = if card_mode { "页卡片" } else { "张" };
-    let review_step = if card_mode {
-        "1. 逐页看卡片，确认文字没被裁到边缘、没有绝对化表述。\n"
-    } else {
-        "1. 逐张看图，确认无人脸、车牌、门牌、聊天截图、证件票据、二维码水印。\n"
-    };
-    let cards_line = cards_dir_line(cards_dir.as_deref());
-    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
-    let readme = format!(
-        "# 小红书合规素材包（未发布）\n\n\
-         - 来源归档：`{}`\n\
-         {cards_line}\
-         - 共 {} {unit}，拆成 {} 篇，每篇不超过 {} {unit}。\n\
-         - 图片处理：{}，已剥离 EXIF/GPS。\n\
-         - 标题控制在 {TITLE_LIMIT} 字内（小红书编辑器上限）。\n\
-         - 话题标签保留在正文末尾，小红书据此建立话题入口。\n\
-         - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
-         - **本包不会自动发布**；请在小红书 App 内人工上传并逐张确认后再发。\n\
-         {ai_note}\
-         \n\
-         发布前人工清单：\n\n\
-         {review_step}\
-         2. 确认文案和图片均无站外导流（微信/二维码/外链/口令/联系方式）。\n\
-         3. 确认标题、话题标签符合当期平台规则；发布后按平台门禁复查。\n\
-         {ai_step}",
-        src.display(),
-        sources.len(),
-        note_count,
-        opts.max_images,
-        fit_spec(fit),
+    let readme = readme_text(
+        &src,
+        cards_dir.as_deref(),
+        card_mode,
+        ai_generated,
+        fit,
+        (sources.len(), note_count, opts.max_images),
     );
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
     Ok(compliance)
@@ -1150,6 +1171,35 @@ fn input_formats(sources: &[PathBuf]) -> Vec<String> {
 /// 发布侧 `xhs-publish --execute` 对 `high-risk` 命中硬拒（见 src/xhs.rs::execute_refusal）。
 fn copy_risk_json(copy: &str) -> Value {
     crate::copy_risk::json_block(&crate::copy_risk::scan_markdown(copy).hits)
+}
+
+/// 视频包 README 全文：把格式串挪出 `build_video_package`，保住它的形态预算。
+fn video_readme_text(
+    src: &Path,
+    video_name: &str,
+    video_bytes: usize,
+    video_sha: &str,
+    ai_generated: bool,
+) -> String {
+    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
+    format!(
+        "# 小红书视频笔记合规素材包（未发布）\n\n\
+         - 来源归档：`{}`\n\
+         - 视频 1 个：`video/{video_name}`（{} 字节，sha256 `{}`）；原样复制不转码。\n\
+         - 标题控制在 {TITLE_LIMIT} 字内；话题标签保留在正文末尾。\n\
+         - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
+         - **本包不会自动发布**；`xhs-publish --execute` 会走视频投稿 tab 上传并发布。\n\
+         {ai_note}\
+         \n\
+         发布前人工清单：\n\n\
+         1. 完整看一遍视频，确认画面/字幕/配乐可发布（配乐版权由发布账号承担）。\n\
+         2. 确认文案无站外导流（微信/二维码/外链/口令/联系方式）。\n\
+         3. 确认标题、话题标签符合当期平台规则。\n\
+         {ai_step}",
+        src.display(),
+        video_bytes,
+        video_sha,
+    )
 }
 
 /// 小红书视频笔记合规包（2026-12-18 新增）：恰好 1 个 mp4/mov + 人工标题/正文。
@@ -1256,25 +1306,7 @@ fn build_video_package(
         "overall_passed": passed,
     });
     write_json(&out.join("compliance.json"), &compliance)?;
-    let (ai_note, ai_step) = ai_readme_lines(ai_generated);
-    let readme = format!(
-        "# 小红书视频笔记合规素材包（未发布）\n\n\
-         - 来源归档：`{}`\n\
-         - 视频 1 个：`video/{name}`（{} 字节，sha256 `{}`）；原样复制不转码。\n\
-         - 标题控制在 {TITLE_LIMIT} 字内；话题标签保留在正文末尾。\n\
-         - 文案不含二维码、微信/外链、电话、精确坐标或反查地址。\n\
-         - **本包不会自动发布**；`xhs-publish --execute` 会走视频投稿 tab 上传并发布。\n\
-         {ai_note}\
-         \n\
-         发布前人工清单：\n\n\
-         1. 完整看一遍视频，确认画面/字幕/配乐可发布（配乐版权由发布账号承担）。\n\
-         2. 确认文案无站外导流（微信/二维码/外链/口令/联系方式）。\n\
-         3. 确认标题、话题标签符合当期平台规则。\n\
-         {ai_step}",
-        src.display(),
-        bytes.len(),
-        sha,
-    );
+    let readme = video_readme_text(src, &name, bytes.len(), &sha, ai_generated);
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
     Ok(compliance)
 }
