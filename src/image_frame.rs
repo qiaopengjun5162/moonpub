@@ -204,6 +204,87 @@ pub fn transcode(
     Ok((w, h))
 }
 
+/// 上传前预压的长边上限（本地保护阈值，不是平台明文规格）。
+///
+/// 2027-01-01 实测：6192×4128 原图直传 B 站被 413 拒，人手压到 2000px 后成功——
+/// 把这次实测固化成判据，别再靠人记得压图。
+pub const UPLOAD_MAX_EDGE: u32 = 2000;
+
+/// 上传前预压的字节上限（同上，本地保护阈值）。截图类 PNG 像素不大但字节可以很大，
+/// 只看长边会漏掉它。
+pub const UPLOAD_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 上传前预压的 JPEG 画质（同上，本地保护阈值）：与 xhs/kuaishou 画框重编码
+/// 取同一个值，重编码口径只有一份。
+pub const UPLOAD_JPEG_QUALITY: u8 = 88;
+
+/// [`prep_for_upload_if_needed`] 的字节内核：给只持有字节的上传路径用。
+/// 返回（重编码后的 jpg 字节，实际宽高）；不需要时返回 `Ok(None)` 且不动字节，
+/// 调用方继续走原来的无损剥段路径（字节不动、画质不变）。
+///
+/// 触发条件任一成立：长边超 `max_edge`、字节超 `max_bytes`、或带 EXIF 方向标签
+/// （重编码才能把方向烘进像素，剥段只会剥掉标签留下横躺像素）。GIF 永远不预压：
+/// 转码会丢动画，宁可留给平台去拒。
+pub fn prep_bytes_for_upload(
+    src_name: &str,
+    bytes: &[u8],
+    max_edge: u32,
+    max_bytes: u64,
+    quality: u8,
+) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Gif)) {
+        return Ok(None);
+    }
+    let orientation = orientation_from_bytes(bytes);
+    let img = image::load_from_memory(bytes).map_err(|e| format!("解码 {src_name} 失败：{e}"))?;
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err(format!("{src_name} 尺寸为 0，无法判断是否需要预压"));
+    }
+    let oversized = w.max(h) > max_edge || bytes.len() as u64 > max_bytes;
+    if !oversized && orientation == 1 {
+        return Ok(None);
+    }
+    let img = apply_orientation(img, orientation);
+    let out = if w.max(h) > max_edge {
+        // 只在超限时走 thumbnail：这里是缩小，不会放大。
+        img.thumbnail(max_edge, max_edge)
+    } else {
+        img
+    };
+    let (ow, oh) = out.dimensions();
+    let mut buf = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder
+        .encode_image(&DynamicImage::ImageRgb8(out.to_rgb8()))
+        .map_err(|e| format!("编码 {src_name} 失败：{e}"))?;
+    Ok(Some((buf, ow, oh)))
+}
+
+/// 上传前预压的文件版：[`prep_bytes_for_upload`] 触发时把重编码结果写到 `dst`
+/// 并返回实际宽高；不触发返回 `Ok(None)` 且不写 `dst`。
+pub fn prep_for_upload_if_needed(
+    src: &Path,
+    dst: &Path,
+    max_edge: u32,
+    max_bytes: u64,
+    quality: u8,
+) -> Result<Option<(u32, u32)>, String> {
+    let bytes = fs::read(src).map_err(|e| format!("读 {} 失败：{e}", src.display()))?;
+    let Some((jpeg, w, h)) = prep_bytes_for_upload(
+        &src.display().to_string(),
+        &bytes,
+        max_edge,
+        max_bytes,
+        quality,
+    )?
+    else {
+        return Ok(None);
+    };
+    fs::write(dst, jpeg).map_err(|e| format!("写 {} 失败：{e}", dst.display()))?;
+    Ok(Some((w, h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +480,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!((w, h), (3, 2), "orientation=8 必须转成宽 3 高 2");
+    }
+
+    #[test]
+    fn small_clean_image_is_left_alone_and_dst_stays_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("ok.jpg");
+        let mut cur = std::io::Cursor::new(Vec::new());
+        corners()
+            .write_to(&mut cur, image::ImageFormat::Jpeg)
+            .unwrap();
+        fs::write(&src, cur.into_inner()).unwrap();
+        let dst = dir.path().join("out.jpg");
+        let got = prep_for_upload_if_needed(&src, &dst, 2000, 4 * 1024 * 1024, 88).unwrap();
+        assert_eq!(got, None, "干净小图不该重编码");
+        assert!(!dst.exists(), "没预压就不许写 dst");
+    }
+
+    /// 2027-01-01 B 站 413 的那条路径：长边超限必须缩到 2000px 以内。
+    #[test]
+    fn oversized_image_is_shrunk_to_the_edge_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big.jpg");
+        DynamicImage::new_rgb8(2200, 1000)
+            .save_with_format(&src, image::ImageFormat::Jpeg)
+            .unwrap();
+        let dst = dir.path().join("out.jpg");
+        let (w, h) = prep_for_upload_if_needed(&src, &dst, 2000, 4 * 1024 * 1024, 88)
+            .unwrap()
+            .expect("超限必须预压");
+        assert_eq!((w, h), (2000, 909), "长边压到 2000，等比不放大");
+        assert!(dst.exists());
+    }
+
+    /// 尺寸不超但字节超（截图类 PNG）也要压：只看长边会漏掉它。
+    #[test]
+    fn byte_budget_alone_triggers_prep() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tiny.png");
+        corners()
+            .save_with_format(&src, image::ImageFormat::Png)
+            .unwrap();
+        let dst = dir.path().join("out.jpg");
+        let got = prep_for_upload_if_needed(&src, &dst, 2000, 10, 88).unwrap();
+        assert!(got.is_some(), "字节超限必须预压");
+        assert!(dst.exists());
+    }
+
+    /// 带方向标签的小图也要预压：剥段剥不正，重编码才能把方向烘进像素。
+    #[test]
+    fn orientation_tag_alone_triggers_prep() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("rotated.jpg");
+        fs::write(&src, jpeg_with_orientation(8)).unwrap();
+        let dst = dir.path().join("out.jpg");
+        let (w, h) = prep_for_upload_if_needed(&src, &dst, 2000, 4 * 1024 * 1024, 88)
+            .unwrap()
+            .expect("带方向标签必须预压");
+        assert_eq!((w, h), (3, 2), "方向先烘再落盘");
+    }
+
+    /// GIF 永远不预压：转码会丢动画，宁可把拒掉的机会留给平台。
+    #[test]
+    fn gif_is_never_reencoded() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("anim.gif");
+        corners()
+            .save_with_format(&src, image::ImageFormat::Gif)
+            .unwrap();
+        let dst = dir.path().join("out.jpg");
+        let got = prep_for_upload_if_needed(&src, &dst, 2, 1, 88).unwrap();
+        assert_eq!(got, None, "GIF 尺寸和字节双双超限也不许转");
+        assert!(!dst.exists());
+    }
+
+    /// 字节版与文件版同一判据：超限输入返回 JPEG 字节（SOI 开头），不碰文件系统。
+    #[test]
+    fn prep_bytes_returns_jpeg_for_oversized_input() {
+        let mut cur = std::io::Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2200, 1000)
+            .write_to(&mut cur, image::ImageFormat::Png)
+            .unwrap();
+        let png = cur.into_inner();
+        let (jpeg, w, h) = prep_bytes_for_upload("big.png", &png, 2000, 4 * 1024 * 1024, 88)
+            .unwrap()
+            .expect("超限必须预压");
+        assert_eq!((w, h), (2000, 909), "长边压到 2000，等比不放大");
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "产物必须是 JPEG");
+    }
+
+    /// 干净小图的字节原样返回 None：上传路径继续走无损剥段。
+    #[test]
+    fn prep_bytes_leaves_clean_small_images_alone() {
+        let mut cur = std::io::Cursor::new(Vec::new());
+        corners()
+            .write_to(&mut cur, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = cur.into_inner();
+        assert_eq!(
+            prep_bytes_for_upload("ok.jpg", &jpeg, 2000, 4 * 1024 * 1024, 88).unwrap(),
+            None
+        );
     }
 }
