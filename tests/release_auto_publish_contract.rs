@@ -5,8 +5,13 @@
 //! 上一版；release-please 找不到锚点，把下一个发版 PR 的 CHANGELOG 撑到 285 行。
 //! 修法是 `release-please.yml` 里的 `publish-draft` job：draft 出现即发布并显式
 //! dispatch `release.yml`（GITHUB_TOKEN 建的 tag 不会点燃 push/published 事件，所以
-//! 只跑一个 run，不再需要手工取消重复 run）；`release.yml` 成功后由 `workflow_run`
-//! 自动接上资产对账，不用再手动 `gh workflow run release-asset-smoke.yml`。
+//! 只跑一个 run，不再需要手工取消重复 run）；`release.yml` 的 release job 上传完
+//! 资产后显式 `gh workflow run release-asset-smoke.yml` 派发对账，不用再手动点。
+//!
+//! 为什么不是 `workflow_run`：2027-01-01 v0.4.80 实测，release.yml 由 publish-draft
+//! 用 `--ref vX.Y.Z` 派发，run 落在 tag ref 上，而 GitHub 的 `workflow_run` 只对分支
+//! ref 的 run 生效——那次 release 成功后 smoke 一条 run 都没起。所以对账必须由
+//! release job 自己 dispatch（GITHUB_TOKEN 触发 workflow_dispatch 是允许的）。
 //!
 //! 测试只看 workflow 的**非注释正文**（注释可以解释历史坑，不算真实执行），并且只钉
 //! 住「机制还在」：删掉 `publish-draft` 或把 `release-please` job 加上 `if:` 跳过某次
@@ -78,19 +83,63 @@ fn merged_release_pr_publishes_draft_and_dispatches_release() {
     }
 }
 
+/// 取一个以 `header` 开头的块（到下一个 job 键或文件尾）。用于 job 名与 `on:` 里的
+/// 事件名重名的情况（`release.yml` 同时有 `on: release:` 与 `jobs: release:`）。
+fn block_after<'a>(code: &'a str, header: &str) -> &'a str {
+    let start = code
+        .find(header)
+        .unwrap_or_else(|| panic!("workflow 里找不到块 `{}`", header.trim()))
+        + header.len();
+    let rest = &code[start..];
+    let end = rest
+        .match_indices("\n  ")
+        .find(|(idx, _)| {
+            let after = &rest[idx + 3..];
+            !after.starts_with(' ') && after.contains(':')
+        })
+        .map(|(idx, _)| idx)
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
 #[test]
-fn asset_smoke_follows_a_successful_release_run() {
-    let code = workflow_code("release-asset-smoke.yml");
+fn release_job_dispatches_published_asset_smoke() {
+    let code = workflow_code("release.yml");
+    let release = block_after(&code, "\n  release:\n    needs: build");
+
     for must_contain in [
-        "workflow_run:",
-        "workflows: [\"release\"]",
-        "github.event.workflow_run.conclusion == 'success'",
-        "github.event.workflow_run.head_branch",
+        "contents: write",
+        "actions: write",
+        "github.ref_name",
+        "gh workflow run release-asset-smoke.yml -f \"tag=${RELEASE_TAG}\"",
     ] {
         assert!(
-            code.contains(must_contain),
-            "release-asset-smoke.yml 里找不到「{must_contain}」：\
-             资产上传完成后的自动对账被删了，或不再只跟成功的 release run 走"
+            release.contains(must_contain),
+            "release job 里找不到「{must_contain}」：\
+             资产上传完成后的自动对账派发被删了或换形状了"
+        );
+    }
+    let upload = release
+        .find("softprops/action-gh-release")
+        .expect("release job 里找不到资产上传步骤");
+    let dispatch = release
+        .find("gh workflow run release-asset-smoke.yml")
+        .expect("release job 里找不到对账派发步骤");
+    assert!(
+        dispatch > upload,
+        "派发对账必须排在资产上传之后：太早派发时资产还没传完，对账只会看到缺资产"
+    );
+
+    let smoke = workflow_code("release-asset-smoke.yml");
+    assert!(
+        !smoke.contains("workflow_run:"),
+        "release-asset-smoke.yml 不能挂 workflow_run：release run 落在 tag ref 上，\
+         workflow_run 只对分支 ref 生效（2027-01-01 v0.4.80 实测一条 run 都没起），留着是死接线"
+    );
+    for must_contain in ["workflow_dispatch:", "github.event.release.tag_name"] {
+        assert!(
+            smoke.contains(must_contain),
+            "release-asset-smoke.yml 里找不到「{must_contain}」：派发入口或 release 兜底入口丢了"
         );
     }
 }
