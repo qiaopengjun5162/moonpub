@@ -2,6 +2,21 @@
 
 All notable changes to MoonPub.
 
+## [0.4.80](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.79...v0.4.80) (2026-12-31)
+
+
+### Features
+
+* **channels:** --probe --headed 落到登录页时等扫码并回写 cookie ([#762](https://github.com/qiaopengjun5162/moonpub/issues/762)) ([fe40041](https://github.com/qiaopengjun5162/moonpub/commit/fe400417a53818e5f84fb455a43489bf6aed7400))
+* **precheck:** pitfall gates pure validators — tags separator + inducement precheck (cloud pilot) ([#754](https://github.com/qiaopengjun5162/moonpub/issues/754)) ([e28147b](https://github.com/qiaopengjun5162/moonpub/commit/e28147b57a0f8d025fde772c7ef78794c1f0d8a0))
+
+
+### Bug Fixes
+
+* **agent:** launchd 下自动找到同目录 moonpub，并在 plist 写入工具 PATH ([#765](https://github.com/qiaopengjun5162/moonpub/issues/765)) ([fc3a547](https://github.com/qiaopengjun5162/moonpub/commit/fc3a5474b8a7717822fb1f367a7f796f568235bd))
+* **channels:** 登录态确认后再报恢复成功，并回写轮换后的 cookie ([#760](https://github.com/qiaopengjun5162/moonpub/issues/760)) ([69b03ec](https://github.com/qiaopengjun5162/moonpub/commit/69b03ec2bbaaf4a24bfd659485df0f7416f91d44))
+* **release:** 合并发版 PR 后自动发布 draft 并触发资产构建 ([#763](https://github.com/qiaopengjun5162/moonpub/issues/763)) ([a87bd64](https://github.com/qiaopengjun5162/moonpub/commit/a87bd64ceec372d84b8452449fd499c65cd7f6d9))
+
 ## [0.4.79](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.78...v0.4.79) (2026-12-30)
 
 
