@@ -68,7 +68,11 @@ article you pointed at explicitly) keeps its absolute form — truncating it int
 ## Writing
 
 ```
-moonpub new <title>                   Scaffold an article with frontmatter and body template
+moonpub new <title> [--template tutorial]
+                                      Scaffold an article with frontmatter and body template;
+                                      --template tutorial applies the step-by-step tutorial skeleton
+                                      (positioning, prerequisites, steps with expected result and
+                                      fallback, three-column troubleshooting table, FAQ, appendix)
 moonpub quote <一句话> [--source <出处>] [--photos <文件夹>]
                     [--cover <image>] [--heading <book>] [--subheading <author>]
                                       Turn one quote into a short article (verbatim, no invented source);
@@ -119,6 +123,12 @@ command is joined with a space, so `moonpub new 我的 第一篇 文章` keeps t
 title without quoting. An unknown flag is rejected instead of becoming part of
 the title; a trailing `--json` stays tolerated. `help` accepts at most one
 topic and rejects any extra argument.
+
+`--template` on `new` accepts only `default` and `tutorial`: the former keeps
+the original blank `:::intro` / `:::summary` skeleton, the latter applies the
+skeleton from the illustrated tutorial writing guide (see
+`docs/TUTORIAL_GUIDE_REFERENCE_ZH.md`). A misspelled name or a repeated
+`--template` is rejected instead of silently falling back to the default.
 
 ## Render & review
 
@@ -453,6 +463,15 @@ Behavior notes:
   and HTML comments. It only ever **warns** — an ordinal 「第一步」 or a code
   comment is not a violation, so failing the gate on wording would drown real
   problems in noise.
+- `preflight` also runs `tutorial_lint`, and only for tutorial-style articles
+  (title or tags mention 教程 / tutorial / howto, or the body has numbered step
+  headings or a `:::steps` block): deterrent words, vague instructions, vague
+  verification, ambiguous figure references (如下图 / 上图), leftover
+  placeholders (【…】), non-consecutive step numbers, steps missing an expected
+  result or fallback, and a missing troubleshooting section. It skips
+  frontmatter, fenced code, inline code, link targets and HTML comments; plain
+  essays are skipped entirely. Like `copy_risk` it **only warns** — line numbers
+  in findings count from the body after frontmatter removal.
 - `preflight --links` additionally probes the outbound `http(s)` links found in
   the rendered HTML. Each link gets a `HEAD`, falling back to `GET` only when the
   server rejects the method (`400 / 405 / 501`); a `404` is an answer, not a

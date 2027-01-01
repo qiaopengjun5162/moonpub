@@ -53,6 +53,7 @@ templates.
 ```bash
 moonpub init --yes
 moonpub new "Why I started reading every day"
+moonpub new "Tutorial demo" --template tutorial  # Tutorial skeleton: steps + expected result + troubleshooting table
 moonpub status      # copy the path it prints
 moonpub render Articles/drafts/Why-I-started-reading-every-day.md
 moonpub preview Articles/drafts/Why-I-started-reading-every-day.md

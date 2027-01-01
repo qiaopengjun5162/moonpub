@@ -81,6 +81,7 @@ mod publish_steps;
 mod radar;
 mod theme;
 mod timefmt;
+mod tutorial_lint;
 mod twitter_publish;
 mod url_util;
 mod wechat;

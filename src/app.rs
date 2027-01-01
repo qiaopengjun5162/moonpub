@@ -23,7 +23,7 @@ use crate::app_syndicate::{
 use crate::article::{article_slug, resolve_article_path};
 use crate::cli::{Command, Options, PreviewOptions};
 use crate::config::Config;
-use crate::draft::new_article;
+use crate::draft::{NewTemplate, new_article_with_template};
 use crate::error::AppError;
 use crate::evidence::{EvidenceReport, evidence_status};
 use crate::export::export_article;
@@ -716,7 +716,11 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::Preview { article, open } => {
             run_preview_command(&options.articles, article, *open, options.json)
         }
-        Command::New { title } => new_article(&options.articles, title),
+        Command::New { title, template } => new_article_with_template(
+            &options.articles,
+            title,
+            template.unwrap_or(NewTemplate::Default),
+        ),
         Command::Quote {
             text,
             title,

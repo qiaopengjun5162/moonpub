@@ -383,6 +383,30 @@ const RULES: &[Rule] = &[
         ],
         why: "命令/路径/数据流护栏是纯本地判定层，只认识 policy 与自身内嵌规则；一旦认识平台实现、网络栈或命令层，判定就会随发布链路漂移，也无法脱离浏览器/网络单独单测",
     },
+    // 2026-12-22 新增：从《图文教程制作指南》吸收的教程可读性扫描。它只认识 `article` 的
+    // frontmatter 剥离，不许看见命令层、推送、发布或任何平台；一旦认识这些，教程判据就会
+    // 随发布链路漂移，也没法脱离浏览器/网络单独单测。
+    Rule {
+        module: "tutorial_lint",
+        forbidden: &[
+            "app",
+            "app_article_commands",
+            "app_draft_follow_up",
+            "app_publish_commands",
+            "app_support",
+            "app_syndicate",
+            "cdp",
+            "cli",
+            "http_client",
+            "publish",
+            "publish_steps",
+            "push",
+            "push_browser",
+            "ship",
+            "wechat",
+        ],
+        why: "教程可读性扫描是纯本地只读判定层，只认识 article 的 frontmatter 剥离；一旦认识命令层、网络栈或平台实现，教程判据就会随发布链路漂移，也无法脱离浏览器/网络单独单测",
+    },
     Rule {
         module: "whitelist_assist",
         forbidden: &[
