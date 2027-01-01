@@ -298,6 +298,26 @@ fn validate_max_images(max_images: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// README 全文：把大段格式串挪出 `build_package`，保住它的形态预算。
+fn readme_text(ai_generated: bool, has_dates: bool) -> String {
+    format!(
+        "# 抖音图文合规包\n\n\
+         本包由 `moonpub douyin-package` 生成。**程序没有登录、没有上传、没有发布，也不会替你点发布。**\n\n\
+         ## 怎么用\n\n\
+         1. 打开抖音创作者中心 `creator.douyin.com` → 发布 → 上传图文，从 `assets/` 选素材（顺序按文件名 `01.jpg`、`02.jpg`…）。\n\
+         2. 把 `caption.txt` 的内容复制进标题/简介框。抖音话题是联想式的：输入 `#话题` 后需在页面上确认它真的变成了标签。\n\
+         3. 可见范围建议先设「仅自己可见」自检，再改回想要的范围。\n\
+         4. 按下面清单逐项确认，最后一下由你自己点。\n\n\
+         {}\
+         \n## 为什么只出包不代发\n\n\
+         抖音「代替用户发布」接口只批党政机关/事业单位网站应用、不得对 C 端；个人身份在开放平台只能建「小玩法」。\
+         官方 CLI 1.0.12 已删除 `video publish` / `video upload`。\
+         行业里资质最全的第三方发布商，抖音写侧也走浏览器插件复用登录态、终态仍需人在 App 内确认。\
+         所以本工具只做确定性的检查与整理，发布决定和最后一步都留给人。\n",
+        review_checklist(ai_generated, has_dates)
+    )
+}
+
 /// 生成抖音图文合规包。返回的 JSON 直接作为 CLI 的 --json 输出。
 pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
     validate_max_images(opts.max_images)?;
@@ -342,7 +362,8 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         .to_owned();
     let music = normalize_music(opts.music.as_deref());
     let body = read_caption(opts)?;
-    let copy = build_caption(&title, &body, &tags);
+    // 词表先于禁词门禁：同源文案在各平台只按词表分叉（见 src/copy_wordlist.rs）。
+    let (copy, copy_rewrites) = crate::copy_wordlist::apply(&build_caption(&title, &body, &tags));
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
@@ -414,6 +435,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "video_count": videos.len(),
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
+        "copy_wordlist": copy_rewrites,
     });
     write_json(&out.join("checks.json"), &checks)?;
 
@@ -433,22 +455,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
     });
     write_json(&out.join("manifest.json"), &manifest)?;
 
-    let readme = format!(
-        "# 抖音图文合规包\n\n\
-         本包由 `moonpub douyin-package` 生成。**程序没有登录、没有上传、没有发布，也不会替你点发布。**\n\n\
-         ## 怎么用\n\n\
-         1. 打开抖音创作者中心 `creator.douyin.com` → 发布 → 上传图文，从 `assets/` 选素材（顺序按文件名 `01.jpg`、`02.jpg`…）。\n\
-         2. 把 `caption.txt` 的内容复制进标题/简介框。抖音话题是联想式的：输入 `#话题` 后需在页面上确认它真的变成了标签。\n\
-         3. 可见范围建议先设「仅自己可见」自检，再改回想要的范围。\n\
-         4. 按下面清单逐项确认，最后一下由你自己点。\n\n\
-         {}\
-         \n## 为什么只出包不代发\n\n\
-         抖音「代替用户发布」接口只批党政机关/事业单位网站应用、不得对 C 端；个人身份在开放平台只能建「小玩法」。\
-         官方 CLI 1.0.12 已删除 `video publish` / `video upload`。\
-         行业里资质最全的第三方发布商，抖音写侧也走浏览器插件复用登录态、终态仍需人在 App 内确认。\
-         所以本工具只做确定性的检查与整理，发布决定和最后一步都留给人。\n",
-        review_checklist(opts.ai_generated, !dates.is_empty())
-    );
+    let readme = readme_text(opts.ai_generated, !dates.is_empty());
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
 
     Ok(json!({
@@ -463,6 +470,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "oversized_images": oversized_images,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
+        "copy_wordlist": copy_rewrites,
         "overall_passed": passed,
         "publish_action": "none",
     }))
