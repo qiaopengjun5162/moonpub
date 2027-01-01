@@ -4,7 +4,9 @@
 //! `--articles <dir>`（优先）或环境变量 `MOONPUB_ARTICLES`；两者都未指定时用内置默认策略。
 //! 显式指定的策略文件存在但解析失败/取值非法时 fail-closed（退出码 3），只有文件不存在才回落默认。
 //! `command` 判定消费策略的 `cmd_enabled` / `cmd_extra_deny`；`op` 判定消费 `allowed_ops` /
-//! `amount_cap` 与敏感内容外发约束（`decide_with_policy`）。
+//! `amount_cap` 与敏感内容外发约束（`decide_with_policy`）；`policy tighten` 用当前策略校验
+//! 提议策略只能收紧（`validate_tighten`），`policy status` 按三层门禁判定记录是否生效
+//! （`PolicyRecord::is_effective`）。
 //!
 //! 退出码：0 = 放行或脱敏成功；1 = 阻断；2 = 复核；3 = 用法/输入错误或策略坏数据（非 0，绝不静默放行）。
 
@@ -12,7 +14,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use moonpub::guard::{FlowStep, check_command_with_policy, check_file, check_flow, redact_pii};
-use moonpub::policy::{Decision, OpKind, OperationRequest, Policy, decide_with_policy};
+use moonpub::policy::{
+    Decision, OpKind, OperationRequest, Policy, decide_with_policy, validate_tighten,
+};
+use moonpub::policy_state::{PolicyRecord, PolicyStatus};
 
 fn exit_code(decision: &Decision) -> u8 {
     match decision {
@@ -23,7 +28,7 @@ fn exit_code(decision: &Decision) -> u8 {
 }
 
 fn usage() -> &'static str {
-    "用法：moonpub-guard [--articles <dir>] command <shell 命令> | file <操作> <路径> | flow <tool:detail>... | op <发布操作> [金额] [--private] | redact <文本>"
+    "用法：moonpub-guard [--articles <dir>] command <shell 命令> | file <操作> <路径> | flow <tool:detail>... | op <发布操作> [金额] [--private] | policy tighten <提议策略.toml> | policy status <状态记录.json> | redact <文本>"
 }
 
 /// 剥离子命令之前的全局选项：`--articles <dir>`（覆盖环境变量 `MOONPUB_ARTICLES`）。
@@ -107,6 +112,63 @@ fn parse_operation(rest: &[String]) -> Result<OperationRequest, String> {
     })
 }
 
+/// 读取子命令的文件输入：读不到按用法/输入错误 fail-closed（不静默回落）。
+fn read_input_file(path: &str, label: &str) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map_err(|err| format!("无法读取{label}「{path}」：{err}；{}", usage()))
+}
+
+/// 读取并严格解析提议策略：坏 TOML / 取值非法一律 Err（fail-closed）。
+fn parse_proposed_policy(path: &str) -> Result<Policy, String> {
+    let text = read_input_file(path, "提议策略文件")?;
+    Policy::parse(&text)
+        .map_err(|err| format!("提议策略解析失败（fail-closed）：{err}；{}", usage()))
+}
+
+/// 读取并解析状态记录 JSON：坏 JSON / 未知状态一律 Err（fail-closed）。
+fn parse_policy_record(path: &str) -> Result<PolicyRecord, String> {
+    let text = read_input_file(path, "状态记录")?;
+    serde_json::from_str::<PolicyRecord>(&text)
+        .map_err(|err| format!("状态记录 JSON 非法（fail-closed）：{err}；{}", usage()))
+}
+
+/// `policy tighten`：只收紧或相等放行；任一项放宽阻断并逐条点名放宽项。
+fn policy_tighten_decision(current: &Policy, proposed: &Policy) -> Decision {
+    match validate_tighten(current, proposed) {
+        Ok(()) => Decision::Allow,
+        Err(violations) => {
+            let details: Vec<String> = violations.iter().map(ToString::to_string).collect();
+            Decision::Block(format!(
+                "策略变更放宽 {} 项：{}",
+                details.len(),
+                details.join("；")
+            ))
+        }
+    }
+}
+
+/// `policy status`：三层门禁（active ∧ 证明引用非空 ∧ 回执绑定）齐才放行，否则阻断并列出缺失层。
+fn policy_status_decision(record: &PolicyRecord) -> Decision {
+    if record.is_effective() {
+        return Decision::Allow;
+    }
+    let mut reasons = Vec::new();
+    if record.status != PolicyStatus::Active {
+        reasons.push(format!("状态为 {} 而非 active", record.status.as_str()));
+    }
+    if record
+        .proof_ref
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        reasons.push("缺少证明引用".to_owned());
+    }
+    if !record.receipt_bound {
+        reasons.push("回执未绑定当前版本".to_owned());
+    }
+    Decision::Block(format!("规则未生效：{}", reasons.join("；")))
+}
+
 #[derive(Debug)]
 enum Outcome {
     Decision(Decision),
@@ -157,6 +219,24 @@ fn run(args: &[String], env_articles: Option<&str>) -> Result<Outcome, String> {
             &parse_operation(rest)?,
             &policy,
         ))),
+        "policy" => match rest {
+            [mode, path] if mode == "tighten" => Ok(Outcome::Decision(policy_tighten_decision(
+                &policy,
+                &parse_proposed_policy(path)?,
+            ))),
+            [mode, path] if mode == "status" => Ok(Outcome::Decision(policy_status_decision(
+                &parse_policy_record(path)?,
+            ))),
+            [mode, ..] if mode == "tighten" || mode == "status" => Err(format!(
+                "policy {mode} 需要且只接受一个文件参数；{}",
+                usage()
+            )),
+            [mode, ..] => Err(format!("未知 policy 模式「{mode}」；{}", usage())),
+            [] => Err(format!(
+                "policy 需要 tighten 或 status 与一个文件参数；{}",
+                usage()
+            )),
+        },
         "redact" => {
             let joined = rest.join(" ");
             if joined.is_empty() {
@@ -358,6 +438,211 @@ mod tests {
         let bad = bad_dir.path().to_str().expect("utf8 path");
         write_policy(bad_dir.path(), "amount_cap = -1\n");
         let err = run(&argv(&["--articles", bad, "op", "preview"]), None).unwrap_err();
+        assert!(err.contains("策略取值非法"), "{err}");
+    }
+
+    #[test]
+    fn policy_subcommand_consumes_tighten_validator_and_effective_gate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 path");
+        write_policy(
+            dir.path(),
+            "allowed_ops = [\"preview\"]\namount_cap = 2\ncmd_extra_deny = [\"production-db\"]\n",
+        );
+        let write_file = |name: &str, content: &str| -> String {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).expect("write fixture");
+            path.to_str().expect("utf8 path").to_owned()
+        };
+
+        // 只收紧与相等都放行（降上限、加拒绝项都算收紧）；四类放宽逐项点名，同时放宽按项数汇总。
+        let tighter = write_file(
+            "tighter.toml",
+            "allowed_ops = [\"preview\"]\namount_cap = 1\ncmd_extra_deny = [\"production-db\", \"prod-db\"]\n",
+        );
+        let allowed = decision(&argv(&["--articles", root, "policy", "tighten", &tighter]));
+        assert!(allowed.is_allow(), "{allowed}");
+
+        let raised = write_file(
+            "raised.toml",
+            "allowed_ops = [\"preview\"]\namount_cap = 5\ncmd_extra_deny = [\"production-db\"]\n",
+        );
+        let raised_decision = decision(&argv(&["--articles", root, "policy", "tighten", &raised]));
+        assert!(raised_decision.is_block(), "{raised_decision}");
+        assert!(
+            raised_decision
+                .to_string()
+                .contains("amount_cap 由 2 升高为 5"),
+            "{raised_decision}"
+        );
+
+        let added = write_file(
+            "added.toml",
+            "allowed_ops = [\"preview\", \"delete_draft\"]\namount_cap = 2\ncmd_extra_deny = [\"production-db\"]\n",
+        );
+        let added_decision = decision(&argv(&["--articles", root, "policy", "tighten", &added]));
+        assert!(added_decision.is_block(), "{added_decision}");
+        assert!(
+            added_decision
+                .to_string()
+                .contains("allowed_ops 新增允许项：delete_draft"),
+            "{added_decision}"
+        );
+
+        let disabled = write_file(
+            "disabled.toml",
+            "allowed_ops = [\"preview\"]\namount_cap = 2\ncmd_enabled = false\ncmd_extra_deny = [\"production-db\"]\n",
+        );
+        let disabled_decision =
+            decision(&argv(&["--articles", root, "policy", "tighten", &disabled]));
+        assert!(disabled_decision.is_block(), "{disabled_decision}");
+        assert!(
+            disabled_decision
+                .to_string()
+                .contains("cmd_enabled 由开改为关"),
+            "{disabled_decision}"
+        );
+
+        let deny_removed = write_file(
+            "deny_removed.toml",
+            "allowed_ops = [\"preview\"]\namount_cap = 2\n",
+        );
+        let deny_decision = decision(&argv(&[
+            "--articles",
+            root,
+            "policy",
+            "tighten",
+            &deny_removed,
+        ]));
+        assert!(deny_decision.is_block(), "{deny_decision}");
+        assert!(
+            deny_decision
+                .to_string()
+                .contains("cmd_extra_deny 移除拒绝项：production-db"),
+            "{deny_decision}"
+        );
+
+        let all = write_file(
+            "all.toml",
+            "allowed_ops = [\"preview\", \"delete_draft\"]\namount_cap = 5\ncmd_enabled = false\n",
+        );
+        let all_decision = decision(&argv(&["--articles", root, "policy", "tighten", &all]));
+        assert!(all_decision.is_block(), "{all_decision}");
+        assert!(
+            all_decision.to_string().contains("放宽 4 项"),
+            "{all_decision}"
+        );
+
+        // 提议策略坏/缺、参数错误都 fail-closed。
+        let bad_toml = write_file("bad.toml", "amount_cap = -1\n");
+        let bad = run(
+            &argv(&["--articles", root, "policy", "tighten", &bad_toml]),
+            None,
+        )
+        .unwrap_err();
+        assert!(bad.contains("提议策略解析失败"), "{bad}");
+        let missing_proposed = dir
+            .path()
+            .join("missing.toml")
+            .to_str()
+            .expect("utf8 path")
+            .to_owned();
+        let missing_err = run(
+            &argv(&["--articles", root, "policy", "tighten", &missing_proposed]),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            missing_err.contains("无法读取提议策略文件"),
+            "{missing_err}"
+        );
+        assert!(run(&argv(&["policy"]), None).is_err());
+        assert!(run(&argv(&["policy", "tighten"]), None).is_err());
+        assert!(run(&argv(&["policy", "tighten", "a", "b"]), None).is_err());
+        assert!(run(&argv(&["policy", "unknown", "a"]), None).is_err());
+
+        // 状态记录：三层门禁齐全放行，缺任一层阻断并点名，坏输入 fail-closed。
+        let effective = write_file(
+            "effective.json",
+            r#"{"status":"active","proof_ref":"gate:policy","receipt_bound":true}"#,
+        );
+        let ok = decision(&argv(&["policy", "status", &effective]));
+        assert!(ok.is_allow(), "{ok}");
+
+        let missing_proof = write_file(
+            "missing-proof.json",
+            r#"{"status":"active","receipt_bound":true}"#,
+        );
+        let no_proof = decision(&argv(&["policy", "status", &missing_proof]));
+        assert!(no_proof.is_block(), "{no_proof}");
+        assert!(no_proof.to_string().contains("缺少证明引用"), "{no_proof}");
+
+        let blank_proof = write_file(
+            "blank-proof.json",
+            r#"{"status":"active","proof_ref":"  ","receipt_bound":true}"#,
+        );
+        let blank = decision(&argv(&["policy", "status", &blank_proof]));
+        assert!(blank.is_block(), "{blank}");
+        assert!(blank.to_string().contains("缺少证明引用"), "{blank}");
+
+        let stale = write_file(
+            "stale.json",
+            r#"{"status":"active","proof_ref":"gate:policy","receipt_bound":false}"#,
+        );
+        let stale_decision = decision(&argv(&["policy", "status", &stale]));
+        assert!(stale_decision.is_block(), "{stale_decision}");
+        assert!(
+            stale_decision.to_string().contains("回执未绑定当前版本"),
+            "{stale_decision}"
+        );
+
+        let draft = write_file("draft.json", r#"{"status":"draft"}"#);
+        let draft_decision = decision(&argv(&["policy", "status", &draft]));
+        assert!(draft_decision.is_block(), "{draft_decision}");
+        assert!(
+            draft_decision
+                .to_string()
+                .contains("状态为 draft 而非 active"),
+            "{draft_decision}"
+        );
+        assert!(
+            draft_decision.to_string().contains("缺少证明引用"),
+            "{draft_decision}"
+        );
+        assert!(
+            draft_decision.to_string().contains("回执未绑定当前版本"),
+            "{draft_decision}"
+        );
+
+        let bad_json = write_file("bad.json", "{not json");
+        let bad_record = run(&argv(&["policy", "status", &bad_json]), None).unwrap_err();
+        assert!(bad_record.contains("状态记录 JSON 非法"), "{bad_record}");
+        let unknown_status = write_file("unknown.json", r#"{"status":"bogus"}"#);
+        assert!(run(&argv(&["policy", "status", &unknown_status]), None).is_err());
+        let missing_record = dir
+            .path()
+            .join("missing.json")
+            .to_str()
+            .expect("utf8 path")
+            .to_owned();
+        let missing_record_err =
+            run(&argv(&["policy", "status", &missing_record]), None).unwrap_err();
+        assert!(
+            missing_record_err.contains("无法读取状态记录"),
+            "{missing_record_err}"
+        );
+        assert!(run(&argv(&["policy", "status"]), None).is_err());
+        assert!(run(&argv(&["policy", "status", &effective, "extra"]), None).is_err());
+
+        // 坏策略仍在本二进制统一入口先 fail-closed，policy 子命令也不静默放行。
+        let bad_dir = tempfile::tempdir().expect("tempdir");
+        let bad_root = bad_dir.path().to_str().expect("utf8 path");
+        write_policy(bad_dir.path(), "amount_cap = -5\n");
+        let err = run(
+            &argv(&["--articles", bad_root, "policy", "status", &effective]),
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("策略取值非法"), "{err}");
     }
 }
