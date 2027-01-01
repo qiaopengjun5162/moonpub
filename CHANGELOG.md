@@ -2,6 +2,13 @@
 
 All notable changes to MoonPub.
 
+## [0.4.81](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.80...v0.4.81) (2027-01-01)
+
+
+### Bug Fixes
+
+* **release:** 已发布资产对账改由 release job 派发，workflow_run 不认 tag ref ([#767](https://github.com/qiaopengjun5162/moonpub/issues/767)) ([3247d68](https://github.com/qiaopengjun5162/moonpub/commit/3247d68121566f944f3641e6dbc432958300f61e))
+
 ## [0.4.80](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.79...v0.4.80) (2026-12-31)
 
 
