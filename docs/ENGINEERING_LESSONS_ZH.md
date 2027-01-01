@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2027-01-01 给 tag 上跑的 release 流程挂 workflow_run，成功也一条 run 不触发
+
+**现象：** v0.4.80 走 2026-12-31 新加的自动发版链：合并 release PR → `release-please.yml` 的 `publish-draft` job 发布 draft 并 `gh workflow run release.yml --ref v0.4.80` → release run `53088227177` 8 个 job 全 success、11 个资产发布完成（04:46:53Z）。但 `release-asset-smoke.yml` 的「已发布资产对账」一条 run 都没起：等了 4 分钟查 `/actions/runs` 与 workflow runs 都为空，只能手动 `gh workflow run release-asset-smoke.yml -f tag=v0.4.80`（run `53090702435` success，三层输出齐全）。也就是说 `#763` 里「release 成功后由 `workflow_run` 自动接上对账」这条机制从未生效。
+
+**根因：** `workflow_run` 只对**分支 ref** 的 run 生效，不认 tag ref。`publish-draft` 用 `gh workflow run release.yml --ref v0.4.80` 派发的是 tag，所以这次 run 的 ref 是 `refs/tags/v0.4.80`，release 成功也不会触发任何 `workflow_run` 消费者。之前按「PR 分支 → workflow_run 后处理」的经验类推到 tag 上，没验证过。
+
+**修复：** 不再用 `workflow_run`。在 `release.yml` 的 `release` job（`needs: build`，资产上传步骤 `softprops/action-gh-release` 之后）新增 `Dispatch published-asset smoke` 步骤，用 `gh workflow run release-asset-smoke.yml -f tag=${RELEASE_TAG}` 显式派发（`RELEASE_TAG` 取自 `github.ref_name`）；该 job 单独声明 `permissions: contents: write, actions: write`。GITHUB_TOKEN 触发 `workflow_dispatch` 是允许的，`publish-draft` 派发 `release.yml` 已经是同一招。`release-asset-smoke.yml` 删掉 `workflow_run` 触发器、`if:` 与 `RUN_TAG` 解包，保留 `workflow_dispatch` 与 `release: published` 兜底。`tests/release_auto_publish_contract.rs` 的旧断言（要求存在 `workflow_run:`）改为钉「release job 在资产上传之后派发 smoke + smoke 里不能出现 workflow_run」。
+
+**防复发：** 任何「A workflow 成功后自动接 B」的接线，先确认 A 的触发事件与 run 所在 ref：tag（`--ref vX.Y.Z` / push tag）上的 run 不会被 `workflow_run` 看到，只能由 A 自己 `gh workflow run B`（或把 B 做成可复用 workflow 用 `uses:` 调用）或改成在分支 ref 上触发。接线合入后必须在**下一次真实运行**里看到 B 的 run 记录，不能只看「B 文件里写着 workflow_run」或单测绿——`#763` 就是契约测试绿、真实 v0.4.80 才露馅。
+
+**证据：** v0.4.80 release run `53088227177`（success，04:46:53Z 完成）后 `gh api .../actions/workflows/release-asset-smoke.yml/runs` 仍只有历史 `workflow_dispatch` 记录；手动派发 `53090702435` success，日志含 `SELFTEST OK：13 个场景全过` / `moonpub 0.4.80` + `rendered` / `[release-smoke] OK：11 个资产齐全且 sha256 一致、--version 输出与 tag v0.4.80 一致`。修复后的自动派发需在下一版（0.4.81+）真实发版时复核。
+
 ### 2026-12-27 只读选题清单必须展示观察到的事实，并给每条启发式贴标签
 
 **现象：** 只打印一串排序标题的选题摘要，容易让人把标题相似度或推断出的写法当成事实；若实现时顺手写文件、调 AI 或预测平台表现，就违背了「只读摘要」的边界。

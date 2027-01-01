@@ -234,6 +234,10 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    # actions: write 是给末尾「派发已发布资产对账」那一步用的（gh workflow run）。
+    permissions:
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -265,3 +269,15 @@ jobs:
           body: ${{ steps.git-cliff.outputs.content }}
           files: dist/*
           fail_on_unmatched_files: false
+
+      # 资产传完立刻派发「已发布资产对账」。不能用 workflow_run：本 workflow 由
+      # publish-draft 用 --ref vX.Y.Z 派发，run 落在 tag ref 上，而 GitHub 的
+      # workflow_run 只对分支 ref 的 run 生效（2027-01-01 v0.4.80 实测：release
+      # 成功后 release-asset-smoke 一条 run 都没起）。workflow_dispatch 走
+      # GITHUB_TOKEN 是允许的，和 publish-draft 派发本 workflow 是同一招。
+      - name: Dispatch published-asset smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh workflow run release-asset-smoke.yml -f "tag=${RELEASE_TAG}"
