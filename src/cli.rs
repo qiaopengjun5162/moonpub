@@ -329,6 +329,16 @@ fn bare(rest: &[String], command: Command) -> Result<Command, AppError> {
     Ok(command)
 }
 
+/// `draft-audit <article.md>` 或 `draft-audit --all`（工作区只读体检）。
+fn parse_draft_audit(rest: &[String]) -> Result<Command, AppError> {
+    if rest.get(1).is_some_and(|arg| arg == "--all") {
+        return bare(rest, Command::DraftAuditAll);
+    }
+    Ok(Command::DraftAudit {
+        article: one_path(rest, "draft-audit <article.md>")?,
+    })
+}
+
 /// 只读命令的单开关公共形状：先按允许集校验，再回答该开关是否出现。
 fn flag_in(rest: &[String], allowed: &[&str], name: &str) -> Result<bool, AppError> {
     reject_unexpected(&rest[1..], allowed)?;
@@ -567,6 +577,8 @@ pub enum Command {
     DraftAudit {
         article: PathBuf,
     },
+    /// Read-only aggregate health check over `Articles/drafts` and `Articles/ready`.
+    DraftAuditAll,
     Preflight {
         article: PathBuf,
         /// Fail the process (non-zero exit) when any preflight check fails.
@@ -1064,6 +1076,7 @@ impl Command {
                 | Self::Status
                 | Self::Check { .. }
                 | Self::DraftAudit { .. }
+                | Self::DraftAuditAll
                 | Self::Polish { suggest: true, .. }
                 | Self::Expand { suggest: true, .. }
                 | Self::ApplySuggestion { .. }
@@ -1601,9 +1614,7 @@ fn parse_command(
         "check" => Command::Check {
             article: one_path(rest, "check <article.md>")?,
         },
-        "draft-audit" => Command::DraftAudit {
-            article: one_path(rest, "draft-audit <article.md>")?,
-        },
+        "draft-audit" => parse_draft_audit(rest)?,
         "preflight" => {
             let (article, flags) = path_and_flags(rest, "preflight <article.md>")?;
             let mut strict = false;
@@ -3832,6 +3843,12 @@ mod tests {
         ),
         ("draft-audit a.md", "Ok(DraftAudit { article: \"a.md\" })"),
         ("draft-audit a.md x", "Err(UnknownCommand(\"x\"))"),
+        ("draft-audit --all", "Ok(DraftAuditAll)"),
+        ("draft-audit --all x", "Err(UnknownCommand(\"x\"))"),
+        (
+            "draft-audit --bogus",
+            "Err(MissingValue(\"draft-audit <article.md>\"))",
+        ),
         ("preflight", "Err(MissingValue(\"preflight <article.md>\"))"),
         (
             "preflight a.md",

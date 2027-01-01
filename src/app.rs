@@ -247,6 +247,19 @@ fn run_draft_audit_command(
     }
 }
 
+/// `draft-audit --all`：汇总 `Articles/drafts` 与 `Articles/ready` 的只读体检。
+fn run_workspace_audit_command(
+    articles_dir: &std::path::Path,
+    json: bool,
+) -> Result<String, AppError> {
+    let report = crate::draft_audit::run_workspace_audit(articles_dir)?;
+    if json {
+        Ok(crate::draft_audit::workspace_audit_json(&report))
+    } else {
+        Ok(crate::draft_audit::workspace_audit_text(&report))
+    }
+}
+
 /// `polish` / `expand` 的 `--suggest` 分岔：只在此处加载配置，建议模式不写回原文。
 fn run_polish_command(
     options: &Options,
@@ -416,6 +429,7 @@ pub fn run(options: &Options) -> Result<String, AppError> {
         Command::DraftAudit { article } => {
             run_draft_audit_command(&options.articles, article, options.json)
         }
+        Command::DraftAuditAll => run_workspace_audit_command(&options.articles, options.json),
         Command::Check { article } => {
             if options.json {
                 let bundle = check_article_bundle(&options.articles, article)?;
