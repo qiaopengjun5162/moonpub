@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::AppError;
+use crate::image_frame;
 use crate::media_meta::{self, ImageFormat};
 
 use super::Risk;
@@ -347,10 +348,33 @@ fn upload_image(
         message: format!("image {} cannot be read: {source}", path.display()),
         voucher: false,
     })?;
+    // 上传前预压（2027-01-01 实测：6192×4128 原图直传被 413 拒）：超限或带 EXIF
+    // 方向标签的图先重编码成 jpg（天然无 EXIF/GPS，方向烘进像素）；不触发时字节
+    // 原样交给下面的无损剥段，画质不变。GIF 永不预压，转码丢动画。
+    let prepped = image_frame::prep_bytes_for_upload(
+        &path.display().to_string(),
+        &bytes,
+        image_frame::UPLOAD_MAX_EDGE,
+        image_frame::UPLOAD_MAX_BYTES,
+        image_frame::UPLOAD_JPEG_QUALITY,
+    )
+    .map_err(|reason| AppError::BiliApi {
+        code: 0,
+        message: format!(
+            "image {} cannot be prepped for upload: {reason}",
+            path.display()
+        ),
+        voucher: false,
+    })?;
+    let source: &[u8] = match &prepped {
+        Some((jpeg, _, _)) => jpeg,
+        None => &bytes,
+    };
     // 上传前剥离 EXIF/GPS：图像数据一个字节都不动，只丢元数据段，所以画质不变。
-    // 预演阶段 [`inspect_image`] 已经用同一个 [`media_meta::scan`] 报过一遍，
-    // 这里再扫一次不会和预演说的不一致——判据只有一份。
-    let scan = media_meta::scan(&bytes).map_err(|reason| AppError::BiliApi {
+    // 预压产物重编码时已不带元数据，这一步自然空转；预演阶段 [`inspect_image`]
+    // 已经用同一个 [`media_meta::scan`] 报过一遍，这里再扫一次不会和预演说的
+    // 不一致——判据只有一份。
+    let scan = media_meta::scan(source).map_err(|reason| AppError::BiliApi {
         code: 0,
         message: format!(
             "image {} cannot be verified before upload: {reason}",
@@ -894,6 +918,35 @@ mod tests {
             requests[1].contains("Content-Type: image/png"),
             "{}",
             requests[1]
+        );
+    }
+
+    /// 2027-01-01 的 413 路径：超限图在上传前先重编码——上传体必须是 JPEG
+    /// （带 JFIF），而不是原 PNG（带 IHDR）。GIF 之外，预压不触发时才走无损剥段。
+    #[test]
+    fn oversized_images_are_reencoded_before_upload() {
+        let image = temp_dir().join("prep-big.png");
+        image::DynamicImage::new_rgb8(2200, 1000)
+            .save_with_format(&image, image::ImageFormat::Png)
+            .expect("写超限 png");
+        let (base, handle, log) = mock(vec![UPLOAD_BODY, CREATE_BODY]);
+        let client = BiliClient::with_base(&base, Some(account()));
+
+        run(
+            &client,
+            &account(),
+            &plan("正文", &[image.to_str().unwrap()]),
+        )
+        .expect("预压后应能上传");
+        let requests = wait_for_requests(&log, 2);
+        handle.join().expect("mock 线程");
+
+        let upload = &requests[0];
+        assert!(upload.contains("Content-Type: image/jpeg"), "{upload}");
+        assert!(upload.contains("JFIF"), "预压产物必须是 JPEG：{upload}");
+        assert!(
+            !upload.contains("IHDR"),
+            "不该把原 PNG 原样传上去：{upload}"
         );
     }
 

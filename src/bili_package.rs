@@ -8,7 +8,9 @@
 //! <out>/text.txt         正文 + `#话题#` 空格连接（可直接喂给 `bili images --text`）
 //! <out>/checks.json      逐项检查，passed=false 时人必须终审，执行层拒发
 //! <out>/README.md        人工终审清单 + 发布步骤（含 AI 声明提醒）
-//! <out>/assets/NN.<ext>  图片按 `bili images` 同款判据校验后原样复制
+//! <out>/assets/NN.<ext>  图片按 `bili images` 同款判据校验后落盘：超限/带方向的
+//!                        先预压重编码（产物恒 NN.jpg，见 checks.json.prepped_images），
+//!                        其余原样复制
 //! ```
 //!
 //! 与 douyin / kuaishou 包不同：B 站图文动态有合规的 Cookie + csrf 接口车道
@@ -20,7 +22,8 @@
 //!   - 外链 / 联系方式 / 坐标类禁词命中即 `passed=false`（不可豁免）；
 //!   - 图片用 `bili::validate_for_package`——与 `bili images` 上传前同一套判据
 //!     （扩展名、魔数、结构可读），不放过一张真发时会被拒绝的图；EXIF/GPS 在
-//!     `bili images` 上传前统一剥离，本包保留原图不改一个字节；
+//!     `bili images` 上传前统一剥离，本包只对超限/带方向的图做预压重编码
+//!     （2027-01-01 B 站 413 实测，产物天然无 EXIF/GPS），其余保留原图不改一个字节；
 //!   - 正文 2000 字是本地保护阈值（B 站文档未写死）、图片 9 张来自接口文档上限，
 //!     两者在 checks.json 里分别标注来源，不冒充同一等级的事实；
 //!   - 正文里的日期只标「需人工核实」——没有事实源不比，绝不假装能判定真假；
@@ -37,6 +40,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::image_frame::{
+    UPLOAD_JPEG_QUALITY, UPLOAD_MAX_BYTES, UPLOAD_MAX_EDGE, prep_for_upload_if_needed,
+};
 
 use crate::bare_domains::bare_domain_hits;
 use crate::bili;
@@ -339,7 +346,8 @@ fn review_checklist(ai_generated: bool, has_dates: bool) -> String {
 }
 
 /// README 全文：把大段格式串挪出 `build_package`，保住它的形态预算。
-fn readme_text(opts: &BiliPackageOptions, images: &[PathBuf], has_dates: bool) -> String {
+/// `first_asset` 是包里第一张的实际文件名（预压后可能是 `01.jpg`），示例命令要真实名。
+fn readme_text(opts: &BiliPackageOptions, first_asset: &str, has_dates: bool) -> String {
     format!(
         "# B 站图文动态离线包\n\n\
          本包由 `moonpub package-all` 生成。**程序没有登录、没有上传、没有发布。**\n\n\
@@ -352,7 +360,7 @@ fn readme_text(opts: &BiliPackageOptions, images: &[PathBuf], has_dates: bool) -
          ```\n\n\
          也可以直接调用单命令：\n\n\
          ```bash\n\
-         moonpub bili images --text \"$(cat {out}/text.txt)\" --image {out}/assets/01.{ext} --execute\n\
+         moonpub bili images --text \"$(cat {out}/text.txt)\" --image {out}/assets/{first} --execute\n\
          ```\n\n\
          3. 发布后到 B 站核对动态链接，再记台账：\n\n\
          ```bash\n\
@@ -363,12 +371,61 @@ fn readme_text(opts: &BiliPackageOptions, images: &[PathBuf], has_dates: bool) -
          - 禁词（外链 / 联系方式 / 坐标）命中即 `passed=false`，不可豁免；\n\
          - 广告法高危词（`checks.json.copy_risk`）只提示、不翻 `passed`；`bili images --execute` 会在传图前重扫文案，命中 `high-risk` 就硬拒（`notice` 级只警告不拒）；\n\
          - 图片按 `bili images` 上传前的同一套判据校验（扩展名 / 魔数 / 结构可读）；EXIF/GPS 在上传前由 `bili images` 剥离；\n\
+         - 超限（长边 >{UPLOAD_MAX_EDGE}px 或 >4MB）或带 EXIF 方向的图会先重编码压好再进包，产物恒 `.jpg`（逐张记在 `checks.json.prepped_images`）；GIF 不预压；\n\
          - 正文 {TEXT_MAX_CHARS} 字是本地保护阈值（B 站文档未写死），图片 {MAX_IMAGES} 张来自接口文档上限；\n\
          - `publish_action` 恒为 `none`，本包不代发。\n",
         review_checklist(opts.ai_generated, has_dates),
         out = opts.out.display(),
-        ext = ext_of(&images[0]),
+        first = first_asset,
     )
+}
+
+/// 素材落盘：先走上传前预压（超限/带 EXIF 方向才重编码、产物恒 `{NN}.jpg`），
+/// 不触发则原样复制、一个字节不动。返回 manifest 素材段、预压记录，以及第一张
+/// 的实际文件名（README 示例命令要用真实名）。
+fn copy_assets(
+    images: &[PathBuf],
+    assets: &Path,
+) -> Result<(Vec<Value>, Vec<Value>, String), String> {
+    let mut manifest_assets = Vec::new();
+    let mut prepped_images = Vec::new();
+    let mut first_asset = String::new();
+    for (i, src_img) in images.iter().enumerate() {
+        let idx = i + 1;
+        let prepped = prep_for_upload_if_needed(
+            src_img,
+            &assets.join(format!("{idx:02}.jpg")),
+            UPLOAD_MAX_EDGE,
+            UPLOAD_MAX_BYTES,
+            UPLOAD_JPEG_QUALITY,
+        )?;
+        let name = match &prepped {
+            Some((w, h)) => {
+                prepped_images.push(json!({
+                    "path": format!("assets/{idx:02}.jpg"),
+                    "width": w,
+                    "height": h,
+                }));
+                format!("{idx:02}.jpg")
+            }
+            None => {
+                let name = format!("{idx:02}.{}", ext_of(src_img));
+                fs::copy(src_img, assets.join(&name))
+                    .map_err(|e| format!("复制 {} 失败：{e}", src_img.display()))?;
+                name
+            }
+        };
+        if i == 0 {
+            first_asset.clone_from(&name);
+        }
+        manifest_assets.push(json!({
+            "path": format!("assets/{name}"),
+            "source": src_img.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "kind": "image",
+            "sha256": sha256_file(&assets.join(&name))?,
+        }));
+    }
+    Ok((manifest_assets, prepped_images, first_asset))
 }
 
 pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
@@ -408,19 +465,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     let assets = out.join("assets");
     fs::create_dir_all(&assets).map_err(|e| format!("创建 {} 失败：{e}", assets.display()))?;
 
-    let mut manifest_assets = Vec::new();
-    for (i, src_img) in images.iter().enumerate() {
-        let ext = ext_of(src_img);
-        let name = format!("{:02}.{ext}", i + 1);
-        let dst = assets.join(&name);
-        fs::copy(src_img, &dst).map_err(|e| format!("复制 {} 失败：{e}", src_img.display()))?;
-        manifest_assets.push(json!({
-            "path": format!("assets/{name}"),
-            "source": src_img.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            "kind": "image",
-            "sha256": sha256_file(&dst)?,
-        }));
-    }
+    let (manifest_assets, prepped_images, first_asset) = copy_assets(&images, &assets)?;
 
     fs::write(out.join("text.txt"), format!("{text}\n"))
         .map_err(|e| format!("写 text.txt 失败：{e}"))?;
@@ -441,6 +486,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "ai_declaration_required": opts.ai_generated,
         "text_is_placeholder": text_is_placeholder,
         "copy_wordlist": copy_rewrites,
+        "prepped_images": prepped_images,
     });
     write_json(&out.join("checks.json"), &checks)?;
 
@@ -459,7 +505,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     });
     write_json(&out.join("manifest.json"), &manifest)?;
 
-    let readme = readme_text(opts, &images, !dates.is_empty());
+    let readme = readme_text(opts, &first_asset, !dates.is_empty());
     fs::write(out.join("README.md"), readme).map_err(|e| format!("写 README.md 失败：{e}"))?;
 
     Ok(json!({
@@ -473,6 +519,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
         "copy_wordlist": copy_rewrites,
+        "prepped_images": prepped_images,
         "overall_passed": passed,
         "publish_action": PUBLISH_ACTION,
     }))
@@ -855,6 +902,59 @@ mod tests {
         assert!(readme.contains("AI 声明"));
         assert!(readme.contains("--bili-package"));
         assert!(readme.contains("mark-published"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 2027-01-01 B 站 413 教训的包内侧：超限图进包前先预压，产物恒 `01.jpg`，
+    /// `checks.json.prepped_images` 留痕，README 示例命令用真实文件名。
+    #[test]
+    fn oversized_image_is_prepped_at_package_time_and_recorded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bili-prep")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        image::DynamicImage::new_rgb8(2200, 1000)
+            .save_with_format(src.join("big.png"), image::ImageFormat::Png)?;
+        build_package(&opts(&src, &out))?;
+        assert!(out.join("assets/01.jpg").exists(), "预压产物恒 jpg");
+        assert!(!out.join("assets/01.png").exists());
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        let prepped = checks["prepped_images"].as_array().expect("数组");
+        assert_eq!(prepped.len(), 1, "{checks}");
+        assert_eq!(prepped[0]["path"], "assets/01.jpg");
+        assert_eq!(prepped[0]["width"], 2000, "长边压到预算内");
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json"))?)?;
+        assert_eq!(manifest["assets"][0]["path"], "assets/01.jpg");
+        let readme = fs::read_to_string(out.join("README.md"))?;
+        assert!(
+            readme.contains("assets/01.jpg"),
+            "示例命令要真实名：{readme}"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    /// 干净小图不预压：一个字节不动、原扩展名保留，`prepped_images` 为空。
+    #[test]
+    fn clean_small_image_is_copied_without_prep() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("bili-no-prep")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        write_png(&src.join("01.png"));
+        build_package(&opts(&src, &out))?;
+        assert!(out.join("assets/01.png").exists());
+        assert!(!out.join("assets/01.jpg").exists());
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert!(
+            checks["prepped_images"]
+                .as_array()
+                .is_some_and(|v| v.is_empty()),
+            "{checks}"
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

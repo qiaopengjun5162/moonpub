@@ -34,6 +34,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::channels_package::{forbidden_hits, parse_allow_terms};
+use crate::image_frame::{
+    UPLOAD_JPEG_QUALITY, UPLOAD_MAX_BYTES, UPLOAD_MAX_EDGE, prep_for_upload_if_needed,
+};
 
 /// 电脑端（视频号助手）图文上限；超过会自动转视频，双端通用按此硬门禁。
 pub const MAX_IMAGES_PC: usize = 18;
@@ -279,6 +282,43 @@ fn manual_review_items(ai_generated: bool) -> Vec<&'static str> {
     items
 }
 
+/// 图片副本落盘：按发布顺序重命名为 `NN.ext`；超限/带 EXIF 方向的先走上传前
+/// 预压（[`prep_for_upload_if_needed`]，产物恒 `NN.jpg`），其余原样复制不重编码。
+/// 返回（文件名清单，预压记录）。
+fn copy_images(paths: &[PathBuf], out: &Path) -> Result<(Vec<String>, Vec<Value>), String> {
+    let mut copied_names = Vec::new();
+    let mut prepped_images = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let idx = i + 1;
+        let prepped = prep_for_upload_if_needed(
+            path,
+            &out.join(format!("{idx:02}.jpg")),
+            UPLOAD_MAX_EDGE,
+            UPLOAD_MAX_BYTES,
+            UPLOAD_JPEG_QUALITY,
+        )?;
+        let name = match &prepped {
+            Some((w, h)) => {
+                prepped_images
+                    .push(json!({"path": format!("{idx:02}.jpg"), "width": w, "height": h}));
+                format!("{idx:02}.jpg")
+            }
+            None => {
+                let ext = path
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("png")
+                    .to_ascii_lowercase();
+                let name = format!("{idx:02}.{ext}");
+                fs::copy(path, out.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
+                name
+            }
+        };
+        copied_names.push(name);
+    }
+    Ok((copied_names, prepped_images))
+}
+
 /// 构建图文动态合规包。退出码 0 只代表"包已就绪"，绝不宣称已发布。
 pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
     let waived = parse_allow_terms(opts.allow_terms.as_deref())?;
@@ -320,18 +360,8 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
     let fingerprint = source_fingerprint(&paths)?;
     let passed = blocking.is_empty();
 
-    // 图片副本：按发布顺序重命名为 NN.ext，原样复制不重编码。
-    let mut copied_names = Vec::new();
-    for (i, path) in paths.iter().enumerate() {
-        let ext = path
-            .extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or("png")
-            .to_ascii_lowercase();
-        let name = format!("{:02}.{}", i + 1, ext);
-        fs::copy(path, out.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
-        copied_names.push(name);
-    }
+    // 图片副本：超限/带方向的先预压（产物恒 NN.jpg），其余原样复制不重编码。
+    let (copied_names, prepped_images) = copy_images(&paths, out)?;
     fs::write(out.join("copy.txt"), &copy).map_err(|e| format!("写文案失败：{e}"))?;
     if !title.is_empty() {
         fs::write(out.join("title.txt"), &title).map_err(|e| format!("写短标题失败：{e}"))?;
@@ -343,6 +373,7 @@ pub fn build_package(opts: &ChannelsImagePostOptions) -> Result<Value, String> {
         "target": "wechat-channels",
         "reachability": "PackageOnly",
         "images": copied_names,
+        "prepped_images": prepped_images,
         "image_count": probes.len(),
         "source_fingerprint": fingerprint,
         "probe": probes.iter().map(|p| json!({
@@ -681,6 +712,35 @@ mod tests {
                 && h["level"] == "high-risk"),
             "短标题也要扫（origin=title）：{hits:?}"
         );
+    }
+
+    /// 2027-01-01 B 站 413 同源教训的包内侧：超限图先预压，产物恒 `01.jpg`，
+    /// `prepped_images` 留痕；宽高比 2.2 在 0.33–3.0 内，不触发规格拦截。
+    #[test]
+    fn oversized_image_is_prepped_at_package_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("images");
+        fs::create_dir_all(&src).unwrap();
+        image::DynamicImage::new_rgb8(2200, 1000)
+            .save_with_format(src.join("big.png"), image::ImageFormat::Png)
+            .unwrap();
+        let comp = build_package(&ChannelsImagePostOptions {
+            images_dir: src,
+            out: dir.path().join("out"),
+            copy_file: None,
+            title_file: None,
+            allow_terms: None,
+            ai_generated: false,
+        })
+        .unwrap();
+        let out = dir.path().join("out");
+        assert!(out.join("01.jpg").exists(), "预压产物恒 jpg：{comp}");
+        assert!(!out.join("01.png").exists());
+        assert_eq!(comp["images"], json!(["01.jpg"]));
+        let prepped = comp["prepped_images"].as_array().expect("数组");
+        assert_eq!(prepped.len(), 1, "{comp}");
+        assert_eq!(prepped[0]["path"], "01.jpg");
+        assert_eq!(prepped[0]["width"], 2000, "长边压到预算内");
     }
 
     #[test]
