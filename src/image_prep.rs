@@ -248,7 +248,14 @@ fn rasterize_svg(bytes: &[u8], source: &Path) -> Result<Vec<u8>, AppError> {
 }
 
 fn decode(bytes: &[u8], path: &Path) -> Result<DynamicImage, AppError> {
-    image::load_from_memory(bytes).map_err(|e| prep_err(path, format!("cannot decode image: {e}")))
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| prep_err(path, format!("cannot decode image: {e}")))?;
+    // 重编码不复制 container，EXIF Orientation 标签会随元数据一起丢；不把旋转
+    // 烘进像素，竖拍照片出来就是横躺的（2027-01-01 发布实测）。无标签时是恒等。
+    Ok(crate::image_frame::apply_orientation(
+        img,
+        crate::image_frame::orientation_from_bytes(bytes),
+    ))
 }
 
 /// Composite any transparency onto white so JPEG has no black fringes.
@@ -560,6 +567,49 @@ mod tests {
         let prepared = prepare_image(&path).unwrap().expect("mismatch converts");
         let bytes = std::fs::read(prepared.path()).unwrap();
         assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Png);
+    }
+
+    /// 竖图（2x3）带 `orientation=8`、故意叫 `.png` 强制走转换路径：不烘方向的话
+    /// 出来的还是 2x3 的横躺像素；烘了必须是 3x2。2027-01-01 发布实测踩过这坑
+    /// （0002.jpg 水杉林横躺），钉在测试里防回退。
+    #[test]
+    fn rotated_jpeg_bakes_orientation_when_converting() {
+        let dir = temp_dir();
+        let mut corners = image::RgbaImage::from_pixel(2, 3, image::Rgba([0, 0, 0, 255]));
+        corners.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let mut raw = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(corners)
+            .write_to(&mut raw, ImageFormat::Jpeg)
+            .unwrap();
+        let raw = raw.into_inner();
+
+        // APP1/Exif：TIFF 大端、IFD0 单条 Orientation(SHORT)=8。
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"Exif\0\0");
+        tiff.extend_from_slice(b"MM\x00\x2a");
+        tiff.extend_from_slice(&8u32.to_be_bytes());
+        tiff.extend_from_slice(&1u16.to_be_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes());
+        tiff.extend_from_slice(&3u16.to_be_bytes());
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&8u16.to_be_bytes());
+        tiff.extend_from_slice(&0u16.to_be_bytes());
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        let mut jpeg = Vec::from(&raw[..2]);
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&((tiff.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&raw[2..]);
+
+        let path = dir.path().join("mismatch.png");
+        std::fs::write(&path, &jpeg).unwrap();
+        let prepared = prepare_image(&path).unwrap().expect("mismatch converts");
+        let out = image::open(prepared.path()).unwrap().to_rgb8();
+        assert_eq!(
+            (out.width(), out.height()),
+            (3, 2),
+            "orientation=8 必须烘成 3x2 正图"
+        );
     }
 
     #[test]
