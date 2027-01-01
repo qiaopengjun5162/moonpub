@@ -342,7 +342,8 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         .to_owned();
     let music = normalize_music(opts.music.as_deref());
     let body = read_caption(opts)?;
-    let copy = build_caption(&title, &body, &tags);
+    // 词表先于禁词门禁：同源文案在各平台只按词表分叉（见 src/copy_wordlist.rs）。
+    let (copy, copy_rewrites) = crate::copy_wordlist::apply(&build_caption(&title, &body, &tags));
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
@@ -414,6 +415,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "video_count": videos.len(),
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
+        "copy_wordlist": copy_rewrites,
     });
     write_json(&out.join("checks.json"), &checks)?;
 
@@ -463,6 +465,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "oversized_images": oversized_images,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
+        "copy_wordlist": copy_rewrites,
         "overall_passed": passed,
         "publish_action": "none",
     }))

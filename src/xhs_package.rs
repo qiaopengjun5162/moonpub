@@ -985,7 +985,9 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
                 .join(" "),
             String::new(),
         ];
-        let copy = body_lines.join("\n");
+        // 词表先于日期事实/禁词门禁：同源文案在各平台只按词表分叉
+        // （见 src/copy_wordlist.rs），note.md 落盘的就是替换后的文案。
+        let (copy, copy_rewrites) = crate::copy_wordlist::apply(&body_lines.join("\n"));
         let bad_dates = verify_copy_facts(&copy, &allowed);
         if !bad_dates.is_empty() {
             let hint = if card_mode {
@@ -1022,6 +1024,7 @@ pub fn build_package(opts: &XhsPackageOptions) -> Result<Value, String> {
             "allowed_terms": waived,
             "ai_declaration_required": ai_generated,
             "copy_risk": copy_risk_json(&copy),
+            "copy_wordlist": copy_rewrites,
             "copy_dates_all_from_facts": bad_dates.is_empty(),
             "time_source": time_source.clone(),
             "pitfall_precheck": pitfall_check_field(&pitfall),
@@ -1166,6 +1169,8 @@ fn build_video_package(
         ));
     }
     let (title, copy, allowed) = video_note_copy(opts, src, tags)?;
+    // 词表先于门禁：与图文包同一条替换链（见 src/copy_wordlist.rs）。
+    let (copy, copy_rewrites) = crate::copy_wordlist::apply(&copy);
     let article_md = read_article_md(opts, src);
     let ai_generated = effective_ai_generated(opts.ai_generated, &article_md);
     let bad_dates = verify_copy_facts(&copy, &allowed);
@@ -1220,6 +1225,7 @@ fn build_video_package(
         "allowed_terms": waived,
         "ai_declaration_required": ai_generated,
         "copy_risk": copy_risk_json(&copy),
+        "copy_wordlist": copy_rewrites,
         "copy_dates_all_from_facts": bad_dates.is_empty(),
         "pitfall_precheck": pitfall_check_field(&pitfall),
         "passed": passed,

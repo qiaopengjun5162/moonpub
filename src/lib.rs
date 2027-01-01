@@ -24,6 +24,7 @@ pub mod cli_output_contract;
 pub mod collection_boundary;
 pub mod config;
 pub mod converge_check;
+mod copy_wordlist;
 mod diversion;
 mod douyin_article;
 mod douyin_package;

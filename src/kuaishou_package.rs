@@ -392,7 +392,9 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         .unwrap_or("请在此填写标题")
         .to_owned();
     let body = read_caption(opts)?;
-    let copy = build_caption(&title, &body, &tags);
+    // 词表先于禁词门禁：同源文案在各平台只按词表分叉，不再靠人工临场改词
+    // （2027-01-01 快手硬闸门实测「GPS」→「未标注地点」固化于此）。
+    let (copy, copy_rewrites) = crate::copy_wordlist::apply(&build_caption(&title, &body, &tags));
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let passed = hits.is_empty();
@@ -448,6 +450,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "image_count": images.len(),
         "video_count": videos.len(),
         "ai_declaration_required": opts.ai_generated,
+        "copy_wordlist": copy_rewrites,
     });
     write_json(&out.join("checks.json"), &checks)?;
 
@@ -492,6 +495,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
+        "copy_wordlist": copy_rewrites,
         "overall_passed": passed,
         "publish_action": "none",
     }))
@@ -613,6 +617,37 @@ mod tests {
         assert!(found.contains(&"2026-12-14".to_owned()));
         assert!(found.iter().any(|d| d.contains("2025年3月2日")));
         assert!(dates_in_copy("没有日期").is_empty());
+    }
+
+    /// 2027-01-01 实测：快手硬闸门拒「GPS」，人工改成「未标注地点」才过。
+    /// 现在词表在门禁前自动改写——caption.txt 落盘的就是改写后的文案，
+    /// checks.json 逐条留痕，同源文案不再靠人工改词在各平台分叉。
+    #[test]
+    fn gps_term_is_rewritten_by_the_wordlist_before_the_gate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("kuaishou-wordlist")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([10, 20, 30]),
+        ));
+        img.save(src.join("01.png"))?;
+        let note = root.join("note.txt");
+        fs::write(&note, "照片无 GPS 信息，只有树影。")?;
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(note.to_string_lossy().into_owned());
+        let result = build_package(&o)?;
+        assert_eq!(result["overall_passed"], true, "词表改写后不该再撞禁词门禁");
+        let caption = fs::read_to_string(out.join("caption.txt"))?;
+        assert!(caption.contains("未标注地点"), "{caption}");
+        assert!(!caption.contains("GPS"), "{caption}");
+        let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
+        assert_eq!(checks["forbidden_hits"], json!([]));
+        assert_eq!(checks["copy_wordlist"], json!(["GPS→未标注地点（1 处）"]));
+        Ok(())
     }
 
     #[test]

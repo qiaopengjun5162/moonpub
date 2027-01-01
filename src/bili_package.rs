@@ -362,7 +362,8 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
             .map_err(|e| format!("图片 {} 未通过 B 站上传判据：{e}", src_img.display()))?;
     }
     let (body, text_is_placeholder) = read_text(opts)?;
-    let text = build_text(&body, &tags);
+    // 词表先于禁词门禁：同源文案在各平台只按词表分叉（见 src/copy_wordlist.rs）。
+    let (text, copy_rewrites) = crate::copy_wordlist::apply(&build_text(&body, &tags));
     let hits = forbidden_hits(&text);
     let dates = dates_in_copy(&text);
     let text_chars = text.chars().count();
@@ -406,6 +407,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
         "text_is_placeholder": text_is_placeholder,
+        "copy_wordlist": copy_rewrites,
     });
     write_json(&out.join("checks.json"), &checks)?;
 
@@ -465,6 +467,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
+        "copy_wordlist": copy_rewrites,
         "overall_passed": passed,
         "publish_action": PUBLISH_ACTION,
     }))

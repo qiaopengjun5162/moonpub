@@ -559,6 +559,8 @@ const RULES: &[Rule] = &[
 /// `mcp_config` 是接入配置的纯格式化层（2026-12-22）：只把命令层给它的路径拼成
 /// `mcpServers` JSON 与提示词；一旦反过来认识配置加载、发布模块或网络栈，
 /// 「接入提示只描述本地 stdio、不碰凭据」就守不住了。
+/// `copy_wordlist` 是文案词表（2027-01-01）：纯字符串→字符串的确定性替换，
+/// 一旦 import 平台模块就会变成「某个平台的改词规则」，跨平台同源文案立刻分叉。
 const LEAVES: &[&str] = &[
     "theme",
     "html",
@@ -572,6 +574,7 @@ const LEAVES: &[&str] = &[
     "policy",
     "policy_state",
     "mcp_config",
+    "copy_wordlist",
 ];
 
 /// 命令层：只许被同类依赖。
@@ -885,6 +888,7 @@ fn the_scanner_actually_sees_dependencies() {
         "youtube->http_client",
         "youtube->receipt",
         "xhs_package->image_frame",
+        "kuaishou_package->copy_wordlist",
         "publish_plan->publish_ledger",
         "publish_plan->cli",
         "publish_material->cli",
