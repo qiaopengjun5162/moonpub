@@ -521,9 +521,20 @@ fn render_cover(props: &[(&str, &str)], theme: &theme::Theme) -> String {
     };
     let title = html_escape(get("title"));
     let subtitle = html_escape(get("subtitle"));
+    // 小标只在作者显式写了 `tag` 时渲染，不写死「READING · NOTES」替内容定性。
+    let tag = get("tag").trim();
+    let tag_html = if tag.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section style=\"display:inline-block;background:#fff;color:{};font-size:11px;font-weight:bold;letter-spacing:2px;padding:4px 10px;margin-bottom:18px;\">{}</section>\n",
+            theme.accent,
+            html_escape(tag)
+        )
+    };
     format!(
-        "<section style=\"margin:0;background:{};padding:48px 24px 36px;color:#fff;\">\n<section style=\"display:inline-block;background:#fff;color:{};font-size:11px;font-weight:bold;letter-spacing:2px;padding:4px 10px;margin-bottom:18px;\">READING · NOTES</section>\n<h1 style=\"margin:0 0 8px;font-size:28px;font-weight:900;line-height:1.2;color:#fff;\">{title}</h1>\n<p style=\"margin:8px 0 0;font-size:14px;color:{};\">{subtitle}</p>\n</section>\n\n",
-        theme.accent, theme.accent, theme.text_muted
+        "<section style=\"margin:0;background:{};padding:48px 24px 36px;color:#fff;\">\n{tag_html}<h1 style=\"margin:0 0 8px;font-size:28px;font-weight:900;line-height:1.2;color:#fff;\">{title}</h1>\n<p style=\"margin:8px 0 0;font-size:14px;color:{};\">{subtitle}</p>\n</section>\n\n",
+        theme.accent, theme.text_muted
     )
 }
 

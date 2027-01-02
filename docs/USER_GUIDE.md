@@ -377,6 +377,7 @@ cover: /path/to/your-image.png
 `--style` > frontmatter `cover_style` > frontmatter `theme` > `[brand].cover_style` > `editorial`。
 建议配一个非黄风格（如 `geek-black`），否则最后的 `editorial` 是暖米褐底、在禁用色系里。
 `[brand].cover_tag` 同理是封面分类小标的全站默认值，frontmatter `cover_tag` 可覆盖。
+**不写 `cover_tag` 就不渲染小标**：各封面模板不再自带「读书笔记」「READING NOTES」这类写死标签，避免替作者给内容定性。
 
 `moonpub cover article.md --square --screenshot` 会额外出一张 1080×1080 分享方卡，
 标题取 frontmatter `cover_title`；字数（4–10 字）、句读标点、疑问式开头会提示但不拦生成。

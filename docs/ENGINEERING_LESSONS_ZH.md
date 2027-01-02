@@ -16,6 +16,18 @@
 
 ## 高优先级经验
 
+### 2027-01-02 封面写死「读书笔记」：cover_tag 没接进老模板，等于替作者给内容定性
+
+**现象：** 《生活不是一场闲时游戏》用 `cover_style: ink` 出封面，封面顶部出现「读书笔记」——那只是用户随手收集的一句话，不一定是读书笔记。查代码：`cover_tag` 对 Ink / Gradient / Sunset / Literary / Dark / Clean / Warm / Forest 这八个模板不生效（只有 geek-black / blueprint / ai-lab 接了 tag），模板自带写死小标；`:::cover` 正文块同样写死 `READING · NOTES`。
+
+**根因：** `generate_cover_html` 把这些样式的 renderer 只传 title/subtitle/author，`tag` 参数根本没进函数，模板里 `<div class="tag">…</div>` 是硬编码字符串。默认值因此成了替内容定性的类目标签，与「封面分类小标来自 cover_tag」的约定相反；只有作者在封面预览里肉眼核对才可能发现。
+
+**修复：** 八个老模板的 renderer 增加 `tag: Option<&str>`，统一走 `tag_html()`：Some 渲染传入文字，None 不输出 `.tag` 节点（默认留空）；`generate_cover_html` 把解析好的 `tag` 全部传入；`markdown/blocks.rs::render_cover`（`:::cover`）新增可选 `tag` 属性，不写不显示。`dark_cover_contains_title` 改为断言无 tag 时不出标签，新增 `legacy_styles_only_render_a_tag_from_cover_tag` 覆盖八个样式「无 tag 不出、旧写死文字消失、有 tag 渲染传入值」。
+
+**防复发：** 模板/卡片里凡是给内容贴类目的小标，只能来自 `cover_tag`（frontmatter 或 `[brand]`），不得写死；没给就不渲染。新增封面样式时复用同一份 `tag_html()`。
+
+**证据：** `cargo nextest run` 4072 passed / 2 skipped；`./scripts/check-clean.sh` 4638 个生产函数、28 笔在册；`./scripts/check-invariants.sh` 90 条对齐；`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 干净。
+
 ### 2027-01-01 给 tag 上跑的 release 流程挂 workflow_run，成功也一条 run 不触发
 
 **现象：** v0.4.80 走 2026-12-31 新加的自动发版链：合并 release PR → `release-please.yml` 的 `publish-draft` job 发布 draft 并 `gh workflow run release.yml --ref v0.4.80` → release run `53088227177` 8 个 job 全 success、11 个资产发布完成（04:46:53Z）。但 `release-asset-smoke.yml` 的「已发布资产对账」一条 run 都没起：等了 4 分钟查 `/actions/runs` 与 workflow runs 都为空，只能手动 `gh workflow run release-asset-smoke.yml -f tag=v0.4.80`（run `53090702435` success，三层输出齐全）。也就是说 `#763` 里「release 成功后由 `workflow_run` 自动接上对账」这条机制从未生效。

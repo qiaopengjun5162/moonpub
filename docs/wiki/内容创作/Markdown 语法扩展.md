@@ -378,7 +378,7 @@ Moonpub 的 Markdown 扩展以“分块 + 行内”的双层渲染为核心，�
 - :::checklist：勾选清单（- [x], - [ ]）
 - :::key-points：关键点（- 前缀）
 - :::pull-quote：引用卡片（source）
-- :::cover：封面卡片（title, subtitle）
+- :::cover：封面卡片（title, subtitle, tag，tag 可选，不写不显示小标）
 - :::letter-card：短笺（title, date）
 - :::scene-card：场景（label, place）
 - :::closing-card：收尾（label）
