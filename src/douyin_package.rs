@@ -49,7 +49,8 @@ pub const TITLE_PLATFORM_LIMIT: usize = 20;
 /// 正文保守阈值 1000 字（第三方发布商口径交集，非抖音官方数字）。
 const CAPTION_LOCAL_LIMIT: usize = 1000;
 /// 话题数本地上限：第三方发布商两页口径 5 / 9 的交集 = 5，非抖音官方数字。
-const MAX_TAGS: usize = 5;
+/// 正文自带话题与 `--tags` 的**合计**由 [`crate::tag_budget`] 硬门。
+pub const MAX_TAGS: usize = 5;
 
 /// 竖版 3:4 画布与重编码质量。重编码判据在共享底座 `image_frame`（选项 B，人已拍板）：
 /// 抖音与小红书共用一份实现，避免「同一判据抄两遍迟早会漂」。这里只留平台事实参数。
@@ -364,6 +365,9 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
     let body = read_caption(opts)?;
     // 词表先于禁词门禁：同源文案在各平台只按词表分叉（见 src/copy_wordlist.rs）。
     let (copy, copy_rewrites) = crate::copy_wordlist::apply(&build_caption(&title, &body, &tags));
+    // 话题合计硬门：正文自带 #话题 行与 --tags 追加行会叠加，只守 --tags 数量拦不住
+    // （2027-01-01 快手真机打回「话题标签数量超过上限」同款坑，抖音同构防守）。
+    let topics = crate::tag_budget::ensure_topic_budget(&copy, MAX_TAGS, "抖音")?;
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let title_chars = title.chars().count();
@@ -426,6 +430,7 @@ pub fn build_package(opts: &DouyinPackageOptions) -> Result<Value, String> {
         "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_limit_source": "third_party_intersection_not_douyin_official",
         "tag_count": tags.len(),
+        "topics": topics,
         "tag_limit_source": "third_party_intersection_not_douyin_official",
         "image_count": images.len(),
         "image_count_platform_spec": MAX_IMAGES_PLATFORM,

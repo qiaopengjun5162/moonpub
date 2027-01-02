@@ -52,8 +52,8 @@ use crate::bili;
 pub const MAX_IMAGES: usize = bili::DYNAMIC_MAX_IMAGES;
 /// 正文长度上限：与 `bili images` 同一份本地保护阈值（B 站文档未写死）。
 pub const TEXT_MAX_CHARS: usize = bili::DYNAMIC_TEXT_MAX_CHARS;
-/// 话题数量本地上限。
-const MAX_TAGS: usize = 10;
+/// 话题数量本地上限。正文自带话题与 `--tags` 的**合计**由 [`crate::tag_budget`] 硬门。
+pub const MAX_TAGS: usize = 10;
 
 const PUBLISH_ACTION: &str = "none";
 const SCHEMA: &str = "bili-package/v1";
@@ -454,6 +454,9 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
     let (body, text_is_placeholder) = read_text(opts)?;
     // 词表先于禁词门禁：同源文案在各平台只按词表分叉（见 src/copy_wordlist.rs）。
     let (text, copy_rewrites) = crate::copy_wordlist::apply(&build_text(&body, &tags));
+    // 话题合计硬门：正文自带 #话题# 行与 --tags 追加行会叠加，只守 --tags 数量拦不住
+    // （2027-01-01 快手真机打回「话题标签数量超过上限」同款坑，B 站同构防守）。
+    let topics = crate::tag_budget::ensure_topic_budget(&text, MAX_TAGS, "B 站")?;
     let hits = forbidden_hits(&text);
     let dates = dates_in_copy(&text);
     let text_chars = text.chars().count();
@@ -483,6 +486,7 @@ pub fn build_package(opts: &BiliPackageOptions) -> Result<Value, String> {
         "image_count_limit": MAX_IMAGES,
         "image_count_limit_source": "bilibili_dynamic_docs_max_9_images",
         "dates_need_human_review": dates,
+        "topics": topics,
         "ai_declaration_required": opts.ai_generated,
         "text_is_placeholder": text_is_placeholder,
         "copy_wordlist": copy_rewrites,
