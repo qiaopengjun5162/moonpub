@@ -2,6 +2,25 @@
 
 All notable changes to MoonPub.
 
+## [0.4.83](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.82...v0.4.83) (2027-01-02)
+
+
+### Features
+
+* **gate:** 验收证据绑快照、改后过期才能关任务 ([#795](https://github.com/qiaopengjun5162/moonpub/issues/795)) ([e5ca22a](https://github.com/qiaopengjun5162/moonpub/commit/e5ca22a1271e316ae26b3bc646cbf74e0b5eb1b7))
+* **publish:** --progress ndjson 汇总分段耗时与最慢步骤 ([#787](https://github.com/qiaopengjun5162/moonpub/issues/787)) ([71564ff](https://github.com/qiaopengjun5162/moonpub/commit/71564ff27983e883e246abb97d12b0904c29fb9f))
+* **skill-ab:** 只借装与不装 A/B 对照，只占上下文判不接入 ([#794](https://github.com/qiaopengjun5162/moonpub/issues/794)) ([c0ebf2f](https://github.com/qiaopengjun5162/moonpub/commit/c0ebf2f3693d09950c9399023a15c56356b78093))
+* **supply-chain:** 静态扫 MCP 配置与 lockfile 查 23 个仿冒包 ([#791](https://github.com/qiaopengjun5162/moonpub/issues/791)) ([c42f87f](https://github.com/qiaopengjun5162/moonpub/commit/c42f87fce0ac8bf8508fa08a5e58daba897ea8c7))
+
+
+### Bug Fixes
+
+* **config:** 未知配置键即停，不再静默忽略 ([#782](https://github.com/qiaopengjun5162/moonpub/issues/782)) ([8169e86](https://github.com/qiaopengjun5162/moonpub/commit/8169e8646542ad1bad0e5454e6bebcbff9535967))
+* **publish:** 话题上限改代码硬门禁；新增发布经验复用手册 ([f6daaf3](https://github.com/qiaopengjun5162/moonpub/commit/f6daaf3de6ebd553ec09dae522dc346c50240b15))
+* **publish:** 话题上限改代码硬门禁；新增发布经验复用手册 ([f4ccdee](https://github.com/qiaopengjun5162/moonpub/commit/f4ccdee9847d47dd9464ce5dc583944062a43e95))
+* **quote:** 多行引文保留原行，不再被并成一段 ([#776](https://github.com/qiaopengjun5162/moonpub/issues/776)) ([6da0527](https://github.com/qiaopengjun5162/moonpub/commit/6da05274943975035a756c2e6aff230fc462f61e))
+* **render:** h3 小标题去底色块，改居中两侧细线（参照热门图文排版） ([#784](https://github.com/qiaopengjun5162/moonpub/issues/784)) ([6a0a265](https://github.com/qiaopengjun5162/moonpub/commit/6a0a26599b0631fc03c5a2d204f2e9ebba7b2814))
+
 ## [0.4.82](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.81...v0.4.82) (2027-01-02)
 
 
