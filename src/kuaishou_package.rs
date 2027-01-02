@@ -469,11 +469,9 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_local_limit_is_not_platform_spec": false,
         "caption_limit_source": "platform_measured_2026_12_17",
-        "dates_need_human_review": dates,
-        "topics": topics,
+        "dates_need_human_review": dates, "topics": topics,
         "images_within_local_frame": dims_ok,
-        "image_count": images.len(),
-        "video_count": videos.len(),
+        "image_count": images.len(), "video_count": videos.len(),
         "ai_declaration_required": opts.ai_generated,
         "copy_wordlist": copy_rewrites,
     });
@@ -507,8 +505,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
-        "copy_wordlist": copy_rewrites,
-        "topics": topics,
+        "copy_wordlist": copy_rewrites, "topics": topics,
         "overall_passed": passed,
         "publish_action": "none",
     }))
