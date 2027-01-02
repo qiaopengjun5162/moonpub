@@ -5,6 +5,7 @@
 //! 不阻断主流程——进度是旁路观测，不能反过来弄挂正在跑的发布。
 #![allow(dead_code)] // P2.3 接线进 publish-all / compose 后移除
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,81 @@ impl ProgressEvent {
         self.rule = Some(rule);
         self
     }
+}
+
+/// 单个执行步骤的耗时汇总（按 step 累加，失败步骤也计入，慢在哪要看得见）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StepTiming {
+    pub step: String,
+    pub elapsed_ms: u64,
+    pub failed: bool,
+}
+
+/// 一次发布的分段耗时汇总：按耗时降序、同值按 step 字典序，保证输出稳定可复现。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimingSummary {
+    pub steps: Vec<StepTiming>,
+    pub total_ms: u64,
+}
+
+impl TimingSummary {
+    pub(crate) fn slowest(&self) -> Option<&StepTiming> {
+        self.steps.first()
+    }
+
+    /// 紧凑单行：分段明细 | 最慢 | 合计。只做旁路观测，不进台账、不改既有输出。
+    pub(crate) fn format_compact(&self) -> String {
+        let parts: Vec<String> = self
+            .steps
+            .iter()
+            .map(|item| {
+                if item.failed {
+                    format!("{} {}ms(failed)", item.step, item.elapsed_ms)
+                } else {
+                    format!("{} {}ms", item.step, item.elapsed_ms)
+                }
+            })
+            .collect();
+        let slowest = self
+            .slowest()
+            .map(|s| format!(" | 最慢：{} {}ms", s.step, s.elapsed_ms))
+            .unwrap_or_default();
+        format!(
+            "分段耗时：{}{} | 合计 {}ms",
+            parts.join(" / "),
+            slowest,
+            self.total_ms
+        )
+    }
+}
+
+/// 从进度事件流聚合分段耗时；只采 Done/Failed 且带 `elapsed_ms` 的事件，
+/// Skipped/Start 与无耗时事件一律忽略，避免把「没测到」伪装成 0。
+pub(crate) fn summarize_timings(events: &[ProgressEvent]) -> TimingSummary {
+    let mut by_step: BTreeMap<String, StepTiming> = BTreeMap::new();
+    for event in events {
+        let Some(ms) = event.elapsed_ms else { continue };
+        if !matches!(event.phase, StepPhase::Done | StepPhase::Failed) {
+            continue;
+        }
+        let entry = by_step
+            .entry(event.step.clone())
+            .or_insert_with(|| StepTiming {
+                step: event.step.clone(),
+                elapsed_ms: 0,
+                failed: false,
+            });
+        entry.elapsed_ms += ms;
+        entry.failed |= event.phase == StepPhase::Failed;
+    }
+    let mut steps: Vec<StepTiming> = by_step.into_values().collect();
+    steps.sort_by(|a, b| {
+        b.elapsed_ms
+            .cmp(&a.elapsed_ms)
+            .then_with(|| a.step.cmp(&b.step))
+    });
+    let total_ms = steps.iter().map(|s| s.elapsed_ms).sum();
+    TimingSummary { steps, total_ms }
 }
 
 /// 进度接收端：默认空实现，按需换成 NDJSON。
@@ -204,5 +280,60 @@ mod tests {
     fn ndjson_sink_swallows_write_errors() {
         let mut sink = NdjsonSink::new(FailingWriter);
         sink.emit(&event()); // 不应 panic
+    }
+
+    fn timed(step: &str, phase: StepPhase, ms: Option<u64>) -> ProgressEvent {
+        let mut e = ProgressEvent::new(
+            FlowKind::Publish,
+            "demo",
+            step,
+            phase,
+            ProgressCount { done: 0, total: 3 },
+        );
+        if let Some(ms) = ms {
+            e = e.elapsed(ms);
+        }
+        e
+    }
+
+    #[test]
+    fn summarize_ignores_start_skip_and_missing_elapsed() {
+        let events = vec![
+            timed("wechat", StepPhase::Start, None),
+            timed("wechat", StepPhase::Skipped, Some(999)),
+            timed("xhs", StepPhase::Done, None),
+        ];
+        assert_eq!(
+            summarize_timings(&events),
+            TimingSummary {
+                steps: vec![],
+                total_ms: 0
+            }
+        );
+        assert_eq!(
+            summarize_timings(&[]).format_compact(),
+            "分段耗时： | 合计 0ms"
+        );
+    }
+
+    #[test]
+    fn summarize_orders_by_elapsed_and_marks_failure() {
+        let events = vec![
+            timed("xhs", StepPhase::Done, Some(120)),
+            timed("wechat", StepPhase::Done, Some(300)),
+            timed("bili", StepPhase::Failed, Some(300)),
+            timed("xhs", StepPhase::Done, Some(80)),
+        ];
+        let summary = summarize_timings(&events);
+        assert_eq!(summary.total_ms, 800);
+        assert_eq!(summary.steps.len(), 3);
+        assert_eq!(summary.steps[0].step, "bili"); // 同值按字典序稳定
+        assert!(summary.steps[0].failed);
+        assert_eq!(summary.steps[1].step, "wechat");
+        assert_eq!(summary.steps[2].elapsed_ms, 200); // 同一步累加
+        assert_eq!(
+            summary.format_compact(),
+            "分段耗时：bili 300ms(failed) / wechat 300ms / xhs 200ms | 最慢：bili 300ms | 合计 800ms"
+        );
     }
 }
