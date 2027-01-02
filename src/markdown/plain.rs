@@ -855,12 +855,21 @@ fn render_h2(text: &str, theme: &theme::Theme, refs: &LinkRefs) -> String {
 }
 
 fn render_h3(text: &str, theme: &theme::Theme, refs: &LinkRefs) -> String {
+    // 2027-01-02：用户否掉「左侧粗条 + accent_soft 底色」的小标题——元旦照片文
+    // 预览里这条浅底色读成一块粉色横条（「粉、太普通、很难看」）。翻热门图文
+    // 排版（摄影随笔/旅拍类高阅读量文章）的共性：小标题不用底色块，靠居中 +
+    // 两侧细线分层；颜色只在 h2 色条与点缀处出现。细线吃 border 色（弱化），
+    // 字距放宽到 0.12em，让三四个字的章节标题在居中排布下站得住。
+    let side_line = format!(
+        "<span style=\"display:inline-block;width:32px;height:1px;background:{};vertical-align:middle;\"></span>",
+        theme.border
+    );
     format!(
-        "<h3 style=\"font-size: 17px; font-weight: 700; color: {}; margin: 1.9em 0 0.7em; padding: 7px 12px; border-left: 3px solid {}; background: {}; border-radius: 0 6px 6px 0; letter-spacing: 0.02em; line-height:1.5;\">{}</h3>\n\n",
+        "<h3 style=\"text-align:center;margin:2.4em 0 1.2em;line-height:1.5;\">{}<span style=\"font-size:17px;font-weight:700;color:{};letter-spacing:0.12em;margin:0 14px;vertical-align:middle;\">{}</span>{}</h3>\n\n",
+        side_line,
         theme.heading_color,
-        theme.accent,
-        theme.accent_soft,
-        inline_md_with_refs(text, theme, refs)
+        inline_md_with_refs(text, theme, refs),
+        side_line,
     )
 }
 
