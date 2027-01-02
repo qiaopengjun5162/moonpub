@@ -75,6 +75,18 @@ pub enum AppError {
     #[error("config already exists: {}", .0.display())]
     ConfigExists(PathBuf),
 
+    /// `moonpub.toml` 里出现了未声明的键或段。
+    ///
+    /// 未知键以前被静默忽略：塞一个拼错的 `dry_run = true` 进配置，命令照常
+    /// 启动，用户以为开关生效了——和「`--readonly` 拼错仍以可写方式启动」
+    /// 是同一种事故形状（MCP filesystem 3.0.0 教训：未声明参数必须拒绝）。
+    /// 错误码沿用 `invalid_config` 家族：都是本地配置不合法，不新增对外码。
+    #[error(
+        "unknown config key(s) in moonpub.toml: {keys}\n  undeclared keys are rejected instead of silently ignored — a misspelled key must never let a command start as if the setting applied\n  fix the name or remove the line(s), then run `moonpub doctor`",
+        keys = .keys.join(", ")
+    )]
+    UnknownConfigKey { keys: Vec<String> },
+
     #[error("invalid number for {flag}: {value}")]
     InvalidNumber { flag: &'static str, value: String },
 
