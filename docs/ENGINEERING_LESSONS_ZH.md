@@ -16,6 +16,30 @@
 
 ## 高优先级经验
 
+### 2027-01-02 发布防重只在带 `--article` 时生效：第二次手动发布绕过台账，同一号发出两条重复
+
+**现象：** 元旦照片文发抖音时，第一次走 `publish-all`（带统一台账）已提交，第二次手动 `douyin-publish` 想给另一账号发，两个账号却都恢复了同一个 `douyin-session.json`，且第二次没带 `--article`，结果同一抖音号发出两条重复「元旦」（15:45 / 15:48）。同日快手前两轮填表点发布被平台打回（话题标签超上限 4），回执停在 `unverified`，也一度被当成已发出。
+
+**根因：** 重复拦截只挂在 `--article` 通往统一台账的那条路径上，裸跑 `douyin-publish` 不查台账；`publish_action` 状态机发布后没有推进写回，已标记态的门也拦不住新进程。`unverified` 回执语义是「没拿到明确成功标志」，当小问题忽略等于把失败当成功。多账号场景下会话文件是单槽的，profile 目录切换不能证明会话已换号。
+
+**修复：** 第二次发布的两条按用户决定保留不删；第二账号先归档旧 `douyin-session.json` / profile 再扫码重登才真正分开。快手改用去掉话题行的文案 + 3 个话题（`#跑步 #夜跑 #元旦`）重建后，作品管理页出现 reviewing 的作品才确认发出。
+
+**防复发：** 任何平台发布命令必须带 `--article` 接统一台账（防重唯一入口）；发布前查台账与平台同名作品；发布后必须拿到明确成功标志（作品管理页可见 / 发表记录 / 链接可开），`unverified` 一律视为未发出并重查。多账号发布先归档旧登录态再登新号，并验证会话文件确实不同。各平台话题上限入打包检查（快手 ≤3，文案尾行 hashtag 与 `--tags` 会叠加）。
+
+**证据：** `packages/douyin/publish-log/05_verify_content.png` 内容管理页 15:45/15:48 两条重复均 reviewing；快手 `03_after_publish_click.png` 红条「内容发布失败：话题标签数量超过上限：4」，重发后 `05_verify_content.png` 显示「共 1 个作品」审核中。完整错误清单见 `writing/operations/2027-01-02-发布错误清单与防复发规则.md`。
+
+### 2027-01-02 改渲染代码后增量编译缓存不出新样式：先用最小样例验证二进制里真有新产物
+
+**现象：** `render_h3` 从粉底色块改成居中细线后重新 `cargo build` + `moonpub render`，输出仍是旧样式；`strings` 里新旧字符串都在，一度以为还有别处藏着旧模板。最后 `touch src/markdown/plain.rs` 强制重编才生效。
+
+**根因：** 改动落在库 crate（`plain.rs`）里，`cargo build --bin moonpub` 的增量缓存没有把新代码链进二进制（改动被识别为无变化），旧字符串来自链接进来的旧对象文件。
+
+**修复：** `touch` 改动的源文件强制重编，用 `/tmp` 最小 markdown 样例渲染确认新样式进了产物，再渲染正式文章。
+
+**防复发：** 改渲染/样式代码后，先用最小样例验证产物里是新样式（`grep` 新样式字符串或截图），再批量渲染正式内容；不要拿「命令跑成功」当「新代码生效」。验证二进制内容用 `rg -a -c <新样式串> target/debug/moonpub`。
+
+**证据：** 重编后 `/tmp/h3test2.html` 的 `<h3>` 为 `text-align:center;margin:2.4em...` 新样式；元旦文章 `index.html` 含 5 处新样式、0 处 `#f7ebe8`。
+
 ### 2027-01-02 封面写死「读书笔记」：cover_tag 没接进老模板，等于替作者给内容定性
 
 **现象：** 《生活不是一场闲时游戏》用 `cover_style: ink` 出封面，封面顶部出现「读书笔记」——那只是用户随手收集的一句话，不一定是读书笔记。查代码：`cover_tag` 对 Ink / Gradient / Sunset / Literary / Dark / Clean / Warm / Forest 这八个模板不生效（只有 geek-black / blueprint / ai-lab 接了 tag），模板自带写死小标；`:::cover` 正文块同样写死 `READING · NOTES`。
