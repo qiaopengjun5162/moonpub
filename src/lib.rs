@@ -100,6 +100,7 @@ pub mod ship;
 pub mod skill_mcp_prescan;
 pub mod status;
 pub mod system;
+pub mod tag_budget;
 pub mod vkh_dedup;
 
 mod ai_flavor;

@@ -105,6 +105,15 @@ pub(crate) fn validate(plan: &PostImagesPlan) -> Result<(), AppError> {
             voucher: false,
         });
     }
+    // 话题合计硬门（2027-01-01 快手同款坑的同构防守）：正文自带 #话题# 行会与
+    // 追加话题叠加，只守拼接前的数量拦不住，这里对真正要发出的 text 数话题。
+    crate::tag_budget::ensure_topic_budget(text, crate::bili_package::MAX_TAGS, "B 站").map_err(
+        |e| AppError::BiliApi {
+            code: 0,
+            message: e,
+            voucher: false,
+        },
+    )?;
 
     if plan.images.is_empty() {
         return Err(AppError::BiliApi {
@@ -644,6 +653,22 @@ mod tests {
     fn validate_accepts_a_normal_plan() {
         let image = temp_image("ok.jpg");
         validate(&plan("正文", &[image.to_str().unwrap()])).expect("正常输入应通过");
+    }
+
+    /// 话题合计硬门：正文自带话题 + 追加话题叠加超上限必须拦（2027-01-01 快手
+    /// 同款坑的同构防守；回归见 kuaishou_publish::tests::stacked…）。
+    #[test]
+    fn validate_rejects_more_topics_than_the_cap() {
+        let image = temp_image("tags.jpg");
+        let text = "正文 #一# #二# #三# #四# #五# #六# #七# #八# #九# #十# #十一#";
+        let err =
+            validate(&plan(text, &[image.to_str().unwrap()])).expect_err("超话题上限必须报错");
+        let msg = err.to_string();
+        assert!(msg.contains("超过上限 10"), "{msg}");
+        assert!(msg.contains("十一"), "{msg}");
+        // 10 个恰好贴线：必须放行。
+        let at_cap = "正文 #一# #二# #三# #四# #五# #六# #七# #八# #九# #十#";
+        validate(&plan(at_cap, &[image.to_str().unwrap()])).expect("贴线 10 个应通过");
     }
 
     /// 正文上限是本地保护，但必须真的生效。

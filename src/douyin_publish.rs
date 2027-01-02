@@ -407,6 +407,9 @@ pub fn plan_from_package(package: &Path) -> Result<DouyinPlan, String> {
         .trim()
         .to_owned();
     ensure_live_copy_has_no_forbidden(&title, &caption)?;
+    // 话题合计硬门（2027-01-01 快手同款坑的同构防守）：caption 自带 #话题 行会与
+    // tags 追加行叠加，最终填进描述框的话题合计超限在点发布时才被平台打回。
+    crate::tag_budget::ensure_topic_budget(&caption, crate::douyin_package::MAX_TAGS, "抖音")?;
     let tags: Vec<String> = manifest["tags"]
         .as_array()
         .map(|arr| {

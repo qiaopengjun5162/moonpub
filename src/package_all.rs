@@ -1547,6 +1547,8 @@ mod tests {
             "部分平台打包失败",
             "抖音",
             "话题最多 5 个",
+            "快手",
+            "话题最多 3 个",
             "manifest 已写入",
         ] {
             assert!(
@@ -1557,7 +1559,7 @@ mod tests {
         assert!(!message.contains("--allow-terms"), "{message}");
         let manifest = read_json(&root.join("pkg/manifest.json"));
         assert_eq!(manifest["overall_passed"], false);
-        assert_eq!(manifest["failed_platforms"], json!(["douyin"]));
+        assert_eq!(manifest["failed_platforms"], json!(["douyin", "kuaishou"]));
         assert_eq!(manifest["not_passed_platforms"], json!([]));
         assert_eq!(manifest["platforms"]["douyin"]["status"], "error");
         assert!(
@@ -1566,16 +1568,24 @@ mod tests {
                 .unwrap()
                 .contains("话题最多 5 个")
         );
-        for id in ["xhs", "kuaishou", "channels", "bili"] {
+        assert_eq!(manifest["platforms"]["kuaishou"]["status"], "error");
+        assert!(
+            manifest["platforms"]["kuaishou"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("话题最多 3 个")
+        );
+        for id in ["xhs", "channels", "bili"] {
             assert_eq!(manifest["platforms"][id]["status"], "built", "{id}");
         }
         let next = manifest["next_step"].as_str().unwrap();
         assert!(
-            next.contains("--platforms xhs,kuaishou,wechat-channels,bili "),
+            next.contains("--platforms xhs,wechat-channels,bili "),
             "{next}"
         );
         assert!(next.contains("--material "), "{next}");
         assert!(!next.contains("douyin"), "{next}");
+        assert!(!next.contains("kuaishou"), "{next}");
     }
 
     #[test]

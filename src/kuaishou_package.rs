@@ -50,8 +50,11 @@ const BG: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);
 /// 文案长度上限（含标题、正文、话题与换行）。2026-12-17 真机校准：平台实际为
 /// 500 字符（526 字符被「描述超过字数限制」拒绝，488 字符通过）；超了只标提示，不判死。
 const CAPTION_LOCAL_LIMIT: usize = 500;
-/// 话题数量本地上限。
-const MAX_TAGS: usize = 10;
+/// 话题数量上限。2027-01-01 真机校准：3 个实测可发；文案自带话题行与 `--tags`
+/// 叠加超限被平台打回「话题标签数量超过上限：4」（平台精确上限 3–4 待核实，
+/// 按保守 3 卡）。`--tags` 与正文自带话题的**合计**由 [`crate::tag_budget`] 硬门，
+/// 只数 `--tags` 拦不住 2027-01-01 那种「尾行 8 个 #话题 + 追加」的叠加。
+const MAX_TAGS: usize = 3;
 
 const IMG_EXT: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
 const VIDEO_EXT: &[&str] = &[".mp4", ".mov"];
@@ -413,6 +416,9 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
     // 词表先于禁词门禁：同源文案在各平台只按词表分叉，不再靠人工临场改词
     // （2027-01-01 快手硬闸门实测「GPS」→「未标注地点」固化于此）。
     let (copy, copy_rewrites) = crate::copy_wordlist::apply(&build_caption(&title, &body, &tags));
+    // 话题合计硬门（2027-01-01 快手真机教训）：正文自带 #话题 行与 --tags 追加行
+    // 会叠加，只守 --tags 数量拦不住；超上限直接拒绝打包，别等平台打回。
+    let topics = crate::tag_budget::ensure_topic_budget(&copy, MAX_TAGS, "快手")?;
     let hits = forbidden_hits(&copy);
     let dates = dates_in_copy(&copy);
     let passed = hits.is_empty();
@@ -463,10 +469,9 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "caption_within_local_limit": copy.chars().count() <= CAPTION_LOCAL_LIMIT,
         "caption_local_limit_is_not_platform_spec": false,
         "caption_limit_source": "platform_measured_2026_12_17",
-        "dates_need_human_review": dates,
+        "dates_need_human_review": dates, "topics": topics,
         "images_within_local_frame": dims_ok,
-        "image_count": images.len(),
-        "video_count": videos.len(),
+        "image_count": images.len(), "video_count": videos.len(),
         "ai_declaration_required": opts.ai_generated,
         "copy_wordlist": copy_rewrites,
     });
@@ -500,7 +505,7 @@ pub fn build_package(opts: &KuaishouPackageOptions) -> Result<Value, String> {
         "dates_need_human_review": dates,
         "ai_declaration_required": opts.ai_generated,
         "copy_risk": copy_risk,
-        "copy_wordlist": copy_rewrites,
+        "copy_wordlist": copy_rewrites, "topics": topics,
         "overall_passed": passed,
         "publish_action": "none",
     }))
@@ -652,6 +657,42 @@ mod tests {
         let checks: Value = serde_json::from_str(&fs::read_to_string(out.join("checks.json"))?)?;
         assert_eq!(checks["forbidden_hits"], json!([]));
         assert_eq!(checks["copy_wordlist"], json!(["GPS→未标注地点（1 处）"]));
+        Ok(())
+    }
+
+    /// 2027-01-01 真机教训的回归：正文尾行自带话题 + `--tags` 追加行叠加超上限时，
+    /// 必须在打包时就拒绝——当时只守 `--tags` 数量，8 个自带话题一路走到平台才被打回。
+    #[test]
+    fn stacked_body_topics_over_budget_reject_the_package() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_root("kuaishou-topics")?;
+        let src = root.join("src");
+        let out = root.join("out");
+        fs::create_dir_all(&src)?;
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2,
+            2,
+            image::Rgb([4, 5, 6]),
+        ));
+        img.save(src.join("01.png"))?;
+        let note = root.join("note.txt");
+        // 正文尾行自带 4 个话题，--tags 再加 2 个，合计 6 个 > MAX_TAGS=3。
+        fs::write(&note, "元旦夜跑。\n\n#a #b #c #d")?;
+        let mut o = opts(&src, &out);
+        o.caption_file = Some(note.to_string_lossy().into_owned());
+        o.tags = Some("e|f".to_owned());
+        let err = build_package(&o).unwrap_err();
+        assert!(err.contains("超过上限 3"), "{err}");
+        assert!(err.contains("#a") && err.contains("#e"), "{err}");
+        // 合计不超过上限时正常出包（自带 2 + tags 1 = 3，去重后 3）。
+        fs::write(&note, "元旦夜跑。\n\n#a #b")?;
+        let mut o2 = opts(&src, &root.join("out2"));
+        o2.caption_file = Some(note.to_string_lossy().into_owned());
+        o2.tags = Some("c".to_owned());
+        let result = build_package(&o2)?;
+        assert_eq!(result["overall_passed"], true);
+        assert_eq!(result["topics"], json!(["a", "b", "c"]));
+        fs::remove_dir_all(root)?;
         Ok(())
     }
 

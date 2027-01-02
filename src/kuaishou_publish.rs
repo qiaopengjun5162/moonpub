@@ -102,7 +102,9 @@ pub const UPLOAD_IN_PROGRESS_KEYWORDS: &[&str] = &["上传中", "正在上传", 
 /// 上传完成的正向标记（第三方实现用「上传完成 / 上传成功 / 重新上传 / 更换视频」）。
 pub const UPLOAD_DONE_KEYWORDS: &[&str] = &["上传完成", "上传成功", "重新上传", "更换视频"];
 
-/// 快手编辑器只认前 3 个话题（第三方开源实现口径，本仓库尚无真机校准）。
+/// 快手编辑器只认前 3 个话题（第三方开源实现口径 + 2027-01-01 真机：3 个实测可发，
+/// 叠加超限被平台打回「话题标签数量超过上限：4」）。正因只填前 3 个，正文自带话题行
+/// 会与它们叠加，最终 description 的话题合计由 [`crate::tag_budget`] 硬门。
 const MAX_TAGS: usize = 3;
 /// 描述总长上限（含标题、正文、话题与换行；2026-12-17 真机校准：526 字符被平台
 /// 「描述超过字数限制」拒绝，删掉重复话题行后 488 字符通过，平台实际口径为 500）。
@@ -691,6 +693,10 @@ fn copy_from_package(
         return Err("合规包没有真实正文（仍是占位），拒绝填表".to_owned());
     }
     let description = build_description(&title, body_trimmed, &tags);
+    // 话题合计硬门（2027-01-01 真机教训）：strip_tag_line 只剥掉与 tags 相同的追加行，
+    // 正文自带的 #话题 行会留下来与前 MAX_TAGS 个话题叠加，平台照样全部计入并在点发布
+    // 时打回「话题标签数量超过上限」。这里对最终 description 数话题，超限拒绝填表。
+    crate::tag_budget::ensure_topic_budget(&description, MAX_TAGS, "快手")?;
     let desc_chars = description.chars().count();
     if desc_chars > CAPTION_LIMIT {
         return Err(format!(
@@ -2820,6 +2826,31 @@ mod tests {
         // 正文里原来的 5 个话题行被剥掉，末尾只拼前 3 个，不会出现两遍。
         assert_eq!(plan.description, "标题\n\n正文\n\n#a #b #c");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 2027-01-01 真机教训的回归：正文自带 `#话题` 行剥不掉（strip_tag_line 只认
+    /// manifest tags 那一行），与前 3 个话题叠加后照样超限，平台在点发布时打回。
+    /// 发布侧必须对最终 description 数话题并拒绝填表，不能只信打包时的 --tags 数。
+    #[test]
+    fn plan_rejects_body_topics_stacked_over_limit() {
+        let root = temp_dir("topic-stack");
+        write_package(
+            &root,
+            "标题",
+            "正文\n\n#x #y #z #w",
+            &["a"],
+            &[("01.jpg", "image")],
+        );
+        let err = plan_from_package(&root).unwrap_err();
+        assert!(err.contains("超过上限 3"), "{err}");
+        assert!(err.contains("#x") && err.contains("#a"), "{err}");
+        // 合计去重后恰好 3 个时放行：自带 2 + tags 1。
+        let ok = temp_dir("topic-ok");
+        write_package(&ok, "标题", "正文\n\n#x #y", &["z"], &[("01.jpg", "image")]);
+        let plan = plan_from_package(&ok).unwrap();
+        assert_eq!(plan.description, "标题\n\n正文\n\n#x #y\n\n#z");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&ok);
     }
 
     #[test]
