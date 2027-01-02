@@ -50,6 +50,11 @@ docs/*.html
 /.workbuddy/memory/
 /.workbuddy/tmp/
 
+# Mirror of the same local agent memory written by the WorkBuddy plugin runner
+# (.workbuddy-ai/memory/2026-12-25..27.md showed up untracked on 2027-01-02).
+# Nothing under the path is tracked (`git ls-files .workbuddy-ai` is empty).
+/.workbuddy-ai/
+
 # Personal article corpus: the articles root is resolved per machine (`moonpub.toml` /
 # `--articles`), so the Markdown, rendered HTML, cover images and publish copies under
 # Articles/ are this repository's own outputs, not sources. Nothing under the path is
@@ -59,6 +64,13 @@ docs/*.html
 # Selected photo material for one article — original images plus their per-date render
 # folders (59 untracked entries the same day). Same reasoning as Articles/.
 /writing/photos-2026-select/
+
+# Same species one level over: the photo-pipeline article working dir
+# `writing/articles/photos-2026-11-25/` holds the generated article
+# (its `assets/*.jpg` were deleted per the publish-then-clean rule) plus the
+# one-day selection overview. Local retention only, not a repo source
+# (`git ls-files 'writing/articles/photos-*'` is empty).
+/writing/articles/photos-*/
 
 # Lean build artifacts (verification/lean/ is a decision record, not part of the build)
 /verification/lean/.lake/
@@ -157,6 +169,15 @@ writing/articles/**/.moonpub/
 /.moonpub/newspic-published.json
 /.moonpub/preview_to.*
 /.moonpub/publish-ledger.json
+# 台账锚点与归档备份（anchor 是账本封签链头，归档是清理时留下的旧账副本）、
+# flow 状态日志（记录每次发布流水跑到哪一步，含失败时的平台原始报错）、
+# 公众号 IP 白名单状态（含本机出口 IP 与上次 errcode）。全是本机运行状态：
+# 主账在 Obsidian，仓库不存，规则只对从未入库的路径生效（`git ls-files .moonpub` 为空）。
+/.moonpub/flow-ledger.jsonl
+/.moonpub/publish-ledger.anchor.json*
+/.moonpub/publish-ledger.json.archived-*
+/.moonpub/wechat-whitelist-state.json
+/.moonpub/wechat-whitelist-state.lock
 /.moonpub/wechat-image/
 # knowledge loop 的封签计划与存档体检报告（`archive plan` / `retention scan` 的产物）。
 /.moonpub/archive-plan-*.json
