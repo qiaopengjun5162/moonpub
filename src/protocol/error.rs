@@ -895,7 +895,11 @@ fn classify(error: &anyhow::Error, command: Option<&str>) -> (ErrorCode, String)
             ErrorCode::WechatIpWhitelistBlocked,
             "moonpub doctor".to_owned(),
         ),
-        AppError::InvalidConfig { .. } => (ErrorCode::InvalidConfig, "moonpub doctor".to_owned()),
+        // 未知配置键与非法配置值同一族：都是本地配置问题，next_step 都是 doctor，
+        // 不为内部细分新增对外码（与 `InvalidDate` → `invalid_article_path` 同理）。
+        AppError::InvalidConfig { .. } | AppError::UnknownConfigKey { .. } => {
+            (ErrorCode::InvalidConfig, "moonpub doctor".to_owned())
+        }
         AppError::NoDraftJson(_)
         | AppError::NoHtml(_)
         | AppError::StaleRender { .. }

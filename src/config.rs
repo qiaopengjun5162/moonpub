@@ -121,6 +121,52 @@ pub struct BrandConfig {
     pub cover_tag: Option<String>,
 }
 
+/// 各段已声明的键。`from_toml` 用它拒绝未知键：拼错即停，不静默忽略。
+/// 新增配置键时必须同步登记这里——漏登记等于把键变成启动即报错。
+const KNOWN_KEYS_BY_SECTION: &[(&str, &[&str])] = &[
+    ("articles", &["root"]),
+    (
+        "wechat",
+        &[
+            "appid",
+            "author",
+            "account_type",
+            "auth_method",
+            "expected_egress_ip",
+            "whitelist_policy",
+            "auto_publish",
+            "theme",
+            "collection",
+            "newspic_collection",
+            "thumb_media_id",
+            "author_bio",
+            "qrcode",
+        ],
+    ),
+    (
+        "footer",
+        &[
+            "enabled",
+            "variant",
+            "title",
+            "description",
+            "rules",
+            "qrcode",
+            "qrcode_note",
+            "follow_image",
+            "follow_text",
+            "divider",
+            "brand_name",
+            "brand_avatar",
+            "brand_bio",
+        ],
+    ),
+    ("blog", &["root", "kind", "category"]),
+    ("brand", &["cover_style", "cover_tag"]),
+    ("template", &["name"]),
+    ("ai", &["provider", "model", "api_key"]),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     pub articles_root: Option<PathBuf>,
@@ -154,9 +200,15 @@ pub struct Config {
 
 impl Config {
     /// Minimal TOML parser that extracts string values from our known keys.
-    pub fn from_toml(content: &str) -> Self {
+    ///
+    /// 未知键与未知段**即停**，不静默忽略（借 MCP filesystem 3.0.0 的「未声明
+    /// 参数即拒绝」）：一个拼错的键如果被静默吞掉，命令会照常启动，用户以为
+    /// 写上的开关生效了——和 `--readonly` 拼错仍以可写启动是同一种事故形状。
+    /// 只认声明的键；新增配置键时必须同时登记在 [`KNOWN_KEYS_BY_SECTION`]。
+    pub fn from_toml(content: &str) -> Result<Self, AppError> {
         let mut cfg = Self::default();
         let mut section = "";
+        let mut unknown: Vec<String> = Vec::new();
 
         for line in content.lines() {
             let line = line.trim();
@@ -164,76 +216,38 @@ impl Config {
                 continue;
             }
             if line.starts_with('[') {
-                section = line.trim_matches(|c: char| c == '[' || c == ']');
+                section = line.trim_matches(|c: char| c == '[' || c == ']').trim();
+                if !KNOWN_KEYS_BY_SECTION
+                    .iter()
+                    .any(|(name, _)| *name == section)
+                {
+                    unknown.push(format!("[{section}]"));
+                }
                 continue;
             }
             if let Some((key, value)) = split_toml_pair(line) {
-                let value = unescape_toml_string(value);
-                match section {
-                    "brand" => match key {
-                        "cover_style" => cfg.brand.cover_style = Some(value),
-                        "cover_tag" => cfg.brand.cover_tag = Some(value),
-                        _ => {}
-                    },
-                    "articles" if key == "root" => {
-                        cfg.articles_root = Some(PathBuf::from(value));
-                    }
-                    "blog" if key == "root" => {
-                        cfg.blog_root = Some(PathBuf::from(value));
-                    }
-                    "blog" if key == "kind" => {
-                        cfg.blog_kind = Some(value);
-                    }
-                    "blog" if key == "category" => {
-                        cfg.blog_category = Some(value);
-                    }
-                    "wechat" => match key {
-                        "appid" => cfg.wechat_appid = Some(value),
-                        "author" => cfg.wechat_author = Some(value),
-                        "account_type" => cfg.wechat_account_type = Some(value),
-                        "auth_method" => cfg.wechat_auth_method = Some(value),
-                        "expected_egress_ip" => cfg.expected_egress_ip = Some(value),
-                        "whitelist_policy" => cfg.whitelist_policy = Some(value),
-                        "auto_publish" => cfg.wechat_auto_publish = value == "true",
-                        "theme" => cfg.wechat_theme = Some(value),
-                        "collection" => cfg.wechat_collection = Some(value),
-                        "newspic_collection" => cfg.wechat_newspic_collection = Some(value),
-                        "thumb_media_id" => cfg.wechat_thumb_media_id = Some(value),
-                        "author_bio" => cfg.author_bio = Some(value),
-                        "qrcode" => cfg.qrcode_path = Some(value),
-                        _ => {}
-                    },
-                    "footer" => match key {
-                        "enabled" => cfg.footer.enabled = value == "true",
-                        "variant" => cfg.footer.variant = value,
-                        "title" => cfg.footer.title = value,
-                        "description" => cfg.footer.description = value,
-                        "rules" => cfg.footer.rules = value,
-                        "qrcode" => cfg.footer.qrcode = value,
-                        "qrcode_note" => cfg.footer.qrcode_note = value,
-                        "follow_image" => cfg.footer.follow_image = value,
-                        "follow_text" => cfg.footer.follow_text = value,
-                        "divider" => cfg.footer.divider = value,
-                        "brand_name" => cfg.footer.brand_name = value,
-                        "brand_avatar" => cfg.footer.brand_avatar = value,
-                        "brand_bio" => cfg.footer.brand_bio = value,
-                        _ => {}
-                    },
-                    "template" if key == "name" => {
-                        cfg.template_name = Some(value);
-                    }
-                    "ai" => match key {
-                        "provider" => cfg.ai_provider = Some(value),
-                        "model" => cfg.ai_model = Some(value),
-                        "api_key" => cfg.ai_api_key = Some(value),
-                        _ => {}
-                    },
-                    _ => {}
+                if section.is_empty() {
+                    // 任何段头之前出现的键都是未声明的：sample 配置的全部键都住段里。
+                    unknown.push(key.to_owned());
+                    continue;
                 }
+                let known_here = KNOWN_KEYS_BY_SECTION
+                    .iter()
+                    .find(|(name, _)| *name == section)
+                    .map(|(_, keys)| keys.contains(&key));
+                if known_here == Some(false) {
+                    unknown.push(format!("{section}.{key}"));
+                }
+                let value = unescape_toml_string(value);
+                apply_section_value(&mut cfg, section, key, &value);
             }
         }
 
-        cfg
+        if unknown.is_empty() {
+            Ok(cfg)
+        } else {
+            Err(AppError::UnknownConfigKey { keys: unknown })
+        }
     }
 
     pub fn load(path: &Path) -> Result<Self, AppError> {
@@ -241,7 +255,7 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
-        Ok(Self::from_toml(&content))
+        Self::from_toml(&content)
     }
 
     /// 「这次推送走 cookie 还是 appsecret」的唯一判定处。
@@ -327,6 +341,72 @@ fn parse_toml_value(rest: &str) -> &str {
         }
     }
     rest
+}
+
+/// 把一段里已声明的键写进 `Config`；未知键不会走到这里被赋值，只会被
+/// `from_toml` 记进报错清单。拆出独立函数也让 `from_toml` 留在形态预算内。
+fn apply_section_value(cfg: &mut Config, section: &str, key: &str, value: &str) {
+    match section {
+        "brand" => match key {
+            "cover_style" => cfg.brand.cover_style = Some(value.to_owned()),
+            "cover_tag" => cfg.brand.cover_tag = Some(value.to_owned()),
+            _ => {}
+        },
+        "articles" if key == "root" => {
+            cfg.articles_root = Some(PathBuf::from(value));
+        }
+        "blog" if key == "root" => {
+            cfg.blog_root = Some(PathBuf::from(value));
+        }
+        "blog" if key == "kind" => {
+            cfg.blog_kind = Some(value.to_owned());
+        }
+        "blog" if key == "category" => {
+            cfg.blog_category = Some(value.to_owned());
+        }
+        "wechat" => match key {
+            "appid" => cfg.wechat_appid = Some(value.to_owned()),
+            "author" => cfg.wechat_author = Some(value.to_owned()),
+            "account_type" => cfg.wechat_account_type = Some(value.to_owned()),
+            "auth_method" => cfg.wechat_auth_method = Some(value.to_owned()),
+            "expected_egress_ip" => cfg.expected_egress_ip = Some(value.to_owned()),
+            "whitelist_policy" => cfg.whitelist_policy = Some(value.to_owned()),
+            "auto_publish" => cfg.wechat_auto_publish = value == "true",
+            "theme" => cfg.wechat_theme = Some(value.to_owned()),
+            "collection" => cfg.wechat_collection = Some(value.to_owned()),
+            "newspic_collection" => cfg.wechat_newspic_collection = Some(value.to_owned()),
+            "thumb_media_id" => cfg.wechat_thumb_media_id = Some(value.to_owned()),
+            "author_bio" => cfg.author_bio = Some(value.to_owned()),
+            "qrcode" => cfg.qrcode_path = Some(value.to_owned()),
+            _ => {}
+        },
+        "footer" => match key {
+            "enabled" => cfg.footer.enabled = value == "true",
+            "variant" => cfg.footer.variant = value.to_owned(),
+            "title" => cfg.footer.title = value.to_owned(),
+            "description" => cfg.footer.description = value.to_owned(),
+            "rules" => cfg.footer.rules = value.to_owned(),
+            "qrcode" => cfg.footer.qrcode = value.to_owned(),
+            "qrcode_note" => cfg.footer.qrcode_note = value.to_owned(),
+            "follow_image" => cfg.footer.follow_image = value.to_owned(),
+            "follow_text" => cfg.footer.follow_text = value.to_owned(),
+            "divider" => cfg.footer.divider = value.to_owned(),
+            "brand_name" => cfg.footer.brand_name = value.to_owned(),
+            "brand_avatar" => cfg.footer.brand_avatar = value.to_owned(),
+            "brand_bio" => cfg.footer.brand_bio = value.to_owned(),
+            _ => {}
+        },
+        "template" if key == "name" => {
+            cfg.template_name = Some(value.to_owned());
+        }
+        "ai" => match key {
+            "provider" => cfg.ai_provider = Some(value.to_owned()),
+            "model" => cfg.ai_model = Some(value.to_owned()),
+            "api_key" => cfg.ai_api_key = Some(value.to_owned()),
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 pub fn sample_config() -> &'static str {
@@ -467,7 +547,8 @@ mod tests {
     use crate::cli::Options;
     use crate::config::{
         COOKIE_AUTH_COMMANDS, Config, THEME_HINT, WECHAT_CHANNEL_COMMANDS, resolve_channel,
-        resolve_whitelist_settings, sample_config, split_toml_pair,
+        resolve_whitelist_settings, sample_config, sample_config_for_articles_root,
+        split_toml_pair,
     };
     use crate::error::AppError;
     use crate::footer::FooterConfig;
@@ -483,7 +564,7 @@ root = "/my/blog"
 [articles]
 root = "/my/vault"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert_eq!(cfg.articles_root, Some(PathBuf::from("/my/vault")));
         assert_eq!(cfg.blog_root, Some(PathBuf::from("/my/blog")));
     }
@@ -498,7 +579,7 @@ category = "随笔"
 [wechat]
 author = "随笔"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert_eq!(cfg.blog_root, Some(PathBuf::from("/my/blog")));
         assert_eq!(cfg.blog_category.as_deref(), Some("随笔"));
         // 不能把 [wechat] 里的同名 key 当成 blog 分类。
@@ -514,7 +595,7 @@ root = "/my/vault"
 [wechat]
 appid = "wx123"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert_eq!(cfg.articles_root, Some(PathBuf::from("/my/vault")));
         assert_eq!(cfg.wechat_appid.as_deref(), Some("wx123"));
     }
@@ -529,7 +610,7 @@ cover_tag = "SOLANA · WEB3"
 [wechat]
 theme = "mist"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert_eq!(cfg.brand.cover_style.as_deref(), Some("geek-black"));
         assert_eq!(cfg.brand.cover_tag.as_deref(), Some("SOLANA · WEB3"));
         // 不能把 [wechat] 的 theme 当成 brand 封面风格。
@@ -539,7 +620,7 @@ theme = "mist"
     #[test]
     fn sample_config_brand_keys_are_commented_out_and_read_back() {
         // 自己写出的配置必须能回读；注释掉的示例不能被当成真值。
-        let cfg = Config::from_toml(sample_config());
+        let cfg = Config::from_toml(sample_config()).expect("valid test config");
         assert_eq!(cfg.brand.cover_style, None);
         assert_eq!(cfg.brand.cover_tag, None);
     }
@@ -627,7 +708,7 @@ theme = "mist"
         // 这条锁的是「自己写出来的配置必须能被自己读回来」——
         // 之前没有任何测试做过回读，行尾注释污染值的问题一直躲过了全量测试，
         // 直到发版 smoke 里 init → render 才炸出来。
-        let cfg = Config::from_toml(sample_config());
+        let cfg = Config::from_toml(sample_config()).expect("valid test config");
         let theme = cfg.wechat_theme.clone().unwrap_or_default();
         assert!(
             crate::theme::Theme::is_known_name(&theme),
@@ -641,7 +722,7 @@ theme = "mist"
     fn sample_config_for_articles_root_uses_given_path() {
         let root = PathBuf::from("/tmp/moonpub articles");
         let toml = crate::config::sample_config_for_articles_root(&root);
-        let cfg = Config::from_toml(&toml);
+        let cfg = Config::from_toml(&toml).expect("valid test config");
 
         assert_eq!(cfg.articles_root, Some(root));
         assert_eq!(cfg.blog_root, None);
@@ -672,7 +753,7 @@ theme = "mist"
     fn sample_config_for_articles_root_escapes_quotes() {
         let root = PathBuf::from("/tmp/moonpub \"drafts\"");
         let toml = crate::config::sample_config_for_articles_root(&root);
-        let cfg = Config::from_toml(&toml);
+        let cfg = Config::from_toml(&toml).expect("valid test config");
 
         assert!(toml.contains(r#"root = "/tmp/moonpub \"drafts\"""#));
         assert_eq!(cfg.articles_root, Some(root));
@@ -684,7 +765,7 @@ theme = "mist"
 [articles]
 root = "C:\\Users\\moonpub \"drafts\""
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
 
         assert_eq!(
             cfg.articles_root,
@@ -701,7 +782,7 @@ variant = "minimal"
 title = "加群"
 description = "欢迎"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert!(cfg.footer.enabled);
         assert_eq!(cfg.footer.variant, "minimal");
         assert_eq!(cfg.footer.title, "加群");
@@ -715,7 +796,7 @@ description = "欢迎"
 [articles]
 root = "/tmp"
 "#;
-        let cfg = Config::from_toml(toml);
+        let cfg = Config::from_toml(toml).expect("valid test config");
         assert!(!cfg.footer.enabled);
         assert_eq!(cfg.footer, FooterConfig::default());
     }
@@ -727,7 +808,8 @@ root = "/tmp"
 [template]
 name = "My Standard Ending"
 "#,
-        );
+        )
+        .expect("valid test config");
         assert_eq!(cfg.template_name, Some("My Standard Ending".to_owned()));
     }
 
@@ -740,7 +822,8 @@ provider = "openai"
 model = "gpt-4o-mini"
 api_key = "sk-test"
 "#,
-        );
+        )
+        .expect("valid test config");
         assert_eq!(cfg.ai_provider, Some("openai".to_owned()));
         assert_eq!(cfg.ai_model, Some("gpt-4o-mini".to_owned()));
         assert_eq!(cfg.ai_api_key, Some("sk-test".to_owned()));
@@ -840,16 +923,55 @@ api_key = "sk-test"
 auth_method = "appsecret"
 expected_egress_ip = "1.2.3.4"
 whitelist_policy = "browser_assist"
-# 未知 key 继续忽略
-unknown_future_key = "ignored"
 "#,
-        );
+        )
+        .expect("valid test config");
         assert_eq!(cfg.expected_egress_ip.as_deref(), Some("1.2.3.4"));
         assert_eq!(cfg.whitelist_policy.as_deref(), Some("browser_assist"));
         // 未配置时字段保持 None，不提前替解析函数填默认值。
-        let empty = Config::from_toml("[wechat]\nauth_method = \"appsecret\"\n");
+        let empty = Config::from_toml("[wechat]\nauth_method = \"appsecret\"\n")
+            .expect("valid test config");
         assert_eq!(empty.expected_egress_ip, None);
         assert_eq!(empty.whitelist_policy, None);
+    }
+
+    /// 未知键即停（借 MCP filesystem 3.0.0「未声明参数即拒绝」）：塞一个
+    /// 拼错的 `dry_run = true`，命令必须拒绝启动，而不是静默忽略后照常跑。
+    #[test]
+    fn from_toml_rejects_unknown_keys_instead_of_ignoring_them() {
+        let err = Config::from_toml("[wechat]\ndry_run = true\n")
+            .expect_err("an undeclared key must stop the command");
+        let msg = err.to_string();
+        assert!(msg.contains("wechat.dry_run"), "{msg}");
+        assert!(msg.contains("moonpub doctor"), "{msg}");
+
+        // 未知段与段头之前的裸键同样即停。
+        let section = Config::from_toml("[dryrun]\nanything = \"x\"\n")
+            .expect_err("an undeclared section must stop the command");
+        assert!(section.to_string().contains("[dryrun]"), "{section}");
+        let bare = Config::from_toml("dry_run = true\n")
+            .expect_err("a bare top-level key must stop the command");
+        assert!(bare.to_string().contains("dry_run"), "{bare}");
+
+        // 多个未知键一次性报全，不用逐个撞。
+        let both = Config::from_toml("[wechat]\ndry_run = true\nfoo = \"bar\"\n")
+            .expect_err("all unknown keys are reported at once");
+        let msg = both.to_string();
+        assert!(
+            msg.contains("wechat.dry_run") && msg.contains("wechat.foo"),
+            "{msg}"
+        );
+    }
+
+    /// sample 配置与 articles-root 变体必须只使用已声明的键：收紧后任何
+    /// 漏登记的键都会让 `moonpub init` 生成的配置直接无法启动。
+    #[test]
+    fn sample_configs_only_use_declared_keys() {
+        Config::from_toml(sample_config()).expect("sample config parses");
+        Config::from_toml(&sample_config_for_articles_root(&PathBuf::from(
+            "/tmp/moonpub",
+        )))
+        .expect("articles-root sample config parses");
     }
 
     #[test]
@@ -864,7 +986,7 @@ unknown_future_key = "ignored"
             assert!(!sample.contains("WECHAT_SECRET"));
             assert!(!sample.contains("appsecret_value"));
             // 两行示例都是注释，回读后不能真的生效。
-            let cfg = Config::from_toml(&sample);
+            let cfg = Config::from_toml(&sample).expect("valid test config");
             assert_eq!(cfg.expected_egress_ip, None);
             assert_eq!(cfg.whitelist_policy, None);
         }

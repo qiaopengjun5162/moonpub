@@ -490,7 +490,8 @@ fn doctor_channel_matrix_matches_cookie_auth_commands() {
         "[wechat]\nauth_method = \"cookie\"\n",
     )
     .expect("write config");
-    let toml_cfg = Config::from_toml("[wechat]\nauth_method = \"cookie\"\n");
+    let toml_cfg =
+        Config::from_toml("[wechat]\nauth_method = \"cookie\"\n").expect("valid test config");
     let toml_only = run_ok_json(&root, &["doctor", "--json"], &[]);
     assert_channels_match_resolve(&toml_only["wechat_channels"], &toml_cfg, None);
     for entry in toml_only["wechat_channels"].as_array().expect("channels") {
