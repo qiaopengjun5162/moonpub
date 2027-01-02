@@ -2,7 +2,23 @@
 
 use super::*;
 
-pub(super) fn render_literary_cover(title: &str, subtitle: &str, author: &str) -> String {
+/// 封面分类小标：只在显式给了 `cover_tag`（frontmatter 或 `[brand]`）时渲染。
+/// 模板不许写死「读书笔记」「READING NOTES」这类类目标签——一段话可能是名言、
+/// 也可能是听来的句子，擅自定性就是替作者贴错标签（2027-01-01 事故）。
+fn tag_html(tag: Option<&str>) -> String {
+    match tag {
+        Some(t) => format!(r#"<div class="tag">{t}</div>"#),
+        None => String::new(),
+    }
+}
+
+pub(super) fn render_literary_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -25,12 +41,18 @@ body{{width:900px;height:500px;overflow:hidden;font-family:'PingFang SC','Hiragi
 .dot{{color:#c9a96e;margin:0 6px}}
 </style>
 </head>
-<body><div class="cover"><div class="book-icon"></div><div class="book-spine"></div><div class="tag">READING NOTES</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><div class="meta"><span class="author">{author}</span></div></div></body>
+<body><div class="cover"><div class="book-icon"></div><div class="book-spine"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><div class="meta"><span class="author">{author}</span></div></div></body>
 </html>"#
     )
 }
 
-pub(super) fn render_dark_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_dark_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -52,7 +74,7 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 </head>
 <body>
 <div class="cover">
-  <div class="tag">READING · NOTES</div>
+  {tag}
   <h1 class="title">{title}</h1>
   <p class="subtitle">{subtitle}</p>
   <div class="meta">
@@ -292,7 +314,13 @@ body{{width:900px;height:500px;overflow:hidden;font-family:'SF Pro Text',-apple-
     )
 }
 
-pub(super) fn render_clean_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_clean_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -315,7 +343,7 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 <body>
 <div class="cover">
   <div class="line"></div>
-  <div class="tag">READING · NOTES</div>
+  {tag}
   <h1 class="title">{title}</h1>
   <p class="subtitle">{subtitle}</p>
   <span class="author">{author}</span>
@@ -357,7 +385,13 @@ body{{width:900px;height:500px;overflow:hidden;font-family:'Noto Serif SC',Georg
     )
 }
 
-pub(super) fn render_warm_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_warm_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -374,7 +408,7 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 .accent{{position:absolute;right:60px;bottom:50px;width:80px;height:4px;background:#e67e22;border-radius:2px}}
 </style>
 </head>
-<body><div class="cover"><div class="accent"></div><div class="tag">READING · NOTES</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
+<body><div class="cover"><div class="accent"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
 </html>"#
     )
 }
@@ -401,7 +435,13 @@ body{{width:900px;height:500px;overflow:hidden;font-family:'Noto Serif SC',Georg
     )
 }
 
-pub(super) fn render_gradient_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_gradient_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -418,12 +458,18 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 .circle{{position:absolute;right:-40px;top:-40px;width:200px;height:200px;border-radius:50%;background:rgba(255,255,255,0.08)}}
 </style>
 </head>
-<body><div class="cover"><div class="circle"></div><div class="tag">READING · NOTES</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
+<body><div class="cover"><div class="circle"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
 </html>"#
     )
 }
 
-pub(super) fn render_ink_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_ink_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -442,12 +488,18 @@ body{{width:900px;height:500px;overflow:hidden;font-family:'Noto Serif SC','Song
 .author{{font-size:12px;color:#bbb;letter-spacing:3px}}
 </style>
 </head>
-<body><div class="cover"><div class="ink"></div><div class="ink2"></div><div class="line"></div><div class="tag">读书笔记</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
+<body><div class="cover"><div class="ink"></div><div class="ink2"></div><div class="line"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
 </html>"#
     )
 }
 
-pub(super) fn render_sunset_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_sunset_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -465,12 +517,18 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 .author{{font-size:13px;color:rgba(255,255,255,0.6);letter-spacing:2px}}
 </style>
 </head>
-<body><div class="cover"><div class="sun"></div><div class="mountains"></div><div class="tag">Reading Notes</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
+<body><div class="cover"><div class="sun"></div><div class="mountains"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
 </html>"#
     )
 }
 
-pub(super) fn render_forest_cover(title: &str, subtitle: &str, author: &str) -> String {
+pub(super) fn render_forest_cover(
+    title: &str,
+    subtitle: &str,
+    author: &str,
+    tag: Option<&str>,
+) -> String {
+    let tag = tag_html(tag);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -489,7 +547,7 @@ body{{width:900px;height:500px;overflow:hidden;font-family:-apple-system,'PingFa
 .author{{font-size:13px;color:rgba(233,245,236,0.5);letter-spacing:2px}}
 </style>
 </head>
-<body><div class="cover"><div class="leaf"></div><div class="leaf2"></div><div class="light"></div><div class="tag">Reading · Notes</div><h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
+<body><div class="cover"><div class="leaf"></div><div class="leaf2"></div><div class="light"></div>{tag}<h1 class="title">{title}</h1><p class="subtitle">{subtitle}</p><span class="author">{author}</span></div></body>
 </html>"#
     )
 }

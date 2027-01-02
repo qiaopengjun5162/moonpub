@@ -493,21 +493,21 @@ pub fn generate_cover_html(
         .map(escape_html);
 
     match style {
-        CoverStyle::Dark => render_dark_cover(&title, &subtitle, &author),
+        CoverStyle::Dark => render_dark_cover(&title, &subtitle, &author, tag.as_deref()),
         CoverStyle::GeekBlack => {
             render_geek_black_cover(&title, &subtitle, &author, tag.as_deref())
         }
         CoverStyle::Blueprint => render_blueprint_cover(&title, &subtitle, &author, tag.as_deref()),
         CoverStyle::AiLab => render_ai_lab_cover(&title, &subtitle, &author, tag.as_deref()),
-        CoverStyle::Clean => render_clean_cover(&title, &subtitle, &author),
+        CoverStyle::Clean => render_clean_cover(&title, &subtitle, &author, tag.as_deref()),
         CoverStyle::Minimal => render_minimal_cover(&title, &subtitle, &author),
-        CoverStyle::Warm => render_warm_cover(&title, &subtitle, &author),
+        CoverStyle::Warm => render_warm_cover(&title, &subtitle, &author, tag.as_deref()),
         CoverStyle::Serif => render_serif_cover(&title, &subtitle, &author),
-        CoverStyle::Gradient => render_gradient_cover(&title, &subtitle, &author),
-        CoverStyle::Literary => render_literary_cover(&title, &subtitle, &author),
-        CoverStyle::Ink => render_ink_cover(&title, &subtitle, &author),
-        CoverStyle::Sunset => render_sunset_cover(&title, &subtitle, &author),
-        CoverStyle::Forest => render_forest_cover(&title, &subtitle, &author),
+        CoverStyle::Gradient => render_gradient_cover(&title, &subtitle, &author, tag.as_deref()),
+        CoverStyle::Literary => render_literary_cover(&title, &subtitle, &author, tag.as_deref()),
+        CoverStyle::Ink => render_ink_cover(&title, &subtitle, &author, tag.as_deref()),
+        CoverStyle::Sunset => render_sunset_cover(&title, &subtitle, &author, tag.as_deref()),
+        CoverStyle::Forest => render_forest_cover(&title, &subtitle, &author, tag.as_deref()),
         CoverStyle::Workflow => render_workflow_cover(&title, &subtitle, &author),
         CoverStyle::Editorial => {
             let (theme_idx, seed) = derive_cover_design(&design_text);
@@ -738,8 +738,60 @@ mod tests {
             None,
         );
         assert!(html.contains("测试标题"));
-        assert!(html.contains("READING"));
+        // 没给 cover_tag 就不出版本写死的类目标签。
+        assert!(!html.contains("class=\"tag\""));
+        assert!(!html.contains("READING"));
         assert!(html.contains("900px"));
+
+        let tagged = generate_cover_html(
+            "测试标题",
+            "测试副标题",
+            "Test Author",
+            CoverStyle::Dark,
+            Some("技术 · 随笔"),
+            None,
+        );
+        assert!(tagged.contains(r#"<div class="tag">技术 · 随笔</div>"#));
+    }
+
+    #[test]
+    fn legacy_styles_only_render_a_tag_from_cover_tag() {
+        // 2027-01-01 事故：封面写死「读书笔记」，把用户随手收集的一句话定了性。
+        // 这些模板以前只接 title/subtitle/author，cover_tag 传进来直接丢；
+        // 现在必须：给了就渲染给的文字，没给就不出标签。
+        let styles = [
+            CoverStyle::Literary,
+            CoverStyle::Dark,
+            CoverStyle::Clean,
+            CoverStyle::Warm,
+            CoverStyle::Gradient,
+            CoverStyle::Ink,
+            CoverStyle::Sunset,
+            CoverStyle::Forest,
+        ];
+        let old_labels = [
+            "READING NOTES",
+            "READING · NOTES",
+            "读书笔记",
+            "Reading Notes",
+            "Reading · Notes",
+        ];
+        for style in styles {
+            let bare = generate_cover_html("标题", "副标题", "作者", style, None, None);
+            assert!(
+                !bare.contains("class=\"tag\""),
+                "{style:?} 没给 tag 却出了标签"
+            );
+            for label in old_labels {
+                assert!(!bare.contains(label), "{style:?} 仍在写死 {label}");
+            }
+            let tagged =
+                generate_cover_html("标题", "副标题", "作者", style, Some("自定义小标"), None);
+            assert!(tagged.contains("自定义小标"), "{style:?} 没渲染 cover_tag");
+            for label in old_labels {
+                assert!(!tagged.contains(label), "{style:?} 仍带写死的 {label}");
+            }
+        }
     }
 
     #[test]
