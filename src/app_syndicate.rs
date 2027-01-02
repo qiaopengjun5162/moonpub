@@ -27,6 +27,7 @@ use crate::error::AppError;
 use crate::protocol::flow_ledger::{self, FlowLedgerEntry, FlowState};
 use crate::protocol::progress::{
     FlowKind, NdjsonSink, NullSink, ProgressCount, ProgressEvent, ProgressSink, StepPhase,
+    summarize_timings,
 };
 use crate::publish_ledger::{self, Ledger, Platform, PlatformStatus};
 use crate::publish_plan::{self, PlanAction, PlanEntry, PublishPlan};
@@ -478,7 +479,8 @@ pub(crate) fn run_publish_all(
         );
     }
     // 可选 NDJSON 进度事件：默认 NullSink（零输出），既有的计划/执行输出逐字不变。
-    let mut sink = publish_progress_sink(args)?;
+    let ndjson = args.progress.as_deref() == Some("ndjson");
+    let mut sink = CollectingSink::new(publish_progress_sink(args)?);
     let total = plan.entries.len();
     let ctx = PublishAllCtx {
         articles_dir,
@@ -492,16 +494,48 @@ pub(crate) fn run_publish_all(
     };
     for (index, entry) in plan.entries.iter().enumerate() {
         let progress = ProgressCount { done: index, total };
-        handle_plan_entry(
-            articles_dir,
-            &ctx,
-            entry,
-            progress,
-            sink.as_mut(),
-            &mut outcome,
-        );
+        handle_plan_entry(articles_dir, &ctx, entry, progress, &mut sink, &mut outcome);
+    }
+    // 只在显式开启 NDJSON 进度时追加一行分段耗时汇总；旁路 stderr，不碰台账/审计链。
+    if let Some(line) = timing_summary_line(sink.events(), ndjson) {
+        eprintln!("{line}");
     }
     finish_publish_all(articles_dir, args, &slug, &selected, outcome, json)
+}
+
+/// 没有实测耗时（如 plan-only 全是 skipped）时返回 None，避免打印误导性的「0ms」。
+fn timing_summary_line(events: &[ProgressEvent], ndjson: bool) -> Option<String> {
+    if !ndjson {
+        return None;
+    }
+    let summary = summarize_timings(events);
+    (!summary.steps.is_empty()).then(|| summary.format_compact())
+}
+
+/// 旁路收集进度事件，供结尾汇总分段耗时；不改变底层 sink 的输出契约。
+struct CollectingSink {
+    inner: Box<dyn ProgressSink>,
+    events: Vec<ProgressEvent>,
+}
+
+impl CollectingSink {
+    fn new(inner: Box<dyn ProgressSink>) -> Self {
+        Self {
+            inner,
+            events: Vec::new(),
+        }
+    }
+
+    fn events(&self) -> &[ProgressEvent] {
+        &self.events
+    }
+}
+
+impl ProgressSink for CollectingSink {
+    fn emit(&mut self, event: &ProgressEvent) {
+        self.inner.emit(event);
+        self.events.push(event.clone());
+    }
 }
 
 /// 处理计划里的一个平台条目：发对应进度事件、必要时执行并写流程台账。
@@ -1755,11 +1789,12 @@ mod tests {
         run_douyin_publish_command, run_kuaishou_publish_command, run_mark_published,
         run_publish_all, run_publish_status, run_twitter_publish_command, run_xhs_longform_command,
         run_xhs_skill_upload_command, run_youtube_command, ship_wechat_article,
-        ship_wechat_article_ai,
+        ship_wechat_article_ai, timing_summary_line,
     };
     use crate::app_publish_commands::record_publish_execution;
     use crate::cli::{Command, PublishAllArgs};
     use crate::error::AppError;
+    use crate::protocol::progress::{FlowKind, ProgressCount, ProgressEvent, StepPhase};
     use crate::publish_ledger::{Ledger, Platform, ledger_path};
     use crate::receipt::Execution;
 
@@ -3239,5 +3274,32 @@ mod tests {
         assert!(twitter.contains("publish-all"), "{twitter}");
         assert!(twitter.contains("twitter-publish"), "{twitter}");
         assert!(twitter.contains("--twitter-text-file"), "{twitter}");
+    }
+
+    #[test]
+    fn timing_summary_line_requires_ndjson_and_real_elapsed() {
+        let mk = |phase: StepPhase, ms: Option<u64>| {
+            let mut event = ProgressEvent::new(
+                FlowKind::Publish,
+                "demo",
+                "wechat",
+                phase,
+                ProgressCount { done: 0, total: 1 },
+            );
+            if let Some(ms) = ms {
+                event = event.elapsed(ms);
+            }
+            event
+        };
+        let skipped = vec![mk(StepPhase::Skipped, None)];
+        let executed = vec![skipped[0].clone(), mk(StepPhase::Done, Some(321))];
+
+        // 默认 NullSink 模式与 plan-only 都不输出汇总行。
+        assert_eq!(timing_summary_line(&executed, false), None);
+        assert_eq!(timing_summary_line(&skipped, true), None);
+        assert_eq!(
+            timing_summary_line(&executed, true).as_deref(),
+            Some("分段耗时：wechat 321ms | 最慢：wechat 321ms | 合计 321ms")
+        );
     }
 }
