@@ -66,10 +66,15 @@ pub(crate) fn title_from_quote(quote: &str) -> String {
 /// source line exists only if `source` is `Some` and non-blank.
 pub(crate) fn render_quote_body(quote: &str, source: Option<&str>) -> String {
     let mut out = String::new();
-    // Each physical line gets its own `> ` prefix so a multi-line quote stays
-    // inside the blockquote when Markdown renders it. The characters of the
-    // quote itself are never altered — only the blockquote marker is added.
-    for line in quote.trim().lines() {
+    // Each physical line becomes its own blockquote paragraph: without the
+    // blank `>` separator Markdown joins adjacent `> ` lines into one
+    // paragraph, and `parse_quote_body` then folds them into a single line.
+    // The characters of the quote itself are never altered — only blockquote
+    // markers and paragraph breaks are added.
+    for (idx, line) in quote.trim().lines().enumerate() {
+        if idx > 0 {
+            out.push_str(">\n");
+        }
         out.push_str("> ");
         out.push_str(line);
         out.push('\n');
@@ -725,6 +730,24 @@ mod tests {
         let quote = "知之为知之，不知为不知，是知也。";
         let body = render_quote_body(quote, None);
         assert!(body.contains(quote), "body: {body}");
+    }
+
+    #[test]
+    fn multiline_quote_keeps_each_original_line_as_its_own_paragraph() {
+        let body = render_quote_body("从已知探究未知叫计算\n从未知探究已知叫模拟", Some("出处"));
+        assert_eq!(
+            body,
+            "> 从已知探究未知叫计算\n>\n> 从未知探究已知叫模拟\n\n> —— 出处\n"
+        );
+        let parsed = parse_quote_body(&body);
+        assert_eq!(
+            parsed.paragraphs,
+            vec![
+                "从已知探究未知叫计算".to_owned(),
+                "从未知探究已知叫模拟".to_owned()
+            ]
+        );
+        assert_eq!(parsed.source.as_deref(), Some("出处"));
     }
 
     #[test]
