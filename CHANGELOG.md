@@ -2,6 +2,20 @@
 
 All notable changes to MoonPub.
 
+## [0.4.82](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.81...v0.4.82) (2027-01-02)
+
+
+### Features
+
+* **copy:** 文案词表——平台禁词改写固化成可回放规则 ([#770](https://github.com/qiaopengjun5162/moonpub/issues/770)) ([1288d42](https://github.com/qiaopengjun5162/moonpub/commit/1288d42a26d68272ef13031ff7d2581ebd95f6ac))
+* **image:** 上传前预压接进 B 站打包/上传与视频号打包，超限图不再撞 413 ([#771](https://github.com/qiaopengjun5162/moonpub/issues/771)) ([2ed20df](https://github.com/qiaopengjun5162/moonpub/commit/2ed20df8446a1f75716e6c6f05bd7c3510a42fa2))
+
+
+### Bug Fixes
+
+* **cover:** 封面分类小标改由 cover_tag 控制，不写就不渲染 ([#773](https://github.com/qiaopengjun5162/moonpub/issues/773)) ([1ed0b91](https://github.com/qiaopengjun5162/moonpub/commit/1ed0b912be09f3019be31f3d90f41872a15c0d05))
+* **image:** 重编码前把 EXIF Orientation 烘进像素，竖拍图不再横躺 ([#769](https://github.com/qiaopengjun5162/moonpub/issues/769)) ([44c3be9](https://github.com/qiaopengjun5162/moonpub/commit/44c3be92a0d7639152a81f25690be854cdeb0837))
+
 ## [0.4.81](https://github.com/qiaopengjun5162/moonpub/compare/v0.4.80...v0.4.81) (2027-01-01)
 
 
